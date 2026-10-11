@@ -12,12 +12,11 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 from src.prepare_historical import HistoricalDataPreparer
+from src.baseline import BaselineBuilder
 from src.utils import setup_logger, DATA_RAW
 from src.colors import C, info, ok, warn, err, title, dim
 
 logger = setup_logger("main")
-
-# Enable ANSI colors on Windows
 C.enable_windows()
 
 
@@ -41,7 +40,7 @@ def menu():
 def run_prepare_historical():
     print()
     print(title("  [1] Historical Data Preparation"))
-    print(dim(f"  Raw folder: data/raw/"))
+    print(dim("  Raw folder: data/raw/"))
     print()
 
     csv_files = list(DATA_RAW.glob("*.csv"))
@@ -78,6 +77,15 @@ def run_fill_gaps():
         print(err(f"  Error: {e}"))
 
 
+def run_build_baseline():
+    builder = BaselineBuilder()
+    try:
+        builder.run(interactive_window=True)
+    except Exception as e:
+        logger.exception("Error during baseline build")
+        print(err(f"  Error: {e}"))
+
+
 def main():
     while True:
         choice = menu()
@@ -87,11 +95,10 @@ def main():
         elif choice == "2":
             run_fill_gaps()
         elif choice == "3":
-            print()
-            print(warn("  [Build Baseline] - Next phase (not implemented yet)"))
+            run_build_baseline()
         elif choice == "4":
             print()
-            print(warn("  [Run Detection] - Future phase (not implemented yet)"))
+            print(warn("  [Run Detection] - Next phase (not implemented yet)"))
         elif choice == "5":
             print()
             print(dim("  Exiting..."))

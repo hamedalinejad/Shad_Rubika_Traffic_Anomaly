@@ -101,6 +101,7 @@ class HistoricalDataPreparer:
             .dt.tz_convert(TIMEZONE_IRAN)
         )
         df["year"] = df["datetime_iran"].dt.year
+        df["month"] = df["datetime_iran"].dt.month
         df["date"] = df["datetime_iran"].dt.strftime("%Y-%m-%d")
         df["time"] = df["datetime_iran"].dt.strftime("%H:%M")
         df["hour"] = df["datetime_iran"].dt.hour
@@ -294,6 +295,7 @@ class HistoricalDataPreparer:
             "date",
             "time",
             "year",
+            "month",
             "weekday",
             "weekday_index",
             "hour",
@@ -383,6 +385,7 @@ class HistoricalDataPreparer:
         )
         merged["series_id"] = self.series_id
         merged["year"] = merged["datetime_iran"].dt.year
+        merged["month"] = merged["datetime_iran"].dt.month
         merged["date"] = merged["datetime_iran"].dt.strftime("%Y-%m-%d")
         merged["time"] = merged["datetime_iran"].dt.strftime("%H:%M")
         merged["hour"] = merged["datetime_iran"].dt.hour
@@ -397,7 +400,7 @@ class HistoricalDataPreparer:
         # Keep only required columns
         columns = [
             "series_id", "timestamp_ms", "value",
-            "date", "time", "year",
+            "date", "time", "year", "month",
             "weekday", "weekday_index", "hour", "minute",
             "slot_index", "is_valid",
         ]
