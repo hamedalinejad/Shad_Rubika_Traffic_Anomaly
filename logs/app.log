@@ -1,0 +1,20 @@
+2026-10-11 16:34:38 | INFO    | Stage 1 | Loading and cleaning raw files...
+2026-10-11 16:34:38 | ERROR   | خطا در آماده‌سازی داده تاریخی
+Traceback (most recent call last):
+  File "D:\My-Dev\Grafana-Project1\Shad_Rubika_Traffic_Anomaly\main.py", line 43, in run_prepare_historical
+    output = preparer.run_full_pipeline()
+  File "D:\My-Dev\Grafana-Project1\Shad_Rubika_Traffic_Anomaly\src\prepare_historical.py", line 331, in run_full_pipeline
+    self.stage1_load_and_clean(input_files)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^
+  File "D:\My-Dev\Grafana-Project1\Shad_Rubika_Traffic_Anomaly\src\prepare_historical.py", line 56, in stage1_load_and_clean
+    raise FileNotFoundError(f"No CSV files found in {DATA_RAW}")
+FileNotFoundError: No CSV files found in D:\My-Dev\Grafana-Project1\Shad_Rubika_Traffic_Anomaly\data\raw
+2026-10-11 16:40:56 | INFO    | Stage 1 | Loading and cleaning raw files...
+2026-10-11 16:40:56 | INFO    |   Reading: shad-trafic-merged.csv
+2026-10-11 16:40:56 | INFO    |   Total rows after clean: 70,824
+2026-10-11 16:40:56 | INFO    |   Duplicates removed: 0
+2026-10-11 16:40:56 | INFO    | Stage 2 | Converting timestamps to Asia/Tehran...
+2026-10-11 16:40:57 | INFO    |   Time conversion completed.
+2026-10-11 16:40:57 | INFO    | Stage 3 | Building time features...
+2026-10-11 16:40:57 | INFO    |   Time features created.
+2026-10-11 16:40:57 | INFO    | Stage 4 | Filtering date range...
