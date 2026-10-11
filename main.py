@@ -13,59 +13,69 @@ sys.path.insert(0, str(ROOT))
 
 from src.prepare_historical import HistoricalDataPreparer
 from src.utils import setup_logger, DATA_RAW
+from src.colors import C, info, ok, warn, err, title, dim
 
 logger = setup_logger("main")
 
+# Enable ANSI colors on Windows
+C.enable_windows()
+
 
 def print_header():
-    print("\n" + "=" * 65)
-    print("  SHAD + RUBIKA  |  Traffic Anomaly Detection System")
-    print("=" * 65)
+    print()
+    print(title("  SHAD + RUBIKA  |  Traffic Anomaly Detection"))
+    print(dim("  " + "-" * 55))
 
 
 def menu():
     print_header()
-    print("  1. Prepare Historical Data")
-    print("  2. Fix / Fill Missing Gaps in Historical Data")
-    print("  3. Build Baseline")
-    print("  4. Run Detection on New Data")
-    print("  5. Exit")
-    print("=" * 65)
-    return input("Select an option: ").strip()
+    print(f"  {info('1.')} Prepare Historical Data")
+    print(f"  {info('2.')} Fix / Fill Missing Gaps")
+    print(f"  {info('3.')} Build Baseline")
+    print(f"  {info('4.')} Run Detection on New Data")
+    print(f"  {info('5.')} Exit")
+    print(dim("  " + "-" * 55))
+    return input("  Select option: ").strip()
 
 
 def run_prepare_historical():
-    print("\n--- Historical Data Preparation ---")
-    print(f"Raw files folder: data/raw/\n")
+    print()
+    print(title("  [1] Historical Data Preparation"))
+    print(dim(f"  Raw folder: data/raw/"))
+    print()
 
     csv_files = list(DATA_RAW.glob("*.csv"))
     if not csv_files:
-        print("ERROR: No CSV files found in data/raw/")
-        print("Please copy your historical CSV files into data/raw/ and try again.")
+        print(err("  ERROR: No CSV files found in data/raw/"))
+        print(dim("  Copy your historical CSV files into data/raw/ and try again."))
         return
 
-    print(f"Found {len(csv_files)} CSV file(s). Starting pipeline...\n")
+    print(ok(f"  Found {len(csv_files)} CSV file(s). Starting..."))
+    print()
 
     preparer = HistoricalDataPreparer()
     try:
         output = preparer.run_full_pipeline()
-        print("\nHistorical data preparation completed successfully.")
-        print(f"Output: {output.name}")
+        print()
+        print(ok("  Preparation completed successfully."))
+        print(dim(f"  Output: {output.name}"))
     except Exception as e:
         logger.exception("Error during historical data preparation")
-        print(f"\nError: {e}")
+        print(err(f"  Error: {e}"))
 
 
 def run_fill_gaps():
-    print("\n--- Fix / Fill Missing Gaps ---")
-    print("Method: Linear interpolation (recommended for traffic data)\n")
+    print()
+    print(title("  [2] Fix / Fill Missing Gaps"))
+    print(dim("  Method: Linear interpolation (recommended)"))
+    print()
 
     preparer = HistoricalDataPreparer()
     try:
         preparer.fill_gaps(method="linear")
     except Exception as e:
         logger.exception("Error during gap filling")
-        print(f"\nError: {e}")
+        print(err(f"  Error: {e}"))
 
 
 def main():
@@ -77,14 +87,17 @@ def main():
         elif choice == "2":
             run_fill_gaps()
         elif choice == "3":
-            print("\n[Build Baseline - will be implemented in next phase]")
+            print()
+            print(warn("  [Build Baseline] - Next phase (not implemented yet)"))
         elif choice == "4":
-            print("\n[Run Detection - will be implemented in next phase]")
+            print()
+            print(warn("  [Run Detection] - Future phase (not implemented yet)"))
         elif choice == "5":
-            print("\nExiting...")
+            print()
+            print(dim("  Exiting..."))
             break
         else:
-            print("Invalid option. Please try again.")
+            print(err("  Invalid option."))
 
 
 if __name__ == "__main__":

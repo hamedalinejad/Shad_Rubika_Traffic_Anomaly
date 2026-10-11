@@ -149,10 +149,13 @@ class HistoricalDataPreparer:
         min_date = df["date"].min()
         max_date = df["date"].max()
 
+        min_weekday = WEEKDAY_NAMES[WEEKDAY_MAP[min_dt.weekday()]]
+        max_weekday = WEEKDAY_NAMES[WEEKDAY_MAP[max_dt.weekday()]]
+
         print("\n" + "=" * 65)
         print("Available data range in historical file:")
-        print(f"  From : {min_dt.strftime('%Y-%m-%d %H:%M:%S')}  ({min_date})")
-        print(f"  To   : {max_dt.strftime('%Y-%m-%d %H:%M:%S')}  ({max_date})")
+        print(f"  From : {min_dt.strftime('%Y-%m-%d %H:%M:%S')}  ({min_weekday})")
+        print(f"  To   : {max_dt.strftime('%Y-%m-%d %H:%M:%S')}  ({max_weekday})")
         print("=" * 65)
 
         while True:
