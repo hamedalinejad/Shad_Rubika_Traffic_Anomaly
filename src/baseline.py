@@ -60,7 +60,7 @@ class BaselineBuilder:
     """
     Build rolling seasonal baseline from prepared historical data.
 
-    Key: series_id + year + weekday_index + slot_index
+    Key: series_id + year + month + weekday_index + slot_index
     Window: last N days (default 120)
     """
 
@@ -92,16 +92,21 @@ class BaselineBuilder:
 
         required = {
             "series_id", "timestamp_ms", "value",
-            "year", "weekday_index", "slot_index", "date",
+            "year", "month", "weekday_index", "slot_index", "date",
         }
         missing = required - set(df.columns)
         if missing:
-            raise ValueError(f"Historical file missing columns: {missing}")
+            raise ValueError(
+                f"Historical file missing columns: {missing}\n"
+                "Re-run option 1 (Prepare Historical Data) to refresh the file."
+            )
 
         # Ensure numeric precision for large traffic values
         df["value"] = pd.to_numeric(df["value"], errors="coerce").astype("float64")
         df["timestamp_ms"] = pd.to_numeric(df["timestamp_ms"], errors="coerce").astype("int64")
-        df = df.dropna(subset=["timestamp_ms", "value"])
+        df["year"] = pd.to_numeric(df["year"], errors="coerce").astype("int64")
+        df["month"] = pd.to_numeric(df["month"], errors="coerce").astype("int64")
+        df = df.dropna(subset=["timestamp_ms", "value", "year", "month"])
         df = df.sort_values("timestamp_ms").reset_index(drop=True)
 
         self.df = df
@@ -146,13 +151,14 @@ class BaselineBuilder:
             raise RuntimeError("No data after window filter.")
 
         df = self.df
-        group_cols = ["series_id", "year", "weekday_index", "slot_index"]
+        # Full calendar key: year + month keep periods separate and avoid boundary mix
+        group_cols = ["series_id", "year", "month", "weekday_index", "slot_index"]
 
         records = []
         grouped = df.groupby(group_cols, sort=True)
 
         for key, grp in grouped:
-            series_id, year, weekday_index, slot_index = key
+            series_id, year, month, weekday_index, slot_index = key
             values = grp["value"].to_numpy(dtype=np.float64)
             values = values[np.isfinite(values)]
             n = len(values)
@@ -179,6 +185,7 @@ class BaselineBuilder:
             records.append({
                 "series_id": series_id,
                 "year": int(year),
+                "month": int(month),
                 "weekday_index": int(weekday_index),
                 "slot_index": int(slot_index),
                 "count": int(n),
@@ -201,7 +208,7 @@ class BaselineBuilder:
         # Stable sort
         if not baseline.empty:
             baseline = baseline.sort_values(
-                ["series_id", "year", "weekday_index", "slot_index"]
+                ["series_id", "year", "month", "weekday_index", "slot_index"]
             ).reset_index(drop=True)
 
         self.baseline = baseline
@@ -292,7 +299,8 @@ class BaselineBuilder:
                 print(title("  Sample READY slots:"))
                 for _, r in ready.iterrows():
                     print(
-                        f"    wd={int(r['weekday_index'])} slot={int(r['slot_index']):3d}  "
+                        f"    {int(r['year'])}-{int(r['month']):02d} "
+                        f"wd={int(r['weekday_index'])} slot={int(r['slot_index']):3d}  "
                         f"n={int(r['count']):2d}  median={r['median']:,.0f}  "
                         f"mad={r['mad']:,.0f}"
                     )
