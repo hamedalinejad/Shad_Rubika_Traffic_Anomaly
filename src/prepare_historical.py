@@ -288,14 +288,14 @@ class HistoricalDataPreparer:
         DATA_HISTORICAL.mkdir(parents=True, exist_ok=True)
         DATA_REPORTS.mkdir(parents=True, exist_ok=True)
 
-        # Final column order (datetime_iran is used only internally)
+        # Final column order - clean & standard
         columns = [
             "series_id",
             "timestamp_ms",
             "value",
-            "year",
             "date",
             "time",
+            "year",
             "weekday",
             "weekday_index",
             "hour",
