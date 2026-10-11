@@ -55,10 +55,13 @@ Shad_Rubika_Traffic_Anomaly/
 ## Baseline key
 
 ```text
-series_id + year + month + weekday_index + slot_index
+series_id + weekday_index + slot_index
 ```
 
-Year and month are part of the key so different calendar periods stay separate.
+Year and month remain in the **historical** file for later use, but are **not**
+part of the baseline group key. A rolling window (default 120 days) limits how
+far back samples are taken, so enough same-weekday/same-slot points accumulate
+while old periods do not stay forever.
 
 ## How to run
 
