@@ -1,0 +1,65 @@
+from pathlib import Path
+from datetime import datetime, timezone, timedelta
+import logging
+
+# ------------------------------------------------------------
+# Paths
+# ------------------------------------------------------------
+ROOT_DIR = Path(__file__).resolve().parent.parent
+DATA_RAW = ROOT_DIR / "data" / "raw"
+DATA_HISTORICAL = ROOT_DIR / "data" / "historical"
+DATA_BASELINE = ROOT_DIR / "data" / "baseline"
+DATA_RESULTS = ROOT_DIR / "data" / "results"
+DATA_REPORTS = ROOT_DIR / "data" / "reports"
+LOGS_DIR = ROOT_DIR / "logs"
+CONFIG_DIR = ROOT_DIR / "config"
+
+# ------------------------------------------------------------
+# Constants
+# ------------------------------------------------------------
+SERIES_ID = "SHAD_RUBIKA_TRAFFIC"
+TIMEZONE_IRAN = timezone(timedelta(hours=3, minutes=30))
+
+WEEKDAY_MAP = {
+    5: 0,  # Saturday  → 0
+    6: 1,  # Sunday    → 1
+    0: 2,  # Monday    → 2
+    1: 3,  # Tuesday   → 3
+    2: 4,  # Wednesday → 4
+    3: 5,  # Thursday  → 5
+    4: 6,  # Friday    → 6
+}
+
+WEEKDAY_NAMES = {
+    0: "Saturday",
+    1: "Sunday",
+    2: "Monday",
+    3: "Tuesday",
+    4: "Wednesday",
+    5: "Thursday",
+    6: "Friday",
+}
+
+# ------------------------------------------------------------
+# Logging
+# ------------------------------------------------------------
+def setup_logger(name: str = "anomaly") -> logging.Logger:
+    LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    logger = logging.getLogger(name)
+    logger.setLevel(logging.INFO)
+
+    if not logger.handlers:
+        formatter = logging.Formatter(
+            "%(asctime)s | %(levelname)-7s | %(message)s",
+            datefmt="%Y-%m-%d %H:%M:%S"
+        )
+
+        ch = logging.StreamHandler()
+        ch.setFormatter(formatter)
+        logger.addHandler(ch)
+
+        fh = logging.FileHandler(LOGS_DIR / "app.log", encoding="utf-8")
+        fh.setFormatter(formatter)
+        logger.addHandler(fh)
+
+    return logger
