@@ -156,7 +156,7 @@ class HistoricalDataPreparer:
     # ------------------------------------------------------------------
     def stage4_filter_range(self) -> pd.DataFrame:
         """
-        Show available date range and ask user for start/end dates.
+        Show available date-time range and ask user for start/end dates.
         """
         logger.info("Stage 4 | Filtering date range...")
 
@@ -165,29 +165,34 @@ class HistoricalDataPreparer:
 
         df = self.df
 
+        # Full datetime range (date + time)
+        min_dt = df["datetime_iran"].min()
+        max_dt = df["datetime_iran"].max()
         min_date = df["date"].min()
         max_date = df["date"].max()
 
-        print("\n" + "=" * 60)
-        print("بازه موجود در داده تاریخی:")
-        print(f"  از تاریخ : {min_date}")
-        print(f"  تا تاریخ : {max_date}")
-        print("=" * 60)
+        print("\n" + "=" * 65)
+        print("Available data range in historical file:")
+        print(f"  From : {min_dt.strftime('%Y-%m-%d %H:%M:%S')}  ({min_date})")
+        print(f"  To   : {max_dt.strftime('%Y-%m-%d %H:%M:%S')}  ({max_date})")
+        print("=" * 65)
 
         while True:
-            start_input = input("تاریخ شروع را وارد کنید (YYYY-MM-DD) یا Enter برای همان ابتدا: ").strip()
-            end_input = input("تاریخ پایان را وارد کنید (YYYY-MM-DD) یا Enter برای همان انتها: ").strip()
+            start_input = input("Enter START date (YYYY-MM-DD) or press Enter for earliest: ").strip()
+            end_input   = input("Enter END   date (YYYY-MM-DD) or press Enter for latest  : ").strip()
 
             start_date = start_input if start_input else min_date
-            end_date = end_input if end_input else max_date
+            end_date   = end_input   if end_input   else max_date
 
             try:
-                # Validate format
                 pd.to_datetime(start_date)
                 pd.to_datetime(end_date)
+                if start_date > end_date:
+                    print("START date cannot be after END date. Please try again.")
+                    continue
                 break
             except Exception:
-                print("فرمت تاریخ اشتباه است. دوباره وارد کنید.")
+                print("Invalid date format. Please use YYYY-MM-DD.")
 
         # Filter (end date inclusive for the whole day)
         mask = (df["date"] >= start_date) & (df["date"] <= end_date)
