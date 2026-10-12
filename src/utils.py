@@ -54,11 +54,15 @@ def setup_logger(name: str = "anomaly") -> logging.Logger:
             datefmt="%Y-%m-%d %H:%M:%S"
         )
 
+        # Console: warnings/errors only (keep CLI clean)
         ch = logging.StreamHandler()
+        ch.setLevel(logging.WARNING)
         ch.setFormatter(formatter)
         logger.addHandler(ch)
 
+        # File: full INFO trail for audit
         fh = logging.FileHandler(LOGS_DIR / "app.log", encoding="utf-8")
+        fh.setLevel(logging.INFO)
         fh.setFormatter(formatter)
         logger.addHandler(fh)
 

@@ -39,6 +39,47 @@ def short_path(path: Path) -> str:
         return str(path)
 
 
+def _save_json_report(name: str, payload: dict) -> Path:
+    """
+    Write JSON report under data/reports/:
+      - {name}.json
+      - {name}_YYYYMMDD_HHMMSS.json
+    """
+    DATA_REPORTS.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    latest = DATA_REPORTS / f"{name}.json"
+    versioned = DATA_REPORTS / f"{name}_{ts}.json"
+
+    body = dict(payload)
+    body.setdefault(
+        "generated_at_utc",
+        datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    )
+    body["report_files"] = {
+        "latest": short_path(latest),
+        "versioned": short_path(versioned),
+    }
+
+    for target in (latest, versioned):
+        with open(target, "w", encoding="utf-8") as f:
+            json.dump(body, f, ensure_ascii=False, indent=2)
+
+    logger.info("Report saved: %s", short_path(latest))
+    logger.info("Report saved: %s", short_path(versioned))
+    return latest
+
+
+def _banner(text: str) -> None:
+    print()
+    print(dim("  " + "─" * 56))
+    print(title(f"  {text}"))
+    print(dim("  " + "─" * 56))
+
+
+def _kv(label: str, value) -> None:
+    print(f"  {label:<22}{value}")
+
+
 class HistoricalDataPreparer:
     """
     Professional pipeline for preparing historical traffic data.
@@ -378,11 +419,6 @@ class HistoricalDataPreparer:
         """
         Standalone report: time-grid anomalies + real gaps.
         """
-        print()
-        print("=" * 65)
-        print("  TIME ISSUES & GAPS ANALYSIS")
-        print("=" * 65)
-
         df = self.load_saved_historical()
         ts = df["timestamp_ms"].astype("int64")
         phase = self._discover_grid_phase(ts)
@@ -392,17 +428,12 @@ class HistoricalDataPreparer:
 
         off_grid = dist > 0  # any ms off exact grid
         off_grid_count = int(off_grid.sum())
-        # with seconds visible
-        seconds = (ts % 60000) // 1000  # second-of-minute roughly via ms - better use datetime
-        if "second" not in df.columns:
-            dt = pd.to_datetime(ts, unit="ms", utc=True).dt.tz_convert(TIMEZONE_IRAN)
-            sec = dt.dt.second.to_numpy()
-            minute = dt.dt.minute.to_numpy()
-        else:
-            sec = df["second"].to_numpy()
-            minute = df["minute"].to_numpy() if "minute" in df.columns else None
-
-        nonzero_sec = int((sec != 0).sum()) if sec is not None else 0
+        dt = pd.to_datetime(ts, unit="ms", utc=True).dt.tz_convert(TIMEZONE_IRAN)
+        sec = dt.dt.second.to_numpy()
+        # Points not on exact grid (ms offset > 0)
+        # Clock second != 0 is expected if grid phase is not on whole minute
+        nonzero_sec = int((sec != 0).sum())
+        off_grid_over_1s = int((dist > 1000).sum())
 
         # Interval stats
         deltas = ts.diff().dropna()
@@ -440,13 +471,15 @@ class HistoricalDataPreparer:
                     "offset_sec": round(dist[i] / 1000.0, 3),
                 })
 
-        print(f"  Rows                 : {len(df):,}")
-        print(f"  Dominant grid phase  : {phase} ms  (timestamp % 120000)")
-        print(f"  Median interval      : {median_delta} ms  ({median_delta/1000:.1f}s)")
-        print(f"  Off-grid timestamps  : {off_grid_count:,}")
-        print(f"  Non-zero seconds     : {nonzero_sec:,}")
-        print(f"  Real gaps            : {len(self.gaps)}")
-        print(f"  Missing points total : {sum(g['missing_points'] for g in self.gaps)}")
+        _banner("TIME ISSUES & GAPS")
+        _kv("Rows", f"{len(df):,}")
+        _kv("Grid phase", f"{phase} ms  (ts % 120000)")
+        _kv("Median interval", f"{median_delta} ms ({median_delta/1000:.1f}s)")
+        _kv("Off-grid points", f"{off_grid_count:,}")
+        _kv("Off-grid > 1s", f"{off_grid_over_1s:,}")
+        _kv("Clock sec != 0", f"{nonzero_sec:,}  (normal if phase not on :00)")
+        _kv("Real gaps", f"{len(self.gaps)}")
+        _kv("Missing points", f"{sum(g['missing_points'] for g in self.gaps)}")
 
         if samples:
             print("\n  Sample off-grid points (should be exact 2-min grid):")
@@ -470,6 +503,7 @@ class HistoricalDataPreparer:
             "series_id": self.series_id,
             "rows": int(len(df)),
             "off_grid_count": off_grid_count,
+            "off_grid_over_1s": off_grid_over_1s,
             "nonzero_seconds": nonzero_sec,
             "grid_phase_ms": int(phase),
             "median_interval_ms": int(median_delta),
