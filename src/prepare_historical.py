@@ -293,6 +293,230 @@ class HistoricalDataPreparer:
 
         return report
 
+
+    # ------------------------------------------------------------------
+    # Time-grid analysis & fix (exact 2-minute alignment)
+    # ------------------------------------------------------------------
+    def _discover_grid_phase(self, ts: pd.Series) -> int:
+        """
+        Most common residue of timestamp_ms mod 120000.
+        That residue is the phase of the dominant 2-minute grid.
+        """
+        phases = (ts.astype("int64") % EXPECTED_DELTA_MS).to_numpy()
+        # Mode via bincount (phase is 0..119999)
+        # For speed, round phase to nearest second first
+        phases_sec = (phases // 1000).astype(np.int64)
+        counts = np.bincount(phases_sec, minlength=120)
+        mode_sec = int(np.argmax(counts))
+        # Prefer exact ms mode within that second bucket
+        mask = phases_sec == mode_sec
+        if mask.any():
+            sub = phases[mask]
+            # median within dominant second is stable
+            return int(np.median(sub))
+        return mode_sec * 1000
+
+    def _rebuild_time_columns(self, df: pd.DataFrame) -> pd.DataFrame:
+        df = df.copy()
+        df["datetime_iran"] = (
+            pd.to_datetime(df["timestamp_ms"], unit="ms", utc=True)
+            .dt.tz_convert(TIMEZONE_IRAN)
+        )
+        df["year"] = df["datetime_iran"].dt.year
+        df["month"] = df["datetime_iran"].dt.month
+        df["date"] = df["datetime_iran"].dt.strftime("%Y-%m-%d")
+        df["time"] = df["datetime_iran"].dt.strftime("%H:%M")
+        df["hour"] = df["datetime_iran"].dt.hour
+        df["minute"] = df["datetime_iran"].dt.minute
+        df["second"] = df["datetime_iran"].dt.second
+        py_weekday = df["datetime_iran"].dt.weekday
+        df["weekday_index"] = py_weekday.map(WEEKDAY_MAP)
+        df["weekday"] = df["weekday_index"].map(WEEKDAY_NAMES)
+        df["slot_index"] = (df["hour"] * 60 + df["minute"]) // 2
+        df["series_id"] = self.series_id
+        df["is_valid"] = True
+        return df
+
+    def load_saved_historical(self) -> pd.DataFrame:
+        path = DATA_HISTORICAL / f"{self.series_id.lower()}_historical.parquet"
+        if not path.exists():
+            raise FileNotFoundError(
+                f"Historical file not found: {short_path(path)}\n"
+                "  Run option 1 (Prepare Historical Data) first."
+            )
+        df = pd.read_parquet(path)
+        df["timestamp_ms"] = pd.to_numeric(df["timestamp_ms"], errors="coerce")
+        df["value"] = pd.to_numeric(df["value"], errors="coerce")
+        df = df.dropna(subset=["timestamp_ms", "value"])
+        df = df.sort_values("timestamp_ms").reset_index(drop=True)
+        self.df = df
+        return df
+
+    def analyze_time_and_gaps(self) -> dict:
+        """
+        Standalone report: time-grid anomalies + real gaps.
+        """
+        print()
+        print("=" * 65)
+        print("  TIME ISSUES & GAPS ANALYSIS")
+        print("=" * 65)
+
+        df = self.load_saved_historical()
+        ts = df["timestamp_ms"].astype("int64")
+        phase = self._discover_grid_phase(ts)
+        offset_ms = ((ts - phase) % EXPECTED_DELTA_MS).to_numpy()
+        # distance to nearest grid point on this phase
+        dist = np.minimum(offset_ms, EXPECTED_DELTA_MS - offset_ms)
+
+        off_grid = dist > 0  # any ms off exact grid
+        off_grid_count = int(off_grid.sum())
+        # with seconds visible
+        seconds = (ts % 60000) // 1000  # second-of-minute roughly via ms - better use datetime
+        if "second" not in df.columns:
+            dt = pd.to_datetime(ts, unit="ms", utc=True).dt.tz_convert(TIMEZONE_IRAN)
+            sec = dt.dt.second.to_numpy()
+            minute = dt.dt.minute.to_numpy()
+        else:
+            sec = df["second"].to_numpy()
+            minute = df["minute"].to_numpy() if "minute" in df.columns else None
+
+        nonzero_sec = int((sec != 0).sum()) if sec is not None else 0
+
+        # Interval stats
+        deltas = ts.diff().dropna()
+        median_delta = int(deltas.median()) if len(deltas) else 0
+        # Real gaps
+        self.df = df
+        self.gaps = []
+        for i in range(1, len(df)):
+            missing_ms = int(ts.iloc[i] - ts.iloc[i - 1])
+            if missing_ms <= 0:
+                continue
+            missing_points = max(0, int(round(missing_ms / EXPECTED_DELTA_MS)) - 1)
+            if missing_points <= 0:
+                continue
+            prev, curr = df.iloc[i - 1], df.iloc[i]
+            self.gaps.append({
+                "from_time": f"{prev.get('date', '')} {prev.get('time', '')}",
+                "to_time": f"{curr.get('date', '')} {curr.get('time', '')}",
+                "missing_points": missing_points,
+                "gap_minutes": round(missing_ms / 60000, 1),
+                "gap_seconds_extra": int(missing_ms - (missing_points + 1) * EXPECTED_DELTA_MS),
+            })
+
+        # Sample off-grid rows (up to 15)
+        samples = []
+        if off_grid_count:
+            idx = np.where(off_grid)[0][:15]
+            for i in idx:
+                samples.append({
+                    "timestamp_ms": int(ts.iloc[i]),
+                    "time": str(df.iloc[i].get("time", "")),
+                    "date": str(df.iloc[i].get("date", "")),
+                    "second": int(sec[i]),
+                    "offset_ms": int(dist[i]),
+                    "offset_sec": round(dist[i] / 1000.0, 3),
+                })
+
+        print(f"  Rows                 : {len(df):,}")
+        print(f"  Dominant grid phase  : {phase} ms  (timestamp % 120000)")
+        print(f"  Median interval      : {median_delta} ms  ({median_delta/1000:.1f}s)")
+        print(f"  Off-grid timestamps  : {off_grid_count:,}")
+        print(f"  Non-zero seconds     : {nonzero_sec:,}")
+        print(f"  Real gaps            : {len(self.gaps)}")
+        print(f"  Missing points total : {sum(g['missing_points'] for g in self.gaps)}")
+
+        if samples:
+            print("\n  Sample off-grid points (should be exact 2-min grid):")
+            for i, s in enumerate(samples, 1):
+                print(
+                    f"    {i:2d}. {s['date']} {s['time']}  "
+                    f"sec={s['second']:02d}  "
+                    f"offset={s['offset_sec']}s ({s['offset_ms']} ms)"
+                )
+
+        if self.gaps:
+            print("\n  Real gaps:")
+            for i, g in enumerate(self.gaps, 1):
+                print(
+                    f"    {i:2d}. {g['from_time']} --> {g['to_time']}  "
+                    f"({g['missing_points']} missing, {g['gap_minutes']} min)"
+                )
+
+        print("=" * 65)
+        print("  Next: option 3 = fix time anomalies | option 4 = fill gaps")
+        print("=" * 65)
+
+        return {
+            "off_grid_count": off_grid_count,
+            "nonzero_seconds": nonzero_sec,
+            "grid_phase_ms": phase,
+            "gaps": self.gaps,
+            "samples": samples,
+        }
+
+    def fix_time_anomalies(self) -> pd.DataFrame:
+        """
+        Snap every timestamp to the dominant 2-minute grid phase.
+        Recalculate all time features. Drop duplicate timestamps (keep last).
+        """
+        print()
+        print("=" * 65)
+        print("  FIX TIME ANOMALIES  (snap to 2-minute grid)")
+        print("=" * 65)
+
+        df = self.load_saved_historical()
+        ts = df["timestamp_ms"].astype("int64").to_numpy()
+        phase = self._discover_grid_phase(df["timestamp_ms"])
+
+        # Snap to nearest grid point with this phase
+        # n = round((ts - phase) / 120000); snapped = phase + n * 120000
+        n = np.rint((ts - phase) / EXPECTED_DELTA_MS).astype(np.int64)
+        snapped = phase + n * EXPECTED_DELTA_MS
+
+        offset_before = np.abs(ts - snapped)
+        changed = int((offset_before > 0).sum())
+        max_abs_offset = int(offset_before.max()) if len(offset_before) else 0
+
+        df = df.copy()
+        df["timestamp_ms"] = snapped.astype(np.int64)
+        before = len(df)
+        df = df.drop_duplicates(subset=["timestamp_ms"], keep="last")
+        removed_dup = before - len(df)
+        df = df.sort_values("timestamp_ms").reset_index(drop=True)
+
+        df = self._rebuild_time_columns(df)
+        self.df = df
+
+        # Save
+        DATA_HISTORICAL.mkdir(parents=True, exist_ok=True)
+        out_cols = [
+            "series_id", "timestamp_ms", "value",
+            "date", "time", "year", "month",
+            "weekday", "weekday_index", "hour", "minute",
+            "slot_index", "is_valid",
+        ]
+        # keep only existing
+        out_cols = [c for c in out_cols if c in df.columns]
+        out = df[out_cols].copy()
+        parquet_path = DATA_HISTORICAL / f"{self.series_id.lower()}_historical.parquet"
+        csv_path = DATA_HISTORICAL / f"{self.series_id.lower()}_historical.csv"
+        out.to_parquet(parquet_path, index=False)
+        out.to_csv(csv_path, index=False)
+
+        print(f"  Grid phase           : {phase} ms")
+        print(f"  Timestamps adjusted  : {changed:,}")
+        print(f"  Max |offset| fixed   : {max_abs_offset} ms ({max_abs_offset/1000:.3f}s)")
+        print(f"  Duplicates removed   : {removed_dup:,}")
+        print(f"  Rows after fix       : {len(out):,}")
+        print(f"  Saved                : {short_path(parquet_path)}")
+        print("=" * 65)
+        print("  Re-run option 2 to verify. Then option 4 for gaps if needed.")
+        print("=" * 65)
+
+        logger.info(f"Time fix: adjusted={changed}, max_offset_ms={max_abs_offset}, dups={removed_dup}")
+        return out
+
     # ------------------------------------------------------------------
     # Stage 6: Save Final Historical File
     # ------------------------------------------------------------------

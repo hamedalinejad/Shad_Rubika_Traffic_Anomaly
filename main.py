@@ -29,24 +29,26 @@ def print_header():
 def menu():
     print_header()
     print(f"  {info('1.')} Prepare Historical Data")
-    print(f"  {info('2.')} Fix / Fill Missing Gaps")
-    print(f"  {info('3.')} Build Baseline")
-    print(f"  {info('4.')} Run Detection on New Data")
-    print(f"  {info('5.')} Exit")
+    print(f"  {info('2.')} Detect Time Issues & Gaps")
+    print(f"  {info('3.')} Fix Time Anomalies (2-min grid)")
+    print(f"  {info('4.')} Fill Missing Gaps")
+    print(f"  {info('5.')} Build Baseline")
+    print(f"  {info('6.')} Run Detection on New Data")
+    print(f"  {info('7.')} Exit")
     print(dim("  " + "-" * 55))
     return input("  Select option: ").strip()
 
 
 def run_prepare_historical():
     print()
-    print(title("  [1] Historical Data Preparation"))
+    print(title("  [1] Prepare Historical Data"))
     print(dim("  Raw folder: data/raw/"))
     print()
 
     csv_files = list(DATA_RAW.glob("*.csv"))
     if not csv_files:
         print(err("  ERROR: No CSV files found in data/raw/"))
-        print(dim("  Copy your historical CSV files into data/raw/ and try again."))
+        print(dim("  Copy CSV files into data/raw/ and try again."))
         return
 
     print(ok(f"  Found {len(csv_files)} CSV file(s). Starting..."))
@@ -56,19 +58,41 @@ def run_prepare_historical():
     try:
         output = preparer.run_full_pipeline()
         print()
-        print(ok("  Preparation completed successfully."))
+        print(ok("  Preparation completed."))
         print(dim(f"  Output: {output.name}"))
+        print(dim("  Next: option 2 to inspect time issues & gaps."))
     except Exception as e:
         logger.exception("Error during historical data preparation")
         print(err(f"  Error: {e}"))
 
 
+def run_detect_time_gaps():
+    print()
+    print(title("  [2] Detect Time Issues & Gaps"))
+    preparer = HistoricalDataPreparer()
+    try:
+        preparer.analyze_time_and_gaps()
+    except Exception as e:
+        logger.exception("Error during time/gap analysis")
+        print(err(f"  Error: {e}"))
+
+
+def run_fix_time():
+    print()
+    print(title("  [3] Fix Time Anomalies"))
+    print(dim("  Snap timestamps to dominant exact 2-minute grid"))
+    preparer = HistoricalDataPreparer()
+    try:
+        preparer.fix_time_anomalies()
+    except Exception as e:
+        logger.exception("Error during time fix")
+        print(err(f"  Error: {e}"))
+
+
 def run_fill_gaps():
     print()
-    print(title("  [2] Fix / Fill Missing Gaps"))
-    print(dim("  Method: Linear interpolation (recommended)"))
-    print()
-
+    print(title("  [4] Fill Missing Gaps"))
+    print(dim("  Method: linear interpolation on 2-minute grid"))
     preparer = HistoricalDataPreparer()
     try:
         preparer.fill_gaps(method="linear")
@@ -93,13 +117,17 @@ def main():
         if choice == "1":
             run_prepare_historical()
         elif choice == "2":
-            run_fill_gaps()
+            run_detect_time_gaps()
         elif choice == "3":
-            run_build_baseline()
+            run_fix_time()
         elif choice == "4":
+            run_fill_gaps()
+        elif choice == "5":
+            run_build_baseline()
+        elif choice == "6":
             print()
             print(warn("  [Run Detection] - Next phase (not implemented yet)"))
-        elif choice == "5":
+        elif choice == "7":
             print()
             print(dim("  Exiting..."))
             break
