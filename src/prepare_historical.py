@@ -12,6 +12,7 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
+from src.colors import title, dim, ok, warn, info
 from src.utils import (
     DATA_RAW,
     DATA_HISTORICAL,
@@ -234,11 +235,21 @@ class HistoricalDataPreparer:
                 "gap_minutes": round(missing_ms / 60000, 1),
             })
 
-        # Date coverage
+        # Date coverage: full day = 720 points (24h * 30 per hour)
         date_counts = df.groupby("date").size()
         days_present = len(date_counts)
         expected_per_day = 720
-        incomplete_days = int((date_counts < expected_per_day * 0.95).sum())
+        threshold = int(expected_per_day * 0.95)  # 684
+        incomplete = date_counts[date_counts < threshold].sort_index()
+        incomplete_days = int(len(incomplete))
+        incomplete_list = [
+            {
+                "date": str(d),
+                "points": int(c),
+                "missing_vs_full": expected_per_day - int(c),
+            }
+            for d, c in incomplete.items()
+        ]
         total_missing_points = sum(g["missing_points"] for g in self.gaps)
 
         report = {
@@ -252,6 +263,9 @@ class HistoricalDataPreparer:
             "timing_jitter_intervals": jitter_over_2min,
             "days_present": days_present,
             "incomplete_days": incomplete_days,
+            "incomplete_day_details": incomplete_list,
+            "expected_points_per_day": expected_per_day,
+            "incomplete_threshold": threshold,
             "date_min": str(df["date"].min()),
             "date_max": str(df["date"].max()),
             "status": "PASS" if null_ts == 0 and null_val == 0 else "WARNING",
@@ -263,33 +277,40 @@ class HistoricalDataPreparer:
         df["is_valid"] = True
         self.df = df
 
-        # --- Clear quality report ---
-        print("\n" + "-" * 65)
-        print("DATA QUALITY SUMMARY")
-        print("-" * 65)
-        print(f"  Total rows              : {total_rows:,}")
-        print(f"  Real gaps (missing pts) : {len(self.gaps)}")
-        print(f"  Total missing points    : {total_missing_points}")
-        print(f"  Timing jitter only      : {jitter_over_2min}  (no point missing)")
-        print(f"  Incomplete days         : {incomplete_days}")
-        print(f"  Status                  : {report['status']}")
+        print()
+        print(dim("  " + "─" * 56))
+        print(title("  DATA QUALITY"))
+        print(dim("  " + "─" * 56))
+        print(f"  Rows            : {total_rows:,}")
+        print(f"  Real gaps       : {len(self.gaps)}  (missing points: {total_missing_points})")
+        print(f"  Timing jitter   : {jitter_over_2min}  (no point missing)")
+        print(f"  Incomplete days : {incomplete_days}  (< {threshold}/720 points)")
+        print(f"  Status          : {report['status']}")
+
+        if incomplete_list:
+            print()
+            print(title("  Incomplete day detail"))
+            for item in incomplete_list:
+                print(
+                    f"    {item['date']}  →  {item['points']}/720 points  "
+                    f"({item['missing_vs_full']} short of full day)"
+                )
 
         if self.gaps:
-            print("\n  Real gaps (at least 1 missing point):")
+            print()
+            print(title("  Real gaps"))
             for i, g in enumerate(self.gaps, 1):
                 print(
-                    f"    {i:2d}. {g['from_time']}  -->  {g['to_time']}   "
+                    f"    {i}. {g['from_time']} → {g['to_time']}  "
                     f"({g['missing_points']} missing, {g['gap_minutes']} min)"
                 )
-        else:
-            print("\n  No real gaps detected.")
-        print("-" * 65)
+        print(dim("  " + "─" * 56))
 
-        logger.info(f"  Quality Status: {report['status']}")
-        logger.info(f"  Total rows     : {total_rows:,}")
-        logger.info(f"  Real gaps      : {len(self.gaps)}")
-        logger.info(f"  Missing points : {total_missing_points}")
-        logger.info(f"  Incomplete days: {incomplete_days}")
+        logger.info(
+            f"Quality status={report['status']} rows={total_rows} "
+            f"gaps={len(self.gaps)} missing_pts={total_missing_points} "
+            f"incomplete_days={incomplete_days}"
+        )
 
         return report
 
