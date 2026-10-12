@@ -1,1 +1,7 @@
 data/raw/shad-trafic-merged.csv
+data/historical/shad_rubika_traffic_historical.csv
+data/historical/shad_rubika_traffic_historical.parquet
+data/reports/historical_quality_report.json
+logs/app.log
+logs/app.log
+logs/app.log
