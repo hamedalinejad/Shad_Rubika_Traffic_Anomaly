@@ -202,17 +202,28 @@ class HistoricalDataPreparer:
         null_val = int(df["value"].isna().sum())
         duplicates = int(df.duplicated(subset=["timestamp_ms"]).sum())
 
-        # --- Detect gaps in detail ---
+        # --- Detect real gaps (at least one missing 2-min point) ---
+        # Slight jitter above 120s (e.g. 2.1–2.5 min) is NOT a missing point.
+        # missing_points = max(0, round(delta / 120s) - 1)
         deltas = df["timestamp_ms"].diff()
-        gap_mask = deltas > EXPECTED_DELTA_MS
-        gap_indices = df.index[gap_mask].tolist()
-
         self.gaps = []
-        for idx in gap_indices:
+        jitter_over_2min = 0
+
+        for idx in df.index[1:]:
             prev_row = df.loc[idx - 1]
             curr_row = df.loc[idx]
             missing_ms = int(curr_row["timestamp_ms"] - prev_row["timestamp_ms"])
-            missing_points = (missing_ms // EXPECTED_DELTA_MS) - 1
+            if missing_ms <= 0:
+                continue
+
+            steps = missing_ms / EXPECTED_DELTA_MS
+            missing_points = max(0, int(round(steps)) - 1)
+
+            if missing_points <= 0:
+                # Consecutive samples; interval only slightly irregular
+                if missing_ms > EXPECTED_DELTA_MS:
+                    jitter_over_2min += 1
+                continue
 
             self.gaps.append({
                 "from_ts": int(prev_row["timestamp_ms"]),
@@ -228,6 +239,7 @@ class HistoricalDataPreparer:
         days_present = len(date_counts)
         expected_per_day = 720
         incomplete_days = int((date_counts < expected_per_day * 0.95).sum())
+        total_missing_points = sum(g["missing_points"] for g in self.gaps)
 
         report = {
             "series_id": self.series_id,
@@ -236,7 +248,8 @@ class HistoricalDataPreparer:
             "null_value": null_val,
             "duplicate_timestamps": duplicates,
             "missing_gaps_count": len(self.gaps),
-            "total_missing_points": sum(g["missing_points"] for g in self.gaps),
+            "total_missing_points": total_missing_points,
+            "timing_jitter_intervals": jitter_over_2min,
             "days_present": days_present,
             "incomplete_days": incomplete_days,
             "date_min": str(df["date"].min()),
@@ -250,28 +263,32 @@ class HistoricalDataPreparer:
         df["is_valid"] = True
         self.df = df
 
-        # --- User-friendly gap report ---
+        # --- Clear quality report ---
         print("\n" + "-" * 65)
         print("DATA QUALITY SUMMARY")
         print("-" * 65)
-        print(f"  Total rows          : {total_rows:,}")
-        print(f"  Missing gaps found  : {len(self.gaps)}")
-        print(f"  Total missing points: {report['total_missing_points']}")
-        print(f"  Incomplete days     : {incomplete_days}")
-        print(f"  Status              : {report['status']}")
+        print(f"  Total rows              : {total_rows:,}")
+        print(f"  Real gaps (missing pts) : {len(self.gaps)}")
+        print(f"  Total missing points    : {total_missing_points}")
+        print(f"  Timing jitter only      : {jitter_over_2min}  (no point missing)")
+        print(f"  Incomplete days         : {incomplete_days}")
+        print(f"  Status                  : {report['status']}")
 
         if self.gaps:
-            print("\n  Detected gaps:")
+            print("\n  Real gaps (at least 1 missing point):")
             for i, g in enumerate(self.gaps, 1):
-                print(f"    {i:2d}. {g['from_time']}  -->  {g['to_time']}   "
-                      f"({g['missing_points']} missing points, {g['gap_minutes']} min)")
+                print(
+                    f"    {i:2d}. {g['from_time']}  -->  {g['to_time']}   "
+                    f"({g['missing_points']} missing, {g['gap_minutes']} min)"
+                )
         else:
-            print("\n  No gaps detected.")
+            print("\n  No real gaps detected.")
         print("-" * 65)
 
         logger.info(f"  Quality Status: {report['status']}")
         logger.info(f"  Total rows     : {total_rows:,}")
-        logger.info(f"  Missing gaps   : {len(self.gaps)}")
+        logger.info(f"  Real gaps      : {len(self.gaps)}")
+        logger.info(f"  Missing points : {total_missing_points}")
         logger.info(f"  Incomplete days: {incomplete_days}")
 
         return report
