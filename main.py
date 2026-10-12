@@ -32,9 +32,10 @@ def menu():
     print(f"  {info('2.')} Detect Time Issues & Gaps")
     print(f"  {info('3.')} Fix Time Anomalies (2-min grid)")
     print(f"  {info('4.')} Fill Missing Gaps")
-    print(f"  {info('5.')} Build Baseline")
-    print(f"  {info('6.')} Run Detection on New Data")
-    print(f"  {info('7.')} Exit")
+    print(f"  {info('5.')} Validate Historical (pre-baseline)")
+    print(f"  {info('6.')} Build Baseline")
+    print(f"  {info('7.')} Run Detection on New Data")
+    print(f"  {info('8.')} Exit")
     print(dim("  " + "-" * 55))
     return input("  Select option: ").strip()
 
@@ -60,7 +61,8 @@ def run_prepare_historical():
         print()
         print(ok("  Preparation completed."))
         print(dim(f"  Output: {output.name}"))
-        print(dim("  Next: option 2 to inspect time issues & gaps."))
+        print(dim("  Report: data/reports/historical_quality_report.json"))
+        print(dim("  Next: option 2"))
     except Exception as e:
         logger.exception("Error during historical data preparation")
         print(err(f"  Error: {e}"))
@@ -101,6 +103,17 @@ def run_fill_gaps():
         print(err(f"  Error: {e}"))
 
 
+def run_validate_historical():
+    print()
+    print(title("  [5] Validate Historical (pre-baseline)"))
+    preparer = HistoricalDataPreparer()
+    try:
+        preparer.validate_for_baseline()
+    except Exception as e:
+        logger.exception("Error during historical validation")
+        print(err(f"  Error: {e}"))
+
+
 def run_build_baseline():
     builder = BaselineBuilder()
     try:
@@ -123,11 +136,13 @@ def main():
         elif choice == "4":
             run_fill_gaps()
         elif choice == "5":
-            run_build_baseline()
+            run_validate_historical()
         elif choice == "6":
+            run_build_baseline()
+        elif choice == "7":
             print()
             print(warn("  [Run Detection] - Next phase (not implemented yet)"))
-        elif choice == "7":
+        elif choice == "8":
             print()
             print(dim("  Exiting..."))
             break

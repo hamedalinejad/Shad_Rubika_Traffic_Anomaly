@@ -6,6 +6,7 @@ Stages 1 to 6 + Gap Filling - Professional Implementation
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -464,17 +465,27 @@ class HistoricalDataPreparer:
                     f"({g['missing_points']} missing, {g['gap_minutes']} min)"
                 )
 
-        print("=" * 65)
-        print("  Next: option 3 = fix time anomalies | option 4 = fill gaps")
-        print("=" * 65)
-
-        return {
+        report = {
+            "report_type": "time_issues_and_gaps",
+            "series_id": self.series_id,
+            "rows": int(len(df)),
             "off_grid_count": off_grid_count,
             "nonzero_seconds": nonzero_sec,
-            "grid_phase_ms": phase,
+            "grid_phase_ms": int(phase),
+            "median_interval_ms": int(median_delta),
+            "real_gaps_count": len(self.gaps),
+            "total_missing_points": int(sum(g["missing_points"] for g in self.gaps)),
             "gaps": self.gaps,
-            "samples": samples,
+            "off_grid_samples": samples,
         }
+        report_path = _save_json_report("time_issues_and_gaps_report", report)
+
+        print("=" * 65)
+        print(f"  Report: {short_path(report_path)}")
+        print("  Next: option 3 = fix time | option 4 = fill gaps")
+        print("=" * 65)
+
+        return report
 
     def fix_time_anomalies(self) -> pd.DataFrame:
         """
@@ -525,17 +536,36 @@ class HistoricalDataPreparer:
         out.to_parquet(parquet_path, index=False)
         out.to_csv(csv_path, index=False)
 
+        report = {
+            "report_type": "fix_time_anomalies",
+            "series_id": self.series_id,
+            "grid_phase_ms": int(phase),
+            "timestamps_adjusted": int(changed),
+            "max_abs_offset_ms": int(max_abs_offset),
+            "duplicates_removed": int(removed_dup),
+            "rows_after_fix": int(len(out)),
+            "files": {
+                "parquet": short_path(parquet_path),
+                "csv": short_path(csv_path),
+            },
+        }
+        report_path = _save_json_report("fix_time_anomalies_report", report)
+
         print(f"  Grid phase           : {phase} ms")
         print(f"  Timestamps adjusted  : {changed:,}")
         print(f"  Max |offset| fixed   : {max_abs_offset} ms ({max_abs_offset/1000:.3f}s)")
         print(f"  Duplicates removed   : {removed_dup:,}")
         print(f"  Rows after fix       : {len(out):,}")
         print(f"  Saved                : {short_path(parquet_path)}")
+        print(f"  Report               : {short_path(report_path)}")
         print("=" * 65)
         print("  Re-run option 2 to verify. Then option 4 for gaps if needed.")
         print("=" * 65)
 
-        logger.info(f"Time fix: adjusted={changed}, max_offset_ms={max_abs_offset}, dups={removed_dup}")
+        logger.info(
+            f"Time fix: adjusted={changed}, max_offset_ms={max_abs_offset}, "
+            f"dups={removed_dup}, report={short_path(report_path)}"
+        )
         return out
 
     # ------------------------------------------------------------------
@@ -629,7 +659,21 @@ class HistoricalDataPreparer:
         logger.info(f"  Missing points     : {missing_before:,}")
 
         if missing_before == 0:
-            print("\nNo missing points found. Nothing to fill.")
+            report = {
+                "report_type": "fill_gaps",
+                "series_id": self.series_id,
+                "method": method,
+                "rows_before": int(original_count),
+                "rows_after": int(original_count),
+                "points_filled": 0,
+                "missing_before": 0,
+                "message": "No missing points found",
+            }
+            report_path = _save_json_report("fill_gaps_report", report)
+            print()
+            print("  No missing points found. Nothing to fill.")
+            print(f"  Report: {short_path(report_path)}")
+            logger.info(f"Gap fill: nothing to fill, report={short_path(report_path)}")
             return df
 
         # Interpolate value
@@ -675,23 +719,202 @@ class HistoricalDataPreparer:
         result.to_csv(csv_path, index=False)
 
         filled = len(result) - original_count
-        print("\n" + "-" * 65)
-        print("GAP FILLING COMPLETED")
-        print("-" * 65)
+
+        report = {
+            "report_type": "fill_gaps",
+            "series_id": self.series_id,
+            "method": method,
+            "rows_before": int(original_count),
+            "rows_after": int(len(result)),
+            "points_filled": int(filled),
+            "missing_before": int(missing_before),
+            "files": {
+                "parquet": short_path(hist_path),
+                "csv": short_path(csv_path),
+            },
+        }
+        report_path = _save_json_report("fill_gaps_report", report)
+
+        print()
+        print("=" * 65)
+        print("  GAP FILLING COMPLETED")
+        print("=" * 65)
         print(f"  Method used        : {method}")
-        print(f"  Original rows      : {original_count:,}")
-        print(f"  Rows after fill    : {len(result):,}")
+        print(f"  Rows before        : {original_count:,}")
+        print(f"  Rows after         : {len(result):,}")
         print(f"  Points filled      : {filled:,}")
         print(f"  Saved              : {short_path(hist_path)}")
-        print("-" * 65)
+        print(f"  Report             : {short_path(report_path)}")
+        print("=" * 65)
+        print("  Next: option 5 = validate historical before baseline")
+        print("=" * 65)
 
-        logger.info(f"  Filled {filled:,} points using '{method}'")
+        logger.info(
+            f"Gap fill method={method} before={original_count} after={len(result)} "
+            f"filled={filled} report={short_path(report_path)}"
+        )
         self.df = result
         return result
 
     # ------------------------------------------------------------------
     # Full Pipeline
     # ------------------------------------------------------------------
+
+    # ------------------------------------------------------------------
+    # Validate historical file before baseline
+    # ------------------------------------------------------------------
+    def validate_for_baseline(self) -> dict:
+        """
+        Deep checks on historical file. READY only if all critical checks pass.
+        """
+        print()
+        print("=" * 65)
+        print("  VALIDATE HISTORICAL (pre-baseline)")
+        print("=" * 65)
+
+        df = self.load_saved_historical()
+        checks = []
+
+        def add(name: str, ok: bool, detail: str, critical: bool = True):
+            checks.append({
+                "name": name,
+                "ok": bool(ok),
+                "detail": detail,
+                "critical": bool(critical),
+            })
+
+        # Required columns
+        required = [
+            "series_id", "timestamp_ms", "value",
+            "date", "time", "year", "month",
+            "weekday", "weekday_index", "hour", "minute",
+            "slot_index",
+        ]
+        missing_cols = [c for c in required if c not in df.columns]
+        add("required_columns", len(missing_cols) == 0,
+            "ok" if not missing_cols else f"missing: {missing_cols}")
+
+        # Nulls
+        null_ts = int(df["timestamp_ms"].isna().sum()) if "timestamp_ms" in df.columns else -1
+        null_val = int(df["value"].isna().sum()) if "value" in df.columns else -1
+        add("no_null_timestamps", null_ts == 0, f"null timestamps={null_ts}")
+        add("no_null_values", null_val == 0, f"null values={null_val}")
+
+        # Sorted + unique
+        ts = df["timestamp_ms"].astype("int64")
+        is_sorted = bool(ts.is_monotonic_increasing)
+        dup = int(ts.duplicated().sum())
+        add("timestamps_sorted", is_sorted, "monotonic increasing" if is_sorted else "NOT sorted")
+        add("no_duplicate_timestamps", dup == 0, f"duplicates={dup}")
+
+        # Grid alignment
+        phase = self._discover_grid_phase(ts)
+        offset_ms = ((ts.to_numpy() - phase) % EXPECTED_DELTA_MS)
+        dist = np.minimum(offset_ms, EXPECTED_DELTA_MS - offset_ms)
+        off_grid = int((dist > 0).sum())
+        add("exact_2min_grid", off_grid == 0,
+            f"off_grid={off_grid}, phase_ms={phase}")
+
+        # Real gaps
+        gaps = []
+        for i in range(1, len(df)):
+            missing_ms = int(ts.iloc[i] - ts.iloc[i - 1])
+            if missing_ms <= 0:
+                continue
+            mp = max(0, int(round(missing_ms / EXPECTED_DELTA_MS)) - 1)
+            if mp <= 0:
+                continue
+            gaps.append({
+                "from_time": f"{df.iloc[i-1].get('date','')} {df.iloc[i-1].get('time','')}",
+                "to_time": f"{df.iloc[i].get('date','')} {df.iloc[i].get('time','')}",
+                "missing_points": mp,
+                "gap_minutes": round(missing_ms / 60000, 1),
+            })
+        total_missing = sum(g["missing_points"] for g in gaps)
+        add("no_real_gaps", len(gaps) == 0,
+            f"gaps={len(gaps)}, missing_points={total_missing}",
+            critical=False)
+
+        # Ranges
+        bad_slot = int((~df["slot_index"].between(0, 719)).sum()) if "slot_index" in df.columns else -1
+        bad_wd = int((~df["weekday_index"].between(0, 6)).sum()) if "weekday_index" in df.columns else -1
+        bad_month = int((~df["month"].between(1, 12)).sum()) if "month" in df.columns else -1
+        add("slot_index_range", bad_slot == 0, f"invalid_slots={bad_slot}")
+        add("weekday_index_range", bad_wd == 0, f"invalid_weekday={bad_wd}")
+        add("month_range", bad_month == 0, f"invalid_month={bad_month}")
+
+        # Incomplete days (informational)
+        date_counts = df.groupby("date").size() if "date" in df.columns else pd.Series(dtype=int)
+        threshold = 684
+        incomplete = date_counts[date_counts < threshold].sort_index()
+        incomplete_list = [
+            {"date": str(d), "points": int(c), "missing_vs_full": 720 - int(c)}
+            for d, c in incomplete.items()
+        ]
+        add("incomplete_days_info", True,
+            f"count={len(incomplete_list)} (info only; may remain after edge trim)",
+            critical=False)
+
+        critical_ok = all(c["ok"] for c in checks if c["critical"])
+        ready = critical_ok  # gaps optional for baseline; warn if gaps remain
+
+        status = "READY_FOR_BASELINE" if ready and len(gaps) == 0 else (
+            "READY_WITH_WARNINGS" if ready else "NOT_READY"
+        )
+
+        print(f"  Rows              : {len(df):,}")
+        print(f"  Date range        : {df['date'].min() if 'date' in df.columns else 'n/a'} → "
+              f"{df['date'].max() if 'date' in df.columns else 'n/a'}")
+        print("-" * 65)
+        for c in checks:
+            mark = "OK  " if c["ok"] else "FAIL"
+            level = "CRIT" if c["critical"] else "INFO"
+            print(f"  [{mark}] [{level}] {c['name']}: {c['detail']}")
+
+        if gaps:
+            print("-" * 65)
+            print("  Remaining real gaps:")
+            for i, g in enumerate(gaps[:20], 1):
+                print(f"    {i}. {g['from_time']} → {g['to_time']} "
+                      f"({g['missing_points']} missing, {g['gap_minutes']} min)")
+
+        if incomplete_list:
+            print("-" * 65)
+            print("  Incomplete days (<684/720 points):")
+            for item in incomplete_list[:15]:
+                print(f"    {item['date']}: {item['points']}/720 "
+                      f"({item['missing_vs_full']} short)")
+
+        print("=" * 65)
+        print(f"  STATUS: {status}")
+        if status == "READY_FOR_BASELINE":
+            print("  Historical file is ready. You can run Build Baseline.")
+        elif status == "READY_WITH_WARNINGS":
+            print("  Critical checks passed, but warnings remain (gaps/incomplete days).")
+            print("  Prefer option 4 (fill gaps) before baseline when possible.")
+        else:
+            print("  Not ready. Fix FAIL items (options 3/4) then validate again.")
+        print("=" * 65)
+
+        report = {
+            "report_type": "validate_historical",
+            "series_id": self.series_id,
+            "status": status,
+            "rows": int(len(df)),
+            "date_min": str(df["date"].min()) if "date" in df.columns else None,
+            "date_max": str(df["date"].max()) if "date" in df.columns else None,
+            "checks": checks,
+            "remaining_gaps": gaps,
+            "incomplete_days": incomplete_list,
+            "grid_phase_ms": int(phase),
+            "off_grid_count": off_grid,
+        }
+        report_path = _save_json_report("validate_historical_report", report)
+        print(f"  Report: {short_path(report_path)}")
+
+        logger.info(f"Validate historical status={status} report={short_path(report_path)}")
+        return report
+
     def run_full_pipeline(self, input_files: list[Path] | None = None) -> Path:
         self.stage1_load_and_clean(input_files)
         self.stage2_convert_time()
