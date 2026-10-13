@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT))
 from src.prepare_historical import HistoricalDataPreparer
 from src.baseline import BaselineBuilder
 from src.baseline_smooth import SmoothBaselineBuilder
-from src.detect import QuickDetector, SmoothQuickDetector
+from src.detect import QuickDetector, SmoothQuickDetector, NeighborhoodQuickDetector
 from src.utils import setup_logger, DATA_RAW
 from src.colors import C, info, ok, warn, err, title, dim
 
@@ -39,7 +39,8 @@ def menu():
     print(f"  {info('7.')} Quick Test (raw)")
     print(f"  {info('8.')} Build Baseline smooth-5 [TEST]")
     print(f"  {info('9.')} Quick Test smooth-5 [TEST]")
-    print(f"  {info('10.')} Exit")
+    print(f"  {info('10.')} Quick Test raw ±3 slots [TEST]")
+    print(f"  {info('11.')} Exit")
     print(dim("  " + "-" * 55))
     return input("  Select option: ").strip()
 
@@ -151,6 +152,15 @@ def main():
                 logger.exception("Error during smooth-5 quick test")
                 print(err(f"  Error: {e}"))
         elif choice == "10":
+            try:
+                n_raw = input("  How many last points? [Enter=30]: ").strip()
+                n = int(n_raw) if n_raw else 30
+                n = max(1, min(n, 500))
+                NeighborhoodQuickDetector().run_neighborhood_test(n=n, radius=3)
+            except Exception as e:
+                logger.exception("Error during neighborhood quick test")
+                print(err(f"  Error: {e}"))
+        elif choice == "11":
             print()
             print(dim("  Exiting..."))
             break

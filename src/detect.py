@@ -387,3 +387,117 @@ class SmoothQuickDetector(QuickDetector):
         print(dim("  " + "─" * 70))
         print(dim("  Compare with option 7 (raw). This path is TEST ONLY."))
         print()
+
+
+class NeighborhoodQuickDetector(QuickDetector):
+    """
+    Raw baseline test with ±N slot temporal neighborhood.
+    For each center point, score itself and neighbors (actual points)
+    against their own slot baselines. Report persistence.
+    TEST ONLY.
+    """
+
+    def run_neighborhood_test(self, n: int = 30, radius: int = 3) -> None:
+        print()
+        print(title(f"  QUICK TEST (raw ±{radius} slots)  [TEST ONLY]"))
+        print(dim("  Each point scored with neighbors against raw baseline"))
+        print(dim(f"  Window: center ±{radius}  =>  {2*radius+1} slots"))
+        print(dim("  L1 mid +15/-20 | L2 z>=2.5 | confirm if >=2 methods or neighbors agree"))
+        print()
+
+        self.load_baseline()
+        # Need extra points on both sides for neighborhood
+        path = DATA_HISTORICAL / f"{self.series_id.lower()}_historical.parquet"
+        if not path.exists():
+            raise FileNotFoundError(f"Historical not found: {short_path(path)}")
+        full = pd.read_parquet(path).sort_values("timestamp_ms").reset_index(drop=True)
+        if len(full) < n:
+            n = len(full)
+        # indices of last n points
+        start = len(full) - n
+        # expand fetch for neighbors
+        lo = max(0, start - radius)
+        hi = len(full)
+        window = full.iloc[lo:hi].reset_index(drop=True)
+        # map original index in full -> position in window
+        # center positions in window corresponding to last n
+        centers = list(range(start - lo, len(window)))
+
+        print(dim("  " + "─" * 82))
+        print(
+            f"  {'TIME':<6} {'DEV%':>6} {'L1':>4} {'L2':>4} "
+            f"{'N_L1':>4} {'N_L2':>4} {'WIN':>5}  NOTE"
+        )
+        print(dim("  " + "─" * 82))
+
+        for ci in centers:
+            row = window.iloc[ci]
+            ref = self._ref(row)
+            if ref is None:
+                print(f"  {row.get('time','?'):<6}  NO_BASELINE")
+                continue
+
+            value = float(row["value"])
+            med = float(ref.median)
+            mad = float(ref.mad)
+            dev = _dev_pct(value, med)
+            z = _robust_z(value, med, mad)
+            l1 = _label_pct(dev, THRESH_HIGH_PCT, THRESH_LOW_PCT)
+            l2 = _label_z(value, med, z, THRESH_ROBUST_Z)
+
+            # neighbors: actual points within ±radius index steps
+            n_l1_flags = 0
+            n_l2_flags = 0
+            neighbor_labels = []
+            for d in range(-radius, radius + 1):
+                if d == 0:
+                    continue
+                j = ci + d
+                if j < 0 or j >= len(window):
+                    continue
+                nrow = window.iloc[j]
+                nref = self._ref(nrow)
+                if nref is None:
+                    continue
+                nv = float(nrow["value"])
+                ndev = _dev_pct(nv, float(nref.median))
+                nz = _robust_z(nv, float(nref.median), float(nref.mad))
+                nl1 = _label_pct(ndev, THRESH_HIGH_PCT, THRESH_LOW_PCT)
+                nl2 = _label_z(nv, float(nref.median), nz, THRESH_ROBUST_Z)
+                if nl1 != "OK":
+                    n_l1_flags += 1
+                if nl2 != "OK":
+                    n_l2_flags += 1
+                neighbor_labels.append(nl1)
+
+            # center flags as int
+            c1 = 0 if l1 == "OK" else 1
+            c2 = 0 if l2 == "OK" else 1
+            # window support: neighbors that also flag
+            support = n_l1_flags + n_l2_flags
+            # decision note
+            if c1 or c2:
+                if n_l1_flags >= 1 or n_l2_flags >= 1:
+                    note = "ALERT+neighbors"
+                else:
+                    note = "ALERT alone"
+            else:
+                if n_l1_flags >= 2 or n_l2_flags >= 2:
+                    note = "neighbors only"
+                else:
+                    note = "ok"
+
+            print(
+                f"  {str(row.get('time','')):<6} {dev:>5.1f}% "
+                f"{_color_label(l1):>12} {_color_label(l2):>12} "
+                f"{n_l1_flags:>4} {n_l2_flags:>4}  "
+                f"{_color_label(note) if note.startswith('ALERT') else dim(note)}"
+            )
+
+        print(dim("  " + "─" * 82))
+        print(title("  Legend"))
+        print(dim("  N_L1 / N_L2 = how many of ±radius neighbors flag on L1 / L2"))
+        print(dim("  ALERT alone     = center anomaly, neighbors calm (short spike)"))
+        print(dim("  ALERT+neighbors = center + at least one neighbor (more credible)"))
+        print(dim("  neighbors only  = center OK but several neighbors flag"))
+        print()
