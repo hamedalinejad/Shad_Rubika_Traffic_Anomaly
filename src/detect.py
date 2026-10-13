@@ -256,17 +256,23 @@ class QuickDetector:
         print()
 
 
-class SmoothQuickDetector(QuickDetector):
-    """Same quick test, but against smooth-3 baseline; points also 3-median smoothed."""
 
-    BASELINE_NAME = "baseline_smooth3_current.parquet"
+class SmoothQuickDetector(QuickDetector):
+    """Quick test against smooth-N baseline; points smoothed the same way."""
+
+    def __init__(self, series_id: str = SERIES_ID, smooth_window: int = 5):
+        super().__init__(series_id=series_id)
+        self.smooth_window = int(smooth_window) if smooth_window and smooth_window > 0 else 5
+        if self.smooth_window % 2 == 0:
+            self.smooth_window += 1
+        self.baseline_name = f"baseline_smooth{self.smooth_window}_current.parquet"
 
     def load_baseline(self) -> pd.DataFrame:
-        path = DATA_BASELINE / self.BASELINE_NAME
+        path = DATA_BASELINE / self.baseline_name
         if not path.exists():
             raise FileNotFoundError(
-                f"Smooth-3 baseline not found: {short_path(path)}\n"
-                "  Run menu option 8 first."
+                f"Smooth-{self.smooth_window} baseline not found: {short_path(path)}\n"
+                f"  Run menu option 8 first (smooth-{self.smooth_window})."
             )
         b = pd.read_parquet(path)
         self.baseline = b
@@ -284,12 +290,12 @@ class SmoothQuickDetector(QuickDetector):
             )
         df = pd.read_parquet(path)
         df = df.sort_values("timestamp_ms").reset_index(drop=True)
-        # Need neighbors for smooth: take n+2 then smooth then tail n
-        take = min(len(df), n + 4)
+        pad = self.smooth_window + 2
+        take = min(len(df), n + pad)
         chunk = df.tail(take).copy()
         chunk["value"] = (
             chunk["value"]
-            .rolling(window=3, center=True, min_periods=1)
+            .rolling(window=self.smooth_window, center=True, min_periods=1)
             .median()
             .round()
         )
@@ -297,11 +303,9 @@ class SmoothQuickDetector(QuickDetector):
 
     def run_quick_test(self, n: int = 30) -> None:
         print()
-        print(title("  QUICK TEST (smooth-3)  [TEST ONLY]"))
-        print(dim("  Baseline + points use 3-point median smooth"))
+        print(title(f"  QUICK TEST (smooth-{self.smooth_window})  [TEST ONLY]"))
+        print(dim(f"  Baseline + points use {self.smooth_window}-point median smooth"))
         print()
-        # Reuse parent body by temporarily calling shared logic
-        # Parent prints "QUICK TEST" — override by copying minimal path:
         self.load_baseline()
         df = self.load_last_points(n)
 
@@ -363,7 +367,7 @@ class SmoothQuickDetector(QuickDetector):
         mad = float(ref.mad)
         p10 = float(ref.p10)
         p90 = float(ref.p90)
-        print(title("  Stress on last smoothed point"))
+        print(title(f"  Stress on last smooth-{self.smooth_window} point"))
         print(dim("  " + "─" * 70))
         for tag, factor in [
             ("-40%", 0.60), ("-25%", 0.75), ("-15%", 0.85),

@@ -1,6 +1,6 @@
 """
-Experimental baseline: 3-point centered median smooth, then same slot stats.
-TEST ONLY — does not replace raw baseline.
+Experimental baseline: N-point centered median smooth, then same slot stats.
+Default N=5. TEST ONLY — does not replace raw baseline.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ logger = setup_logger("baseline_smooth")
 
 MIN_SAMPLES_READY = 7
 GROUP_COLS = ["series_id", "weekday_index", "slot_index"]
-SMOOTH_WINDOW = 3
+DEFAULT_SMOOTH_WINDOW = 5
 
 BASELINE_COLUMNS = [
     "series_id",
@@ -87,12 +87,20 @@ def _group_stats(values: np.ndarray, min_samples: int) -> dict[str, Any]:
     }
 
 
-class Smooth3BaselineBuilder:
-    """Build experimental baseline from 3-point median-smoothed series."""
+class SmoothBaselineBuilder:
+    """Build experimental baseline from N-point median-smoothed series."""
 
-    def __init__(self, series_id: str = SERIES_ID, min_samples: int = MIN_SAMPLES_READY):
+    def __init__(
+        self,
+        series_id: str = SERIES_ID,
+        min_samples: int = MIN_SAMPLES_READY,
+        smooth_window: int = DEFAULT_SMOOTH_WINDOW,
+    ):
         self.series_id = series_id
         self.min_samples = min_samples
+        self.smooth_window = int(smooth_window) if smooth_window and smooth_window > 0 else DEFAULT_SMOOTH_WINDOW
+        if self.smooth_window % 2 == 0:
+            self.smooth_window += 1  # force odd window for clean center
         self.df: Optional[pd.DataFrame] = None
         self.baseline: Optional[pd.DataFrame] = None
         self.meta: dict[str, Any] = {}
@@ -112,13 +120,13 @@ class Smooth3BaselineBuilder:
         # Centered 3-point median; edges use min_periods=1
         df["value_smooth"] = (
             df["value"]
-            .rolling(window=SMOOTH_WINDOW, center=True, min_periods=1)
+            .rolling(window=self.smooth_window, center=True, min_periods=1)
             .median()
         )
         df["value_smooth"] = df["value_smooth"].round().astype("int64")
 
         self.meta["rows"] = len(df)
-        self.meta["smooth_window"] = SMOOTH_WINDOW
+        self.meta["smooth_window"] = self.smooth_window
         self.meta["smooth_method"] = "rolling_median_center"
         self.meta["date_min"] = str(df["date"].min()) if "date" in df.columns else None
         self.meta["date_max"] = str(df["date"].max()) if "date" in df.columns else None
@@ -174,7 +182,7 @@ class Smooth3BaselineBuilder:
             "min_samples": self.min_samples,
             "compute_seconds": round(elapsed, 3),
             "built_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "mode": "smooth3_test",
+            "mode": f"smooth{self.smooth_window}_test",
             "count_min": int(baseline["count"].min()) if len(baseline) else 0,
             "count_max": int(baseline["count"].max()) if len(baseline) else 0,
             "median_of_medians": int(baseline["median"].median()) if len(baseline) else None,
@@ -189,9 +197,10 @@ class Smooth3BaselineBuilder:
         DATA_BASELINE.mkdir(parents=True, exist_ok=True)
         DATA_REPORTS.mkdir(parents=True, exist_ok=True)
 
-        parquet_path = DATA_BASELINE / "baseline_smooth3_current.parquet"
-        csv_path = DATA_BASELINE / "baseline_smooth3_current.csv"
-        report_path = DATA_REPORTS / "baseline_smooth3_report.json"
+        tag = f"smooth{self.smooth_window}"
+        parquet_path = DATA_BASELINE / f"baseline_{tag}_current.parquet"
+        csv_path = DATA_BASELINE / f"baseline_{tag}_current.csv"
+        report_path = DATA_REPORTS / f"baseline_{tag}_report.json"
 
         self.baseline.to_parquet(parquet_path, index=False)
         self.baseline.to_csv(csv_path, index=False)
@@ -211,14 +220,14 @@ class Smooth3BaselineBuilder:
 
     def run(self) -> Path:
         print()
-        print(title("  BUILD BASELINE (smooth-3)  [TEST ONLY]"))
-        print(dim("  value <- median of 3 consecutive points (centered)"))
+        print(title(f"  BUILD BASELINE (smooth-{self.smooth_window})  [TEST ONLY]"))
+        print(dim(f"  value <- median of {self.smooth_window} consecutive points (centered)"))
         print(dim("  Does NOT replace raw baseline"))
         print()
 
         print(f"  {info('[1/3]')} Load historical + smooth...")
         self.load_and_smooth()
-        print(dim(f"         rows={self.meta['rows']:,}  window={SMOOTH_WINDOW}"))
+        print(dim(f"         rows={self.meta['rows']:,}  window={self.smooth_window}"))
 
         print(f"  {info('[2/3]')} Compute slot statistics...")
         self.compute()
@@ -233,9 +242,9 @@ class Smooth3BaselineBuilder:
         print(dim(f"         {short_path(path)}"))
 
         print()
-        print(title("  SMOOTH-3 BASELINE REPORT"))
+        print(title(f"  SMOOTH-{self.smooth_window} BASELINE REPORT"))
         print(dim("  " + "─" * 50))
-        print(f"  Mode           : smooth-3 (TEST)")
+        print(f"  Mode           : smooth-{self.smooth_window} (TEST)")
         print(f"  Rows           : {self.meta.get('rows', 0):,}")
         print(f"  Range          : {self.meta.get('date_min')} → {self.meta.get('date_max')}")
         print(f"  Slots READY    : {ok(str(self.meta.get('ready_slots', 0)))}")
@@ -245,7 +254,11 @@ class Smooth3BaselineBuilder:
             print(f"  Median of meds : {mom:,}")
         print(dim("  " + "─" * 50))
         print(ok(f"  Version : {self.meta.get('baseline_version')}"))
-        print(dim(f"  Output  : data/baseline/baseline_smooth3_current.parquet"))
-        print(dim(f"           data/reports/baseline_smooth3_report.json"))
+        print(dim(f"  Output  : data/baseline/baseline_smooth{self.smooth_window}_current.parquet"))
+        print(dim(f"           data/reports/baseline_smooth{self.smooth_window}_report.json"))
         print()
         return path
+
+
+# Backward-compatible alias
+Smooth3BaselineBuilder = SmoothBaselineBuilder

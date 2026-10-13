@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT))
 
 from src.prepare_historical import HistoricalDataPreparer
 from src.baseline import BaselineBuilder
-from src.baseline_smooth import Smooth3BaselineBuilder
+from src.baseline_smooth import SmoothBaselineBuilder
 from src.detect import QuickDetector, SmoothQuickDetector
 from src.utils import setup_logger, DATA_RAW
 from src.colors import C, info, ok, warn, err, title, dim
@@ -37,8 +37,8 @@ def menu():
     print(f"  {info('5.')} Validate Historical (pre-baseline)")
     print(f"  {info('6.')} Build Baseline (raw)")
     print(f"  {info('7.')} Quick Test (raw)")
-    print(f"  {info('8.')} Build Baseline smooth-3 [TEST]")
-    print(f"  {info('9.')} Quick Test smooth-3 [TEST]")
+    print(f"  {info('8.')} Build Baseline smooth-5 [TEST]")
+    print(f"  {info('9.')} Quick Test smooth-5 [TEST]")
     print(f"  {info('10.')} Exit")
     print(dim("  " + "-" * 55))
     return input("  Select option: ").strip()
@@ -137,18 +137,18 @@ def main():
                 print(err(f"  Error: {e}"))
         elif choice == "8":
             try:
-                Smooth3BaselineBuilder().run()
+                SmoothBaselineBuilder(smooth_window=5).run()
             except Exception as e:
-                logger.exception("Error during smooth-3 baseline")
+                logger.exception("Error during smooth-5 baseline")
                 print(err(f"  Error: {e}"))
         elif choice == "9":
             try:
                 n_raw = input("  How many last points? [Enter=30]: ").strip()
                 n = int(n_raw) if n_raw else 30
                 n = max(1, min(n, 500))
-                SmoothQuickDetector().run_quick_test(n=n)
+                SmoothQuickDetector(smooth_window=5).run_quick_test(n=n)
             except Exception as e:
-                logger.exception("Error during smooth-3 quick test")
+                logger.exception("Error during smooth-5 quick test")
                 print(err(f"  Error: {e}"))
         elif choice == "10":
             print()
