@@ -1,6 +1,5 @@
 """
-Simple point detection against baseline.
-Quick test: replay last N historical points.
+Quick multi-method detection test against baseline.
 """
 
 from __future__ import annotations
@@ -14,7 +13,6 @@ import pandas as pd
 from src.utils import (
     DATA_BASELINE,
     DATA_HISTORICAL,
-    DATA_REPORTS,
     ROOT_DIR,
     SERIES_ID,
     setup_logger,
@@ -24,9 +22,18 @@ from src.colors import info, ok, warn, err, title, dim
 logger = setup_logger("detect")
 
 MAD_SCALE = 1.4826
-THRESH_HIGH_PCT = 20.0   # +20%
-THRESH_LOW_PCT = -30.0   # -30%
-THRESH_ROBUST_Z = 3.0
+
+# Primary thresholds (slightly tighter than first version)
+THRESH_HIGH_PCT = 15.0
+THRESH_LOW_PCT = -20.0
+THRESH_ROBUST_Z = 2.5
+
+# Alternate sets for comparison
+THRESHOLD_SETS = [
+    {"name": "tight",  "high": 12.0, "low": -15.0, "z": 2.0},
+    {"name": "mid",    "high": 15.0, "low": -20.0, "z": 2.5},
+    {"name": "loose",  "high": 20.0, "low": -30.0, "z": 3.0},
+]
 
 
 def short_path(path: Path) -> str:
@@ -36,33 +43,46 @@ def short_path(path: Path) -> str:
         return str(path)
 
 
-def _classify(value: float, median: float, mad: float) -> tuple[str, float, float]:
-    """Return (label, deviation_percent, robust_z)."""
-    if median is None or (isinstance(median, float) and np.isnan(median)):
-        return "NO_BASELINE", float("nan"), float("nan")
-
+def _dev_pct(value: float, median: float) -> float:
     if median == 0:
-        dev = 0.0 if value == 0 else 100.0
-    else:
-        dev = (value - median) / median * 100.0
+        return 0.0 if value == 0 else 100.0
+    return (value - median) / median * 100.0
 
+
+def _robust_z(value: float, median: float, mad: float) -> float:
     if mad is None or mad == 0 or (isinstance(mad, float) and np.isnan(mad)):
-        rz = 0.0
-    else:
-        rz = abs(value - median) / (MAD_SCALE * mad)
+        return 0.0
+    return abs(value - median) / (MAD_SCALE * mad)
 
-    if dev >= THRESH_HIGH_PCT or rz >= THRESH_ROBUST_Z:
-        # prefer direction from percent when possible
-        if dev >= THRESH_HIGH_PCT:
-            return "ANOMALY_HIGH", dev, rz
-        if value >= median:
-            return "ANOMALY_HIGH", dev, rz
-        return "ANOMALY_LOW", dev, rz
 
-    if dev <= THRESH_LOW_PCT:
-        return "ANOMALY_LOW", dev, rz
+def _label_pct(dev: float, high: float, low: float) -> str:
+    if dev >= high:
+        return "HIGH"
+    if dev <= low:
+        return "LOW"
+    return "OK"
 
-    return "NORMAL", dev, rz
+
+def _label_z(value: float, median: float, z: float, zmax: float) -> str:
+    if z >= zmax:
+        return "HIGH" if value >= median else "LOW"
+    return "OK"
+
+
+def _label_quantile(value: float, p10: float, p90: float) -> str:
+    if value > p90:
+        return "HIGH"
+    if value < p10:
+        return "LOW"
+    return "OK"
+
+
+def _color_label(lab: str) -> str:
+    if lab in ("OK", "NORMAL"):
+        return ok(lab)
+    if lab in ("HIGH", "LOW", "ANOMALY_HIGH", "ANOMALY_LOW"):
+        return err(lab)
+    return dim(lab)
 
 
 class QuickDetector:
@@ -79,123 +99,158 @@ class QuickDetector:
             )
         b = pd.read_parquet(path)
         self.baseline = b
-        # key: (weekday_index, slot_index)
         self.lookup = {
             (int(r.weekday_index), int(r.slot_index)): r
             for r in b.itertuples(index=False)
         }
         return b
 
-    def load_last_points(self, n: int = 20) -> pd.DataFrame:
+    def load_last_points(self, n: int = 30) -> pd.DataFrame:
         path = DATA_HISTORICAL / f"{self.series_id.lower()}_historical.parquet"
         if not path.exists():
             raise FileNotFoundError(
                 f"Historical not found: {short_path(path)}\n  Run option 1 first."
             )
         df = pd.read_parquet(path)
-        df = df.sort_values("timestamp_ms").tail(n).reset_index(drop=True)
-        return df
+        return df.sort_values("timestamp_ms").tail(n).reset_index(drop=True)
 
-    def score_row(self, row) -> dict:
-        key = (int(row["weekday_index"]), int(row["slot_index"]))
-        ref = self.lookup.get(key)
-        value = float(row["value"])
+    def _ref(self, row):
+        return self.lookup.get((int(row["weekday_index"]), int(row["slot_index"])))
 
-        if ref is None:
-            return {
-                "date": str(row.get("date", "")),
-                "time": str(row.get("time", "")),
-                "value": int(round(value)),
-                "median": None,
-                "dev_pct": None,
-                "robust_z": None,
-                "label": "NO_BASELINE",
-            }
-
-        label, dev, rz = _classify(value, float(ref.median), float(ref.mad))
-        return {
-            "date": str(row.get("date", "")),
-            "time": str(row.get("time", "")),
-            "wd": int(row["weekday_index"]),
-            "slot": int(row["slot_index"]),
-            "value": int(round(value)),
-            "median": int(ref.median),
-            "mad": int(ref.mad),
-            "dev_pct": round(dev, 1),
-            "robust_z": round(rz, 2),
-            "label": label,
-            "status_bl": str(ref.status),
-        }
-
-    def run_quick_test(self, n: int = 20) -> list[dict]:
+    def run_quick_test(self, n: int = 30) -> None:
         print()
-        print(title("  QUICK DETECTION TEST"))
-        print(dim("  Compare last N historical points vs baseline"))
-        print(dim(f"  Thresholds: HIGH +{THRESH_HIGH_PCT:.0f}% | LOW {THRESH_LOW_PCT:.0f}% | robust_z>={THRESH_ROBUST_Z}"))
+        print(title("  QUICK TEST"))
+        print(dim("  Last N points vs baseline | multi-method comparison"))
         print()
 
         self.load_baseline()
         df = self.load_last_points(n)
 
-        results = []
-        counts = {"NORMAL": 0, "ANOMALY_HIGH": 0, "ANOMALY_LOW": 0, "NO_BASELINE": 0}
-
-        print(dim("  " + "─" * 72))
+        # ---- Table: mid thresholds + all 3 methods ----
+        print(dim("  Methods:"))
+        print(dim("    L1 = % vs median     (mid: +15% / -20%)"))
+        print(dim("    L2 = robust z (MAD)  (mid: z>=2.5)"))
+        print(dim("    L3 = outside p10–p90"))
+        print(dim("  " + "─" * 78))
         print(
-            f"  {'DATE':<12} {'TIME':<6} {'VALUE':>16} {'MEDIAN':>16} "
-            f"{'DEV%':>7} {'Z':>5}  LABEL"
+            f"  {'TIME':<6} {'VALUE':>14} {'MED':>14} "
+            f"{'DEV%':>6} {'L1':>4} {'Z':>5} {'L2':>4} {'L3':>4}"
         )
-        print(dim("  " + "─" * 72))
+        print(dim("  " + "─" * 78))
+
+        counts = {
+            "L1": {"OK": 0, "HIGH": 0, "LOW": 0},
+            "L2": {"OK": 0, "HIGH": 0, "LOW": 0},
+            "L3": {"OK": 0, "HIGH": 0, "LOW": 0},
+        }
 
         for _, row in df.iterrows():
-            r = self.score_row(row)
-            results.append(r)
-            counts[r["label"]] = counts.get(r["label"], 0) + 1
+            ref = self._ref(row)
+            value = float(row["value"])
+            if ref is None:
+                print(f"  {row.get('time','?'):<6}  NO_BASELINE")
+                continue
 
-            lab = r["label"]
-            if lab == "NORMAL":
-                lab_s = ok(lab)
-            elif lab == "NO_BASELINE":
-                lab_s = dim(lab)
-            else:
-                lab_s = err(lab)
+            med = float(ref.median)
+            mad = float(ref.mad)
+            p10 = float(ref.p10)
+            p90 = float(ref.p90)
+            dev = _dev_pct(value, med)
+            z = _robust_z(value, med, mad)
 
-            med = r["median"] if r["median"] is not None else 0
-            dev = r["dev_pct"] if r["dev_pct"] is not None else 0.0
-            rz = r["robust_z"] if r["robust_z"] is not None else 0.0
+            l1 = _label_pct(dev, THRESH_HIGH_PCT, THRESH_LOW_PCT)
+            l2 = _label_z(value, med, z, THRESH_ROBUST_Z)
+            l3 = _label_quantile(value, p10, p90)
+
+            for k, lab in (("L1", l1), ("L2", l2), ("L3", l3)):
+                counts[k][lab] = counts[k].get(lab, 0) + 1
+
             print(
-                f"  {r['date']:<12} {r['time']:<6} "
-                f"{r['value']:>16,} {med:>16,} "
-                f"{dev:>6.1f}% {rz:>5.2f}  {lab_s}"
+                f"  {str(row.get('time','')):<6} "
+                f"{int(round(value)):>14,} {int(med):>14,} "
+                f"{dev:>5.1f}% {_color_label(l1):>12} "
+                f"{z:>5.2f} {_color_label(l2):>12} {_color_label(l3):>12}"
             )
 
-        print(dim("  " + "─" * 72))
-        print(
-            f"  {ok('NORMAL')}: {counts.get('NORMAL', 0)}   "
-            f"{err('HIGH')}: {counts.get('ANOMALY_HIGH', 0)}   "
-            f"{err('LOW')}: {counts.get('ANOMALY_LOW', 0)}   "
-            f"none: {counts.get('NO_BASELINE', 0)}"
-        )
-        print(dim("  Note: points from history often look NORMAL (they built the baseline)."))
-        print(dim("  To stress-test, we also inject +30% and -40% on the last point."))
+        print(dim("  " + "─" * 78))
+        print(title("  Counts on these points (mid thresholds)"))
+        for method in ("L1", "L2", "L3"):
+            c = counts[method]
+            print(
+                f"  {method}:  OK={c.get('OK',0)}  "
+                f"HIGH={c.get('HIGH',0)}  LOW={c.get('LOW',0)}"
+            )
         print()
 
-        # Synthetic stress on last real point
-        if len(df):
-            last = df.iloc[-1]
-            base = self.score_row(last)
-            if base["median"] is not None:
-                print(title("  Stress check on last point"))
-                for factor, tag in ((1.30, "+30%"), (0.60, "-40%")):
-                    fake = last.copy()
-                    fake["value"] = float(last["value"]) * factor
-                    r = self.score_row(fake)
-                    lab = r["label"]
-                    lab_s = ok(lab) if lab == "NORMAL" else err(lab)
-                    print(
-                        f"  {tag:<6} value={r['value']:>16,}  "
-                        f"dev={r['dev_pct']:>6.1f}%  z={r['robust_z']:>5.2f}  {lab_s}"
-                    )
-                print()
+        # ---- Threshold sensitivity on same points ----
+        print(title("  Threshold sets (L1 % only) on same points"))
+        print(dim("  " + "─" * 50))
+        for ts in THRESHOLD_SETS:
+            h = l = ok_n = 0
+            for _, row in df.iterrows():
+                ref = self._ref(row)
+                if ref is None:
+                    continue
+                dev = _dev_pct(float(row["value"]), float(ref.median))
+                lab = _label_pct(dev, ts["high"], ts["low"])
+                if lab == "HIGH":
+                    h += 1
+                elif lab == "LOW":
+                    l += 1
+                else:
+                    ok_n += 1
+            print(
+                f"  {ts['name']:<6}  +{ts['high']:.0f}% / {ts['low']:.0f}%  →  "
+                f"OK={ok_n}  HIGH={h}  LOW={l}"
+            )
+        print()
 
-        return results
+        # ---- Stress scenarios on last point ----
+        if not len(df):
+            return
+        last = df.iloc[-1]
+        ref = self._ref(last)
+        if ref is None:
+            return
+
+        med = float(ref.median)
+        mad = float(ref.mad)
+        p10 = float(ref.p10)
+        p90 = float(ref.p90)
+
+        print(title("  Stress on last point (synthetic)"))
+        print(dim(f"  base value={int(round(float(last['value']))):,}  median={int(med):,}"))
+        print(dim("  " + "─" * 70))
+        print(f"  {'CASE':<8} {'VALUE':>14} {'DEV%':>7} {'L1':>5} {'Z':>5} {'L2':>5} {'L3':>5}")
+        print(dim("  " + "─" * 70))
+
+        cases = [
+            ("-40%", 0.60),
+            ("-25%", 0.75),
+            ("-15%", 0.85),
+            ("real", 1.00),
+            ("+15%", 1.15),
+            ("+25%", 1.25),
+            ("+40%", 1.40),
+        ]
+        for tag, factor in cases:
+            value = float(last["value"]) * factor
+            dev = _dev_pct(value, med)
+            z = _robust_z(value, med, mad)
+            l1 = _label_pct(dev, THRESH_HIGH_PCT, THRESH_LOW_PCT)
+            l2 = _label_z(value, med, z, THRESH_ROBUST_Z)
+            l3 = _label_quantile(value, p10, p90)
+            print(
+                f"  {tag:<8} {int(round(value)):>14,} {dev:>6.1f}% "
+                f"{_color_label(l1):>12} {z:>5.2f} "
+                f"{_color_label(l2):>12} {_color_label(l3):>12}"
+            )
+
+        print(dim("  " + "─" * 70))
+        print()
+        print(title("  How to read"))
+        print(dim("  L1 (%): simple, explainable to manager"))
+        print(dim("  L2 (MAD z): less fooled by a few extreme history points"))
+        print(dim("  L3 (p10-p90): flags outside usual band; can be noisier"))
+        print(dim("  Agreement of 2+ methods = higher confidence"))
+        print()

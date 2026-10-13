@@ -35,7 +35,7 @@ def menu():
     print(f"  {info('4.')} Fill Missing Gaps")
     print(f"  {info('5.')} Validate Historical (pre-baseline)")
     print(f"  {info('6.')} Build Baseline")
-    print(f"  {info('7.')} Run Detection on New Data")
+    print(f"  {info('7.')} Quick Test (multi-method)")
     print(f"  {info('8.')} Exit")
     print(dim("  " + "-" * 55))
     return input("  Select option: ").strip()
@@ -142,12 +142,12 @@ def main():
             run_build_baseline()
         elif choice == "7":
             try:
-                n_raw = input("  How many last points to test? [Enter=20]: ").strip()
-                n = int(n_raw) if n_raw else 20
-                n = max(1, min(n, 200))
+                n_raw = input("  How many last points? [Enter=30]: ").strip()
+                n = int(n_raw) if n_raw else 30
+                n = max(1, min(n, 500))
                 QuickDetector().run_quick_test(n=n)
             except Exception as e:
-                logger.exception("Error during quick detection")
+                logger.exception("Error during quick test")
                 print(err(f"  Error: {e}"))
         elif choice == "8":
             print()
