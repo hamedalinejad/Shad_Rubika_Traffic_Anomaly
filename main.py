@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT))
 
 from src.prepare_historical import HistoricalDataPreparer
 from src.baseline import BaselineBuilder
+from src.detect import QuickDetector
 from src.utils import setup_logger, DATA_RAW
 from src.colors import C, info, ok, warn, err, title, dim
 
@@ -140,8 +141,14 @@ def main():
         elif choice == "6":
             run_build_baseline()
         elif choice == "7":
-            print()
-            print(warn("  [Run Detection] - Next phase (not implemented yet)"))
+            try:
+                n_raw = input("  How many last points to test? [Enter=20]: ").strip()
+                n = int(n_raw) if n_raw else 20
+                n = max(1, min(n, 200))
+                QuickDetector().run_quick_test(n=n)
+            except Exception as e:
+                logger.exception("Error during quick detection")
+                print(err(f"  Error: {e}"))
         elif choice == "8":
             print()
             print(dim("  Exiting..."))
