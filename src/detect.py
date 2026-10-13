@@ -389,52 +389,42 @@ class SmoothQuickDetector(QuickDetector):
         print()
 
 
+
 class NeighborhoodQuickDetector(QuickDetector):
     """
     Raw baseline test with ±N slot temporal neighborhood.
-    For each center point, score itself and neighbors (actual points)
-    against their own slot baselines. Report persistence.
+    Supports last-N points and noon-band sampling.
     TEST ONLY.
     """
 
-    def run_neighborhood_test(self, n: int = 30, radius: int = 3) -> None:
+    def _score_window(self, window: pd.DataFrame, centers: list[int], radius: int, title_suffix: str) -> dict:
         print()
-        print(title(f"  QUICK TEST (raw ±{radius} slots)  [TEST ONLY]"))
-        print(dim("  Each point scored with neighbors against raw baseline"))
-        print(dim(f"  Window: center ±{radius}  =>  {2*radius+1} slots"))
-        print(dim("  L1 mid +15/-20 | L2 z>=2.5 | confirm if >=2 methods or neighbors agree"))
-        print()
-
-        self.load_baseline()
-        # Need extra points on both sides for neighborhood
-        path = DATA_HISTORICAL / f"{self.series_id.lower()}_historical.parquet"
-        if not path.exists():
-            raise FileNotFoundError(f"Historical not found: {short_path(path)}")
-        full = pd.read_parquet(path).sort_values("timestamp_ms").reset_index(drop=True)
-        if len(full) < n:
-            n = len(full)
-        # indices of last n points
-        start = len(full) - n
-        # expand fetch for neighbors
-        lo = max(0, start - radius)
-        hi = len(full)
-        window = full.iloc[lo:hi].reset_index(drop=True)
-        # map original index in full -> position in window
-        # center positions in window corresponding to last n
-        centers = list(range(start - lo, len(window)))
-
+        print(title(f"  {title_suffix}"))
+        print(dim(f"  Window: center ±{radius}  =>  {2*radius+1} slots | points={len(centers)}"))
         print(dim("  " + "─" * 82))
         print(
-            f"  {'TIME':<6} {'DEV%':>6} {'L1':>4} {'L2':>4} "
-            f"{'N_L1':>4} {'N_L2':>4} {'WIN':>5}  NOTE"
+            f"  {'DATE':<12} {'TIME':<6} {'DEV%':>6} {'L1':>4} {'L2':>4} "
+            f"{'N_L1':>4} {'N_L2':>4}  NOTE"
         )
         print(dim("  " + "─" * 82))
+
+        stats = {
+            "total": 0,
+            "alert_alone": 0,
+            "alert_neighbors": 0,
+            "neighbors_only": 0,
+            "ok": 0,
+            "l1_low": 0,
+            "l1_high": 0,
+            "l2_low": 0,
+            "l2_high": 0,
+        }
 
         for ci in centers:
             row = window.iloc[ci]
             ref = self._ref(row)
             if ref is None:
-                print(f"  {row.get('time','?'):<6}  NO_BASELINE")
+                print(f"  {str(row.get('date','')):<12} {str(row.get('time','?')):<6}  NO_BASELINE")
                 continue
 
             value = float(row["value"])
@@ -445,10 +435,8 @@ class NeighborhoodQuickDetector(QuickDetector):
             l1 = _label_pct(dev, THRESH_HIGH_PCT, THRESH_LOW_PCT)
             l2 = _label_z(value, med, z, THRESH_ROBUST_Z)
 
-            # neighbors: actual points within ±radius index steps
             n_l1_flags = 0
             n_l2_flags = 0
-            neighbor_labels = []
             for d in range(-radius, radius + 1):
                 if d == 0:
                     continue
@@ -468,36 +456,145 @@ class NeighborhoodQuickDetector(QuickDetector):
                     n_l1_flags += 1
                 if nl2 != "OK":
                     n_l2_flags += 1
-                neighbor_labels.append(nl1)
 
-            # center flags as int
-            c1 = 0 if l1 == "OK" else 1
-            c2 = 0 if l2 == "OK" else 1
-            # window support: neighbors that also flag
-            support = n_l1_flags + n_l2_flags
-            # decision note
+            c1 = l1 != "OK"
+            c2 = l2 != "OK"
             if c1 or c2:
                 if n_l1_flags >= 1 or n_l2_flags >= 1:
                     note = "ALERT+neighbors"
+                    stats["alert_neighbors"] += 1
                 else:
                     note = "ALERT alone"
+                    stats["alert_alone"] += 1
             else:
                 if n_l1_flags >= 2 or n_l2_flags >= 2:
                     note = "neighbors only"
+                    stats["neighbors_only"] += 1
                 else:
                     note = "ok"
+                    stats["ok"] += 1
 
+            stats["total"] += 1
+            if l1 == "LOW":
+                stats["l1_low"] += 1
+            elif l1 == "HIGH":
+                stats["l1_high"] += 1
+            if l2 == "LOW":
+                stats["l2_low"] += 1
+            elif l2 == "HIGH":
+                stats["l2_high"] += 1
+
+            note_s = (
+                err(note) if note.startswith("ALERT")
+                else (warn(note) if note == "neighbors only" else dim(note))
+            )
             print(
-                f"  {str(row.get('time','')):<6} {dev:>5.1f}% "
-                f"{_color_label(l1):>12} {_color_label(l2):>12} "
-                f"{n_l1_flags:>4} {n_l2_flags:>4}  "
-                f"{_color_label(note) if note.startswith('ALERT') else dim(note)}"
+                f"  {str(row.get('date','')):<12} {str(row.get('time','')):<6} "
+                f"{dev:>5.1f}% {_color_label(l1):>12} {_color_label(l2):>12} "
+                f"{n_l1_flags:>4} {n_l2_flags:>4}  {note_s}"
             )
 
         print(dim("  " + "─" * 82))
+        print(title("  Summary"))
+        print(
+            f"  points={stats['total']}  ok={stats['ok']}  "
+            f"ALERT+neighbors={stats['alert_neighbors']}  "
+            f"ALERT alone={stats['alert_alone']}  "
+            f"neighbors_only={stats['neighbors_only']}"
+        )
+        print(
+            f"  L1 HIGH/LOW={stats['l1_high']}/{stats['l1_low']}  "
+            f"L2 HIGH/LOW={stats['l2_high']}/{stats['l2_low']}"
+        )
+        print()
+        return stats
+
+    def run_neighborhood_test(
+        self,
+        n: int = 60,
+        radius: int = 3,
+        mode: str = "both",
+    ) -> None:
+        print()
+        print(title(f"  QUICK TEST (raw ±{radius} slots)  [TEST ONLY]"))
+        print(dim("  Modes: last points | noon band 11:00-14:00 | both"))
+        print(dim("  L1 mid +15/-20 | L2 z>=2.5"))
+        print()
+
+        self.load_baseline()
+        path = DATA_HISTORICAL / f"{self.series_id.lower()}_historical.parquet"
+        if not path.exists():
+            raise FileNotFoundError(f"Historical not found: {short_path(path)}")
+        full = pd.read_parquet(path).sort_values("timestamp_ms").reset_index(drop=True)
+
+        # ensure hour column
+        if "hour" not in full.columns:
+            if "time" in full.columns:
+                full["hour"] = full["time"].astype(str).str.slice(0, 2).astype(int)
+            else:
+                raise RuntimeError("Need hour or time column in historical data.")
+
+        def run_last():
+            nn = min(n, len(full))
+            start = len(full) - nn
+            lo = max(0, start - radius)
+            window = full.iloc[lo:].reset_index(drop=True)
+            centers = list(range(start - lo, len(window)))
+            return self._score_window(
+                window, centers, radius,
+                f"LAST {nn} POINTS (end of series)",
+            )
+
+        def run_noon():
+            noon = full[(full["hour"] >= 11) & (full["hour"] < 14)].copy()
+            if noon.empty:
+                print(warn("  No points in noon band 11:00-14:00."))
+                return {}
+            noon = noon.reset_index(drop=True)
+            nn = min(n, len(noon))
+            # take last nn noon-band points (most recent noons)
+            start = len(noon) - nn
+            lo = max(0, start - radius)
+            window = noon.iloc[lo:].reset_index(drop=True)
+            centers = list(range(start - lo, len(window)))
+            # note: neighbor indices are within noon-filtered series (not wall-clock adjacent if gaps between days)
+            # For true temporal neighbors across full series, map back — better use full series mask
+            return self._score_window(
+                window, centers, radius,
+                f"NOON BAND 11:00-14:00  (last {nn} noon-slot points)",
+            )
+
+        def run_noon_temporal():
+            """Noon points scored with neighbors from full timeline (true ±3 slots)."""
+            mask = (full["hour"] >= 11) & (full["hour"] < 14)
+            idxs = full.index[mask].tolist()
+            if not idxs:
+                print(warn("  No points in noon band 11:00-14:00."))
+                return {}
+            idxs = idxs[-n:] if len(idxs) > n else idxs
+            # window = full with pad
+            lo = max(0, idxs[0] - radius)
+            hi = min(len(full), idxs[-1] + radius + 1)
+            window = full.iloc[lo:hi].reset_index(drop=True)
+            # centers: positions in window
+            centers = [i - lo for i in idxs]
+            return self._score_window(
+                window, centers, radius,
+                f"NOON 11:00-14:00  (last {len(idxs)} points, true ±{radius} timeline)",
+            )
+
+        mode = (mode or "both").lower().strip()
+        if mode in ("1", "last"):
+            run_last()
+        elif mode in ("2", "noon"):
+            run_noon_temporal()
+        else:
+            run_last()
+            run_noon_temporal()
+
         print(title("  Legend"))
-        print(dim("  N_L1 / N_L2 = how many of ±radius neighbors flag on L1 / L2"))
-        print(dim("  ALERT alone     = center anomaly, neighbors calm (short spike)"))
-        print(dim("  ALERT+neighbors = center + at least one neighbor (more credible)"))
-        print(dim("  neighbors only  = center OK but several neighbors flag"))
+        print(dim("  N_L1 / N_L2 = neighbors in ±radius that flag on L1 / L2"))
+        print(dim("  ALERT alone     = center anomaly, neighbors calm"))
+        print(dim("  ALERT+neighbors = center + >=1 neighbor flag (more credible)"))
+        print(dim("  neighbors only  = center OK, several neighbors flag"))
         print()

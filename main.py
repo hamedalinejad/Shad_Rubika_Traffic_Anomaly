@@ -39,7 +39,7 @@ def menu():
     print(f"  {info('7.')} Quick Test (raw)")
     print(f"  {info('8.')} Build Baseline smooth-5 [TEST]")
     print(f"  {info('9.')} Quick Test smooth-5 [TEST]")
-    print(f"  {info('10.')} Quick Test raw ±3 slots [TEST]")
+    print(f"  {info('10.')} Quick Test raw ±3 (last+noon) [TEST]")
     print(f"  {info('11.')} Exit")
     print(dim("  " + "-" * 55))
     return input("  Select option: ").strip()
@@ -153,10 +153,14 @@ def main():
                 print(err(f"  Error: {e}"))
         elif choice == "10":
             try:
-                n_raw = input("  How many last points? [Enter=30]: ").strip()
-                n = int(n_raw) if n_raw else 30
+                print(dim("  Mode: 1=last only | 2=noon only | Enter=both"))
+                mode = input("  Mode [Enter=both]: ").strip() or "both"
+                n_raw = input("  How many points per section? [Enter=60]: ").strip()
+                n = int(n_raw) if n_raw else 60
                 n = max(1, min(n, 500))
-                NeighborhoodQuickDetector().run_neighborhood_test(n=n, radius=3)
+                NeighborhoodQuickDetector().run_neighborhood_test(
+                    n=n, radius=3, mode=mode
+                )
             except Exception as e:
                 logger.exception("Error during neighborhood quick test")
                 print(err(f"  Error: {e}"))
