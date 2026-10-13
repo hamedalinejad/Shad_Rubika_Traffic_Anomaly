@@ -254,3 +254,132 @@ class QuickDetector:
         print(dim("  L3 (p10-p90): flags outside usual band; can be noisier"))
         print(dim("  Agreement of 2+ methods = higher confidence"))
         print()
+
+
+class SmoothQuickDetector(QuickDetector):
+    """Same quick test, but against smooth-3 baseline; points also 3-median smoothed."""
+
+    BASELINE_NAME = "baseline_smooth3_current.parquet"
+
+    def load_baseline(self) -> pd.DataFrame:
+        path = DATA_BASELINE / self.BASELINE_NAME
+        if not path.exists():
+            raise FileNotFoundError(
+                f"Smooth-3 baseline not found: {short_path(path)}\n"
+                "  Run menu option 8 first."
+            )
+        b = pd.read_parquet(path)
+        self.baseline = b
+        self.lookup = {
+            (int(r.weekday_index), int(r.slot_index)): r
+            for r in b.itertuples(index=False)
+        }
+        return b
+
+    def load_last_points(self, n: int = 30) -> pd.DataFrame:
+        path = DATA_HISTORICAL / f"{self.series_id.lower()}_historical.parquet"
+        if not path.exists():
+            raise FileNotFoundError(
+                f"Historical not found: {short_path(path)}\n  Run option 1 first."
+            )
+        df = pd.read_parquet(path)
+        df = df.sort_values("timestamp_ms").reset_index(drop=True)
+        # Need neighbors for smooth: take n+2 then smooth then tail n
+        take = min(len(df), n + 4)
+        chunk = df.tail(take).copy()
+        chunk["value"] = (
+            chunk["value"]
+            .rolling(window=3, center=True, min_periods=1)
+            .median()
+            .round()
+        )
+        return chunk.tail(n).reset_index(drop=True)
+
+    def run_quick_test(self, n: int = 30) -> None:
+        print()
+        print(title("  QUICK TEST (smooth-3)  [TEST ONLY]"))
+        print(dim("  Baseline + points use 3-point median smooth"))
+        print()
+        # Reuse parent body by temporarily calling shared logic
+        # Parent prints "QUICK TEST" — override by copying minimal path:
+        self.load_baseline()
+        df = self.load_last_points(n)
+
+        print(dim("  Methods: L1 mid +15/-20 | L2 z>=2.5 | L3 p10-p90"))
+        print(dim("  " + "─" * 78))
+        print(
+            f"  {'TIME':<6} {'VALUE':>14} {'MED':>14} "
+            f"{'DEV%':>6} {'L1':>4} {'Z':>5} {'L2':>4} {'L3':>4}"
+        )
+        print(dim("  " + "─" * 78))
+
+        counts = {
+            "L1": {"OK": 0, "HIGH": 0, "LOW": 0},
+            "L2": {"OK": 0, "HIGH": 0, "LOW": 0},
+            "L3": {"OK": 0, "HIGH": 0, "LOW": 0},
+        }
+
+        for _, row in df.iterrows():
+            ref = self._ref(row)
+            value = float(row["value"])
+            if ref is None:
+                print(f"  {row.get('time','?'):<6}  NO_BASELINE")
+                continue
+
+            med = float(ref.median)
+            mad = float(ref.mad)
+            p10 = float(ref.p10)
+            p90 = float(ref.p90)
+            dev = _dev_pct(value, med)
+            z = _robust_z(value, med, mad)
+            l1 = _label_pct(dev, THRESH_HIGH_PCT, THRESH_LOW_PCT)
+            l2 = _label_z(value, med, z, THRESH_ROBUST_Z)
+            l3 = _label_quantile(value, p10, p90)
+            for k, lab in (("L1", l1), ("L2", l2), ("L3", l3)):
+                counts[k][lab] = counts[k].get(lab, 0) + 1
+            print(
+                f"  {str(row.get('time','')):<6} "
+                f"{int(round(value)):>14,} {int(med):>14,} "
+                f"{dev:>5.1f}% {_color_label(l1):>12} "
+                f"{z:>5.2f} {_color_label(l2):>12} {_color_label(l3):>12}"
+            )
+
+        print(dim("  " + "─" * 78))
+        for method in ("L1", "L2", "L3"):
+            c = counts[method]
+            print(
+                f"  {method}:  OK={c.get('OK',0)}  "
+                f"HIGH={c.get('HIGH',0)}  LOW={c.get('LOW',0)}"
+            )
+        print()
+
+        if not len(df):
+            return
+        last = df.iloc[-1]
+        ref = self._ref(last)
+        if ref is None:
+            return
+        med = float(ref.median)
+        mad = float(ref.mad)
+        p10 = float(ref.p10)
+        p90 = float(ref.p90)
+        print(title("  Stress on last smoothed point"))
+        print(dim("  " + "─" * 70))
+        for tag, factor in [
+            ("-40%", 0.60), ("-25%", 0.75), ("-15%", 0.85),
+            ("real", 1.00), ("+15%", 1.15), ("+25%", 1.25), ("+40%", 1.40),
+        ]:
+            value = float(last["value"]) * factor
+            dev = _dev_pct(value, med)
+            z = _robust_z(value, med, mad)
+            l1 = _label_pct(dev, THRESH_HIGH_PCT, THRESH_LOW_PCT)
+            l2 = _label_z(value, med, z, THRESH_ROBUST_Z)
+            l3 = _label_quantile(value, p10, p90)
+            print(
+                f"  {tag:<8} {int(round(value)):>14,} {dev:>6.1f}% "
+                f"{_color_label(l1):>12} {z:>5.2f} "
+                f"{_color_label(l2):>12} {_color_label(l3):>12}"
+            )
+        print(dim("  " + "─" * 70))
+        print(dim("  Compare with option 7 (raw). This path is TEST ONLY."))
+        print()
