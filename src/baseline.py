@@ -42,7 +42,7 @@ from src.colors import info, ok, warn, title, dim
 
 logger = setup_logger("baseline")
 
-DEFAULT_WINDOW_DAYS = 120
+DEFAULT_WINDOW_DAYS = None  # None = use all historical rows
 MIN_SAMPLES_READY = 7
 
 # Operational baseline key — no year/month
@@ -94,16 +94,17 @@ def _group_stats(values: np.ndarray, min_samples: int) -> dict[str, Any]:
 
     v = np.sort(values, kind="mergesort")
 
-    med = float(np.median(v))
-    mad_val = float(np.median(np.abs(v - med)))
-    mean_val = float(np.mean(v))
-    std_val = float(np.std(v, ddof=1)) if n > 1 else 0.0
+    # Traffic volumes are whole numbers — store stats as rounded integers
+    med = int(round(float(np.median(v))))
+    mad_val = int(round(float(np.median(np.abs(v - med)))))
+    mean_val = int(round(float(np.mean(v))))
+    std_val = int(round(float(np.std(v, ddof=1)))) if n > 1 else 0
 
-    p10 = float(np.percentile(v, 10, method="linear"))
-    p25 = float(np.percentile(v, 25, method="linear"))
-    p75 = float(np.percentile(v, 75, method="linear"))
-    p90 = float(np.percentile(v, 90, method="linear"))
-    iqr = p75 - p25
+    p10 = int(round(float(np.percentile(v, 10, method="linear"))))
+    p25 = int(round(float(np.percentile(v, 25, method="linear"))))
+    p75 = int(round(float(np.percentile(v, 75, method="linear"))))
+    p90 = int(round(float(np.percentile(v, 90, method="linear"))))
+    iqr = int(p75 - p25)
 
     return {
         "count": n,
@@ -115,9 +116,9 @@ def _group_stats(values: np.ndarray, min_samples: int) -> dict[str, Any]:
         "p25": p25,
         "p75": p75,
         "p90": p90,
-        "iqr": float(iqr),
-        "min": float(v[0]),
-        "max": float(v[-1]),
+        "iqr": iqr,
+        "min": int(round(float(v[0]))),
+        "max": int(round(float(v[-1]))),
         "status": "READY" if n >= min_samples else "INSUFFICIENT",
     }
 
@@ -128,7 +129,7 @@ class BaselineBuilder:
     def __init__(
         self,
         series_id: str = SERIES_ID,
-        window_days: int = DEFAULT_WINDOW_DAYS,
+        window_days: Optional[int] = DEFAULT_WINDOW_DAYS,
         min_samples: int = MIN_SAMPLES_READY,
     ):
         self.series_id = series_id
@@ -233,18 +234,26 @@ class BaselineBuilder:
 
         df = self.df
         max_ts = int(df["timestamp_ms"].max())
-        max_dt = datetime.fromtimestamp(max_ts / 1000.0, tz=timezone.utc)
-        min_dt = max_dt - timedelta(days=int(self.window_days))
-        min_ts = int(min_dt.timestamp() * 1000)
+        min_ts_full = int(df["timestamp_ms"].min())
 
-        windowed = df.loc[df["timestamp_ms"] >= min_ts].copy().reset_index(drop=True)
-        if windowed.empty:
-            raise RuntimeError(
-                f"No rows inside the last {self.window_days} days window."
-            )
+        # None / 0 = use entire historical file (recommended when range was filtered upstream)
+        if self.window_days is None or int(self.window_days) <= 0:
+            windowed = df.copy().reset_index(drop=True)
+            min_ts = min_ts_full
+            window_label = "all"
+        else:
+            max_dt = datetime.fromtimestamp(max_ts / 1000.0, tz=timezone.utc)
+            min_dt = max_dt - timedelta(days=int(self.window_days))
+            min_ts = int(min_dt.timestamp() * 1000)
+            windowed = df.loc[df["timestamp_ms"] >= min_ts].copy().reset_index(drop=True)
+            window_label = int(self.window_days)
+            if windowed.empty:
+                raise RuntimeError(
+                    f"No rows inside the last {self.window_days} days window."
+                )
 
-        self.meta["window_days"] = int(self.window_days)
-        self.meta["window_start_ts"] = min_ts
+        self.meta["window_days"] = window_label
+        self.meta["window_start_ts"] = int(windowed["timestamp_ms"].min())
         self.meta["window_end_ts"] = max_ts
         self.meta["window_start"] = str(windowed["date"].min())
         self.meta["window_end"] = str(windowed["date"].max())
@@ -299,11 +308,9 @@ class BaselineBuilder:
             for col in [
                 "median", "mad", "mean", "std",
                 "p10", "p25", "p75", "p90", "iqr", "min", "max",
+                "count", "weekday_index", "slot_index",
             ]:
-                baseline[col] = baseline[col].astype("float64")
-            baseline["count"] = baseline["count"].astype("int64")
-            baseline["weekday_index"] = baseline["weekday_index"].astype("int64")
-            baseline["slot_index"] = baseline["slot_index"].astype("int64")
+                baseline[col] = baseline[col].round().astype("int64")
 
         ready = int((baseline["status"] == "READY").sum()) if len(baseline) else 0
         insuf = int((baseline["status"] == "INSUFFICIENT").sum()) if len(baseline) else 0
@@ -373,21 +380,18 @@ class BaselineBuilder:
         version = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
         parquet_path = DATA_BASELINE / "baseline_current.parquet"
         csv_path = DATA_BASELINE / "baseline_current.csv"
-        ver_path = DATA_BASELINE / f"baseline_{version}.parquet"
         report_path = DATA_REPORTS / "baseline_report.json"
 
+        # Single active baseline only (no duplicate versioned parquet)
         self.baseline.to_parquet(parquet_path, index=False)
         self.baseline.to_csv(csv_path, index=False)
-        self.baseline.to_parquet(ver_path, index=False)
 
-        # Meta must include files BEFORE writing JSON
         self.meta["baseline_version"] = version
         self.meta["series_id"] = self.series_id
         self.meta["columns"] = list(BASELINE_COLUMNS)
         self.meta["files"] = {
             "parquet": short_path(parquet_path),
             "csv": short_path(csv_path),
-            "versioned": short_path(ver_path),
             "report": short_path(report_path),
         }
 
@@ -406,7 +410,7 @@ class BaselineBuilder:
         self._line()
         print(f"  Series        : {self.series_id}")
         print(f"  Group key     : series + weekday_index + slot_index")
-        print(f"  Window        : last {m.get('window_days')} days")
+        print(f"  Window        : {m.get('window_days')}  ('all' = full historical range)")
         print(f"  Range         : {m.get('window_start')}  →  {m.get('window_end')}")
         print(f"  Rows in window: {m.get('rows_in_window', 0):,}")
         years = m.get("window_years") or []
@@ -474,7 +478,7 @@ class BaselineBuilder:
         total_steps = 5
         print()
         print(title("  BUILD BASELINE"))
-        print(dim("  Key: weekday + slot | window limits history depth"))
+        print(dim("  Key: weekday + slot | default window = ALL historical data"))
         print()
 
         self._step(1, total_steps, "Loading historical data...")
@@ -485,18 +489,22 @@ class BaselineBuilder:
             f"years={self.meta.get('history_years')}"
         ))
 
-        self._step(2, total_steps, "Selecting rolling window...")
+        self._step(2, total_steps, "Selecting data window...")
         if window_days is not None:
-            self.window_days = int(window_days)
+            self.window_days = None if window_days <= 0 else int(window_days)
         elif interactive_window:
-            print(dim(f"         Default: {DEFAULT_WINDOW_DAYS} days"))
-            raw = input("         Window days [Enter=default]: ").strip()
+            print(dim("         Default: ALL rows in historical file"))
+            print(dim("         (Enter = all | or type days e.g. 90)"))
+            raw = input("         Window days [Enter=all]: ").strip()
             if raw:
                 try:
-                    self.window_days = max(7, int(raw))
+                    val = int(raw)
+                    self.window_days = None if val <= 0 else max(7, val)
                 except ValueError:
-                    print(warn("         Invalid input — using default."))
-                    self.window_days = DEFAULT_WINDOW_DAYS
+                    print(warn("         Invalid input — using ALL data."))
+                    self.window_days = None
+            else:
+                self.window_days = None
 
         self.apply_window()
         print(dim(
