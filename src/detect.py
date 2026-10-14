@@ -21,12 +21,13 @@ from src.colors import info, ok, warn, err, title, dim
 
 logger = setup_logger("detect")
 
-MAD_SCALE = 1.4826
-
-# Primary thresholds (slightly tighter than first version)
-THRESH_HIGH_PCT = 15.0
-THRESH_LOW_PCT = -20.0
-THRESH_ROBUST_Z = 2.5
+from src.config import (
+    THRESH_HIGH_PCT,
+    THRESH_LOW_PCT,
+    THRESH_ROBUST_Z,
+    MAD_SCALE,
+    NEIGHBOR_RADIUS,
+)
 
 # Alternate sets for comparison
 THRESHOLD_SETS = [

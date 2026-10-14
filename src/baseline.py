@@ -1,22 +1,17 @@
 """
-Baseline Builder — precise statistical reference table.
+Production Baseline Builder — single statistical reference table.
 
-Group key (operational):
-    series_id + weekday_index + slot_index
+Final design:
+    - ONE baseline file for production (raw values, no pre-smoothing).
+    - Group key: series_id + weekday_index + slot_index
+    - Default rolling window: 60 days (override at build time).
+    - All layer stats stored as columns in the same table (not separate baselines).
 
-Year/month stay in historical data for later use, but are NOT part of the
-baseline group key. A rolling window (default 120 days) limits how far back
-samples are taken, so multi-year growth does not permanently pollute the
-reference while still pooling enough same-weekday/same-slot samples.
+Columns per slot:
+    count, median, mad, mean, std, p10, p25, p75, p90, iqr, min, max, status
 
-Statistics stored per group (layers 1–3, pure math, no ML):
-    count, median, mad, mean, std,
-    p10, p25, p75, p90, iqr, min, max, status
-
-Detection-time scores (not stored as model weights):
-    deviation_percent from median
-    robust_z from mad
-    quantile bounds from p10/p90
+Detection (later phase) reads this table and applies:
+    L1 % vs median | L2 robust z from MAD | L3 p10–p90 | neighbor gate ±3
 """
 
 from __future__ import annotations
@@ -40,32 +35,14 @@ from src.utils import (
 )
 from src.colors import info, ok, warn, title, dim
 
+from src.config import (
+    DEFAULT_WINDOW_DAYS,
+    MIN_SAMPLES_READY,
+    GROUP_COLS,
+    BASELINE_COLUMNS,
+)
+
 logger = setup_logger("baseline")
-
-DEFAULT_WINDOW_DAYS = None  # None = use all historical rows
-MIN_SAMPLES_READY = 7
-
-# Operational baseline key — no year/month
-GROUP_COLS = ["series_id", "weekday_index", "slot_index"]
-
-BASELINE_COLUMNS = [
-    "series_id",
-    "weekday_index",
-    "slot_index",
-    "count",
-    "median",
-    "mad",
-    "mean",
-    "std",
-    "p10",
-    "p25",
-    "p75",
-    "p90",
-    "iqr",
-    "min",
-    "max",
-    "status",
-]
 
 
 def short_path(path: Path) -> str:
@@ -410,7 +387,7 @@ class BaselineBuilder:
         self._line()
         print(f"  Series        : {self.series_id}")
         print(f"  Group key     : series + weekday_index + slot_index")
-        print(f"  Window        : {m.get('window_days')}  ('all' = full historical range)")
+        print(f"  Window        : {m.get('window_days')} days  ('all' = full historical range)")
         print(f"  Range         : {m.get('window_start')}  →  {m.get('window_end')}")
         print(f"  Rows in window: {m.get('rows_in_window', 0):,}")
         years = m.get("window_years") or []
@@ -477,8 +454,8 @@ class BaselineBuilder:
     ) -> Path:
         total_steps = 5
         print()
-        print(title("  BUILD BASELINE"))
-        print(dim("  Key: weekday + slot | default window = ALL historical data"))
+        print(title("  BUILD BASELINE (production)"))
+        print(dim("  Key: weekday + slot | single table | default window = 60 days"))
         print()
 
         self._step(1, total_steps, "Loading historical data...")
@@ -493,18 +470,22 @@ class BaselineBuilder:
         if window_days is not None:
             self.window_days = None if window_days <= 0 else int(window_days)
         elif interactive_window:
-            print(dim("         Default: ALL rows in historical file"))
-            print(dim("         (Enter = all | or type days e.g. 90)"))
-            raw = input("         Window days [Enter=all]: ").strip()
-            if raw:
+            default = DEFAULT_WINDOW_DAYS
+            default_label = "all" if default is None else str(default)
+            print(dim(f"         Default: {default_label} days (Enter = default)"))
+            print(dim("         Type days e.g. 60 | 90 | 0 or all = full history"))
+            raw = input("         Window days [Enter=default]: ").strip().lower()
+            if not raw:
+                self.window_days = default
+            elif raw in ("all", "0"):
+                self.window_days = None
+            else:
                 try:
                     val = int(raw)
                     self.window_days = None if val <= 0 else max(7, val)
                 except ValueError:
-                    print(warn("         Invalid input — using ALL data."))
-                    self.window_days = None
-            else:
-                self.window_days = None
+                    print(warn("         Invalid input — using default."))
+                    self.window_days = default
 
         self.apply_window()
         print(dim(
