@@ -1,50 +1,82 @@
 """
-Finalized operational config for SHAD + RUBIKA traffic anomaly.
+Load production configuration from config/*.json.
 
-Decision summary (from experiments):
-- ONE production baseline (raw), not multiple parallel baselines.
-- All detection stats live as columns in that single table.
-- Group key: series_id + weekday_index + slot_index.
-- Default history window: 60 days (adaptive to recent level).
-- Smooth-5 remains optional lab only (not production).
-- Alert rule (detection phase): L1 or L2 on center AND neighbor support ±3.
+Baseline settings come only from config/baseline.json.
+Detection thresholds live in config/detection.json (optional; defaults below).
 """
 
 from __future__ import annotations
 
-# Baseline
-DEFAULT_WINDOW_DAYS = 60          # rolling window; None = all historical rows
-MIN_SAMPLES_READY = 7
-GROUP_COLS = ["series_id", "weekday_index", "slot_index"]
+import json
+from pathlib import Path
+from typing import Any
 
-BASELINE_COLUMNS = [
-    "series_id",
-    "weekday_index",
-    "slot_index",
-    "count",
-    "median",      # L1 reference
-    "mad",         # L2 reference
-    "mean",
-    "std",
-    "p10",         # L3 lower band
-    "p25",
-    "p75",
-    "p90",         # L3 upper band
-    "iqr",
-    "min",
-    "max",
-    "status",      # READY | INSUFFICIENT
-]
+from src.utils import CONFIG_DIR, SERIES_ID as DEFAULT_SERIES_ID
 
-# Detection thresholds (mid profile from tests)
-THRESH_HIGH_PCT = 15.0
-THRESH_LOW_PCT = -20.0
-THRESH_ROBUST_Z = 2.5
-MAD_SCALE = 1.4826
+_BASELINE_PATH = CONFIG_DIR / "baseline.json"
+_DETECTION_PATH = CONFIG_DIR / "detection.json"
 
-# Persistence / neighborhood (production alert gate)
-NEIGHBOR_RADIUS = 3
-MIN_NEIGHBOR_FLAGS = 1   # at least one neighbor must also flag
 
-# Lab only
-SMOOTH_WINDOW_LAB = 5
+def _load_json(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        raise FileNotFoundError(f"Config not found: {path}")
+    with open(path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def load_baseline_config() -> dict[str, Any]:
+    return _load_json(_BASELINE_PATH)
+
+
+_bl = load_baseline_config()
+
+# --- Baseline (from config/baseline.json only) ---
+SERIES_ID: str = str(_bl.get("series_id") or DEFAULT_SERIES_ID)
+DEFAULT_WINDOW_DAYS: int | None = _bl.get("window", {}).get("default_days", 60)
+MIN_WINDOW_DAYS: int = int(_bl.get("window", {}).get("min_days", 7))
+ALLOW_FULL_HISTORY: bool = bool(_bl.get("window", {}).get("allow_full_history", True))
+MIN_SAMPLES_READY: int = int(_bl.get("min_samples_ready", 7))
+GROUP_COLS: list[str] = list(_bl.get("group_key") or [
+    "series_id", "weekday_index", "slot_index"
+])
+BASELINE_COLUMNS: list[str] = list(
+    _bl.get("columns", {}).get("order")
+    or [
+        "series_id", "weekday_index", "slot_index",
+        "count", "median", "mad", "mean", "std",
+        "p10", "p25", "p75", "p90", "iqr", "min", "max", "status",
+    ]
+)
+BASELINE_OUTPUT = _bl.get("output") or {}
+ROUND_STATS_TO_INT: bool = bool(
+    _bl.get("value_policy", {}).get("round_to_integer", True)
+)
+PERCENTILE_METHOD: str = str(
+    _bl.get("value_policy", {}).get("percentile_method", "linear")
+)
+
+# --- Detection thresholds (separate file; production defaults if missing) ---
+_DEFAULT_DETECTION = {
+    "thresholds": {
+        "high_pct": 15.0,
+        "low_pct": -20.0,
+        "robust_z": 2.5,
+        "mad_scale": 1.4826,
+    },
+    "neighborhood": {
+        "radius": 3,
+        "min_flags": 1,
+    },
+}
+
+if _DETECTION_PATH.exists():
+    _det = _load_json(_DETECTION_PATH)
+else:
+    _det = _DEFAULT_DETECTION
+
+THRESH_HIGH_PCT: float = float(_det.get("thresholds", {}).get("high_pct", 15.0))
+THRESH_LOW_PCT: float = float(_det.get("thresholds", {}).get("low_pct", -20.0))
+THRESH_ROBUST_Z: float = float(_det.get("thresholds", {}).get("robust_z", 2.5))
+MAD_SCALE: float = float(_det.get("thresholds", {}).get("mad_scale", 1.4826))
+NEIGHBOR_RADIUS: int = int(_det.get("neighborhood", {}).get("radius", 3))
+MIN_NEIGHBOR_FLAGS: int = int(_det.get("neighborhood", {}).get("min_flags", 1))

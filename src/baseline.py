@@ -455,7 +455,7 @@ class BaselineBuilder:
         total_steps = 5
         print()
         print(title("  BUILD BASELINE (production)"))
-        print(dim("  Key: weekday + slot | single table | default window = 60 days"))
+        print(dim("  Config: config/baseline.json | single table | weekday + slot"))
         print()
 
         self._step(1, total_steps, "Loading historical data...")

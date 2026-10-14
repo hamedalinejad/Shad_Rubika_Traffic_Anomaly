@@ -19,7 +19,7 @@ from src.baseline_smooth import SmoothBaselineBuilder
 from src.detect import QuickDetector, SmoothQuickDetector, NeighborhoodQuickDetector
 from src.utils import setup_logger, DATA_RAW
 from src.colors import C, info, ok, warn, err, title, dim
-from src.config import DEFAULT_WINDOW_DAYS, SMOOTH_WINDOW_LAB
+from src.config import DEFAULT_WINDOW_DAYS
 
 logger = setup_logger("main")
 C.enable_windows()
@@ -44,8 +44,8 @@ def menu() -> str:
     print(f"  {info('7.')} Quick Test (point methods)")
     print(f"  {info('8.')} Quick Test (neighbors ±3)")
     print(dim("  --- Lab only (not production) ---"))
-    print(f"  {info('9.')} Lab: Build smooth-{SMOOTH_WINDOW_LAB} baseline")
-    print(f"  {info('10.')} Lab: Quick Test smooth-{SMOOTH_WINDOW_LAB}")
+    print(f"  {info('9.')} Lab: Build smooth-{5} baseline")
+    print(f"  {info('10.')} Lab: Quick Test smooth-{5}")
     print(dim("  ---"))
     print(f"  {info('0.')} Exit")
     print(dim("  " + "-" * 55))
@@ -155,10 +155,10 @@ def run_quick_test_neighbors() -> None:
 
 def run_lab_smooth_build() -> None:
     print()
-    print(title(f"  [9] LAB — Build smooth-{SMOOTH_WINDOW_LAB} baseline"))
+    print(title(f"  [9] LAB — Build smooth-{5} baseline"))
     print(warn("  Not used in production path."))
     try:
-        SmoothBaselineBuilder(smooth_window=SMOOTH_WINDOW_LAB).run()
+        SmoothBaselineBuilder(smooth_window=5).run()
     except Exception as e:
         logger.exception("Error during smooth baseline")
         print(err(f"  Error: {e}"))
@@ -166,13 +166,13 @@ def run_lab_smooth_build() -> None:
 
 def run_lab_smooth_test() -> None:
     print()
-    print(title(f"  [10] LAB — Quick Test smooth-{SMOOTH_WINDOW_LAB}"))
+    print(title(f"  [10] LAB — Quick Test smooth-{5}"))
     print(warn("  Not used in production path."))
     try:
         n_raw = input("  How many last points? [Enter=30]: ").strip()
         n = int(n_raw) if n_raw else 30
         n = max(1, min(n, 500))
-        SmoothQuickDetector(smooth_window=SMOOTH_WINDOW_LAB).run_quick_test(n=n)
+        SmoothQuickDetector(smooth_window=5).run_quick_test(n=n)
     except Exception as e:
         logger.exception("Error during smooth quick test")
         print(err(f"  Error: {e}"))
