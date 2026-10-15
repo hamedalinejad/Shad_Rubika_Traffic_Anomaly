@@ -1,0 +1,48 @@
+"""
+Point contract between Collector and Core.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, asdict
+from datetime import datetime, timezone
+from typing import Any
+
+
+SCHEMA_VERSION = 1
+
+
+@dataclass
+class TrafficPoint:
+    series_id: str
+    timestamp_ms: int
+    value: int
+    source: str = "collector"
+    collected_at_utc: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.collected_at_utc:
+            self.collected_at_utc = datetime.now(timezone.utc).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            )
+        self.timestamp_ms = int(self.timestamp_ms)
+        self.value = int(self.value)
+        if not self.series_id:
+            raise ValueError("series_id is required")
+        if self.timestamp_ms <= 0:
+            raise ValueError("timestamp_ms must be positive")
+
+    def to_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        d["schema_version"] = SCHEMA_VERSION
+        return d
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "TrafficPoint":
+        return cls(
+            series_id=str(data["series_id"]),
+            timestamp_ms=int(data["timestamp_ms"]),
+            value=int(data["value"]),
+            source=str(data.get("source") or "collector"),
+            collected_at_utc=str(data.get("collected_at_utc") or ""),
+        )

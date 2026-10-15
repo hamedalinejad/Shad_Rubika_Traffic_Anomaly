@@ -1,0 +1,38 @@
+{
+  "version": "1.0",
+  "description": "Collector infrastructure config (Grafana wiring comes later)",
+  "poll": {
+    "interval_seconds": 120,
+    "slot_offset_seconds": 45,
+    "retry_count": 4,
+    "retry_delay_seconds": 15
+  },
+  "bus": {
+    "sqlite_path": "data/bus/points.sqlite",
+    "table": "points"
+  },
+  "series": [
+    {
+      "series_id": "SHAD_RUBIKA_TRAFFIC",
+      "enabled": true,
+      "source": "grafana",
+      "note": "Grafana panel binding will be added in next phase"
+    }
+  ],
+  "grafana": {
+    "enabled": false,
+    "base_url": "",
+    "dashboard_uid": "",
+    "panel_id": null,
+    "login": {
+      "mode": "manual_or_env",
+      "username_env": "GRAFANA_USER",
+      "password_env": "GRAFANA_PASSWORD"
+    },
+    "browser": {
+      "chrome_binary": "bin/chrome/chrome.exe",
+      "chromedriver": "bin/chromedriver.exe",
+      "headless": true
+    }
+  }
+}

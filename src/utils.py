@@ -11,8 +11,11 @@ DATA_HISTORICAL = ROOT_DIR / "data" / "historical"
 DATA_BASELINE = ROOT_DIR / "data" / "baseline"
 DATA_RESULTS = ROOT_DIR / "data" / "results"
 DATA_REPORTS = ROOT_DIR / "data" / "reports"
+DATA_INBOX = ROOT_DIR / "data" / "inbox"
+DATA_BUS = ROOT_DIR / "data" / "bus"
 LOGS_DIR = ROOT_DIR / "logs"
 CONFIG_DIR = ROOT_DIR / "config"
+COLLECTOR_DIR = ROOT_DIR / "collector"
 
 # ------------------------------------------------------------
 # Constants
