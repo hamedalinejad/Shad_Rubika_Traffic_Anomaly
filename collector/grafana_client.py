@@ -1,6 +1,6 @@
 """
 Grafana HTTP client (Basic Auth) for /api/ds/query.
-No browser. Designed for multi-series extension via config only.
+Credentials: env vars OR config/secrets.json (local, gitignored).
 """
 
 from __future__ import annotations
@@ -13,9 +13,70 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Optional
 
+ROOT = Path(__file__).resolve().parent.parent
+SECRETS_CANDIDATES = [
+    ROOT / "config" / "secrets.json",
+    ROOT / "config" / "secrets.local.json",
+]
+
 
 class GrafanaClientError(Exception):
     pass
+
+
+def load_secrets_file() -> dict[str, str]:
+    """Load local secrets JSON if present. Never required if env is set."""
+    for path in SECRETS_CANDIDATES:
+        if not path.exists():
+            continue
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                continue
+            return {
+                "user": str(
+                    data.get("grafana_user")
+                    or data.get("username")
+                    or data.get("user")
+                    or ""
+                ).strip(),
+                "password": str(
+                    data.get("grafana_password")
+                    or data.get("password")
+                    or data.get("pass")
+                    or ""
+                ).strip(),
+            }
+        except Exception:
+            continue
+    return {"user": "", "password": ""}
+
+
+def resolve_credentials(grafana_cfg: dict[str, Any]) -> tuple[str, str]:
+    """
+    Priority:
+      1) Environment GRAFANA_USER / GRAFANA_PASSWORD (or names in config)
+      2) config/secrets.json
+    """
+    user_env = grafana_cfg.get("username_env") or "GRAFANA_USER"
+    pass_env = grafana_cfg.get("password_env") or "GRAFANA_PASSWORD"
+    username = os.environ.get(user_env, "").strip()
+    password = os.environ.get(pass_env, "").strip()
+    if username and password:
+        return username, password
+
+    file_creds = load_secrets_file()
+    username = username or file_creds.get("user", "")
+    password = password or file_creds.get("password", "")
+    if username and password:
+        return username, password
+
+    raise GrafanaClientError(
+        "Missing Grafana credentials.\n"
+        f"  Option A: set {user_env} and {pass_env}\n"
+        "  Option B: create config/secrets.json from config/secrets.example.json"
+    )
 
 
 class GrafanaClient:
@@ -35,15 +96,7 @@ class GrafanaClient:
 
     @classmethod
     def from_config(cls, grafana_cfg: dict[str, Any]) -> "GrafanaClient":
-        user_env = grafana_cfg.get("username_env") or "GRAFANA_USER"
-        pass_env = grafana_cfg.get("password_env") or "GRAFANA_PASSWORD"
-        username = os.environ.get(user_env, "").strip()
-        password = os.environ.get(pass_env, "").strip()
-        if not username or not password:
-            raise GrafanaClientError(
-                f"Missing credentials. Set environment variables "
-                f"{user_env} and {pass_env}."
-            )
+        username, password = resolve_credentials(grafana_cfg)
         base_url = (grafana_cfg.get("base_url") or "").strip()
         if not base_url:
             raise GrafanaClientError("grafana.base_url is empty in config/collector.json")
@@ -72,7 +125,6 @@ class GrafanaClient:
             headers["Content-Type"] = "application/json"
 
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
-        # Optional insecure TLS (internal IP HTTP is typical here)
         ctx = None
         if url.startswith("https") and not self.verify_tls:
             import ssl
@@ -93,7 +145,6 @@ class GrafanaClient:
             raise GrafanaClientError(f"Invalid JSON from {path}: {e}") from e
 
     def ping(self) -> dict[str, Any]:
-        """Lightweight auth check."""
         return self._request_json("GET", "/api/org")
 
     def query(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -106,9 +157,7 @@ class GrafanaClient:
     def load_query_file(path: Path) -> dict[str, Any]:
         path = Path(path)
         if not path.is_absolute():
-            # resolve relative to project root (parent of collector/)
-            root = Path(__file__).resolve().parent.parent
-            path = root / path
+            path = ROOT / path
         if not path.exists():
             raise GrafanaClientError(f"Query file not found: {path}")
         with open(path, "r", encoding="utf-8") as f:

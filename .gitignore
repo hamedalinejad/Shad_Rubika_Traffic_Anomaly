@@ -28,3 +28,7 @@ data/inbox/failed/*
 logs/app.log
 src/__pycache__/prepare_historical.cpython-314.pyc
 src/__pycache__/utils.cpython-314.pyc
+
+# local secrets (never commit)
+config/secrets.json
+config/secrets.local.json

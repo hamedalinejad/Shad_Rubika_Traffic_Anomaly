@@ -17,7 +17,9 @@
     "username_env": "GRAFANA_USER",
     "password_env": "GRAFANA_PASSWORD",
     "timeout_seconds": 30,
-    "verify_tls": false
+    "verify_tls": false,
+    "secrets_file": "config/secrets.json",
+    "secrets_note": "Copy secrets.example.json to secrets.json (gitignored). Env vars override file."
   },
   "series": [
     {
@@ -25,8 +27,17 @@
       "enabled": true,
       "source": "grafana_ds_query",
       "query_file": "config/queries/shad_traffic_query.json",
-      "time_field_names": ["clock*1000", "time", "Time"],
-      "value_field_names": ["Shad-Trraffic", "Shad-Traffic", "value", "Value"],
+      "time_field_names": [
+        "clock*1000",
+        "time",
+        "Time"
+      ],
+      "value_field_names": [
+        "Shad-Trraffic",
+        "Shad-Traffic",
+        "value",
+        "Value"
+      ],
       "panel_id": 4,
       "itemid": "771910",
       "note": "Panel SHAD-Traffic / zabbix history_uint"
