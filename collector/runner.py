@@ -24,6 +24,7 @@ from collector.schema import TrafficPoint
 from collector.time_normalize import normalize_timestamp_ms
 from collector import ui
 from collector.time_display import fmt_iran, now_pair
+from collector.schedule import SeriesSchedule, seconds_until_next_collect, describe_next_collect, iran_now
 from src.utils import setup_logger
 
 logger = setup_logger("collector")
@@ -222,10 +223,15 @@ def _collect_series_once(
             },
         )
 
-    # staleness vs wall clock (UTC)
+    # staleness vs wall clock — relative to expected source lag when policy says so
     lag = _lag_seconds(norm.normalized_ms)
-    stale_warn = float(pol.get("stale_lag_seconds", 300))
-    stale_err = float(pol.get("stale_lag_error_seconds", 600))
+    sched = SeriesSchedule.from_cfg(cfg, series)
+    if pol.get("use_schedule_stale_thresholds", True):
+        stale_warn = sched.stale_warn_seconds()
+        stale_err = sched.stale_error_seconds()
+    else:
+        stale_warn = float(pol.get("stale_lag_seconds", 300))
+        stale_err = float(pol.get("stale_lag_error_seconds", 600))
     if lag >= stale_err:
         events.emit(
             "error",
@@ -402,16 +408,42 @@ def _seconds_until_next_slot(offset_seconds: int, interval_seconds: int) -> floa
 def cmd_loop() -> None:
     cfg = load_collector_config()
     poll = cfg.get("poll") or {}
-    interval = int(poll.get("interval_seconds") or 120)
-    offset = int(poll.get("slot_offset_seconds") or 45)
     fail_warn = int(poll.get("max_consecutive_failures_warn") or 3)
+    # schedule from first enabled series (or global)
+    series_list = _enabled_series(cfg)
+    primary = series_list[0] if series_list else {}
+    sched = SeriesSchedule.from_cfg(cfg, primary)
+
     events = _events(cfg)
     if _policy(cfg).get("log_loop_lifecycle", True):
-        events.emit("info", "loop_start", f"interval={interval}s offset={offset}s")
+        events.emit(
+            "info",
+            "loop_start",
+            (
+                f"grid phase_mod={sched.phase_minute_mod} "
+                f"delay={sched.collect_delay_seconds}s "
+                f"expected_lag={sched.expected_lag_seconds}s"
+            ),
+        )
 
     ui.header("COLLECTOR LOOP")
-    ui.dim(f"interval={interval}s  offset={offset}s  Ctrl+C to stop")
-    ui.dim("Events: only anomalies (stale/dup-streak/errors) — not every OK collect")
+    ui.kv_table("Schedule (Iran)", [
+        ("Grid", f":01/:03/... (phase_minute_mod={sched.phase_minute_mod})"),
+        ("Collect delay", f"{sched.collect_delay_seconds}s after grid tick"),
+        ("Expected lag", f"{sched.expected_lag_seconds}s (~{sched.expected_lag_seconds/60:.0f} min)"),
+        ("Stale warn >", f"{sched.stale_warn_seconds():.0f}s"),
+        ("Stale error >", f"{sched.stale_error_seconds():.0f}s"),
+        ("Next collect", describe_next_collect(sched)),
+        ("Now", iran_now().strftime("%Y-%m-%d %H:%M:%S IRAN")),
+    ])
+    ui.dim("Aligned to Iran wall clock — not random UTC offset")
+    ui.dim("Ctrl+C to stop")
+
+    # optional: wait for first aligned slot before first collect
+    wait0 = seconds_until_next_collect(sched)
+    if wait0 > 2:
+        ui.info(f"Aligning to grid — first collect at {describe_next_collect(sched)}")
+        ui.sleep_with_countdown(wait0, label="Align to grid")
 
     consecutive_fail = 0
     try:
@@ -437,7 +469,8 @@ def cmd_loop() -> None:
                 events.emit("error", "cycle_error", str(e))
                 logger.exception("cycle error")
 
-            sleep_for = _seconds_until_next_slot(offset, interval)
+            sleep_for = seconds_until_next_collect(sched)
+            ui.dim(f"Next aligned collect: {describe_next_collect(sched)}")
             ui.sleep_with_countdown(sleep_for, label="Next collect in")
     except KeyboardInterrupt:
         if _policy(cfg).get("log_loop_lifecycle", True):

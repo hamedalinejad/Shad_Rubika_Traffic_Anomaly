@@ -1,5 +1,5 @@
 {
-  "version": "3.2",
+  "version": "3.3",
   "description": "Production collector — multi-endpoint, multi-series, events, auto-retry",
   "poll": {
     "interval_seconds": 120,
@@ -65,7 +65,12 @@
       "dashboard_url": "http://172.21.19.40:3000/d/5oujDq14k/rubika-main",
       "panel_id": 4,
       "itemid": "771910",
-      "note": "Panel SHAD-Traffic / zabbix history_uint itemid 771910"
+      "note": "Panel SHAD-Traffic / zabbix history_uint itemid 771910",
+      "schedule": {
+        "phase_minute_mod": 1,
+        "collect_delay_seconds": 15,
+        "expected_lag_seconds": 300
+      }
     }
   ],
   "events": {
@@ -77,10 +82,11 @@
       "stale_lag_seconds": 300,
       "stale_lag_error_seconds": 600,
       "snap_event_min_offset_sec": 15,
-      "note": "Success silent. align~10s on console is normal Zabbix phase — not an error. ts_snapped event only if offset >= snap_event_min_offset_sec.",
+      "note": "If use_schedule_stale_thresholds=true, stale thresholds = expected_lag + slack from schedule. Success collects stay silent.",
       "log_ping_ok": true,
       "log_loop_lifecycle": true,
-      "max_event_message_len": 500
+      "max_event_message_len": 500,
+      "use_schedule_stale_thresholds": true
     },
     "catalog": {
       "init": "Bus/event store initialized",
@@ -107,5 +113,14 @@
     "sqlite_path": "data/events/collector_events.sqlite",
     "table": "collector_events",
     "note": "Operational events only — separate DB from points bus"
+  },
+  "schedule": {
+    "slot_seconds": 120,
+    "phase_minute_mod": 1,
+    "collect_delay_seconds": 15,
+    "expected_lag_seconds": 300,
+    "stale_slack_seconds": 120,
+    "stale_error_slack_seconds": 300,
+    "note": "Iran grid :01,:03,:05 (phase_minute_mod=1). Collect at grid+collect_delay. Source expected ~expected_lag_seconds behind wall clock. Per-series overrides via series.schedule."
   }
 }
