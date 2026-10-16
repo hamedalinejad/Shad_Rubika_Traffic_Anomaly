@@ -1,5 +1,6 @@
 @echo off
+setlocal
 cd /d "%~dp0.."
-echo Starting Core menu...
+echo Working directory: %CD%
 python main.py
-pause
+if errorlevel 1 pause
