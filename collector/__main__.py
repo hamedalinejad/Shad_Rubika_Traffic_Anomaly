@@ -1,4 +1,4 @@
-"""python -m collector"""
+"""python -m collector [init|status|ping|once|loop|recent|menu]"""
 
 from __future__ import annotations
 
@@ -12,8 +12,10 @@ if str(ROOT) not in sys.path:
 from collector.runner import (
     cmd_init,
     cmd_status,
-    cmd_smoke,
-    cmd_run_once_stub,
+    cmd_ping,
+    cmd_once,
+    cmd_loop,
+    cmd_recent,
     main_menu,
 )
 
@@ -24,18 +26,23 @@ def main() -> None:
         main_menu()
         return
     cmd = args[0].lower()
-    if cmd in ("init",):
+    if cmd == "init":
         cmd_init()
-    elif cmd in ("status",):
+    elif cmd == "status":
         cmd_status()
-    elif cmd in ("smoke",):
-        cmd_smoke()
-    elif cmd in ("run", "once"):
-        cmd_run_once_stub()
-    elif cmd in ("menu",):
+    elif cmd == "ping":
+        cmd_ping()
+    elif cmd == "once":
+        cmd_once()
+    elif cmd == "loop":
+        cmd_loop()
+    elif cmd == "recent":
+        n = int(args[1]) if len(args) > 1 else 15
+        cmd_recent(n)
+    elif cmd == "menu":
         main_menu()
     else:
-        print("Usage: python -m collector [init|status|smoke|run|menu]")
+        print("Usage: python -m collector [init|status|ping|once|loop|recent|menu]")
         sys.exit(1)
 
 

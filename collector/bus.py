@@ -113,3 +113,18 @@ class PointBus:
                 f"SELECT COUNT(*) FROM {self.table} WHERE processed = 0"
             ).fetchone()[0]
         return {"total": int(total), "pending": int(pending), "processed": int(total) - int(pending)}
+
+    def recent(self, limit: int = 20) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT id, series_id, timestamp_ms, value, source,
+                       collected_at_utc, processed, created_at_utc
+                FROM {self.table}
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (int(limit),),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
