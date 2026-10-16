@@ -82,6 +82,38 @@ No automated test suite dedicated to collector extraction, schedule behavior, re
 
 **Recommended fix:** Add deterministic unit tests with mocked Grafana responses and temporary SQLite databases, especially for C-01 through C-06. Production Grafana calls should remain an integration test rather than a unit-test dependency.
 
+### C-10 — Per-series scheduling overrides do not schedule series independently (medium; latent multi-series issue)
+
+**Location:** collector/runner.py.
+
+cmd_loop() creates its loop schedule from the first enabled series only, then cmd_once() collects every enabled series on each tick. Per-series schedule overrides are used when calculating that series' stale-data thresholds, but do not result in independent collection timing. If enabled series are configured for different phases or delays, those timing differences are not honored.
+
+**Recommended fix:** Either validate that all enabled series use the same cadence and phase, or build a scheduler that dispatches each series according to its effective schedule. Add tests with two series configured on different phases. The current configuration has one enabled series, so this is a latent multi-series issue.
+
+### C-11 — SQLite integrity failures can be reported as duplicates (low/medium; persistence diagnostics)
+
+**Location:** collector/bus.py.
+
+PointBus.publish() converts every sqlite3.IntegrityError into a False return value. The caller interprets False as a duplicate. The table's unique key makes genuine duplicate timestamps expected, but any other integrity failure (for example, a NOT NULL failure after schema drift or a future caller supplying an invalid field) would also be hidden as a duplicate rather than a persistence error.
+
+**Recommended fix:** Confirm that the error is specifically the expected unique-key conflict; re-raise or log other integrity violations. Add a test that distinguishes duplicate-key conflicts from invalid-row errors. Not changed here because it alters persistence behavior.
+
+### C-12 — Negative recent/event limits can request every stored row (low; CLI safety/performance)
+
+**Locations:** collector/__main__.py, collector/runner.py, collector/bus.py, collector/events.py.
+
+The CLI converts the optional recent/events argument directly to an integer and passes it to SQLite as LIMIT. SQLite treats LIMIT -1 as unlimited, so a negative argument can unexpectedly print the complete database instead of a small recent sample.
+
+**Recommended fix:** Validate arguments as positive integers and set a documented maximum. Keep the default counts unchanged. Not changed here because it changes command argument handling.
+
+### C-13 — TLS certificate verification is disabled in the checked-in endpoint defaults (medium; security when HTTPS is used)
+
+**Location:** config/collector.json.
+
+The defaults and active endpoint configuration set verify_tls to false. The currently configured Grafana URL uses plain HTTP, so TLS verification is not involved in the current connection. If the endpoint is changed to HTTPS without changing this setting, certificates will not be verified.
+
+**Recommended fix:** Enable certificate verification for HTTPS endpoints by default and allow disabling it only as an explicit, documented exception for a trusted internal environment. Not changed in this UI-only pass.
+
 ## Presentation defects addressed in this branch
 
 1. The Rich events table previously cut messages to 70 characters. The new table shows the full message and full serialized event details.
