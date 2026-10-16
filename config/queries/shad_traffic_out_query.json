@@ -8,10 +8,10 @@
         "type": "mysql",
         "uid": "32DK0lc4z"
       },
-      "rawSql": "SELECT clock*1000 AS `clock*1000`, value AS `Shad-Traffic_OUT` FROM zabbix.history_uint WHERE itemid = '771911' AND $__timeFilter(clock) ORDER BY clock ASC",
+      "rawSql": "SELECT clock*1000 AS `clock*1000`, value AS `Shad-Traffic_OUT` FROM zabbix.history_uint WHERE itemid = '771911' ORDER BY clock ASC LIMIT 30",
       "format": "table",
       "rawQuery": true,
-      "maxDataPoints": 100,
+      "maxDataPoints": 30,
       "intervalMs": 120000
     }
   ]
