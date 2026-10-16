@@ -1,7 +1,8 @@
-"""Terminal UI — rich if available, else plain ASCII (Windows CMD safe)."""
+"""Terminal UI — rich panels/tables/progress when available."""
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 _RICH = False
@@ -9,6 +10,7 @@ try:
     from rich.console import Console
     from rich.table import Table
     from rich.panel import Panel
+    from rich.progress import Progress, BarColumn, TextColumn, TimeRemainingColumn
     from rich import box
     _RICH = True
     console = Console(highlight=False, soft_wrap=True)
@@ -22,19 +24,24 @@ def has_rich() -> bool:
 
 def rule(title: str = "") -> None:
     if _RICH and console:
-        console.rule(title, style="cyan")
+        console.rule(f"[cyan]{title}[/]" if title else "", style="cyan")
     else:
-        print(("=" * 20) + (f" {title} " if title else "") + ("=" * 20))
+        print(("=" * 16) + (f" {title} " if title else "") + ("=" * 16))
 
 
-def header(title: str) -> None:
+def header(title: str, subtitle: str = "") -> None:
     if _RICH and console:
+        body = f"[bold cyan]{title}[/]"
+        if subtitle:
+            body += f"\n[dim]{subtitle}[/]"
         console.print()
-        console.print(Panel.fit(f"[bold cyan]{title}[/]", border_style="cyan"))
+        console.print(Panel(body, border_style="cyan", padding=(0, 1)))
     else:
         print()
         print("=" * 60)
         print(f"  {title}")
+        if subtitle:
+            print(f"  {subtitle}")
         print("=" * 60)
 
 
@@ -75,7 +82,7 @@ def dim(msg: str) -> None:
 
 def kv_table(title: str, rows: list[tuple[str, Any]]) -> None:
     if _RICH and console:
-        t = Table(title=title, box=box.SIMPLE, show_header=False, padding=(0, 1))
+        t = Table(title=title, box=box.ROUNDED, show_header=False, padding=(0, 1))
         t.add_column("k", style="dim", min_width=14)
         t.add_column("v")
         for k, v in rows:
@@ -94,7 +101,7 @@ def points_table(rows: list[dict[str, Any]]) -> None:
         warn("No points yet.")
         return
     if _RICH and console:
-        t = Table(box=box.SIMPLE_HEAD, title="Recent points")
+        t = Table(box=box.ROUNDED, title="Recent points")
         t.add_column("ID", style="dim")
         t.add_column("Flag")
         t.add_column("Series")
@@ -127,7 +134,7 @@ def events_table(rows: list[dict[str, Any]]) -> None:
         info("No collector events yet.")
         return
     if _RICH and console:
-        t = Table(box=box.SIMPLE_HEAD, title="Recent events")
+        t = Table(box=box.ROUNDED, title="Recent events")
         t.add_column("ID", style="dim")
         t.add_column("Lvl")
         t.add_column("Type")
@@ -166,3 +173,34 @@ def menu_panel(items: list[tuple[str, str]]) -> None:
         for k, v in items:
             print(f"  {k}. {v}")
         print("-" * 42)
+
+
+def sleep_with_countdown(seconds: float, label: str = "Next collect") -> None:
+    """Visual countdown until next cycle (rich bar or plain ticks)."""
+    total = max(1, int(seconds))
+    if _RICH and console:
+        try:
+            with Progress(
+                TextColumn(),
+                BarColumn(bar_width=40),
+                TimeRemainingColumn(),
+                console=console,
+                transient=True,
+            ) as progress:
+                task = progress.add_task(f"[cyan]{label}[/]", total=total)
+                for _ in range(total):
+                    time.sleep(1)
+                    progress.advance(task)
+            return
+        except Exception:
+            pass
+    # plain fallback
+    print(f"  {label}: sleep {total}s")
+    step = 10 if total >= 30 else 5
+    left = total
+    while left > 0:
+        chunk = min(step, left)
+        time.sleep(chunk)
+        left -= chunk
+        if left > 0:
+            print(f"  ... {left}s left")

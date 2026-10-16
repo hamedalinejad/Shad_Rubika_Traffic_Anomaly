@@ -23,6 +23,7 @@ from collector.grafana_client import GrafanaClient, GrafanaClientError
 from collector.schema import TrafficPoint
 from collector.time_normalize import normalize_timestamp_ms
 from collector import ui
+from collector.time_display import fmt_iran, now_pair
 from src.utils import setup_logger
 
 logger = setup_logger("collector")
@@ -206,7 +207,8 @@ def _collect_series_once(
         raise
 
     norm = normalize_timestamp_ms(ts_raw, phase_sec=phase_sec)
-    snap_min = float(pol.get("snap_event_min_offset_sec", 5))
+    # Grid align: source often has fixed +10s. Console shows it; event only if large drift.
+    snap_min = float(pol.get("snap_event_min_offset_sec", 15))
     if norm.snapped and norm.offset_sec >= snap_min:
         events.emit(
             "warn",
@@ -335,14 +337,19 @@ def cmd_once(with_retry: bool = True) -> None:
                 any_ok = True
                 tag = "NEW" if result["inserted"] else "DUP"
                 lag_m = result["lag_seconds"] / 60.0
-                snap = (
-                    f"  snap={result['offset_sec']:.1f}s"
-                    if result["snapped"]
-                    else ""
-                )
+                iran_t = fmt_iran(result["timestamp_ms"])
+                snap = ""
+                if result["snapped"]:
+                    # systematic small snaps (e.g. always 10s) are alignment, not failure
+                    snap = f"  align={result['offset_sec']:.0f}s"
                 ui.ok(
-                    f"[{tag}] {result['series_id']}  ts={result['timestamp_ms']}  "
-                    f"value={result['value']:,}  lag={lag_m:.1f}m{snap}"
+                    f"[{tag}] {result['series_id']}"
+                )
+                ui.dim(
+                    f"       point: {iran_t} IRAN  |  ts={result['timestamp_ms']}"
+                )
+                ui.dim(
+                    f"       value={result['value']:,}  |  lag={lag_m:.1f} min{snap}"
                 )
                 last_err = None
                 break
@@ -409,8 +416,8 @@ def cmd_loop() -> None:
     consecutive_fail = 0
     try:
         while True:
-            started = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-            ui.rule(f"cycle {started}")
+            utc_s, iran_s = now_pair()
+            ui.rule(f"cycle  {utc_s}  |  {iran_s}")
             try:
                 cmd_once(with_retry=True)
                 consecutive_fail = 0
@@ -431,8 +438,7 @@ def cmd_loop() -> None:
                 logger.exception("cycle error")
 
             sleep_for = _seconds_until_next_slot(offset, interval)
-            ui.dim(f"sleep {sleep_for:.0f}s until next slot")
-            time.sleep(sleep_for)
+            ui.sleep_with_countdown(sleep_for, label="Next collect in")
     except KeyboardInterrupt:
         if _policy(cfg).get("log_loop_lifecycle", True):
             events.emit("info", "loop_stop", "stopped by user (Ctrl+C)")

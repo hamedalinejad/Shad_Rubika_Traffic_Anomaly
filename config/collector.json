@@ -76,8 +76,8 @@
       "duplicate_streak_warn": 3,
       "stale_lag_seconds": 300,
       "stale_lag_error_seconds": 600,
-      "snap_event_min_offset_sec": 5,
-      "note": "User-tunable. Success path silent unless log_point_collected=true.",
+      "snap_event_min_offset_sec": 15,
+      "note": "Success silent. align~10s on console is normal Zabbix phase — not an error. ts_snapped event only if offset >= snap_event_min_offset_sec.",
       "log_ping_ok": true,
       "log_loop_lifecycle": true,
       "max_event_message_len": 500
