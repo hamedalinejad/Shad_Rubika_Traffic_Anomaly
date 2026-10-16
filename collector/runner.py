@@ -325,7 +325,7 @@ def cmd_once(with_retry: bool = True) -> None:
     any_ok = False
     clients: dict[str, GrafanaClient] = {}
 
-    for series in series_list:
+    for series in ui.track_series(series_list, description="Collecting traffic series"):
         sid = series.get("series_id")
         ep = resolve_endpoint(cfg, series)
         ep_name = str(ep.get("_endpoint_name") or "main")
