@@ -1,30 +1,52 @@
 {
-  "version": "2.0",
-  "description": "Production collector — Grafana Basic Auth + ds/query → SQLite bus",
+  "version": "3.0",
+  "description": "Production collector — multi-endpoint, multi-series, events, auto-retry",
   "poll": {
     "interval_seconds": 120,
     "slot_offset_seconds": 45,
     "retry_count": 4,
-    "retry_delay_seconds": 15
+    "retry_delay_seconds": 15,
+    "max_consecutive_failures_warn": 3
   },
   "bus": {
     "sqlite_path": "data/bus/points.sqlite",
     "table": "points"
   },
-  "grafana": {
-    "base_url": "http://172.21.19.40:3000",
+  "time_grid": {
+    "slot_seconds": 120,
+    "phase_sec": 60,
+    "note": "phase_sec=60 => :01,:03,:05 grid"
+  },
+  "defaults": {
     "auth_mode": "basic",
     "username_env": "GRAFANA_USER",
     "password_env": "GRAFANA_PASSWORD",
     "timeout_seconds": 30,
     "verify_tls": false,
-    "secrets_file": "config/secrets.json",
-    "secrets_note": "Copy secrets.example.json to secrets.json (gitignored). Env vars override file."
+    "time_field_names": [
+      "clock*1000",
+      "time",
+      "Time"
+    ],
+    "value_field_names": [
+      "value",
+      "Value"
+    ]
+  },
+  "endpoints": {
+    "main": {
+      "base_url": "http://172.21.19.40:3000",
+      "auth_mode": "basic",
+      "timeout_seconds": 30,
+      "verify_tls": false,
+      "note": "Primary Grafana (MCI / NOC)"
+    }
   },
   "series": [
     {
       "series_id": "SHAD_RUBIKA_TRAFFIC",
       "enabled": true,
+      "endpoint": "main",
       "source": "grafana_ds_query",
       "query_file": "config/queries/shad_traffic_query.json",
       "time_field_names": [
@@ -38,14 +60,37 @@
         "value",
         "Value"
       ],
+      "dashboard_uid": "5oujDq14k",
+      "dashboard_url": "http://172.21.19.40:3000/d/5oujDq14k/rubika-main",
       "panel_id": 4,
       "itemid": "771910",
-      "note": "Panel SHAD-Traffic / zabbix history_uint"
+      "note": "Panel SHAD-Traffic / zabbix history_uint itemid 771910"
     }
   ],
-  "time_grid": {
-    "slot_seconds": 120,
-    "phase_sec": 60,
-    "note": "phase_sec=60 => :01,:03,:05 grid used by SHAD historical data"
+  "events": {
+    "catalog": {
+      "init": "Bus/event store initialized",
+      "loop_start": "Collector loop started",
+      "loop_stop": "Collector loop stopped (user/signal)",
+      "ping_ok": "Auth/connectivity OK",
+      "ping_fail": "Auth/connectivity failed",
+      "auth_config": "Missing or invalid credentials/config",
+      "client_rebuild": "HTTP client rebuilt after error",
+      "query_ok": "ds/query succeeded (internal)",
+      "query_fail": "ds/query HTTP/network/JSON failure",
+      "query_timeout": "ds/query timed out",
+      "query_unauthorized": "401/403 from Grafana",
+      "extract_fail": "Could not parse last point from response",
+      "empty_data": "Query OK but no usable points",
+      "ts_snapped": "Timestamp snapped to 2-min grid",
+      "point_collected": "New point written to bus",
+      "duplicate_point": "Point already in bus (same series+ts)",
+      "collect_failed": "Series collect failed after retries",
+      "collect_exception": "Unexpected exception during collect",
+      "cycle_error": "Unhandled error in loop cycle",
+      "consecutive_fail": "Too many consecutive failures",
+      "series_disabled": "Series skipped (disabled)"
+    },
+    "note": "Core will consume collector_events later for NOC alerts"
   }
 }

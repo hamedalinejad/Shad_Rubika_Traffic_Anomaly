@@ -1,6 +1,5 @@
 """
-Collector-side operational events (connection, timeout, duplicate, snap, empty).
-Stored in same SQLite file, separate table. Core can later read them for alerts.
+Collector operational events — persisted for Core/NOC later.
 """
 
 from __future__ import annotations
@@ -9,6 +8,29 @@ import json
 import sqlite3
 from pathlib import Path
 from typing import Any
+
+# Canonical event types (also listed in config/collector.json events.catalog)
+EVENT_TYPES = [
+    "init",
+    "loop_start",
+    "loop_stop",
+    "ping_ok",
+    "ping_fail",
+    "auth_config",
+    "client_rebuild",
+    "query_timeout",
+    "query_unauthorized",
+    "query_fail",
+    "extract_fail",
+    "empty_data",
+    "ts_snapped",
+    "point_collected",
+    "duplicate_point",
+    "collect_failed",
+    "collect_exception",
+    "cycle_error",
+    "consecutive_fail",
+]
 
 
 class EventStore:
@@ -35,12 +57,14 @@ class EventStore:
                     series_id TEXT,
                     message TEXT NOT NULL,
                     detail_json TEXT,
-                    created_at_utc TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+                    created_at_utc TEXT NOT NULL
+                        DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
                 )
                 """
             )
             conn.execute(
-                f"CREATE INDEX IF NOT EXISTS idx_{self.table}_type ON {self.table}(event_type, id)"
+                f"CREATE INDEX IF NOT EXISTS idx_{self.table}_type "
+                f"ON {self.table}(event_type, id)"
             )
             conn.commit()
 
@@ -73,7 +97,8 @@ class EventStore:
         with self._connect() as conn:
             rows = conn.execute(
                 f"""
-                SELECT id, level, event_type, series_id, message, detail_json, created_at_utc
+                SELECT id, level, event_type, series_id, message,
+                       detail_json, created_at_utc
                 FROM {self.table}
                 ORDER BY id DESC
                 LIMIT ?
@@ -96,3 +121,17 @@ class EventStore:
                 f"SELECT level, COUNT(*) AS c FROM {self.table} GROUP BY level"
             ).fetchall()
         return {str(r["level"]): int(r["c"]) for r in rows}
+
+    def count_by_type(self, limit_types: int = 20) -> list[tuple[str, int]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT event_type, COUNT(*) AS c
+                FROM {self.table}
+                GROUP BY event_type
+                ORDER BY c DESC
+                LIMIT ?
+                """,
+                (int(limit_types),),
+            ).fetchall()
+        return [(str(r["event_type"]), int(r["c"])) for r in rows]

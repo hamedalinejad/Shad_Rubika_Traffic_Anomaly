@@ -1,6 +1,6 @@
 """
 Grafana HTTP client (Basic Auth) for /api/ds/query.
-Credentials: env vars OR config/secrets.json (local, gitignored).
+Multi-endpoint. Classifies timeout / unauthorized / network.
 """
 
 from __future__ import annotations
@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import socket
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -21,11 +22,13 @@ SECRETS_CANDIDATES = [
 
 
 class GrafanaClientError(Exception):
-    pass
+    def __init__(self, message: str, kind: str = "generic", status: int | None = None):
+        super().__init__(message)
+        self.kind = kind
+        self.status = status
 
 
 def load_secrets_file() -> dict[str, str]:
-    """Load local secrets JSON if present. Never required if env is set."""
     for path in SECRETS_CANDIDATES:
         if not path.exists():
             continue
@@ -53,29 +56,21 @@ def load_secrets_file() -> dict[str, str]:
     return {"user": "", "password": ""}
 
 
-def resolve_credentials(grafana_cfg: dict[str, Any]) -> tuple[str, str]:
-    """
-    Priority:
-      1) Environment GRAFANA_USER / GRAFANA_PASSWORD (or names in config)
-      2) config/secrets.json
-    """
-    user_env = grafana_cfg.get("username_env") or "GRAFANA_USER"
-    pass_env = grafana_cfg.get("password_env") or "GRAFANA_PASSWORD"
+def resolve_credentials(endpoint_cfg: dict[str, Any]) -> tuple[str, str]:
+    user_env = endpoint_cfg.get("username_env") or "GRAFANA_USER"
+    pass_env = endpoint_cfg.get("password_env") or "GRAFANA_PASSWORD"
     username = os.environ.get(user_env, "").strip()
     password = os.environ.get(pass_env, "").strip()
     if username and password:
         return username, password
-
     file_creds = load_secrets_file()
     username = username or file_creds.get("user", "")
     password = password or file_creds.get("password", "")
     if username and password:
         return username, password
-
     raise GrafanaClientError(
-        "Missing Grafana credentials.\n"
-        f"  Option A: set {user_env} and {pass_env}\n"
-        "  Option B: create config/secrets.json from config/secrets.example.json"
+        "Missing Grafana credentials. Set env or config/secrets.json",
+        kind="config",
     )
 
 
@@ -87,25 +82,43 @@ class GrafanaClient:
         password: str,
         timeout_seconds: float = 30.0,
         verify_tls: bool = True,
+        endpoint_name: str = "default",
     ):
         self.base_url = base_url.rstrip("/")
         self.timeout = float(timeout_seconds)
         self.verify_tls = bool(verify_tls)
+        self.endpoint_name = endpoint_name
+        self._username = username
+        self._password = password
+        self._set_auth(username, password)
+
+    def _set_auth(self, username: str, password: str) -> None:
         token = base64.b64encode(f"{username}:{password}".encode("utf-8")).decode("ascii")
         self._auth_header = f"Basic {token}"
 
     @classmethod
-    def from_config(cls, grafana_cfg: dict[str, Any]) -> "GrafanaClient":
-        username, password = resolve_credentials(grafana_cfg)
-        base_url = (grafana_cfg.get("base_url") or "").strip()
+    def from_endpoint(cls, endpoint_cfg: dict[str, Any]) -> "GrafanaClient":
+        username, password = resolve_credentials(endpoint_cfg)
+        base_url = (endpoint_cfg.get("base_url") or "").strip()
         if not base_url:
-            raise GrafanaClientError("grafana.base_url is empty in config/collector.json")
+            raise GrafanaClientError("base_url is empty for endpoint", kind="config")
         return cls(
             base_url=base_url,
             username=username,
             password=password,
-            timeout_seconds=float(grafana_cfg.get("timeout_seconds") or 30),
-            verify_tls=bool(grafana_cfg.get("verify_tls", True)),
+            timeout_seconds=float(endpoint_cfg.get("timeout_seconds") or 30),
+            verify_tls=bool(endpoint_cfg.get("verify_tls", True)),
+            endpoint_name=str(endpoint_cfg.get("_endpoint_name") or "default"),
+        )
+
+    def rebuild(self) -> "GrafanaClient":
+        return GrafanaClient(
+            base_url=self.base_url,
+            username=self._username,
+            password=self._password,
+            timeout_seconds=self.timeout,
+            verify_tls=self.verify_tls,
+            endpoint_name=self.endpoint_name,
         )
 
     def _request_json(
@@ -136,32 +149,64 @@ class GrafanaClient:
                 if not raw:
                     return None
                 return json.loads(raw)
+        except socket.timeout as e:
+            raise GrafanaClientError(
+                f"Timeout after {self.timeout}s on {method} {path}",
+                kind="timeout",
+            ) from e
+        except TimeoutError as e:
+            raise GrafanaClientError(f"Timeout on {method} {path}", kind="timeout") from e
         except urllib.error.HTTPError as e:
-            detail = e.read().decode("utf-8", errors="replace")[:500]
-            raise GrafanaClientError(f"HTTP {e.code} on {method} {path}: {detail}") from e
+            try:
+                detail = e.read().decode("utf-8", errors="replace")[:500]
+            except Exception:
+                detail = ""
+            kind = "unauthorized" if e.code in (401, 403) else "http"
+            raise GrafanaClientError(
+                f"HTTP {e.code} on {method} {path}: {detail}",
+                kind=kind,
+                status=e.code,
+            ) from e
         except urllib.error.URLError as e:
-            raise GrafanaClientError(f"Network error on {method} {path}: {e}") from e
+            reason = str(getattr(e, "reason", e))
+            kind = "timeout" if "timed out" in reason.lower() else "network"
+            raise GrafanaClientError(
+                f"Network error on {method} {path}: {reason}",
+                kind=kind,
+            ) from e
         except json.JSONDecodeError as e:
-            raise GrafanaClientError(f"Invalid JSON from {path}: {e}") from e
+            raise GrafanaClientError(f"Invalid JSON from {path}: {e}", kind="json") from e
 
     def ping(self) -> dict[str, Any]:
-        return self._request_json("GET", "/api/org")
+        result = self._request_json("GET", "/api/org")
+        if not isinstance(result, dict):
+            raise GrafanaClientError("ping returned non-object", kind="json")
+        return result
 
     def query(self, body: dict[str, Any]) -> dict[str, Any]:
         result = self._request_json("POST", "/api/ds/query", body=body)
         if not isinstance(result, dict):
-            raise GrafanaClientError("ds/query returned non-object JSON")
+            raise GrafanaClientError("ds/query returned non-object JSON", kind="json")
         return result
 
     @staticmethod
-    def load_query_file(path: Path) -> dict[str, Any]:
-        path = Path(path)
+    def load_query_body(series: dict[str, Any]) -> dict[str, Any]:
+        """Load query from query_file or inline query object."""
+        if isinstance(series.get("query"), dict):
+            return series["query"]
+        qf = series.get("query_file")
+        if not qf:
+            raise GrafanaClientError(
+                f"{series.get('series_id')}: need query_file or inline query",
+                kind="config",
+            )
+        path = Path(qf)
         if not path.is_absolute():
             path = ROOT / path
         if not path.exists():
-            raise GrafanaClientError(f"Query file not found: {path}")
+            raise GrafanaClientError(f"Query file not found: {path}", kind="config")
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
         if not isinstance(data, dict):
-            raise GrafanaClientError(f"Query file must be a JSON object: {path}")
+            raise GrafanaClientError(f"Query file must be object: {path}", kind="config")
         return data

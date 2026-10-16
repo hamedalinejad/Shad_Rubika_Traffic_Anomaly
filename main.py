@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 SHAD + RUBIKA | Traffic Anomaly Detection
-Main entry — production menu
+Main entry — production menu (Core)
 """
 
 from __future__ import annotations
@@ -18,116 +18,102 @@ from src.baseline import BaselineBuilder
 from src.baseline_smooth import SmoothBaselineBuilder
 from src.detect import QuickDetector, SmoothQuickDetector, NeighborhoodQuickDetector
 from src.utils import setup_logger, DATA_RAW
-from src.colors import C, info, ok, warn, err, title, dim
 from src.config import DEFAULT_WINDOW_DAYS
+from src import cli_ui as ui
+from src.colors import C
 
 logger = setup_logger("main")
 C.enable_windows()
 
 
-def print_header() -> None:
-    print()
-    print(title("  SHAD + RUBIKA  |  Traffic Anomaly Detection"))
-    print(dim("  " + "-" * 55))
-
-
 def menu() -> str:
-    print_header()
-    print(dim("  --- Data ---"))
-    print(f"  {info('1.')} Prepare Historical Data")
-    print(f"  {info('2.')} Detect Time Issues & Gaps")
-    print(f"  {info('3.')} Fix Time Anomalies (2-min grid)")
-    print(f"  {info('4.')} Fill Missing Gaps")
-    print(f"  {info('5.')} Validate Historical (pre-baseline)")
-    print(dim("  --- Production baseline ---"))
-    print(f"  {info('6.')} Build Baseline")
-    print(f"  {info('7.')} Quick Test (point methods)")
-    print(f"  {info('8.')} Quick Test (neighbors ±3)")
-    print(dim("  --- Lab only (not production) ---"))
-    print(f"  {info('9.')} Lab: Build smooth-{5} baseline")
-    print(f"  {info('10.')} Lab: Quick Test smooth-{5}")
-    print(dim("  ---"))
-    print(f"  {info('0.')} Exit")
-    print(dim("  " + "-" * 55))
+    ui.header("SHAD + RUBIKA  |  Traffic Anomaly Detection")
+    ui.dim(f"UI: {'rich' if ui.has_rich() else 'plain'}")
+    ui.section("Data")
+    ui.item("1", "Prepare Historical Data")
+    ui.item("2", "Detect Time Issues & Gaps")
+    ui.item("3", "Fix Time Anomalies (2-min grid)")
+    ui.item("4", "Fill Missing Gaps")
+    ui.item("5", "Validate Historical (pre-baseline)")
+    ui.section("Production baseline")
+    ui.item("6", "Build Baseline")
+    ui.item("7", "Quick Test (point methods)")
+    ui.item("8", "Quick Test (neighbors +/-3)")
+    ui.section("Lab only")
+    ui.item("9", "Lab: Build smooth-5 baseline")
+    ui.item("10", "Lab: Quick Test smooth-5")
+    ui.section("System")
+    ui.item("0", "Exit")
+    ui.menu_footer()
     return input("  Select option: ").strip()
 
 
 def run_prepare_historical() -> None:
-    print()
-    print(title("  [1] Prepare Historical Data"))
-    print(dim("  Raw folder: data/raw/"))
-    print()
+    ui.header("[1] Prepare Historical Data")
+    ui.dim("Raw folder: data/raw/")
     csv_files = list(DATA_RAW.glob("*.csv"))
     if not csv_files:
-        print(err("  ERROR: No CSV files found in data/raw/"))
+        ui.err("No CSV files found in data/raw/")
         return
-    print(ok(f"  Found {len(csv_files)} CSV file(s). Starting..."))
-    print()
+    ui.ok(f"Found {len(csv_files)} CSV file(s). Starting...")
     try:
         output = HistoricalDataPreparer().run_full_pipeline()
-        print()
-        print(ok("  Preparation completed."))
-        print(dim(f"  Output: {output.name}"))
+        ui.ok("Preparation completed.")
+        ui.dim(f"Output: {output.name}")
     except Exception as e:
         logger.exception("Error during historical data preparation")
-        print(err(f"  Error: {e}"))
+        ui.err(str(e))
 
 
 def run_detect_time_gaps() -> None:
-    print()
-    print(title("  [2] Detect Time Issues & Gaps"))
+    ui.header("[2] Detect Time Issues & Gaps")
     try:
         HistoricalDataPreparer().analyze_time_and_gaps()
     except Exception as e:
         logger.exception("Error during time/gap analysis")
-        print(err(f"  Error: {e}"))
+        ui.err(str(e))
 
 
 def run_fix_time() -> None:
-    print()
-    print(title("  [3] Fix Time Anomalies"))
+    ui.header("[3] Fix Time Anomalies")
     try:
         HistoricalDataPreparer().fix_time_anomalies()
     except Exception as e:
         logger.exception("Error during time fix")
-        print(err(f"  Error: {e}"))
+        ui.err(str(e))
 
 
 def run_fill_gaps() -> None:
-    print()
-    print(title("  [4] Fill Missing Gaps"))
+    ui.header("[4] Fill Missing Gaps")
     try:
         HistoricalDataPreparer().fill_gaps(method="linear")
     except Exception as e:
         logger.exception("Error during gap filling")
-        print(err(f"  Error: {e}"))
+        ui.err(str(e))
 
 
 def run_validate_historical() -> None:
-    print()
-    print(title("  [5] Validate Historical (pre-baseline)"))
+    ui.header("[5] Validate Historical (pre-baseline)")
     try:
         HistoricalDataPreparer().validate_for_baseline()
     except Exception as e:
         logger.exception("Error during historical validation")
-        print(err(f"  Error: {e}"))
+        ui.err(str(e))
 
 
 def run_build_baseline() -> None:
-    print()
-    print(title("  [6] Build Baseline (production)"))
-    print(dim("  Single table | weekday + slot | all stats as columns"))
-    print(dim(f"  Default window: {DEFAULT_WINDOW_DAYS} days"))
+    ui.header("[6] Build Baseline (production)")
+    ui.dim("Single table | weekday + slot | all stats as columns")
+    ui.dim(f"Default window: {DEFAULT_WINDOW_DAYS} days")
     try:
         BaselineBuilder().run(interactive_window=True)
     except Exception as e:
         logger.exception("Error during baseline build")
-        print(err(f"  Error: {e}"))
+        ui.err(str(e))
 
 
 def run_quick_test_raw() -> None:
-    print()
-    print(title("  [7] Quick Test — point methods (L1/L2/L3)"))
+    ui.header("[7] Quick Test — point methods (L1/L2/L3)")
     try:
         n_raw = input("  How many last points? [Enter=30]: ").strip()
         n = int(n_raw) if n_raw else 30
@@ -135,14 +121,13 @@ def run_quick_test_raw() -> None:
         QuickDetector().run_quick_test(n=n)
     except Exception as e:
         logger.exception("Error during quick test")
-        print(err(f"  Error: {e}"))
+        ui.err(str(e))
 
 
 def run_quick_test_neighbors() -> None:
-    print()
-    print(title("  [8] Quick Test — neighbors ±3 (alert gate)"))
+    ui.header("[8] Quick Test — neighbors +/-3 (alert gate)")
     try:
-        print(dim("  Mode: 1=last only | 2=noon only | Enter=both"))
+        ui.dim("Mode: 1=last only | 2=noon only | Enter=both")
         mode = input("  Mode [Enter=both]: ").strip() or "both"
         n_raw = input("  How many points per section? [Enter=60]: ").strip()
         n = int(n_raw) if n_raw else 60
@@ -150,36 +135,33 @@ def run_quick_test_neighbors() -> None:
         NeighborhoodQuickDetector().run_neighborhood_test(n=n, radius=3, mode=mode)
     except Exception as e:
         logger.exception("Error during neighborhood quick test")
-        print(err(f"  Error: {e}"))
+        ui.err(str(e))
 
 
 def run_lab_smooth_build() -> None:
-    print()
-    print(title(f"  [9] LAB — Build smooth-{5} baseline"))
-    print(warn("  Not used in production path."))
+    ui.header("[9] LAB — Build smooth-5 baseline")
+    ui.warn("Lab only — not production path")
     try:
-        SmoothBaselineBuilder(smooth_window=5).run()
+        SmoothBaselineBuilder(window=5).run(interactive_window=True)
     except Exception as e:
-        logger.exception("Error during smooth baseline")
-        print(err(f"  Error: {e}"))
+        logger.exception("Error during smooth baseline build")
+        ui.err(str(e))
 
 
 def run_lab_smooth_test() -> None:
-    print()
-    print(title(f"  [10] LAB — Quick Test smooth-{5}"))
-    print(warn("  Not used in production path."))
+    ui.header("[10] LAB — Quick Test smooth-5")
     try:
         n_raw = input("  How many last points? [Enter=30]: ").strip()
         n = int(n_raw) if n_raw else 30
         n = max(1, min(n, 500))
-        SmoothQuickDetector(smooth_window=5).run_quick_test(n=n)
+        SmoothQuickDetector(window=5).run_quick_test(n=n)
     except Exception as e:
         logger.exception("Error during smooth quick test")
-        print(err(f"  Error: {e}"))
+        ui.err(str(e))
 
 
 def main() -> None:
-    handlers = {
+    actions = {
         "1": run_prepare_historical,
         "2": run_detect_time_gaps,
         "3": run_fix_time,
@@ -194,14 +176,13 @@ def main() -> None:
     while True:
         choice = menu()
         if choice in ("0", "q", "Q", "exit"):
-            print()
-            print(dim("  Exiting..."))
+            ui.dim("Bye.")
             break
-        handler = handlers.get(choice)
-        if handler is None:
-            print(err("  Invalid option."))
+        action = actions.get(choice)
+        if action is None:
+            ui.err("Invalid option.")
             continue
-        handler()
+        action()
 
 
 if __name__ == "__main__":

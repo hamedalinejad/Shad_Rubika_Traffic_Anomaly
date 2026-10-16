@@ -1,20 +1,17 @@
-"""
-Terminal UI for collector. Uses rich if available, else plain text (ASCII-safe).
-"""
+"""Terminal UI — rich if available, else plain ASCII (Windows CMD safe)."""
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any
 
 _RICH = False
 try:
     from rich.console import Console
     from rich.table import Table
     from rich.panel import Panel
-    from rich.text import Text
     from rich import box
     _RICH = True
-    console = Console(highlight=False)
+    console = Console(highlight=False, soft_wrap=True)
 except Exception:
     console = None
 
@@ -27,12 +24,12 @@ def rule(title: str = "") -> None:
     if _RICH and console:
         console.rule(title, style="cyan")
     else:
-        line = "=" * 60
-        print(f"{line} {title}" if title else line)
+        print(("=" * 20) + (f" {title} " if title else "") + ("=" * 20))
 
 
 def header(title: str) -> None:
     if _RICH and console:
+        console.print()
         console.print(Panel.fit(f"[bold cyan]{title}[/]", border_style="cyan"))
     else:
         print()
@@ -43,16 +40,16 @@ def header(title: str) -> None:
 
 def ok(msg: str) -> None:
     if _RICH and console:
-        console.print(f"[green]OK[/]  {msg}")
+        console.print(f"[bold green]OK[/]   {msg}")
     else:
-        print(f"[OK]  {msg}")
+        print(f"[OK]   {msg}")
 
 
 def warn(msg: str) -> None:
     if _RICH and console:
-        console.print(f"[yellow]WARN[/]  {msg}")
+        console.print(f"[bold yellow]WARN[/] {msg}")
     else:
-        print(f"[WARN]  {msg}")
+        print(f"[WARN] {msg}")
 
 
 def error(msg: str) -> None:
@@ -64,9 +61,9 @@ def error(msg: str) -> None:
 
 def info(msg: str) -> None:
     if _RICH and console:
-        console.print(f"[cyan]INFO[/]  {msg}")
+        console.print(f"[cyan]INFO[/] {msg}")
     else:
-        print(f"[INFO]  {msg}")
+        print(f"[INFO] {msg}")
 
 
 def dim(msg: str) -> None:
@@ -79,7 +76,7 @@ def dim(msg: str) -> None:
 def kv_table(title: str, rows: list[tuple[str, Any]]) -> None:
     if _RICH and console:
         t = Table(title=title, box=box.SIMPLE, show_header=False, padding=(0, 1))
-        t.add_column("k", style="dim")
+        t.add_column("k", style="dim", min_width=14)
         t.add_column("v")
         for k, v in rows:
             t.add_row(str(k), str(v))
@@ -88,7 +85,7 @@ def kv_table(title: str, rows: list[tuple[str, Any]]) -> None:
         print(f"  {title}")
         print("  " + "-" * 48)
         for k, v in rows:
-            print(f"  {k:<18} {v}")
+            print(f"  {str(k):<18} {v}")
         print()
 
 
@@ -132,7 +129,7 @@ def events_table(rows: list[dict[str, Any]]) -> None:
     if _RICH and console:
         t = Table(box=box.SIMPLE_HEAD, title="Recent events")
         t.add_column("ID", style="dim")
-        t.add_column("Level")
+        t.add_column("Lvl")
         t.add_column("Type")
         t.add_column("Series")
         t.add_column("Message")
@@ -144,7 +141,7 @@ def events_table(rows: list[dict[str, Any]]) -> None:
                 f"[{style}]{lvl}[/]",
                 str(r.get("event_type")),
                 str(r.get("series_id") or "-"),
-                str(r.get("message") or "")[:80],
+                str(r.get("message") or "")[:70],
             )
         console.print(t)
     else:
@@ -159,7 +156,7 @@ def events_table(rows: list[dict[str, Any]]) -> None:
 
 def menu_panel(items: list[tuple[str, str]]) -> None:
     if _RICH and console:
-        lines = "\n".join(f"[cyan]{k}[/]  {v}" for k, v in items)
+        lines = "\n".join(f"[bold cyan]{k}[/]  {v}" for k, v in items)
         console.print(Panel(lines, title="[bold]COLLECTOR[/]", border_style="cyan"))
     else:
         print()
