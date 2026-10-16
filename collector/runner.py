@@ -13,6 +13,9 @@ from collector.config_loader import (
     load_collector_config,
     resolve_bus_path,
     resolve_endpoint,
+    resolve_events_path,
+    resolve_events_table,
+    event_policy,
 )
 from collector.events import EventStore
 from collector.extract import ExtractError, extract_last_point
@@ -41,11 +44,14 @@ def _bus(cfg: dict[str, Any]) -> PointBus:
 
 
 def _events(cfg: dict[str, Any]) -> EventStore:
-    return EventStore(resolve_bus_path(cfg))
+    return EventStore(
+        resolve_events_path(cfg),
+        table=resolve_events_table(cfg),
+    )
 
 
 def _policy(cfg: dict[str, Any]) -> dict[str, Any]:
-    return dict((cfg.get("events") or {}).get("policy") or {})
+    return event_policy(cfg)
 
 
 def _event_kind_from_error(exc: Exception) -> str:
@@ -69,11 +75,14 @@ def _lag_seconds(timestamp_ms: int) -> float:
 
 def cmd_init() -> None:
     cfg = load_collector_config()
-    path = resolve_bus_path(cfg)
-    PointBus(path, table=cfg.get("bus", {}).get("table", "points"))
-    ev = EventStore(path)
-    ui.ok(f"Bus ready: {path}")
-    ev.emit("info", "init", "Collector bus and event store initialized")
+    bus_path = resolve_bus_path(cfg)
+    ev_path = resolve_events_path(cfg)
+    PointBus(bus_path, table=cfg.get("bus", {}).get("table", "points"))
+    ev = EventStore(ev_path, table=resolve_events_table(cfg))
+    ui.ok(f"Points bus : {bus_path}")
+    ui.ok(f"Events DB  : {ev_path}")
+    if _policy(cfg).get("log_loop_lifecycle", True):
+        ev.emit("info", "init", "Collector points bus + events DB initialized")
     cmd_status()
 
 
@@ -137,8 +146,8 @@ def cmd_ping() -> None:
                 f"org={org.get('name')} id={org.get('id')}"
             )
             ui.ok(msg)
-            # ping_ok is intentional (operator action) — keep
-            ev.emit("info", "ping_ok", msg, detail={"base_url": key})
+            if _policy(cfg).get("log_ping_ok", True):
+                ev.emit("info", "ping_ok", msg, detail={"base_url": key})
         except GrafanaClientError as e:
             ui.error(str(e))
             ev.emit(
@@ -386,7 +395,8 @@ def cmd_loop() -> None:
     offset = int(poll.get("slot_offset_seconds") or 45)
     fail_warn = int(poll.get("max_consecutive_failures_warn") or 3)
     events = _events(cfg)
-    events.emit("info", "loop_start", f"interval={interval}s offset={offset}s")
+    if _policy(cfg).get("log_loop_lifecycle", True):
+        events.emit("info", "loop_start", f"interval={interval}s offset={offset}s")
 
     ui.header("COLLECTOR LOOP")
     ui.dim(f"interval={interval}s  offset={offset}s  Ctrl+C to stop")
@@ -420,7 +430,8 @@ def cmd_loop() -> None:
             ui.dim(f"sleep {sleep_for:.0f}s until next slot")
             time.sleep(sleep_for)
     except KeyboardInterrupt:
-        events.emit("info", "loop_stop", "stopped by user (Ctrl+C)")
+        if _policy(cfg).get("log_loop_lifecycle", True):
+            events.emit("info", "loop_stop", "stopped by user (Ctrl+C)")
         ui.warn("Loop stopped by user")
 
 

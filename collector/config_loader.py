@@ -1,4 +1,4 @@
-"""Load and resolve config/collector.json (multi-endpoint aware)."""
+"""Load and resolve config/collector.json (multi-endpoint, separate events DB)."""
 
 from __future__ import annotations
 
@@ -20,27 +20,40 @@ def load_collector_config() -> dict[str, Any]:
     return cfg
 
 
-def resolve_bus_path(cfg: dict[str, Any]) -> Path:
-    rel = cfg.get("bus", {}).get("sqlite_path", "data/bus/points.sqlite")
+def _resolve_path(rel: str) -> Path:
     path = Path(rel)
     if not path.is_absolute():
         path = ROOT_DIR / path
     return path
 
 
+def resolve_bus_path(cfg: dict[str, Any]) -> Path:
+    rel = cfg.get("bus", {}).get("sqlite_path", "data/bus/points.sqlite")
+    return _resolve_path(rel)
+
+
+def resolve_events_path(cfg: dict[str, Any]) -> Path:
+    """Separate SQLite for operational events (not mixed with points)."""
+    store = cfg.get("events_store") or {}
+    rel = store.get("sqlite_path") or "data/events/collector_events.sqlite"
+    return _resolve_path(str(rel))
+
+
+def resolve_events_table(cfg: dict[str, Any]) -> str:
+    store = cfg.get("events_store") or {}
+    return str(store.get("table") or "collector_events")
+
+
+def event_policy(cfg: dict[str, Any]) -> dict[str, Any]:
+    return dict((cfg.get("events") or {}).get("policy") or {})
+
+
 def resolve_endpoint(cfg: dict[str, Any], series: dict[str, Any]) -> dict[str, Any]:
-    """
-    Merge defaults + named endpoint + optional per-series overrides.
-    Series may set: endpoint (name), or base_url directly.
-    """
     defaults = dict(cfg.get("defaults") or {})
     endpoints = cfg.get("endpoints") or {}
     ep_name = series.get("endpoint") or "main"
     ep = dict(endpoints.get(ep_name) or {})
-
     merged = {**defaults, **ep}
-
-    # per-series overrides
     for key in (
         "base_url",
         "auth_mode",
@@ -51,12 +64,9 @@ def resolve_endpoint(cfg: dict[str, Any], series: dict[str, Any]) -> dict[str, A
     ):
         if series.get(key) is not None:
             merged[key] = series[key]
-
     if not merged.get("base_url"):
-        # fallback legacy single grafana block
         g = cfg.get("grafana") or {}
         if g.get("base_url"):
             merged = {**merged, **g}
-
     merged["_endpoint_name"] = ep_name
     return merged

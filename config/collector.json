@@ -1,5 +1,5 @@
 {
-  "version": "3.1",
+  "version": "3.2",
   "description": "Production collector — multi-endpoint, multi-series, events, auto-retry",
   "poll": {
     "interval_seconds": 120,
@@ -10,7 +10,8 @@
   },
   "bus": {
     "sqlite_path": "data/bus/points.sqlite",
-    "table": "points"
+    "table": "points",
+    "note": "Time-series points only (Collector -> Core)"
   },
   "time_grid": {
     "slot_seconds": 120,
@@ -76,7 +77,10 @@
       "stale_lag_seconds": 300,
       "stale_lag_error_seconds": 600,
       "snap_event_min_offset_sec": 5,
-      "note": "Only meaningful operational events are persisted. Success path is silent."
+      "note": "User-tunable. Success path silent unless log_point_collected=true.",
+      "log_ping_ok": true,
+      "log_loop_lifecycle": true,
+      "max_event_message_len": 500
     },
     "catalog": {
       "init": "Bus/event store initialized",
@@ -98,5 +102,10 @@
       "cycle_error": "Unhandled loop cycle error",
       "consecutive_fail": "Multiple failed cycles in a row"
     }
+  },
+  "events_store": {
+    "sqlite_path": "data/events/collector_events.sqlite",
+    "table": "collector_events",
+    "note": "Operational events only — separate DB from points bus"
   }
 }

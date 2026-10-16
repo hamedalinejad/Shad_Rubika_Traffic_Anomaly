@@ -32,3 +32,7 @@ src/__pycache__/utils.cpython-314.pyc
 # local secrets (never commit)
 config/secrets.json
 config/secrets.local.json
+
+data/events/*.sqlite
+data/events/*.sqlite-shm
+data/events/*.sqlite-wal
