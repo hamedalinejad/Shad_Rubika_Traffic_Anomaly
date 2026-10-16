@@ -1,4 +1,4 @@
-"""python -m collector [init|status|ping|once|loop|recent|menu]"""
+"""python -m collector | python run_collector.py [cmd]"""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from collector.runner import (
     cmd_once,
     cmd_loop,
     cmd_recent,
+    cmd_events,
     main_menu,
 )
 
@@ -39,10 +40,13 @@ def main() -> None:
     elif cmd == "recent":
         n = int(args[1]) if len(args) > 1 else 15
         cmd_recent(n)
+    elif cmd == "events":
+        n = int(args[1]) if len(args) > 1 else 30
+        cmd_events(n)
     elif cmd == "menu":
         main_menu()
     else:
-        print("Usage: python -m collector [init|status|ping|once|loop|recent|menu]")
+        print("Usage: python run_collector.py [init|status|ping|once|loop|recent|events|menu]")
         sys.exit(1)
 
 

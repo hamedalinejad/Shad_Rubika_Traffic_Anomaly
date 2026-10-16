@@ -6,10 +6,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, asdict
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Optional
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 @dataclass
@@ -19,6 +19,8 @@ class TrafficPoint:
     value: int
     source: str = "collector"
     collected_at_utc: str = ""
+    original_timestamp_ms: Optional[int] = None
+    snapped: bool = False
 
     def __post_init__(self) -> None:
         if not self.collected_at_utc:
@@ -27,6 +29,8 @@ class TrafficPoint:
             )
         self.timestamp_ms = int(self.timestamp_ms)
         self.value = int(self.value)
+        if self.original_timestamp_ms is not None:
+            self.original_timestamp_ms = int(self.original_timestamp_ms)
         if not self.series_id:
             raise ValueError("series_id is required")
         if self.timestamp_ms <= 0:
@@ -45,4 +49,10 @@ class TrafficPoint:
             value=int(data["value"]),
             source=str(data.get("source") or "collector"),
             collected_at_utc=str(data.get("collected_at_utc") or ""),
+            original_timestamp_ms=(
+                int(data["original_timestamp_ms"])
+                if data.get("original_timestamp_ms") is not None
+                else None
+            ),
+            snapped=bool(data.get("snapped") or False),
         )

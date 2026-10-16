@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Run collector from project root. Usage: python run_collector.py [once|loop|ping|...]"""
+"""Run collector from project root with portable-friendly path setup."""
 from __future__ import annotations
 
 import sys

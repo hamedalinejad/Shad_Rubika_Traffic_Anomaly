@@ -42,5 +42,10 @@
       "itemid": "771910",
       "note": "Panel SHAD-Traffic / zabbix history_uint"
     }
-  ]
+  ],
+  "time_grid": {
+    "slot_seconds": 120,
+    "phase_sec": 60,
+    "note": "phase_sec=60 => :01,:03,:05 grid used by SHAD historical data"
+  }
 }
