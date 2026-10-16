@@ -352,7 +352,11 @@ def cmd_once(with_retry: bool = True) -> None:
                 ui.warn(f"attempt {attempt}/{retries} {sid}: {e}")
                 logger.warning("collect attempt failed %s: %s", sid, e)
                 if attempt < retries:
-                    time.sleep(delay)
+                    # connection reset: brief extra pause before reopen
+                    extra = 3.0 if (
+                        isinstance(e, GrafanaClientError) and e.kind == "network"
+                    ) else 0.0
+                    time.sleep(delay + extra)
             except Exception as e:
                 last_err = e
                 clients.pop(ep_name, None)

@@ -1,6 +1,6 @@
 """
 Grafana HTTP client (Basic Auth) for /api/ds/query.
-Multi-endpoint. Classifies timeout / unauthorized / network.
+Multi-endpoint. Classifies timeout / unauthorized / network / reset.
 """
 
 from __future__ import annotations
@@ -74,6 +74,25 @@ def resolve_credentials(endpoint_cfg: dict[str, Any]) -> tuple[str, str]:
     )
 
 
+def _is_connection_reset(exc: BaseException) -> bool:
+    """WinError 10054 / ConnectionResetError / forcibly closed."""
+    if isinstance(exc, ConnectionResetError):
+        return True
+    if isinstance(exc, ConnectionAbortedError):
+        return True
+    msg = str(exc).lower()
+    markers = (
+        "10054",
+        "forcibly closed",
+        "connection reset",
+        "connection aborted",
+        "broken pipe",
+        "10053",
+        "10058",
+    )
+    return any(m in msg for m in markers)
+
+
 class GrafanaClient:
     def __init__(
         self,
@@ -132,6 +151,7 @@ class GrafanaClient:
         headers = {
             "Authorization": self._auth_header,
             "Accept": "application/json",
+            "Connection": "close",  # avoid stale keep-alive after server reset
         }
         if body is not None:
             data = json.dumps(body).encode("utf-8")
@@ -168,11 +188,35 @@ class GrafanaClient:
                 status=e.code,
             ) from e
         except urllib.error.URLError as e:
-            reason = str(getattr(e, "reason", e))
-            kind = "timeout" if "timed out" in reason.lower() else "network"
+            reason = getattr(e, "reason", e)
+            # nested OSError / WinError 10054 often sits in reason
+            if _is_connection_reset(e) or _is_connection_reset(reason):
+                raise GrafanaClientError(
+                    f"Connection reset by Grafana on {method} {path} "
+                    f"(WinError/reset) — will retry",
+                    kind="network",
+                ) from e
+            reason_s = str(reason)
+            kind = "timeout" if "timed out" in reason_s.lower() else "network"
             raise GrafanaClientError(
-                f"Network error on {method} {path}: {reason}",
+                f"Network error on {method} {path}: {reason_s}",
                 kind=kind,
+            ) from e
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError) as e:
+            raise GrafanaClientError(
+                f"Connection closed by remote on {method} {path}: {e}",
+                kind="network",
+            ) from e
+        except OSError as e:
+            # Windows: WinError 10054 etc.
+            if _is_connection_reset(e):
+                raise GrafanaClientError(
+                    f"Connection reset (OS) on {method} {path}: {e}",
+                    kind="network",
+                ) from e
+            raise GrafanaClientError(
+                f"OS network error on {method} {path}: {e}",
+                kind="network",
             ) from e
         except json.JSONDecodeError as e:
             raise GrafanaClientError(f"Invalid JSON from {path}: {e}", kind="json") from e
@@ -191,7 +235,6 @@ class GrafanaClient:
 
     @staticmethod
     def load_query_body(series: dict[str, Any]) -> dict[str, Any]:
-        """Load query from query_file or inline query object."""
         if isinstance(series.get("query"), dict):
             return series["query"]
         qf = series.get("query_file")
