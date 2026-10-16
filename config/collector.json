@@ -1,5 +1,5 @@
 {
-  "version": "3.0",
+  "version": "3.1",
   "description": "Production collector — multi-endpoint, multi-series, events, auto-retry",
   "poll": {
     "interval_seconds": 120,
@@ -68,29 +68,35 @@
     }
   ],
   "events": {
+    "policy": {
+      "log_point_collected": false,
+      "log_client_rebuild": false,
+      "log_duplicate_every_time": false,
+      "duplicate_streak_warn": 3,
+      "stale_lag_seconds": 300,
+      "stale_lag_error_seconds": 600,
+      "snap_event_min_offset_sec": 5,
+      "note": "Only meaningful operational events are persisted. Success path is silent."
+    },
     "catalog": {
       "init": "Bus/event store initialized",
       "loop_start": "Collector loop started",
-      "loop_stop": "Collector loop stopped (user/signal)",
-      "ping_ok": "Auth/connectivity OK",
+      "loop_stop": "Collector loop stopped",
+      "ping_ok": "Auth OK (manual ping only)",
       "ping_fail": "Auth/connectivity failed",
-      "auth_config": "Missing or invalid credentials/config",
-      "client_rebuild": "HTTP client rebuilt after error",
-      "query_ok": "ds/query succeeded (internal)",
-      "query_fail": "ds/query HTTP/network/JSON failure",
+      "auth_config": "Missing credentials/config",
       "query_timeout": "ds/query timed out",
-      "query_unauthorized": "401/403 from Grafana",
-      "extract_fail": "Could not parse last point from response",
-      "empty_data": "Query OK but no usable points",
-      "ts_snapped": "Timestamp snapped to 2-min grid",
-      "point_collected": "New point written to bus",
-      "duplicate_point": "Point already in bus (same series+ts)",
-      "collect_failed": "Series collect failed after retries",
-      "collect_exception": "Unexpected exception during collect",
-      "cycle_error": "Unhandled error in loop cycle",
-      "consecutive_fail": "Too many consecutive failures",
-      "series_disabled": "Series skipped (disabled)"
-    },
-    "note": "Core will consume collector_events later for NOC alerts"
+      "query_unauthorized": "401/403",
+      "query_fail": "Other query/network/HTTP failure",
+      "extract_fail": "Cannot parse last point",
+      "empty_data": "No usable points in response",
+      "ts_snapped": "Timestamp offset snapped (>= threshold)",
+      "stale_data": "Point lag behind wall clock beyond threshold",
+      "duplicate_streak": "Same point returned N times in a row (no new data)",
+      "collect_failed": "Series failed after all retries",
+      "collect_exception": "Unexpected exception",
+      "cycle_error": "Unhandled loop cycle error",
+      "consecutive_fail": "Multiple failed cycles in a row"
+    }
   }
 }

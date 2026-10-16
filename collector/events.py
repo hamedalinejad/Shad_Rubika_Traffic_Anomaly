@@ -1,5 +1,5 @@
 """
-Collector operational events — persisted for Core/NOC later.
+Collector operational events — only meaningful signals for Core/NOC.
 """
 
 from __future__ import annotations
@@ -9,7 +9,6 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-# Canonical event types (also listed in config/collector.json events.catalog)
 EVENT_TYPES = [
     "init",
     "loop_start",
@@ -17,15 +16,14 @@ EVENT_TYPES = [
     "ping_ok",
     "ping_fail",
     "auth_config",
-    "client_rebuild",
     "query_timeout",
     "query_unauthorized",
     "query_fail",
     "extract_fail",
     "empty_data",
     "ts_snapped",
-    "point_collected",
-    "duplicate_point",
+    "stale_data",
+    "duplicate_streak",
     "collect_failed",
     "collect_exception",
     "cycle_error",

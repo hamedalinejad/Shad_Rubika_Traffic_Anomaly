@@ -1,5 +1,5 @@
 """
-Collector runner — multi-endpoint, events, auto-rebuild client, loop resilience.
+Collector runner — multi-endpoint, meaningful events only, auto-rebuild, resilient loop.
 """
 
 from __future__ import annotations
@@ -24,6 +24,10 @@ from src.utils import setup_logger
 
 logger = setup_logger("collector")
 
+# in-process streak counters (reset on process restart — OK for operational signal)
+_duplicate_streak: dict[str, int] = {}
+_last_point_ts: dict[str, int] = {}
+
 
 def _enabled_series(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     return [s for s in (cfg.get("series") or []) if s.get("enabled")]
@@ -40,9 +44,8 @@ def _events(cfg: dict[str, Any]) -> EventStore:
     return EventStore(resolve_bus_path(cfg))
 
 
-def _client_for_series(cfg: dict[str, Any], series: dict[str, Any]) -> GrafanaClient:
-    ep = resolve_endpoint(cfg, series)
-    return GrafanaClient.from_endpoint(ep)
+def _policy(cfg: dict[str, Any]) -> dict[str, Any]:
+    return dict((cfg.get("events") or {}).get("policy") or {})
 
 
 def _event_kind_from_error(exc: Exception) -> str:
@@ -57,6 +60,11 @@ def _event_kind_from_error(exc: Exception) -> str:
     if isinstance(exc, ExtractError):
         return "extract_fail"
     return "collect_exception"
+
+
+def _lag_seconds(timestamp_ms: int) -> float:
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    return max(0.0, (now_ms - int(timestamp_ms)) / 1000.0)
 
 
 def cmd_init() -> None:
@@ -78,6 +86,7 @@ def cmd_status() -> None:
     series = _enabled_series(cfg)
     levels = ev.count_by_level()
     endpoints = cfg.get("endpoints") or {}
+    pol = _policy(cfg)
 
     ui.header("COLLECTOR STATUS")
     ui.kv_table("Runtime", [
@@ -90,13 +99,12 @@ def cmd_status() -> None:
         ("Bus processed", st["processed"]),
         ("Events error", levels.get("error", 0)),
         ("Events warn", levels.get("warn", 0)),
+        ("Stale lag warn", f"{pol.get('stale_lag_seconds', 300)}s"),
         ("Interval", f"{poll.get('interval_seconds', 120)}s"),
         ("Offset", f"{poll.get('slot_offset_seconds', 45)}s"),
     ])
 
-    ep_rows = []
-    for name, ep in endpoints.items():
-        ep_rows.append((name, ep.get("base_url", "-")))
+    ep_rows = [(name, ep.get("base_url", "-")) for name, ep in endpoints.items()]
     if ep_rows:
         ui.kv_table("Endpoints", ep_rows)
 
@@ -113,7 +121,6 @@ def cmd_ping() -> None:
     cfg = load_collector_config()
     ev = _events(cfg)
     series_list = _enabled_series(cfg)
-    # ping each distinct endpoint used by enabled series
     seen = set()
     targets = series_list or [{"endpoint": "main"}]
     for series in targets:
@@ -130,10 +137,16 @@ def cmd_ping() -> None:
                 f"org={org.get('name')} id={org.get('id')}"
             )
             ui.ok(msg)
+            # ping_ok is intentional (operator action) — keep
             ev.emit("info", "ping_ok", msg, detail={"base_url": key})
         except GrafanaClientError as e:
             ui.error(str(e))
-            ev.emit("error", "ping_fail", str(e), detail={"base_url": key, "kind": e.kind})
+            ev.emit(
+                "error",
+                "ping_fail",
+                str(e),
+                detail={"base_url": key, "kind": e.kind},
+            )
             logger.error("ping failed: %s", e)
 
 
@@ -146,6 +159,7 @@ def _collect_series_once(
     phase_sec: int,
 ) -> tuple[GrafanaClient, dict[str, Any]]:
     series_id = series["series_id"]
+    pol = _policy(cfg)
     body = GrafanaClient.load_query_body(series)
 
     try:
@@ -157,17 +171,14 @@ def _collect_series_once(
             et,
             str(e),
             series_id=series_id,
-            detail={"kind": e.kind, "status": e.status, "endpoint": client.endpoint_name},
+            detail={
+                "kind": e.kind,
+                "status": e.status,
+                "endpoint": client.endpoint_name,
+            },
         )
-        # rebuild client for next attempt (reconnect semantics)
         client = client.rebuild()
-        events.emit(
-            "info",
-            "client_rebuild",
-            f"client rebuilt after {e.kind}",
-            series_id=series_id,
-            detail={"endpoint": client.endpoint_name},
-        )
+        # no client_rebuild event spam
         raise
 
     try:
@@ -186,9 +197,10 @@ def _collect_series_once(
         raise
 
     norm = normalize_timestamp_ms(ts_raw, phase_sec=phase_sec)
-    if norm.snapped:
+    snap_min = float(pol.get("snap_event_min_offset_sec", 5))
+    if norm.snapped and norm.offset_sec >= snap_min:
         events.emit(
-            "warn" if norm.offset_sec >= 5 else "info",
+            "warn",
             "ts_snapped",
             f"timestamp snapped by {norm.offset_sec:.1f}s",
             series_id=series_id,
@@ -196,6 +208,35 @@ def _collect_series_once(
                 "original_ms": norm.original_ms,
                 "normalized_ms": norm.normalized_ms,
                 "offset_sec": norm.offset_sec,
+            },
+        )
+
+    # staleness vs wall clock (UTC)
+    lag = _lag_seconds(norm.normalized_ms)
+    stale_warn = float(pol.get("stale_lag_seconds", 300))
+    stale_err = float(pol.get("stale_lag_error_seconds", 600))
+    if lag >= stale_err:
+        events.emit(
+            "error",
+            "stale_data",
+            f"point lag {lag/60:.1f} min (>= {stale_err/60:.0f} min)",
+            series_id=series_id,
+            detail={
+                "lag_seconds": lag,
+                "timestamp_ms": norm.normalized_ms,
+                "threshold_seconds": stale_err,
+            },
+        )
+    elif lag >= stale_warn:
+        events.emit(
+            "warn",
+            "stale_data",
+            f"point lag {lag/60:.1f} min (>= {stale_warn/60:.0f} min)",
+            series_id=series_id,
+            detail={
+                "lag_seconds": lag,
+                "timestamp_ms": norm.normalized_ms,
+                "threshold_seconds": stale_warn,
             },
         )
 
@@ -208,27 +249,37 @@ def _collect_series_once(
         snapped=norm.snapped,
     )
     inserted = bus.publish(point)
+
+    # duplicate streak (no new data arriving)
     if not inserted:
-        events.emit(
-            "info",
-            "duplicate_point",
-            f"duplicate ts={point.timestamp_ms}",
-            series_id=series_id,
-            detail={"timestamp_ms": point.timestamp_ms, "value": point.value},
-        )
+        _duplicate_streak[series_id] = _duplicate_streak.get(series_id, 0) + 1
+        streak = _duplicate_streak[series_id]
+        need = int(pol.get("duplicate_streak_warn", 3))
+        if streak == need or (streak > need and streak % need == 0):
+            events.emit(
+                "warn",
+                "duplicate_streak",
+                f"no new point for {streak} collects (ts={point.timestamp_ms})",
+                series_id=series_id,
+                detail={
+                    "streak": streak,
+                    "timestamp_ms": point.timestamp_ms,
+                    "value": point.value,
+                    "lag_seconds": lag,
+                },
+            )
     else:
-        events.emit(
-            "info",
-            "point_collected",
-            f"ts={point.timestamp_ms} value={point.value}",
-            series_id=series_id,
-            detail={
-                "timestamp_ms": point.timestamp_ms,
-                "value": point.value,
-                "snapped": point.snapped,
-                "endpoint": client.endpoint_name,
-            },
+        _duplicate_streak[series_id] = 0
+        _last_point_ts[series_id] = point.timestamp_ms
+        # success path: NO point_collected event (console + app.log only)
+        logger.info(
+            "collect %s ts=%s value=%s lag=%.0fs",
+            series_id,
+            point.timestamp_ms,
+            point.value,
+            lag,
         )
+
     return client, {
         "series_id": series_id,
         "timestamp_ms": point.timestamp_ms,
@@ -236,6 +287,7 @@ def _collect_series_once(
         "inserted": inserted,
         "snapped": point.snapped,
         "offset_sec": norm.offset_sec,
+        "lag_seconds": lag,
     }
 
 
@@ -254,8 +306,6 @@ def cmd_once(with_retry: bool = True) -> None:
     events = _events(cfg)
     bus = _bus(cfg)
     any_ok = False
-
-    # cache clients per endpoint name
     clients: dict[str, GrafanaClient] = {}
 
     for series in series_list:
@@ -275,27 +325,20 @@ def cmd_once(with_retry: bool = True) -> None:
                 clients[ep_name] = client
                 any_ok = True
                 tag = "NEW" if result["inserted"] else "DUP"
+                lag_m = result["lag_seconds"] / 60.0
                 snap = (
-                    f"  snapped={result['offset_sec']:.1f}s"
+                    f"  snap={result['offset_sec']:.1f}s"
                     if result["snapped"]
                     else ""
                 )
                 ui.ok(
                     f"[{tag}] {result['series_id']}  ts={result['timestamp_ms']}  "
-                    f"value={result['value']:,}{snap}"
-                )
-                logger.info(
-                    "collect %s ts=%s value=%s inserted=%s",
-                    result["series_id"],
-                    result["timestamp_ms"],
-                    result["value"],
-                    result["inserted"],
+                    f"value={result['value']:,}  lag={lag_m:.1f}m{snap}"
                 )
                 last_err = None
                 break
             except (GrafanaClientError, ExtractError) as e:
                 last_err = e
-                # drop cached client so next attempt rebuilds
                 clients.pop(ep_name, None)
                 ui.warn(f"attempt {attempt}/{retries} {sid}: {e}")
                 logger.warning("collect attempt failed %s: %s", sid, e)
@@ -347,8 +390,7 @@ def cmd_loop() -> None:
 
     ui.header("COLLECTOR LOOP")
     ui.dim(f"interval={interval}s  offset={offset}s  Ctrl+C to stop")
-    ui.dim(f"UI engine: {'rich' if ui.has_rich() else 'plain'}")
-    ui.dim("On timeout/network/auth error: retry + rebuild client, loop continues")
+    ui.dim("Events: only anomalies (stale/dup-streak/errors) — not every OK collect")
 
     consecutive_fail = 0
     try:
@@ -391,6 +433,7 @@ def cmd_events(n: int = 40) -> None:
     cfg = load_collector_config()
     ev = _events(cfg)
     ui.header("COLLECTOR EVENTS")
+    ui.dim("Policy: success collects are silent; only real issues are stored")
     by_type = ev.count_by_type(15)
     if by_type:
         ui.kv_table("Event counts", [(t, c) for t, c in by_type])
