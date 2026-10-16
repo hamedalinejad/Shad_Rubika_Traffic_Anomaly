@@ -25,3 +25,6 @@ data/inbox/processed/*
 !data/inbox/processed/.gitkeep
 data/inbox/failed/*
 !data/inbox/failed/.gitkeep
+logs/app.log
+src/__pycache__/prepare_historical.cpython-314.pyc
+src/__pycache__/utils.cpython-314.pyc
