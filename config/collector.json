@@ -6,7 +6,8 @@
     "slot_offset_seconds": 45,
     "retry_count": 4,
     "retry_delay_seconds": 15,
-    "max_consecutive_failures_warn": 3
+    "max_consecutive_failures_warn": 3,
+    "note": "Retries only when query/extract fails — not when point is DUP or lag is ~5min."
   },
   "bus": {
     "sqlite_path": "data/bus/points.sqlite",
@@ -68,7 +69,7 @@
       "note": "Panel SHAD-Traffic / zabbix history_uint itemid 771910",
       "schedule": {
         "phase_minute_mod": 1,
-        "collect_delay_seconds": 25,
+        "collect_delay_seconds": 12,
         "expected_lag_seconds": 300
       }
     }
@@ -117,10 +118,10 @@
   "schedule": {
     "slot_seconds": 120,
     "phase_minute_mod": 1,
-    "collect_delay_seconds": 25,
+    "collect_delay_seconds": 12,
     "expected_lag_seconds": 300,
     "stale_slack_seconds": 120,
     "stale_error_slack_seconds": 300,
-    "note": "Iran grid :01,:03,:05. Collect at grid+delay. Extract always takes MAX(clock). Expected source lag ~5 min; +2 min usually means previous slot still served."
+    "note": "Structural source lag ~300s is NOT waited out. collect_delay only absorbs ~10s grid appearance jitter. Retries are for network/query errors only, not for chasing fresher points."
   }
 }
