@@ -3,17 +3,19 @@ import {
   Activity,
   AlertCircle,
   AlertTriangle,
+  BarChart3,
+  Bell,
   CheckCircle2,
   Clock3,
-  Database,
-  Info,
+  FileText,
+  LayoutDashboard,
   RefreshCw,
   Search,
+  Settings,
   ShieldAlert,
   TrendingUp,
   Wifi,
   WifiOff,
-  Zap,
 } from "lucide-react";
 import {
   Area,
@@ -27,6 +29,7 @@ import {
 import "./App.css";
 
 type EventStatus = "Critical" | "Warning" | "Info";
+type NavId = "overview" | "reports" | "logs" | "settings";
 
 interface TrafficEvent {
   id: string;
@@ -50,7 +53,6 @@ interface TrafficPoint {
 
 interface PointsResponse {
   points?: TrafficPoint[];
-  count?: number;
   total?: number;
   pending?: number;
   processed?: number;
@@ -60,7 +62,6 @@ interface PointsResponse {
 
 interface EventsResponse {
   events?: TrafficEvent[];
-  count?: number;
   error?: string;
 }
 
@@ -74,28 +75,16 @@ interface HealthResponse {
 type FilterValue = "All" | EventStatus;
 
 const POLL_MS = 5_000;
-
-/** Parse JSON; if server returned HTML (static host / wrong route), explain clearly. */
-async function readJson<T>(response: Response): Promise<T> {
-  const text = await response.text();
-  const trimmed = text.trimStart();
-  if (trimmed.startsWith("<!") || trimmed.startsWith("<html")) {
-    throw new Error(
-      "API returned HTML instead of JSON. Run: python web-dashboard/server.py (not a static file server).",
-    );
-  }
-  try {
-    return JSON.parse(text) as T;
-  } catch {
-    throw new Error(
-      `Invalid JSON from ${response.url || "API"} (HTTP ${response.status}).`,
-    );
-  }
-}
-
 const EVENT_LIMIT = 80;
 const POINT_LIMIT = 120;
 const FILTERS: FilterValue[] = ["All", "Critical", "Warning", "Info"];
+
+const NAV: { id: NavId; label: string; icon: typeof LayoutDashboard; soon?: boolean }[] = [
+  { id: "overview", label: "Overview", icon: LayoutDashboard },
+  { id: "reports", label: "Reports", icon: FileText, soon: true },
+  { id: "logs", label: "Logs", icon: Activity, soon: true },
+  { id: "settings", label: "Settings", icon: Settings, soon: true },
+];
 
 function normalizeStatus(value: unknown): EventStatus {
   const status = String(value ?? "").toLowerCase();
@@ -104,10 +93,7 @@ function normalizeStatus(value: unknown): EventStatus {
   return "Info";
 }
 
-function normalizeEvent(
-  raw: Partial<TrafficEvent>,
-  index: number,
-): TrafficEvent {
+function normalizeEvent(raw: Partial<TrafficEvent>, index: number): TrafficEvent {
   return {
     id: String(raw.id ?? `EVENT-${index + 1}`),
     title: String(raw.title ?? "Untitled"),
@@ -117,6 +103,21 @@ function normalizeEvent(
     description: String(raw.description ?? ""),
     value: String(raw.value ?? "INFO"),
   };
+}
+
+async function readJson<T>(response: Response): Promise<T> {
+  const text = await response.text();
+  const trimmed = text.trimStart();
+  if (trimmed.startsWith("<!") || trimmed.startsWith("<html")) {
+    throw new Error(
+      "API returned HTML instead of JSON. Run python web-dashboard/server.py",
+    );
+  }
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new Error(`Invalid JSON (HTTP ${response.status}).`);
+  }
 }
 
 function formatTime(value: string): string {
@@ -140,7 +141,6 @@ function formatDateTime(value: string): string {
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
-    second: "2-digit",
     hour12: false,
   }).format(date);
 }
@@ -153,30 +153,16 @@ function formatValue(value: number): string {
   return value.toLocaleString();
 }
 
-function StatusBadge({ status }: { status: EventStatus }) {
-  const Icon =
-    status === "Critical"
-      ? ShieldAlert
-      : status === "Warning"
-        ? AlertTriangle
-        : Info;
-  return (
-    <span className={`badge badge-${status.toLowerCase()}`}>
-      <Icon size={12} aria-hidden />
-      {status}
-    </span>
-  );
+function StatusPill({ status }: { status: EventStatus }) {
+  return <span className={`pill pill-${status.toLowerCase()}`}>{status}</span>;
 }
 
 function App() {
+  const [nav, setNav] = useState<NavId>("overview");
   const [events, setEvents] = useState<TrafficEvent[]>([]);
   const [points, setPoints] = useState<TrafficPoint[]>([]);
   const [latest, setLatest] = useState<TrafficPoint | null>(null);
-  const [busStats, setBusStats] = useState({
-    total: 0,
-    pending: 0,
-    processed: 0,
-  });
+  const [busStats, setBusStats] = useState({ total: 0, pending: 0, processed: 0 });
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<FilterValue>("All");
   const [loading, setLoading] = useState(true);
@@ -234,14 +220,9 @@ function App() {
           }
 
           const errors: string[] = [];
-          if (!eventsRes.ok) {
-            errors.push(eventsPayload.error || "Events API failed");
-          }
-          if (!pointsRes.ok) {
-            errors.push(pointsPayload.error || "Points API failed");
-          }
+          if (!eventsRes.ok) errors.push(eventsPayload.error || "Events API failed");
+          if (!pointsRes.ok) errors.push(pointsPayload.error || "Points API failed");
           setApiError(errors.join(" · "));
-
           setHealth(healthPayload);
           setLastUpdated(new Date().toISOString());
         }
@@ -251,7 +232,7 @@ function App() {
           !(error instanceof DOMException && error.name === "AbortError")
         ) {
           setApiError(
-            error instanceof Error ? error.message : "Failed to load dashboard data",
+            error instanceof Error ? error.message : "Failed to load dashboard",
           );
         }
       } finally {
@@ -276,13 +257,7 @@ function App() {
     const q = search.trim().toLowerCase();
     return events.filter((event) => {
       const okFilter = filter === "All" || event.status === filter;
-      const hay = [
-        event.id,
-        event.title,
-        event.source,
-        event.description,
-        event.status,
-      ]
+      const hay = [event.id, event.title, event.source, event.description, event.status]
         .join(" ")
         .toLowerCase();
       return okFilter && hay.includes(q);
@@ -304,223 +279,260 @@ function App() {
   );
 
   return (
-    <div className="ops">
-      <header className="ops-top">
-        <div className="brand">
-          <div className="brand-mark">
-            <Activity size={20} />
-          </div>
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="sidebar-brand">
+          <div className="logo">SR</div>
           <div>
             <strong>SHAD + RUBIKA</strong>
-            <span>Traffic Operations</span>
+            <span>Traffic Control</span>
           </div>
         </div>
 
-        <div className="top-meta">
-          <span className={`link-pill ${isConnected ? "up" : "down"}`}>
+        <nav className="side-nav">
+          {NAV.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className={nav === item.id ? "active" : ""}
+                onClick={() => setNav(item.id)}
+              >
+                <Icon size={18} />
+                <span>{item.label}</span>
+                {item.soon && <em>soon</em>}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="sidebar-foot">
+          <span className={`conn ${isConnected ? "ok" : "bad"}`}>
             {isConnected ? <Wifi size={14} /> : <WifiOff size={14} />}
-            {isConnected ? "Systems online" : "Degraded"}
+            {isConnected ? "Connected" : "Degraded"}
           </span>
-          <span className="meta-item">
-            <Clock3 size={14} />
-            {lastUpdated ? formatDateTime(lastUpdated) : "—"}
-          </span>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={refreshNow}
-            title="Refresh"
-          >
-            <RefreshCw size={16} className={refreshing ? "spin" : ""} />
-          </button>
         </div>
-      </header>
+      </aside>
 
-      {apiError && (
-        <div className="banner error" role="alert">
-          <AlertCircle size={18} />
-          <span>{apiError}</span>
-          <button type="button" onClick={refreshNow}>
-            Retry
-          </button>
-        </div>
-      )}
-
-      <section className="kpi-row">
-        <article className="kpi">
-          <span className="kpi-label">Latest traffic</span>
-          <strong className="kpi-value accent">
-            {latest ? formatValue(latest.value) : loading ? "…" : "—"}
-          </strong>
-          <span className="kpi-sub">
-            {latest ? latest.datetime_iran : "No points yet"}
-          </span>
-        </article>
-        <article className="kpi">
-          <span className="kpi-label">Bus points</span>
-          <strong className="kpi-value">{busStats.total.toLocaleString()}</strong>
-          <span className="kpi-sub">
-            pending {busStats.pending} · done {busStats.processed}
-          </span>
-        </article>
-        <article className="kpi kpi-crit">
-          <span className="kpi-label">Critical events</span>
-          <strong className="kpi-value">{criticalCount}</strong>
-          <span className="kpi-sub">in last {EVENT_LIMIT} loaded</span>
-        </article>
-        <article className="kpi kpi-warn">
-          <span className="kpi-label">Warnings</span>
-          <strong className="kpi-value">{warningCount}</strong>
-          <span className="kpi-sub">needs attention</span>
-        </article>
-      </section>
-
-      <section className="main-grid">
-        <div className="panel chart-panel">
-          <div className="panel-head">
-            <div>
-              <h2>
-                <TrendingUp size={18} /> Traffic trend
-              </h2>
-              <p>Recent collected points (Iran time labels)</p>
-            </div>
-            <span className="chip">{points.length} pts</span>
+      <div className="main">
+        <header className="topbar">
+          <div>
+            <h1>
+              {nav === "overview"
+                ? "Operations overview"
+                : NAV.find((n) => n.id === nav)?.label}
+            </h1>
+            <p className="subtitle">
+              Manager view · live collector data · expandable modules
+            </p>
           </div>
-
-          <div className="chart-wrap">
-            {chartData.length === 0 ? (
-              <div className="empty">
-                <Database size={28} />
-                <p>No traffic points in bus yet. Run the collector loop.</p>
-              </div>
-            ) : (
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={chartData}>
-                  <defs>
-                    <linearGradient id="trafficFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#3d8bfd" stopOpacity={0.35} />
-                      <stop offset="100%" stopColor="#3d8bfd" stopOpacity={0} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid stroke="rgba(255,255,255,0.06)" vertical={false} />
-                  <XAxis
-                    dataKey="label"
-                    tick={{ fill: "#8b9bb4", fontSize: 11 }}
-                    axisLine={false}
-                    tickLine={false}
-                    minTickGap={24}
-                  />
-                  <YAxis
-                    tick={{ fill: "#8b9bb4", fontSize: 11 }}
-                    axisLine={false}
-                    tickLine={false}
-                    width={64}
-                    tickFormatter={(v: number) => formatValue(v)}
-                  />
-                  <Tooltip
-                    contentStyle={{
-                      background: "#121826",
-                      border: "1px solid rgba(255,255,255,0.08)",
-                      borderRadius: 10,
-                    }}
-                    labelStyle={{ color: "#9fb0c9" }}
-                    formatter={(value) => [
-                      typeof value === "number"
-                        ? value.toLocaleString()
-                        : String(value ?? ""),
-                      "Traffic",
-                    ]}
-                    labelFormatter={(_, payload) =>
-                      payload?.[0]?.payload?.full ?? ""
-                    }
-                  />
-                  <Area
-                    type="monotone"
-                    dataKey="value"
-                    stroke="#5aa2ff"
-                    strokeWidth={2}
-                    fill="url(#trafficFill)"
-                    isAnimationActive={false}
-                  />
-                </AreaChart>
-              </ResponsiveContainer>
-            )}
-          </div>
-        </div>
-
-        <div className="panel events-panel">
-          <div className="panel-head">
-            <div>
-              <h2>
-                <Zap size={18} /> Events
-              </h2>
-              <p>Collector operational signals</p>
-            </div>
-            <span className="chip">
-              {filteredEvents.length}/{events.length}
+          <div className="top-actions">
+            <span className="muted">
+              <Clock3 size={14} />
+              {lastUpdated ? formatDateTime(lastUpdated) : "—"}
             </span>
+            <button type="button" className="btn" onClick={refreshNow}>
+              <RefreshCw size={15} className={refreshing ? "spin" : ""} />
+              Refresh
+            </button>
           </div>
+        </header>
 
-          <div className="toolbar">
-            <label className="search">
-              <Search size={15} />
-              <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search events..."
-              />
-            </label>
-            <div className="filters">
-              {FILTERS.map((item) => (
-                <button
-                  key={item}
-                  type="button"
-                  className={filter === item ? "active" : ""}
-                  onClick={() => setFilter(item)}
-                >
-                  {item}
-                </button>
-              ))}
-            </div>
+        {apiError && (
+          <div className="alert">
+            <AlertCircle size={18} />
+            <span>{apiError}</span>
+            <button type="button" onClick={refreshNow}>
+              Retry
+            </button>
           </div>
+        )}
 
-          <div className="event-list">
-            {filteredEvents.length === 0 ? (
-              <div className="empty compact">
-                <CheckCircle2 size={22} />
-                <p>{loading ? "Loading…" : "No events match this filter."}</p>
+        {nav !== "overview" ? (
+          <section className="placeholder-panel">
+            <BarChart3 size={36} />
+            <h2>{NAV.find((n) => n.id === nav)?.label} module</h2>
+            <p>
+              This section is reserved for future managerial reports, system logs,
+              and configuration panels. The shell is ready to host new pages.
+            </p>
+          </section>
+        ) : (
+          <>
+            <section className="stat-grid">
+              <article className="stat-card">
+                <span className="stat-label">Latest traffic</span>
+                <strong className="stat-value">
+                  {latest ? formatValue(latest.value) : loading ? "…" : "—"}
+                </strong>
+                <span className="stat-hint">
+                  {latest ? latest.datetime_iran : "Waiting for collector points"}
+                </span>
+              </article>
+              <article className="stat-card">
+                <span className="stat-label">Stored points</span>
+                <strong className="stat-value">{busStats.total.toLocaleString()}</strong>
+                <span className="stat-hint">
+                  Pending {busStats.pending} · Processed {busStats.processed}
+                </span>
+              </article>
+              <article className="stat-card accent-red">
+                <span className="stat-label">Critical</span>
+                <strong className="stat-value">{criticalCount}</strong>
+                <span className="stat-hint">In loaded event window</span>
+              </article>
+              <article className="stat-card accent-amber">
+                <span className="stat-label">Warnings</span>
+                <strong className="stat-value">{warningCount}</strong>
+                <span className="stat-hint">Needs review</span>
+              </article>
+            </section>
+
+            <section className="content-grid">
+              <div className="card chart-card">
+                <div className="card-head">
+                  <div>
+                    <h2>
+                      <TrendingUp size={18} /> Traffic trend
+                    </h2>
+                    <p>Recent collected values (Iran time axis)</p>
+                  </div>
+                  <span className="tag">{points.length} points</span>
+                </div>
+                <div className="chart-body">
+                  {chartData.length === 0 ? (
+                    <div className="empty">
+                      <CheckCircle2 size={28} />
+                      <p>No points yet. Start collector loop to populate the chart.</p>
+                    </div>
+                  ) : (
+                    <ResponsiveContainer width="100%" height="100%">
+                      <AreaChart data={chartData}>
+                        <defs>
+                          <linearGradient id="mgmtFill" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stopColor="#2563eb" stopOpacity={0.22} />
+                            <stop offset="100%" stopColor="#2563eb" stopOpacity={0} />
+                          </linearGradient>
+                        </defs>
+                        <CartesianGrid stroke="#e5eaf2" vertical={false} />
+                        <XAxis
+                          dataKey="label"
+                          tick={{ fill: "#64748b", fontSize: 11 }}
+                          axisLine={false}
+                          tickLine={false}
+                          minTickGap={28}
+                        />
+                        <YAxis
+                          tick={{ fill: "#64748b", fontSize: 11 }}
+                          axisLine={false}
+                          tickLine={false}
+                          width={58}
+                          tickFormatter={(v: number) => formatValue(v)}
+                        />
+                        <Tooltip
+                          contentStyle={{
+                            background: "#fff",
+                            border: "1px solid #e2e8f0",
+                            borderRadius: 10,
+                            boxShadow: "0 8px 24px rgba(15,23,42,0.08)",
+                          }}
+                          formatter={(value) => [
+                            typeof value === "number"
+                              ? value.toLocaleString()
+                              : String(value ?? ""),
+                            "Traffic",
+                          ]}
+                          labelFormatter={(_, payload) =>
+                            payload?.[0]?.payload?.full ?? ""
+                          }
+                        />
+                        <Area
+                          type="monotone"
+                          dataKey="value"
+                          stroke="#2563eb"
+                          strokeWidth={2.5}
+                          fill="url(#mgmtFill)"
+                          isAnimationActive={false}
+                        />
+                      </AreaChart>
+                    </ResponsiveContainer>
+                  )}
+                </div>
               </div>
-            ) : (
-              filteredEvents.map((event) => (
-                <article key={event.id} className="event-card">
-                  <div className="event-top">
-                    <StatusBadge status={event.status} />
-                    <time>{formatTime(event.time)}</time>
-                  </div>
-                  <strong>{event.title}</strong>
-                  <p>{event.description || "—"}</p>
-                  <div className="event-foot">
-                    <span>{event.source}</span>
-                    <span>{event.id}</span>
-                  </div>
-                </article>
-              ))
-            )}
-          </div>
-        </div>
-      </section>
 
-      <footer className="ops-foot">
-        <span>
-          Events DB: {health?.events?.database ?? "—"}{" "}
-          {health?.events?.exists === false ? "(missing)" : ""}
-        </span>
-        <span>
-          Points DB: {health?.points?.database ?? "—"}{" "}
-          {health?.points?.exists === false ? "(missing)" : ""}
-        </span>
-        <span>Poll {POLL_MS / 1000}s</span>
-      </footer>
+              <div className="card events-card">
+                <div className="card-head">
+                  <div>
+                    <h2>
+                      <Bell size={18} /> Operational events
+                    </h2>
+                    <p>Collector alerts and system signals</p>
+                  </div>
+                  <span className="tag">
+                    {filteredEvents.length}/{events.length}
+                  </span>
+                </div>
+
+                <div className="toolbar">
+                  <label className="search">
+                    <Search size={15} />
+                    <input
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      placeholder="Search events..."
+                    />
+                  </label>
+                  <div className="filters">
+                    {FILTERS.map((item) => (
+                      <button
+                        key={item}
+                        type="button"
+                        className={filter === item ? "active" : ""}
+                        onClick={() => setFilter(item)}
+                      >
+                        {item}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="event-list">
+                  {filteredEvents.length === 0 ? (
+                    <div className="empty compact">
+                      <ShieldAlert size={22} />
+                      <p>{loading ? "Loading…" : "No events for this filter."}</p>
+                    </div>
+                  ) : (
+                    filteredEvents.map((event) => (
+                      <article key={event.id} className="event-row">
+                        <div className="event-main">
+                          <div className="event-title-row">
+                            <StatusPill status={event.status} />
+                            <strong>{event.title}</strong>
+                          </div>
+                          <p>{event.description || "—"}</p>
+                          <div className="event-meta">
+                            <span>{event.source}</span>
+                            <span>{event.id}</span>
+                          </div>
+                        </div>
+                        <time>{formatTime(event.time)}</time>
+                      </article>
+                    ))
+                  )}
+                </div>
+              </div>
+            </section>
+          </>
+        )}
+
+        <footer className="footer">
+          <span>Events DB: {health?.events?.database ?? "—"}</span>
+          <span>Points DB: {health?.points?.database ?? "—"}</span>
+          <span>Auto-refresh {POLL_MS / 1000}s</span>
+        </footer>
+      </div>
     </div>
   );
 }
