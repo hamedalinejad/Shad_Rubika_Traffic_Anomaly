@@ -1,75 +1,88 @@
-# React + TypeScript + Vite
+# Web Dashboard — Offline Build and Windows Deployment
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Node.js/npm are build-time tools only. The production Windows server needs Python and the built `dist/` assets, not Node.js.
 
-Currently, two official plugins are available:
+## 1. Build on the development workstation
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+From the repository root:
 
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-
+```powershell
+cd .\web-dashboard
+npm ci
+npm run lint
+npm run build
+Test-Path .\dist\index.html
 ```
 
-You can also install [eslint-plugin-react-x](https://npmx.dev/package/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://npmx.dev/package/eslint-plugin-react-dom) for React-specific lint rules:
+The final command must return `True`. Transfer the contents of `web-dashboard/dist/` and `web-dashboard/server.py` through the approved file-transfer path. Do not copy `node_modules/`, production SQLite databases or secrets.
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+Optional ZIP:
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-
+```powershell
+Compress-Archive -Path .\dist\* -DestinationPath .\dashboard-dist.zip -Force
 ```
+
+## 2. Update the offline server
+
+Current project root:
+
+```powershell
+$ProjectRoot = "C:\Users\ext.h.alinejad\H\Shad_Rubika_Traffic_Anomaly"
+$WebDir = Join-Path $ProjectRoot "web-dashboard"
+$ZipPath = "C:\Temp\dashboard-dist.zip"
+Test-Path (Join-Path $ProjectRoot "config\collector.json")
+Test-Path (Join-Path $WebDir "server.py")
+Test-Path $ZipPath
+```
+
+All three checks must return `True`. Back up the current build and extract the new build:
+
+```powershell
+$Stamp = Get-Date -Format "yyyyMMdd_HHmmss"
+if (Test-Path (Join-Path $WebDir "dist")) {
+    Rename-Item -Path (Join-Path $WebDir "dist") -NewName "dist_backup_$Stamp"
+}
+New-Item -ItemType Directory -Path (Join-Path $WebDir "dist") -Force
+Expand-Archive -Path $ZipPath -DestinationPath (Join-Path $WebDir "dist") -Force
+Test-Path (Join-Path $WebDir "dist\index.html")
+```
+
+Keep the last known-good backup until the new version passes smoke tests.
+
+## 3. Manual smoke test
+
+Stop any previous dashboard process using port 8765. From the project root on the server:
+
+```powershell
+cd C:\Users\ext.h.alinejad\H\Shad_Rubika_Traffic_Anomaly
+python .\web-dashboard\server.py
+```
+
+Open `http://127.0.0.1:8765/` on the same server. In another PowerShell window:
+
+```powershell
+Invoke-RestMethod "http://127.0.0.1:8765/api/health" | ConvertTo-Json -Depth 6
+Invoke-RestMethod "http://127.0.0.1:8765/api/events?limit=10" | ConvertTo-Json -Depth 6
+Invoke-RestMethod "http://127.0.0.1:8765/api/points?limit=10" | ConvertTo-Json -Depth 6
+```
+
+The health response checks the events and points SQLite stores independently. Inspect `events.error` and `points.error` if a store is missing or unreadable. Never delete SQLite `-wal`/`-shm` files while the Collector is running. After an update, use Ctrl+F5 in the browser.
+
+## 4. Automatic startup
+
+For a first implementation, use Windows Task Scheduler:
+
+1. Create a task named `Traffic Monitor Dashboard`.
+2. Trigger: **At startup**.
+3. Run as an approved account with read access to the config and SQLite databases.
+4. Action: **Start a program**.
+   - Program/script: full path to the actual `python.exe` (find it using `where.exe python`).
+   - Arguments: `"C:\Users\ext.h.alinejad\H\Shad_Rubika_Traffic_Anomaly\web-dashboard\server.py"`
+   - Start in: `C:\Users\ext.h.alinejad\H\Shad_Rubika_Traffic_Anomaly`
+5. Configure a bounded restart-on-failure policy, save, run the task manually and verify `/api/health`.
+
+Stop any manually launched copy before testing the scheduled task; a second instance cannot bind to an occupied port. Check Task Scheduler's **Last Run Result** if startup fails. A Windows service wrapper is a later option for more formal process supervision and log rotation.
+
+## 5. Security boundary
+
+The server binds to `127.0.0.1` by default, so it is reachable only on the Windows server. This is intentional. Do not change it to `0.0.0.0` without an approved network/authentication design. The current dashboard is read-only; configuration editing and alert-management actions must wait for validated API contracts, authorization and audit logging.
