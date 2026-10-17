@@ -68,8 +68,22 @@ interface EventsResponse {
 interface HealthResponse {
   ok?: boolean;
   error?: string;
-  events?: { exists?: boolean; database?: string };
-  points?: { exists?: boolean; database?: string };
+  database?: string;
+  table?: string;
+  events?: {
+    exists?: boolean;
+    readable?: boolean;
+    database?: string;
+    table?: string;
+    error?: string | null;
+  };
+  points?: {
+    exists?: boolean;
+    readable?: boolean;
+    database?: string;
+    table?: string;
+    error?: string | null;
+  };
 }
 
 type FilterValue = "All" | EventStatus;
@@ -79,11 +93,11 @@ const EVENT_LIMIT = 80;
 const POINT_LIMIT = 120;
 const FILTERS: FilterValue[] = ["All", "Critical", "Warning", "Info"];
 
-const NAV: { id: NavId; label: string; icon: typeof LayoutDashboard; soon?: boolean }[] = [
+const NAV: { id: NavId; label: string; icon: typeof LayoutDashboard }[] = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
-  { id: "reports", label: "Reports", icon: FileText, soon: true },
-  { id: "logs", label: "Logs", icon: Activity, soon: true },
-  { id: "settings", label: "Settings", icon: Settings, soon: true },
+  { id: "reports", label: "Reports", icon: FileText },
+  { id: "logs", label: "Logs", icon: Activity },
+  { id: "settings", label: "Settings", icon: Settings },
 ];
 
 function normalizeStatus(value: unknown): EventStatus {
@@ -138,8 +152,39 @@ function formatValue(value: number): string {
   return value.toLocaleString();
 }
 
+function InfoIcon() {
+  return <span className="info-icon" aria-hidden="true">i</span>;
+}
+
 function StatusPill({ status }: { status: EventStatus }) {
   return <span className={`pill pill-${status.toLowerCase()}`}>{status}</span>;
+}
+
+function downloadCsv(
+  filename: string,
+  rows: Array<Record<string, unknown>>,
+): void {
+  if (rows.length === 0) return;
+
+  const columns = Object.keys(rows[0]);
+  const escapeCell = (value: unknown) =>
+    `"${String(value ?? "").replace(/"/g, '""')}"`;
+  const csv = [
+    columns.map(escapeCell).join(","),
+    ...rows.map((row) => columns.map((column) => escapeCell(row[column])).join(",")),
+  ].join("\r\n");
+
+  const blob = new Blob(["\uFEFF", csv], {
+    type: "text/csv;charset=utf-8;",
+  });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
 }
 
 function App() {
@@ -300,7 +345,7 @@ function App() {
               >
                 <Icon size={18} />
                 <span>{item.label}</span>
-                {item.soon && <em>soon</em>}
+                <span className="nav-chevron" aria-hidden="true">›</span>
               </button>
             );
           })}
@@ -348,14 +393,197 @@ function App() {
           </div>
         )}
 
-        {nav !== "overview" ? (
-          <section className="placeholder-panel">
-            <BarChart3 size={36} />
-            <h2>{NAV.find((n) => n.id === nav)?.label} module</h2>
-            <p>
-              This section is reserved for future managerial reports, system logs,
-              and configuration panels. The shell is ready to host new pages.
-            </p>
+        {nav === "reports" ? (
+          <section className="module-page">
+            <div className="module-heading">
+              <span className="module-icon"><BarChart3 size={20} /></span>
+              <div>
+                <h2>Reports & exports</h2>
+                <p>Export the data currently loaded by this dashboard.</p>
+              </div>
+            </div>
+
+            <div className="report-actions">
+              <article className="module-card">
+                <FileText size={22} />
+                <h3>Operational events</h3>
+                <p>{events.length} recent event records loaded from SQLite.</p>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={events.length === 0}
+                  onClick={() => downloadCsv("collector-events.csv", events.map((event) => ({
+                    id: event.id,
+                    time_utc: event.time,
+                    status: event.status,
+                    type: event.title,
+                    source: event.source,
+                    value: event.value,
+                    description: event.description,
+                  })))}
+                >
+                  Export events CSV
+                </button>
+              </article>
+
+              <article className="module-card">
+                <TrendingUp size={22} />
+                <h3>Traffic points</h3>
+                <p>{points.length} recent points loaded from the points database.</p>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={points.length === 0}
+                  onClick={() => downloadCsv("traffic-points.csv", points.map((point) => ({
+                    id: point.id,
+                    series_id: point.series_id,
+                    timestamp_ms: point.timestamp_ms,
+                    datetime_iran: point.datetime_iran,
+                    value: point.value,
+                    processed: point.processed,
+                  })))}
+                >
+                  Export points CSV
+                </button>
+              </article>
+            </div>
+
+            <div className="module-notice">
+              <InfoIcon />
+              <p>
+                These exports contain only the recent records loaded by this page
+                ({EVENT_LIMIT} events and {POINT_LIMIT} points maximum). Full historical,
+                scheduled and PDF reports require the future report API and are not
+                represented as available yet.
+              </p>
+            </div>
+          </section>
+        ) : nav === "logs" ? (
+          <section className="card logs-module">
+            <div className="card-head">
+              <div>
+                <h2><Activity size={18} /> Collector event log</h2>
+                <p>Search and inspect recent operational signals.</p>
+              </div>
+              <span className="tag">{filteredEvents.length}/{events.length}</span>
+            </div>
+
+            <div className="toolbar">
+              <label className="search">
+                <Search size={15} />
+                <input
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                  placeholder="Search event ID, source or message..."
+                  aria-label="Search collector events"
+                />
+              </label>
+              <div className="filters" aria-label="Filter event severity">
+                {FILTERS.map((item) => (
+                  <button
+                    key={item}
+                    type="button"
+                    className={filter === item ? "active" : ""}
+                    onClick={() => setFilter(item)}
+                    aria-pressed={filter === item}
+                  >
+                    {item}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="event-list logs-list">
+              {filteredEvents.length === 0 ? (
+                <div className="empty compact">
+                  <ShieldAlert size={22} />
+                  <p>{loading ? "Loading events..." : "No events match this filter."}</p>
+                </div>
+              ) : (
+                filteredEvents.map((event) => (
+                  <article key={event.id} className="event-row">
+                    <div className="event-main">
+                      <div className="event-title-row">
+                        <StatusPill status={event.status} />
+                        <strong>{event.title}</strong>
+                      </div>
+                      <p>{event.description || "—"}</p>
+                      <div className="event-meta">
+                        <span>{event.source}</span>
+                        <span>{event.id}</span>
+                      </div>
+                    </div>
+                    <time dateTime={event.time} title={event.time}>
+                      {formatTime(event.time)}
+                    </time>
+                  </article>
+                ))
+              )}
+            </div>
+          </section>
+        ) : nav === "settings" ? (
+          <section className="module-page">
+            <div className="module-heading">
+              <span className="module-icon"><Settings size={20} /></span>
+              <div>
+                <h2>System diagnostics</h2>
+                <p>Read-only diagnostics for the local dashboard and SQLite stores.</p>
+              </div>
+            </div>
+
+            <div className="settings-grid">
+              <article className="module-card">
+                <Database size={21} />
+                <h3>Events database</h3>
+                <strong>{health?.events?.database ?? health?.database ?? "Not confirmed"}</strong>
+                <p>Table: {health?.events?.table ?? health?.table ?? "—"}</p>
+                <span className={health?.events?.readable ? "diagnostic-ok" : "diagnostic-bad"}>
+                  {health?.events?.readable ? "Readable" : "Not confirmed"}
+                </span>
+                {health?.events?.error && <small>{health.events.error}</small>}
+              </article>
+
+              <article className="module-card">
+                <Database size={21} />
+                <h3>Points database</h3>
+                <strong>{health?.points?.database ?? "Not confirmed"}</strong>
+                <p>Table: {health?.points?.table ?? "—"}</p>
+                <span className={health?.points?.readable ? "diagnostic-ok" : "diagnostic-bad"}>
+                  {health?.points?.readable ? "Readable" : "Not confirmed"}
+                </span>
+                {health?.points?.error && <small>{health.points.error}</small>}
+              </article>
+
+              <article className="module-card">
+                <Server size={21} />
+                <h3>Dashboard API</h3>
+                <strong>{isConnected ? "Data stores healthy" : "Health not confirmed"}</strong>
+                <p>Local Python server · automatic refresh every {POLL_MS / 1000}s.</p>
+                <span className={isConnected ? "diagnostic-ok" : "diagnostic-bad"}>
+                  {isConnected ? "Healthy store checks" : "Degraded / unknown"}
+                </span>
+              </article>
+
+              <article className="module-card">
+                <ShieldAlert size={21} />
+                <h3>Configuration management</h3>
+                <strong>Read-only</strong>
+                <p>
+                  Configuration editing is intentionally disabled until a validated,
+                  audited and access-controlled API is implemented.
+                </p>
+                <span className="diagnostic-neutral">No configuration was changed</span>
+              </article>
+            </div>
+
+            <div className="module-notice">
+              <InfoIcon />
+              <p>
+                Database reachability is not proof that the Collector or future Core
+                worker is healthy. Dedicated process heartbeats and last-success metrics
+                are part of the implementation roadmap.
+              </p>
+            </div>
           </section>
         ) : (
           <>
