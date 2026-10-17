@@ -1,36 +1,26 @@
-SHAD+RUBIKA dashboard deploy (server with dist-only constraint)
-==============================================================
+Dashboard deploy (no extra installs on server)
+==============================================
 
-Wrong:
-  - Copy only dist/ and open with IIS / nginx static / "Live Server"
-  - Result: /api/* returns index.html -> "Unexpected token <"
+REQUIRED on server (not only static files):
+  1) Built UI:     web-dashboard/dist/**
+  2) This server:  web-dashboard/server.py
+     (npm run build also copies server.py into dist/)
 
-Correct:
-  1) On build machine:
-       cd web-dashboard
-       npm install
-       npm run build
+  3) Project files for SQLite paths:
+       config/collector.json
+       data/events/*.sqlite
+       data/bus/*.sqlite
 
-  2) On server keep this layout (minimum):
-       <project_root>/
-         config/collector.json
-         data/bus/points.sqlite
-         data/events/collector_events.sqlite
-         web-dashboard/server.py
-         web-dashboard/dist/     <-- copy built files here
+START (from project root):
+  python web-dashboard/server.py
 
-  3) Start API+UI together:
-       cd <project_root>
-       python web-dashboard/server.py
+OR after build, from dist folder:
+  python server.py
+  (set PROJECT_ROOT=D:\path\to\Shad_Rubika_Traffic_Anomaly if needed)
 
-  4) Open:
-       http://SERVER_IP:8765/
+VERIFY in browser:
+  http://HOST:8765/api/health
+  must be JSON, not HTML
 
-Optional env:
-  PROJECT_ROOT=D:\path\to\repo
-  POINTS_DB=...
-  EVENTS_DB=...
-  DASHBOARD_HOST=0.0.0.0
-  DASHBOARD_PORT=8765
-
-After changing React source you MUST rebuild dist and re-copy dist/.
+If /api/* is HTML or 404 page from IIS/nginx:
+  you are serving dist statically — stop that and use server.py only.
