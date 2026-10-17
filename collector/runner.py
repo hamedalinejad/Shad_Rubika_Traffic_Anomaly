@@ -313,7 +313,7 @@ def cmd_once(with_retry: bool = True) -> None:
     poll = cfg.get("poll") or {}
     retries = int(poll.get("retry_count") or 1) if with_retry else 1
     delay = float(poll.get("retry_delay_seconds") or 15)
-    phase_sec = int((cfg.get("time_grid") or {}).get("phase_sec", 60))
+    phase_sec = int((cfg.get("time_grid") or {}).get("phase_sec", 70))
     series_list = _enabled_series(cfg)
     if not series_list:
         ui.error("No enabled series in config/collector.json")
