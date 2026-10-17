@@ -337,6 +337,25 @@ def track_series(
         )
 
 
+
+
+def dual_panels(left_title: str, left_rows: list[tuple[str, Any]], right_title: str, right_rows: list[tuple[str, Any]]) -> None:
+    """Side-by-side status panels when Rich is available."""
+    if _RICH and console:
+        from rich.columns import Columns
+        def _mini(title: str, rows: list[tuple[str, Any]]) -> Panel:
+            table = Table(box=box.SIMPLE, show_header=False, padding=(0, 1), expand=True)
+            table.add_column("k", style="dim", min_width=12)
+            table.add_column("v")
+            for k, v in rows:
+                table.add_row(_text(k), _text(v))
+            return Panel(table, title=_text(title, "bold bright_cyan"), border_style="bright_cyan", expand=True)
+        console.print(Columns([_mini(left_title, left_rows), _mini(right_title, right_rows)], equal=True, expand=True))
+    else:
+        kv_table(left_title, left_rows)
+        kv_table(right_title, right_rows)
+
+
 def sleep_with_countdown(seconds: float, label: str = "Next collect") -> None:
     """Visual countdown until next cycle (Rich progress bar or plain ticks)."""
     total = max(1, int(seconds))

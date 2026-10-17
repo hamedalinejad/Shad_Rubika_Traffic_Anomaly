@@ -99,7 +99,7 @@ def cmd_status() -> None:
     endpoints = cfg.get("endpoints") or {}
     pol = _policy(cfg)
 
-    ui.header("COLLECTOR STATUS")
+    ui.header("COLLECTOR STATUS", subtitle="points bus + events store")
     ui.kv_table("Runtime", [
         ("Config", f"v{cfg.get('version')}"),
         ("UI", "rich" if ui.has_rich() else "plain"),
