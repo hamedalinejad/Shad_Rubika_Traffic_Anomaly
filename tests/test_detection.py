@@ -30,3 +30,30 @@ def test_detector_respects_baseline_readiness_status():
     assert _baseline_ready(SimpleNamespace(status="READY"))
     assert not _baseline_ready(SimpleNamespace(status="INSUFFICIENT"))
     assert not _baseline_ready(None)
+
+
+def test_baseline_lookup_isolated_by_series_id():
+    from src.detect import QuickDetector
+
+    detector = QuickDetector(series_id="SERIES_A")
+    row_a = SimpleNamespace(series_id="SERIES_A", weekday_index=2, slot_index=10)
+    row_b = SimpleNamespace(series_id="SERIES_B", weekday_index=2, slot_index=10)
+    detector.lookup = {
+        ("SERIES_A", 2, 10): row_a,
+        ("SERIES_B", 2, 10): row_b,
+    }
+
+    assert detector._ref({
+        "series_id": "SERIES_A",
+        "weekday_index": 2,
+        "slot_index": 10,
+    }) is row_a
+    assert detector._ref({
+        "series_id": "SERIES_B",
+        "weekday_index": 2,
+        "slot_index": 10,
+    }) is row_b
+    assert detector._ref({
+        "weekday_index": 2,
+        "slot_index": 10,
+    }) is row_a
