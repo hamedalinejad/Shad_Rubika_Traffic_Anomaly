@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 from datetime import datetime, timezone, timedelta
@@ -11,12 +12,49 @@ from urllib.parse import urlparse, parse_qs
 
 
 WEB_DIR = Path(__file__).resolve().parent
-PROJECT_ROOT = WEB_DIR.parent
+
+
+def discover_project_root() -> Path:
+    """
+    Find repo root that contains config/collector.json.
+    Supports:
+      - normal layout: <root>/web-dashboard/server.py
+      - env PROJECT_ROOT
+      - walking parents from this file / cwd
+    """
+    env = os.environ.get("PROJECT_ROOT", "").strip()
+    if env:
+        return Path(env).resolve()
+
+    candidates = [WEB_DIR.parent, WEB_DIR, Path.cwd(), Path.cwd().parent]
+    # walk up from WEB_DIR
+    cur = WEB_DIR
+    for _ in range(6):
+        candidates.append(cur)
+        cur = cur.parent
+
+    seen = set()
+    for base in candidates:
+        base = base.resolve()
+        if base in seen:
+            continue
+        seen.add(base)
+        if (base / "config" / "collector.json").is_file():
+            return base
+    # fallback: parent of web-dashboard
+    return WEB_DIR.parent
+
+
+PROJECT_ROOT = discover_project_root()
 DIST_DIR = WEB_DIR / "dist"
+if not DIST_DIR.is_dir() and (WEB_DIR / "index.html").is_file():
+    # dist contents copied flat next to server.py
+    DIST_DIR = WEB_DIR
+
 CONFIG_PATH = PROJECT_ROOT / "config" / "collector.json"
 
-HOST = "127.0.0.1"
-PORT = 8765
+HOST = os.environ.get("DASHBOARD_HOST", "0.0.0.0")
+PORT = int(os.environ.get("DASHBOARD_PORT", "8765"))
 DEFAULT_LIMIT = 100
 MAX_LIMIT = 500
 DEFAULT_POINTS = 120
@@ -38,7 +76,10 @@ def utc_now() -> str:
 
 def load_config() -> dict:
     if not CONFIG_PATH.is_file():
-        raise DashboardError(f"Collector config not found: {CONFIG_PATH}")
+        raise DashboardError(
+            f"Collector config not found: {CONFIG_PATH}. "
+            f"Set PROJECT_ROOT to the repo root (folder that contains config/)."
+        )
     try:
         with CONFIG_PATH.open("r", encoding="utf-8") as file:
             config = json.load(file)
@@ -57,6 +98,10 @@ def resolve_db_path(relative_path: str) -> Path:
 
 
 def load_events_settings() -> tuple[Path, str]:
+    env_db = os.environ.get("EVENTS_DB", "").strip()
+    if env_db:
+        return Path(env_db).resolve(), os.environ.get("EVENTS_TABLE", "collector_events")
+
     config = load_config()
     store = config.get("events_store") or {}
     relative_path = store.get(
@@ -72,6 +117,10 @@ def load_events_settings() -> tuple[Path, str]:
 
 
 def load_points_settings() -> tuple[Path, str]:
+    env_db = os.environ.get("POINTS_DB", "").strip()
+    if env_db:
+        return Path(env_db).resolve(), os.environ.get("POINTS_TABLE", "points")
+
     config = load_config()
     bus = config.get("bus") or {}
     relative_path = bus.get("sqlite_path", "data/bus/points.sqlite")
@@ -169,7 +218,6 @@ def read_recent_points(limit: int) -> dict:
     except sqlite3.Error as exc:
         raise DashboardError(f"Cannot read points database: {exc}") from exc
 
-    # return chronological for charts
     points = []
     for row in reversed(list(rows)):
         ts_ms = int(row["timestamp_ms"])
@@ -228,69 +276,115 @@ class DashboardHandler(SimpleHTTPRequestHandler):
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
+        path = parsed.path
 
-        if parsed.path == "/api/health":
-            try:
-                events_db, events_table = load_events_settings()
-                points_db, points_table = load_points_settings()
-                payload = {
-                    "ok": True,
-                    "time_utc": utc_now(),
-                    "events": {
-                        "database": events_db.name,
-                        "table": events_table,
-                        "exists": events_db.is_file(),
-                    },
-                    "points": {
-                        "database": points_db.name,
-                        "table": points_table,
-                        "exists": points_db.is_file(),
-                    },
-                }
-                if not events_db.is_file() and not points_db.is_file():
-                    payload["ok"] = False
-                    payload["error"] = "Neither events nor points database found."
-                    self.send_json(503, payload)
+        # --- JSON API (never return HTML for /api/*) ---
+        if path.startswith("/api/"):
+            if path == "/api/health":
+                try:
+                    events_db, events_table = load_events_settings()
+                    points_db, points_table = load_points_settings()
+                    payload = {
+                        "ok": True,
+                        "time_utc": utc_now(),
+                        "project_root": str(PROJECT_ROOT),
+                        "events": {
+                            "database": events_db.name,
+                            "path": str(events_db),
+                            "table": events_table,
+                            "exists": events_db.is_file(),
+                        },
+                        "points": {
+                            "database": points_db.name,
+                            "path": str(points_db),
+                            "table": points_table,
+                            "exists": points_db.is_file(),
+                        },
+                    }
+                    if not events_db.is_file() and not points_db.is_file():
+                        payload["ok"] = False
+                        payload["error"] = "Neither events nor points database found."
+                        self.send_json(503, payload)
+                        return
+                    self.send_json(200, payload)
+                except DashboardError as exc:
+                    self.send_json(503, {"ok": False, "error": str(exc)})
+                return
+
+            if path == "/api/events":
+                query = parse_qs(parsed.query)
+                try:
+                    requested_limit = int(
+                        query.get("limit", [str(DEFAULT_LIMIT)])[0]
+                    )
+                except (ValueError, TypeError):
+                    self.send_json(
+                        400, {"error": "The limit parameter must be an integer."}
+                    )
                     return
-                self.send_json(200, payload)
-            except DashboardError as exc:
-                self.send_json(503, {"ok": False, "error": str(exc)})
+                limit = max(1, min(requested_limit, MAX_LIMIT))
+                try:
+                    self.send_json(200, read_recent_events(limit))
+                except DashboardError as exc:
+                    self.send_json(503, {"error": str(exc)})
+                return
+
+            if path == "/api/points":
+                query = parse_qs(parsed.query)
+                try:
+                    requested_limit = int(
+                        query.get("limit", [str(DEFAULT_POINTS)])[0]
+                    )
+                except (ValueError, TypeError):
+                    self.send_json(
+                        400, {"error": "The limit parameter must be an integer."}
+                    )
+                    return
+                limit = max(1, min(requested_limit, MAX_POINTS))
+                try:
+                    self.send_json(200, read_recent_points(limit))
+                except DashboardError as exc:
+                    self.send_json(503, {"error": str(exc)})
+                return
+
+            self.send_json(
+                404,
+                {
+                    "error": f"Unknown API endpoint: {path}",
+                    "available": ["/api/health", "/api/events", "/api/points"],
+                },
+            )
             return
 
-        if parsed.path == "/api/events":
-            query = parse_qs(parsed.query)
-            try:
-                requested_limit = int(query.get("limit", [str(DEFAULT_LIMIT)])[0])
-            except (ValueError, TypeError):
-                self.send_json(400, {"error": "The limit parameter must be an integer."})
+        # SPA fallback: non-file routes -> index.html
+        local = DIST_DIR / path.lstrip("/")
+        if path == "/" or path == "":
+            return super().do_GET()
+        if not local.is_file():
+            index = DIST_DIR / "index.html"
+            if index.is_file():
+                try:
+                    data = index.read_bytes()
+                except OSError:
+                    self.send_error(404, "index.html missing")
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
                 return
-            limit = max(1, min(requested_limit, MAX_LIMIT))
-            try:
-                self.send_json(200, read_recent_events(limit))
-            except DashboardError as exc:
-                self.send_json(503, {"error": str(exc)})
-            return
-
-        if parsed.path == "/api/points":
-            query = parse_qs(parsed.query)
-            try:
-                requested_limit = int(query.get("limit", [str(DEFAULT_POINTS)])[0])
-            except (ValueError, TypeError):
-                self.send_json(400, {"error": "The limit parameter must be an integer."})
-                return
-            limit = max(1, min(requested_limit, MAX_POINTS))
-            try:
-                self.send_json(200, read_recent_points(limit))
-            except DashboardError as exc:
-                self.send_json(503, {"error": str(exc)})
-            return
 
         super().do_GET()
 
 
 def main() -> None:
     if not DIST_DIR.is_dir():
-        raise SystemExit(f"React dist directory not found: {DIST_DIR}")
+        raise SystemExit(
+            f"React dist directory not found: {DIST_DIR}\n"
+            "Build with: cd web-dashboard && npm run build"
+        )
     if not (DIST_DIR / "index.html").is_file():
         raise SystemExit(f"index.html not found in: {DIST_DIR}")
 
@@ -301,11 +395,14 @@ def main() -> None:
 
     print("=" * 64)
     print("SHAD + RUBIKA  |  Operations Dashboard")
-    print(f"Project : {PROJECT_ROOT}")
-    print(f"Web UI  : {DIST_DIR}")
-    print(f"Address : http://{HOST}:{PORT}/")
-    print(f"API     : /api/health  /api/events  /api/points")
+    print(f"Project root : {PROJECT_ROOT}")
+    print(f"Config       : {CONFIG_PATH}  exists={CONFIG_PATH.is_file()}")
+    print(f"Web UI (dist): {DIST_DIR}")
+    print(f"Address      : http://{HOST}:{PORT}/")
+    print("API          : /api/health  /api/events  /api/points")
     print("=" * 64)
+    print("IMPORTANT: Do not serve dist/ with a static-only server.")
+    print("           This process must handle /api/* as JSON.")
     print("Press Ctrl+C to stop.")
     try:
         server.serve_forever()

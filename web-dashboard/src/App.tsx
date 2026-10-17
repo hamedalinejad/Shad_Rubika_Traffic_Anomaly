@@ -74,6 +74,25 @@ interface HealthResponse {
 type FilterValue = "All" | EventStatus;
 
 const POLL_MS = 5_000;
+
+/** Parse JSON; if server returned HTML (static host / wrong route), explain clearly. */
+async function readJson<T>(response: Response): Promise<T> {
+  const text = await response.text();
+  const trimmed = text.trimStart();
+  if (trimmed.startsWith("<!") || trimmed.startsWith("<html")) {
+    throw new Error(
+      "API returned HTML instead of JSON. Run: python web-dashboard/server.py (not a static file server).",
+    );
+  }
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new Error(
+      `Invalid JSON from ${response.url || "API"} (HTTP ${response.status}).`,
+    );
+  }
+}
+
 const EVENT_LIMIT = 80;
 const POINT_LIMIT = 120;
 const FILTERS: FilterValue[] = ["All", "Critical", "Warning", "Info"];
@@ -196,9 +215,9 @@ function App() {
           }),
         ]);
 
-        const eventsPayload = (await eventsRes.json()) as EventsResponse;
-        const pointsPayload = (await pointsRes.json()) as PointsResponse;
-        const healthPayload = (await healthRes.json()) as HealthResponse;
+        const eventsPayload = await readJson<EventsResponse>(eventsRes);
+        const pointsPayload = await readJson<PointsResponse>(pointsRes);
+        const healthPayload = await readJson<HealthResponse>(healthRes);
 
         if (!disposed) {
           if (eventsRes.ok && Array.isArray(eventsPayload.events)) {
