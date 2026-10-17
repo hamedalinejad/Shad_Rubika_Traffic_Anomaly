@@ -1,182 +1,153 @@
-# SHAD + RUBIKA Traffic Anomaly Detection
+# SHAD + RUBIKA Traffic Anomaly Platform
 
-Statistical anomaly detection for network traffic (no ML in current phases).
+A Python-based platform for collecting SHAD/RUBIKA traffic measurements, preparing historical data, building statistical baselines and progressively adding live detection, alert management and an offline-capable operations dashboard.
+
+**Important current-state note:** the repository has a working Collector and an offline/historical quick-detection workflow. The full live Core consumer, managed alert lifecycle and ticketing engine are planned components; they must not be assumed to exist just because points and operational events are visible in the dashboard.
+
+## Architecture and delivery plan
+
+- [Master architecture](docs/MASTER_ARCHITECTURE.md) — system boundaries, contracts, storage, API, alert lifecycle, detection strategy, security and operational requirements.
+- [Implementation roadmap](docs/IMPLEMENTATION_ROADMAP.md) — phased task list with dependencies, tests and acceptance criteria.
+- [Web dashboard deployment guide](web-dashboard/README.md) — build on a development machine and run the Python server on the offline Windows host.
+
+### Key architectural decision
+
+Python owns collection, processing, anomaly detection, alert state and ticket lifecycle. React is the operator-facing UI. The target server does not need Node.js: build the React app on a connected development workstation, transfer `web-dashboard/dist`, and serve it with `web-dashboard/server.py` and Python.
+
+## Current components
+
+| Component | Current role | Important boundary |
+|---|---|---|
+| `collector/` | Grafana query, timestamp/value extraction, normalization, point persistence and operational events | Does not own managed anomaly alerts or tickets |
+| `data/bus/points.sqlite` | SQLite point store/queue | A production Core consumer and crash-safe processing lifecycle are still roadmap work |
+| `data/events/collector_events.sqlite` | Collector operational events | Not the same as managed alerts or audit history |
+| `src/prepare_historical.py` | Historical CSV cleaning, time features, gap analysis/filling | Historical preparation workflow |
+| `src/baseline.py` | Statistical baseline generation | Baseline grouping/window policy must stay aligned with config and tests |
+| `src/detect.py` | Quick comparison of historical points against a saved baseline | Not yet the live bus consumer |
+| `web-dashboard/server.py` | Standard-library Python HTTP server, static files and read-only SQLite API | Localhost-only by default; no Node.js runtime needed |
+| `web-dashboard/src/` | React + TypeScript dashboard | Build-time Node.js/npm only |
 
 ## Requirements
 
-- Python 3.10+
-- Windows or Linux
+- Python 3.10 or newer.
+- Install Python packages from `requirements.txt` on the development/build machine or prepare an offline wheelhouse for a target environment that needs additional Python packages.
+- Node.js/npm only on the workstation used to build the React dashboard.
+- Windows or Linux for the Python components; production deployment currently targets Windows.
 
-```bash
-pip install -r requirements.txt
-```
+Install Python dependencies where internet/package access is available:
 
-```text
-pandas>=2.2
-pyarrow>=16
-numpy>=1.26
-PyYAML>=6.0
+```powershell
+python -m pip install -r requirements.txt
 ```
 
 ## Project layout
 
 ```text
 Shad_Rubika_Traffic_Anomaly/
-├── main.py
-├── requirements.txt
-├── config/                 # reserved for future config.yaml
+├── collector/                  # Grafana collector, schedule, SQLite bus and events
+├── config/                     # collector, baseline, detection and query config
 ├── data/
-│   ├── raw/                # put source CSV files here
-│   ├── historical/         # prepared history (parquet + csv)
-│   ├── baseline/           # baseline tables
-│   ├── results/            # detection outputs (next phases)
-│   └── reports/            # JSON reports
-├── src/
-│   ├── utils.py
-│   ├── colors.py
-│   ├── prepare_historical.py
-│   └── baseline.py
-├── logs/
-└── tests/
+│   ├── raw/                    # input CSV files
+│   ├── historical/              # prepared history (Parquet/CSV)
+│   ├── baseline/                # baseline artifacts
+│   ├── bus/                     # runtime points SQLite (not committed)
+│   ├── events/                  # runtime events SQLite (not committed)
+│   └── reports/                 # generated reports (runtime)
+├── docs/
+│   ├── MASTER_ARCHITECTURE.md
+│   └── IMPLEMENTATION_ROADMAP.md
+├── src/                         # historical preparation, baseline and quick tests
+├── tests/                       # Python regression tests
+├── web-dashboard/                # React UI + standard-library Python server
+├── main.py                       # historical/baseline interactive CLI
+└── run_collector.py              # Collector CLI
 ```
 
-## Data rules
+## Data conventions
 
 | Item | Rule |
-|------|------|
-| Raw CSV | Only first two columns used: `timestamp_ms`, `value` |
-| Extra columns | Ignored automatically |
-| Timezone | Asia/Tehran (UTC+3:30) |
-| Sample step | 2 minutes |
-| Week start | Saturday = 0 … Friday = 6 |
-| Slot | `slot_index = (hour * 60 + minute) // 2` → 0..719 |
-| Large values | Handled as float64 (12–14 digit traffic OK) |
+|---|---|
+| Raw CSV | The first two columns are interpreted as `timestamp_ms` and `value` |
+| Timezone | `Asia/Tehran` (UTC+03:30) for displayed historical features |
+| Expected sample interval | 120 seconds |
+| Weekday index | Saturday = 0 through Friday = 6 |
+| Slot index | `(hour * 60 + minute) // 2` |
+| Large values | Use numeric types that safely represent traffic magnitudes; avoid string comparisons |
 
-## Baseline key
+The source's observed timestamp phase is configured separately in `config/collector.json`. SHAD currently uses epoch phase 70 seconds modulo 120 seconds (labels such as `:01:10`, `:03:10` in Iran time). Confirm changes against raw Grafana timestamps before changing production phase.
 
-```text
-series_id + weekday_index + slot_index
-```
+## Historical workflow
 
-Year and month remain in the **historical** file for later use, but are **not**
-part of the baseline group key. A rolling window (default 120 days) limits how
-far back samples are taken, so enough same-weekday/same-slot points accumulate
-while old periods do not stay forever.
+Run from the project root:
 
-## How to run
-
-```bash
-cd Shad_Rubika_Traffic_Anomaly
+```powershell
 python main.py
 ```
 
-### Menu
+The current CLI menu is:
 
-```text
 1. Prepare Historical Data
-2. Fix / Fill Missing Gaps
-3. Build Baseline
-4. Run Detection on New Data   (not implemented yet)
-5. Exit
+2. Detect Time Issues & Gaps
+3. Fix Time Anomalies (2-minute grid)
+4. Fill Missing Gaps
+5. Validate Historical (pre-baseline)
+6. Build Baseline
+7. Quick Test (point methods)
+8. Quick Test (neighbors +/-3)
+9. Lab: Build smooth-5 baseline
+10. Lab: Quick Test smooth-5
+0. Exit
+
+The smooth-5 path is lab-only and must not silently replace the raw production baseline.
+
+## Collector workflow
+
+Run these commands from the repository root:
+
+```powershell
+python run_collector.py status
+python run_collector.py ping
+python run_collector.py once
+python run_collector.py loop
+python run_collector.py events
 ```
 
----
+The continuous loop should be supervised by an appropriate Windows startup/restart mechanism for production. Do not start a second loop if one is already running.
 
-## Task guide (execution order)
+## Web dashboard: build and run
 
-### Task A — Prepare history (menu 1)
+On the development workstation:
 
-**Input:** CSV files in `data/raw/`
-
-**Steps inside option 1:**
-1. Load all CSV files (first two columns only)
-2. Clean nulls / non-numeric / duplicates
-3. Convert timestamps to Iran time
-4. Build features: year, month, date, time, weekday, weekday_index, hour, minute, slot_index
-5. Ask for start/end date filter
-6. Quality check + list gaps
-7. Save:
-   - `data/historical/shad_rubika_traffic_historical.parquet`
-   - `data/historical/shad_rubika_traffic_historical.csv`
-   - `data/reports/historical_quality_report.json`
-
-**Acceptance:**
-- File has columns including `year`, `month`, `weekday_index`, `slot_index`
-- No crash on multi-column CSV
-- Gap list printed clearly
-
----
-
-### Task B — Fill gaps (menu 2) — optional
-
-**When:** After option 1 if gaps were reported.
-
-**Method:** Linear interpolation on the full 2-minute timeline.
-
-**Output:** Overwrites the same historical parquet/csv with filled points.
-
-**Acceptance:**
-- Row count increases by number of filled points
-- Summary shows method and filled count
-
----
-
-### Task C — Build Baseline (menu 3)
-
-**Input:** Historical parquet from Task A (with `month` column).
-
-**Steps:**
-1. Load historical file
-2. Apply rolling window (default 120 days, user can change)
-3. Group by:
-   `series_id + year + month + weekday_index + slot_index`
-4. Compute for each group:
-   - count
-   - median
-   - mad
-   - mean
-   - std
-   - p10, p25, p75, p90
-   - iqr
-   - min, max
-   - status = READY if count >= 7 else INSUFFICIENT
-5. Save:
-   - `data/baseline/baseline_current.parquet`
-   - `data/baseline/baseline_current.csv`
-   - `data/baseline/baseline_YYYYMMDD_HHMMSS.parquet` (versioned)
-   - `data/reports/baseline_report.json`
-
-**Acceptance:**
-- Baseline file contains all stats columns
-- READY / INSUFFICIENT counts shown
-- Version string stored
-
----
-
-### Task D — Point Detection (next phase)
-
-Not implemented yet.
-
-Will:
-- Take a new point (or batch)
-- Lookup baseline by year + month + weekday_index + slot_index
-- Compute deviation_percent and robust_z
-- Classify: NORMAL / ANOMALY_HIGH / ANOMALY_LOW / INSUFFICIENT
-
----
-
-## Recommended first run
-
-```text
-1. Copy raw CSV → data/raw/
-2. python main.py → option 1 → choose date range
-3. If gaps exist → option 2
-4. option 3 → confirm window days (Enter = 120)
-5. Check data/baseline/baseline_current.csv
+```powershell
+cd web-dashboard
+npm ci
+npm run lint
+npm run build
 ```
 
-## Notes
+Transfer the resulting `web-dashboard/dist/` directory and `web-dashboard/server.py` to the offline server. From the project root on the server:
 
-- Re-run option 1 after code updates that add columns (e.g. month).
-- Baseline is statistics only; no alert/decision logic in this phase.
-- Detection thresholds (+20% / -30%, robust_z) belong to the next phase.
+```powershell
+python .\web-dashboard\server.py
+```
+
+Open `http://127.0.0.1:8765/` on that same server. The server defaults to loopback for safety and serves `/api/health`, `/api/events` and `/api/points`. To access from another machine, design and approve the network/authentication boundary first; do not simply bind to all interfaces.
+
+## Tests
+
+Run the current Python regression suite:
+
+```powershell
+python -m pip install pytest
+python -m pytest -q
+```
+
+The CI workflow runs the Python tests on pushes and pull requests. Live Grafana behavior, Windows Task Scheduler restart behavior, offline artifact deployment and database restore still require environment-specific validation.
+
+## Baseline and detection caveats
+
+Baseline artifacts contain statistics such as count, median, MAD, mean, standard deviation, P10/P25/P75/P90, IQR, minimum and maximum. A saved baseline alone is not an alerting engine.
+
+Before connecting detection to live points, align the baseline builder and detector on the exact grouping key, rolling window, minimum sample count, timezone/slot mapping, percentile method and baseline version. Explicitly test zero median, zero MAD, constant traffic, missing slots, spikes and insufficient sample sizes.
+
+See the [master architecture](docs/MASTER_ARCHITECTURE.md) and [implementation roadmap](docs/IMPLEMENTATION_ROADMAP.md) before adding new source adapters, detectors, alerts, reports, ticketing or configuration writes.
