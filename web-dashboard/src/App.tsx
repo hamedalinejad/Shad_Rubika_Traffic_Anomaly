@@ -25,6 +25,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { errorMessage, fetchJson, isAbortError } from "./api/client";
 import "./App.css";
 
 type EventStatus = "Critical" | "Warning" | "Info";
@@ -104,21 +105,6 @@ function normalizeEvent(raw: Partial<TrafficEvent>, index: number): TrafficEvent
   };
 }
 
-async function readJson<T>(response: Response): Promise<T> {
-  const text = await response.text();
-  const trimmed = text.trimStart();
-  if (trimmed.startsWith("<!") || trimmed.startsWith("<html")) {
-    throw new Error(
-      "API returned HTML instead of JSON. Run python web-dashboard/server.py",
-    );
-  }
-  try {
-    return JSON.parse(text) as T;
-  } catch {
-    throw new Error(`Invalid JSON (HTTP ${response.status}).`);
-  }
-}
-
 function formatTime(value: string): string {
   if (!value) return "—";
   const date = new Date(value);
@@ -185,45 +171,59 @@ function App() {
       if (!disposed) setRefreshing(true);
 
       try {
-        const [eventsRes, pointsRes, healthRes] = await Promise.all([
-          fetch(`/api/events?limit=${EVENT_LIMIT}`, {
-            cache: "no-store",
-            signal: controller.signal,
-          }),
-          fetch(`/api/points?limit=${POINT_LIMIT}`, {
-            cache: "no-store",
-            signal: controller.signal,
-          }),
-          fetch("/api/health", {
-            cache: "no-store",
-            signal: controller.signal,
-          }),
+        const [eventsResult, pointsResult, healthResult] = await Promise.allSettled([
+          fetchJson<EventsResponse>(`/api/events?limit=${EVENT_LIMIT}`, controller.signal),
+          fetchJson<PointsResponse>(`/api/points?limit=${POINT_LIMIT}`, controller.signal),
+          fetchJson<HealthResponse>("/api/health", controller.signal),
         ]);
 
-        const eventsPayload = await readJson<EventsResponse>(eventsRes);
-        const pointsPayload = await readJson<PointsResponse>(pointsRes);
-        const healthPayload = await readJson<HealthResponse>(healthRes);
-
         if (!disposed) {
-          if (eventsRes.ok && Array.isArray(eventsPayload.events)) {
-            setEvents(eventsPayload.events.map(normalizeEvent));
-          }
-          if (pointsRes.ok && Array.isArray(pointsPayload.points)) {
-            setPoints(pointsPayload.points);
-            setLatest(pointsPayload.latest ?? null);
-            setBusStats({
-              total: pointsPayload.total ?? 0,
-              pending: pointsPayload.pending ?? 0,
-              processed: pointsPayload.processed ?? 0,
-            });
+          const errors: string[] = [];
+          let successfulReads = 0;
+
+          if (eventsResult.status === "fulfilled") {
+            if (Array.isArray(eventsResult.value.events)) {
+              setEvents(eventsResult.value.events.map(normalizeEvent));
+              successfulReads += 1;
+            } else {
+              errors.push("Events API response is missing the events array.");
+            }
+          } else if (!isAbortError(eventsResult.reason)) {
+            errors.push(`Events: ${errorMessage(eventsResult.reason)}`);
           }
 
-          const errors: string[] = [];
-          if (!eventsRes.ok) errors.push(eventsPayload.error || "Events API failed");
-          if (!pointsRes.ok) errors.push(pointsPayload.error || "Points API failed");
+          if (pointsResult.status === "fulfilled") {
+            if (Array.isArray(pointsResult.value.points)) {
+              setPoints(pointsResult.value.points);
+              setLatest(pointsResult.value.latest ?? null);
+              setBusStats({
+                total: pointsResult.value.total ?? 0,
+                pending: pointsResult.value.pending ?? 0,
+                processed: pointsResult.value.processed ?? 0,
+              });
+              successfulReads += 1;
+            } else {
+              errors.push("Points API response is missing the points array.");
+            }
+          } else if (!isAbortError(pointsResult.reason)) {
+            errors.push(`Points: ${errorMessage(pointsResult.reason)}`);
+          }
+
+          if (healthResult.status === "fulfilled") {
+            setHealth(healthResult.value);
+            successfulReads += 1;
+            if (healthResult.value.ok === false) {
+              errors.push("One or more local data stores are unhealthy.");
+            }
+          } else if (!isAbortError(healthResult.reason)) {
+            setHealth(null);
+            errors.push(`Health: ${errorMessage(healthResult.reason)}`);
+          }
+
           setApiError(errors.join(" · "));
-          setHealth(healthPayload);
-          setLastUpdated(new Date().toISOString());
+          if (successfulReads > 0) {
+            setLastUpdated(new Date().toISOString());
+          }
         }
       } catch (error) {
         if (
@@ -265,7 +265,7 @@ function App() {
 
   const criticalCount = events.filter((e) => e.status === "Critical").length;
   const warningCount = events.filter((e) => e.status === "Warning").length;
-  const isConnected = health?.ok === true && !apiError;
+  const isConnected = health?.ok === true;
 
   const chartData = useMemo(
     () =>
