@@ -1,19 +1,19 @@
 """
 Snap collected timestamps onto the 2-minute grid used by the project.
 
-Historical data is on odd minutes: 00:01, 00:03, 00:05, ...
-Source sometimes delivers seconds offset (e.g. 00:01:25).
+Historical data is on :01:10, :03:10, :05:10, ...
+Source timestamps include a stable 10-second phase (e.g. 00:01:10).
 We snap to nearest 2-minute boundary consistent with observed phase.
 
 Grid rule (Iran local / any local wall clock on the ms value):
   - slot length = 120_000 ms
   - preferred phase from historical: minutes % 2 == 1 and seconds ~= 0
-    i.e. ...01, :03, :05  -> remainder when divided by 120s is ~60s past even minute
+    i.e. ...01:10, :03:10, :05:10 -> remainder when divided by 120s is 70s past even minute
 
 Practical approach used here:
   1) Take timestamp_ms
   2) Snap to nearest multiple of 120_000 ms that matches the dominant phase
-     (phase_ms = 60_000 for :01,:03,:05... if epoch-aligned that way)
+     (phase_ms = 70_000 for :01:10,:03:10,:05:10... if epoch-aligned that way)
 
 Because Zabbix clock is unix seconds, the 2-min grid is simply:
   snap to nearest 120-second boundary AFTER detecting which phase the series uses.
@@ -23,7 +23,7 @@ We detect phase from the timestamp itself:
   if mod is near 0  -> even-minute grid (00:00, 00:02, ...)
   if mod is near 60 -> odd-minute grid  (00:01, 00:03, ...)
 
-Historical SHAD data uses odd minutes (01,03,05). Default preferred_phase_sec=60.
+Historical SHAD data uses :01:10, :03:10, :05:10. Default preferred_phase_sec=70.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ from dataclasses import dataclass
 
 
 SLOT_MS = 120_000
-DEFAULT_PHASE_SEC = 60  # :01, :03, :05 ...
+DEFAULT_PHASE_SEC = 70  # :01:10, :03:10, :05:10 ...
 
 
 @dataclass
