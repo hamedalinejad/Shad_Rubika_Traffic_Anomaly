@@ -105,3 +105,6 @@ Traceback (most recent call last):
   File "C:\Users\Hamed\AppData\Roaming\Python\Python314\site-packages\pandas\io\common.py", line 882, in get_handle
     handle = open(handle, ioargs.mode)
 PermissionError: [Errno 13] Permission denied: 'D:\\My-Dev\\Grafana-Project1\\Shad_Rubika_Traffic_Anomaly\\data\\baseline\\baseline_current.parquet'
+2026-10-17 09:05:53 | INFO    | Report saved: data\reports\validate_historical_report.json
+2026-10-17 09:05:53 | INFO    | Report saved: data\reports\validate_historical_report_20261017_053553.json
+2026-10-17 09:05:53 | INFO    | Validate historical status=READY_FOR_BASELINE report=data\reports\validate_historical_report.json
