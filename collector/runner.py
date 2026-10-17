@@ -340,23 +340,51 @@ def cmd_once(with_retry: bool = True) -> None:
                     cfg, client, bus, events, series, phase_sec
                 )
                 clients[ep_name] = client
-                any_ok = True
                 tag = "NEW" if result["inserted"] else "DUP"
                 lag_m = result["lag_seconds"] / 60.0
                 iran_t = fmt_iran(result["timestamp_ms"])
                 snap = ""
                 if result["snapped"]:
-                    # systematic small snaps (e.g. always 10s) are alignment, not failure
                     snap = f"  align={result['offset_sec']:.0f}s"
-                ui.ok(
-                    f"[{tag}] {result['series_id']}"
-                )
-                ui.dim(
-                    f"       point: {iran_t} IRAN  |  ts={result['timestamp_ms']}"
-                )
-                ui.dim(
-                    f"       value={result['value']:,}  |  lag={lag_m:.1f} min{snap}"
-                )
+
+                # A successful HTTP response is not enough: retry if the source
+                # still returns the same timestamp, or if the newest point is
+                # older than the expected source lag plus warning slack.
+                sched = SeriesSchedule.from_cfg(cfg, series)
+                stale_warn = sched.stale_warn_seconds()
+                is_stale = result["lag_seconds"] >= stale_warn
+                should_retry_data = (not result["inserted"]) or is_stale
+                if should_retry_data and attempt < retries:
+                    reason = "duplicate timestamp" if not result["inserted"] else "stale point"
+                    ui.warn(
+                        f"attempt {attempt}/{retries} {sid}: {reason}; "
+                        f"ts={result['timestamp_ms']} lag={lag_m:.1f}m; retrying"
+                    )
+                    logger.warning(
+                        "retrying data freshness series=%s reason=%s ts=%s lag_seconds=%.0f",
+                        sid, reason, result["timestamp_ms"], result["lag_seconds"]
+                    )
+                    time.sleep(delay)
+                    continue
+
+                any_ok = True
+                ui.ok(f"[{tag}] {result['series_id']}")
+                ui.dim(f"       point: {iran_t} IRAN  |  ts={result['timestamp_ms']}")
+                ui.dim(f"       value={result['value']:,}  |  lag={lag_m:.1f} min{snap}")
+                if should_retry_data:
+                    events.emit(
+                        "warn",
+                        "data_freshness_retry_exhausted",
+                        f"no fresher point after {retries} attempt(s); "
+                        f"inserted={result['inserted']} lag={lag_m:.1f} min",
+                        series_id=str(sid),
+                        detail={
+                            "attempts": retries,
+                            "timestamp_ms": result["timestamp_ms"],
+                            "lag_seconds": result["lag_seconds"],
+                            "inserted": result["inserted"],
+                        },
+                    )
                 last_err = None
                 break
             except (GrafanaClientError, ExtractError) as e:

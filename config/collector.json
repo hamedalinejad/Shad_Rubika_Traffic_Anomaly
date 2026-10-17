@@ -16,8 +16,8 @@
   },
   "time_grid": {
     "slot_seconds": 120,
-    "phase_sec": 60,
-    "note": "phase_sec=60 => :01,:03,:05 grid"
+    "phase_sec": 70,
+    "note": "phase_sec=70 => :01:10,:03:10,:05:10 grid"
   },
   "defaults": {
     "auth_mode": "basic",
