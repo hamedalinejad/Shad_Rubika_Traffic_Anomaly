@@ -1,15 +1,4 @@
 
-"""
-Standalone dashboard server (stdlib only).
-Serves web-dashboard/dist and JSON APIs from local SQLite files.
-
-Run from project root:
-  python web-dashboard/server.py
-
-Or from inside dist/ (if server.py was copied there):
-  python server.py
-"""
-
 from __future__ import annotations
 
 import json
@@ -19,146 +8,115 @@ import sqlite3
 from datetime import datetime, timezone, timedelta
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import urlparse, parse_qs
 
-IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-IRAN = timezone(timedelta(hours=3, minutes=30))
+# ------------------------------------------------------------
+# Same layout as working commit ac40055:
+#   <project_root>/web-dashboard/server.py
+#   <project_root>/web-dashboard/dist
+#   <project_root>/config/collector.json
+# Stdlib only — does not import collector/core modules.
+# ------------------------------------------------------------
+WEB_DIR = Path(__file__).resolve().parent
+PROJECT_ROOT = WEB_DIR.parent
+DIST_DIR = WEB_DIR / "dist"
+CONFIG_PATH = PROJECT_ROOT / "config" / "collector.json"
 
-HOST = os.environ.get("DASHBOARD_HOST", "0.0.0.0")
+HOST = os.environ.get("DASHBOARD_HOST", "127.0.0.1")
 PORT = int(os.environ.get("DASHBOARD_PORT", "8765"))
 DEFAULT_LIMIT = 100
 MAX_LIMIT = 500
 DEFAULT_POINTS = 120
 MAX_POINTS = 500
 
-
-def _here() -> Path:
-    return Path(__file__).resolve().parent
-
-
-def discover_roots() -> tuple[Path, Path]:
-    """
-    Returns (dist_dir, project_root).
-    Supports:
-      - <root>/web-dashboard/server.py + <root>/web-dashboard/dist
-      - <root>/web-dashboard/dist/server.py  (copied into dist)
-    """
-    here = _here()
-    env_root = os.environ.get("PROJECT_ROOT", "").strip()
-    if env_root:
-        root = Path(env_root).resolve()
-        dist = root / "web-dashboard" / "dist"
-        if not dist.is_dir() and (here / "index.html").is_file():
-            dist = here
-        return dist, root
-
-    # server.py lives in dist/
-    if (here / "index.html").is_file() and (here / "assets").exists():
-        dist = here
-        # project root is usually parent of web-dashboard
-        for parent in [here.parent, here.parent.parent, here.parent.parent.parent]:
-            if (parent / "config" / "collector.json").is_file():
-                return dist, parent
-        return dist, here.parent
-
-    # server.py lives in web-dashboard/
-    dist = here / "dist"
-    root = here.parent
-    for parent in [root, here, Path.cwd(), Path.cwd().parent]:
-        if (parent / "config" / "collector.json").is_file():
-            return dist, parent.resolve()
-    return dist, root.resolve()
-
-
-DIST_DIR, PROJECT_ROOT = discover_roots()
-CONFIG_PATH = PROJECT_ROOT / "config" / "collector.json"
+IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+IRAN = timezone(timedelta(hours=3, minutes=30))
 
 
 class DashboardError(Exception):
-    pass
+    """Expected, user-safe dashboard error."""
 
 
 def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace(
+        "+00:00", "Z"
+    )
 
 
 def load_config() -> dict:
     if not CONFIG_PATH.is_file():
-        raise DashboardError(
-            f"Config not found: {CONFIG_PATH}. Set PROJECT_ROOT to repo root."
-        )
-    with CONFIG_PATH.open("r", encoding="utf-8") as f:
-        data = json.load(f)
-    if not isinstance(data, dict):
-        raise DashboardError("collector.json must be an object")
-    return data
-
-
-def resolve_path(rel: str) -> Path:
-    p = Path(rel)
-    return p.resolve() if p.is_absolute() else (PROJECT_ROOT / p).resolve()
-
-
-def events_settings() -> tuple[Path, str]:
-    if os.environ.get("EVENTS_DB"):
-        return Path(os.environ["EVENTS_DB"]).resolve(), os.environ.get(
-            "EVENTS_TABLE", "collector_events"
-        )
-    cfg = load_config()
-    store = cfg.get("events_store") or {}
-    rel = store.get("sqlite_path", "data/events/collector_events.sqlite")
-    table = str(store.get("table") or "collector_events")
-    if not IDENTIFIER_RE.fullmatch(table):
-        raise DashboardError("Invalid events table name")
-    return resolve_path(str(rel)), table
-
-
-def points_settings() -> tuple[Path, str]:
-    if os.environ.get("POINTS_DB"):
-        return Path(os.environ["POINTS_DB"]).resolve(), os.environ.get(
-            "POINTS_TABLE", "points"
-        )
-    cfg = load_config()
-    bus = cfg.get("bus") or {}
-    rel = bus.get("sqlite_path", "data/bus/points.sqlite")
-    table = str(bus.get("table") or "points")
-    if not IDENTIFIER_RE.fullmatch(table):
-        raise DashboardError("Invalid points table name")
-    return resolve_path(str(rel)), table
-
-
-def open_ro(db_path: Path) -> sqlite3.Connection:
-    if not db_path.is_file():
-        raise DashboardError(f"Database not found: {db_path}")
-    conn = sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True, timeout=3.0)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA query_only = ON")
-    return conn
-
-
-def qident(name: str) -> str:
-    return '"' + name.replace('"', '""') + '"'
-
-
-def read_events(limit: int) -> dict:
-    db_path, table = events_settings()
+        raise DashboardError(f"Collector config not found: {CONFIG_PATH}")
     try:
-        with open_ro(db_path) as conn:
-            rows = conn.execute(
+        with CONFIG_PATH.open("r", encoding="utf-8") as file:
+            config = json.load(file)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise DashboardError(f"Cannot read collector config: {exc}") from exc
+    if not isinstance(config, dict):
+        raise DashboardError("collector.json must be a JSON object")
+    return config
+
+
+def _resolve(rel: str) -> Path:
+    path = Path(rel)
+    if not path.is_absolute():
+        path = PROJECT_ROOT / path
+    return path.resolve()
+
+
+def load_events_settings() -> tuple[Path, str]:
+    config = load_config()
+    store = config.get("events_store") or {}
+    relative_path = store.get(
+        "sqlite_path",
+        "data/events/collector_events.sqlite",
+    )
+    table = str(store.get("table") or "collector_events")
+    if not isinstance(relative_path, str) or not relative_path.strip():
+        raise DashboardError("Invalid events_store.sqlite_path in config.")
+    if not IDENTIFIER_RE.fullmatch(table):
+        raise DashboardError("Invalid SQLite table name in collector config.")
+    return _resolve(relative_path), table
+
+
+def load_points_settings() -> tuple[Path, str]:
+    """Optional bus DB — chart data. Failures must not break /api/events."""
+    config = load_config()
+    bus = config.get("bus") or {}
+    relative_path = bus.get("sqlite_path", "data/bus/points.sqlite")
+    table = str(bus.get("table") or "points")
+    if not isinstance(relative_path, str) or not relative_path.strip():
+        raise DashboardError("Invalid bus.sqlite_path in config.")
+    if not IDENTIFIER_RE.fullmatch(table):
+        raise DashboardError("Invalid points table name in collector config.")
+    return _resolve(relative_path), table
+
+
+def read_recent_events(limit: int) -> dict:
+    db_path, table = load_events_settings()
+    if not db_path.is_file():
+        raise DashboardError(f"Events database not found: {db_path}")
+
+    db_uri = db_path.as_uri() + "?mode=ro"
+    try:
+        with sqlite3.connect(db_uri, uri=True, timeout=3.0) as connection:
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA query_only = ON")
+            quoted_table = '"' + table.replace('"', '""') + '"'
+            rows = connection.execute(
                 f"""
                 SELECT id, level, event_type, series_id, message, created_at_utc
-                FROM {qident(table)}
+                FROM {quoted_table}
                 ORDER BY id DESC
                 LIMIT ?
                 """,
                 (limit,),
             ).fetchall()
     except sqlite3.Error as exc:
-        raise DashboardError(f"Events DB error: {exc}") from exc
+        raise DashboardError(f"Cannot read the events database: {exc}") from exc
 
     events = []
     for row in rows:
-        level = str(row["level"] or "info").lower()
+        level = str(row["level"] or "info").strip().lower()
         if level in ("error", "critical"):
             status = "Critical"
         elif level in ("warn", "warning"):
@@ -186,29 +144,36 @@ def read_events(limit: int) -> dict:
     }
 
 
-def read_points(limit: int) -> dict:
-    db_path, table = points_settings()
+def read_recent_points(limit: int) -> dict:
+    db_path, table = load_points_settings()
+    if not db_path.is_file():
+        raise DashboardError(f"Points database not found: {db_path}")
+
+    db_uri = db_path.as_uri() + "?mode=ro"
     try:
-        with open_ro(db_path) as conn:
-            rows = conn.execute(
+        with sqlite3.connect(db_uri, uri=True, timeout=3.0) as connection:
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA query_only = ON")
+            quoted_table = '"' + table.replace('"', '""') + '"'
+            rows = connection.execute(
                 f"""
                 SELECT id, series_id, timestamp_ms, value, source,
                        collected_at_utc, processed, created_at_utc
-                FROM {qident(table)}
+                FROM {quoted_table}
                 ORDER BY timestamp_ms DESC
                 LIMIT ?
                 """,
                 (limit,),
             ).fetchall()
-            stats = conn.execute(
+            stats = connection.execute(
                 f"""
                 SELECT COUNT(*) AS total,
                        SUM(CASE WHEN processed = 0 THEN 1 ELSE 0 END) AS pending
-                FROM {qident(table)}
+                FROM {quoted_table}
                 """
             ).fetchone()
     except sqlite3.Error as exc:
-        raise DashboardError(f"Points DB error: {exc}") from exc
+        raise DashboardError(f"Cannot read the points database: {exc}") from exc
 
     points = []
     for row in reversed(list(rows)):
@@ -243,140 +208,114 @@ def read_points(limit: int) -> dict:
     }
 
 
-class Handler(SimpleHTTPRequestHandler):
+class DashboardHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(DIST_DIR), **kwargs)
 
-    def log_message(self, fmt: str, *args) -> None:
-        print(f"[Dashboard] {self.address_string()} - {fmt % args}")
+    def log_message(self, format_string: str, *args) -> None:
+        print(f"[Dashboard] {self.address_string()} - {format_string % args}")
 
-    def send_json(self, code: int, payload: dict) -> None:
-        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode(
-            "utf-8"
-        )
-        self.send_response(code)
+    def send_json(self, status_code: int, payload: dict) -> None:
+        body = json.dumps(
+            payload, ensure_ascii=False, separators=(",", ":")
+        ).encode("utf-8")
+        self.send_response(status_code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(body)
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
-        path = parsed.path
+        path = parsed.path.rstrip("/") or "/"
 
-        # Always JSON under /api — never fall through to static/HTML
-        if path == "/api/health" or path == "/api/health/":
+        if path == "/api/health":
             try:
-                edb, et = events_settings()
-                pdb, pt = points_settings()
+                events_db, events_table = load_events_settings()
                 payload = {
                     "ok": True,
+                    "database": events_db.name,
+                    "table": events_table,
                     "time_utc": utc_now(),
-                    "project_root": str(PROJECT_ROOT),
-                    "dist_dir": str(DIST_DIR),
-                    "events": {
-                        "database": edb.name,
-                        "path": str(edb),
-                        "table": et,
-                        "exists": edb.is_file(),
-                    },
-                    "points": {
-                        "database": pdb.name,
-                        "path": str(pdb),
-                        "table": pt,
-                        "exists": pdb.is_file(),
-                    },
                 }
-                if not edb.is_file() and not pdb.is_file():
-                    payload["ok"] = False
-                    payload["error"] = "No SQLite databases found"
-                    self.send_json(503, payload)
-                    return
+                if not events_db.is_file():
+                    raise DashboardError(f"Events database not found: {events_db}")
                 self.send_json(200, payload)
             except DashboardError as exc:
                 self.send_json(503, {"ok": False, "error": str(exc)})
             return
 
-        if path == "/api/events" or path == "/api/events/":
+        if path == "/api/events":
+            query = parse_qs(parsed.query)
             try:
-                limit = int(parse_qs(parsed.query).get("limit", [str(DEFAULT_LIMIT)])[0])
+                requested_limit = int(query.get("limit", [str(DEFAULT_LIMIT)])[0])
             except (ValueError, TypeError):
-                self.send_json(400, {"error": "limit must be int"})
+                self.send_json(400, {"error": "The limit parameter must be an integer."})
                 return
-            limit = max(1, min(limit, MAX_LIMIT))
+            limit = max(1, min(requested_limit, MAX_LIMIT))
             try:
-                self.send_json(200, read_events(limit))
+                self.send_json(200, read_recent_events(limit))
             except DashboardError as exc:
                 self.send_json(503, {"error": str(exc)})
             return
 
-        if path == "/api/points" or path == "/api/points/":
+        if path == "/api/points":
+            query = parse_qs(parsed.query)
             try:
-                limit = int(parse_qs(parsed.query).get("limit", [str(DEFAULT_POINTS)])[0])
+                requested_limit = int(query.get("limit", [str(DEFAULT_POINTS)])[0])
             except (ValueError, TypeError):
-                self.send_json(400, {"error": "limit must be int"})
+                self.send_json(400, {"error": "The limit parameter must be an integer."})
                 return
-            limit = max(1, min(limit, MAX_POINTS))
+            limit = max(1, min(requested_limit, MAX_POINTS))
             try:
-                self.send_json(200, read_points(limit))
+                self.send_json(200, read_recent_points(limit))
             except DashboardError as exc:
                 self.send_json(503, {"error": str(exc)})
             return
 
+        # Any other /api/* -> JSON 404 (never HTML)
         if path.startswith("/api/"):
             self.send_json(
                 404,
                 {
-                    "error": f"Unknown API: {path}",
+                    "error": f"Unknown API endpoint: {path}",
                     "available": ["/api/health", "/api/events", "/api/points"],
                 },
             )
             return
 
-        # Static / SPA
-        local = DIST_DIR / path.lstrip("/")
-        if path not in ("/", "") and not local.is_file():
-            index = DIST_DIR / "index.html"
-            if index.is_file():
-                data = index.read_bytes()
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(data)))
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                self.wfile.write(data)
-                return
         super().do_GET()
 
 
 def main() -> None:
-    if not DIST_DIR.is_dir() or not (DIST_DIR / "index.html").is_file():
-        raise SystemExit(
-            f"dist/index.html not found at {DIST_DIR}\n"
-            "Build first: cd web-dashboard && npm run build"
-        )
+    if not DIST_DIR.is_dir():
+        raise SystemExit(f"React dist directory not found: {DIST_DIR}")
+    if not (DIST_DIR / "index.html").is_file():
+        raise SystemExit(f"index.html not found in: {DIST_DIR}")
+
     try:
-        httpd = ThreadingHTTPServer((HOST, PORT), Handler)
+        server = ThreadingHTTPServer((HOST, PORT), DashboardHandler)
     except OSError as exc:
-        raise SystemExit(f"Cannot bind {HOST}:{PORT}: {exc}") from exc
+        raise SystemExit(f"Cannot start dashboard on {HOST}:{PORT}: {exc}") from exc
 
     print("=" * 64)
-    print("SHAD + RUBIKA dashboard (standalone)")
-    print(f"PROJECT_ROOT = {PROJECT_ROOT}")
-    print(f"CONFIG       = {CONFIG_PATH} exists={CONFIG_PATH.is_file()}")
-    print(f"DIST         = {DIST_DIR}")
-    print(f"URL          = http://{HOST}:{PORT}/")
-    print("API          = /api/health  /api/events  /api/points")
+    print("TrafficWatch local dashboard")
+    print(f"Project : {PROJECT_ROOT}")
+    print(f"Web UI  : {DIST_DIR}")
+    print(f"Address : http://{HOST}:{PORT}/")
+    print(f"API     : http://{HOST}:{PORT}/api/events")
+    print(f"API     : http://{HOST}:{PORT}/api/points")
+    print(f"API     : http://{HOST}:{PORT}/api/health")
     print("=" * 64)
-    print("If browser shows HTML-for-API error, you are NOT hitting this process.")
+    print("Press Ctrl+C to stop.")
     try:
-        httpd.serve_forever()
+        server.serve_forever()
     except KeyboardInterrupt:
-        print("\nStopped.")
+        print("\nDashboard stopped.")
     finally:
-        httpd.server_close()
+        server.server_close()
 
 
 if __name__ == "__main__":
