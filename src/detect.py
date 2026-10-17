@@ -203,7 +203,8 @@ class QuickDetector:
             c = counts[method]
             print(
                 f"  {method}:  OK={c.get('OK',0)}  "
-                f"HIGH={c.get('HIGH',0)}  LOW={c.get('LOW',0)}"
+                f"HIGH={c.get('HIGH',0)}  LOW={c.get('LOW',0)}  "
+                f"INSUFFICIENT={c.get('INSUFFICIENT',0)}"
             )
         print()
 
@@ -384,7 +385,8 @@ class SmoothQuickDetector(QuickDetector):
             c = counts[method]
             print(
                 f"  {method}:  OK={c.get('OK',0)}  "
-                f"HIGH={c.get('HIGH',0)}  LOW={c.get('LOW',0)}"
+                f"HIGH={c.get('HIGH',0)}  LOW={c.get('LOW',0)}  "
+                f"INSUFFICIENT={c.get('INSUFFICIENT',0)}"
             )
         print()
 
