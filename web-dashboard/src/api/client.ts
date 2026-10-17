@@ -1,6 +1,7 @@
 export async function fetchJson<T>(
   url: string,
   signal?: AbortSignal,
+  options: { allowUnhealthy?: boolean } = {},
 ): Promise<T> {
   const response = await fetch(url, {
     cache: "no-store",
@@ -23,7 +24,12 @@ export async function fetchJson<T>(
     throw new Error(`Invalid JSON response (HTTP ${response.status}).`);
   }
 
-  if (!response.ok) {
+  const healthPayload =
+    typeof payload === "object" &&
+    payload !== null &&
+    "ok" in payload;
+
+  if (!response.ok && !(options.allowUnhealthy && healthPayload)) {
     const errorMessage =
       typeof payload === "object" &&
       payload !== null &&
