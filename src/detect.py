@@ -51,9 +51,25 @@ def _dev_pct(value: float, median: float) -> float:
 
 
 def _robust_z(value: float, median: float, mad: float) -> float:
-    if mad is None or mad == 0 or (isinstance(mad, float) and np.isnan(mad)):
-        return 0.0
-    return abs(value - median) / (MAD_SCALE * mad)
+    """Return robust z-score; zero MAD must not hide a real deviation."""
+    if mad is None or not np.isfinite(mad) or mad < 0:
+        return float("nan")
+
+    deviation = abs(value - median)
+    if mad == 0:
+        return 0.0 if deviation == 0 else float("inf")
+
+    scale = MAD_SCALE * mad
+    if not np.isfinite(scale) or scale <= 0:
+        return 0.0 if deviation == 0 else float("inf")
+    return deviation / scale
+
+
+def _baseline_ready(ref) -> bool:
+    """Do not classify points against a baseline explicitly marked insufficient."""
+    if ref is None:
+        return False
+    return str(getattr(ref, "status", "READY") or "READY").upper() == "READY"
 
 
 def _label_pct(dev: float, high: float, low: float) -> str:
@@ -65,6 +81,8 @@ def _label_pct(dev: float, high: float, low: float) -> str:
 
 
 def _label_z(value: float, median: float, z: float, zmax: float) -> str:
+    if np.isnan(z):
+        return "INSUFFICIENT"
     if z >= zmax:
         return "HIGH" if value >= median else "LOW"
     return "OK"
@@ -151,6 +169,12 @@ class QuickDetector:
             if ref is None:
                 print(f"  {row.get('time','?'):<6}  NO_BASELINE")
                 continue
+            if not _baseline_ready(ref):
+                print(
+                    f"  {row.get('time','?'):<6}  INSUFFICIENT_BASELINE "
+                    f"(count={getattr(ref, 'count', '?')})"
+                )
+                continue
 
             med = float(ref.median)
             mad = float(ref.mad)
@@ -190,7 +214,7 @@ class QuickDetector:
             h = l = ok_n = 0
             for _, row in df.iterrows():
                 ref = self._ref(row)
-                if ref is None:
+                if not _baseline_ready(ref):
                     continue
                 dev = _dev_pct(float(row["value"]), float(ref.median))
                 lab = _label_pct(dev, ts["high"], ts["low"])
@@ -211,7 +235,7 @@ class QuickDetector:
             return
         last = df.iloc[-1]
         ref = self._ref(last)
-        if ref is None:
+        if not _baseline_ready(ref):
             return
 
         med = float(ref.median)
@@ -330,6 +354,12 @@ class SmoothQuickDetector(QuickDetector):
             if ref is None:
                 print(f"  {row.get('time','?'):<6}  NO_BASELINE")
                 continue
+            if not _baseline_ready(ref):
+                print(
+                    f"  {row.get('time','?'):<6}  INSUFFICIENT_BASELINE "
+                    f"(count={getattr(ref, 'count', '?')})"
+                )
+                continue
 
             med = float(ref.median)
             mad = float(ref.mad)
@@ -427,6 +457,12 @@ class NeighborhoodQuickDetector(QuickDetector):
             if ref is None:
                 print(f"  {str(row.get('date','')):<12} {str(row.get('time','?')):<6}  NO_BASELINE")
                 continue
+            if not _baseline_ready(ref):
+                print(
+                    f"  {str(row.get('date','')):<12} {str(row.get('time','?')):<6}  "
+                    f"INSUFFICIENT_BASELINE (count={getattr(ref, 'count', '?')})"
+                )
+                continue
 
             value = float(row["value"])
             med = float(ref.median)
@@ -446,7 +482,7 @@ class NeighborhoodQuickDetector(QuickDetector):
                     continue
                 nrow = window.iloc[j]
                 nref = self._ref(nrow)
-                if nref is None:
+                if not _baseline_ready(nref):
                     continue
                 nv = float(nrow["value"])
                 ndev = _dev_pct(nv, float(nref.median))
