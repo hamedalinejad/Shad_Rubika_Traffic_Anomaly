@@ -1,5 +1,5 @@
 {
-  "from": "now-15m",
+  "from": "now-20m",
   "to": "now",
   "queries": [
     {
@@ -8,11 +8,11 @@
         "type": "mysql",
         "uid": "32DK0lc4z"
       },
-      "rawSql": "SELECT clock*1000, value as 'Shad-Trraffic' FROM zabbix.history_uint WHERE itemid = '771910'",
+      "rawSql": "SELECT clock*1000 AS `clock*1000`, value AS `Shad-Trraffic` FROM zabbix.history_uint WHERE itemid = '771910' ORDER BY clock DESC LIMIT 30",
       "format": "table",
       "rawQuery": true,
-      "maxDataPoints": 50,
-      "intervalMs": 120000
+      "maxDataPoints": 30,
+      "intervalMs": 60000
     }
   ]
 }

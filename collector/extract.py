@@ -1,6 +1,8 @@
+
 """
-Extract last (timestamp_ms, value) from Grafana /api/ds/query response.
-Supports Grafana data frames and flexible field name lists per series config.
+Extract newest (timestamp_ms, value) from Grafana /api/ds/query response.
+Picks the row with maximum timestamp — not merely the last array index —
+so sort order from MySQL/Grafana cannot make lag look +2 minutes off.
 """
 
 from __future__ import annotations
@@ -15,7 +17,6 @@ class ExtractError(Exception):
 def _field_values(field: dict[str, Any]) -> list[Any]:
     data = field.get("data")
     if isinstance(data, dict) and "values" in data:
-        # some payloads nest values
         vals = data.get("values")
         if isinstance(vals, list) and vals and isinstance(vals[0], list):
             return vals[0]
@@ -24,7 +25,6 @@ def _field_values(field: dict[str, Any]) -> list[Any]:
     values = field.get("values")
     if isinstance(values, list):
         return values
-    # dataframe style: field has no values here — parent frame data.values by index
     return []
 
 
@@ -54,25 +54,47 @@ def _match_name(name: str, candidates: Sequence[str]) -> bool:
     return False
 
 
+def _to_ms(ts: Any) -> Optional[int]:
+    try:
+        v = float(ts)
+    except (TypeError, ValueError):
+        return None
+    if v > 1e12:  # already ms
+        return int(v)
+    if v > 1e9:  # seconds
+        return int(v * 1000)
+    return None
+
+
+def _to_int_value(val: Any) -> Optional[int]:
+    try:
+        return int(float(val))
+    except (TypeError, ValueError):
+        return None
+
+
 def extract_last_point(
     payload: dict[str, Any],
     time_field_names: Sequence[str],
     value_field_names: Sequence[str],
 ) -> tuple[int, int]:
     """
-    Return (timestamp_ms, value) from the last aligned pair in the first usable frame.
+    Return (timestamp_ms, value) for the newest usable sample in the response.
     """
     frames = _frames_from_response(payload)
     if not frames:
-        # sometimes error at top level
         results = payload.get("results") or {}
         errors = []
         if isinstance(results, dict):
             for ref, block in results.items():
                 if isinstance(block, dict) and block.get("error"):
                     errors.append(f"{ref}: {block.get('error')}")
-        msg = "; ".join(errors) if errors else "no frames in ds/query response"
-        raise ExtractError(msg)
+        raise ExtractError(
+            "No frames in ds/query response"
+            + (f" ({'; '.join(errors)})" if errors else "")
+        )
+
+    best: Optional[tuple[int, int]] = None  # (ts_ms, value)
 
     for frame in frames:
         schema = frame.get("schema") or {}
@@ -80,67 +102,54 @@ def extract_last_point(
         data = frame.get("data") or {}
         values_matrix = data.get("values") if isinstance(data, dict) else None
 
-        # Modern Grafana: data.values is list-of-series arrays aligned by index
+        # Build list of (name, values)
+        columns: list[tuple[str, list[Any]]] = []
+
         if isinstance(fields_meta, list) and isinstance(values_matrix, list):
-            time_idx = value_idx = None
-            for i, fm in enumerate(fields_meta):
-                if not isinstance(fm, dict):
+            for i, meta in enumerate(fields_meta):
+                if not isinstance(meta, dict):
                     continue
-                name = str(fm.get("name") or "")
-                if time_idx is None and _match_name(name, time_field_names):
-                    time_idx = i
-                if value_idx is None and _match_name(name, value_field_names):
-                    value_idx = i
-            if time_idx is None or value_idx is None:
-                continue
-            if time_idx >= len(values_matrix) or value_idx >= len(values_matrix):
-                continue
-            t_arr = values_matrix[time_idx]
-            v_arr = values_matrix[value_idx]
-            if not isinstance(t_arr, list) or not isinstance(v_arr, list) or not t_arr:
-                continue
-            # last non-null pair from the end
-            for j in range(len(t_arr) - 1, -1, -1):
-                t = t_arr[j] if j < len(t_arr) else None
-                v = v_arr[j] if j < len(v_arr) else None
-                if t is None or v is None:
-                    continue
-                try:
-                    ts = int(float(t))
-                    val = int(float(v))
-                except (TypeError, ValueError):
-                    continue
-                if ts > 0:
-                    return ts, val
+                name = str(meta.get("name") or "")
+                col_vals: list[Any] = []
+                if i < len(values_matrix) and isinstance(values_matrix[i], list):
+                    col_vals = values_matrix[i]
+                else:
+                    # per-field values fallback
+                    col_vals = _field_values(meta)
+                columns.append((name, col_vals))
+        else:
+            # alternate shape: fields array with embedded values
+            fields = frame.get("fields")
+            if isinstance(fields, list):
+                for f in fields:
+                    if isinstance(f, dict):
+                        columns.append(
+                            (str(f.get("name") or ""), _field_values(f))
+                        )
 
-        # Fallback: fields array each with values
-        fields = frame.get("fields")
-        if isinstance(fields, list):
-            t_arr = v_arr = None
-            for f in fields:
-                if not isinstance(f, dict):
-                    continue
-                name = str(f.get("name") or "")
-                vals = _field_values(f)
-                if t_arr is None and _match_name(name, time_field_names) and vals:
-                    t_arr = vals
-                if v_arr is None and _match_name(name, value_field_names) and vals:
-                    v_arr = vals
-            if t_arr and v_arr:
-                for j in range(len(t_arr) - 1, -1, -1):
-                    t = t_arr[j] if j < len(t_arr) else None
-                    v = v_arr[j] if j < len(v_arr) else None
-                    if t is None or v is None:
-                        continue
-                    try:
-                        ts = int(float(t))
-                        val = int(float(v))
-                    except (TypeError, ValueError):
-                        continue
-                    if ts > 0:
-                        return ts, val
+        time_vals: Optional[list[Any]] = None
+        value_vals: Optional[list[Any]] = None
+        for name, vals in columns:
+            if time_vals is None and _match_name(name, time_field_names):
+                time_vals = vals
+            if value_vals is None and _match_name(name, value_field_names):
+                value_vals = vals
 
-    raise ExtractError(
-        "Could not find matching time/value fields. "
-        f"time_names={list(time_field_names)} value_names={list(value_field_names)}"
-    )
+        if not time_vals or not value_vals:
+            continue
+
+        n = min(len(time_vals), len(value_vals))
+        for i in range(n):
+            ts_ms = _to_ms(time_vals[i])
+            val = _to_int_value(value_vals[i])
+            if ts_ms is None or val is None:
+                continue
+            if best is None or ts_ms > best[0]:
+                best = (ts_ms, val)
+
+    if best is None:
+        raise ExtractError(
+            "Could not find a usable time/value pair "
+            f"(time fields={list(time_field_names)}, value fields={list(value_field_names)})"
+        )
+    return best
