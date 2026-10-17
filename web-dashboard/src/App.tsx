@@ -221,7 +221,9 @@ function App() {
         const [eventsResult, pointsResult, healthResult] = await Promise.allSettled([
           fetchJson<EventsResponse>(`/api/events?limit=${EVENT_LIMIT}`, controller.signal),
           fetchJson<PointsResponse>(`/api/points?limit=${POINT_LIMIT}`, controller.signal),
-          fetchJson<HealthResponse>("/api/health", controller.signal),
+          fetchJson<HealthResponse>("/api/health", controller.signal, {
+            allowUnhealthy: true,
+          }),
         ]);
 
         if (!disposed) {
@@ -260,7 +262,9 @@ function App() {
             setHealth(healthResult.value);
             successfulReads += 1;
             if (healthResult.value.ok === false) {
-              errors.push("One or more local data stores are unhealthy.");
+              errors.push(
+                healthResult.value.error || "One or more local data stores are unhealthy.",
+              );
             }
           } else if (!isAbortError(healthResult.reason)) {
             setHealth(null);
