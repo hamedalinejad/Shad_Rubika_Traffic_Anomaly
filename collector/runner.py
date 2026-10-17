@@ -359,7 +359,6 @@ def cmd_once(with_retry: bool = True) -> None:
                 clients[ep_name] = client
                 last_result = result
                 cycle_had_new_point = cycle_had_new_point or bool(result["inserted"])
-                any_ok = True
                 tag = "NEW" if result["inserted"] else "DUP"
                 lag_m = result["lag_seconds"] / 60.0
                 iran_t = fmt_iran(result["timestamp_ms"])
@@ -423,6 +422,10 @@ def cmd_once(with_retry: bool = True) -> None:
                 ui.error(f"unexpected: {e}")
                 logger.exception("unexpected collect error")
                 break
+
+        if cycle_had_new_point:
+            # A new point was durably inserted even if a subsequent freshness retry failed.
+            any_ok = True
 
         if last_result is not None:
             _record_cycle_duplicate_outcome(
