@@ -1,14 +1,14 @@
+
 """
 Collect schedule aligned to Iran wall-clock 2-min grid.
 
 Data points land on :01, :03, :05, ... (phase).
-They may appear up to collect_delay_seconds after that wall time.
-Grafana/source is typically expected_lag_seconds behind "now".
+They may appear up to ~10s after that wall label is produced upstream.
+Grafana/source is typically ~5–6 min behind wall clock (structural).
 """
 
 from __future__ import annotations
 
-import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -19,29 +19,21 @@ IRAN = timezone(timedelta(hours=3, minutes=30))
 @dataclass
 class SeriesSchedule:
     slot_seconds: int = 120
-    # Iran local: minute % 2 == phase_minute_mod  (1 => :01,:03,:05)
     phase_minute_mod: int = 1
-    # wait after grid tick so point can arrive (e.g. 15s for up to 10s source delay)
-    collect_delay_seconds: int = 15
-    # structural lag of source vs wall clock (5 min)
+    collect_delay_seconds: int = 12
     expected_lag_seconds: int = 300
-    # warn if lag > expected + this
     stale_slack_seconds: int = 120
-    # error if lag > expected + this
     stale_error_slack_seconds: int = 300
 
     @classmethod
     def from_cfg(cls, cfg: dict[str, Any], series: dict[str, Any] | None = None) -> "SeriesSchedule":
         base = dict(cfg.get("schedule") or {})
-        # global time_grid fallbacks
         tg = cfg.get("time_grid") or {}
         if "slot_seconds" not in base and tg.get("slot_seconds"):
             base["slot_seconds"] = tg["slot_seconds"]
-        # per-series overrides
         if series:
             ov = series.get("schedule") or {}
             base.update(ov)
-            # allow flat keys on series too
             for k in (
                 "slot_seconds",
                 "phase_minute_mod",
@@ -55,7 +47,7 @@ class SeriesSchedule:
         return cls(
             slot_seconds=int(base.get("slot_seconds") or 120),
             phase_minute_mod=int(base.get("phase_minute_mod", 1)) % 2,
-            collect_delay_seconds=int(base.get("collect_delay_seconds") or 15),
+            collect_delay_seconds=int(base.get("collect_delay_seconds") or 12),
             expected_lag_seconds=int(base.get("expected_lag_seconds") or 300),
             stale_slack_seconds=int(base.get("stale_slack_seconds") or 120),
             stale_error_slack_seconds=int(base.get("stale_error_slack_seconds") or 300),
@@ -74,26 +66,28 @@ def iran_now() -> datetime:
 
 def seconds_until_next_collect(sched: SeriesSchedule, now: datetime | None = None) -> float:
     """
-    Next fire time = next Iran grid tick (odd/even minute) + collect_delay_seconds.
-    If we are still within the current slot's collect window and haven't passed it, use current.
+    Next fire = Iran grid minute (phase) + collect_delay.
+
+    Important: if we are already at/past this slot's fire time (or less than
+    2 seconds away), skip to the *next* grid slot. Otherwise loop would
+    collect twice one second apart (NEW then immediate DUP).
     """
     now = now or iran_now()
-    slot = max(60, int(sched.slot_seconds))
     delay = max(0, int(sched.collect_delay_seconds))
     phase = int(sched.phase_minute_mod) % 2
+    # require fire to be meaningfully in the future
+    min_ahead = 2.0
 
-    # candidate: floor to minute, find next minute matching phase
     t = now.replace(second=0, microsecond=0)
-    # if we're past delay into this minute and minute matches phase, next is +slot
-    for _ in range(0, 6):  # search a few minutes ahead
+    for _ in range(0, 10):
         if (t.minute % 2) == phase:
             fire = t + timedelta(seconds=delay)
-            if fire > now:
-                return max(0.5, (fire - now).total_seconds())
+            delta = (fire - now).total_seconds()
+            if delta >= min_ahead:
+                return delta
         t = t + timedelta(minutes=1)
 
-    # fallback: half slot
-    return float(slot // 2)
+    return float(max(60, int(sched.slot_seconds)))
 
 
 def describe_next_collect(sched: SeriesSchedule, now: datetime | None = None) -> str:
