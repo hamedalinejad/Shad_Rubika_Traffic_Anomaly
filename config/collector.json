@@ -7,7 +7,7 @@
     "retry_count": 2,
     "retry_delay_seconds": 8,
     "max_consecutive_failures_warn": 3,
-    "note": "Retries only when query/extract fails — not when point is DUP or lag is ~5min."
+    "note": "Retries on query/extract failures and on duplicate/stale samples; stale threshold follows events.policy."
   },
   "bus": {
     "sqlite_path": "data/bus/points.sqlite",
@@ -122,6 +122,6 @@
     "expected_lag_seconds": 300,
     "stale_slack_seconds": 120,
     "stale_error_slack_seconds": 300,
-    "note": "Structural source lag ~300s is NOT waited out. collect_delay only absorbs ~10s grid appearance jitter. Retries are for network/query errors only, not for chasing fresher points."
+    "note": "Structural source lag ~300s is not waited out. collect_delay absorbs source publication jitter; retries are bounded and only chase duplicates or data older than the configured stale-warning threshold."
   }
 }
