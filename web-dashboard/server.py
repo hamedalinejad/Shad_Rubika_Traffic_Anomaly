@@ -91,6 +91,31 @@ def load_points_settings() -> tuple[Path, str]:
     return _resolve(relative_path), table
 
 
+def check_store_health(db_path: Path, table: str) -> dict:
+    """Check one configured SQLite store without modifying it."""
+    result = {
+        "exists": db_path.is_file(),
+        "readable": False,
+        "database": db_path.name,
+        "table": table,
+        "error": None,
+    }
+    if not result["exists"]:
+        result["error"] = "Database file not found."
+        return result
+
+    db_uri = db_path.as_uri() + "?mode=ro"
+    quoted_table = '"' + table.replace('"', '""') + '"'
+    try:
+        with sqlite3.connect(db_uri, uri=True, timeout=1.5) as connection:
+            connection.execute("PRAGMA query_only = ON")
+            connection.execute(f"SELECT 1 FROM {quoted_table} LIMIT 1").fetchone()
+        result["readable"] = True
+    except sqlite3.Error as exc:
+        result["error"] = str(exc)
+    return result
+
+
 def read_recent_events(limit: int) -> dict:
     db_path, table = load_events_settings()
     if not db_path.is_file():
@@ -234,15 +259,20 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         if path == "/api/health":
             try:
                 events_db, events_table = load_events_settings()
+                points_db, points_table = load_points_settings()
+                events_health = check_store_health(events_db, events_table)
+                points_health = check_store_health(points_db, points_table)
+                stores_ok = events_health["readable"] and points_health["readable"]
                 payload = {
-                    "ok": True,
+                    "ok": stores_ok,
+                    # Keep the original flat fields for older dashboard builds.
                     "database": events_db.name,
                     "table": events_table,
+                    "events": events_health,
+                    "points": points_health,
                     "time_utc": utc_now(),
                 }
-                if not events_db.is_file():
-                    raise DashboardError(f"Events database not found: {events_db}")
-                self.send_json(200, payload)
+                self.send_json(200 if stores_ok else 503, payload)
             except DashboardError as exc:
                 self.send_json(503, {"ok": False, "error": str(exc)})
             return
