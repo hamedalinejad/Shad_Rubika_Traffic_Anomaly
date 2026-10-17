@@ -4,8 +4,8 @@
   "poll": {
     "interval_seconds": 120,
     "slot_offset_seconds": 45,
-    "retry_count": 4,
-    "retry_delay_seconds": 15,
+    "retry_count": 2,
+    "retry_delay_seconds": 8,
     "max_consecutive_failures_warn": 3,
     "note": "Retries only when query/extract fails — not when point is DUP or lag is ~5min."
   },
