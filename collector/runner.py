@@ -32,6 +32,7 @@ logger = setup_logger("collector")
 # in-process streak counters (reset on process restart — OK for operational signal)
 _duplicate_streak: dict[str, int] = {}
 _last_point_ts: dict[str, int] = {}
+_last_stale_signature: dict[str, tuple[int, str]] = {}
 
 
 def _enabled_series(cfg: dict[str, Any]) -> list[dict[str, Any]]:
@@ -73,6 +74,51 @@ def _event_kind_from_error(exc: Exception) -> str:
 def _lag_seconds(timestamp_ms: int) -> float:
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     return max(0.0, (now_ms - int(timestamp_ms)) / 1000.0)
+
+
+def _stale_thresholds(
+    cfg: dict[str, Any], series: dict[str, Any]
+) -> tuple[float, float]:
+    """Return the same warning/error thresholds for reporting and retry."""
+    policy = _policy(cfg)
+    if policy.get("use_schedule_stale_thresholds", True):
+        schedule = SeriesSchedule.from_cfg(cfg, series)
+        return schedule.stale_warn_seconds(), schedule.stale_error_seconds()
+    return (
+        float(policy.get("stale_lag_seconds", 300)),
+        float(policy.get("stale_lag_error_seconds", 600)),
+    )
+
+
+def _record_cycle_duplicate_outcome(
+    series_id: str,
+    last_result: dict[str, Any],
+    cycle_had_new_point: bool,
+    events: EventStore,
+    policy: dict[str, Any],
+) -> None:
+    """Count duplicate streaks once per scheduled cycle, not per retry."""
+    if cycle_had_new_point:
+        _duplicate_streak[series_id] = 0
+        _last_point_ts[series_id] = int(last_result["timestamp_ms"])
+        return
+
+    _duplicate_streak[series_id] = _duplicate_streak.get(series_id, 0) + 1
+    streak = _duplicate_streak[series_id]
+    need = max(1, int(policy.get("duplicate_streak_warn", 3)))
+    if streak == need or (streak > need and streak % need == 0):
+        events.emit(
+            "warn",
+            "duplicate_streak",
+            f"no new point for {streak} collects (ts={last_result['timestamp_ms']})",
+            series_id=series_id,
+            detail={
+                "streak": streak,
+                "timestamp_ms": last_result["timestamp_ms"],
+                "value": last_result["value"],
+                "lag_seconds": last_result["lag_seconds"],
+            },
+        )
 
 
 def cmd_init() -> None:
@@ -223,39 +269,28 @@ def _collect_series_once(
             },
         )
 
-    # staleness vs wall clock — relative to expected source lag when policy says so
+    # Staleness thresholds must match the retry policy below.
     lag = _lag_seconds(norm.normalized_ms)
-    sched = SeriesSchedule.from_cfg(cfg, series)
-    if pol.get("use_schedule_stale_thresholds", True):
-        stale_warn = sched.stale_warn_seconds()
-        stale_err = sched.stale_error_seconds()
+    stale_warn, stale_err = _stale_thresholds(cfg, series)
+    stale_level = "error" if lag >= stale_err else "warn" if lag >= stale_warn else ""
+    if stale_level:
+        signature = (norm.normalized_ms, stale_level)
+        if _last_stale_signature.get(series_id) != signature:
+            threshold = stale_err if stale_level == "error" else stale_warn
+            events.emit(
+                stale_level,
+                "stale_data",
+                f"point lag {lag/60:.1f} min (>= {threshold/60:.0f} min)",
+                series_id=series_id,
+                detail={
+                    "lag_seconds": lag,
+                    "timestamp_ms": norm.normalized_ms,
+                    "threshold_seconds": threshold,
+                },
+            )
+            _last_stale_signature[series_id] = signature
     else:
-        stale_warn = float(pol.get("stale_lag_seconds", 300))
-        stale_err = float(pol.get("stale_lag_error_seconds", 600))
-    if lag >= stale_err:
-        events.emit(
-            "error",
-            "stale_data",
-            f"point lag {lag/60:.1f} min (>= {stale_err/60:.0f} min)",
-            series_id=series_id,
-            detail={
-                "lag_seconds": lag,
-                "timestamp_ms": norm.normalized_ms,
-                "threshold_seconds": stale_err,
-            },
-        )
-    elif lag >= stale_warn:
-        events.emit(
-            "warn",
-            "stale_data",
-            f"point lag {lag/60:.1f} min (>= {stale_warn/60:.0f} min)",
-            series_id=series_id,
-            detail={
-                "lag_seconds": lag,
-                "timestamp_ms": norm.normalized_ms,
-                "threshold_seconds": stale_warn,
-            },
-        )
+        _last_stale_signature.pop(series_id, None)
 
     point = TrafficPoint(
         series_id=series_id,
@@ -267,27 +302,7 @@ def _collect_series_once(
     )
     inserted = bus.publish(point)
 
-    # duplicate streak (no new data arriving)
-    if not inserted:
-        _duplicate_streak[series_id] = _duplicate_streak.get(series_id, 0) + 1
-        streak = _duplicate_streak[series_id]
-        need = int(pol.get("duplicate_streak_warn", 3))
-        if streak == need or (streak > need and streak % need == 0):
-            events.emit(
-                "warn",
-                "duplicate_streak",
-                f"no new point for {streak} collects (ts={point.timestamp_ms})",
-                series_id=series_id,
-                detail={
-                    "streak": streak,
-                    "timestamp_ms": point.timestamp_ms,
-                    "value": point.value,
-                    "lag_seconds": lag,
-                },
-            )
-    else:
-        _duplicate_streak[series_id] = 0
-        _last_point_ts[series_id] = point.timestamp_ms
+    if inserted:
         # success path: NO point_collected event (console + app.log only)
         logger.info(
             "collect %s ts=%s value=%s lag=%.0fs",
@@ -330,6 +345,8 @@ def cmd_once(with_retry: bool = True) -> None:
         ep = resolve_endpoint(cfg, series)
         ep_name = str(ep.get("_endpoint_name") or "main")
         last_err: Exception | None = None
+        last_result: dict[str, Any] | None = None
+        cycle_had_new_point = False
 
         for attempt in range(1, retries + 1):
             try:
@@ -340,6 +357,9 @@ def cmd_once(with_retry: bool = True) -> None:
                     cfg, client, bus, events, series, phase_sec
                 )
                 clients[ep_name] = client
+                last_result = result
+                cycle_had_new_point = cycle_had_new_point or bool(result["inserted"])
+                any_ok = True
                 tag = "NEW" if result["inserted"] else "DUP"
                 lag_m = result["lag_seconds"] / 60.0
                 iran_t = fmt_iran(result["timestamp_ms"])
@@ -348,10 +368,8 @@ def cmd_once(with_retry: bool = True) -> None:
                     snap = f"  align={result['offset_sec']:.0f}s"
 
                 # A successful HTTP response is not enough: retry if the source
-                # still returns the same timestamp, or if the newest point is
-                # older than the expected source lag plus warning slack.
-                sched = SeriesSchedule.from_cfg(cfg, series)
-                stale_warn = sched.stale_warn_seconds()
+                # still returns the same timestamp, or if the newest point is stale.
+                stale_warn, _stale_err = _stale_thresholds(cfg, series)
                 is_stale = result["lag_seconds"] >= stale_warn
                 should_retry_data = (not result["inserted"]) or is_stale
                 if should_retry_data and attempt < retries:
@@ -405,6 +423,15 @@ def cmd_once(with_retry: bool = True) -> None:
                 ui.error(f"unexpected: {e}")
                 logger.exception("unexpected collect error")
                 break
+
+        if last_result is not None:
+            _record_cycle_duplicate_outcome(
+                str(sid),
+                last_result,
+                cycle_had_new_point,
+                events,
+                _policy(cfg),
+            )
 
         if last_err is not None:
             ui.error(f"FAILED {sid}: {last_err}")
