@@ -119,7 +119,11 @@ class QuickDetector:
         b = pd.read_parquet(path)
         self.baseline = b
         self.lookup = {
-            (int(r.weekday_index), int(r.slot_index)): r
+            (
+                str(getattr(r, "series_id", self.series_id)),
+                int(r.weekday_index),
+                int(r.slot_index),
+            ): r
             for r in b.itertuples(index=False)
         }
         return b
@@ -134,7 +138,10 @@ class QuickDetector:
         return df.sort_values("timestamp_ms").tail(n).reset_index(drop=True)
 
     def _ref(self, row):
-        return self.lookup.get((int(row["weekday_index"]), int(row["slot_index"])))
+        series_id = str(row.get("series_id", self.series_id))
+        return self.lookup.get(
+            (series_id, int(row["weekday_index"]), int(row["slot_index"]))
+        )
 
     def run_quick_test(self, n: int = 30) -> None:
         print()
