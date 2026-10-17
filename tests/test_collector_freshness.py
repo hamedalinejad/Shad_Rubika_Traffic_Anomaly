@@ -125,3 +125,73 @@ def test_duplicate_streak_warns_on_configured_cycle_threshold():
 
     assert runner._duplicate_streak["TEST_SERIES"] == 3
     assert len([row for row in events.rows if row[1] == "duplicate_streak"]) == 1
+
+
+def test_repeated_stale_sample_emits_only_one_stale_event_for_same_signature():
+    from collector import runner
+
+    class RecordingEvents:
+        def __init__(self):
+            self.rows = []
+
+        def emit(self, level, event_type, message, series_id=None, detail=None):
+            self.rows.append((level, event_type, message, series_id, detail))
+
+    class FakeClient:
+        endpoint_name = "test"
+
+        def query(self, body):
+            return {
+                "results": {
+                    "A": {
+                        "frames": [{
+                            "schema": {"fields": [
+                                {"name": "clock*1000", "type": "time"},
+                                {"name": "value", "type": "number"},
+                            ]},
+                            "data": {"values": [
+                                [1783197310000],
+                                [10],
+                            ]},
+                        }]
+                    }
+                }
+            }
+
+        def rebuild(self):
+            return self
+
+    class FakeBus:
+        def publish(self, point):
+            return False
+
+    runner._last_stale_signature.clear()
+    events = RecordingEvents()
+    cfg = {
+        "defaults": {
+            "time_field_names": ["clock*1000"],
+            "value_field_names": ["value"],
+        },
+        "schedule": {
+            "expected_lag_seconds": 300,
+            "stale_slack_seconds": 120,
+            "stale_error_slack_seconds": 300,
+        },
+        "events": {
+            "policy": {
+                "use_schedule_stale_thresholds": True,
+                "snap_event_min_offset_sec": 15,
+            }
+        },
+    }
+    series = {"series_id": "TEST_STALE", "query": {"refId": "A"}}
+
+    runner._collect_series_once(
+        cfg, FakeClient(), FakeBus(), events, series, phase_sec=70
+    )
+    runner._collect_series_once(
+        cfg, FakeClient(), FakeBus(), events, series, phase_sec=70
+    )
+
+    stale_events = [row for row in events.rows if row[1] == "stale_data"]
+    assert len(stale_events) == 1
