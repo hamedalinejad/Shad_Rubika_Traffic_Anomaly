@@ -7,21 +7,18 @@ We snap to nearest 2-minute boundary consistent with observed phase.
 
 Grid rule (Iran local / any local wall clock on the ms value):
   - slot length = 120_000 ms
-  - preferred phase from historical: minutes % 2 == 1 and seconds ~= 0
-    i.e. ...01:10, :03:10, :05:10 -> remainder when divided by 120s is 70s past even minute
+  - preferred phase from observed history: :01:10, :03:10, :05:10
+    i.e. remainder when divided by 120s is 70 seconds on the 120-second epoch grid
 
 Practical approach used here:
   1) Take timestamp_ms
   2) Snap to nearest multiple of 120_000 ms that matches the dominant phase
      (phase_ms = 70_000 for :01:10,:03:10,:05:10... if epoch-aligned that way)
 
-Because Zabbix clock is unix seconds, the 2-min grid is simply:
-  snap to nearest 120-second boundary AFTER detecting which phase the series uses.
-
-We detect phase from the timestamp itself:
-  mod = ts_sec % 120
-  if mod is near 0  -> even-minute grid (00:00, 00:02, ...)
-  if mod is near 60 -> odd-minute grid  (00:01, 00:03, ...)
+The grid is aligned to a configured phase. SHAD currently uses 70 seconds
+modulo 120, corresponding to local labels :01:10, :03:10, :05:10 in
+Asia/Tehran. The phase must be verified against the source panel before
+changing production configuration.
 
 Historical SHAD data uses :01:10, :03:10, :05:10. Default preferred_phase_sec=70.
 """
