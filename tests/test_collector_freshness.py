@@ -33,3 +33,95 @@ def test_extractor_chooses_max_timestamp_not_last_array_element():
         time_field_names=["clock*1000", "time"],
         value_field_names=["Shad-Traffic", "value"],
     ) == (1783197310000, 12)
+
+
+def test_normalizer_default_phase_is_observed_seventy_seconds():
+    from collector.time_normalize import DEFAULT_PHASE_SEC
+
+    assert DEFAULT_PHASE_SEC == 70
+
+
+def test_retry_thresholds_follow_configured_policy():
+    from collector.runner import _stale_thresholds
+
+    cfg = {
+        "events": {
+            "policy": {
+                "use_schedule_stale_thresholds": False,
+                "stale_lag_seconds": 90,
+                "stale_lag_error_seconds": 180,
+            }
+        }
+    }
+
+    assert _stale_thresholds(cfg, {}) == (90.0, 180.0)
+
+
+def test_retry_thresholds_use_schedule_when_enabled():
+    from collector.runner import _stale_thresholds
+
+    cfg = {
+        "schedule": {
+            "expected_lag_seconds": 300,
+            "stale_slack_seconds": 120,
+            "stale_error_slack_seconds": 300,
+        },
+        "events": {"policy": {"use_schedule_stale_thresholds": True}},
+    }
+
+    assert _stale_thresholds(cfg, {}) == (420.0, 600.0)
+
+
+def test_duplicate_streak_is_not_incremented_when_cycle_received_new_data():
+    from collector import runner
+
+    class RecordingEvents:
+        def __init__(self):
+            self.rows = []
+
+        def emit(self, level, event_type, message, series_id=None, detail=None):
+            self.rows.append((level, event_type, message, series_id, detail))
+
+    runner._duplicate_streak.clear()
+    events = RecordingEvents()
+    result = {
+        "timestamp_ms": 1783197310000,
+        "value": 12,
+        "lag_seconds": 300,
+        "inserted": False,
+    }
+
+    runner._record_cycle_duplicate_outcome(
+        "TEST_SERIES", result, True, events, {"duplicate_streak_warn": 1}
+    )
+
+    assert runner._duplicate_streak["TEST_SERIES"] == 0
+    assert not [row for row in events.rows if row[1] == "duplicate_streak"]
+
+
+def test_duplicate_streak_warns_on_configured_cycle_threshold():
+    from collector import runner
+
+    class RecordingEvents:
+        def __init__(self):
+            self.rows = []
+
+        def emit(self, level, event_type, message, series_id=None, detail=None):
+            self.rows.append((level, event_type, message, series_id, detail))
+
+    runner._duplicate_streak.clear()
+    events = RecordingEvents()
+    result = {
+        "timestamp_ms": 1783197310000,
+        "value": 12,
+        "lag_seconds": 300,
+        "inserted": False,
+    }
+
+    for _ in range(3):
+        runner._record_cycle_duplicate_outcome(
+            "TEST_SERIES", result, False, events, {"duplicate_streak_warn": 3}
+        )
+
+    assert runner._duplicate_streak["TEST_SERIES"] == 3
+    assert len([row for row in events.rows if row[1] == "duplicate_streak"]) == 1
