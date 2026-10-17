@@ -1,8 +1,14 @@
 
 """
 Extract newest (timestamp_ms, value) from Grafana /api/ds/query response.
-Picks the row with maximum timestamp — not merely the last array index —
-so sort order from MySQL/Grafana cannot make lag look +2 minutes off.
+
+Early collector (d97379f) took the last non-null pair from the end of the
+arrays (Grafana typically returns time ascending). Later ORDER BY DESC + LIMIT
+changed frame order and could surface a point one slot older than the panel.
+
+Strategy now:
+  - scan all usable pairs
+  - return the maximum timestamp (true newest in the payload)
 """
 
 from __future__ import annotations
@@ -34,9 +40,7 @@ def _frames_from_response(payload: dict[str, Any]) -> list[dict[str, Any]]:
     if not isinstance(results, dict):
         return frames
     for _ref, block in results.items():
-        if not isinstance(block, dict):
-            continue
-        if block.get("error"):
+        if not isinstance(block, dict) or block.get("error"):
             continue
         fl = block.get("frames")
         if isinstance(fl, list):
@@ -59,9 +63,9 @@ def _to_ms(ts: Any) -> Optional[int]:
         v = float(ts)
     except (TypeError, ValueError):
         return None
-    if v > 1e12:  # already ms
+    if v >= 1e12:
         return int(v)
-    if v > 1e9:  # seconds
+    if v >= 1e9:
         return int(v * 1000)
     return None
 
@@ -78,9 +82,6 @@ def extract_last_point(
     time_field_names: Sequence[str],
     value_field_names: Sequence[str],
 ) -> tuple[int, int]:
-    """
-    Return (timestamp_ms, value) for the newest usable sample in the response.
-    """
     frames = _frames_from_response(payload)
     if not frames:
         results = payload.get("results") or {}
@@ -94,7 +95,7 @@ def extract_last_point(
             + (f" ({'; '.join(errors)})" if errors else "")
         )
 
-    best: Optional[tuple[int, int]] = None  # (ts_ms, value)
+    best: Optional[tuple[int, int]] = None
 
     for frame in frames:
         schema = frame.get("schema") or {}
@@ -102,38 +103,40 @@ def extract_last_point(
         data = frame.get("data") or {}
         values_matrix = data.get("values") if isinstance(data, dict) else None
 
-        # Build list of (name, values)
-        columns: list[tuple[str, list[Any]]] = []
+        time_vals: Optional[list[Any]] = None
+        value_vals: Optional[list[Any]] = None
 
         if isinstance(fields_meta, list) and isinstance(values_matrix, list):
-            for i, meta in enumerate(fields_meta):
-                if not isinstance(meta, dict):
+            time_idx = value_idx = None
+            for i, fm in enumerate(fields_meta):
+                if not isinstance(fm, dict):
                     continue
-                name = str(meta.get("name") or "")
-                col_vals: list[Any] = []
-                if i < len(values_matrix) and isinstance(values_matrix[i], list):
-                    col_vals = values_matrix[i]
-                else:
-                    # per-field values fallback
-                    col_vals = _field_values(meta)
-                columns.append((name, col_vals))
+                name = str(fm.get("name") or "")
+                if time_idx is None and _match_name(name, time_field_names):
+                    time_idx = i
+                if value_idx is None and _match_name(name, value_field_names):
+                    value_idx = i
+            if time_idx is None or value_idx is None:
+                continue
+            if time_idx >= len(values_matrix) or value_idx >= len(values_matrix):
+                continue
+            t_arr = values_matrix[time_idx]
+            v_arr = values_matrix[value_idx]
+            if not isinstance(t_arr, list) or not isinstance(v_arr, list):
+                continue
+            time_vals, value_vals = t_arr, v_arr
         else:
-            # alternate shape: fields array with embedded values
             fields = frame.get("fields")
             if isinstance(fields, list):
                 for f in fields:
-                    if isinstance(f, dict):
-                        columns.append(
-                            (str(f.get("name") or ""), _field_values(f))
-                        )
-
-        time_vals: Optional[list[Any]] = None
-        value_vals: Optional[list[Any]] = None
-        for name, vals in columns:
-            if time_vals is None and _match_name(name, time_field_names):
-                time_vals = vals
-            if value_vals is None and _match_name(name, value_field_names):
-                value_vals = vals
+                    if not isinstance(f, dict):
+                        continue
+                    name = str(f.get("name") or "")
+                    vals = _field_values(f)
+                    if time_vals is None and _match_name(name, time_field_names):
+                        time_vals = vals
+                    if value_vals is None and _match_name(name, value_field_names):
+                        value_vals = vals
 
         if not time_vals or not value_vals:
             continue
@@ -150,6 +153,6 @@ def extract_last_point(
     if best is None:
         raise ExtractError(
             "Could not find a usable time/value pair "
-            f"(time fields={list(time_field_names)}, value fields={list(value_field_names)})"
+            f"(time={list(time_field_names)}, value={list(value_field_names)})"
         )
     return best
