@@ -46,13 +46,14 @@ def test_dashboard_detection_does_not_alarm_on_matching_median():
     assert decision["agree"] == 0
 
 
-def test_zero_mad_does_not_hide_outlier_and_two_of_three_is_warning():
+def test_zero_mad_follows_core_skip_policy_and_does_not_create_false_alarm():
     server = _load_dashboard_server()
     ref = _reference()
     ref.update({"median": 100.0, "mad": 0.0, "p10": 100.0, "p90": 100.0})
     decision = server._live_detection(101.0, ref, server.load_core_config())
 
-    assert decision["alert"] is True
-    assert decision["agree"] == 2
-    assert decision["severity"] == "warning"
-    assert decision["detectors"]["l2_robust_z"]["status"] == "HIGH"
+    assert decision["alert"] is False
+    assert decision["agree"] == 1
+    assert decision["severity"] == "none"
+    assert decision["detectors"]["l2_robust_z"]["status"] == "SKIP"
+    assert decision["detectors"]["l3_quantile"]["status"] == "HIGH"
