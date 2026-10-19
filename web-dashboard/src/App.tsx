@@ -31,7 +31,7 @@ import { errorMessage, fetchJson, isAbortError } from "./api/client";
 import "./App.css";
 
 type EventStatus = "Critical" | "Warning" | "Info";
-type NavId = "overview" | "reports" | "logs" | "settings";
+type NavId = "overview" | "reports" | "logs" | "core" | "settings";
 
 interface TrafficEvent {
   id: string;
