@@ -7,7 +7,7 @@
     "retry_count": 2,
     "retry_delay_seconds": 8,
     "max_consecutive_failures_warn": 3,
-    "note": "Retries on query/extract failures and on duplicate/stale samples; stale threshold follows events.policy."
+    "note": "Retries query/extract failures, duplicates, and points whose lag exceeds expected_lag_seconds + retry_lag_tolerance_seconds."
   },
   "bus": {
     "sqlite_path": "data/bus/points.sqlite",
@@ -69,8 +69,9 @@
       "note": "Panel SHAD-Traffic / zabbix history_uint itemid 771910",
       "schedule": {
         "phase_minute_mod": 1,
-        "collect_delay_seconds": 12,
-        "expected_lag_seconds": 300
+        "collect_delay_seconds": 22,
+        "expected_lag_seconds": 300,
+        "retry_lag_tolerance_seconds": 60
       }
     }
   ],
@@ -118,10 +119,11 @@
   "schedule": {
     "slot_seconds": 120,
     "phase_minute_mod": 1,
-    "collect_delay_seconds": 12,
+    "collect_delay_seconds": 22,
     "expected_lag_seconds": 300,
+    "retry_lag_tolerance_seconds": 60,
     "stale_slack_seconds": 120,
     "stale_error_slack_seconds": 300,
-    "note": "Structural source lag ~300s is not waited out. collect_delay absorbs source publication jitter; retries are bounded and only chase duplicates or data older than the configured stale-warning threshold."
+    "note": "Empirical collector delay is 22s after each grid tick to avoid querying before the latest 2-minute point is visible. Data retry threshold is expected_lag_seconds + retry_lag_tolerance_seconds; stale warning/error thresholds remain separate."
   }
 }
