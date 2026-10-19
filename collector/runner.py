@@ -89,6 +89,30 @@ def _stale_thresholds(
         float(policy.get("stale_lag_error_seconds", 600)),
     )
 
+def _retry_lag_threshold(cfg: dict[str, Any], series: dict[str, Any]) -> float:
+    """
+    Return the earlier retry threshold, separate from the operator stale warning.
+
+    The observed source publication jitter can make a valid HTTP response contain
+    a point one 2-minute slot behind the newest available point. The retry budget
+    therefore uses the configured structural lag plus a smaller tolerance.
+    """
+    schedule_cfg = dict(cfg.get("schedule") or {})
+    schedule_cfg.update(series.get("schedule") or {})
+    for key in ("expected_lag_seconds", "retry_lag_tolerance_seconds"):
+        if series.get(key) is not None:
+            schedule_cfg[key] = series[key]
+    expected = float(schedule_cfg.get("expected_lag_seconds", 300))
+    tolerance = float(schedule_cfg.get("retry_lag_tolerance_seconds", 60))
+    return expected + max(0.0, tolerance)
+
+
+def _should_retry_data(result: dict[str, Any], retry_lag_threshold: float) -> bool:
+    """Retry a duplicate or a point that exceeds the data-freshness retry budget."""
+    return (not bool(result.get("inserted"))) or (
+        float(result.get("lag_seconds", 0.0)) >= retry_lag_threshold
+    )
+
 
 def _record_cycle_duplicate_outcome(
     series_id: str,
@@ -368,11 +392,14 @@ def cmd_once(with_retry: bool = True) -> None:
 
                 # A successful HTTP response is not enough: retry if the source
                 # still returns the same timestamp, or if the newest point is stale.
-                stale_warn, _stale_err = _stale_thresholds(cfg, series)
-                is_stale = result["lag_seconds"] >= stale_warn
-                should_retry_data = (not result["inserted"]) or is_stale
+                retry_lag_threshold = _retry_lag_threshold(cfg, series)
+                should_retry_data = _should_retry_data(result, retry_lag_threshold)
                 if should_retry_data and attempt < retries:
-                    reason = "duplicate timestamp" if not result["inserted"] else "stale point"
+                    reason = (
+                        "duplicate timestamp"
+                        if not result["inserted"]
+                        else f"lag {result['lag_seconds']:.0f}s >= retry threshold {retry_lag_threshold:.0f}s"
+                    )
                     ui.warn(
                         f"attempt {attempt}/{retries} {sid}: {reason}; "
                         f"ts={result['timestamp_ms']} lag={lag_m:.1f}m; retrying"
@@ -489,6 +516,7 @@ def cmd_loop() -> None:
         ("Grid", f":01/:03/... (phase_minute_mod={sched.phase_minute_mod})"),
         ("Collect delay", f"{sched.collect_delay_seconds}s after grid tick"),
         ("Expected lag", f"{sched.expected_lag_seconds}s (~{sched.expected_lag_seconds/60:.0f} min)"),
+        ("Retry if lag >=", f"{_retry_lag_threshold(cfg, primary):.0f}s"),
         ("Stale warn >", f"{sched.stale_warn_seconds():.0f}s"),
         ("Stale error >", f"{sched.stale_error_seconds():.0f}s"),
         ("Next collect", describe_next_collect(sched)),
