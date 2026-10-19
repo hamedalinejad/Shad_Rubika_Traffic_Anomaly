@@ -163,3 +163,6 @@
 .sr-collector-event time { color: #94a3b8; font-size: 9px; white-space: nowrap; }
 .sr-collector-event p { margin: 5px 0 0; color: #475569; font-size: 10px; line-height: 1.6; overflow-wrap: anywhere; }
 .sr-collector-event small { display: block; margin-top: 5px; color: #94a3b8; font-size: 9px; }
+
+.sr-live-unknown { color: #475569; border-color: #cbd5e1; background: #f1f5f9; }
+.sr-live-unknown span { background: #64748b; box-shadow: 0 0 0 3px #e2e8f0; }
