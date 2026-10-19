@@ -67,6 +67,43 @@ interface EventsResponse {
   error?: string;
 }
 
+interface CoreDetection {
+  id: number;
+  series_id: string;
+  timestamp_ms: number;
+  time_iran: string;
+  value: number;
+  label: string;
+  severity: string;
+  agree: number;
+  baseline_status: string;
+  created_at_utc: string;
+}
+
+interface CoreAlert {
+  id: number;
+  series_id: string;
+  direction: string;
+  severity: string;
+  status: string;
+  title: string;
+  first_seen_utc: string;
+  last_seen_utc: string;
+  resolved_at_utc: string;
+}
+
+interface CoreDetectionsResponse {
+  detections?: CoreDetection[];
+  exists?: boolean;
+  error?: string;
+}
+
+interface CoreAlertsResponse {
+  alerts?: CoreAlert[];
+  exists?: boolean;
+  error?: string;
+}
+
 interface HealthResponse {
   ok?: boolean;
   error?: string;
