@@ -1,0 +1,73 @@
+{
+  "version": "1.0",
+  "description": "NOC-editable Core worker config. Collector and dashboard stay separate.",
+
+  "bus": {
+    "sqlite_path": "data/bus/points.sqlite",
+    "table": "points",
+    "batch_size": 50
+  },
+
+  "baseline": {
+    "path": "data/baseline/baseline_current.parquet",
+    "csv_fallback": "data/baseline/baseline_current.csv"
+  },
+
+  "stores": {
+    "detections_sqlite": "data/core/detections.sqlite",
+    "alerts_sqlite": "data/core/alerts.sqlite"
+  },
+
+  "time": {
+    "timezone": "Asia/Tehran",
+    "slot_minutes": 2,
+    "weekday_start": "saturday"
+  },
+
+  "worker": {
+    "poll_seconds": 30,
+    "batch_size": 50
+  },
+
+  "defaults": {
+    "detectors": {
+      "l1_pct": {
+        "enabled": true,
+        "high_pct": 15.0,
+        "low_pct": -20.0
+      },
+      "l2_robust_z": {
+        "enabled": true,
+        "z_threshold": 2.5,
+        "mad_scale": 1.4826
+      },
+      "l3_quantile": {
+        "enabled": true
+      }
+    },
+    "alert_policy": {
+      "enabled": true,
+      "min_methods_agree": 2,
+      "cooldown_slots": 0,
+      "severities": {
+        "critical_when": "all_agree",
+        "warning_when": "min_agree"
+      }
+    }
+  },
+
+  "series": {
+    "SHAD_RUBIKA_TRAFFIC": {
+      "enabled": true,
+      "detectors": {
+        "l1_pct": { "enabled": true, "high_pct": 15.0, "low_pct": -20.0 },
+        "l2_robust_z": { "enabled": true, "z_threshold": 2.5 },
+        "l3_quantile": { "enabled": true }
+      },
+      "alert_policy": {
+        "enabled": true,
+        "min_methods_agree": 2
+      }
+    }
+  }
+}

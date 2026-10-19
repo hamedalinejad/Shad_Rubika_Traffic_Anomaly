@@ -36,3 +36,6 @@ config/secrets.local.json
 data/events/*.sqlite
 data/events/*.sqlite-shm
 data/events/*.sqlite-wal
+
+data/core/*.sqlite
+data/core/*.sqlite-*
