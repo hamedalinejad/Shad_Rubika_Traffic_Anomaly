@@ -39,3 +39,7 @@ data/events/*.sqlite-wal
 
 data/core/*.sqlite
 data/core/*.sqlite-*
+
+# Runtime output from the standalone history collector (keep directory only)
+raw_collector/*
+!raw_collector/.gitkeep
