@@ -66,7 +66,7 @@ Invoke-RestMethod "http://127.0.0.1:8765/api/events?limit=10" | ConvertTo-Json -
 Invoke-RestMethod "http://127.0.0.1:8765/api/points?limit=10" | ConvertTo-Json -Depth 6
 ```
 
-The health response checks the events and points SQLite stores independently. Inspect `events.error` and `points.error` if a store is missing or unreadable. Never delete SQLite `-wal`/`-shm` files while the Collector is running. After an update, use Ctrl+F5 in the browser.
+The health response checks the events and points SQLite stores independently. Inspect `events.error` and `points.error` if a store is missing or unreadable. The **Shad + Rubika Traffic** navigation opens the dedicated service page and reads `/api/shad-rubika/dashboard`; this endpoint joins recent `SHAD_RUBIKA_TRAFFIC` points to the matching Saturday-based weekday / 2-minute baseline slot, applies the detector and agreement thresholds in `config/core.json`, and explains each result. Make sure `data/baseline/baseline_current.csv` exists on the runtime host (or change `baseline.csv_fallback` in `config/core.json`). This page is read-only: its live assessments do not write or resolve persisted Core alerts. Never delete SQLite `-wal`/`-shm` files while the Collector is running. After an update, use Ctrl+F5 in the browser.
 
 ## 4. Automatic startup
 
