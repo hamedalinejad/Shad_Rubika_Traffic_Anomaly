@@ -134,6 +134,99 @@
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
       }
+    },
+    {
+      "series_id": "MCI_TDC_EDGE_SESSIONS_INT",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/mci_tdc_edge_sessions_int.json",
+      "bus_table": "points_mci_tdc_edge_sessions_int",
+      "time_field_names": [
+        "clock*1000",
+        "time",
+        "Time"
+      ],
+      "value_field_names": [
+        "INT",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "siRpZy14z",
+      "dashboard_url": "http://172.21.19.40:3000/d/siRpZy14z/mci-wan",
+      "panel_id": 28,
+      "panel_title": "TDC(Edge) - Sessions Per VDOM",
+      "axis_name": "INT",
+      "itemid": "859684",
+      "note": "MCI WAN / panel TDC(Edge) - Sessions Per VDOM / axis INT / itemid 859684",
+      "schedule": {
+        "phase_minute_mod": 1,
+        "collect_delay_seconds": 22,
+        "expected_lag_seconds": 300,
+        "retry_lag_tolerance_seconds": 60
+      }
+    },
+    {
+      "series_id": "MCI_TDC_EDGE_SESSIONS_WAN",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/mci_tdc_edge_sessions_wan.json",
+      "bus_table": "points_mci_tdc_edge_sessions_wan",
+      "time_field_names": [
+        "clock*1000",
+        "time",
+        "Time"
+      ],
+      "value_field_names": [
+        "WAN",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "siRpZy14z",
+      "dashboard_url": "http://172.21.19.40:3000/d/siRpZy14z/mci-wan",
+      "panel_id": 28,
+      "panel_title": "TDC(Edge) - Sessions Per VDOM",
+      "axis_name": "WAN",
+      "itemid": "859689",
+      "note": "MCI WAN / panel TDC(Edge) - Sessions Per VDOM / axis WAN / itemid 859689",
+      "schedule": {
+        "phase_minute_mod": 1,
+        "collect_delay_seconds": 22,
+        "expected_lag_seconds": 300,
+        "retry_lag_tolerance_seconds": 60
+      }
+    },
+    {
+      "series_id": "MCI_TDC_EDGE_SESSIONS_GSM",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/mci_tdc_edge_sessions_gsm.json",
+      "bus_table": "points_mci_tdc_edge_sessions_gsm",
+      "time_field_names": [
+        "clock*1000",
+        "time",
+        "Time"
+      ],
+      "value_field_names": [
+        "GSM",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "siRpZy14z",
+      "dashboard_url": "http://172.21.19.40:3000/d/siRpZy14z/mci-wan",
+      "panel_id": 28,
+      "panel_title": "TDC(Edge) - Sessions Per VDOM",
+      "axis_name": "GSM",
+      "itemid": "859691",
+      "note": "MCI WAN / panel TDC(Edge) - Sessions Per VDOM / axis GSM / itemid 859691",
+      "schedule": {
+        "phase_minute_mod": 1,
+        "collect_delay_seconds": 22,
+        "expected_lag_seconds": 300,
+        "retry_lag_tolerance_seconds": 60
+      }
     }
   ],
   "events": {
