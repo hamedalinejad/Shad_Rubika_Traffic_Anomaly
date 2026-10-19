@@ -1,0 +1,135 @@
+"""Small, standalone Grafana HTTP client for historical read-only queries."""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import socket
+import ssl
+import time
+import urllib.error
+import urllib.request
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+from .config import PROJECT_ROOT
+
+
+class GrafanaRequestError(RuntimeError):
+    def __init__(self, message: str, *, kind: str = "generic", status: int | None = None):
+        super().__init__(message)
+        self.kind = kind
+        self.status = status
+
+
+def _read_secret_file() -> tuple[str, str]:
+    for path in (PROJECT_ROOT / "config" / "secrets.json", PROJECT_ROOT / "config" / "secrets.local.json"):
+        if not path.is_file():
+            continue
+        try:
+            with path.open("r", encoding="utf-8") as handle:
+                data = json.load(handle)
+            if not isinstance(data, dict):
+                continue
+            username = str(data.get("grafana_user") or data.get("username") or data.get("user") or "").strip()
+            password = str(data.get("grafana_password") or data.get("password") or data.get("pass") or "").strip()
+            if username and password:
+                return username, password
+        except (OSError, json.JSONDecodeError):
+            # Continue to the next candidate; details are deliberately not logged.
+            continue
+    return "", ""
+
+
+def resolve_credentials(config: dict[str, Any]) -> tuple[str, str]:
+    username_env = str(config.get("username_env") or "GRAFANA_USER")
+    password_env = str(config.get("password_env") or "GRAFANA_PASSWORD")
+    env_user = os.environ.get(username_env, "").strip()
+    env_password = os.environ.get(password_env, "").strip()
+    file_user, file_password = _read_secret_file()
+    username = env_user or file_user
+    password = env_password or file_password
+    if not username or not password:
+        raise GrafanaRequestError(
+            f"Grafana credentials are missing. Set {username_env}/{password_env} or add config/secrets.json.",
+            kind="config",
+        )
+    return username, password
+
+
+class GrafanaClient:
+    def __init__(self, config: dict[str, Any]):
+        self.base_url = str(config.get("base_url", "")).rstrip("/")
+        self.timeout = float(config.get("timeout_seconds", 90))
+        self.verify_tls = bool(config.get("verify_tls", True))
+        self.retries = int(config.get("retries", 2))
+        self.backoff = max(0.0, float(config.get("retry_backoff_seconds", 2.0)))
+        self.max_response_bytes = int(config.get("max_response_bytes", 268435456))
+        username, password = resolve_credentials(config)
+        token = base64.b64encode(f"{username}:{password}".encode("utf-8")).decode("ascii")
+        self._authorization = f"Basic {token}"
+
+    def query(self, body: dict[str, Any]) -> dict[str, Any]:
+        url = f"{self.base_url}/api/ds/query"
+        encoded = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        request = urllib.request.Request(
+            url,
+            data=encoded,
+            headers={
+                "Authorization": self._authorization,
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+                "Connection": "close",
+                "User-Agent": "standalone-history-collector/1.0",
+            },
+            method="POST",
+        )
+        context = None
+        if url.lower().startswith("https://") and not self.verify_tls:
+            context = ssl._create_unverified_context()
+
+        last_error: GrafanaRequestError | None = None
+        for attempt in range(self.retries + 1):
+            try:
+                with urllib.request.urlopen(request, timeout=self.timeout, context=context) as response:
+                    payload = response.read(self.max_response_bytes + 1)
+                if len(payload) > self.max_response_bytes:
+                    raise GrafanaRequestError(
+                        f"Grafana response exceeded max_response_bytes ({self.max_response_bytes:,})",
+                        kind="response_too_large",
+                    )
+                try:
+                    parsed = json.loads(payload.decode("utf-8-sig"), parse_float=Decimal, parse_int=int)
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    raise GrafanaRequestError(f"Grafana returned invalid JSON: {exc}", kind="json") from exc
+                if not isinstance(parsed, dict):
+                    raise GrafanaRequestError("Grafana response JSON must be an object", kind="json")
+                return parsed
+            except urllib.error.HTTPError as exc:
+                status = int(exc.code)
+                # Read only a small response fragment; never log auth headers or request body.
+                try:
+                    detail = exc.read(700).decode("utf-8", errors="replace")
+                except Exception:
+                    detail = ""
+                kind = "auth" if status in (401, 403) else ("server" if status >= 500 else "http")
+                error = GrafanaRequestError(f"Grafana HTTP {status} on /api/ds/query: {detail}", kind=kind, status=status)
+                if status < 500 or attempt >= self.retries:
+                    raise error from exc
+                last_error = error
+            except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, OSError) as exc:
+                error = GrafanaRequestError(f"Network/timeout error contacting Grafana: {exc}", kind="network")
+                if attempt >= self.retries:
+                    raise error from exc
+                last_error = error
+            except GrafanaRequestError as exc:
+                if exc.kind in {"response_too_large", "json"} or attempt >= self.retries:
+                    raise
+                last_error = exc
+
+            delay = self.backoff * (2 ** attempt)
+            if delay:
+                time.sleep(delay)
+
+        raise last_error or GrafanaRequestError("Grafana request failed without a classified error")
