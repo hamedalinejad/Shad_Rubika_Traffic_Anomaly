@@ -103,6 +103,7 @@ interface DashboardResponse {
   generated_at_utc: string;
   series_id: string;
   poll_seconds: number;
+  freshness_threshold_seconds: number;
   points: LivePoint[];
   latest: LivePoint | null;
   recent_alarms: LivePoint[];
@@ -340,7 +341,7 @@ export default function ShadRubikaDashboard() {
   }, [points, filter]);
   const alarmCount = data?.summary.alarms ?? 0;
   const age = latest?.age_seconds ?? null;
-  const thresholdAge = 360;
+  const thresholdAge = data?.freshness_threshold_seconds ?? 360;
   const stale = age !== null && age > thresholdAge;
   const lastValue = latest?.value ?? null;
   const median = latest?.baseline?.median ?? null;
@@ -421,7 +422,7 @@ export default function ShadRubikaDashboard() {
         <article className={"sr-kpi " + (stale ? "sr-kpi-attention" : "")}>
           <div className="sr-kpi-label">Source-point age {stale ? <WifiOff size={15} /> : <Wifi size={15} />}</div>
           <strong className="sr-kpi-value">{formatAge(age)}</strong>
-          <span className="sr-kpi-hint">{stale ? "Older than the 6-minute freshness threshold" : "Freshness threshold: 6 minutes (data-source lag included)"}</span>
+          <span className="sr-kpi-hint">{stale ? "Older than the " + formatAge(thresholdAge) + " freshness threshold" : "Freshness threshold: " + formatAge(thresholdAge) + " (expected lag + retry tolerance)"}</span>
         </article>
         <article className={"sr-kpi " + (alarmCount ? "sr-kpi-attention" : "")}>
           <div className="sr-kpi-label">Alarm points in loaded window <Bell size={15} /></div>
