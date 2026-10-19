@@ -195,3 +195,9 @@ def test_repeated_stale_sample_emits_only_one_stale_event_for_same_signature():
 
     stale_events = [row for row in events.rows if row[1] == "stale_data"]
     assert len(stale_events) == 1
+
+
+
+def test_six_minute_new_point_triggers_retry():
+    from collector.runner import _should_retry_data
+    assert _should_retry_data({"inserted": True, "lag_seconds": 361}, 360.0)
