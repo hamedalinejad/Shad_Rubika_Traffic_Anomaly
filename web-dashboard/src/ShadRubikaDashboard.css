@@ -152,3 +152,14 @@
   .sr-current-metrics { grid-template-columns: 1fr; }
   .sr-button { white-space: normal; }
 }
+
+
+.sr-badge-warning { color: #92400e; background: #fef3c7; }
+.sr-event-info { color: #1d4ed8; background: #dbeafe; }
+.sr-collector-event-list { display: flex; flex-direction: column; max-height: 360px; overflow: auto; }
+.sr-collector-event { display: flex; align-items: flex-start; gap: 10px; padding: 12px 15px; border-bottom: 1px solid #f0f3f7; }
+.sr-collector-event:last-child { border-bottom: 0; }
+.sr-collector-event > div { min-width: 0; flex: 1; }
+.sr-collector-event time { color: #94a3b8; font-size: 9px; white-space: nowrap; }
+.sr-collector-event p { margin: 5px 0 0; color: #475569; font-size: 10px; line-height: 1.6; overflow-wrap: anywhere; }
+.sr-collector-event small { display: block; margin-top: 5px; color: #94a3b8; font-size: 9px; }
