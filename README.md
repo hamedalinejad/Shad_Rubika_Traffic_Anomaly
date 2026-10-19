@@ -151,3 +151,16 @@ Baseline artifacts contain statistics such as count, median, MAD, mean, standard
 Before connecting detection to live points, align the baseline builder and detector on the exact grouping key, rolling window, minimum sample count, timezone/slot mapping, percentile method and baseline version. Explicitly test zero median, zero MAD, constant traffic, missing slots, spikes and insufficient sample sizes.
 
 See the [master architecture](docs/MASTER_ARCHITECTURE.md) and [implementation roadmap](docs/IMPLEMENTATION_ROADMAP.md) before adding new source adapters, detectors, alerts, reports, ticketing or configuration writes.
+
+
+## Standalone historical data collector
+
+The independent `history_collector/` module lets you select one or more panel query JSON files from `config/queries/`, set an exact date/time range in its own config, approve each panel interactively, and save raw CSV plus metadata to the project-root `raw_collector/` directory. It does not import the application's `collector/` or `src/` modules.
+
+```powershell
+python -m history_collector --dry-run
+python -m history_collector
+python -m unittest discover -s history_collector\\tests -v
+```
+
+See [`history_collector/README.md`](history_collector/README.md) and edit [`history_collector/config.json`](history_collector/config.json) before collecting.
