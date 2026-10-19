@@ -585,7 +585,7 @@ def _live_detection(value, reference, core_config):
         else:
             direction = next(iter(directions))
         label = "ANOMALY_" + direction
-        severity = "critical" if active and agree >= len(active) else "warning"
+        severity = "critical" if agree >= 3 or (agree >= min_agree and len(hits) <= agree) else "warning"
     else:
         label, severity = "NORMAL", "none"
 
