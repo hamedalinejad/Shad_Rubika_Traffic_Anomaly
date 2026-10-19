@@ -1,0 +1,199 @@
+"""Extract timestamp/value rows from Grafana's datasource-query response."""
+from __future__ import annotations
+
+import math
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+from typing import Any
+
+
+class ResponseExtractionError(ValueError):
+    pass
+
+
+def _timestamp_ms(value: Any, tz: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float, Decimal)):
+        try:
+            n = Decimal(str(value))
+            if not n.is_finite():
+                return None
+            if abs(n) >= Decimal("100000000000"):
+                return int(n)
+            if abs(n) >= Decimal("1000000000"):
+                return int(n * 1000)
+            return None
+        except (InvalidOperation, ValueError, OverflowError):
+            return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            n = Decimal(text)
+            if n.is_finite():
+                if abs(n) >= Decimal("100000000000"):
+                    return int(n)
+                if abs(n) >= Decimal("1000000000"):
+                    return int(n * 1000)
+        except InvalidOperation:
+            pass
+        try:
+            normalized = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+            parsed = datetime.fromisoformat(normalized)
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=tz)
+            return int(parsed.astimezone(timezone.utc).timestamp() * 1000)
+        except (ValueError, OverflowError, OSError):
+            return None
+    return None
+
+
+def _raw_value(value: Any) -> str | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            return None
+        return format(value, "f")
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
+        return repr(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text or text.lower() in {"nan", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"}:
+            return None
+        try:
+            number = Decimal(text.replace(",", ""))
+            if not number.is_finite():
+                return None
+            return format(number, "f")
+        except InvalidOperation:
+            return text
+    return str(value)
+
+
+def _get_frames(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    results = payload.get("results")
+    if not isinstance(results, dict):
+        raise ResponseExtractionError("Grafana response is missing the 'results' object")
+    frames: list[dict[str, Any]] = []
+    errors: list[str] = []
+    for ref_id, result in results.items():
+        if not isinstance(result, dict):
+            continue
+        if result.get("error"):
+            errors.append(f"{ref_id}: {result.get('error')}")
+        raw_frames = result.get("frames")
+        if isinstance(raw_frames, list):
+            frames.extend(frame for frame in raw_frames if isinstance(frame, dict))
+    if errors:
+        raise ResponseExtractionError("Grafana query result error: " + "; ".join(errors))
+    if not frames:
+        errors = []
+        for ref_id, result in results.items():
+            if isinstance(result, dict) and result.get("status") and result.get("status") not in (200, "200"):
+                errors.append(f"{ref_id}: status={result.get('status')}")
+        detail = " (" + "; ".join(errors) + ")" if errors else ""
+        raise ResponseExtractionError("Grafana returned no data frames" + detail)
+    return frames
+
+
+def _field_arrays(frame: dict[str, Any]) -> tuple[list[dict[str, Any]], list[list[Any]]]:
+    schema = frame.get("schema")
+    data = frame.get("data")
+    if isinstance(schema, dict) and isinstance(schema.get("fields"), list) and isinstance(data, dict):
+        fields = schema["fields"]
+        matrix = data.get("values")
+        if isinstance(matrix, list):
+            arrays: list[list[Any]] = []
+            for values in matrix:
+                if isinstance(values, list):
+                    arrays.append(values)
+                else:
+                    arrays.append([])
+            return [f if isinstance(f, dict) else {} for f in fields], arrays
+    # Legacy-like shape supported for future Grafana variations.
+    fields_raw = frame.get("fields")
+    if isinstance(fields_raw, list):
+        fields: list[dict[str, Any]] = []
+        arrays = []
+        for item in fields_raw:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "")
+            values: list[Any] = []
+            nested = item.get("data")
+            if isinstance(nested, dict) and isinstance(nested.get("values"), list):
+                values = nested["values"]
+                if values and isinstance(values[0], list):
+                    values = values[0]
+            elif isinstance(item.get("values"), list):
+                values = item["values"]
+            fields.append({"name": name, "type": item.get("type")})
+            arrays.append(values)
+        return fields, arrays
+    return [], []
+
+
+def extract_points(payload: dict[str, Any], tz: Any) -> tuple[list[dict[str, Any]], int]:
+    """Return long-form records and the count of malformed pairs skipped."""
+    frames = _get_frames(payload)
+    rows: list[dict[str, Any]] = []
+    invalid_count = 0
+
+    time_names = {"clock*1000", "timestamp_ms", "timestamp", "time", "clock", "datetime", "datetime_iran", "date time"}
+    value_names = {"value", "traffic", "bytes", "traffic_value"}
+
+    for frame in frames:
+        fields, arrays = _field_arrays(frame)
+        if not fields or not arrays:
+            invalid_count += 1
+            continue
+        time_index: int | None = None
+        for i, field in enumerate(fields):
+            name = str(field.get("name") or "").strip().casefold()
+            ftype = str(field.get("type") or "").strip().casefold()
+            if name in time_names or ftype == "time":
+                time_index = i
+                break
+        if time_index is None and arrays and arrays[0]:
+            # Repository query files use table SELECTs whose first column is clock*1000.
+            if _timestamp_ms(arrays[0][0], tz) is not None:
+                time_index = 0
+        if time_index is None or time_index >= len(arrays):
+            invalid_count += max((len(a) for a in arrays), default=1)
+            continue
+
+        value_indices = [i for i in range(min(len(fields), len(arrays))) if i != time_index]
+        if not value_indices:
+            invalid_count += len(arrays[time_index])
+            continue
+        preferred = [i for i in value_indices if str(fields[i].get("name") or "").strip().casefold() in value_names]
+        # If a query returns several value columns, keep every measurement in long format.
+        ordered_value_indices = preferred + [i for i in value_indices if i not in preferred]
+        time_values = arrays[time_index]
+        for value_index in ordered_value_indices:
+            value_values = arrays[value_index]
+            count = min(len(time_values), len(value_values))
+            series_name = str(fields[value_index].get("name") or f"series_{value_index}").strip()
+            for idx in range(count):
+                ts = _timestamp_ms(time_values[idx], tz)
+                raw_value = _raw_value(value_values[idx])
+                if ts is None or raw_value is None:
+                    invalid_count += 1
+                    continue
+                rows.append({"timestamp_ms": ts, "value": raw_value, "series_name": series_name})
+            if len(time_values) != len(value_values):
+                invalid_count += abs(len(time_values) - len(value_values))
+
+    rows.sort(key=lambda row: row["timestamp_ms"])
+    if not rows:
+        raise ResponseExtractionError(
+            f"No usable timestamp/value rows were returned (invalid pairs skipped: {invalid_count})."
+        )
+    return rows, invalid_count
