@@ -12,7 +12,7 @@
   "bus": {
     "sqlite_path": "data/bus/points.sqlite",
     "table": "points",
-    "note": "Time-series points only (Collector -> Core)"
+    "note": "Default table is 'points'. Each series may set bus_table for an isolated table in the same SQLite file. Core/consumers should use the same table name."
   },
   "time_grid": {
     "slot_seconds": 120,
@@ -67,6 +67,67 @@
       "panel_id": 4,
       "itemid": "771910",
       "note": "Panel SHAD-Traffic / zabbix history_uint itemid 771910",
+      "schedule": {
+        "phase_minute_mod": 1,
+        "collect_delay_seconds": 22,
+        "expected_lag_seconds": 300,
+        "retry_lag_tolerance_seconds": 60
+      },
+      "bus_table": "points"
+    },
+    {
+      "series_id": "MCI_TOHID_FG_SESSIONS_RE608",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/mci_tohid_fg_sessions_re608.json",
+      "bus_table": "points_mci_tohid_fg_sessions_re608",
+      "time_field_names": [
+        "clock*1000",
+        "time",
+        "Time"
+      ],
+      "value_field_names": [
+        "TEH-TDC-F01-RE608-MCI-FWL-FG2601-01",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "siRpZy14z",
+      "dashboard_url": "http://172.21.19.40:3000/d/siRpZy14z/mci-wan",
+      "panel_id": 3,
+      "panel_title": "MCI - Tohid - FG-Sessions",
+      "itemid": "832473",
+      "note": "MCI WAN / panel FG-Sessions / line RE608 / zabbix itemid 832473",
+      "schedule": {
+        "phase_minute_mod": 1,
+        "collect_delay_seconds": 22,
+        "expected_lag_seconds": 300,
+        "retry_lag_tolerance_seconds": 60
+      }
+    },
+    {
+      "series_id": "MCI_TOHID_FG_SESSIONS_RE607",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/mci_tohid_fg_sessions_re607.json",
+      "bus_table": "points_mci_tohid_fg_sessions_re607",
+      "time_field_names": [
+        "clock*1000",
+        "time",
+        "Time"
+      ],
+      "value_field_names": [
+        "TEH-TDC-F01-RE607-MCI-FWL-FG2601-01",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "siRpZy14z",
+      "dashboard_url": "http://172.21.19.40:3000/d/siRpZy14z/mci-wan",
+      "panel_id": 3,
+      "panel_title": "MCI - Tohid - FG-Sessions",
+      "itemid": "832472",
+      "note": "MCI WAN / panel FG-Sessions / line RE607 / zabbix itemid 832472",
       "schedule": {
         "phase_minute_mod": 1,
         "collect_delay_seconds": 22,

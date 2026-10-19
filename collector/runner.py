@@ -39,6 +39,15 @@ def _enabled_series(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     return [s for s in (cfg.get("series") or []) if s.get("enabled")]
 
 
+
+def _series_bus(cfg: dict[str, Any], series: dict[str, Any]) -> PointBus:
+    """Points bus for a series — isolated table when series.bus_table is set."""
+    base = _bus(cfg)
+    table = series.get("bus_table") or (cfg.get("bus") or {}).get("table") or "points"
+    if table == base.table:
+        return base
+    return base.for_table(str(table))
+
 def _bus(cfg: dict[str, Any]) -> PointBus:
     return PointBus(
         resolve_bus_path(cfg),
@@ -149,7 +158,10 @@ def cmd_init() -> None:
     cfg = load_collector_config()
     bus_path = resolve_bus_path(cfg)
     ev_path = resolve_events_path(cfg)
-    PointBus(bus_path, table=cfg.get("bus", {}).get("table", "points"))
+    base_bus = PointBus(bus_path, table=cfg.get("bus", {}).get("table", "points"))
+    for s in _enabled_series(cfg):
+        table = s.get("bus_table") or base_bus.table
+        base_bus.ensure_table(str(table))
     ev = EventStore(ev_path, table=resolve_events_table(cfg))
     ui.ok(f"Points bus : {bus_path}")
     ui.ok(f"Events DB  : {ev_path}")
@@ -163,6 +175,11 @@ def cmd_status() -> None:
     bus = _bus(cfg)
     ev = _events(cfg)
     st = bus.stats()
+    table_stats = []
+    for s in _enabled_series(cfg):
+        sb = _series_bus(cfg, s)
+        ss = sb.stats()
+        table_stats.append((s.get("series_id"), sb.table, ss["pending"], ss["total"]))
     poll = cfg.get("poll") or {}
     series = _enabled_series(cfg)
     levels = ev.count_by_level()
@@ -189,11 +206,16 @@ def cmd_status() -> None:
     if ep_rows:
         ui.kv_table("Endpoints", ep_rows)
 
+    if table_stats:
+        ui.kv_table("Bus tables", [
+            (sid, f"{tbl}  pending={pen} total={tot}")
+            for sid, tbl, pen, tot in table_stats
+        ])
     for s in series:
         ep = resolve_endpoint(cfg, s)
         ui.dim(
-            f"  {s.get('series_id')}  endpoint={ep.get('_endpoint_name')}  "
-            f"url={ep.get('base_url')}  query={s.get('query_file') or 'inline'}"
+            f"  {s.get('series_id')}  table={s.get('bus_table') or (cfg.get('bus') or {}).get('table')}  "
+            f"endpoint={ep.get('_endpoint_name')}  query={s.get('query_file') or 'inline'}"
         )
     ui.points_table(bus.recent(5))
 
@@ -240,6 +262,7 @@ def _collect_series_once(
     phase_sec: int,
 ) -> tuple[GrafanaClient, dict[str, Any]]:
     series_id = series["series_id"]
+    bus = _series_bus(cfg, series)
     pol = _policy(cfg)
     body = GrafanaClient.load_query_body(series)
 

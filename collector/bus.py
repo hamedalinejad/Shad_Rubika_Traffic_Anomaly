@@ -5,6 +5,7 @@ SQLite message bus between Collector and Core.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from pathlib import Path
 from typing import Any, Optional
@@ -13,13 +14,38 @@ from collector.schema import TrafficPoint
 
 
 class PointBus:
-    """Append-only style queue with processed flag."""
+    """Append-only style queue with processed flag. One SQLite file, many tables."""
+
+    _TABLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
     def __init__(self, db_path: Path, table: str = "points"):
         self.db_path = Path(db_path)
-        self.table = table
+        self.table = self._safe_table(table)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
+
+    @classmethod
+    def _safe_table(cls, table: str) -> str:
+        name = str(table or "points").strip()
+        if not cls._TABLE_RE.match(name):
+            raise ValueError(f"Invalid bus table name: {table!r}")
+        return name
+
+    def ensure_table(self, table: str | None = None) -> str:
+        """Create table if missing; return validated table name."""
+        name = self._safe_table(table or self.table)
+        with self._connect() as conn:
+            self._create_table(conn, name)
+            conn.commit()
+        return name
+
+    def for_table(self, table: str) -> "PointBus":
+        """Return a bus bound to another table in the same SQLite file."""
+        other = PointBus.__new__(PointBus)
+        other.db_path = self.db_path
+        other.table = self._safe_table(table)
+        other.ensure_table(other.table)
+        return other
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=30)
@@ -28,30 +54,33 @@ class PointBus:
         conn.execute("PRAGMA synchronous=NORMAL;")
         return conn
 
+    def _create_table(self, conn: sqlite3.Connection, table: str) -> None:
+        conn.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS {table} (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                series_id TEXT NOT NULL,
+                timestamp_ms INTEGER NOT NULL,
+                value INTEGER NOT NULL,
+                source TEXT,
+                collected_at_utc TEXT,
+                payload_json TEXT,
+                processed INTEGER NOT NULL DEFAULT 0,
+                created_at_utc TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+                UNIQUE(series_id, timestamp_ms)
+            )
+            """
+        )
+        conn.execute(
+            f"""
+            CREATE INDEX IF NOT EXISTS idx_{table}_pending
+            ON {table}(processed, id)
+            """
+        )
+
     def _init_db(self) -> None:
         with self._connect() as conn:
-            conn.execute(
-                f"""
-                CREATE TABLE IF NOT EXISTS {self.table} (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    series_id TEXT NOT NULL,
-                    timestamp_ms INTEGER NOT NULL,
-                    value INTEGER NOT NULL,
-                    source TEXT,
-                    collected_at_utc TEXT,
-                    payload_json TEXT,
-                    processed INTEGER NOT NULL DEFAULT 0,
-                    created_at_utc TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
-                    UNIQUE(series_id, timestamp_ms)
-                )
-                """
-            )
-            conn.execute(
-                f"""
-                CREATE INDEX IF NOT EXISTS idx_{self.table}_pending
-                ON {self.table}(processed, id)
-                """
-            )
+            self._create_table(conn, self.table)
             conn.commit()
 
     def publish(self, point: TrafficPoint) -> bool:
