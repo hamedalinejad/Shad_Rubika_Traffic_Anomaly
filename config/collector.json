@@ -227,6 +227,37 @@
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
       }
+    },
+    {
+      "series_id": "MCI_BABAI_FG_SESSIONS_RE228",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/mci_babai_fg_sessions_re228.json",
+      "bus_table": "points_mci_babai_fg_sessions_re228",
+      "time_field_names": [
+        "clock*1000",
+        "time",
+        "Time"
+      ],
+      "value_field_names": [
+        "TEH-BDC-F02-RE228-MCI-FWL-FG6000F-01",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "siRpZy14z",
+      "dashboard_url": "http://172.21.19.40:3000/d/siRpZy14z/mci-wan",
+      "panel_id": 4,
+      "panel_title": "MCI - BABAI - FG-Sessions",
+      "axis_name": "TEH-BDC-F02-RE228-MCI-FWL-FG6000F-01",
+      "itemid": "667135",
+      "note": "MCI WAN / panel MCI - BABAI - FG-Sessions / axis RE228 / itemid 667135",
+      "schedule": {
+        "phase_minute_mod": 1,
+        "collect_delay_seconds": 22,
+        "expected_lag_seconds": 300,
+        "retry_lag_tolerance_seconds": 60
+      }
     }
   ],
   "events": {
