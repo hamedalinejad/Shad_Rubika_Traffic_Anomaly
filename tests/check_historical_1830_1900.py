@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Standalone historical traffic check: global minimum/maximum between 18:30 and 19:00.
+Standalone historical traffic check: Monday minimum/maximum between 18:30 and 19:00.
 
 No imports from this repository's application code. CSV input uses only Python's
 standard library. Parquet input is supported when pandas + a parquet engine are
@@ -164,7 +164,7 @@ def format_value(value: float) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Find all-time minimum and maximum traffic from 18:30 to 19:00 Iran time."
+        description="Find minimum and maximum traffic on Mondays from 18:30 to 19:00 Iran time."
     )
     parser.add_argument(
         "--input", "-i",
@@ -191,15 +191,17 @@ def main() -> int:
 
     selected = [
         (dt, value) for dt, value in rows
-        if START_TIME <= dt.time().replace(tzinfo=None) < END_TIME
+        if dt.weekday() == 0  # Monday, using the Iran-local timestamp
+        and START_TIME <= dt.time().replace(tzinfo=None) < END_TIME
     ]
 
     print("=" * 72)
-    print("HISTORICAL TRAFFIC CHECK — 18:30 to 19:00 (Asia/Tehran)")
+    print("HISTORICAL TRAFFIC CHECK — MONDAYS, 18:30 to 19:00 (Asia/Tehran)")
     print("=" * 72)
     print(f"Input file             : {path.resolve()}")
     print(f"Valid historical rows  : {len(rows):,}")
     print(f"Rows in time window    : {len(selected):,}")
+    print("Day                    : Monday only")
     print("Window                 : 18:30:00 <= local time < 19:00:00")
     print("Values                 : raw values; no scaling or unit conversion")
     print("-" * 72)
@@ -223,7 +225,7 @@ def main() -> int:
     print(f"  Value                : {format_value(maximum[1])}")
     print(f"  Timestamp (Iran)     : {maximum[0]:%Y-%m-%d %H:%M:%S %Z}")
     print()
-    print(f"Distinct dates covered : {len({dt.date() for dt, _ in selected}):,}")
+    print(f"Distinct Mondays covered: {len({dt.date() for dt, _ in selected}):,}")
     print("=" * 72)
     return 0
 
