@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "timezone": "Asia/Tehran",
+  "grafana": {
+    "base_url": "http://172.21.19.40:3000",
+    "username_env": "GRAFANA_USER",
+    "password_env": "GRAFANA_PASSWORD",
+    "timeout_seconds": 90,
+    "verify_tls": false,
+    "retries": 2,
+    "retry_backoff_seconds": 2.0,
+    "max_response_bytes": 268435456
+  },
+  "source": {
+    "queries_dir": "config/queries",
+    "panel_files": ["shad_traffic_query.json"]
+  },
+  "range": {
+    "start": "2026-07-05T00:01:00",
+    "end": "2026-10-04T23:59:00",
+    "end_inclusive": true
+  },
+  "output": {
+    "directory": "raw_collector",
+    "overwrite_existing": false,
+    "write_metadata": true,
+    "interval_seconds": 120,
+    "max_data_points_cap": 2000000
+  },
+  "runtime": {
+    "continue_on_panel_error": true,
+    "prompt_attempts": 3
+  }
+}
