@@ -73,7 +73,7 @@ def _raw_value(value: Any) -> str | None:
                 return None
             return format(number, "f")
         except InvalidOperation:
-            return text
+            return None
     return str(value)
 
 
