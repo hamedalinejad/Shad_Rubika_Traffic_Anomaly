@@ -743,6 +743,23 @@ def read_shad_rubika_dashboard(limit: int = 120) -> dict:
         core_alerts_available = False
         core_alert_error = str(exc)
 
+    try:
+        all_events = read_recent_events(100)
+        operational_events = [
+            event for event in all_events.get("events", [])
+            if str(event.get("source") or "").upper() == SHAD_RUBIKA_SERIES_ID
+            or (
+                "SHAD" in (str(event.get("title") or "") + " " + str(event.get("description") or "")).upper()
+                and "RUBIKA" in (str(event.get("title") or "") + " " + str(event.get("description") or "")).upper()
+            )
+        ][:50]
+        collector_events_available = True
+        collector_events_error = None
+    except DashboardError as exc:
+        operational_events = []
+        collector_events_available = False
+        collector_events_error = str(exc)
+
     alarm_count = sum(1 for point in prepared if point["detection"]["alert"])
     critical_count = sum(
         1 for point in prepared
@@ -759,6 +776,9 @@ def read_shad_rubika_dashboard(limit: int = 120) -> dict:
         "recent_alarms": recent_alarms[:50],
         "persisted_core_alerts": stored_alerts,
         "core_alerts_available": core_alerts_available,
+        "collector_events": operational_events,
+        "collector_events_available": collector_events_available,
+        "collector_events_error": collector_events_error,
         "core_alert_error": core_alert_error,
         "baseline": baseline_meta | {"min_samples_ready": min_samples},
         "thresholds": {
