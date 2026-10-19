@@ -8,10 +8,10 @@
         "type": "mssql",
         "uid": "7xyVBsZSk"
       },
-      "rawSql": "SELECT CAST(DATEDIFF(SECOND, '1970-01-01', dt) AS BIGINT) * 1000 AS [clock*1000], [count] AS [value] FROM WAF_history WHERE policyname = 'GS40_PrdapiNewMy' AND device LIKE '%BDC-WAF%'",
+      "rawSql": "SELECT TOP 1 CAST(DATEDIFF(SECOND, '1970-01-01', DATEADD(MINUTE, -210, dt)) AS BIGINT) * 1000 AS [clock*1000], [count] AS [value] FROM WAF_history WHERE policyname = 'GS40_PrdapiNewMy' AND device LIKE '%BDC-WAF%' ORDER BY dt DESC",
       "format": "table",
       "rawQuery": true,
-      "maxDataPoints": 50,
+      "maxDataPoints": 10,
       "intervalMs": 120000
     }
   ]
