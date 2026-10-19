@@ -87,6 +87,16 @@ interface LivePoint {
   neighbor_alarm_count: number;
 }
 
+interface OperationalEvent {
+  id: string;
+  title: string;
+  source: string;
+  time: string;
+  status: string;
+  description: string;
+  value: string;
+}
+
 interface StoredAlert {
   id: number;
   series_id: string;
@@ -109,6 +119,9 @@ interface DashboardResponse {
   recent_alarms: LivePoint[];
   persisted_core_alerts: StoredAlert[];
   core_alerts_available: boolean;
+  collector_events: OperationalEvent[];
+  collector_events_available: boolean;
+  collector_events_error: string | null;
   core_alert_error: string | null;
   baseline: {
     available: boolean;
@@ -169,6 +182,7 @@ function formatWhen(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Tehran",
     day: "2-digit",
     month: "short",
     hour: "2-digit",
@@ -572,6 +586,36 @@ export default function ShadRubikaDashboard() {
           )}
         </section>
       </div>
+
+
+
+      <section className="sr-panel sr-collector-event-panel">
+        <div className="sr-panel-heading">
+          <div><h3>SHAD / RUBIKA collector events</h3><p>Operational events filtered to this service (query errors, extraction issues, stale points and collection status).</p></div>
+          <span className="sr-count-tag">{data?.collector_events.length ?? 0} events</span>
+        </div>
+        {!data?.collector_events_available ? (
+          <div className="sr-empty sr-empty-small"><WifiOff size={23} /><p>Collector event store is not readable, so service operations cannot be confirmed from its logs.</p>{data?.collector_events_error && <small>{data.collector_events_error}</small>}</div>
+        ) : (data?.collector_events.length ?? 0) === 0 ? (
+          <div className="sr-empty sr-empty-small"><CheckCircle2 size={23} /><p>No recent collector events explicitly matched SHAD/RUBIKA. This does not prove the collector process is healthy; check freshness and store diagnostics too.</p></div>
+        ) : (
+          <div className="sr-collector-event-list">
+            {(data?.collector_events ?? []).map((event) => (
+              <article className="sr-collector-event" key={event.id}>
+                <span className={event.status === "Critical" ? "sr-event-icon sr-event-critical" : event.status === "Warning" ? "sr-event-icon sr-event-warning" : "sr-event-icon sr-event-info"}>
+                  {event.status === "Critical" ? <AlertOctagon size={16} /> : event.status === "Warning" ? <AlertTriangle size={16} /> : <Activity size={16} />}
+                </span>
+                <div>
+                  <div className="sr-event-title"><strong>{event.title}</strong><time>{formatWhen(event.time)}</time></div>
+                  <p>{event.description || "No event message supplied."}</p>
+                  <small>{event.source} · {event.id}</small>
+                </div>
+                <span className={event.status === "Critical" ? "sr-badge sr-badge-alarm" : event.status === "Warning" ? "sr-badge sr-badge-warning" : "sr-badge sr-badge-normal"}>{event.status}</span>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
 
       <div className="sr-footer-note">
         <ShieldCheck size={16} />
