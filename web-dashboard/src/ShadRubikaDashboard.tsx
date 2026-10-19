@@ -361,6 +361,7 @@ export default function ShadRubikaDashboard() {
   const median = latest?.baseline?.median ?? null;
   const deviation = latest?.detection.deviation_pct ?? null;
   const isAlarm = Boolean(latest?.detection.alert);
+  const statusKnown = Boolean(latest && latest.detection.label !== "NO_BASELINE" && latest.detection.label !== "DISABLED");
   const activeCoreAlerts = data?.persisted_core_alerts ?? [];
 
   return (
@@ -449,7 +450,7 @@ export default function ShadRubikaDashboard() {
         <section className="sr-panel sr-chart-panel">
           <div className="sr-panel-heading">
             <div><h3>Live traffic vs baseline</h3><p>Latest {points.length} observations · Iran local time · refreshes every 5 seconds</p></div>
-            <span className={isAlarm ? "sr-live-tag sr-live-alarm" : "sr-live-tag"}><span /> {isAlarm ? "ALARM ON CURRENT POINT" : "CURRENT POINT NOT IN ALARM"}</span>
+            <span className={isAlarm ? "sr-live-tag sr-live-alarm" : statusKnown ? "sr-live-tag" : "sr-live-tag sr-live-unknown"}><span /> {isAlarm ? "ALARM ON CURRENT POINT" : statusKnown ? "CURRENT POINT NOT IN ALARM" : "ALARM STATUS UNKNOWN"}</span>
           </div>
           <div className="sr-chart-legend">
             <span><i className="sr-legend-traffic" /> Actual traffic</span>
