@@ -21,6 +21,7 @@ WEB_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = WEB_DIR.parent
 DIST_DIR = WEB_DIR / "dist"
 CONFIG_PATH = PROJECT_ROOT / "config" / "collector.json"
+CORE_CONFIG_PATH = PROJECT_ROOT / "config" / "core.json"
 
 HOST = os.environ.get("DASHBOARD_HOST", "127.0.0.1")
 PORT = int(os.environ.get("DASHBOARD_PORT", "8765"))
@@ -233,6 +234,161 @@ def read_recent_points(limit: int) -> dict:
     }
 
 
+
+
+def load_core_config() -> dict:
+    if not CORE_CONFIG_PATH.is_file():
+        return {}
+    try:
+        with CORE_CONFIG_PATH.open("r", encoding="utf-8") as file:
+            data = json.load(file)
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def core_store_paths() -> tuple[Path, Path]:
+    """Detections + alerts sqlite paths from core.json with safe defaults."""
+    cfg = load_core_config()
+    stores = cfg.get("stores") or {}
+    det = stores.get("detections_sqlite", "data/core/detections.sqlite")
+    al = stores.get("alerts_sqlite", "data/core/alerts.sqlite")
+    return _resolve(str(det)), _resolve(str(al))
+
+
+def read_core_detections(limit: int) -> dict:
+    db_path, _ = core_store_paths()
+    if not db_path.is_file():
+        return {
+            "detections": [],
+            "count": 0,
+            "limit": limit,
+            "database": db_path.name,
+            "exists": False,
+            "generated_at_utc": utc_now(),
+        }
+    db_uri = db_path.as_uri() + "?mode=ro"
+    try:
+        with sqlite3.connect(db_uri, uri=True, timeout=3.0) as connection:
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA query_only = ON")
+            rows = connection.execute(
+                """
+                SELECT id, bus_id, series_id, timestamp_ms, value,
+                       weekday_index, slot_index, label, severity,
+                       agree, baseline_status, detail_json, created_at_utc
+                FROM detections
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+    except sqlite3.Error as exc:
+        raise DashboardError(f"Cannot read core detections: {exc}") from exc
+
+    detections = []
+    for row in rows:
+        ts_ms = int(row["timestamp_ms"] or 0)
+        try:
+            iran = datetime.fromtimestamp(ts_ms / 1000.0, tz=IRAN)
+            time_iran = iran.strftime("%Y-%m-%d %H:%M")
+        except (OverflowError, OSError, ValueError):
+            time_iran = ""
+        detections.append(
+            {
+                "id": int(row["id"]),
+                "bus_id": row["bus_id"],
+                "series_id": str(row["series_id"] or ""),
+                "timestamp_ms": ts_ms,
+                "time_iran": time_iran,
+                "value": int(row["value"] or 0),
+                "label": str(row["label"] or ""),
+                "severity": str(row["severity"] or "none"),
+                "agree": int(row["agree"] or 0),
+                "baseline_status": str(row["baseline_status"] or ""),
+                "created_at_utc": str(row["created_at_utc"] or ""),
+            }
+        )
+    return {
+        "detections": detections,
+        "count": len(detections),
+        "limit": limit,
+        "database": db_path.name,
+        "exists": True,
+        "generated_at_utc": utc_now(),
+    }
+
+
+def read_core_alerts(limit: int, open_only: bool = False) -> dict:
+    _, db_path = core_store_paths()
+    if not db_path.is_file():
+        return {
+            "alerts": [],
+            "count": 0,
+            "limit": limit,
+            "database": db_path.name,
+            "exists": False,
+            "generated_at_utc": utc_now(),
+        }
+    db_uri = db_path.as_uri() + "?mode=ro"
+    try:
+        with sqlite3.connect(db_uri, uri=True, timeout=3.0) as connection:
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA query_only = ON")
+            if open_only:
+                rows = connection.execute(
+                    """
+                    SELECT id, fingerprint, series_id, direction, severity,
+                           status, title, first_seen_utc, last_seen_utc,
+                           resolved_at_utc
+                    FROM alerts
+                    WHERE status = 'OPEN'
+                    ORDER BY last_seen_utc DESC
+                    LIMIT ?
+                    """,
+                    (limit,),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    """
+                    SELECT id, fingerprint, series_id, direction, severity,
+                           status, title, first_seen_utc, last_seen_utc,
+                           resolved_at_utc
+                    FROM alerts
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (limit,),
+                ).fetchall()
+    except sqlite3.Error as exc:
+        raise DashboardError(f"Cannot read core alerts: {exc}") from exc
+
+    alerts = []
+    for row in rows:
+        alerts.append(
+            {
+                "id": int(row["id"]),
+                "fingerprint": str(row["fingerprint"] or ""),
+                "series_id": str(row["series_id"] or ""),
+                "direction": str(row["direction"] or ""),
+                "severity": str(row["severity"] or ""),
+                "status": str(row["status"] or ""),
+                "title": str(row["title"] or ""),
+                "first_seen_utc": str(row["first_seen_utc"] or ""),
+                "last_seen_utc": str(row["last_seen_utc"] or ""),
+                "resolved_at_utc": str(row["resolved_at_utc"] or ""),
+            }
+        )
+    return {
+        "alerts": alerts,
+        "count": len(alerts),
+        "limit": limit,
+        "database": db_path.name,
+        "exists": True,
+        "generated_at_utc": utc_now(),
+    }
+
+
 class DashboardHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(DIST_DIR), **kwargs)
@@ -305,13 +461,43 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 self.send_json(503, {"error": str(exc)})
             return
 
+
+        if path == "/api/core/detections":
+            query = parse_qs(parsed.query)
+            try:
+                requested_limit = int(query.get("limit", [str(DEFAULT_LIMIT)])[0])
+            except (ValueError, TypeError):
+                self.send_json(400, {"error": "The limit parameter must be an integer."})
+                return
+            limit = max(1, min(requested_limit, MAX_LIMIT))
+            try:
+                self.send_json(200, read_core_detections(limit))
+            except DashboardError as exc:
+                self.send_json(503, {"error": str(exc)})
+            return
+
+        if path == "/api/core/alerts":
+            query = parse_qs(parsed.query)
+            try:
+                requested_limit = int(query.get("limit", [str(DEFAULT_LIMIT)])[0])
+            except (ValueError, TypeError):
+                self.send_json(400, {"error": "The limit parameter must be an integer."})
+                return
+            open_only = str(query.get("open", ["0"])[0]).lower() in ("1", "true", "yes")
+            limit = max(1, min(requested_limit, MAX_LIMIT))
+            try:
+                self.send_json(200, read_core_alerts(limit, open_only=open_only))
+            except DashboardError as exc:
+                self.send_json(503, {"error": str(exc)})
+            return
+
         # Any other /api/* -> JSON 404 (never HTML)
         if path.startswith("/api/"):
             self.send_json(
                 404,
                 {
                     "error": f"Unknown API endpoint: {path}",
-                    "available": ["/api/health", "/api/events", "/api/points"],
+                    "available": ["/api/health", "/api/events", "/api/points", "/api/core/detections", "/api/core/alerts"],
                 },
             )
             return
@@ -338,6 +524,8 @@ def main() -> None:
     print(f"API     : http://{HOST}:{PORT}/api/events")
     print(f"API     : http://{HOST}:{PORT}/api/points")
     print(f"API     : http://{HOST}:{PORT}/api/health")
+    print(f"API     : http://{HOST}:{PORT}/api/core/detections")
+    print(f"API     : http://{HOST}:{PORT}/api/core/alerts")
     print("=" * 64)
     print("Press Ctrl+C to stop.")
     try:

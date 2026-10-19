@@ -99,6 +99,7 @@ const NAV: { id: NavId; label: string; icon: typeof LayoutDashboard }[] = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
   { id: "reports", label: "Reports", icon: FileText },
   { id: "logs", label: "Logs", icon: Activity },
+  { id: "core", label: "Core", icon: ShieldAlert },
   { id: "settings", label: "Settings", icon: Settings },
 ];
 
@@ -192,6 +193,8 @@ function downloadCsv(
 function App() {
   const [nav, setNav] = useState<NavId>("overview");
   const [events, setEvents] = useState<TrafficEvent[]>([]);
+  const [coreDetections, setCoreDetections] = useState<CoreDetection[]>([]);
+  const [coreAlerts, setCoreAlerts] = useState<CoreAlert[]>([]);
   const [points, setPoints] = useState<TrafficPoint[]>([]);
   const [latest, setLatest] = useState<TrafficPoint | null>(null);
   const [busStats, setBusStats] = useState({ total: 0, pending: 0, processed: 0 });
@@ -218,12 +221,15 @@ function App() {
       if (!disposed) setRefreshing(true);
 
       try {
-        const [eventsResult, pointsResult, healthResult] = await Promise.allSettled([
+        const [eventsResult, pointsResult, healthResult, coreDetResult, coreAlertResult] =
+          await Promise.allSettled([
           fetchJson<EventsResponse>(`/api/events?limit=${EVENT_LIMIT}`, controller.signal),
           fetchJson<PointsResponse>(`/api/points?limit=${POINT_LIMIT}`, controller.signal),
           fetchJson<HealthResponse>("/api/health", controller.signal, {
             allowUnhealthy: true,
           }),
+          fetchJson<CoreDetectionsResponse>(`/api/core/detections?limit=80`, controller.signal),
+          fetchJson<CoreAlertsResponse>(`/api/core/alerts?limit=80`, controller.signal),
         ]);
 
         if (!disposed) {
@@ -257,6 +263,28 @@ function App() {
           } else if (!isAbortError(pointsResult.reason)) {
             errors.push(`Points: ${errorMessage(pointsResult.reason)}`);
           }
+
+          if (coreDetResult.status === "fulfilled") {
+            setCoreDetections(
+              Array.isArray(coreDetResult.value.detections)
+                ? coreDetResult.value.detections
+                : [],
+            );
+          } else if (!isAbortError(coreDetResult.reason)) {
+            // Core optional until worker has run
+            setCoreDetections([]);
+          }
+
+          if (coreAlertResult.status === "fulfilled") {
+            setCoreAlerts(
+              Array.isArray(coreAlertResult.value.alerts)
+                ? coreAlertResult.value.alerts
+                : [],
+            );
+          } else if (!isAbortError(coreAlertResult.reason)) {
+            setCoreAlerts([]);
+          }
+
 
           if (healthResult.status === "fulfilled") {
             setHealth(healthResult.value);
@@ -527,6 +555,101 @@ function App() {
               )}
             </div>
           </section>
+        ) : nav === "core" ? (
+          <section className="card logs-module core-module">
+            <div className="card-head">
+              <div>
+                <h2><ShieldAlert size={18} /> Core detections & alerts</h2>
+                <p>Live output from the Core worker (not Collector logs).</p>
+              </div>
+              <span className="tag">
+                {coreAlerts.filter((a) => a.status === "OPEN").length} open
+              </span>
+            </div>
+
+            <h3 className="core-subtitle">Open / recent alerts</h3>
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Status</th>
+                    <th>Severity</th>
+                    <th>Series</th>
+                    <th>Direction</th>
+                    <th>Title</th>
+                    <th>Last seen</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {coreAlerts.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="table-empty">
+                        {loading ? "Loading..." : "No Core alerts yet. Run the Core worker."}
+                      </td>
+                    </tr>
+                  ) : (
+                    coreAlerts.map((a) => (
+                      <tr key={`alert-${a.id}`}>
+                        <td>
+                          <span className={`pill pill-${a.status === "OPEN" ? "critical" : "info"}`}>
+                            {a.status}
+                          </span>
+                        </td>
+                        <td>{a.severity || "—"}</td>
+                        <td>{a.series_id}</td>
+                        <td>{a.direction}</td>
+                        <td>{a.title}</td>
+                        <td>{formatDateTime(a.last_seen_utc)}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            <h3 className="core-subtitle">Detection log</h3>
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Time (Iran)</th>
+                    <th>Label</th>
+                    <th>Severity</th>
+                    <th>Agree</th>
+                    <th>Value</th>
+                    <th>Series</th>
+                    <th>Baseline</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {coreDetections.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="table-empty">
+                        {loading ? "Loading..." : "No detections yet."}
+                      </td>
+                    </tr>
+                  ) : (
+                    coreDetections.map((d) => (
+                      <tr key={`det-${d.id}`} className={d.label.startsWith("ANOMALY") ? "row-anomaly" : ""}>
+                        <td>{d.time_iran || formatDateTime(d.created_at_utc)}</td>
+                        <td>
+                          <strong className={d.label.startsWith("ANOMALY") ? "text-anomaly" : ""}>
+                            {d.label}
+                          </strong>
+                        </td>
+                        <td>{d.severity}</td>
+                        <td>{d.agree}</td>
+                        <td>{formatValue(d.value)}</td>
+                        <td>{d.series_id}</td>
+                        <td>{d.baseline_status || "—"}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
         ) : nav === "settings" ? (
           <section className="module-page">
             <div className="module-heading">
