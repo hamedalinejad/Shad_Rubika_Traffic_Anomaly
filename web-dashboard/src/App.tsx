@@ -28,10 +28,11 @@ import {
   YAxis,
 } from "recharts";
 import { errorMessage, fetchJson, isAbortError } from "./api/client";
+import ShadRubikaDashboard from "./ShadRubikaDashboard";
 import "./App.css";
 
 type EventStatus = "Critical" | "Warning" | "Info";
-type NavId = "overview" | "reports" | "logs" | "core" | "settings";
+type NavId = "overview" | "shad-rubika" | "reports" | "logs" | "core" | "settings";
 
 interface TrafficEvent {
   id: string;
@@ -134,6 +135,7 @@ const FILTERS: FilterValue[] = ["All", "Critical", "Warning", "Info"];
 
 const NAV: { id: NavId; label: string; icon: typeof LayoutDashboard }[] = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
+  { id: "shad-rubika", label: "Shad + Rubika Traffic", icon: Activity },
   { id: "reports", label: "Reports", icon: FileText },
   { id: "logs", label: "Logs", icon: Activity },
   { id: "core", label: "Core", icon: ShieldAlert },
@@ -464,7 +466,9 @@ function App() {
           </div>
         )}
 
-        {nav === "reports" ? (
+        {nav === "shad-rubika" ? (
+          <ShadRubikaDashboard />
+        ) : nav === "reports" ? (
           <section className="module-page">
             <div className="module-heading">
               <span className="module-icon"><BarChart3 size={20} /></span>
