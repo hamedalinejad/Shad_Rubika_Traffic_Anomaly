@@ -490,6 +490,10 @@ def _live_detection(value, reference, core_config):
     policy = dict(defaults.get("alert_policy") or {})
     policy.update(series_cfg.get("alert_policy") or {})
     min_agree = max(1, _int_or_default(policy.get("min_methods_agree"), 2))
+    enabled_detector_count = sum(
+        1 for name in ("l1_pct", "l2_robust_z", "l3_quantile")
+        if (detector_cfg.get(name) or {}).get("enabled", True)
+    )
     hits = {}
     reasons = []
     median = reference.get("median")
@@ -497,16 +501,18 @@ def _live_detection(value, reference, core_config):
     p10 = reference.get("p10")
     p90 = reference.get("p90")
 
-    # L1: percentage distance from the slot median.
+    # L1: mirror Core's percentage detector, including median-zero SKIP.
     l1 = detector_cfg.get("l1_pct") or {}
-    if not l1.get("enabled", True) or median is None:
-        hits["l1_pct"] = {"status": "SKIP", "metric": None, "reason": "L1 unavailable"}
+    if not l1.get("enabled", True):
+        hits["l1_pct"] = {"status": "SKIP", "metric": None, "reason": "L1 is disabled in config/core.json"}
+    elif median is None:
+        hits["l1_pct"] = {"status": "SKIP", "metric": None, "reason": "L1 unavailable because baseline median is missing"}
+    elif median == 0:
+        hits["l1_pct"] = {"status": "SKIP", "metric": None, "reason": "L1 skips percentage deviation when the baseline median is zero"}
     else:
         high_pct = float(l1.get("high_pct", 15.0))
         low_pct = float(l1.get("low_pct", -20.0))
-        deviation_pct = (
-            0.0 if value == median else 100.0
-        ) if median == 0 else (value - median) / median * 100.0
+        deviation_pct = (value - median) / median * 100.0
         if deviation_pct >= high_pct:
             status = "HIGH"
             reason = "L1: +" + format(deviation_pct, ".2f") + "% vs median; threshold +" + format(high_pct, ".1f") + "%"
@@ -520,41 +526,41 @@ def _live_detection(value, reference, core_config):
         if status in ("HIGH", "LOW"):
             reasons.append(reason)
 
-    # L2: robust z-score. A zero MAD must not hide any non-zero deviation.
+    # L2: mirror Core exactly: MAD <= 0 means SKIP unless value equals median.
     l2 = detector_cfg.get("l2_robust_z") or {}
     robust_z = None
     z_display = "—"
-    if not l2.get("enabled", True) or median is None or mad is None or mad < 0:
-        hits["l2_robust_z"] = {"status": "SKIP", "metric": None, "reason": "L2 unavailable"}
+    if not l2.get("enabled", True):
+        hits["l2_robust_z"] = {"status": "SKIP", "metric": None, "reason": "L2 is disabled in config/core.json"}
+    elif median is None or mad is None or mad < 0:
+        hits["l2_robust_z"] = {"status": "SKIP", "metric": None, "reason": "L2 unavailable because median or MAD is missing"}
+    elif mad == 0:
+        if value == median:
+            hits["l2_robust_z"] = {"status": "OK", "metric": 0.0, "display_metric": "0.000", "reason": "L2: MAD=0 and the current value equals the median"}
+        else:
+            hits["l2_robust_z"] = {"status": "SKIP", "metric": None, "display_metric": "—", "reason": "L2: MAD=0; Core skips Robust Z because no robust scale is available"}
     else:
         scale = float(l2.get("mad_scale", 1.4826)) * mad
-        delta = abs(value - median)
-        if scale == 0:
-            robust_z = 0.0 if delta == 0 else float("inf")
-        elif scale < 0:
-            robust_z = None
-        else:
-            robust_z = delta / scale
         z_threshold = float(l2.get("z_threshold", 2.5))
-        if robust_z is None:
-            status = "SKIP"
-            reason = "L2 unavailable because MAD scale is invalid"
-        elif robust_z >= z_threshold:
-            status = "HIGH" if value >= median else "LOW"
-            z_display = "∞" if robust_z == float("inf") else format(robust_z, ".3f")
-            reason = "L2: robust z=" + z_display + " reaches threshold " + format(z_threshold, ".2f")
+        if scale <= 0:
+            hits["l2_robust_z"] = {"status": "SKIP", "metric": None, "reason": "L2 unavailable because the MAD scale is not positive"}
         else:
-            status = "OK"
+            robust_z = abs(value - median) / scale
             z_display = format(robust_z, ".3f")
-            reason = "L2: robust z=" + z_display + " is below threshold " + format(z_threshold, ".2f")
-        hits["l2_robust_z"] = {
-            "status": status,
-            "metric": robust_z if robust_z != float("inf") else None,
-            "display_metric": z_display,
-            "reason": reason,
-        }
-        if status in ("HIGH", "LOW"):
-            reasons.append(reason)
+            if robust_z >= z_threshold:
+                status = "HIGH" if value >= median else "LOW"
+                reason = "L2: robust z=" + z_display + " reaches threshold " + format(z_threshold, ".2f")
+            else:
+                status = "OK"
+                reason = "L2: robust z=" + z_display + " is below threshold " + format(z_threshold, ".2f")
+            hits["l2_robust_z"] = {
+                "status": status,
+                "metric": robust_z,
+                "display_metric": z_display,
+                "reason": reason,
+            }
+            if status in ("HIGH", "LOW"):
+                reasons.append(reason)
 
     # L3: flag values outside the baseline's P10-P90 band.
     l3 = detector_cfg.get("l3_quantile") or {}
@@ -585,7 +591,7 @@ def _live_detection(value, reference, core_config):
         else:
             direction = next(iter(directions))
         label = "ANOMALY_" + direction
-        severity = "critical" if agree >= 3 or (agree >= min_agree and len(hits) <= agree) else "warning"
+        severity = "critical" if agree >= 3 or (agree >= min_agree and enabled_detector_count <= agree) else "warning"
     else:
         label, severity = "NORMAL", "none"
 
@@ -638,6 +644,17 @@ def read_shad_rubika_dashboard(limit: int = 120) -> dict:
 
     baseline_lookup, baseline_meta = _load_baseline_csv()
     core_config = load_core_config()
+    collector_cfg = load_config()
+    configured_series = next(
+        (item for item in (collector_cfg.get("series") or [])
+         if str(item.get("series_id") or "") == SHAD_RUBIKA_SERIES_ID),
+        {},
+    )
+    schedule_cfg = configured_series.get("schedule") or {}
+    freshness_threshold_seconds = (
+        _int_or_default(schedule_cfg.get("expected_lag_seconds"), 300)
+        + _int_or_default(schedule_cfg.get("retry_lag_tolerance_seconds"), 60)
+    )
     baseline_root = PROJECT_ROOT / "config" / "baseline.json"
     min_samples = 7
     try:
@@ -736,6 +753,7 @@ def read_shad_rubika_dashboard(limit: int = 120) -> dict:
         "generated_at_utc": utc_now(),
         "series_id": SHAD_RUBIKA_SERIES_ID,
         "poll_seconds": 5,
+        "freshness_threshold_seconds": freshness_threshold_seconds,
         "points": prepared,
         "latest": current,
         "recent_alarms": recent_alarms[:50],
