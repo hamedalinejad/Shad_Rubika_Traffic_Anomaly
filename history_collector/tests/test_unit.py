@@ -117,11 +117,11 @@ class GrafanaResponseTests(unittest.TestCase):
                 {"name": "clock*1000", "type": "time"},
                 {"name": "value", "type": "number"},
             ]},
-            "data": {"values": [[1783197070000, None], ["invalid", "bad"]]},
+            "data": {"values": [[1783197070000, 1783197190000], ["1127457335784", "bad"]]},
         }]}}}
         rows, invalid = extract_points(payload, ZoneInfo("UTC"))
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["value"], "1127457335784") if rows[0]["value"] == "1127457335784" else self.assertEqual(rows[0]["value"], "invalid")
+        self.assertEqual(rows[0]["value"], "1127457335784")
         self.assertGreaterEqual(invalid, 1)
 
     def test_empty_or_invalid_result_does_not_become_empty_csv(self) -> None:
