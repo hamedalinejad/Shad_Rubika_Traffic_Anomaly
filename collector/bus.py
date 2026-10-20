@@ -63,7 +63,6 @@ class PointBus:
                 value INTEGER NOT NULL,
                 source TEXT,
                 collected_at_utc TEXT,
-                payload_json TEXT,
                 processed INTEGER NOT NULL DEFAULT 0,
                 created_at_utc TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
                 UNIQUE(series_id, timestamp_ms)
@@ -83,20 +82,14 @@ class PointBus:
             conn.commit()
 
     def publish(self, point: TrafficPoint) -> bool:
-        """
-        Insert point. Returns True if inserted, False if duplicate.
-
-        payload_json is intentionally left NULL — all fields already exist
-        as real columns (series_id, timestamp_ms, value, source, ...).
-        Column kept only for schema compatibility with older DB files.
-        """
+        """Insert point. Returns True if inserted, False if duplicate."""
         with self._connect() as conn:
             try:
                 conn.execute(
                     f"""
                     INSERT INTO {self.table}
-                    (series_id, timestamp_ms, value, source, collected_at_utc, payload_json, processed)
-                    VALUES (?, ?, ?, ?, ?, NULL, 0)
+                    (series_id, timestamp_ms, value, source, collected_at_utc, processed)
+                    VALUES (?, ?, ?, ?, ?, 0)
                     """,
                     (
                         point.series_id,

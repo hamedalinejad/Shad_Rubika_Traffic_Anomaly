@@ -105,7 +105,7 @@ Recommended minimum fields:
 
 - identity: `id`, `series_id`, `timestamp_ms`
 - measurement: `value`, `unit`, `source`
-- provenance: `collected_at_utc`, `payload_json`, `schema_version`
+- provenance: `collected_at_utc`, `source`
 - processing: `processing_status`, `attempt_count`, `last_error`, `processed_at_utc`
 - operational timestamps: `created_at_utc`, optional lease/claim expiry
 
