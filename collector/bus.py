@@ -88,7 +88,17 @@ class PointBus:
                 conn.commit()
 
     def publish(self, point: TrafficPoint) -> bool:
-        """Insert one point atomically. True means inserted; False means exact duplicate."""
+        """Insert a point and return True only when a new row was written."""
+        inserted, _value_conflict, _stored_value = self.publish_detailed(point)
+        return inserted
+
+    def publish_detailed(self, point: TrafficPoint) -> tuple[bool, bool, int | None]:
+        """Insert idempotently, also detecting a conflicting value at the same timestamp.
+
+        The first value remains authoritative for a (series_id, timestamp_ms) key.
+        A conflict is returned for explicit warning/diagnostics rather than silently
+        replacing a row that may already have been consumed by Core.
+        """
         with self._write_lock:
             with self._connect() as conn:
                 try:
@@ -107,17 +117,24 @@ class PointBus:
                         ),
                     )
                     conn.commit()
-                    return True
-                except sqlite3.IntegrityError:
-                    # Only the UNIQUE(series_id, timestamp_ms) conflict counts as a duplicate.
-                    # Other integrity failures must reach the caller instead of being hidden.
+                    return True, False, None
+                except sqlite3.IntegrityError as exc:
+                    error_text = str(exc).lower()
+                    expected_unique = (
+                        "unique constraint failed" in error_text
+                        and f"{self.table}.series_id".lower() in error_text
+                        and f"{self.table}.timestamp_ms".lower() in error_text
+                    )
+                    if not expected_unique:
+                        raise
                     row = conn.execute(
-                        f"SELECT 1 FROM {self.table} WHERE series_id = ? AND timestamp_ms = ? LIMIT 1",
+                        f"SELECT value FROM {self.table} WHERE series_id = ? AND timestamp_ms = ? LIMIT 1",
                         (point.series_id, point.timestamp_ms),
                     ).fetchone()
-                    if row is not None:
-                        return False
-                    raise
+                    if row is None:
+                        raise
+                    stored_value = int(row["value"])
+                    return False, stored_value != int(point.value), stored_value
 
     def fetch_pending(self, limit: int = 100) -> list[dict[str, Any]]:
         with self._connect() as conn:
