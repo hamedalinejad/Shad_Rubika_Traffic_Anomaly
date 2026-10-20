@@ -386,3 +386,29 @@
   .sr-heading-actions { width: 100%; }
   .sr-heading-actions .sr-button { flex: 1 1 auto; }
 }
+
+
+.sr-legend-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+  border: 1px dashed #d5dfec;
+  border-radius: 8px;
+  color: #60738d;
+  background: #fbfcff;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: color .16s ease, border-color .16s ease, background .16s ease;
+}
+.sr-legend-toggle:hover { color: #263852; border-color: #b8c8de; background: #f7faff; }
+.sr-legend-toggle:focus-visible { outline: 3px solid rgba(75, 119, 228, .35); outline-offset: 3px; }
+.sr-legend-toggle .sr-legend-median { background: repeating-linear-gradient(90deg,#078f79 0 3px,transparent 3px 7px); }
+.sr-legend-toggle.is-active { border-style: solid; border-color: #b7dfd5; color: #087d6b; background: #f0fbf8; }
+.sr-legend-toggle.is-active .sr-legend-median { box-shadow: 0 0 0 3px rgba(7,143,121,.1); }
+
+@media (max-width: 720px) {
+  .sr-legend-toggle { font-size: 10px; }
+}
