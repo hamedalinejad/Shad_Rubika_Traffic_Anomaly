@@ -6,10 +6,12 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import socket
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -24,6 +26,8 @@ from collector.config_loader import (
     event_policy,
 )
 from collector.events import EventStore
+from collector.progress import ParallelCollectionProgress
+from collector.resilience import get_endpoint_circuit
 from collector.extract import ExtractError, extract_last_point
 from collector.grafana_client import GrafanaClient, GrafanaClientError
 from collector.schema import TrafficPoint
@@ -151,6 +155,95 @@ def _policy(cfg: dict[str, Any]) -> dict[str, Any]:
     return event_policy(cfg)
 
 
+def _safe_emit(
+    events: EventStore,
+    level: str,
+    event_type: str,
+    message: str,
+    series_id: str | None = None,
+    detail: dict[str, Any] | None = None,
+) -> None:
+    """An event-store outage must not turn a valid collection into a lost point."""
+    safe_message = str(message)
+    if len(safe_message) > 500:
+        safe_message = safe_message[:499] + "…"
+    try:
+        events.emit(
+            level,
+            event_type,
+            safe_message,
+            series_id=series_id,
+            detail=detail,
+        )
+    except Exception:
+        logger.exception("Could not persist collector event type=%s series=%s", event_type, series_id)
+
+
+def _retry_delay_seconds(
+    base_seconds: float,
+    attempt: int,
+    *,
+    max_seconds: float,
+    jitter_seconds: float,
+) -> float:
+    """Exponential retry backoff with bounded jitter, without holding endpoint slots."""
+    base = max(0.0, float(base_seconds))
+    exponent = max(0, min(int(attempt) - 1, 10))
+    delay = min(max(0.0, float(max_seconds)), base * (2 ** exponent))
+    jitter = max(0.0, float(jitter_seconds))
+    return min(max(0.0, float(max_seconds)), delay + random.uniform(0.0, jitter))
+
+
+def _endpoint_failure_policy(exc: GrafanaClientError) -> tuple[bool, bool, float | None]:
+    """Return (counts_as_endpoint_failure, force_open, cooldown_override)."""
+    if exc.kind == "unauthorized" or exc.status in (401, 403):
+        return True, True, 60.0
+    if exc.status == 429:
+        return True, True, 30.0
+    if exc.status is not None and exc.status >= 500:
+        return True, False, None
+    if exc.kind in {"network", "timeout", "json"}:
+        return True, False, None
+    # HTTP 4xx often describes one invalid panel/query, not an endpoint outage.
+    return False, False, None
+
+
+def _record_endpoint_circuit_failure(
+    circuit: Any,
+    endpoint_name: str,
+    endpoint_url: str,
+    error: GrafanaClientError,
+    events: EventStore,
+    series_id: str,
+) -> None:
+    counts, force_open, cooldown = _endpoint_failure_policy(error)
+    if not counts:
+        circuit.record_success()
+        return
+    opened = circuit.record_failure(
+        str(error),
+        force_open=force_open,
+        cooldown_override_seconds=cooldown,
+    )
+    if opened:
+        snapshot = circuit.snapshot()
+        _safe_emit(
+            events,
+            "error" if force_open or (error.status is not None and error.status >= 500) else "warn",
+            "endpoint_circuit_open",
+            f"Grafana endpoint circuit opened after {error.kind or error.status} failure: {error}",
+            series_id=series_id,
+            detail={
+                "endpoint": endpoint_name,
+                "base_url": endpoint_url,
+                "kind": error.kind,
+                "http_status": error.status,
+                "cooldown_remaining_seconds": snapshot["cooldown_remaining_seconds"],
+                "consecutive_failures": snapshot["consecutive_failures"],
+            },
+        )
+
+
 def _event_kind_from_error(exc: Exception) -> str:
     if isinstance(exc, GrafanaClientError):
         if exc.kind == "timeout":
@@ -225,7 +318,7 @@ def _record_cycle_duplicate_outcome(
     streak = _duplicate_streak[series_id]
     need = max(1, int(policy.get("duplicate_streak_warn", 3)))
     if streak == need or (streak > need and streak % need == 0):
-        events.emit(
+        _safe_emit(events, 
             "warn",
             "duplicate_streak",
             f"no new point for {streak} collects (ts={last_result['timestamp_ms']})",
@@ -345,11 +438,13 @@ def _collect_series_once(
     events: EventStore,
     series: dict[str, Any],
     phase_sec: int,
+    query_body: dict[str, Any] | None = None,
+    bus_override: PointBus | None = None,
 ) -> tuple[GrafanaClient, dict[str, Any]]:
     series_id = series["series_id"]
-    bus = _series_bus(cfg, series)
+    bus = bus_override or _series_bus(cfg, series)
     pol = _policy(cfg)
-    body = GrafanaClient.load_query_body(series)
+    body = query_body if query_body is not None else GrafanaClient.load_query_body(series)
 
     try:
         payload = client.query(body)
