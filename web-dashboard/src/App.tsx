@@ -420,9 +420,10 @@ function App() {
       <aside className="sidebar">
         <div className="sidebar-brand">
           <div className="logo">SR</div>
-          <div>
+          <div className="sidebar-brand-copy">
             <strong>SHAD + RUBIKA</strong>
-            <span>Traffic Control</span>
+            <span>Traffic intelligence</span>
+            <small>OPERATIONS CONSOLE</small>
           </div>
         </div>
 
@@ -442,8 +443,12 @@ function App() {
                       aria-current={nav === item.id ? "page" : undefined}
                     >
                       <Icon size={17} strokeWidth={nav === item.id ? 2.3 : 1.8} />
-                      <span>{item.label}</span>
-                      <span className="nav-chevron" aria-hidden="true">›</span>
+                      <span className="nav-item-label">{item.label}</span>
+                      {item.id === "collector" ? (
+                        <span className="nav-live-badge"><span /> LIVE</span>
+                      ) : (
+                        <span className="nav-chevron" aria-hidden="true">›</span>
+                      )}
                     </button>
                   );
                 })}
@@ -455,7 +460,7 @@ function App() {
         <div className="sidebar-foot">
           <span className={`conn ${isConnected ? "ok" : "bad"}`}>
             {isConnected ? <Wifi size={14} /> : <WifiOff size={14} />}
-            {isConnected ? "Connected" : "Degraded"}
+            {isConnected ? "Stores healthy" : "Store check needed"}
           </span>
         </div>
       </aside>
@@ -476,6 +481,10 @@ function App() {
             <span className="muted">
               <Clock3 size={14} />
               {lastUpdated ? formatDateTime(lastUpdated) : "—"}
+            </span>
+            <span className={"topbar-refresh-state " + (refreshing ? "is-refreshing" : "")}>
+              <span aria-hidden="true" />
+              {refreshing ? "Refreshing data" : "Auto-refresh · 5s"}
             </span>
             <button type="button" className="btn" onClick={refreshNow}>
               <RefreshCw size={15} className={refreshing ? "spin" : ""} />
