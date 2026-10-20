@@ -307,7 +307,10 @@ def test_cmd_once_opens_endpoint_circuit_and_skips_queued_requests_when_grafana_
 
     assert request_count == 2
     assert len([row for row in events.rows if row[1] == "endpoint_circuit_open"]) == 1
-    assert len([row for row in events.rows if row[1] == "collect_failed"]) >= 2
+    # Only the actual failed requests are transport failures. The remaining
+    # panels must be explicitly recorded as skipped, without hitting Grafana.
+    assert len([row for row in events.rows if row[1] == "collect_failed"]) == 1
+    assert len([row for row in events.rows if row[1] == "endpoint_circuit_skipped"]) == 4
 
 
 def test_collector_heartbeat_is_atomic_valid_json_and_reports_cycle_counts(tmp_path):
@@ -341,7 +344,7 @@ def test_collector_heartbeat_is_atomic_valid_json_and_reports_cycle_counts(tmp_p
     runner._publish_heartbeat(config, state, lock)
 
     text = heartbeat_path.read_text(encoding="utf-8")
-    assert text.endswith("\\n")
+    assert text.endswith("\n")
     payload = json.loads(text)
     assert payload["schema_version"] == 1
     assert payload["pid"] == 321
