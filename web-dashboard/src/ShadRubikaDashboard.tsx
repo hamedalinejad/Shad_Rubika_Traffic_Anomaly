@@ -306,6 +306,7 @@ export default function ShadRubikaDashboard() {
   const [refreshing, setRefreshing] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
   const [filter, setFilter] = useState<TableFilter>("all");
+  const [showMedian, setShowMedian] = useState(false);
 
   useEffect(() => {
     let disposed = false;
@@ -454,15 +455,22 @@ export default function ShadRubikaDashboard() {
           <div className="sr-panel-heading sr-chart-heading">
             <div>
               <span className="sr-panel-kicker">TRAFFIC PROFILE</span>
-              <h3>Live traffic vs previous matching weekday</h3>
-              <p>{points.length} latest source points · {historical?.matching_points ?? 0} matched historical slots · Asia/Tehran</p>
+              <h3>Live traffic vs last matching weekday</h3>
+              <p>{points.length} recent source samples · {historical?.matching_points ?? 0} historical matches · latest reference date {historical?.reference_date ?? "not available"} · Asia/Tehran</p>
             </div>
             <span className={"sr-chart-refresh " + (refreshing ? "is-refreshing" : "")}><span /> {refreshing ? "Updating" : "Auto-updates"}</span>
           </div>
           <div className="sr-chart-legend">
             <span><i className="sr-legend-traffic" /> Live traffic</span>
-            <span><i className="sr-legend-weekday" /> Previous same weekday</span>
-            <span><i className="sr-legend-median" /> Matching baseline median</span>
+            <span><i className="sr-legend-weekday" /> Last same weekday / time</span>
+            <button
+              type="button"
+              className={"sr-legend-toggle " + (showMedian ? "is-active" : "")}
+              aria-pressed={showMedian}
+              onClick={() => setShowMedian((value) => !value)}
+            >
+              <i className="sr-legend-median" /> Slot baseline {showMedian ? "on" : "off"}
+            </button>
           </div>
           <div className="sr-chart">
             {chartData.length === 0 ? (
@@ -477,22 +485,22 @@ export default function ShadRubikaDashboard() {
                       <stop offset="100%" stopColor="#3478f6" stopOpacity={0} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid stroke="#e9edf4" strokeDasharray="3 5" vertical={false} />
-                  <XAxis dataKey="time" tick={{ fill: "#7b879b", fontSize: 10 }} axisLine={false} tickLine={false} minTickGap={38} tickMargin={12} />
-                  <YAxis tick={{ fill: "#7b879b", fontSize: 10 }} axisLine={false} tickLine={false} width={76} tickFormatter={(value: number) => compactNumber(value)} tickMargin={8} />
+                  <CartesianGrid stroke="#dfe7f2" strokeDasharray="4 5" vertical={false} />
+                  <XAxis dataKey="time" tick={{ fill: "#70819b", fontSize: 11 }} axisLine={false} tickLine={false} minTickGap={42} tickMargin={13} />
+                  <YAxis tick={{ fill: "#70819b", fontSize: 11 }} axisLine={false} tickLine={false} width={84} tickFormatter={(value: number) => compactNumber(value)} tickMargin={10} />
                   <Tooltip
-                    contentStyle={{ background: "#fff", border: "1px solid #dce4ef", borderRadius: 12, boxShadow: "0 12px 36px rgba(15,23,42,0.12)", padding: "11px 13px" }}
-                    itemStyle={{ fontSize: 11, padding: "2px 0" }}
-                    labelStyle={{ color: "#475467", fontSize: 10, marginBottom: 7, fontWeight: 750 }}
+                    contentStyle={{ background: "#fff", border: "1px solid #dce4ef", borderRadius: 14, boxShadow: "0 16px 44px rgba(15,23,42,0.15)", padding: "13px 15px" }}
+                    itemStyle={{ fontSize: 12, padding: "3px 0" }}
+                    labelStyle={{ color: "#34445d", fontSize: 11, marginBottom: 8, fontWeight: 800 }}
                     formatter={(value, name) => [typeof value === "number" ? rawNumber(value) : String(value ?? "—"), String(name)]}
                     labelFormatter={(_, payload) => {
                       const row = payload?.[0]?.payload;
                       return row ? row.fullTime + (row.referenceTime ? " · reference " + row.referenceTime : "") : "";
                     }}
                   />
-                  <Area type="monotone" dataKey="traffic" name="Live traffic" stroke="#3478f6" strokeWidth={2.8} fill="url(#srTrafficFill)" activeDot={{ r: 4, strokeWidth: 0, fill: "#225fe2" }} isAnimationActive={false} connectNulls={false} />
-                  <Line type="monotone" dataKey="weekdayReference" name="Previous same weekday" stroke="#8b5cf6" strokeWidth={2.5} strokeDasharray="7 4" dot={false} activeDot={{ r: 4, strokeWidth: 0 }} isAnimationActive={false} connectNulls={false} />
-                  <Line type="monotone" dataKey="median" name="Matching baseline median" stroke="#10a88a" strokeWidth={1.7} strokeDasharray="2 4" dot={false} isAnimationActive={false} connectNulls={false} />
+                  <Area type="monotone" dataKey="traffic" name="Live traffic" stroke="#2764e7" strokeWidth={3.2} fill="url(#srTrafficFill)" activeDot={{ r: 5, strokeWidth: 2, stroke: "#fff", fill: "#2764e7" }} isAnimationActive={false} connectNulls={false} />
+                  <Line type="monotone" dataKey="weekdayReference" name="Last same weekday / time" stroke="#9656ed" strokeWidth={3.3} strokeDasharray="9 5" dot={false} activeDot={{ r: 5, strokeWidth: 2, stroke: "#fff", fill: "#9656ed" }} isAnimationActive={false} connectNulls={false} />
+                  {showMedian && <Line type="monotone" dataKey="median" name="Matching baseline median" stroke="#078f79" strokeWidth={2.2} strokeDasharray="3 4" dot={false} isAnimationActive={false} connectNulls={false} />}
                 </ComposedChart>
               </ResponsiveContainer>
             )}
