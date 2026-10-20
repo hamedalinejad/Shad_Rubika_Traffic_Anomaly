@@ -62,12 +62,37 @@ interface StoreStatus {
   error?: string | null;
 }
 
+interface ProcessHeartbeat {
+  available: boolean;
+  status: string;
+  recorded_status?: string;
+  path?: string;
+  age_seconds?: number | null;
+  pid?: number | null;
+  hostname?: string | null;
+  phase?: string | null;
+  cycle_count?: number;
+  enabled_series_count?: number;
+  schedule_interval_seconds?: number;
+  consecutive_failures?: number;
+  last_heartbeat_utc?: string | null;
+  started_at_utc?: string | null;
+  stopped_at_utc?: string | null;
+  last_cycle_started_utc?: string | null;
+  last_cycle_finished_utc?: string | null;
+  last_cycle_result?: string | null;
+  last_error?: string | null;
+  heartbeat_interval_seconds?: number;
+  stale_after_seconds?: number;
+  error?: string | null;
+}
+
 interface CollectorStatusResponse {
   generated_at_utc: string;
   poll_seconds: number;
   overall_state: CollectorState;
   state_explanation: string;
-  process_heartbeat: { available: boolean; status: string };
+  process_heartbeat: ProcessHeartbeat;
   poll_interval_seconds: number;
   summary: {
     enabled_series: number;
@@ -125,11 +150,17 @@ function formatNumber(value: number | null | undefined): string {
 
 function stateLabel(state: string): string {
   const labels: Record<string, string> = {
-    active: "LIVE TELEMETRY",
-    delayed: "DELAYED",
+    active: "DATA HEALTHY",
+    delayed: "DATA DELAYED",
     degraded: "DEGRADED",
     idle: "IDLE",
     unknown: "UNKNOWN",
+    running: "RUNNING",
+    starting: "STARTING",
+    stopped: "STOPPED",
+    stale: "HEARTBEAT STALE",
+    missing: "NO HEARTBEAT",
+    invalid: "HEARTBEAT INVALID",
     fresh: "Fresh",
     stale: "Stale",
     never_seen: "No point yet",
@@ -139,9 +170,9 @@ function stateLabel(state: string): string {
 }
 
 function stateClass(state: string): string {
-  if (state === "active" || state === "fresh") return "collector-status-good";
-  if (state === "delayed") return "collector-status-warn";
-  if (state === "degraded" || state === "stale") return "collector-status-bad";
+  if (state === "active" || state === "fresh" || state === "running") return "collector-status-good";
+  if (state === "delayed" || state === "starting") return "collector-status-warn";
+  if (state === "degraded" || state === "stale" || state === "stopped") return "collector-status-bad";
   return "collector-status-unknown";
 }
 
@@ -212,13 +243,16 @@ export default function CollectorStatusPage() {
   }, [data?.series, filter, search]);
 
   const confirmedActivity = Boolean(summary?.latest_point_age_seconds !== null && summary?.latest_point_age_seconds !== undefined);
-  const telemetryHealthy = data?.overall_state === "active" || data?.overall_state === "delayed";
+  const heartbeat = data?.process_heartbeat;
+  const heartbeatStatus = heartbeat?.status ?? "missing";
+  const processAlive = Boolean(heartbeat?.available && ["running", "degraded"].includes(heartbeatStatus));
+  const telemetryHealthy = Boolean(processAlive && heartbeatStatus === "running");
 
   return (
     <section className="collector-page">
       <header className="collector-hero">
         <div className="collector-hero-copy">
-          <div className="collector-eyebrow"><span className={telemetryHealthy ? "collector-eyebrow-dot is-live" : "collector-eyebrow-dot"} /> OPERATIONS TELEMETRY <span className="collector-divider">/</span> GRAFANA COLLECTOR</div>
+          <div className="collector-eyebrow"><span className={"collector-eyebrow-dot " + (telemetryHealthy ? "is-live" : processAlive ? "is-warning" : "")} /> OPERATIONS TELEMETRY <span className="collector-divider">/</span> GRAFANA COLLECTOR</div>
           <h2>Collector live monitor</h2>
           <p>Operational view of observed writes, series freshness, queue pressure, and recent collector events. Values refresh automatically while this page is open.</p>
           <div className="collector-hero-meta">
@@ -227,17 +261,25 @@ export default function CollectorStatusPage() {
             <span><Radio size={14} /> Last API sample: {formatTime(data?.generated_at_utc)}</span>
           </div>
         </div>
-        <div className={"collector-state-card " + stateClass(data?.overall_state ?? "unknown")}>
+        <div className={"collector-state-card " + stateClass(heartbeatStatus)}>
           <div className="collector-state-orbit"><div className="collector-state-orbit-inner"><Activity size={27} /></div></div>
-          <span className="collector-state-label">OBSERVED STATE</span>
-          <strong>{loading && !data ? "Connecting…" : stateLabel(data?.overall_state ?? "unknown")}</strong>
+          <span className="collector-state-label">COLLECTOR PROCESS</span>
+          <strong>{loading && !data ? "Connecting…" : stateLabel(heartbeatStatus)}</strong>
           <span className="collector-state-subtitle">
-            {data?.overall_state === "active" ? "Recent data writes are within expected freshness." :
-              data?.overall_state === "delayed" ? "Data is arriving, but freshness is slipping." :
-                data?.overall_state === "degraded" ? "At least one enabled series is stale or has never reported." :
-                  data?.overall_state === "idle" ? "No enabled collector series are configured." :
-                    "Telemetry cannot currently confirm collector activity."}
+            {heartbeatStatus === "running" ? "A recent heartbeat confirms the collection loop is alive." :
+              heartbeatStatus === "degraded" ? "The loop is alive, but consecutive collection cycles have failed." :
+                heartbeatStatus === "stopped" ? "The collector recorded a clean stop. Start its loop to resume live collection." :
+                  heartbeatStatus === "stale" ? "The last heartbeat is overdue; the loop may have stopped or become unresponsive." :
+                    heartbeatStatus === "missing" ? "No process heartbeat yet. Start the collector loop to enable direct liveness monitoring." :
+                      "Process liveness could not be verified from a valid heartbeat."}
           </span>
+          <div className="collector-process-facts">
+            <span><small>PID</small><strong>{heartbeat?.pid ?? "—"}</strong></span>
+            <span><small>PHASE</small><strong>{heartbeat?.phase ?? "—"}</strong></span>
+            <span><small>LAST PULSE</small><strong>{formatAge(heartbeat?.age_seconds)}</strong></span>
+            <span><small>CYCLES</small><strong>{formatNumber(heartbeat?.cycle_count)}</strong></span>
+          </div>
+          {heartbeat?.last_error && <p className="collector-process-error">{heartbeat.last_error}</p>}
           <button className="collector-ghost-button" type="button" onClick={refresh}>
             <RefreshCw size={14} className={refreshing ? "collector-spin" : ""} /> Refresh now
           </button>
@@ -252,8 +294,8 @@ export default function CollectorStatusPage() {
       )}
 
       <div className="collector-live-ribbon">
-        <div className="collector-ribbon-pulse"><span /><span /><span /></div>
-        <div><strong>Data pulse</strong><span>{confirmedActivity ? "A latest timestamp is available from the persisted points store." : "Waiting for the first recorded point."}</span></div>
+        <div className={"collector-ribbon-pulse " + (processAlive ? "is-live" : "")}><span /><span /><span /></div>
+        <div><strong>Data pulse</strong><span>{processAlive ? "Collector heartbeat is current; persisted source-data freshness is measured independently." : confirmedActivity ? "A source point exists, but the collector process has no fresh heartbeat." : "Waiting for the first recorded point and a fresh process heartbeat."}</span></div>
         <div className="collector-ribbon-latest"><small>LATEST SOURCE POINT</small><strong>{formatTime(summary?.latest_point_iran)}</strong><span>{formatAge(summary?.latest_point_age_seconds)} old</span></div>
       </div>
 
