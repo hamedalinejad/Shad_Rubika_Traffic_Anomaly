@@ -1,0 +1,131 @@
+"""Thread-safe circuit-breaker primitives for Grafana endpoints."""
+from __future__ import annotations
+
+import threading
+import time
+from typing import Any
+
+
+class EndpointCircuitBreaker:
+    """Bounded-failure circuit breaker with one half-open probe at a time."""
+
+    def __init__(
+        self,
+        *,
+        failure_threshold: int = 3,
+        cooldown_seconds: float = 15.0,
+        max_cooldown_seconds: float = 180.0,
+        auth_cooldown_seconds: float = 60.0,
+    ) -> None:
+        self.failure_threshold = max(1, int(failure_threshold))
+        self.base_cooldown = max(1.0, float(cooldown_seconds))
+        self.max_cooldown = max(self.base_cooldown, float(max_cooldown_seconds))
+        self.auth_cooldown = max(self.base_cooldown, float(auth_cooldown_seconds))
+        self._lock = threading.RLock()
+        self._state = "closed"
+        self._failures = 0
+        self._open_count = 0
+        self._opened_until = 0.0
+        self._probe_in_flight = False
+        self._last_reason: str | None = None
+
+    def allow_request(self) -> tuple[bool, str | None, float]:
+        """Return whether a request may be sent and why it was refused, if so."""
+        now = time.monotonic()
+        with self._lock:
+            if self._state == "closed":
+                return True, None, 0.0
+            if self._state == "open":
+                remaining = self._opened_until - now
+                if remaining > 0:
+                    return False, self._last_reason or "circuit open", remaining
+                self._state = "half_open"
+                self._probe_in_flight = False
+            if self._state == "half_open":
+                if self._probe_in_flight:
+                    return False, "half-open probe already in flight", 0.0
+                self._probe_in_flight = True
+                return True, None, 0.0
+            return False, "unknown circuit state", 0.0
+
+    def record_success(self) -> None:
+        with self._lock:
+            self._state = "closed"
+            self._failures = 0
+            self._open_count = 0
+            self._opened_until = 0.0
+            self._probe_in_flight = False
+            self._last_reason = None
+
+    def record_failure(
+        self,
+        reason: str,
+        *,
+        force_open: bool = False,
+        cooldown_override_seconds: float | None = None,
+    ) -> bool:
+        """Record a failed request; return True only when this call opens the circuit."""
+        now = time.monotonic()
+        with self._lock:
+            was_open = self._state == "open"
+            self._failures += 1
+            self._last_reason = str(reason)[:400]
+            if self._state == "half_open" or force_open or self._failures >= self.failure_threshold:
+                self._open_count += 1
+                exponential = min(
+                    self.max_cooldown,
+                    self.base_cooldown * (2 ** min(max(0, self._open_count - 1), 10)),
+                )
+                cooldown = (
+                    max(1.0, float(cooldown_override_seconds))
+                    if cooldown_override_seconds is not None
+                    else exponential
+                )
+                self._opened_until = now + min(self.max_cooldown, cooldown)
+                self._state = "open"
+                self._probe_in_flight = False
+                return not was_open
+            return False
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            remaining = max(0.0, self._opened_until - time.monotonic()) if self._state == "open" else 0.0
+            return {
+                "state": self._state,
+                "consecutive_failures": self._failures,
+                "cooldown_remaining_seconds": round(remaining, 1),
+                "last_reason": self._last_reason,
+            }
+
+
+_registry_lock = threading.Lock()
+_registry: dict[str, EndpointCircuitBreaker] = {}
+
+
+def get_endpoint_circuit(
+    key: str,
+    *,
+    failure_threshold: int = 3,
+    cooldown_seconds: float = 15.0,
+    max_cooldown_seconds: float = 180.0,
+    auth_cooldown_seconds: float = 60.0,
+) -> EndpointCircuitBreaker:
+    """Reuse circuit state across scheduled collection cycles for a given endpoint."""
+    canonical = str(key or "default").strip().rstrip("/").casefold()
+    with _registry_lock:
+        breaker = _registry.get(canonical)
+        if breaker is None:
+            breaker = EndpointCircuitBreaker(
+                failure_threshold=failure_threshold,
+                cooldown_seconds=cooldown_seconds,
+                max_cooldown_seconds=max_cooldown_seconds,
+                auth_cooldown_seconds=auth_cooldown_seconds,
+            )
+            _registry[canonical] = breaker
+        return breaker
+
+
+def reset_endpoint_circuits_for_tests() -> None:
+    """Clear shared circuit state. Intended for isolated unit tests."""
+    with _registry_lock:
+        _registry.clear()
