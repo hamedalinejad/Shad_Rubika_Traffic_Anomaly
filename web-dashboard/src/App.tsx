@@ -460,7 +460,7 @@ function App() {
         <div className="sidebar-foot">
           <span className={`conn ${isConnected ? "ok" : "bad"}`}>
             {isConnected ? <Wifi size={14} /> : <WifiOff size={14} />}
-            {isConnected ? "Stores healthy" : "Store check needed"}
+            {isConnected ? "Data path live" : "Stores need attention"}
           </span>
         </div>
       </aside>
@@ -484,7 +484,7 @@ function App() {
             </span>
             <span className={"topbar-refresh-state " + (refreshing ? "is-refreshing" : "")}>
               <span aria-hidden="true" />
-              {refreshing ? "Refreshing data" : "Auto-refresh · 5s"}
+              {refreshing ? "Syncing telemetry…" : "Live pulse · 5s"}
             </span>
             <button type="button" className="btn" onClick={refreshNow}>
               <RefreshCw size={15} className={refreshing ? "spin" : ""} />

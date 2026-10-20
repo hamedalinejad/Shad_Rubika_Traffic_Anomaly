@@ -23,6 +23,7 @@ import {
   ComposedChart,
   Line,
   ResponsiveContainer,
+  Legend,
   Tooltip,
   XAxis,
   YAxis,
@@ -390,9 +391,9 @@ export default function ShadRubikaDashboard() {
     <section className="sr-dashboard">
       <header className="sr-page-heading">
         <div className="sr-heading-copy">
-          <span className="sr-eyebrow"><Activity size={14} /> TRAFFIC INTELLIGENCE <span className="sr-eyebrow-divider" /> LIVE + HISTORICAL</span>
+          <span className="sr-eyebrow"><Activity size={14} /> LIVE OPERATIONS <span className="sr-eyebrow-divider" /> WEEKDAY TWIN · BASELINE</span>
           <h2>SHAD + RUBIKA traffic</h2>
-          <p>Compare the latest live samples with the most recent historical values from the same weekday and 2-minute Iran-local time slot. All values remain in the source unit.</p>
+          <p>Blue = live traffic · Purple dashed = last same weekday &amp; time slot from historical parquet · Teal = baseline slot median. Values stay in the raw source unit.</p>
         </div>
         <div className="sr-heading-actions">
           <span className="sr-updated"><Clock3 size={14} /> Updated {formatWhen(data?.generated_at_utc)}</span>
@@ -501,6 +502,7 @@ export default function ShadRubikaDashboard() {
                   <Area type="monotone" dataKey="traffic" name="Live traffic" stroke="#2764e7" strokeWidth={3.2} fill="url(#srTrafficFill)" activeDot={{ r: 5, strokeWidth: 2, stroke: "#fff", fill: "#2764e7" }} isAnimationActive={false} connectNulls={false} />
                   <Line type="monotone" dataKey="weekdayReference" name="Last same weekday / time" stroke="#9656ed" strokeWidth={3.3} strokeDasharray="9 5" dot={false} activeDot={{ r: 5, strokeWidth: 2, stroke: "#fff", fill: "#9656ed" }} isAnimationActive={false} connectNulls={false} />
                   {showMedian && <Line type="monotone" dataKey="median" name="Matching baseline median" stroke="#078f79" strokeWidth={2.2} strokeDasharray="3 4" dot={false} isAnimationActive={false} connectNulls={false} />}
+                <Legend verticalAlign="top" height={28} iconType="plainline" wrapperStyle={{ fontSize: 11, color: '#64748b' }} />
                 </ComposedChart>
               </ResponsiveContainer>
             )}

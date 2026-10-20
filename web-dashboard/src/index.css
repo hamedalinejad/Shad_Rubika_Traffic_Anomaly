@@ -8,67 +8,34 @@
 
 :root {
   color-scheme: light;
-  font-family: Inter, "Segoe UI Variable", Aptos, "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --ink: #0b1220;
+  --muted: #5b6b82;
+  --line: #e2e8f0;
+  --bg: #e9eef6;
+  --surface: #ffffff;
+  --accent: #2563eb;
+  --accent-2: #7c3aed;
+  --good: #059669;
+  --warn: #d97706;
+  --bad: #dc2626;
+  --font: Inter, "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-family: var(--font);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  font-optical-sizing: auto;
-  background: #f4f7fb;
-  color: #172338;
 }
 
-html,
-body,
-#root {
-  min-height: 100%;
-  width: 100%;
-}
-
-html {
-  scroll-behavior: smooth;
-}
-
+html, body, #root { min-height: 100%; width: 100%; }
 body {
-  min-width: 320px;
   margin: 0;
-  background: #f4f7fb;
-  color: #172338;
+  min-width: 320px;
+  background:
+    radial-gradient(1200px 600px at 10% -10%, rgba(37, 99, 235, 0.08), transparent 55%),
+    radial-gradient(900px 500px at 100% 0%, rgba(124, 58, 237, 0.06), transparent 50%),
+    var(--bg);
+  color: var(--ink);
+  font-family: var(--font);
 }
-
-*,
-*::before,
-*::after {
-  box-sizing: border-box;
-}
-
-button,
-input,
-select,
-textarea {
-  font: inherit;
-}
-
-button {
-  -webkit-tap-highlight-color: transparent;
-}
-
-button:focus-visible,
-input:focus-visible,
-select:focus-visible,
-textarea:focus-visible,
-summary:focus-visible {
-  outline: 3px solid rgba(64, 132, 255, 0.45);
-  outline-offset: 3px;
-}
-
-::selection {
-  color: #fff;
-  background: #2858d9;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  html {
-    scroll-behavior: auto;
-  }
-}
+* { box-sizing: border-box; }
+button, input, select, textarea { font: inherit; }

@@ -250,6 +250,7 @@ export default function CollectorStatusPage() {
   return (
     <section className="collector-page">
       <header className="collector-hero">
+        <div className="collector-scanline" aria-hidden="true" />
         <div className="collector-hero-copy">
           <div className="collector-eyebrow"><span className={"collector-eyebrow-dot " + (telemetryHealthy ? "is-live" : processAlive ? "is-warning" : "")} /> OPERATIONS TELEMETRY <span className="collector-divider">/</span> GRAFANA COLLECTOR</div>
           <h2>Collector live monitor</h2>
