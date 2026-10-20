@@ -265,6 +265,24 @@ function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [lastUpdated, setLastUpdated] = useState("");
   const [token, setToken] = useState(0);
+  const [liveClock, setLiveClock] = useState("");
+
+  useEffect(() => {
+    const tick = () => {
+      setLiveClock(
+        new Intl.DateTimeFormat("en-GB", {
+          timeZone: "Asia/Tehran",
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+          hour12: false,
+        }).format(new Date()),
+      );
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const refreshNow = useCallback(() => setToken((v) => v + 1), []);
 
@@ -478,13 +496,17 @@ function App() {
             </p>
           </div>
           <div className="top-actions">
-            <span className="muted">
+            <span className="live-clock" title="Asia/Tehran">
               <Clock3 size={14} />
-              {lastUpdated ? formatDateTime(lastUpdated) : "—"}
+              {liveClock || "—"}
+              <em>IRAN</em>
+            </span>
+            <span className="muted">
+              Sync {lastUpdated ? formatDateTime(lastUpdated) : "—"}
             </span>
             <span className={"topbar-refresh-state " + (refreshing ? "is-refreshing" : "")}>
               <span aria-hidden="true" />
-              {refreshing ? "Syncing telemetry…" : "Live pulse · 5s"}
+              {refreshing ? "Neural sync…" : "Autonomous · 5s"}
             </span>
             <button type="button" className="btn" onClick={refreshNow}>
               <RefreshCw size={15} className={refreshing ? "spin" : ""} />
@@ -492,6 +514,33 @@ function App() {
             </button>
           </div>
         </header>
+
+        <div className="intel-rail" aria-label="System intelligence status">
+          <div className={"intel-chip " + (isConnected ? "is-live" : "is-bad")}>
+            <span className="pulse-dot" />
+            <small>Data plane</small>
+            <strong>{isConnected ? "Linked" : "Degraded"}</strong>
+            <span className="meta">SQLite bus · events · core</span>
+          </div>
+          <div className={"intel-chip " + (refreshing ? "is-warn" : "is-live")}>
+            <span className="pulse-dot" />
+            <small>Telemetry cycle</small>
+            <strong>{refreshing ? "Ingesting" : "Streaming"}</strong>
+            <span className="meta">Poll every 5 seconds</span>
+          </div>
+          <div className={"intel-chip " + (criticalCount > 0 ? "is-bad" : warningCount > 0 ? "is-warn" : "is-live")}>
+            <span className="pulse-dot" />
+            <small>Signal health</small>
+            <strong>{criticalCount > 0 ? criticalCount + " critical" : warningCount > 0 ? warningCount + " warning" : "Nominal"}</strong>
+            <span className="meta">{events.length} recent events in view</span>
+          </div>
+          <div className="intel-chip is-live">
+            <span className="pulse-dot" />
+            <small>Queue pressure</small>
+            <strong>{busStats.pending.toLocaleString()} pending</strong>
+            <span className="meta">{busStats.total.toLocaleString()} total · {busStats.processed.toLocaleString()} done</span>
+          </div>
+        </div>
 
         {apiError && (
           <div className="alert">
@@ -794,6 +843,56 @@ function App() {
           </section>
         ) : (
           <>
+            <section className="cmd-hero">
+              <div>
+                <h2>Operations intelligence</h2>
+                <p>
+                  Live command surface for SHAD + RUBIKA traffic. Collector intake,
+                  bus pressure and detector signals refresh continuously while this
+                  console stays open.
+                </p>
+              </div>
+              <div className="cmd-metrics">
+                <div className="cmd-metric">
+                  <small>LATEST TRAFFIC</small>
+                  <strong>{latest ? formatValue(latest.value) : loading ? "…" : "—"}</strong>
+                </div>
+                <div className="cmd-metric">
+                  <small>BUS PRESSURE</small>
+                  <strong>{busStats.pending.toLocaleString()} pending</strong>
+                </div>
+                <div className="cmd-metric">
+                  <small>CRITICAL / WARN</small>
+                  <strong>{criticalCount} / {warningCount}</strong>
+                </div>
+                <div className="cmd-metric">
+                  <small>POINTS STORED</small>
+                  <strong>{busStats.total.toLocaleString()}</strong>
+                </div>
+              </div>
+            </section>
+
+            <section className="stream-panel" aria-label="Live signal stream">
+              <h3>LIVE SIGNAL STREAM</h3>
+              {(events.slice(0, 6).length === 0) ? (
+                <div className="stream-line">
+                  <span className="t">—</span>
+                  <span className="m">{loading ? "Waiting for first telemetry frame…" : "No recent operational signals"}</span>
+                  <span className="s">IDLE</span>
+                </div>
+              ) : (
+                events.slice(0, 6).map((event) => (
+                  <div className="stream-line" key={event.id}>
+                    <span className="t">{formatTime(event.time)}</span>
+                    <span className="m">{event.title} · {event.description || event.source}</span>
+                    <span className={"s " + (event.status === "Critical" ? "crit" : event.status === "Warning" ? "warn" : "")}>
+                      {event.status === "Critical" ? "CRIT" : event.status === "Warning" ? "WARN" : "OK"}
+                    </span>
+                  </div>
+                ))
+              )}
+            </section>
+
             <section className="stat-grid">
               <article className="stat-card">
                 <span className="stat-label">Latest traffic</span>

@@ -431,3 +431,20 @@
   .collector-process-cycle-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .collector-process-cycle-grid > span { padding: 8px; }
 }
+
+/* === COLLECTOR INTEL === */
+
+.collector-hero {
+  position: relative !important;
+}
+.collector-hero::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 40%, rgba(56,189,248,0.08) 50%, transparent 60%);
+  background-size: 220% 100%;
+  animation: collector-scan 3.8s linear infinite;
+  pointer-events: none;
+  z-index: 0;
+}
+.collector-hero-copy, .collector-state-card { position: relative; z-index: 1; }
