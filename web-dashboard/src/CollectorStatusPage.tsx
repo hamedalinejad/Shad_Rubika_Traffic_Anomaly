@@ -158,7 +158,6 @@ function stateLabel(state: string): string {
     running: "RUNNING",
     starting: "STARTING",
     stopped: "STOPPED",
-    stale: "HEARTBEAT STALE",
     missing: "NO HEARTBEAT",
     invalid: "HEARTBEAT INVALID",
     fresh: "Fresh",
@@ -294,7 +293,7 @@ export default function CollectorStatusPage() {
       )}
 
       <div className="collector-live-ribbon">
-        <div className={"collector-ribbon-pulse " + (processAlive ? "is-live" : "")}><span /><span /><span /></div>
+        <div className={"collector-ribbon-pulse " + (telemetryHealthy ? "is-live" : processAlive ? "is-degraded" : "")}><span /><span /><span /></div>
         <div><strong>Data pulse</strong><span>{processAlive ? "Collector heartbeat is current; persisted source-data freshness is measured independently." : confirmedActivity ? "A source point exists, but the collector process has no fresh heartbeat." : "Waiting for the first recorded point and a fresh process heartbeat."}</span></div>
         <div className="collector-ribbon-latest"><small>LATEST SOURCE POINT</small><strong>{formatTime(summary?.latest_point_iran)}</strong><span>{formatAge(summary?.latest_point_age_seconds)} old</span></div>
       </div>
