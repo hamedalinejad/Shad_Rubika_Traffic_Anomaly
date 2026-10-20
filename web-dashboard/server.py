@@ -1102,6 +1102,7 @@ def _read_process_heartbeat(config: dict, interval_seconds: int) -> dict:
             "last_cycle_started_utc": payload.get("last_cycle_started_utc"),
             "last_cycle_finished_utc": payload.get("last_cycle_finished_utc"),
             "last_cycle_result": payload.get("last_cycle_result"),
+            "last_cycle_counts": payload.get("last_cycle_counts") if isinstance(payload.get("last_cycle_counts"), dict) else None,
             "last_error": str(payload.get("last_error") or "") or None,
             "heartbeat_interval_seconds": interval,
             "stale_after_seconds": stale_after,
