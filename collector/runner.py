@@ -8,6 +8,7 @@ import json
 import os
 import random
 import socket
+import sqlite3
 import tempfile
 import threading
 import time
@@ -125,7 +126,10 @@ def _heartbeat_worker(
 
 
 def _enabled_series(cfg: dict[str, Any]) -> list[dict[str, Any]]:
-    return [s for s in (cfg.get("series") or []) if s.get("enabled")]
+    configured = cfg.get("series")
+    if not isinstance(configured, list):
+        return []
+    return [item for item in configured if isinstance(item, dict) and item.get("enabled")]
 
 
 
@@ -550,137 +554,334 @@ def _collect_series_once(
     }
 
 
-def cmd_once(with_retry: bool = True) -> None:
+def cmd_once(with_retry: bool = True) -> dict[str, Any]:
+    """Collect configured series in parallel, with per-endpoint backpressure and isolation."""
     cfg = load_collector_config()
     poll = cfg.get("poll") or {}
-    retries = int(poll.get("retry_count") or 1) if with_retry else 1
-    delay = float(poll.get("retry_delay_seconds") or 15)
+    parallel_cfg = cfg.get("parallel") or {}
+    resilience_cfg = cfg.get("resilience") or {}
+    try:
+        retries = max(1, min(8, int(poll.get("retry_count") or 2))) if with_retry else 1
+    except (TypeError, ValueError):
+        retries = 2 if with_retry else 1
+    try:
+        base_delay = max(0.0, float(poll.get("retry_delay_seconds") or 8))
+    except (TypeError, ValueError):
+        base_delay = 8.0
+    try:
+        max_workers = max(1, min(32, int(parallel_cfg.get("max_workers") or 8)))
+    except (TypeError, ValueError):
+        max_workers = 8
+    try:
+        max_per_endpoint = max(1, min(max_workers, int(parallel_cfg.get("max_per_endpoint") or 4)))
+    except (TypeError, ValueError):
+        max_per_endpoint = min(max_workers, 4)
+    try:
+        queue_timeout = max(1.0, float(parallel_cfg.get("queue_timeout_seconds") or 60))
+        max_backoff = max(base_delay, float(parallel_cfg.get("retry_backoff_max_seconds") or 30))
+        jitter_seconds = max(0.0, float(parallel_cfg.get("retry_jitter_seconds") or 1.0))
+    except (TypeError, ValueError):
+        queue_timeout, max_backoff, jitter_seconds = 60.0, max(base_delay, 30.0), 1.0
     phase_sec = int((cfg.get("time_grid") or {}).get("phase_sec", 70))
     series_list = _enabled_series(cfg)
     if not series_list:
         ui.error("No enabled series in config/collector.json")
-        return
+        raise SystemExit(1)
 
-    ui.header("COLLECT ONCE")
     events = _events(cfg)
-    bus = _bus(cfg)
-    any_ok = False
-    clients: dict[str, GrafanaClient] = {}
+    base_bus = _bus(cfg)
+    bus_cache: dict[str, PointBus] = {base_bus.table: base_bus}
+    prepared_clients: dict[str, GrafanaClient] = {}
+    client_errors: dict[str, Exception] = {}
+    endpoint_semaphores: dict[str, threading.BoundedSemaphore] = {}
+    endpoint_breakers: dict[str, Any] = {}
+    jobs: list[dict[str, Any]] = []
+    final_results: list[dict[str, Any]] = []
+    display_ids: list[str] = []
+    seen_series_ids: set[str] = set()
+    start_clock = time.monotonic()
 
-    for series in ui.track_series(series_list, description="Collecting traffic series"):
-        sid = series.get("series_id")
-        ep = resolve_endpoint(cfg, series)
-        ep_name = str(ep.get("_endpoint_name") or "main")
-        last_err: Exception | None = None
-        last_result: dict[str, Any] | None = None
-        cycle_had_new_point = False
+    try:
+        breaker_threshold = max(1, int(resilience_cfg.get("failure_threshold") or 3))
+        breaker_cooldown = max(1.0, float(resilience_cfg.get("cooldown_seconds") or 15))
+        breaker_max_cooldown = max(breaker_cooldown, float(resilience_cfg.get("max_cooldown_seconds") or 180))
+        auth_cooldown = max(1.0, float(resilience_cfg.get("auth_cooldown_seconds") or 60))
+    except (TypeError, ValueError):
+        breaker_threshold, breaker_cooldown, breaker_max_cooldown, auth_cooldown = 3, 15.0, 180.0, 60.0
 
-        for attempt in range(1, retries + 1):
+    for index, series in enumerate(series_list, start=1):
+        sid_value = series.get("series_id")
+        sid = str(sid_value or "").strip()
+        display_id = sid or f"UNNAMED_SERIES_{index}"
+        if display_id in display_ids:
+            display_id = f"{display_id} [duplicate config #{index}]"
+        display_ids.append(display_id)
+
+    progress = ParallelCollectionProgress(display_ids, max_workers=max_workers)
+    with progress:
+        for index, series in enumerate(series_list, start=1):
+            sid = str(series.get("series_id") or "").strip()
+            display_id = display_ids[index - 1]
+            if not sid:
+                message = "series_id is missing or empty in collector config"
+                progress.update(display_id, state="INVALID QUERY", detail=message)
+                _safe_emit(events, "error", "series_config_invalid", message, series_id=None)
+                final_results.append({"progress_id": display_id, "series_id": sid, "status": "failed", "error": message, "attempts": 0, "last_result": None, "cycle_had_new_point": False})
+                continue
+            if sid in seen_series_ids:
+                message = "duplicate series_id in config; duplicate entry skipped to avoid concurrent writes"
+                progress.update(display_id, state="INVALID QUERY", detail=message)
+                _safe_emit(events, "error", "series_config_duplicate", message, series_id=sid)
+                final_results.append({"progress_id": display_id, "series_id": sid, "status": "failed", "error": message, "attempts": 0, "last_result": None, "cycle_had_new_point": False})
+                continue
+            seen_series_ids.add(sid)
+            progress.update(display_id, state="PREPARING", attempt="—", detail="Resolving panel query and endpoint")
             try:
-                if ep_name not in clients:
-                    clients[ep_name] = GrafanaClient.from_endpoint(ep)
-                client = clients[ep_name]
-                client, result = _collect_series_once(
-                    cfg, client, bus, events, series, phase_sec
-                )
-                clients[ep_name] = client
-                last_result = result
-                cycle_had_new_point = cycle_had_new_point or bool(result["inserted"])
-                tag = "NEW" if result["inserted"] else "DUP"
-                lag_m = result["lag_seconds"] / 60.0
-                iran_t = fmt_iran(result["timestamp_ms"])
-                snap = ""
-                if result["snapped"]:
-                    snap = f"  align={result['offset_sec']:.0f}s"
+                endpoint = resolve_endpoint(cfg, series)
+                ep_name = str(endpoint.get("_endpoint_name") or "main")
+                base_url = str(endpoint.get("base_url") or "").strip().rstrip("/")
+                if not base_url:
+                    raise GrafanaClientError(f"{sid}: endpoint base_url is empty", kind="config")
+                endpoint_key = base_url.casefold()
+                client_key = "|".join((ep_name, endpoint_key, str(endpoint.get("username_env") or ""), str(endpoint.get("password_env") or ""), str(endpoint.get("timeout_seconds") or 30), str(endpoint.get("verify_tls", True))))
+                query_body = GrafanaClient.load_query_body(series)
+                if not isinstance(query_body, dict) or not isinstance(query_body.get("queries"), list) or not query_body.get("queries"):
+                    raise GrafanaClientError(f"{sid}: query body must contain a non-empty 'queries' array", kind="config")
+                table = str(series.get("bus_table") or (cfg.get("bus") or {}).get("table") or "points")
+                if table not in bus_cache:
+                    bus_cache[table] = base_bus.for_table(table)
+                if client_key not in prepared_clients and client_key not in client_errors:
+                    try:
+                        prepared_clients[client_key] = GrafanaClient.from_endpoint(endpoint)
+                    except Exception as exc:
+                        client_errors[client_key] = exc
+                if client_key in client_errors:
+                    raise client_errors[client_key]
+                if endpoint_key not in endpoint_semaphores:
+                    try:
+                        endpoint_limit = max(1, min(max_workers, int(endpoint.get("max_concurrent_requests") or max_per_endpoint)))
+                    except (TypeError, ValueError):
+                        endpoint_limit = max_per_endpoint
+                    endpoint_semaphores[endpoint_key] = threading.BoundedSemaphore(endpoint_limit)
+                if endpoint_key not in endpoint_breakers:
+                    endpoint_breakers[endpoint_key] = get_endpoint_circuit(
+                        base_url,
+                        failure_threshold=breaker_threshold,
+                        cooldown_seconds=breaker_cooldown,
+                        max_cooldown_seconds=breaker_max_cooldown,
+                        auth_cooldown_seconds=auth_cooldown,
+                    )
+                jobs.append({
+                    "progress_id": display_id, "series": series, "series_id": sid,
+                    "endpoint": endpoint, "endpoint_name": ep_name, "base_url": base_url,
+                    "endpoint_key": endpoint_key, "client_key": client_key,
+                    "query_body": query_body, "bus": bus_cache[table],
+                    "semaphore": endpoint_semaphores[endpoint_key],
+                    "circuit": endpoint_breakers[endpoint_key],
+                })
+                progress.update(display_id, endpoint=ep_name, state="QUEUED", detail=f"Validated · endpoint={ep_name} · table={table}")
+            except Exception as exc:
+                kind = getattr(exc, "kind", "config")
+                message = f"Preflight failed ({kind}): {exc}"
+                progress.update(display_id, endpoint=str(series.get("endpoint") or "—"), state="INVALID QUERY", detail=message)
+                _safe_emit(events, "error", "series_preflight_failed", message, series_id=sid)
+                final_results.append({"progress_id": display_id, "series_id": sid, "status": "failed", "error": message, "attempts": 0, "last_result": None, "cycle_had_new_point": False})
 
-                # A successful HTTP response is not enough: retry if the source
-                # still returns the same timestamp, or if the newest point is stale.
-                retry_lag_threshold = _retry_lag_threshold(cfg, series)
-                should_retry_data = _should_retry_data(result, retry_lag_threshold)
-                if should_retry_data and attempt < retries:
-                    reason = (
-                        "duplicate timestamp"
-                        if not result["inserted"]
-                        else f"lag {result['lag_seconds']:.0f}s >= retry threshold {retry_lag_threshold:.0f}s"
-                    )
-                    ui.warn(
-                        f"attempt {attempt}/{retries} {sid}: {reason}; "
-                        f"ts={result['timestamp_ms']} lag={lag_m:.1f}m; retrying"
-                    )
-                    logger.warning(
-                        "retrying data freshness series=%s reason=%s ts=%s lag_seconds=%.0f",
-                        sid, reason, result["timestamp_ms"], result["lag_seconds"]
-                    )
+        retryable_http_attempts = 0
+        def collect_job(job: dict[str, Any]) -> dict[str, Any]:
+            sid = job["series_id"]
+            display_id = job["progress_id"]
+            endpoint_name = job["endpoint_name"]
+            endpoint_url = job["base_url"]
+            semaphore = job["semaphore"]
+            circuit = job["circuit"]
+            client = prepared_clients[job["client_key"]]
+            last_error: Exception | None = None
+            last_result: dict[str, Any] | None = None
+            cycle_had_new_point = False
+            attempts_made = 0
+            began = time.monotonic()
+            final_state = "FAILED"
+            final_detail = "No collection attempt completed"
+            retry_exhausted = False
+
+            for attempt in range(1, retries + 1):
+                attempts_made = attempt
+                progress.update(display_id, endpoint=endpoint_name, state="CONNECTING", attempt=f"{attempt}/{retries}", detail="Waiting for endpoint slot")
+                acquired = semaphore.acquire(timeout=queue_timeout)
+                if not acquired:
+                    last_error = TimeoutError(f"Timed out waiting {queue_timeout:.0f}s for an endpoint worker slot")
+                    final_state = "QUEUE TIMEOUT"
+                    final_detail = str(last_error)
+                    break
+                result: dict[str, Any] | None = None
+                attempt_error: Exception | None = None
+                circuit_denied: tuple[str | None, float] | None = None
+                try:
+                    allowed, reason, remaining = circuit.allow_request()
+                    if not allowed:
+                        circuit_denied = (reason, remaining)
+                    else:
+                        progress.update(display_id, state="QUERYING", attempt=f"{attempt}/{retries}", detail=f"Grafana request in flight · timeout={client.timeout:g}s")
+                        try:
+                            client, result = _collect_series_once(
+                                cfg, client, base_bus, events, job["series"], phase_sec,
+                                query_body=job["query_body"], bus_override=job["bus"],
+                            )
+                            circuit.record_success()
+                        except GrafanaClientError as exc:
+                            attempt_error = exc
+                            _record_endpoint_circuit_failure(circuit, endpoint_name, endpoint_url, exc, events, sid)
+                        except ExtractError as exc:
+                            # A valid HTTP response with a panel-specific parse problem is not a Grafana outage.
+                            circuit.record_success()
+                            attempt_error = exc
+                        except sqlite3.OperationalError as exc:
+                            attempt_error = exc
+                        except Exception as exc:
+                            attempt_error = exc
+                finally:
+                    semaphore.release()
+
+                if circuit_denied is not None:
+                    reason, remaining = circuit_denied
+                    final_state = "CIRCUIT OPEN"
+                    final_detail = f"No request sent · {reason or 'endpoint circuit open'} · retry in {remaining:.1f}s"
+                    last_error = RuntimeError(final_detail)
+                    break
+
+                if result is not None:
+                    last_result = result
+                    cycle_had_new_point = cycle_had_new_point or bool(result.get("inserted"))
+                    retry_lag_threshold = _retry_lag_threshold(cfg, job["series"])
+                    should_retry_data = _should_retry_data(result, retry_lag_threshold)
+                    if should_retry_data and attempt < retries:
+                        reason = "duplicate timestamp" if not result["inserted"] else f"source lag {result['lag_seconds']:.0f}s >= {retry_lag_threshold:.0f}s"
+                        final_detail = f"{reason}; ts={result['timestamp_ms']} · lag={result['lag_seconds']/60:.1f}m"
+                        progress.update(display_id, state="RETRYING", attempt=f"{attempt}/{retries}", detail=final_detail)
+                        _safe_emit(events, "info", "freshness_retry", reason, series_id=sid, detail={"attempt": attempt, "timestamp_ms": result["timestamp_ms"], "lag_seconds": result["lag_seconds"]})
+                        time.sleep(_retry_delay_seconds(base_delay, attempt, max_seconds=max_backoff, jitter_seconds=jitter_seconds))
+                        continue
+                    if cycle_had_new_point:
+                        final_state = "NEW"
+                        final_detail = f"Stored point · {fmt_iran(result['timestamp_ms'])} Iran · value={result['value']:,} · lag={result['lag_seconds']/60:.1f}m"
+                    elif should_retry_data:
+                        final_state = "STALE/DUP" if result['lag_seconds'] >= retry_lag_threshold else "DUPLICATE"
+                        final_detail = f"No new timestamp · {fmt_iran(result['timestamp_ms'])} Iran · value={result['value']:,} · lag={result['lag_seconds']/60:.1f}m"
+                        retry_exhausted = True
+                    else:
+                        final_state = "DUPLICATE"
+                        final_detail = f"No new timestamp · {fmt_iran(result['timestamp_ms'])} Iran · value={result['value']:,}"
+                    if should_retry_data:
+                        retry_exhausted = True
+                        _safe_emit(events, "warn", "data_freshness_retry_exhausted", f"No fresher timestamp after {attempts_made} attempt(s); inserted={result['inserted']} lag={result['lag_seconds']/60:.1f} min", series_id=sid, detail={"attempts": attempts_made, "timestamp_ms": result["timestamp_ms"], "lag_seconds": result["lag_seconds"], "inserted": result["inserted"]})
+                    break
+
+                if attempt_error is not None:
+                    last_error = attempt_error
+                    if isinstance(attempt_error, GrafanaClientError):
+                        retryable = _is_retryable_grafana_error(attempt_error)
+                        snapshot = circuit.snapshot()
+                        if snapshot["state"] == "open":
+                            final_state = "CIRCUIT OPEN"
+                            final_detail = f"{attempt_error.kind} · circuit cooldown {snapshot['cooldown_remaining_seconds']:.1f}s · {attempt_error}"
+                            break
+                    elif isinstance(attempt_error, ExtractError):
+                        retryable = True
+                    elif isinstance(attempt_error, sqlite3.OperationalError):
+                        retryable = any(token in str(attempt_error).lower() for token in ("locked", "busy", "temporarily"))
+                    else:
+                        retryable = False
+                    final_detail = f"{type(attempt_error).__name__}: {attempt_error}"
+                    if not retryable or attempt >= retries:
+                        final_state = "FAILED"
+                        break
+                    progress.update(display_id, state="RETRYING", attempt=f"{attempt}/{retries}", detail=final_detail)
+                    delay = _retry_delay_seconds(base_delay, attempt, max_seconds=max_backoff, jitter_seconds=jitter_seconds)
+                    logger.warning("retrying panel=%s attempt=%s/%s endpoint=%s error=%s wait=%.1fs", sid, attempt, retries, endpoint_name, attempt_error, delay)
                     time.sleep(delay)
                     continue
 
-                any_ok = True
-                ui.ok(f"[{tag}] {result['series_id']}")
-                ui.dim(f"       point: {iran_t} IRAN  |  ts={result['timestamp_ms']}")
-                ui.dim(f"       value={result['value']:,}  |  lag={lag_m:.1f} min{snap}")
-                if should_retry_data:
-                    events.emit(
-                        "warn",
-                        "data_freshness_retry_exhausted",
-                        f"no fresher point after {retries} attempt(s); "
-                        f"inserted={result['inserted']} lag={lag_m:.1f} min",
-                        series_id=str(sid),
-                        detail={
-                            "attempts": retries,
-                            "timestamp_ms": result["timestamp_ms"],
-                            "lag_seconds": result["lag_seconds"],
-                            "inserted": result["inserted"],
-                        },
-                    )
-                last_err = None
-                break
-            except (GrafanaClientError, ExtractError) as e:
-                last_err = e
-                clients.pop(ep_name, None)
-                ui.warn(f"attempt {attempt}/{retries} {sid}: {e}")
-                logger.warning("collect attempt failed %s: %s", sid, e)
-                if attempt < retries:
-                    # connection reset: brief extra pause before reopen
-                    extra = 3.0 if (
-                        isinstance(e, GrafanaClientError) and e.kind == "network"
-                    ) else 0.0
-                    time.sleep(delay + extra)
-            except Exception as e:
-                last_err = e
-                clients.pop(ep_name, None)
-                events.emit("error", "collect_exception", str(e), series_id=str(sid))
-                ui.error(f"unexpected: {e}")
-                logger.exception("unexpected collect error")
+                # Circuit denial is evaluated before any request; result may otherwise be empty.
+                final_state = "FAILED"
+                final_detail = "Request produced neither a result nor a classified exception"
                 break
 
-        if cycle_had_new_point:
-            # A new point was durably inserted even if a subsequent freshness retry failed.
-            any_ok = True
+            if last_result is not None:
+                _record_cycle_duplicate_outcome(sid, last_result, cycle_had_new_point, events, _policy(cfg))
+            if last_error is not None and not cycle_had_new_point:
+                _safe_emit(events, "error", "collect_failed", str(last_error), series_id=sid, detail={"kind": getattr(last_error, "kind", type(last_error).__name__), "attempts": attempts_made, "endpoint": endpoint_name})
+            if cycle_had_new_point and last_error is not None:
+                final_state = "NEW"
+                final_detail += f" · point saved; later retry failed: {last_error}"
+            elif last_error is not None and final_state == "FAILED":
+                final_detail = str(last_error)
+            progress.update(display_id, endpoint=endpoint_name, state=final_state, attempt=f"{attempts_made}/{retries}", detail=final_detail)
+            return {
+                "progress_id": display_id, "series_id": sid,
+                "status": "collected" if last_result is not None or cycle_had_new_point else "failed",
+                "final_state": final_state, "error": str(last_error) if last_error else None,
+                "attempts": attempts_made, "last_result": last_result,
+                "cycle_had_new_point": cycle_had_new_point,
+                "retry_exhausted": retry_exhausted,
+                "duration_seconds": round(time.monotonic() - began, 3),
+                "endpoint": endpoint_name,
+            }
 
-        if last_result is not None:
-            _record_cycle_duplicate_outcome(
-                str(sid),
-                last_result,
-                cycle_had_new_point,
-                events,
-                _policy(cfg),
-            )
+        with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="grafana-series") as executor:
+            future_map = {executor.submit(collect_job, job): job for job in jobs}
+            for future in as_completed(future_map):
+                job = future_map[future]
+                try:
+                    final_results.append(future.result())
+                except Exception as exc:
+                    sid = job["series_id"]
+                    display_id = job["progress_id"]
+                    message = f"Worker boundary caught {type(exc).__name__}: {exc}"
+                    logger.exception("Unhandled worker exception for series=%s", sid)
+                    _safe_emit(events, "error", "worker_boundary_error", message, series_id=sid)
+                    progress.update(display_id, endpoint=job["endpoint_name"], state="FAILED", detail=message)
+                    final_results.append({"progress_id": display_id, "series_id": sid, "status": "failed", "final_state": "FAILED", "error": message, "attempts": 0, "last_result": None, "cycle_had_new_point": False})
 
-        if last_err is not None:
-            ui.error(f"FAILED {sid}: {last_err}")
-            events.emit(
-                "error",
-                "collect_failed",
-                str(last_err),
-                series_id=str(sid),
-                detail={"kind": getattr(last_err, "kind", "unknown")},
-            )
+    # Render the complete summary after Rich's live region has been closed.
+    final_table = progress.final_table()
+    if final_table is not None and ui.console is not None:
+        ui.console.print(final_table)
 
-    st = bus.stats()
-    ui.dim(f"bus pending={st['pending']} total={st['total']}")
-    if not any_ok:
+    final_results.sort(key=lambda item: display_ids.index(item["progress_id"]) if item.get("progress_id") in display_ids else len(display_ids))
+    collected = sum(1 for item in final_results if item.get("status") == "collected")
+    failed = sum(1 for item in final_results if item.get("status") != "collected")
+    new_points = sum(1 for item in final_results if item.get("cycle_had_new_point"))
+    duplicates = sum(1 for item in final_results if item.get("final_state") in {"DUPLICATE", "STALE/DUP"})
+    warnings = sum(1 for item in final_results if item.get("retry_exhausted") or (item.get("error") and item.get("cycle_had_new_point")))
+    try:
+        stats = base_bus.stats()
+        ui.dim(f"Points bus · pending={stats['pending']:,} · total={stats['total']:,} · processed={stats['processed']:,}")
+    except Exception as exc:
+        logger.exception("Could not read final points bus statistics")
+        ui.warn(f"Points bus statistics unavailable: {exc}")
+    duration = time.monotonic() - start_clock
+    ui.header("COLLECTION SUMMARY", subtitle=f"elapsed {duration:.1f}s · {max_workers} workers · {retries} max attempts/panel")
+    ui.kv_table("Batch results", [
+        ("Panels configured", len(series_list)),
+        ("Workers / endpoint cap", f"{max_workers} / {max_per_endpoint}"),
+        ("Panel responses accepted", collected),
+        ("Failed / preflight rejected", failed),
+        ("Points newly inserted", new_points),
+        ("No-new-point results", duplicates),
+        ("Retry-exhausted / partial-write warnings", warnings),
+        ("Duration", f"{duration:.1f}s"),
+    ])
+    summary = {
+        "total": len(series_list), "collected": collected, "failed": failed,
+        "new_points": new_points, "duplicates": duplicates, "warnings": warnings,
+        "duration_seconds": round(duration, 3), "max_workers": max_workers,
+        "max_per_endpoint": max_per_endpoint, "results": final_results,
+    }
+    # Preserve the prior loop contract: a cycle with zero valid panel responses is a failed cycle.
+    if collected == 0:
         raise SystemExit(1)
-
+    return summary
 
 def _seconds_until_next_slot(offset_seconds: int, interval_seconds: int) -> float:
     now = time.time()
