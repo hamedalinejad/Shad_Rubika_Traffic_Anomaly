@@ -181,6 +181,7 @@ interface DashboardResponse {
 type TableFilter = "all" | "alarms";
 
 const REFRESH_MS = 5_000;
+const EMPTY_POINTS: LivePoint[] = [];
 
 function rawNumber(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return "—";
@@ -345,7 +346,7 @@ export default function ShadRubikaDashboard() {
     };
   }, [refreshToken]);
 
-  const points = data?.points ?? [];
+  const points = data?.points ?? EMPTY_POINTS;
   const latest = data?.latest ?? null;
   const historical = data?.historical_comparison;
   const historicalByLiveTimestamp = useMemo(
@@ -444,7 +445,7 @@ export default function ShadRubikaDashboard() {
         <article className={"sr-kpi " + (priorWeekDelta !== null && Math.abs(priorWeekDelta) >= 20 ? "sr-kpi-attention" : "")}>
           <div className="sr-kpi-label">Change vs weekday reference {priorWeekDelta !== null && priorWeekDelta >= 0 ? <TrendingUp size={16} /> : <TrendingDown size={16} />}</div>
           <strong className="sr-kpi-value">{signedPct(priorWeekDelta)}</strong>
-          <span className="sr-kpi-hint">Absolute delta: {signedRaw(latest && latestReference ? latest.value - latestReference.value : null)}</span>
+          <span className="sr-kpi-hint">Absolute delta: {signedRaw(latest && latestReference ? (latest?.value ?? 0) - latestReference.value : null)}</span>
         </article>
       </div>
 
@@ -532,7 +533,7 @@ export default function ShadRubikaDashboard() {
             </div>
             {latest?.detection.alert ? (
               <div className={"sr-decision-note sr-decision-" + latest.detection.severity}>
-                <AlertTriangle size={16} /><div><strong>{latest.detection.severity === "critical" ? "Critical deviation" : "Deviation detected"}</strong><p>{latest.detection.agree} detector methods crossed thresholds; the configured policy requires {latest.detection.min_methods_agree}.</p></div>
+                <AlertTriangle size={16} /><div><strong>{latest.detection.severity === "critical" ? "Critical deviation" : "Deviation detected"}</strong><p>{latest?.detection.agree ?? 0} detector methods crossed thresholds; the configured policy requires {latest?.detection.min_methods_agree ?? 2}.</p></div>
               </div>
             ) : (
               <div className={"sr-decision-note " + (baselineReady ? "sr-decision-good" : "sr-decision-neutral")}>
