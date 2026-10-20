@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -307,3 +308,43 @@ def test_cmd_once_opens_endpoint_circuit_and_skips_queued_requests_when_grafana_
     assert request_count == 2
     assert len([row for row in events.rows if row[1] == "endpoint_circuit_open"]) == 1
     assert len([row for row in events.rows if row[1] == "collect_failed"]) >= 2
+
+
+def test_collector_heartbeat_is_atomic_valid_json_and_reports_cycle_counts(tmp_path):
+    from collector import runner
+
+    heartbeat_path = tmp_path / "collector_heartbeat.json"
+    config = {
+        "runtime": {
+            "heartbeat_path": str(heartbeat_path),
+            "heartbeat_interval_seconds": 10,
+        }
+    }
+    lock = threading.Lock()
+    state = {
+        "pid": 321,
+        "status": "degraded",
+        "phase": "waiting",
+        "cycle_count": 12,
+        "last_cycle_result": "partial",
+        "last_cycle_counts": {
+            "total": 40,
+            "collected": 38,
+            "failed": 2,
+            "new_points": 36,
+            "duplicates": 2,
+            "warnings": 0,
+            "duration_seconds": 4.75,
+        },
+    }
+
+    runner._publish_heartbeat(config, state, lock)
+
+    text = heartbeat_path.read_text(encoding="utf-8")
+    assert text.endswith("\\n")
+    payload = json.loads(text)
+    assert payload["schema_version"] == 1
+    assert payload["pid"] == 321
+    assert payload["last_cycle_result"] == "partial"
+    assert payload["last_cycle_counts"]["failed"] == 2
+    assert payload["last_heartbeat_utc"].endswith("Z")
