@@ -639,6 +639,7 @@ def cmd_once(with_retry: bool = True) -> dict[str, Any]:
     final_results: list[dict[str, Any]] = []
     display_ids: list[str] = []
     seen_series_ids: set[str] = set()
+    emitted_preflight_errors: set[tuple[str, str, str]] = set()
     start_clock = time.monotonic()
 
     try:
@@ -729,7 +730,10 @@ def cmd_once(with_retry: bool = True) -> dict[str, Any]:
                 message = f"Preflight failed at {preflight_stage} ({kind}): {exc}"
                 state = "INVALID QUERY" if preflight_stage == "query" else "FAILED"
                 progress.update(display_id, endpoint=str(series.get("endpoint") or "—"), state=state, detail=message)
-                _safe_emit(events, "error", "series_preflight_failed", message, series_id=sid, detail={"stage": preflight_stage, "kind": kind})
+                event_signature = (preflight_stage, str(exc), str(series.get("endpoint") or ""))
+                if event_signature not in emitted_preflight_errors:
+                    _safe_emit(events, "error", "series_preflight_failed", message, series_id=sid, detail={"stage": preflight_stage, "kind": kind})
+                    emitted_preflight_errors.add(event_signature)
                 final_results.append({"progress_id": display_id, "series_id": sid, "status": "failed", "final_state": state, "error": message, "attempts": 0, "last_result": None, "cycle_had_new_point": False})
 
         def collect_job(job: dict[str, Any]) -> dict[str, Any]:
@@ -860,7 +864,7 @@ def cmd_once(with_retry: bool = True) -> dict[str, Any]:
 
             if last_result is not None:
                 _record_cycle_duplicate_outcome(sid, last_result, cycle_had_new_point, events, _policy(cfg))
-            if last_error is not None and not cycle_had_new_point:
+            if last_error is not None and not cycle_had_new_point and final_state != "CIRCUIT OPEN":
                 _safe_emit(events, "error", "collect_failed", str(last_error), series_id=sid, detail={"kind": getattr(last_error, "kind", type(last_error).__name__), "attempts": attempts_made, "endpoint": endpoint_name})
             if cycle_had_new_point and last_error is not None:
                 final_state = "NEW"
@@ -908,7 +912,7 @@ def cmd_once(with_retry: bool = True) -> dict[str, Any]:
     )
     new_points = sum(1 for item in final_results if item.get("cycle_had_new_point"))
     duplicates = sum(1 for item in final_results if item.get("final_state") in {"DUPLICATE", "STALE/DUP"})
-    warnings = sum(1 for item in final_results if item.get("retry_exhausted") or (item.get("error") and item.get("cycle_had_new_point")))
+    warnings = sum(1 for item in final_results if item.get("retry_exhausted") or (item.get("error") and item.get("cycle_had_new_point")) or bool((item.get("last_result") or {}).get("value_conflict")))
     try:
         stats = base_bus.stats()
         ui.dim(f"Points bus · pending={stats['pending']:,} · total={stats['total']:,} · processed={stats['processed']:,}")
