@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 
@@ -95,6 +96,25 @@ def test_collector_status_reports_fresh_persisted_telemetry_and_no_fake_heartbea
 
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    heartbeat_file = tmp_path / "heartbeat.json"
+    heartbeat_file.write_text(json.dumps({
+        "schema_version": 1,
+        "pid": 12345,
+        "hostname": "test-host",
+        "status": "running",
+        "phase": "waiting",
+        "started_at_utc": now_utc,
+        "last_heartbeat_utc": now_utc,
+        "cycle_count": 4,
+        "enabled_series_count": 1,
+        "schedule_interval_seconds": 120,
+        "heartbeat_interval_seconds": 10,
+        "consecutive_failures": 0,
+        "last_cycle_started_utc": now_utc,
+        "last_cycle_finished_utc": now_utc,
+        "last_cycle_result": "success",
+        "last_error": None,
+    }), encoding="utf-8")
 
     with sqlite3.connect(points_db) as connection:
         connection.execute(
@@ -140,6 +160,7 @@ def test_collector_status_reports_fresh_persisted_telemetry_and_no_fake_heartbea
         "bus": {"sqlite_path": "data/bus/points.sqlite", "table": "points"},
         "events_store": {"sqlite_path": "data/events/collector_events.sqlite", "table": "collector_events"},
         "poll": {"interval_seconds": 120},
+        "runtime": {"heartbeat_path": "data/runtime/collector_heartbeat.json", "heartbeat_interval_seconds": 10},
         "series": [{
             "series_id": "SHAD_RUBIKA_TRAFFIC",
             "enabled": True,
@@ -154,6 +175,8 @@ def test_collector_status_reports_fresh_persisted_telemetry_and_no_fake_heartbea
             return points_db
         if relative == "data/events/collector_events.sqlite":
             return events_db
+        if relative == "data/runtime/collector_heartbeat.json":
+            return heartbeat_file
         raise AssertionError(f"Unexpected configured path: {relative}")
 
     monkeypatch.setattr(server, "_resolve", resolve)
@@ -168,4 +191,33 @@ def test_collector_status_reports_fresh_persisted_telemetry_and_no_fake_heartbea
     assert result["summary"]["points_processed"] == 1
     assert result["series"][0]["series_id"] == "SHAD_RUBIKA_TRAFFIC"
     assert result["series"][0]["status"] == "fresh"
-    assert result["process_heartbeat"] == {"available": False, "status": "not_instrumented"}
+    assert result["process_heartbeat"]["available"] is True
+    assert result["process_heartbeat"]["status"] == "running"
+    assert result["process_heartbeat"]["phase"] == "waiting"
+    assert result["process_heartbeat"]["pid"] == 12345
+    assert result["process_heartbeat"]["cycle_count"] == 4
+    assert "fresh process heartbeat" in result["state_explanation"]
+
+
+def test_collector_status_marks_old_process_heartbeat_stale(tmp_path, monkeypatch):
+    server = _load_dashboard_server()
+    now = datetime.now(timezone.utc)
+    heartbeat_file = tmp_path / "heartbeat.json"
+    old = (now - timedelta(minutes=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    heartbeat_file.write_text(json.dumps({
+        "status": "running", "phase": "collecting", "pid": 900,
+        "last_heartbeat_utc": old, "started_at_utc": old,
+        "cycle_count": 2, "heartbeat_interval_seconds": 10,
+    }), encoding="utf-8")
+    config = {
+        "runtime": {
+            "heartbeat_path": "data/runtime/collector_heartbeat.json",
+            "heartbeat_stale_after_seconds": 35,
+        }
+    }
+    monkeypatch.setattr(server, "load_config", lambda: config)
+    monkeypatch.setattr(server, "_resolve", lambda relative: heartbeat_file)
+    result = server._read_process_heartbeat(config, 120)
+    assert result["available"] is True
+    assert result["status"] == "stale"
+    assert result["age_seconds"] >= 170
