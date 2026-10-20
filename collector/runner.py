@@ -198,6 +198,15 @@ def _retry_delay_seconds(
     return min(max(0.0, float(max_seconds)), delay + random.uniform(0.0, jitter))
 
 
+def _is_retryable_grafana_error(exc: GrafanaClientError) -> bool:
+    """Never retry panel/config/auth 4xx responses as if they were transient outages."""
+    if exc.kind in {"config", "unauthorized"} or exc.status in (400, 401, 403, 404, 405, 422):
+        return False
+    if exc.status == 429 or (exc.status is not None and exc.status >= 500):
+        return True
+    return exc.kind in {"network", "timeout", "json"}
+
+
 def _endpoint_failure_policy(exc: GrafanaClientError) -> tuple[bool, bool, float | None]:
     """Return (counts_as_endpoint_failure, force_open, cooldown_override)."""
     if exc.kind == "unauthorized" or exc.status in (401, 403):
@@ -454,7 +463,7 @@ def _collect_series_once(
         payload = client.query(body)
     except GrafanaClientError as e:
         et = _event_kind_from_error(e)
-        events.emit(
+        _safe_emit(events, 
             "error",
             et,
             str(e),
@@ -481,14 +490,14 @@ def _collect_series_once(
             or ["value"],
         )
     except ExtractError as e:
-        events.emit("error", "extract_fail", str(e), series_id=series_id)
+        _safe_emit(events, "error", "extract_fail", str(e), series_id=series_id)
         raise
 
     norm = normalize_timestamp_ms(ts_raw, phase_sec=phase_sec)
     # Grid align: source often has fixed +10s. Console shows it; event only if large drift.
     snap_min = float(pol.get("snap_event_min_offset_sec", 15))
     if norm.snapped and norm.offset_sec >= snap_min:
-        events.emit(
+        _safe_emit(events, 
             "warn",
             "ts_snapped",
             f"timestamp snapped by {norm.offset_sec:.1f}s",
@@ -508,7 +517,7 @@ def _collect_series_once(
         signature = (norm.normalized_ms, stale_level)
         if _last_stale_signature.get(series_id) != signature:
             threshold = stale_err if stale_level == "error" else stale_warn
-            events.emit(
+            _safe_emit(events, 
                 stale_level,
                 "stale_data",
                 f"point lag {lag/60:.1f} min (>= {threshold/60:.0f} min)",
@@ -905,7 +914,7 @@ def cmd_loop() -> None:
 
     events = _events(cfg)
     if _policy(cfg).get("log_loop_lifecycle", True):
-        events.emit(
+        _safe_emit(events, 
             "info",
             "loop_start",
             (
@@ -1019,7 +1028,7 @@ def cmd_loop() -> None:
                     status="degraded" if consecutive_fail >= fail_warn else "running",
                 )
                 if consecutive_fail >= fail_warn:
-                    events.emit(
+                    _safe_emit(events, 
                         "error",
                         "consecutive_fail",
                         f"{consecutive_fail} consecutive failed cycles",
@@ -1036,7 +1045,7 @@ def cmd_loop() -> None:
                     status="degraded" if consecutive_fail >= fail_warn else "running",
                 )
                 ui.error(f"cycle error: {exc}")
-                events.emit("error", "cycle_error", str(exc))
+                _safe_emit(events, "error", "cycle_error", str(exc))
                 logger.exception("cycle error")
 
             finished_utc = _utc_stamp()
@@ -1056,7 +1065,7 @@ def cmd_loop() -> None:
             ui.sleep_with_countdown(sleep_for, label="Next collect in")
     except KeyboardInterrupt:
         if _policy(cfg).get("log_loop_lifecycle", True):
-            events.emit("info", "loop_stop", "stopped by user (Ctrl+C)")
+            _safe_emit(events, "info", "loop_stop", "stopped by user (Ctrl+C)")
         ui.warn("Loop stopped by user")
     finally:
         heartbeat_stop.set()
