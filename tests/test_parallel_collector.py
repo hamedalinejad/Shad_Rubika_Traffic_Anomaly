@@ -119,6 +119,21 @@ def test_authentication_failure_opens_endpoint_circuit_immediately():
     assert breaker.allow_request()[0] is False
 
 
+def test_late_success_does_not_close_an_open_endpoint_circuit():
+    breaker = EndpointCircuitBreaker(
+        failure_threshold=1,
+        cooldown_seconds=10,
+        max_cooldown_seconds=20,
+    )
+    assert breaker.record_failure("Grafana unavailable") is True
+    # A request that was already in flight can return after another worker
+    # opened the circuit. That late success must not reopen the request flood.
+    breaker.record_success()
+    snapshot = breaker.snapshot()
+    assert snapshot["state"] == "open"
+    assert breaker.allow_request()[0] is False
+
+
 class RecordingEvents:
     def __init__(self):
         self.rows = []
