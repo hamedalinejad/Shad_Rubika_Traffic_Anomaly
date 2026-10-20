@@ -540,10 +540,16 @@ def _collect_series_once(
         original_timestamp_ms=norm.original_ms if norm.snapped else None,
         snapped=norm.snapped,
     )
-    inserted = bus.publish(point)
+    detailed_publish = getattr(bus, "publish_detailed", None)
+    value_conflict = False
+    stored_value = None
+    if callable(detailed_publish):
+        inserted, value_conflict, stored_value = detailed_publish(point)
+    else:
+        inserted = bus.publish(point)
 
     if inserted:
-        # success path: NO point_collected event (console + app.log only)
+        # Success path: no per-point event spam; progress UI and app.log show the write.
         logger.info(
             "collect %s ts=%s value=%s lag=%.0fs",
             series_id,
@@ -551,12 +557,28 @@ def _collect_series_once(
             point.value,
             lag,
         )
+    elif value_conflict:
+        _safe_emit(
+            events,
+            "warn",
+            "duplicate_timestamp_value_conflict",
+            "A point with the same series_id/timestamp_ms already exists with a different value; the stored value was retained.",
+            series_id=series_id,
+            detail={
+                "timestamp_ms": point.timestamp_ms,
+                "incoming_value": point.value,
+                "stored_value": stored_value,
+                "lag_seconds": lag,
+            },
+        )
 
     return client, {
         "series_id": series_id,
         "timestamp_ms": point.timestamp_ms,
         "value": point.value,
         "inserted": inserted,
+        "value_conflict": value_conflict,
+        "stored_value": stored_value,
         "snapped": point.snapped,
         "offset_sec": norm.offset_sec,
         "lag_seconds": lag,
