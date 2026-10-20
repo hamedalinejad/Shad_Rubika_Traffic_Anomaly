@@ -522,7 +522,7 @@ export default function ShadRubikaDashboard() {
             <div className="sr-assessment-number"><span>Observed traffic</span><strong>{rawNumber(latest?.value)}</strong><small>{formatWhen(latest?.datetime_iran)}</small></div>
             <div className="sr-delta-callout">
               <div className="sr-delta-icon">{priorWeekDelta !== null && priorWeekDelta < 0 ? <TrendingDown size={18} /> : <TrendingUp size={18} />}</div>
-              <div><span>vs last matching weekday</span><strong>{signedPct(priorWeekDelta)}</strong><small>{latestReference ? rawNumber(latest.value - latestReference.value) + " raw units" : "Historical reference unavailable"}</small></div>
+              <div><span>vs last matching weekday</span><strong>{signedPct(priorWeekDelta)}</strong><small>{latest && latestReference ? rawNumber(latest.value - latestReference.value) + " raw units" : "Historical reference unavailable"}</small></div>
             </div>
             <div className="sr-assessment-divider" />
             <div className="sr-assessment-facts">
