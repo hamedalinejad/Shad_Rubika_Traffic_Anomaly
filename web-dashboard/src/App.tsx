@@ -10,6 +10,7 @@ import {
   FileText,
   LayoutDashboard,
   RefreshCw,
+  Radio,
   Search,
   Server,
   Settings,
@@ -29,10 +30,11 @@ import {
 } from "recharts";
 import { errorMessage, fetchJson, isAbortError } from "./api/client";
 import ShadRubikaDashboard from "./ShadRubikaDashboard";
+import CollectorStatusPage from "./CollectorStatusPage";
 import "./App.css";
 
 type EventStatus = "Critical" | "Warning" | "Info";
-type NavId = "overview" | "shad-rubika" | "reports" | "logs" | "core" | "settings";
+type NavId = "overview" | "shad-rubika" | "collector" | "reports" | "logs" | "core" | "settings";
 
 interface TrafficEvent {
   id: string;
@@ -133,14 +135,32 @@ const EVENT_LIMIT = 80;
 const POINT_LIMIT = 120;
 const FILTERS: FilterValue[] = ["All", "Critical", "Warning", "Info"];
 
-const NAV: { id: NavId; label: string; icon: typeof LayoutDashboard }[] = [
-  { id: "overview", label: "Overview", icon: LayoutDashboard },
-  { id: "shad-rubika", label: "Shad + Rubika Traffic", icon: Activity },
-  { id: "reports", label: "Reports", icon: FileText },
-  { id: "logs", label: "Logs", icon: Activity },
-  { id: "core", label: "Core", icon: ShieldAlert },
-  { id: "settings", label: "Settings", icon: Settings },
+const NAV_GROUPS: { label: string; items: { id: NavId; label: string; icon: typeof LayoutDashboard }[] }[] = [
+  {
+    label: "WORKSPACE",
+    items: [
+      { id: "overview", label: "Overview", icon: LayoutDashboard },
+      { id: "shad-rubika", label: "SHAD + RUBIKA", icon: Activity },
+      { id: "collector", label: "Collector live", icon: Radio },
+    ],
+  },
+  {
+    label: "OPERATIONS",
+    items: [
+      { id: "logs", label: "Event log", icon: Bell },
+      { id: "core", label: "Core alerts", icon: ShieldAlert },
+    ],
+  },
+  {
+    label: "REPORTING & SYSTEM",
+    items: [
+      { id: "reports", label: "Reports & exports", icon: FileText },
+      { id: "settings", label: "System health", icon: Settings },
+    ],
+  },
 ];
+
+const NAV = NAV_GROUPS.flatMap((group) => group.items);
 
 function normalizeStatus(value: unknown): EventStatus {
   const status = String(value ?? "").toLowerCase();
@@ -406,22 +426,30 @@ function App() {
           </div>
         </div>
 
-        <nav className="side-nav">
-          {NAV.map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                className={nav === item.id ? "active" : ""}
-                onClick={() => setNav(item.id)}
-              >
-                <Icon size={18} />
-                <span>{item.label}</span>
-                <span className="nav-chevron" aria-hidden="true">›</span>
-              </button>
-            );
-          })}
+        <nav className="side-nav" aria-label="Main navigation">
+          {NAV_GROUPS.map((group) => (
+            <div className="side-nav-group" key={group.label}>
+              <span className="side-nav-label">{group.label}</span>
+              <div className="side-nav-items">
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={nav === item.id ? "active" : ""}
+                      onClick={() => setNav(item.id)}
+                      aria-current={nav === item.id ? "page" : undefined}
+                    >
+                      <Icon size={17} strokeWidth={nav === item.id ? 2.3 : 1.8} />
+                      <span>{item.label}</span>
+                      <span className="nav-chevron" aria-hidden="true">›</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
         </nav>
 
         <div className="sidebar-foot">
@@ -441,7 +469,7 @@ function App() {
                 : NAV.find((n) => n.id === nav)?.label}
             </h1>
             <p className="subtitle">
-              Manager view · live collector data · expandable modules
+              {nav === "collector" ? "Operational telemetry · live freshness · queue diagnostics" : nav === "shad-rubika" ? "Live traffic · historical weekday comparison · detector context" : "Operations workspace · live data · read-only monitoring"}
             </p>
           </div>
           <div className="top-actions">
@@ -468,6 +496,8 @@ function App() {
 
         {nav === "shad-rubika" ? (
           <ShadRubikaDashboard />
+        ) : nav === "collector" ? (
+          <CollectorStatusPage />
         ) : nav === "reports" ? (
           <section className="module-page">
             <div className="module-heading">
@@ -749,9 +779,7 @@ function App() {
             <div className="module-notice">
               <InfoIcon />
               <p>
-                Database reachability is not proof that the Collector or future Core
-                worker is healthy. Dedicated process heartbeats and last-success metrics
-                are part of the implementation roadmap.
+                The Collector Live page shows actual point freshness and persisted event telemetry. The current collector does not publish an OS-process heartbeat, so the dashboard does not claim PID-level process liveness.
               </p>
             </div>
           </section>
