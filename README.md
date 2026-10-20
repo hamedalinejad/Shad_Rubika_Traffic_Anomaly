@@ -164,3 +164,16 @@ python -m unittest discover -s history_collector\\tests -v
 ```
 
 See [`history_collector/README.md`](history_collector/README.md) and edit [`history_collector/config.json`](history_collector/config.json) before collecting.
+
+
+## Live collector heartbeat and operations monitor
+
+The `collector loop` publishes a small atomic heartbeat to `data/runtime/collector_heartbeat.json` (configurable with `runtime.heartbeat_path` in `config/collector.json`). While the loop runs, the heartbeat reports PID, host, phase, cycle count, last cycle result, consecutive failures, and last heartbeat timestamp. The web dashboard reads this file through its read-only `/api/collector/status` endpoint and classifies an overdue heartbeat as stale. Source-data freshness and process liveness are displayed separately; recent SQLite writes alone are not treated as proof that the process is still running.
+
+Start the long-running loop with:
+
+```powershell
+python run_collector.py loop
+```
+
+The dashboard polls the status endpoint while the Collector Live page is open. The heartbeat file is runtime telemetry and is ignored by Git.
