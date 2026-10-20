@@ -44,6 +44,7 @@ logger = setup_logger("collector")
 _duplicate_streak: dict[str, int] = {}
 _last_point_ts: dict[str, int] = {}
 _last_stale_signature: dict[str, tuple[int, str]] = {}
+_last_value_conflict_signature = {}
 
 HEARTBEAT_SCHEMA_VERSION = 1
 
@@ -561,19 +562,24 @@ def _collect_series_once(
             lag,
         )
     elif value_conflict:
-        _safe_emit(
-            events,
-            "warn",
-            "duplicate_timestamp_value_conflict",
-            "A point with the same series_id/timestamp_ms already exists with a different value; the stored value was retained.",
-            series_id=series_id,
-            detail={
-                "timestamp_ms": point.timestamp_ms,
-                "incoming_value": point.value,
-                "stored_value": stored_value,
-                "lag_seconds": lag,
-            },
-        )
+        signature = (point.timestamp_ms, int(point.value), int(stored_value))
+        if _last_value_conflict_signature.get(series_id) != signature:
+            _safe_emit(
+                events,
+                "warn",
+                "duplicate_timestamp_value_conflict",
+                "Same timestamp received with a different value; first stored value was retained.",
+                series_id=series_id,
+                detail={
+                    "timestamp_ms": point.timestamp_ms,
+                    "incoming_value": point.value,
+                    "stored_value": stored_value,
+                    "lag_seconds": lag,
+                },
+            )
+            _last_value_conflict_signature[series_id] = signature
+    else:
+        _last_value_conflict_signature.pop(series_id, None)
 
     return client, {
         "series_id": series_id,
