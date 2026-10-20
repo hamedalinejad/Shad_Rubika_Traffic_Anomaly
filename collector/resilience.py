@@ -28,31 +28,51 @@ class EndpointCircuitBreaker:
         self._opened_until = 0.0
         self._probe_in_flight = False
         self._last_reason: str | None = None
+        # Incremented whenever a circuit opens; it invalidates permits from
+        # requests that were already in flight before the outage was detected.
+        self._generation = 0
 
-    def allow_request(self) -> tuple[bool, str | None, float]:
-        """Return whether a request may be sent and why it was refused, if so."""
+    def acquire_permit(self) -> tuple[bool, str | None, float, tuple[int, bool] | None]:
+        """Authorize a request and return its generation-bound completion permit.
+
+        The permit is (generation, is_half_open_probe). Late completions from
+        an older generation cannot close or re-open a newer circuit state.
+        """
         now = time.monotonic()
         with self._lock:
             if self._state == "closed":
-                return True, None, 0.0
+                return True, None, 0.0, (self._generation, False)
             if self._state == "open":
                 remaining = self._opened_until - now
                 if remaining > 0:
-                    return False, self._last_reason or "circuit open", remaining
+                    return False, self._last_reason or "circuit open", remaining, None
                 self._state = "half_open"
                 self._probe_in_flight = False
             if self._state == "half_open":
                 if self._probe_in_flight:
-                    return False, "half-open probe already in flight", 0.0
+                    return False, "half-open probe already in flight", 0.0, None
                 self._probe_in_flight = True
-                return True, None, 0.0
-            return False, "unknown circuit state", 0.0
+                return True, None, 0.0, (self._generation, True)
+            return False, "unknown circuit state", 0.0, None
 
-    def record_success(self) -> None:
+    def allow_request(self) -> tuple[bool, str | None, float]:
+        """Backward-compatible admission check for callers that need no permit."""
+        allowed, reason, remaining, _permit = self.acquire_permit()
+        return allowed, reason, remaining
+
+    def record_success(self, permit: tuple[int, bool] | None = None) -> None:
         with self._lock:
-            # A request that started before the circuit opened may complete late.
-            # It must not close an already-open circuit and re-enable a flood of
-            # requests while other workers are still observing an outage.
+            if permit is not None:
+                generation, is_probe = permit
+                if generation != self._generation:
+                    return
+                # A half-open probe is the only request allowed to prove recovery.
+                # A non-probe request must not close a circuit after it transitions.
+                if self._state == "half_open" and not is_probe:
+                    return
+                if is_probe and self._state != "half_open":
+                    return
+            # Legacy/manual calls cannot close an open circuit either.
             if self._state == "open":
                 return
             self._state = "closed"
@@ -68,10 +88,19 @@ class EndpointCircuitBreaker:
         *,
         force_open: bool = False,
         cooldown_override_seconds: float | None = None,
+        permit: tuple[int, bool] | None = None,
     ) -> bool:
         """Record a failed request; return True only when this call opens the circuit."""
         now = time.monotonic()
         with self._lock:
+            if permit is not None:
+                generation, is_probe = permit
+                if generation != self._generation:
+                    return False
+                if self._state == "half_open" and not is_probe:
+                    return False
+                if is_probe and self._state != "half_open":
+                    return False
             was_open = self._state == "open"
             self._failures += 1
             self._last_reason = str(reason)[:400]
@@ -88,6 +117,7 @@ class EndpointCircuitBreaker:
                 )
                 self._opened_until = now + min(self.max_cooldown, cooldown)
                 self._state = "open"
+                self._generation += 1
                 self._probe_in_flight = False
                 return not was_open
             return False
