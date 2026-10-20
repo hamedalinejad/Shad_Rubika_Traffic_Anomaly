@@ -134,6 +134,29 @@ def test_late_success_does_not_close_an_open_endpoint_circuit():
     assert breaker.allow_request()[0] is False
 
 
+def test_old_generation_success_cannot_close_half_open_recovery_probe():
+    breaker = EndpointCircuitBreaker(
+        failure_threshold=1,
+        cooldown_seconds=1,
+        max_cooldown_seconds=2,
+    )
+    allowed, _reason, _remaining, old_permit = breaker.acquire_permit()
+    assert allowed and old_permit is not None
+    assert breaker.record_failure("Grafana unavailable", permit=old_permit) is True
+
+    # Simulate an in-flight request outliving the cooldown. Its old success
+    # must not impersonate the newly admitted half-open recovery probe.
+    time.sleep(1.05)
+    allowed, _reason, _remaining, probe_permit = breaker.acquire_permit()
+    assert allowed and probe_permit is not None and probe_permit[1] is True
+    breaker.record_success(permit=old_permit)
+    assert breaker.snapshot()["state"] == "half_open"
+    assert breaker.allow_request()[0] is False
+
+    breaker.record_success(permit=probe_permit)
+    assert breaker.snapshot()["state"] == "closed"
+
+
 class RecordingEvents:
     def __init__(self):
         self.rows = []
