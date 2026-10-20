@@ -232,15 +232,17 @@ def _record_endpoint_circuit_failure(
     error: GrafanaClientError,
     events: EventStore,
     series_id: str,
+    permit: tuple[int, bool] | None = None,
 ) -> None:
     counts, force_open, cooldown = _endpoint_failure_policy(error, circuit)
     if not counts:
-        circuit.record_success()
+        circuit.record_success(permit=permit)
         return
     opened = circuit.record_failure(
         str(error),
         force_open=force_open,
         cooldown_override_seconds=cooldown,
+        permit=permit,
     )
     if opened:
         snapshot = circuit.snapshot()
@@ -766,7 +768,7 @@ def cmd_once(with_retry: bool = True) -> dict[str, Any]:
                 attempt_error: Exception | None = None
                 circuit_denied: tuple[str | None, float] | None = None
                 try:
-                    allowed, reason, remaining = circuit.allow_request()
+                    allowed, reason, remaining, permit = circuit.acquire_permit()
                     if not allowed:
                         circuit_denied = (reason, remaining)
                     else:
@@ -776,18 +778,20 @@ def cmd_once(with_retry: bool = True) -> dict[str, Any]:
                                 cfg, client, base_bus, events, job["series"], phase_sec,
                                 query_body=job["query_body"], bus_override=job["bus"],
                             )
-                            circuit.record_success()
+                            circuit.record_success(permit=permit)
                         except GrafanaClientError as exc:
                             attempt_error = exc
-                            _record_endpoint_circuit_failure(circuit, endpoint_name, endpoint_url, exc, events, sid)
+                            _record_endpoint_circuit_failure(
+                                circuit, endpoint_name, endpoint_url, exc, events, sid, permit=permit
+                            )
                         except ExtractError as exc:
                             # A valid HTTP response with a panel-specific parse problem is not a Grafana outage.
-                            circuit.record_success()
+                            circuit.record_success(permit=permit)
                             attempt_error = exc
                         except sqlite3.OperationalError as exc:
                             # The HTTP query already reached Grafana; a local SQLite lock
                             # must not contribute to the endpoint outage circuit.
-                            circuit.record_success()
+                            circuit.record_success(permit=permit)
                             attempt_error = exc
                         except Exception as exc:
                             attempt_error = exc
