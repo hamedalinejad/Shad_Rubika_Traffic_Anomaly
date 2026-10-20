@@ -32,16 +32,40 @@ def test_point_bus_parallel_duplicate_writes_insert_exactly_once(tmp_path):
 
 def test_point_bus_does_not_hide_non_duplicate_integrity_errors(tmp_path):
     bus = PointBus(tmp_path / "points.sqlite")
+    existing = TrafficPoint(
+        series_id="INVALID",
+        timestamp_ms=1_783_197_070_000,
+        value=100,
+    )
+    assert bus.publish(existing) is True
+
+    # Same key already exists, but this failure is NOT a UNIQUE conflict; do not
+    # hide the NOT NULL violation behind the duplicate check.
+    class InvalidPoint:
+        series_id = "INVALID"
+        timestamp_ms = 1_783_197_070_000
+        value = None
+        source = "test"
+        collected_at_utc = "2026-01-01T00:00:00Z"
+
     with pytest.raises(Exception):
-        # The schema requires an integer-like TrafficPoint value; supply an invalid
-        # object without constructing TrafficPoint to exercise the persistence boundary.
-        class InvalidPoint:
-            series_id = "INVALID"
-            timestamp_ms = 1_783_197_070_000
-            value = None
-            source = "test"
-            collected_at_utc = "2026-01-01T00:00:00Z"
         bus.publish(InvalidPoint())  # type: ignore[arg-type]
+
+
+def test_point_bus_detects_conflicting_values_for_duplicate_timestamp(tmp_path):
+    bus = PointBus(tmp_path / "points.sqlite")
+    first = TrafficPoint("CONFLICT_TEST", 1_783_197_070_000, 100)
+    second = TrafficPoint("CONFLICT_TEST", 1_783_197_070_000, 101)
+
+    assert bus.publish(first) is True
+    inserted, conflict, stored_value = bus.publish_detailed(second)
+
+    assert inserted is False
+    assert conflict is True
+    assert stored_value == 100
+    rows = [row for row in bus.recent(10) if row["series_id"] == "CONFLICT_TEST"]
+    assert len(rows) == 1
+    assert rows[0]["value"] == 100
 
 
 def test_event_store_parallel_emits_are_serialized_and_preserved(tmp_path):
