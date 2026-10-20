@@ -43,3 +43,6 @@ data/core/*.sqlite-*
 # Runtime output from the standalone history collector (keep directory only)
 raw_collector/*
 !raw_collector/.gitkeep
+
+# Collector loop heartbeat is runtime telemetry, not source data
+data/runtime/*.json
