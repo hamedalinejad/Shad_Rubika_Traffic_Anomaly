@@ -955,60 +955,80 @@ def _load_historical_records() -> dict:
 
 
 def _historical_weekday_comparison(live_points: list[dict]) -> dict:
-    """Return the most recent earlier same-weekday day, aligned to 2-minute slots."""
+    """Align each live point to the latest older historical point on the same weekday/2-minute slot."""
+    from bisect import bisect_left
+
     loaded = _load_historical_records()
     public = {key: value for key, value in loaded.items() if key != "records"}
     if not loaded.get("available"):
         return public | {
             "reference_date": None, "reference_weekday": None,
-            "matching_points": 0, "points": [],
+            "matching_points": 0, "points": [], "reference_dates": [],
             "message": loaded.get("error") or "Historical comparison is unavailable.",
         }
 
     records = loaded["records"]
-    if live_points:
-        latest_live = datetime.fromtimestamp(int(live_points[-1]["timestamp_ms"]) / 1000.0, tz=IRAN)
-        target_date = latest_live.date()
-        target_weekday = latest_live.weekday()
-    else:
-        latest_live = datetime.now(IRAN)
-        target_date = latest_live.date()
-        target_weekday = latest_live.weekday()
+    records_by_key = {}
+    for record in records:
+        key = (record["weekday_index_python"], record["slot_index"])
+        records_by_key.setdefault(key, []).append(record)
 
-    candidates = [
-        record["date"] for record in records
-        if record["weekday_index_python"] == target_weekday
-        and datetime.strptime(record["date"], "%Y-%m-%d").date() < target_date
-    ]
-    if not candidates:
-        weekday = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")[target_weekday]
-        return public | {
-            "reference_date": None, "reference_weekday": weekday,
-            "matching_points": 0, "points": [],
-            "message": f"No historical {weekday} exists before {target_date.isoformat()}.",
-        }
+    for values in records_by_key.values():
+        values.sort(key=lambda record: record["date"])
 
-    reference_date = max(candidates)
-    selected = [record for record in records if record["date"] == reference_date]
-    # Dedupe by slot to tolerate duplicate or slightly phase-shifted raw points.
-    by_slot = {}
-    for record in selected:
-        by_slot[record["slot_index"]] = record
-    comparison_points = sorted(by_slot.values(), key=lambda record: record["slot_index"])
-    live_slots = {
-        int(point.get("slot_index", 0))
-        for point in live_points
-        if point.get("slot_index") is not None
-    }
-    matched = sum(1 for point in comparison_points if not live_slots or point["slot_index"] in live_slots)
-    weekday = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")[target_weekday]
+    aligned = []
+    reference_dates = set()
+    latest_reference = None
+    latest_live_ts = int(live_points[-1]["timestamp_ms"]) if live_points else None
+    weekday_names = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+    for point in live_points:
+        try:
+            live_ts = int(point["timestamp_ms"])
+            live_dt = datetime.fromtimestamp(live_ts / 1000.0, tz=IRAN)
+            slot = int(point.get("slot_index", (live_dt.hour * 60 + live_dt.minute) // 2))
+            key = (live_dt.weekday(), slot)
+            candidates = records_by_key.get(key, [])
+            candidate_dates = [record["date"] for record in candidates]
+            # Strictly prior calendar date: do not compare a live sample against
+            # the same day's historical copy if the Parquet includes overlapping dates.
+            candidate_index = bisect_left(candidate_dates, live_dt.strftime("%Y-%m-%d")) - 1
+            if candidate_index < 0:
+                continue
+            reference = candidates[candidate_index]
+            aligned.append({
+                "live_timestamp_ms": live_ts,
+                "live_label_iran": live_dt.strftime("%H:%M"),
+                "live_datetime_iran": live_dt.strftime("%Y-%m-%d %H:%M:%S"),
+                "live_slot_index": slot,
+                "value": reference["value"],
+                "reference_timestamp_ms": reference["timestamp_ms"],
+                "reference_date": reference["date"],
+                "reference_time": reference["time"],
+                "reference_datetime_iran": reference["datetime_iran"],
+            })
+            reference_dates.add(reference["date"])
+            if latest_live_ts == live_ts:
+                latest_reference = reference
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+            continue
+
+    latest_live_dt = (
+        datetime.fromtimestamp(latest_live_ts / 1000.0, tz=IRAN)
+        if latest_live_ts is not None else datetime.now(IRAN)
+    )
+    latest_weekday = weekday_names[latest_live_dt.weekday()]
     return public | {
-        "reference_date": reference_date,
-        "reference_weekday": weekday,
-        "matching_points": matched,
-        "points": comparison_points,
+        "reference_date": latest_reference["date"] if latest_reference else None,
+        "reference_weekday": latest_weekday,
+        "matching_points": len(aligned),
+        "points": aligned,
+        "reference_dates": sorted(reference_dates),
         "message": (
-            f"Reference is the most recent earlier {weekday}, aligned by the same 2-minute local-time slot."
+            "Each live point is aligned to the latest historical value on the same weekday and 2-minute Iran-local slot, "
+            "strictly before that point's local date."
+        ) if aligned else (
+            f"No historical {latest_weekday} samples matched the live time slots before {latest_live_dt.date().isoformat()}."
         ),
     }
 
