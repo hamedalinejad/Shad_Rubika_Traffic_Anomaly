@@ -4,8 +4,14 @@ Collector runner — multi-endpoint, meaningful events only, auto-rebuild, resil
 
 from __future__ import annotations
 
+import json
+import os
+import socket
+import tempfile
+import threading
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from collector.bus import PointBus
@@ -25,7 +31,7 @@ from collector.time_normalize import normalize_timestamp_ms
 from collector import ui
 from collector.time_display import fmt_iran, now_pair
 from collector.schedule import SeriesSchedule, seconds_until_next_collect, describe_next_collect, iran_now
-from src.utils import setup_logger
+from src.utils import ROOT_DIR, setup_logger
 
 logger = setup_logger("collector")
 
@@ -33,6 +39,85 @@ logger = setup_logger("collector")
 _duplicate_streak: dict[str, int] = {}
 _last_point_ts: dict[str, int] = {}
 _last_stale_signature: dict[str, tuple[int, str]] = {}
+
+HEARTBEAT_SCHEMA_VERSION = 1
+
+
+def _heartbeat_file_path(cfg: dict[str, Any]) -> Path:
+    runtime = cfg.get("runtime") or {}
+    configured = runtime.get("heartbeat_path") or "data/runtime/collector_heartbeat.json"
+    path = Path(str(configured)).expanduser()
+    return path if path.is_absolute() else (ROOT_DIR / path).resolve()
+
+
+def _utc_stamp() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _update_heartbeat_state(
+    state: dict[str, Any],
+    lock: threading.Lock,
+    **changes: Any,
+) -> None:
+    with lock:
+        state.update(changes)
+
+
+def _publish_heartbeat(
+    cfg: dict[str, Any],
+    state: dict[str, Any],
+    lock: threading.Lock,
+) -> None:
+    """Atomically publish real process/cycle state; telemetry failure never stops collection."""
+    path = _heartbeat_file_path(cfg)
+    with lock:
+        payload = dict(state)
+    payload["schema_version"] = HEARTBEAT_SCHEMA_VERSION
+    payload["last_heartbeat_utc"] = _utc_stamp()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="",
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            dir=str(path.parent),
+            delete=False,
+        ) as handle:
+            temporary_path = Path(handle.name)
+            json.dump(payload, handle, ensure_ascii=False, indent=2, sort_keys=True)
+            handle.write("\\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_path, path)
+        temporary_path = None
+    finally:
+        if temporary_path is not None:
+            try:
+                temporary_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _heartbeat_worker(
+    stop_event: threading.Event,
+    interval_seconds: float,
+    cfg: dict[str, Any],
+    state: dict[str, Any],
+    lock: threading.Lock,
+) -> None:
+    """Refresh heartbeat while the loop is waiting between collection cycles."""
+    while not stop_event.wait(max(1.0, interval_seconds)):
+        try:
+            _publish_heartbeat(cfg, state, lock)
+        except Exception:
+            # A status file must never crash or interrupt the data collector.
+            logger.exception("Could not publish collector process heartbeat")
+
+
+
 
 
 def _enabled_series(cfg: dict[str, Any]) -> list[dict[str, Any]]:
@@ -554,16 +639,89 @@ def cmd_loop() -> None:
         ui.info(f"Aligning to grid — first collect at {describe_next_collect(sched)}")
         ui.sleep_with_countdown(wait0, label="Align to grid")
 
+    runtime_cfg = cfg.get("runtime") or {}
+    try:
+        heartbeat_interval = max(1, int(runtime_cfg.get("heartbeat_interval_seconds") or 10))
+    except (TypeError, ValueError):
+        heartbeat_interval = 10
+
+    started_utc = _utc_stamp()
+    heartbeat_state: dict[str, Any] = {
+        "pid": os.getpid(),
+        "hostname": socket.gethostname(),
+        "status": "starting",
+        "phase": "aligning",
+        "started_at_utc": started_utc,
+        "stopped_at_utc": None,
+        "cycle_count": 0,
+        "enabled_series_count": len(series_list),
+        "schedule_interval_seconds": int((cfg.get("poll") or {}).get("interval_seconds") or 120),
+        "heartbeat_interval_seconds": heartbeat_interval,
+        "consecutive_failures": 0,
+        "last_cycle_started_utc": None,
+        "last_cycle_finished_utc": None,
+        "last_cycle_result": None,
+        "last_error": None,
+        "next_collect_at_iran": describe_next_collect(sched),
+    }
+    heartbeat_lock = threading.Lock()
+    heartbeat_stop = threading.Event()
+    try:
+        _publish_heartbeat(cfg, heartbeat_state, heartbeat_lock)
+    except Exception:
+        logger.exception("Could not create initial collector heartbeat")
+    heartbeat_thread = threading.Thread(
+        target=_heartbeat_worker,
+        args=(heartbeat_stop, heartbeat_interval, cfg, heartbeat_state, heartbeat_lock),
+        name="collector-heartbeat",
+        daemon=True,
+    )
+    heartbeat_thread.start()
+
+    # Optional: wait for first aligned slot before first collect. Heartbeat remains
+    # fresh during this wait so the dashboard can distinguish waiting from stopped.
+    wait0 = seconds_until_next_collect(sched)
+    if wait0 > 2:
+        ui.info(f"Aligning to grid — first collect at {describe_next_collect(sched)}")
+        ui.sleep_with_countdown(wait0, label="Align to grid")
+
     consecutive_fail = 0
     try:
         while True:
             utc_s, iran_s = now_pair()
+            cycle_started = _utc_stamp()
+            with heartbeat_lock:
+                heartbeat_state["cycle_count"] += 1
+                heartbeat_state["status"] = "running"
+                heartbeat_state["phase"] = "collecting"
+                heartbeat_state["last_cycle_started_utc"] = cycle_started
+                heartbeat_state["last_error"] = None
+                heartbeat_state["next_collect_at_iran"] = describe_next_collect(sched)
+            try:
+                _publish_heartbeat(cfg, heartbeat_state, heartbeat_lock)
+            except Exception:
+                logger.exception("Could not publish collector cycle-start heartbeat")
+
             ui.rule(f"cycle  {utc_s}  |  {iran_s}")
             try:
                 cmd_once(with_retry=True)
                 consecutive_fail = 0
-            except SystemExit:
+                _update_heartbeat_state(
+                    heartbeat_state, heartbeat_lock,
+                    last_cycle_result="success",
+                    consecutive_failures=0,
+                    last_error=None,
+                    status="running",
+                )
+            except SystemExit as exc:
                 consecutive_fail += 1
+                _update_heartbeat_state(
+                    heartbeat_state, heartbeat_lock,
+                    last_cycle_result="failed",
+                    consecutive_failures=consecutive_fail,
+                    last_error=f"Collection cycle exited with code {exc.code}"[:400],
+                    status="degraded" if consecutive_fail >= fail_warn else "running",
+                )
                 if consecutive_fail >= fail_warn:
                     events.emit(
                         "error",
@@ -572,11 +730,30 @@ def cmd_loop() -> None:
                         detail={"count": consecutive_fail},
                     )
                     ui.error(f"consecutive failures: {consecutive_fail}")
-            except Exception as e:
+            except Exception as exc:
                 consecutive_fail += 1
-                ui.error(f"cycle error: {e}")
-                events.emit("error", "cycle_error", str(e))
+                _update_heartbeat_state(
+                    heartbeat_state, heartbeat_lock,
+                    last_cycle_result="failed",
+                    consecutive_failures=consecutive_fail,
+                    last_error=f"{type(exc).__name__}: {exc}"[:400],
+                    status="degraded" if consecutive_fail >= fail_warn else "running",
+                )
+                ui.error(f"cycle error: {exc}")
+                events.emit("error", "cycle_error", str(exc))
                 logger.exception("cycle error")
+
+            finished_utc = _utc_stamp()
+            _update_heartbeat_state(
+                heartbeat_state, heartbeat_lock,
+                phase="waiting",
+                last_cycle_finished_utc=finished_utc,
+                next_collect_at_iran=describe_next_collect(sched),
+            )
+            try:
+                _publish_heartbeat(cfg, heartbeat_state, heartbeat_lock)
+            except Exception:
+                logger.exception("Could not publish collector cycle-end heartbeat")
 
             sleep_for = seconds_until_next_collect(sched)
             ui.dim(f"Next aligned collect: {describe_next_collect(sched)}")
@@ -585,6 +762,20 @@ def cmd_loop() -> None:
         if _policy(cfg).get("log_loop_lifecycle", True):
             events.emit("info", "loop_stop", "stopped by user (Ctrl+C)")
         ui.warn("Loop stopped by user")
+    finally:
+        heartbeat_stop.set()
+        heartbeat_thread.join(timeout=2.0)
+        _update_heartbeat_state(
+            heartbeat_state, heartbeat_lock,
+            status="stopped",
+            phase="stopped",
+            stopped_at_utc=_utc_stamp(),
+            next_collect_at_iran=None,
+        )
+        try:
+            _publish_heartbeat(cfg, heartbeat_state, heartbeat_lock)
+        except Exception:
+            logger.exception("Could not publish final collector heartbeat")
 
 
 def cmd_recent(n: int = 15) -> None:
