@@ -1198,7 +1198,7 @@ def _collector_status_payload() -> dict:
                     event_store["latest_event_utc"] = str(rows[0]["created_at_utc"] or "")
                 cutoff = (datetime.now(timezone.utc) - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
                 event_store["error_count_15m"] = int(connection.execute(
-                    f'SELECT COUNT(*) FROM "{events_table}" WHERE lower(level) IN ('warn','warning','error','critical') AND created_at_utc >= ?',
+                    f"SELECT COUNT(*) FROM \"{events_table}\" WHERE lower(level) IN ('warn','warning','error','critical') AND created_at_utc >= ?",
                     (cutoff,),
                 ).fetchone()[0] or 0)
         except (sqlite3.Error, OSError) as exc:
