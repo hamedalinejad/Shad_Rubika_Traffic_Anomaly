@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from collector.schema import TrafficPoint
+from collector.sqlite_support import write_lock_for
 
 
 class PointBus:
@@ -20,6 +21,7 @@ class PointBus:
     def __init__(self, db_path: Path, table: str = "points"):
         self.db_path = Path(db_path)
         self.table = self._safe_table(table)
+        self._write_lock = write_lock_for(self.db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
@@ -33,9 +35,11 @@ class PointBus:
     def ensure_table(self, table: str | None = None) -> str:
         """Create table if missing; return validated table name."""
         name = self._safe_table(table or self.table)
-        with self._connect() as conn:
-            self._create_table(conn, name)
-            conn.commit()
+        with self._write_lock:
+            with self._connect() as conn:
+                conn.execute("PRAGMA journal_mode=WAL;")
+                self._create_table(conn, name)
+                conn.commit()
         return name
 
     def for_table(self, table: str) -> "PointBus":
@@ -43,13 +47,13 @@ class PointBus:
         other = PointBus.__new__(PointBus)
         other.db_path = self.db_path
         other.table = self._safe_table(table)
+        other._write_lock = write_lock_for(other.db_path)
         other.ensure_table(other.table)
         return other
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=30)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA synchronous=NORMAL;")
         return conn
 
@@ -77,32 +81,43 @@ class PointBus:
         )
 
     def _init_db(self) -> None:
-        with self._connect() as conn:
-            self._create_table(conn, self.table)
-            conn.commit()
+        with self._write_lock:
+            with self._connect() as conn:
+                conn.execute("PRAGMA journal_mode=WAL;")
+                self._create_table(conn, self.table)
+                conn.commit()
 
     def publish(self, point: TrafficPoint) -> bool:
-        """Insert point. Returns True if inserted, False if duplicate."""
-        with self._connect() as conn:
-            try:
-                conn.execute(
-                    f"""
-                    INSERT INTO {self.table}
-                    (series_id, timestamp_ms, value, source, collected_at_utc, processed)
-                    VALUES (?, ?, ?, ?, ?, 0)
-                    """,
-                    (
-                        point.series_id,
-                        point.timestamp_ms,
-                        point.value,
-                        point.source,
-                        point.collected_at_utc,
-                    ),
-                )
-                conn.commit()
-                return True
-            except sqlite3.IntegrityError:
-                return False
+        """Insert one point atomically. True means inserted; False means exact duplicate."""
+        with self._write_lock:
+            with self._connect() as conn:
+                try:
+                    conn.execute(
+                        f"""
+                        INSERT INTO {self.table}
+                        (series_id, timestamp_ms, value, source, collected_at_utc, processed)
+                        VALUES (?, ?, ?, ?, ?, 0)
+                        """,
+                        (
+                            point.series_id,
+                            point.timestamp_ms,
+                            point.value,
+                            point.source,
+                            point.collected_at_utc,
+                        ),
+                    )
+                    conn.commit()
+                    return True
+                except sqlite3.IntegrityError:
+                    # Only the UNIQUE(series_id, timestamp_ms) conflict counts as a duplicate.
+                    # Other integrity failures must reach the caller instead of being hidden.
+                    row = conn.execute(
+                        f"SELECT 1 FROM {self.table} WHERE series_id = ? AND timestamp_ms = ? LIMIT 1",
+                        (point.series_id, point.timestamp_ms),
+                    ).fetchone()
+                    if row is not None:
+                        return False
+                    raise
 
     def fetch_pending(self, limit: int = 100) -> list[dict[str, Any]]:
         with self._connect() as conn:
@@ -122,12 +137,13 @@ class PointBus:
     def mark_processed(self, ids: list[int]) -> None:
         if not ids:
             return
-        with self._connect() as conn:
-            conn.executemany(
-                f"UPDATE {self.table} SET processed = 1 WHERE id = ?",
-                [(int(i),) for i in ids],
-            )
-            conn.commit()
+        with self._write_lock:
+            with self._connect() as conn:
+                conn.executemany(
+                    f"UPDATE {self.table} SET processed = 1 WHERE id = ?",
+                    [(int(i),) for i in ids],
+                )
+                conn.commit()
 
     def stats(self) -> dict[str, int]:
         with self._connect() as conn:
