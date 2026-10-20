@@ -1,5 +1,5 @@
 """
-Collector runner — multi-endpoint, meaningful events only, auto-rebuild, resilient loop.
+Collector runner — bounded parallel collection, meaningful events, resilient loop.
 """
 
 from __future__ import annotations
@@ -480,8 +480,11 @@ def _collect_series_once(
                 "endpoint": client.endpoint_name,
             },
         )
-        client = client.rebuild()
-        # no client_rebuild event spam
+        # GrafanaClient uses a fresh urllib request per call (Connection: close),
+        # so there is no persistent session/socket pool to rebuild here. The
+        # retry path issues a new HTTP request; avoid implying this local
+        # reassignment repairs the caller's client, because the exception means
+        # the replacement would never be returned.
         raise
 
     try:
