@@ -799,6 +799,23 @@ def cmd_once(with_retry: bool = True) -> dict[str, Any]:
                     final_state = "CIRCUIT OPEN"
                     final_detail = f"No request sent · {reason or 'endpoint circuit open'} · retry in {remaining:.1f}s"
                     last_error = RuntimeError(final_detail)
+                    # Make each panel skipped by endpoint protection observable.
+                    # A shared Grafana outage should not flood the event store with
+                    # repeated transport errors, but operators still need to know
+                    # which panels were deliberately not queried.
+                    _safe_emit(
+                        events,
+                        "warn",
+                        "endpoint_circuit_skipped",
+                        f"Panel query skipped because endpoint circuit is open: {reason or 'cooldown active'}",
+                        series_id=sid,
+                        detail={
+                            "endpoint": endpoint_name,
+                            "base_url": endpoint_url,
+                            "cooldown_remaining_seconds": round(remaining, 1),
+                            "reason": reason,
+                        },
+                    )
                     break
 
                 if result is not None:
