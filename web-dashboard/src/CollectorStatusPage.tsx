@@ -81,6 +81,15 @@ interface ProcessHeartbeat {
   last_cycle_started_utc?: string | null;
   last_cycle_finished_utc?: string | null;
   last_cycle_result?: string | null;
+  last_cycle_counts?: {
+    total: number;
+    collected: number;
+    failed: number;
+    new_points: number;
+    duplicates: number;
+    warnings: number;
+    duration_seconds: number;
+  } | null;
   last_error?: string | null;
   heartbeat_interval_seconds?: number;
   stale_after_seconds?: number;
@@ -279,6 +288,16 @@ export default function CollectorStatusPage() {
             <span><small>LAST PULSE</small><strong>{formatAge(heartbeat?.age_seconds)}</strong></span>
             <span><small>CYCLES</small><strong>{formatNumber(heartbeat?.cycle_count)}</strong></span>
           </div>
+          {heartbeat?.last_cycle_counts && (
+            <div className="collector-process-cycle-grid" aria-label="Latest collection cycle results">
+              <span><small>PANELS RESPONDED</small><strong>{formatNumber(heartbeat.last_cycle_counts.collected)} / {formatNumber(heartbeat.last_cycle_counts.total)}</strong></span>
+              <span><small>NEW POINTS</small><strong>{formatNumber(heartbeat.last_cycle_counts.new_points)}</strong></span>
+              <span className={heartbeat.last_cycle_counts.failed > 0 ? "is-failed" : ""}><small>FAILED PANELS</small><strong>{formatNumber(heartbeat.last_cycle_counts.failed)}</strong></span>
+              <span><small>DUPLICATES</small><strong>{formatNumber(heartbeat.last_cycle_counts.duplicates)}</strong></span>
+              <span><small>WARNINGS</small><strong>{formatNumber(heartbeat.last_cycle_counts.warnings)}</strong></span>
+              <span><small>CYCLE TIME</small><strong>{Number.isFinite(heartbeat.last_cycle_counts.duration_seconds) ? heartbeat.last_cycle_counts.duration_seconds.toFixed(1) + "s" : "—"}</strong></span>
+            </div>
+          )}
           {heartbeat?.last_error && <p className="collector-process-error">{heartbeat.last_error}</p>}
           <button className="collector-ghost-button" type="button" onClick={refresh}>
             <RefreshCw size={14} className={refreshing ? "collector-spin" : ""} /> Refresh now
