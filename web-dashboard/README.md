@@ -64,9 +64,12 @@ Open `http://127.0.0.1:8765/` on the same server. In another PowerShell window:
 Invoke-RestMethod "http://127.0.0.1:8765/api/health" | ConvertTo-Json -Depth 6
 Invoke-RestMethod "http://127.0.0.1:8765/api/events?limit=10" | ConvertTo-Json -Depth 6
 Invoke-RestMethod "http://127.0.0.1:8765/api/points?limit=10" | ConvertTo-Json -Depth 6
+Invoke-RestMethod "http://127.0.0.1:8765/api/collector/status" | ConvertTo-Json -Depth 8
 ```
 
-The health response checks the events and points SQLite stores independently. Inspect `events.error` and `points.error` if a store is missing or unreadable. The **Shad + Rubika Traffic** navigation opens the dedicated service page and reads `/api/shad-rubika/dashboard`; this endpoint joins recent `SHAD_RUBIKA_TRAFFIC` points to the matching Saturday-based weekday / 2-minute baseline slot, applies the detector and agreement thresholds in `config/core.json`, and explains each result. Make sure `data/baseline/baseline_current.csv` exists on the runtime host (or change `baseline.csv_fallback` in `config/core.json`). This page is read-only: its live assessments do not write or resolve persisted Core alerts. Never delete SQLite `-wal`/`-shm` files while the Collector is running. After an update, use Ctrl+F5 in the browser.
+The health response checks the events and points SQLite stores independently. Inspect `events.error` and `points.error` if a store is missing or unreadable. The **SHAD + RUBIKA** page reads `/api/shad-rubika/dashboard` and compares the live line to historical values from `data/historical/shad_rubika_traffic_historical.parquet` at the same Iran-local weekday and 2-minute slot. Every live point is aligned to the latest *earlier* historical value, so current-day history is never used as its own reference. The baseline median and detector assessment remain separate from that historical reference line. Make sure `data/baseline/baseline_current.csv` exists on the runtime host (or change `baseline.csv_fallback` in `config/core.json`).
+
+The new **Collector live** navigation reads `/api/collector/status` every few seconds and shows the latest timestamps saved in the point store, per-series freshness, queue counts, data-store readability and recent collector events. For operational honesty, this is inferred from persisted telemetry: the current Collector does not expose an OS-process heartbeat, so the UI explicitly reports that process liveness is not instrumented. The UI does not control, restart or pause the Collector. All these APIs are read-only. Never delete SQLite `-wal`/`-shm` files while the Collector is running. After an update, use Ctrl+F5 in the browser.
 
 ## 4. Automatic startup
 
@@ -86,3 +89,8 @@ Stop any manually launched copy before testing the scheduled task; a second inst
 ## 5. Security boundary
 
 The server binds to `127.0.0.1` by default, so it is reachable only on the Windows server. This is intentional. Do not change it to `0.0.0.0` without an approved network/authentication design. The current dashboard is read-only; configuration editing and alert-management actions must wait for validated API contracts, authorization and audit logging.
+
+
+## Typography (offline deployment)
+
+The updated UI prefers the Inter Variable web font if `web-dashboard/public/fonts/InterVariable.woff2` is present during the build. The file is optional; when it is absent, a compatible local system font is used and no remote font is fetched. See [`public/fonts/README.md`](public/fonts/README.md) for the offline acquisition and build steps. Static assets in `public/` are copied to `dist/` by Vite, so a font placed there before `npm run build` is included in the deployment bundle.
