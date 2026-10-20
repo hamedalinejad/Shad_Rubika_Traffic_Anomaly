@@ -748,6 +748,7 @@ def cmd_once(with_retry: bool = True) -> dict[str, Any]:
             client = prepared_clients[job["client_key"]]
             last_error: Exception | None = None
             last_result: dict[str, Any] | None = None
+            new_point_result: dict[str, Any] | None = None
             cycle_had_new_point = False
             attempts_made = 0
             began = time.monotonic()
@@ -757,7 +758,7 @@ def cmd_once(with_retry: bool = True) -> dict[str, Any]:
 
             for attempt in range(1, retries + 1):
                 attempts_made = attempt
-                progress.update(display_id, endpoint=endpoint_name, state="CONNECTING", attempt=f"{attempt}/{retries}", detail="Waiting for endpoint slot")
+                progress.update(display_id, endpoint=endpoint_name, state="WAIT SLOT", attempt=f"{attempt}/{retries}", detail="Waiting for endpoint concurrency permit")
                 acquired = semaphore.acquire(timeout=queue_timeout)
                 if not acquired:
                     last_error = TimeoutError(f"Timed out waiting {queue_timeout:.0f}s for an endpoint worker slot")
@@ -826,6 +827,8 @@ def cmd_once(with_retry: bool = True) -> dict[str, Any]:
                     # Clear a transient error from a previous attempt after recovery.
                     last_error = None
                     last_result = result
+                    if result.get("inserted"):
+                        new_point_result = result
                     cycle_had_new_point = cycle_had_new_point or bool(result.get("inserted"))
                     retry_lag_threshold = _retry_lag_threshold(cfg, job["series"])
                     should_retry_data = _should_retry_data(result, retry_lag_threshold)
@@ -838,7 +841,8 @@ def cmd_once(with_retry: bool = True) -> dict[str, Any]:
                         continue
                     if cycle_had_new_point:
                         final_state = "NEW"
-                        final_detail = f"Stored point · {fmt_iran(result['timestamp_ms'])} Iran · value={result['value']:,} · lag={result['lag_seconds']/60:.1f}m"
+                        stored_result = new_point_result or result
+                        final_detail = f"Stored point · {fmt_iran(stored_result['timestamp_ms'])} Iran · value={stored_result['value']:,} · lag={stored_result['lag_seconds']/60:.1f}m"
                     elif should_retry_data:
                         final_state = "STALE/DUP" if result['lag_seconds'] >= retry_lag_threshold else "DUPLICATE"
                         final_detail = f"No new timestamp · {fmt_iran(result['timestamp_ms'])} Iran · value={result['value']:,} · lag={result['lag_seconds']/60:.1f}m"
@@ -899,6 +903,7 @@ def cmd_once(with_retry: bool = True) -> dict[str, Any]:
                 "final_state": final_state, "error": str(last_error) if last_error else None,
                 "attempts": attempts_made, "last_result": last_result,
                 "cycle_had_new_point": cycle_had_new_point,
+                "new_point_result": new_point_result,
                 "retry_exhausted": retry_exhausted,
                 "duration_seconds": round(time.monotonic() - began, 3),
                 "endpoint": endpoint_name,
