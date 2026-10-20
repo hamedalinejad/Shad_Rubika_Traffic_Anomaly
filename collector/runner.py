@@ -645,6 +645,7 @@ def cmd_once(with_retry: bool = True) -> dict[str, Any]:
                 continue
             seen_series_ids.add(sid)
             progress.update(display_id, state="PREPARING", attempt="—", detail="Resolving panel query and endpoint")
+            preflight_stage = "endpoint"
             try:
                 endpoint = resolve_endpoint(cfg, series)
                 ep_name = str(endpoint.get("_endpoint_name") or "main")
@@ -653,12 +654,15 @@ def cmd_once(with_retry: bool = True) -> dict[str, Any]:
                     raise GrafanaClientError(f"{sid}: endpoint base_url is empty", kind="config")
                 endpoint_key = base_url.casefold()
                 client_key = "|".join((ep_name, endpoint_key, str(endpoint.get("username_env") or ""), str(endpoint.get("password_env") or ""), str(endpoint.get("timeout_seconds") or 30), str(endpoint.get("verify_tls", True))))
+                preflight_stage = "query"
                 query_body = GrafanaClient.load_query_body(series)
                 if not isinstance(query_body, dict) or not isinstance(query_body.get("queries"), list) or not query_body.get("queries"):
                     raise GrafanaClientError(f"{sid}: query body must contain a non-empty 'queries' array", kind="config")
+                preflight_stage = "storage"
                 table = str(series.get("bus_table") or (cfg.get("bus") or {}).get("table") or "points")
                 if table not in bus_cache:
                     bus_cache[table] = base_bus.for_table(table)
+                preflight_stage = "credentials"
                 if client_key not in prepared_clients and client_key not in client_errors:
                     try:
                         prepared_clients[client_key] = GrafanaClient.from_endpoint(endpoint)
@@ -691,12 +695,12 @@ def cmd_once(with_retry: bool = True) -> dict[str, Any]:
                 progress.update(display_id, endpoint=ep_name, state="QUEUED", detail=f"Validated · endpoint={ep_name} · table={table}")
             except Exception as exc:
                 kind = getattr(exc, "kind", "config")
-                message = f"Preflight failed ({kind}): {exc}"
-                progress.update(display_id, endpoint=str(series.get("endpoint") or "—"), state="INVALID QUERY", detail=message)
-                _safe_emit(events, "error", "series_preflight_failed", message, series_id=sid)
-                final_results.append({"progress_id": display_id, "series_id": sid, "status": "failed", "error": message, "attempts": 0, "last_result": None, "cycle_had_new_point": False})
+                message = f"Preflight failed at {preflight_stage} ({kind}): {exc}"
+                state = "INVALID QUERY" if preflight_stage == "query" else "FAILED"
+                progress.update(display_id, endpoint=str(series.get("endpoint") or "—"), state=state, detail=message)
+                _safe_emit(events, "error", "series_preflight_failed", message, series_id=sid, detail={"stage": preflight_stage, "kind": kind})
+                final_results.append({"progress_id": display_id, "series_id": sid, "status": "failed", "final_state": state, "error": message, "attempts": 0, "last_result": None, "cycle_had_new_point": False})
 
-        retryable_http_attempts = 0
         def collect_job(job: dict[str, Any]) -> dict[str, Any]:
             sid = job["series_id"]
             display_id = job["progress_id"]
@@ -746,6 +750,9 @@ def cmd_once(with_retry: bool = True) -> dict[str, Any]:
                             circuit.record_success()
                             attempt_error = exc
                         except sqlite3.OperationalError as exc:
+                            # The HTTP query already reached Grafana; a local SQLite lock
+                            # must not contribute to the endpoint outage circuit.
+                            circuit.record_success()
                             attempt_error = exc
                         except Exception as exc:
                             attempt_error = exc
@@ -760,6 +767,8 @@ def cmd_once(with_retry: bool = True) -> dict[str, Any]:
                     break
 
                 if result is not None:
+                    # Clear a transient error from a previous attempt after recovery.
+                    last_error = None
                     last_result = result
                     cycle_had_new_point = cycle_had_new_point or bool(result.get("inserted"))
                     retry_lag_threshold = _retry_lag_threshold(cfg, job["series"])
@@ -782,8 +791,10 @@ def cmd_once(with_retry: bool = True) -> dict[str, Any]:
                         final_state = "DUPLICATE"
                         final_detail = f"No new timestamp · {fmt_iran(result['timestamp_ms'])} Iran · value={result['value']:,}"
                     if should_retry_data:
-                        retry_exhausted = True
-                        _safe_emit(events, "warn", "data_freshness_retry_exhausted", f"No fresher timestamp after {attempts_made} attempt(s); inserted={result['inserted']} lag={result['lag_seconds']/60:.1f} min", series_id=sid, detail={"attempts": attempts_made, "timestamp_ms": result["timestamp_ms"], "lag_seconds": result["lag_seconds"], "inserted": result["inserted"]})
+                        retry_exhausted = result["lag_seconds"] >= retry_lag_threshold
+                        # Duplicate rows inside the freshness budget are surfaced in the
+                        # live panel state and duplicate-streak policy, not as a warning
+                        # event every 2-minute cycle. Stale samples already emit stale_data.
                     break
 
                 if attempt_error is not None:
@@ -859,7 +870,11 @@ def cmd_once(with_retry: bool = True) -> dict[str, Any]:
 
     final_results.sort(key=lambda item: display_ids.index(item["progress_id"]) if item.get("progress_id") in display_ids else len(display_ids))
     collected = sum(1 for item in final_results if item.get("status") == "collected")
-    failed = sum(1 for item in final_results if item.get("status") != "collected")
+    hard_failure_states = {"FAILED", "CIRCUIT OPEN", "QUEUE TIMEOUT", "INVALID QUERY"}
+    failed = sum(
+        1 for item in final_results
+        if item.get("status") != "collected" or item.get("final_state") in hard_failure_states
+    )
     new_points = sum(1 for item in final_results if item.get("cycle_had_new_point"))
     duplicates = sum(1 for item in final_results if item.get("final_state") in {"DUPLICATE", "STALE/DUP"})
     warnings = sum(1 for item in final_results if item.get("retry_exhausted") or (item.get("error") and item.get("cycle_had_new_point")))
@@ -966,6 +981,7 @@ def cmd_loop() -> None:
         "last_cycle_started_utc": None,
         "last_cycle_finished_utc": None,
         "last_cycle_result": None,
+        "last_cycle_counts": None,
         "last_error": None,
         "next_collect_at_iran": describe_next_collect(sched),
     }
@@ -1009,14 +1025,26 @@ def cmd_loop() -> None:
 
             ui.rule(f"cycle  {utc_s}  |  {iran_s}")
             try:
-                cmd_once(with_retry=True)
+                cycle_summary = cmd_once(with_retry=True)
                 consecutive_fail = 0
+                has_panel_failures = bool(cycle_summary.get("failed", 0))
+                cycle_result = "partial" if has_panel_failures else "success"
+                cycle_status = "degraded" if has_panel_failures else "running"
                 _update_heartbeat_state(
                     heartbeat_state, heartbeat_lock,
-                    last_cycle_result="success",
+                    last_cycle_result=cycle_result,
+                    last_cycle_counts={
+                        "total": cycle_summary.get("total", 0),
+                        "collected": cycle_summary.get("collected", 0),
+                        "failed": cycle_summary.get("failed", 0),
+                        "new_points": cycle_summary.get("new_points", 0),
+                        "duplicates": cycle_summary.get("duplicates", 0),
+                        "warnings": cycle_summary.get("warnings", 0),
+                        "duration_seconds": cycle_summary.get("duration_seconds", 0),
+                    },
                     consecutive_failures=0,
-                    last_error=None,
-                    status="running",
+                    last_error=(f"{cycle_summary.get('failed')} panel(s) failed or were rejected" if has_panel_failures else None),
+                    status=cycle_status,
                 )
             except SystemExit as exc:
                 consecutive_fail += 1
