@@ -4,7 +4,6 @@ SQLite message bus between Collector and Core.
 
 from __future__ import annotations
 
-import json
 import re
 import sqlite3
 from pathlib import Path
@@ -86,15 +85,18 @@ class PointBus:
     def publish(self, point: TrafficPoint) -> bool:
         """
         Insert point. Returns True if inserted, False if duplicate.
+
+        payload_json is intentionally left NULL — all fields already exist
+        as real columns (series_id, timestamp_ms, value, source, ...).
+        Column kept only for schema compatibility with older DB files.
         """
-        payload = json.dumps(point.to_dict(), ensure_ascii=False)
         with self._connect() as conn:
             try:
                 conn.execute(
                     f"""
                     INSERT INTO {self.table}
                     (series_id, timestamp_ms, value, source, collected_at_utc, payload_json, processed)
-                    VALUES (?, ?, ?, ?, ?, ?, 0)
+                    VALUES (?, ?, ?, ?, ?, NULL, 0)
                     """,
                     (
                         point.series_id,
@@ -102,7 +104,6 @@ class PointBus:
                         point.value,
                         point.source,
                         point.collected_at_utc,
-                        payload,
                     ),
                 )
                 conn.commit()
@@ -115,7 +116,7 @@ class PointBus:
             rows = conn.execute(
                 f"""
                 SELECT id, series_id, timestamp_ms, value, source,
-                       collected_at_utc, payload_json, created_at_utc
+                       collected_at_utc, created_at_utc
                 FROM {self.table}
                 WHERE processed = 0
                 ORDER BY id ASC
