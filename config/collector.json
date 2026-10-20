@@ -76,6 +76,37 @@
       "bus_table": "points"
     },
     {
+      "series_id": "SHAD_RUBIKA_SESSIONS",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/shad_sessions_query.json",
+      "bus_table": "points_shad_rubika_sessions",
+      "time_field_names": [
+        "clock*1000",
+        "time",
+        "Time"
+      ],
+      "value_field_names": [
+        "Shad-Sessions",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "5oujDq14k",
+      "dashboard_url": "http://172.21.19.40:3000/d/5oujDq14k/rubika-main",
+      "panel_id": 2,
+      "panel_title": "SHAD-Sessions",
+      "axis_name": "Shad-Sessions",
+      "itemid": "771818",
+      "note": "Panel SHAD-Sessions / zabbix history_uint itemid 771818 (same dashboard as traffic)",
+      "schedule": {
+        "phase_minute_mod": 1,
+        "collect_delay_seconds": 22,
+        "expected_lag_seconds": 300,
+        "retry_lag_tolerance_seconds": 60
+      }
+    },
+    {
       "series_id": "MCI_TOHID_FG_SESSIONS_RE608",
       "enabled": true,
       "endpoint": "main",
