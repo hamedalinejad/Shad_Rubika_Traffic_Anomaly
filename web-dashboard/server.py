@@ -1152,13 +1152,12 @@ def _collector_status_payload() -> dict:
                         for entry in entries:
                             entry["error"] = "Cannot query points table: " + str(exc)
                 point_store["readable"] = True
-                point_store["total"] = sum(
-                    int(row[0] or 0) for table_name in tables
-                    for row in connection.execute(
-                        'SELECT COUNT(*) FROM "' + table_name.replace('"', '""') + '"'
-                    ).fetchall()
-                    if table_name in table_groups
-                ) if table_groups else 0
+                point_store["total"] = 0
+                for table_name in table_groups:
+                    if table_name in tables:
+                        quoted = '"' + table_name.replace('"', '""') + '"'
+                        count_row = connection.execute(f"SELECT COUNT(*) FROM {quoted}").fetchone()
+                        point_store["total"] += int(count_row[0] or 0) if count_row else 0
                 pending_total = 0
                 for table_name in table_groups:
                     if table_name in tables:
@@ -1199,7 +1198,7 @@ def _collector_status_payload() -> dict:
                     event_store["latest_event_utc"] = str(rows[0]["created_at_utc"] or "")
                 cutoff = (datetime.now(timezone.utc) - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
                 event_store["error_count_15m"] = int(connection.execute(
-                    f'SELECT COUNT(*) FROM "{events_table}" WHERE lower(level) IN ("warn","warning","error","critical") AND created_at_utc >= ?',
+                    f'SELECT COUNT(*) FROM "{events_table}" WHERE lower(level) IN ('warn','warning','error','critical') AND created_at_utc >= ?',
                     (cutoff,),
                 ).fetchone()[0] or 0)
         except (sqlite3.Error, OSError) as exc:
