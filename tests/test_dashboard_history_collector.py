@@ -112,8 +112,9 @@ def test_collector_status_reports_fresh_persisted_telemetry_and_no_fake_heartbea
         "consecutive_failures": 0,
         "last_cycle_started_utc": now_utc,
         "last_cycle_finished_utc": now_utc,
-        "last_cycle_result": "success",
-        "last_error": None,
+        "last_cycle_result": "partial",
+        "last_cycle_counts": {"total": 40, "collected": 38, "failed": 2, "new_points": 38, "duplicates": 0, "warnings": 0, "duration_seconds": 5.5},
+        "last_error": "2 panel(s) failed or were rejected",
     }), encoding="utf-8")
 
     with sqlite3.connect(points_db) as connection:
@@ -196,6 +197,8 @@ def test_collector_status_reports_fresh_persisted_telemetry_and_no_fake_heartbea
     assert result["process_heartbeat"]["phase"] == "waiting"
     assert result["process_heartbeat"]["pid"] == 12345
     assert result["process_heartbeat"]["cycle_count"] == 4
+    assert result["process_heartbeat"]["last_cycle_result"] == "partial"
+    assert result["process_heartbeat"]["last_cycle_counts"]["failed"] == 2
     assert "fresh process heartbeat" in result["state_explanation"]
 
 
