@@ -13,6 +13,7 @@ Strategy now:
 
 from __future__ import annotations
 
+import math
 from typing import Any, Optional, Sequence
 
 
@@ -61,20 +62,38 @@ def _match_name(name: str, candidates: Sequence[str]) -> bool:
 def _to_ms(ts: Any) -> Optional[int]:
     try:
         v = float(ts)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
-    if v >= 1e12:
-        return int(v)
-    if v >= 1e9:
-        return int(v * 1000)
+    # Malformed JSON numbers such as Infinity must not escape extraction and
+    # turn a bad panel payload into an unexpected worker exception.
+    if not math.isfinite(v) or v <= 0:
+        return None
+    try:
+        if v >= 1e12:
+            return int(v)
+        if v >= 1e9:
+            return int(v * 1000)
+    except (ValueError, OverflowError):
+        return None
     return None
 
 
 def _to_int_value(val: Any) -> Optional[int]:
     try:
-        return int(float(val))
-    except (TypeError, ValueError):
+        number = float(val)
+    except (TypeError, ValueError, OverflowError):
         return None
+    if not math.isfinite(number):
+        return None
+    try:
+        value = int(number)
+    except (ValueError, OverflowError):
+        return None
+    # SQLite INTEGER is a signed 64-bit value. Reject out-of-range samples
+    # before the storage layer so one malformed panel cannot fail at INSERT.
+    if not -(2**63) <= value <= (2**63 - 1):
+        return None
+    return value
 
 
 def extract_last_point(
