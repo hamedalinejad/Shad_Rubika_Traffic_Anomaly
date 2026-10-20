@@ -1342,6 +1342,7 @@
       "cycle_error": "Unhandled loop cycle error",
       "consecutive_fail": "Multiple failed cycles in a row",
       "endpoint_circuit_open": "Grafana endpoint circuit opened after repeated availability failures",
+    "endpoint_circuit_skipped": "Panel request deliberately skipped while endpoint circuit is open",
       "worker_boundary_error": "Unexpected worker exception isolated to one panel",
       "series_preflight_failed": "Panel configuration or query preflight failed",
       "series_config_invalid": "Series configuration is invalid",
