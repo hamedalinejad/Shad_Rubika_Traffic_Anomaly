@@ -1,0 +1,356 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Activity,
+  AlertOctagon,
+  AlertTriangle,
+  CheckCircle2,
+  Clock3,
+  Database,
+  Gauge,
+  Radio,
+  RefreshCw,
+  Search,
+  Server,
+  ShieldCheck,
+  Wifi,
+  WifiOff,
+  Zap,
+} from "lucide-react";
+import { errorMessage, fetchJson, isAbortError } from "./api/client";
+import "./CollectorStatusPage.css";
+
+type CollectorState = "active" | "delayed" | "degraded" | "idle" | "unknown" | string;
+type SeriesState = "fresh" | "delayed" | "stale" | "never_seen" | "disabled" | "unknown" | string;
+
+interface CollectorSeries {
+  series_id: string;
+  enabled: boolean;
+  endpoint?: string;
+  table: string;
+  status: SeriesState;
+  timestamp_ms: number | null;
+  last_point_iran: string | null;
+  last_collected_at_utc?: string | null;
+  age_seconds: number | null;
+  total: number;
+  pending: number;
+  processed: number;
+  expected_lag_seconds: number | null;
+  warn_age_seconds?: number;
+  stale_age_seconds?: number;
+  error?: string | null;
+}
+
+interface CollectorEvent {
+  id: number;
+  level: string;
+  event_type: string;
+  series_id: string;
+  message: string;
+  created_at_utc: string;
+}
+
+interface StoreStatus {
+  exists: boolean;
+  readable: boolean;
+  path: string;
+  total?: number;
+  pending?: number;
+  processed?: number;
+  error_count_15m?: number;
+  latest_event_utc?: string | null;
+  error?: string | null;
+}
+
+interface CollectorStatusResponse {
+  generated_at_utc: string;
+  poll_seconds: number;
+  overall_state: CollectorState;
+  state_explanation: string;
+  process_heartbeat: { available: boolean; status: string };
+  poll_interval_seconds: number;
+  summary: {
+    enabled_series: number;
+    fresh_series: number;
+    delayed_series: number;
+    stale_series: number;
+    never_seen_series: number;
+    disabled_series: number;
+    points_total: number;
+    points_pending: number;
+    points_processed: number;
+    latest_point_timestamp_ms: number | null;
+    latest_point_iran: string | null;
+    latest_point_age_seconds: number | null;
+    events_errors_15m: number;
+  };
+  stores: { points: StoreStatus; events: StoreStatus };
+  series: CollectorSeries[];
+  recent_events: CollectorEvent[];
+}
+
+type SeriesFilter = "all" | "fresh" | "delayed" | "stale" | "never_seen";
+
+const REFRESH_MS = 3_000;
+
+function formatAge(seconds: number | null | undefined): string {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return "No points yet";
+  if (seconds < 60) return Math.round(seconds) + " sec";
+  if (seconds < 3600) return (seconds / 60).toFixed(1) + " min";
+  if (seconds < 86400) return (seconds / 3600).toFixed(1) + " hr";
+  return (seconds / 86400).toFixed(1) + " days";
+}
+
+function formatTime(value: string | null | undefined): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Tehran",
+    year: "numeric",
+    month: "short",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).format(date);
+}
+
+function formatNumber(value: number | null | undefined): string {
+  return value === null || value === undefined || !Number.isFinite(value)
+    ? "—"
+    : Math.round(value).toLocaleString("en-US");
+}
+
+function stateLabel(state: string): string {
+  const labels: Record<string, string> = {
+    active: "LIVE TELEMETRY",
+    delayed: "DELAYED",
+    degraded: "DEGRADED",
+    idle: "IDLE",
+    unknown: "UNKNOWN",
+    fresh: "Fresh",
+    stale: "Stale",
+    never_seen: "No point yet",
+    disabled: "Disabled",
+  };
+  return labels[state] ?? state.replaceAll("_", " ").toUpperCase();
+}
+
+function stateClass(state: string): string {
+  if (state === "active" || state === "fresh") return "collector-status-good";
+  if (state === "delayed") return "collector-status-warn";
+  if (state === "degraded" || state === "stale") return "collector-status-bad";
+  return "collector-status-unknown";
+}
+
+function eventClass(level: string): string {
+  const normalized = level.toLowerCase();
+  if (["error", "critical", "fatal"].includes(normalized)) return "collector-event-critical";
+  if (["warn", "warning"].includes(normalized)) return "collector-event-warning";
+  return "collector-event-info";
+}
+
+export default function CollectorStatusPage() {
+  const [data, setData] = useState<CollectorStatusResponse | null>(null);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshToken, setRefreshToken] = useState(0);
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState<SeriesFilter>("all");
+
+  const refresh = useCallback(() => setRefreshToken((value) => value + 1), []);
+
+  useEffect(() => {
+    let disposed = false;
+    let inFlight = false;
+    let controller: AbortController | null = null;
+
+    const load = async () => {
+      if (disposed || inFlight) return;
+      inFlight = true;
+      controller = new AbortController();
+      if (!disposed) setRefreshing(true);
+      try {
+        const result = await fetchJson<CollectorStatusResponse>("/api/collector/status", controller.signal);
+        if (!disposed) {
+          setData(result);
+          setError("");
+        }
+      } catch (reason) {
+        if (!disposed && !isAbortError(reason)) setError(errorMessage(reason));
+      } finally {
+        inFlight = false;
+        if (!disposed) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    };
+
+    void load();
+    const timer = window.setInterval(() => void load(), REFRESH_MS);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+      controller?.abort();
+    };
+  }, [refreshToken]);
+
+  const summary = data?.summary;
+  const filteredSeries = useMemo(() => {
+    const needle = search.trim().toLowerCase();
+    return (data?.series ?? []).filter((series) => {
+      const stateOk = filter === "all" || series.status === filter;
+      const text = [series.series_id, series.endpoint, series.table, series.status]
+        .join(" ")
+        .toLowerCase();
+      return stateOk && text.includes(needle);
+    });
+  }, [data?.series, filter, search]);
+
+  const confirmedActivity = Boolean(summary?.latest_point_age_seconds !== null && summary?.latest_point_age_seconds !== undefined);
+  const telemetryHealthy = data?.overall_state === "active" || data?.overall_state === "delayed";
+
+  return (
+    <section className="collector-page">
+      <header className="collector-hero">
+        <div className="collector-hero-copy">
+          <div className="collector-eyebrow"><span className={telemetryHealthy ? "collector-eyebrow-dot is-live" : "collector-eyebrow-dot"} /> OPERATIONS TELEMETRY <span className="collector-divider">/</span> GRAFANA COLLECTOR</div>
+          <h2>Collector live monitor</h2>
+          <p>Operational view of observed writes, series freshness, queue pressure, and recent collector events. Values refresh automatically while this page is open.</p>
+          <div className="collector-hero-meta">
+            <span><Clock3 size={14} /> Polling every {data?.poll_seconds ?? 3}s</span>
+            <span><Activity size={14} /> Expected schedule: {data?.poll_interval_seconds ?? 120}s</span>
+            <span><Radio size={14} /> Last API sample: {formatTime(data?.generated_at_utc)}</span>
+          </div>
+        </div>
+        <div className={"collector-state-card " + stateClass(data?.overall_state ?? "unknown")}>
+          <div className="collector-state-orbit"><div className="collector-state-orbit-inner"><Activity size={27} /></div></div>
+          <span className="collector-state-label">OBSERVED STATE</span>
+          <strong>{loading && !data ? "Connecting…" : stateLabel(data?.overall_state ?? "unknown")}</strong>
+          <span className="collector-state-subtitle">
+            {data?.overall_state === "active" ? "Recent data writes are within expected freshness." :
+              data?.overall_state === "delayed" ? "Data is arriving, but freshness is slipping." :
+                data?.overall_state === "degraded" ? "At least one enabled series is stale or has never reported." :
+                  data?.overall_state === "idle" ? "No enabled collector series are configured." :
+                    "Telemetry cannot currently confirm collector activity."}
+          </span>
+          <button className="collector-ghost-button" type="button" onClick={refresh}>
+            <RefreshCw size={14} className={refreshing ? "collector-spin" : ""} /> Refresh now
+          </button>
+        </div>
+      </header>
+
+      {error && (
+        <div className="collector-page-error" role="alert">
+          <AlertOctagon size={18} /><div><strong>Collector status could not be refreshed</strong><p>{error}</p></div>
+          <button type="button" onClick={refresh}>Retry</button>
+        </div>
+      )}
+
+      <div className="collector-live-ribbon">
+        <div className="collector-ribbon-pulse"><span /><span /><span /></div>
+        <div><strong>Data pulse</strong><span>{confirmedActivity ? "A latest timestamp is available from the persisted points store." : "Waiting for the first recorded point."}</span></div>
+        <div className="collector-ribbon-latest"><small>LATEST SOURCE POINT</small><strong>{formatTime(summary?.latest_point_iran)}</strong><span>{formatAge(summary?.latest_point_age_seconds)} old</span></div>
+      </div>
+
+      <div className="collector-kpi-grid">
+        <article className="collector-kpi collector-kpi-blue">
+          <div className="collector-kpi-icon"><Gauge size={18} /></div><span className="collector-kpi-label">Fresh series</span>
+          <strong>{formatNumber(summary?.fresh_series)} <small>/ {formatNumber(summary?.enabled_series)}</small></strong>
+          <div className="collector-progress"><span style={{ width: summary?.enabled_series ? Math.min(100, (summary.fresh_series / summary.enabled_series) * 100) + "%" : "0%" }} /></div>
+          <span className="collector-kpi-hint">Within configured freshness budget</span>
+        </article>
+        <article className="collector-kpi collector-kpi-teal">
+          <div className="collector-kpi-icon"><Database size={18} /></div><span className="collector-kpi-label">Points stored</span>
+          <strong>{formatNumber(summary?.points_total)}</strong><span className="collector-kpi-hint">{formatNumber(summary?.points_processed)} processed · {formatNumber(summary?.points_pending)} pending</span>
+        </article>
+        <article className="collector-kpi collector-kpi-amber">
+          <div className="collector-kpi-icon"><Clock3 size={18} /></div><span className="collector-kpi-label">Delayed / stale</span>
+          <strong>{formatNumber((summary?.delayed_series ?? 0) + (summary?.stale_series ?? 0))}</strong><span className="collector-kpi-hint">{summary?.delayed_series ?? 0} delayed · {summary?.stale_series ?? 0} stale</span>
+        </article>
+        <article className={"collector-kpi " + ((summary?.events_errors_15m ?? 0) > 0 ? "collector-kpi-danger" : "collector-kpi-neutral")}>
+          <div className="collector-kpi-icon"><AlertTriangle size={18} /></div><span className="collector-kpi-label">Warnings / errors · 15m</span>
+          <strong>{formatNumber(summary?.events_errors_15m)}</strong><span className="collector-kpi-hint">{(summary?.events_errors_15m ?? 0) > 0 ? "Review the event stream below" : "No warning/error event recorded in this window"}</span>
+        </article>
+      </div>
+
+      <div className="collector-workflow-panel">
+        <div className="collector-section-heading"><div><span className="collector-section-index">01</span><div><h3>Collection pipeline</h3><p>Visibility into each stage, with real data-store checks.</p></div></div><span className="collector-auto-tag"><span /> AUTO-REFRESH</span></div>
+        <div className="collector-pipeline">
+          <article className="collector-pipeline-step">
+            <div className="collector-step-icon"><Server size={19} /></div><span className="collector-step-num">STEP 01</span><strong>Grafana source</strong><p>Configured endpoints and query schedules</p><span className="collector-step-status"><CheckCircle2 size={13} /> {formatNumber(summary?.enabled_series)} enabled series</span>
+          </article>
+          <div className="collector-pipeline-connector"><span /><span /><span /></div>
+          <article className="collector-pipeline-step">
+            <div className="collector-step-icon"><Zap size={19} /></div><span className="collector-step-num">STEP 02</span><strong>Point collection</strong><p>Freshness inferred from latest persisted source timestamps</p><span className={"collector-step-status " + ((summary?.stale_series ?? 0) > 0 ? "is-warn" : "")}><Activity size={13} /> {formatNumber(summary?.fresh_series)} fresh now</span>
+          </article>
+          <div className="collector-pipeline-connector"><span /><span /><span /></div>
+          <article className="collector-pipeline-step">
+            <div className="collector-step-icon"><Database size={19} /></div><span className="collector-step-num">STEP 03</span><strong>SQLite point bus</strong><p>{data?.stores.points.readable ? "Store opens successfully in read-only mode" : "Store health is not confirmed"}</p><span className={"collector-step-status " + (data?.stores.points.readable ? "" : "is-bad")}>{data?.stores.points.readable ? <CheckCircle2 size={13} /> : <WifiOff size={13} />} {data?.stores.points.readable ? "Readable" : "Unavailable"}</span>
+          </article>
+          <div className="collector-pipeline-connector"><span /><span /><span /></div>
+          <article className="collector-pipeline-step">
+            <div className="collector-step-icon"><ShieldCheck size={19} /></div><span className="collector-step-num">STEP 04</span><strong>Event telemetry</strong><p>Collection lifecycle, warnings, errors, and extraction issues</p><span className={"collector-step-status " + (data?.stores.events.readable ? "" : "is-bad")}>{data?.stores.events.readable ? <CheckCircle2 size={13} /> : <WifiOff size={13} />} {data?.stores.events.readable ? "Readable" : "Unavailable"}</span>
+          </article>
+        </div>
+        <div className="collector-truth-note"><Wifi size={15} /><p><strong>Operational honesty:</strong> {data?.state_explanation ?? "Collector state is inferred from persisted telemetry."}</p></div>
+      </div>
+
+      <div className="collector-detail-grid">
+        <section className="collector-panel collector-series-panel">
+          <div className="collector-panel-head"><div><span className="collector-section-index">02</span><div><h3>Series freshness</h3><p>Per-series status, last data time, and queue counts.</p></div></div><span className="collector-count-pill">{filteredSeries.length} / {data?.series.length ?? 0}</span></div>
+          <div className="collector-series-tools">
+            <label className="collector-search"><Search size={15} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Find a series or endpoint…" aria-label="Search collector series" /></label>
+            <div className="collector-filter-row">
+              {(["all", "fresh", "delayed", "stale", "never_seen"] as SeriesFilter[]).map((item) => (
+                <button key={item} type="button" className={filter === item ? "active" : ""} onClick={() => setFilter(item)} aria-pressed={filter === item}>{item === "all" ? "All" : item === "never_seen" ? "No data" : stateLabel(item)}</button>
+              ))}
+            </div>
+          </div>
+          <div className="collector-series-table-wrap">
+            <table className="collector-series-table">
+              <thead><tr><th>Series / endpoint</th><th>Freshness</th><th>Last source point</th><th>Age</th><th>Points</th><th>Pending</th></tr></thead>
+              <tbody>
+                {filteredSeries.length === 0 ? (
+                  <tr><td colSpan={6} className="collector-empty-cell">{loading ? "Loading configured series…" : "No series match this filter."}</td></tr>
+                ) : filteredSeries.map((series) => (
+                  <tr key={series.series_id}>
+                    <td><strong>{series.series_id}</strong><small>{series.endpoint ?? "main"} · table {series.table}</small>{series.error && <small className="collector-row-error">{series.error}</small>}</td>
+                    <td><span className={"collector-series-status " + stateClass(series.status)}><i />{stateLabel(series.status)}</span></td>
+                    <td>{formatTime(series.last_point_iran)}</td>
+                    <td className="collector-tabular">{formatAge(series.age_seconds)}</td>
+                    <td className="collector-tabular">{formatNumber(series.total)}</td>
+                    <td className={"collector-tabular " + (series.pending > 0 ? "collector-pending" : "")}>{formatNumber(series.pending)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section className="collector-panel collector-events-panel">
+          <div className="collector-panel-head"><div><span className="collector-section-index">03</span><div><h3>Collector event stream</h3><p>Latest persisted operational signals.</p></div></div><span className="collector-count-pill">{data?.recent_events.length ?? 0}</span></div>
+          {!data?.stores.events.readable ? (
+            <div className="collector-events-empty"><WifiOff size={22} /><strong>Event store unavailable</strong><p>{data?.stores.events.error ?? "No event database is available to read."}</p></div>
+          ) : (data?.recent_events.length ?? 0) === 0 ? (
+            <div className="collector-events-empty"><Activity size={22} /><strong>No events recorded yet</strong><p>The point timestamp and freshness metrics remain available independently.</p></div>
+          ) : (
+            <div className="collector-event-stream">
+              {data?.recent_events.map((event) => (
+                <article key={event.id} className="collector-event-row">
+                  <span className={"collector-event-mark " + eventClass(event.level)}>{["error", "critical", "fatal"].includes(event.level.toLowerCase()) ? <AlertOctagon size={15} /> : ["warn", "warning"].includes(event.level.toLowerCase()) ? <AlertTriangle size={15} /> : <Activity size={15} />}</span>
+                  <div className="collector-event-copy"><div className="collector-event-title"><strong>{event.event_type.replaceAll("_", " ")}</strong><time>{formatTime(event.created_at_utc)}</time></div><p>{event.message || "No message supplied."}</p><small>{event.series_id || "COLLECTOR"} · #{event.id}</small></div>
+                  <span className={"collector-event-level " + eventClass(event.level)}>{event.level.toUpperCase()}</span>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+    </section>
+  );
+}
