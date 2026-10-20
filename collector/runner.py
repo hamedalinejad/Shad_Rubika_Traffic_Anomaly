@@ -207,12 +207,15 @@ def _is_retryable_grafana_error(exc: GrafanaClientError) -> bool:
     return exc.kind in {"network", "timeout", "json"}
 
 
-def _endpoint_failure_policy(exc: GrafanaClientError) -> tuple[bool, bool, float | None]:
+def _endpoint_failure_policy(
+    exc: GrafanaClientError,
+    circuit: Any | None = None,
+) -> tuple[bool, bool, float | None]:
     """Return (counts_as_endpoint_failure, force_open, cooldown_override)."""
     if exc.kind == "unauthorized" or exc.status in (401, 403):
-        return True, True, 60.0
+        return True, True, float(getattr(circuit, "auth_cooldown", 60.0))
     if exc.status == 429:
-        return True, True, 30.0
+        return True, True, min(30.0, float(getattr(circuit, "max_cooldown", 180.0)))
     if exc.status is not None and exc.status >= 500:
         return True, False, None
     if exc.kind in {"network", "timeout", "json"}:
@@ -229,7 +232,7 @@ def _record_endpoint_circuit_failure(
     events: EventStore,
     series_id: str,
 ) -> None:
-    counts, force_open, cooldown = _endpoint_failure_policy(error)
+    counts, force_open, cooldown = _endpoint_failure_policy(error, circuit)
     if not counts:
         circuit.record_success()
         return
