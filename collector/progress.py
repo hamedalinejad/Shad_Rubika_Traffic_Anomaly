@@ -125,8 +125,8 @@ class ParallelCollectionProgress:
                     state = str(item["state"])
                     style = (
                         "green" if state == "NEW" else
-                        "cyan" if state == "QUERYING" else
-                        "yellow" if state in {"RETRYING", "DUPLICATE", "STALE/DUP", "RETRY EXHAUSTED"} else
+                        "cyan" if state in {"QUERYING", "CONNECTING"} else
+                        "yellow" if state in {"WAIT SLOT", "RETRYING", "DUPLICATE", "STALE/DUP", "RETRY EXHAUSTED"} else
                         "red" if state in {"FAILED", "CIRCUIT OPEN", "INVALID QUERY", "QUEUE TIMEOUT"} else
                         "dim"
                     )
