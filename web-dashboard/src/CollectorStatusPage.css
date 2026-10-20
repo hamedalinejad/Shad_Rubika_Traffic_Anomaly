@@ -347,3 +347,6 @@
   .collector-pipeline { padding: 12px; }
   .collector-truth-note { margin: 0 12px 12px; }
 }
+
+.collector-ribbon-pulse.is-degraded { opacity: 1; }
+.collector-ribbon-pulse.is-degraded span { background: #e2a033; box-shadow: 0 0 0 3px rgba(226,160,51,.1); animation: none; }
