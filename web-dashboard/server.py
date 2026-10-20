@@ -1033,6 +1033,93 @@ def _historical_weekday_comparison(live_points: list[dict]) -> dict:
     }
 
 
+def _read_process_heartbeat(config: dict, interval_seconds: int) -> dict:
+    """Read process heartbeat without claiming liveness from traffic freshness alone."""
+    runtime = config.get("runtime") or {}
+    raw_path = runtime.get("heartbeat_path") or "data/runtime/collector_heartbeat.json"
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        raw_path = "data/runtime/collector_heartbeat.json"
+    path = _resolve(raw_path)
+    display_path = raw_path
+    interval = max(1, _int_or_default(runtime.get("heartbeat_interval_seconds"), 10))
+    try:
+        configured_stale = float(runtime.get("heartbeat_stale_after_seconds") or 35)
+        if not (configured_stale > 0):
+            configured_stale = 35
+    except (TypeError, ValueError):
+        configured_stale = 35
+    stale_after = max(configured_stale, interval * 2.5)
+
+    if not path.is_file():
+        return {
+            "available": False, "status": "missing", "path": display_path,
+            "age_seconds": None, "pid": None, "hostname": None,
+            "phase": None, "cycle_count": 0, "consecutive_failures": 0,
+            "last_heartbeat_utc": None, "started_at_utc": None,
+            "last_cycle_started_utc": None, "last_cycle_finished_utc": None,
+            "last_cycle_result": None, "last_error": None,
+            "heartbeat_interval_seconds": interval, "stale_after_seconds": stale_after,
+            "error": "No heartbeat file exists yet. Start the collector loop to enable process-level live status.",
+        }
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+        if not isinstance(payload, dict):
+            raise ValueError("heartbeat JSON must be an object")
+        stamp = str(payload.get("last_heartbeat_utc") or "").strip()
+        if not stamp:
+            raise ValueError("last_heartbeat_utc is missing")
+        normalized = stamp[:-1] + "+00:00" if stamp.endswith("Z") else stamp
+        parsed = datetime.fromisoformat(normalized)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        age_seconds = round(max(
+            0.0,
+            (datetime.now(timezone.utc) - parsed.astimezone(timezone.utc)).total_seconds(),
+        ), 1)
+        recorded_status = str(payload.get("status") or "unknown").strip().lower()
+        if recorded_status not in {"starting", "running", "degraded", "stopped"}:
+            recorded_status = "unknown"
+        status = recorded_status
+        if status in {"starting", "running", "degraded"} and age_seconds > stale_after:
+            status = "stale"
+        return {
+            "available": True,
+            "status": status,
+            "recorded_status": recorded_status,
+            "path": display_path,
+            "age_seconds": age_seconds,
+            "pid": _int_or_default(payload.get("pid"), 0) or None,
+            "hostname": str(payload.get("hostname") or "") or None,
+            "phase": str(payload.get("phase") or "unknown"),
+            "cycle_count": max(0, _int_or_default(payload.get("cycle_count"), 0)),
+            "enabled_series_count": max(0, _int_or_default(payload.get("enabled_series_count"), 0)),
+            "schedule_interval_seconds": max(1, _int_or_default(payload.get("schedule_interval_seconds"), interval_seconds)),
+            "consecutive_failures": max(0, _int_or_default(payload.get("consecutive_failures"), 0)),
+            "last_heartbeat_utc": stamp,
+            "started_at_utc": payload.get("started_at_utc"),
+            "stopped_at_utc": payload.get("stopped_at_utc"),
+            "last_cycle_started_utc": payload.get("last_cycle_started_utc"),
+            "last_cycle_finished_utc": payload.get("last_cycle_finished_utc"),
+            "last_cycle_result": payload.get("last_cycle_result"),
+            "last_error": str(payload.get("last_error") or "") or None,
+            "heartbeat_interval_seconds": interval,
+            "stale_after_seconds": stale_after,
+            "error": None,
+        }
+    except (OSError, json.JSONDecodeError, TypeError, ValueError, OverflowError) as exc:
+        return {
+            "available": False, "status": "invalid", "path": display_path,
+            "age_seconds": None, "pid": None, "hostname": None,
+            "phase": None, "cycle_count": 0, "consecutive_failures": 0,
+            "last_heartbeat_utc": None, "started_at_utc": None,
+            "last_cycle_started_utc": None, "last_cycle_finished_utc": None,
+            "last_cycle_result": None, "last_error": None,
+            "heartbeat_interval_seconds": interval, "stale_after_seconds": stale_after,
+            "error": f"Cannot read collector heartbeat: {exc}",
+        }
+
+
 def _collector_status_payload() -> dict:
     """Read-only operational telemetry assembled from the collector's actual SQLite writes."""
     config = load_config()
@@ -1204,6 +1291,8 @@ def _collector_status_payload() -> dict:
         except (sqlite3.Error, OSError) as exc:
             event_store["error"] = str(exc)
 
+    process_heartbeat = _read_process_heartbeat(config, interval_seconds)
+
     enabled = [item for item in normalized_series if item["enabled"]]
     fresh_count = sum(1 for item in enabled if item["status"] == "fresh")
     delayed_count = sum(1 for item in enabled if item["status"] == "delayed")
@@ -1218,6 +1307,9 @@ def _collector_status_payload() -> dict:
     else:
         overall = "active" if enabled else "idle"
 
+    if process_heartbeat.get("status") in {"degraded", "stopped", "stale"} and overall != "unknown":
+        overall = "degraded"
+
     latest_timestamps = [item["timestamp_ms"] for item in enabled if item.get("timestamp_ms") is not None]
     latest_ms = max(latest_timestamps) if latest_timestamps else None
     latest_point_iran = datetime.fromtimestamp(latest_ms / 1000, tz=IRAN).strftime("%Y-%m-%d %H:%M:%S") if latest_ms else None
@@ -1225,8 +1317,18 @@ def _collector_status_payload() -> dict:
         "generated_at_utc": utc_now(),
         "poll_seconds": 3,
         "overall_state": overall,
-        "state_explanation": "Status is inferred from persisted point freshness and collector event writes. The current Collector does not publish a process heartbeat, so OS-process liveness cannot be verified by this endpoint.",
-        "process_heartbeat": {"available": False, "status": "not_instrumented"},
+        "state_explanation": (
+            "A fresh process heartbeat confirms the collector loop is running; per-series source freshness is assessed independently."
+            if process_heartbeat.get("status") == "running" else
+            "The collector process reported repeated cycle failures; inspect last_error and the event stream."
+            if process_heartbeat.get("status") == "degraded" else
+            "The collector loop has stopped and its last state was recorded."
+            if process_heartbeat.get("status") == "stopped" else
+            "The last process heartbeat is stale. The collector may have stopped or become unresponsive."
+            if process_heartbeat.get("status") == "stale" else
+            "Process-level status is unavailable because no valid heartbeat has been published. Data-store freshness is still reported separately."
+        ),
+        "process_heartbeat": process_heartbeat,
         "poll_interval_seconds": interval_seconds,
         "summary": {
             "enabled_series": len(enabled),
