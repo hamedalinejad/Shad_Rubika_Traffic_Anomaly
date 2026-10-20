@@ -127,7 +127,7 @@ class ParallelCollectionProgress:
                         "green" if state == "NEW" else
                         "cyan" if state == "QUERYING" else
                         "yellow" if state in {"RETRYING", "DUPLICATE", "STALE/DUP", "RETRY EXHAUSTED"} else
-                        "red" if state in {"FAILED", "CIRCUIT OPEN", "INVALID QUERY"} else
+                        "red" if state in {"FAILED", "CIRCUIT OPEN", "INVALID QUERY", "QUEUE TIMEOUT"} else
                         "dim"
                     )
                     table.add_row(
@@ -216,7 +216,7 @@ class ParallelCollectionProgress:
             for series_id in self.series_ids:
                 item = self._states.get(series_id, {})
                 state = str(item.get("state", "UNKNOWN"))
-                color = "green" if state == "NEW" else "yellow" if state in {"DUPLICATE","STALE/DUP","RETRY EXHAUSTED"} else "red" if state in {"FAILED","CIRCUIT OPEN","INVALID QUERY"} else "white"
+                color = "green" if state == "NEW" else "yellow" if state in {"DUPLICATE","STALE/DUP","RETRY EXHAUSTED"} else "red" if state in {"FAILED","CIRCUIT OPEN","INVALID QUERY","QUEUE TIMEOUT"} else "white"
                 table.add_row(
                     series_id,
                     str(item.get("endpoint", "—")),
