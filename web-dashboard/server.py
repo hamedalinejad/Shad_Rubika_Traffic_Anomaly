@@ -781,6 +781,7 @@ def read_shad_rubika_dashboard(limit: int = 120) -> dict:
         "collector_events_error": collector_events_error,
         "core_alert_error": core_alert_error,
         "baseline": baseline_meta | {"min_samples_ready": min_samples},
+        "historical_comparison": _historical_weekday_comparison(prepared),
         "thresholds": {
             "high_pct": float((((core_config.get("series") or {}).get(SHAD_RUBIKA_SERIES_ID) or {}).get("detectors") or {}).get("l1_pct", {}).get("high_pct", 15.0)),
             "low_pct": float((((core_config.get("series") or {}).get(SHAD_RUBIKA_SERIES_ID) or {}).get("detectors") or {}).get("l1_pct", {}).get("low_pct", -20.0)),
@@ -797,6 +798,444 @@ def read_shad_rubika_dashboard(limit: int = 120) -> dict:
             "latest_age_seconds": current["age_seconds"] if current else None,
         },
     }
+
+
+# ---------------------------------------------------------------------------
+# Historical weekday comparison + collector operations telemetry.
+# These dashboard endpoints are read-only. Collector process liveness is not
+# claimed unless a future collector heartbeat is explicitly implemented.
+# ---------------------------------------------------------------------------
+HISTORICAL_PARQUET_NAME = "shad_rubika_traffic_historical.parquet"
+_HISTORICAL_CACHE = {
+    "path": None, "mtime_ns": None, "size": None, "records": [],
+    "rows": 0, "min_timestamp_ms": None, "max_timestamp_ms": None, "error": None,
+}
+
+
+def _historical_parquet_path() -> Path:
+    candidates = (
+        PROJECT_ROOT / "data" / "historical" / HISTORICAL_PARQUET_NAME,
+        PROJECT_ROOT / "data" / "raw" / HISTORICAL_PARQUET_NAME,
+        PROJECT_ROOT / HISTORICAL_PARQUET_NAME,
+    )
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return candidates[0]
+
+
+def _load_historical_records() -> dict:
+    """Read only timestamp/value columns and cache until file size/mtime changes."""
+    path = _historical_parquet_path()
+    relative = str(path.relative_to(PROJECT_ROOT)) if path.is_relative_to(PROJECT_ROOT) else str(path)
+    if not path.is_file():
+        return {
+            "available": False, "path": relative, "rows": 0,
+            "coverage_start": None, "coverage_end": None,
+            "error": "Historical parquet was not found. Expected data/historical/" + HISTORICAL_PARQUET_NAME,
+            "records": [],
+        }
+    try:
+        stat = path.stat()
+    except OSError as exc:
+        return {
+            "available": False, "path": relative, "rows": 0,
+            "coverage_start": None, "coverage_end": None,
+            "error": "Cannot inspect historical parquet: " + str(exc), "records": [],
+        }
+
+    if (
+        _HISTORICAL_CACHE.get("path") == str(path.resolve())
+        and _HISTORICAL_CACHE.get("mtime_ns") == stat.st_mtime_ns
+        and _HISTORICAL_CACHE.get("size") == stat.st_size
+        and _HISTORICAL_CACHE.get("records") is not None
+        and not _HISTORICAL_CACHE.get("error")
+    ):
+        cached = dict(_HISTORICAL_CACHE)
+        cached["path"] = relative
+        return cached
+
+    try:
+        import pandas as pd
+        import pyarrow.parquet as pq
+
+        parquet = pq.ParquetFile(path)
+        available_columns = set(parquet.schema.names)
+        timestamp_column = next(
+            (name for name in ("timestamp_ms", "timestamp", "datetime_iran", "datetime", "time")
+             if name in available_columns),
+            None,
+        )
+        value_column = next(
+            (name for name in ("value", "traffic", "traffic_value", "bytes")
+             if name in available_columns),
+            None,
+        )
+        if timestamp_column is None or value_column is None:
+            raise ValueError(
+                "Parquet must contain a timestamp_ms/timestamp/datetime column and a value/traffic column."
+            )
+        frame = pq.read_table(path, columns=[timestamp_column, value_column]).to_pandas()
+        if frame.empty:
+            raise ValueError("Historical parquet contains zero rows.")
+
+        timestamp_values = frame[timestamp_column]
+        if timestamp_column == "timestamp_ms":
+            timestamp_numbers = pd.to_numeric(timestamp_values, errors="coerce")
+            ts_ms_values = timestamp_numbers
+            if timestamp_numbers.dropna().empty:
+                ts_ms_values = pd.Series([], dtype="int64")
+        elif pd.api.types.is_numeric_dtype(timestamp_values):
+            timestamp_numbers = pd.to_numeric(timestamp_values, errors="coerce")
+            valid_sample = timestamp_numbers.dropna()
+            divisor = 1 if (not valid_sample.empty and abs(float(valid_sample.iloc[0])) >= 100000000000) else 1000
+            ts_ms_values = timestamp_numbers * divisor
+        else:
+            parsed = pd.to_datetime(timestamp_values, errors="coerce", utc=True)
+            ts_ms_values = parsed.astype("int64", copy=False) // 1_000_000
+            ts_ms_values = ts_ms_values.where(parsed.notna())
+
+        values = pd.to_numeric(frame[value_column], errors="coerce")
+        records = []
+        seen = {}
+        for ts_raw, value_raw in zip(ts_ms_values, values):
+            try:
+                if pd.isna(ts_raw) or pd.isna(value_raw):
+                    continue
+                ts_ms = int(ts_raw)
+                value_number = float(value_raw)
+                if not (value_number == value_number and abs(value_number) != float("inf")):
+                    continue
+                # These are traffic counters/measurements; retain integral values as integers.
+                value = int(value_number) if value_number.is_integer() else value_number
+                local = datetime.fromtimestamp(ts_ms / 1000.0, tz=IRAN)
+                seen[ts_ms] = {
+                    "timestamp_ms": ts_ms,
+                    "value": value,
+                    "date": local.strftime("%Y-%m-%d"),
+                    "time": local.strftime("%H:%M"),
+                    "weekday_index_python": local.weekday(),
+                    "slot_index": (local.hour * 60 + local.minute) // 2,
+                    "label_iran": local.strftime("%H:%M"),
+                    "datetime_iran": local.strftime("%Y-%m-%d %H:%M:%S"),
+                }
+            except (TypeError, ValueError, OverflowError, OSError):
+                continue
+        records = [seen[key] for key in sorted(seen)]
+        if not records:
+            raise ValueError("Historical parquet had no valid timestamp/value rows.")
+        result = {
+            "available": True,
+            "path": relative,
+            "rows": len(records),
+            "coverage_start": records[0]["datetime_iran"],
+            "coverage_end": records[-1]["datetime_iran"],
+            "error": None,
+            "records": records,
+        }
+        _HISTORICAL_CACHE.update({
+            "path": str(path.resolve()), "mtime_ns": stat.st_mtime_ns, "size": stat.st_size,
+            "records": records, "rows": len(records),
+            "min_timestamp_ms": records[0]["timestamp_ms"],
+            "max_timestamp_ms": records[-1]["timestamp_ms"], "error": None,
+        })
+        return result
+    except Exception as exc:
+        message = f"Cannot read historical parquet ({type(exc).__name__}): {exc}"
+        _HISTORICAL_CACHE.update({
+            "path": str(path.resolve()), "mtime_ns": stat.st_mtime_ns, "size": stat.st_size,
+            "records": [], "rows": 0, "min_timestamp_ms": None, "max_timestamp_ms": None,
+            "error": message,
+        })
+        return {
+            "available": False, "path": relative, "rows": 0,
+            "coverage_start": None, "coverage_end": None,
+            "error": message, "records": [],
+        }
+
+
+def _historical_weekday_comparison(live_points: list[dict]) -> dict:
+    """Return the most recent earlier same-weekday day, aligned to 2-minute slots."""
+    loaded = _load_historical_records()
+    public = {key: value for key, value in loaded.items() if key != "records"}
+    if not loaded.get("available"):
+        return public | {
+            "reference_date": None, "reference_weekday": None,
+            "matching_points": 0, "points": [],
+            "message": loaded.get("error") or "Historical comparison is unavailable.",
+        }
+
+    records = loaded["records"]
+    if live_points:
+        latest_live = datetime.fromtimestamp(int(live_points[-1]["timestamp_ms"]) / 1000.0, tz=IRAN)
+        target_date = latest_live.date()
+        target_weekday = latest_live.weekday()
+    else:
+        latest_live = datetime.now(IRAN)
+        target_date = latest_live.date()
+        target_weekday = latest_live.weekday()
+
+    candidates = [
+        record["date"] for record in records
+        if record["weekday_index_python"] == target_weekday
+        and datetime.strptime(record["date"], "%Y-%m-%d").date() < target_date
+    ]
+    if not candidates:
+        weekday = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")[target_weekday]
+        return public | {
+            "reference_date": None, "reference_weekday": weekday,
+            "matching_points": 0, "points": [],
+            "message": f"No historical {weekday} exists before {target_date.isoformat()}.",
+        }
+
+    reference_date = max(candidates)
+    selected = [record for record in records if record["date"] == reference_date]
+    # Dedupe by slot to tolerate duplicate or slightly phase-shifted raw points.
+    by_slot = {}
+    for record in selected:
+        by_slot[record["slot_index"]] = record
+    comparison_points = sorted(by_slot.values(), key=lambda record: record["slot_index"])
+    live_slots = {
+        int(point.get("slot_index", 0))
+        for point in live_points
+        if point.get("slot_index") is not None
+    }
+    matched = sum(1 for point in comparison_points if not live_slots or point["slot_index"] in live_slots)
+    weekday = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")[target_weekday]
+    return public | {
+        "reference_date": reference_date,
+        "reference_weekday": weekday,
+        "matching_points": matched,
+        "points": comparison_points,
+        "message": (
+            f"Reference is the most recent earlier {weekday}, aligned by the same 2-minute local-time slot."
+        ),
+    }
+
+
+def _collector_status_payload() -> dict:
+    """Read-only operational telemetry assembled from the collector's actual SQLite writes."""
+    config = load_config()
+    bus_cfg = config.get("bus") or {}
+    relative_bus = str(bus_cfg.get("sqlite_path") or "data/bus/points.sqlite")
+    default_table = str(bus_cfg.get("table") or "points")
+    events_cfg = config.get("events_store") or {}
+    relative_events = str(events_cfg.get("sqlite_path") or "data/events/collector_events.sqlite")
+    events_table = str(events_cfg.get("table") or "collector_events")
+    if not IDENTIFIER_RE.fullmatch(default_table) or not IDENTIFIER_RE.fullmatch(events_table):
+        raise DashboardError("Invalid table name in collector configuration.")
+    bus_path = _resolve(relative_bus)
+    events_path = _resolve(relative_events)
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    poll_cfg = config.get("poll") or {}
+    interval_seconds = max(1, _int_or_default(poll_cfg.get("interval_seconds"), 120))
+
+    series_cfg = [item for item in (config.get("series") or []) if isinstance(item, dict)]
+    table_groups = {}
+    normalized_series = []
+    for item in series_cfg:
+        series_id = str(item.get("series_id") or "").strip()
+        if not series_id:
+            continue
+        table_name = str(item.get("bus_table") or default_table)
+        if not IDENTIFIER_RE.fullmatch(table_name):
+            normalized_series.append({
+                "series_id": series_id, "enabled": bool(item.get("enabled")),
+                "table": table_name, "status": "unknown",
+                "error": "Invalid SQLite table name in series configuration.",
+                "timestamp_ms": None, "last_point_iran": None, "age_seconds": None,
+                "total": 0, "pending": 0, "processed": 0, "expected_lag_seconds": None,
+            })
+            continue
+        schedule = item.get("schedule") or {}
+        try:
+            expected_lag = max(
+                interval_seconds,
+                _int_or_default(schedule.get("expected_lag_seconds"), interval_seconds * 2)
+                + _int_or_default(schedule.get("retry_lag_tolerance_seconds"), 0),
+            )
+            warn_age = expected_lag + max(interval_seconds, _int_or_default(schedule.get("stale_slack_seconds"), interval_seconds))
+            stale_age = max(warn_age + interval_seconds, expected_lag + _int_or_default(schedule.get("stale_error_slack_seconds"), interval_seconds * 2))
+        except Exception:
+            expected_lag, warn_age, stale_age = interval_seconds * 2, interval_seconds * 3, interval_seconds * 5
+        entry = {
+            "series_id": series_id,
+            "enabled": bool(item.get("enabled", True)),
+            "endpoint": str(item.get("endpoint") or "main"),
+            "table": table_name,
+            "status": "disabled" if not item.get("enabled", True) else "never_seen",
+            "timestamp_ms": None,
+            "last_point_iran": None,
+            "last_collected_at_utc": None,
+            "age_seconds": None,
+            "total": 0,
+            "pending": 0,
+            "processed": 0,
+            "expected_lag_seconds": expected_lag,
+            "warn_age_seconds": warn_age,
+            "stale_age_seconds": stale_age,
+            "error": None,
+        }
+        normalized_series.append(entry)
+        table_groups.setdefault(table_name, []).append(entry)
+
+    point_store = {
+        "exists": bus_path.is_file(), "readable": False, "path": relative_bus,
+        "total": 0, "pending": 0, "processed": 0, "error": None,
+    }
+    if point_store["exists"]:
+        try:
+            with sqlite3.connect(bus_path.as_uri() + "?mode=ro", uri=True, timeout=1.5) as connection:
+                connection.row_factory = sqlite3.Row
+                connection.execute("PRAGMA query_only = ON")
+                tables = {
+                    str(row[0]) for row in connection.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'"
+                    ).fetchall()
+                }
+                for table_name, entries in table_groups.items():
+                    if table_name not in tables:
+                        for entry in entries:
+                            entry["error"] = "Configured points table does not exist."
+                        continue
+                    quoted = '"' + table_name.replace('"', '""') + '"'
+                    try:
+                        aggregate_rows = connection.execute(
+                            f"SELECT series_id, COUNT(*) AS total, "
+                            f"SUM(CASE WHEN processed = 0 THEN 1 ELSE 0 END) AS pending, "
+                            f"MAX(timestamp_ms) AS timestamp_ms, MAX(collected_at_utc) AS collected_at_utc "
+                            f"FROM {quoted} GROUP BY series_id"
+                        ).fetchall()
+                        by_series = {str(row["series_id"]): row for row in aggregate_rows}
+                        for entry in entries:
+                            row = by_series.get(entry["series_id"])
+                            if row is None:
+                                continue
+                            entry["total"] = int(row["total"] or 0)
+                            entry["pending"] = int(row["pending"] or 0)
+                            entry["processed"] = entry["total"] - entry["pending"]
+                            entry["timestamp_ms"] = int(row["timestamp_ms"]) if row["timestamp_ms"] is not None else None
+                            entry["last_collected_at_utc"] = row["collected_at_utc"]
+                            if entry["timestamp_ms"] is not None:
+                                local = datetime.fromtimestamp(entry["timestamp_ms"] / 1000, tz=IRAN)
+                                entry["last_point_iran"] = local.strftime("%Y-%m-%d %H:%M:%S")
+                                entry["age_seconds"] = round(max(0, (now_ms - entry["timestamp_ms"]) / 1000), 1)
+                                if not entry["enabled"]:
+                                    entry["status"] = "disabled"
+                                elif entry["age_seconds"] <= entry["warn_age_seconds"]:
+                                    entry["status"] = "fresh"
+                                elif entry["age_seconds"] <= entry["stale_age_seconds"]:
+                                    entry["status"] = "delayed"
+                                else:
+                                    entry["status"] = "stale"
+                    except sqlite3.Error as exc:
+                        for entry in entries:
+                            entry["error"] = "Cannot query points table: " + str(exc)
+                point_store["readable"] = True
+                point_store["total"] = sum(
+                    int(row[0] or 0) for table_name in tables
+                    for row in connection.execute(
+                        'SELECT COUNT(*) FROM "' + table_name.replace('"', '""') + '"'
+                    ).fetchall()
+                    if table_name in table_groups
+                ) if table_groups else 0
+                pending_total = 0
+                for table_name in table_groups:
+                    if table_name in tables:
+                        quoted = '"' + table_name.replace('"', '""') + '"'
+                        pending_total += int(connection.execute(
+                            f"SELECT COUNT(*) FROM {quoted} WHERE processed=0"
+                        ).fetchone()[0] or 0)
+                point_store["pending"] = pending_total
+                point_store["processed"] = max(0, point_store["total"] - pending_total)
+        except (sqlite3.Error, OSError) as exc:
+            point_store["error"] = str(exc)
+
+    event_store = {
+        "exists": events_path.is_file(), "readable": False, "path": relative_events,
+        "recent": [], "error_count_15m": 0, "latest_event_utc": None, "error": None,
+    }
+    if event_store["exists"]:
+        try:
+            with sqlite3.connect(events_path.as_uri() + "?mode=ro", uri=True, timeout=1.5) as connection:
+                connection.row_factory = sqlite3.Row
+                connection.execute("PRAGMA query_only = ON")
+                rows = connection.execute(
+                    f'SELECT id, level, event_type, series_id, message, created_at_utc FROM "{events_table}" ORDER BY id DESC LIMIT 40'
+                ).fetchall()
+                event_store["readable"] = True
+                event_store["recent"] = [
+                    {
+                        "id": int(row["id"]),
+                        "level": str(row["level"] or "info").lower(),
+                        "event_type": str(row["event_type"] or "event"),
+                        "series_id": str(row["series_id"] or ""),
+                        "message": str(row["message"] or ""),
+                        "created_at_utc": str(row["created_at_utc"] or ""),
+                    }
+                    for row in rows
+                ]
+                if rows:
+                    event_store["latest_event_utc"] = str(rows[0]["created_at_utc"] or "")
+                cutoff = (datetime.now(timezone.utc) - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                event_store["error_count_15m"] = int(connection.execute(
+                    f'SELECT COUNT(*) FROM "{events_table}" WHERE lower(level) IN ("warn","warning","error","critical") AND created_at_utc >= ?',
+                    (cutoff,),
+                ).fetchone()[0] or 0)
+        except (sqlite3.Error, OSError) as exc:
+            event_store["error"] = str(exc)
+
+    enabled = [item for item in normalized_series if item["enabled"]]
+    fresh_count = sum(1 for item in enabled if item["status"] == "fresh")
+    delayed_count = sum(1 for item in enabled if item["status"] == "delayed")
+    stale_count = sum(1 for item in enabled if item["status"] == "stale")
+    never_count = sum(1 for item in enabled if item["status"] == "never_seen")
+    if not point_store["readable"] or not event_store["readable"]:
+        overall = "unknown"
+    elif stale_count or never_count:
+        overall = "degraded"
+    elif delayed_count:
+        overall = "delayed"
+    else:
+        overall = "active" if enabled else "idle"
+
+    latest_timestamps = [item["timestamp_ms"] for item in enabled if item.get("timestamp_ms") is not None]
+    latest_ms = max(latest_timestamps) if latest_timestamps else None
+    latest_point_iran = datetime.fromtimestamp(latest_ms / 1000, tz=IRAN).strftime("%Y-%m-%d %H:%M:%S") if latest_ms else None
+    result = {
+        "generated_at_utc": utc_now(),
+        "poll_seconds": 3,
+        "overall_state": overall,
+        "state_explanation": "Status is inferred from persisted point freshness and collector event writes. The current Collector does not publish a process heartbeat, so OS-process liveness cannot be verified by this endpoint.",
+        "process_heartbeat": {"available": False, "status": "not_instrumented"},
+        "poll_interval_seconds": interval_seconds,
+        "summary": {
+            "enabled_series": len(enabled),
+            "fresh_series": fresh_count,
+            "delayed_series": delayed_count,
+            "stale_series": stale_count,
+            "never_seen_series": never_count,
+            "disabled_series": sum(1 for item in normalized_series if not item["enabled"]),
+            "points_total": point_store["total"],
+            "points_pending": point_store["pending"],
+            "points_processed": point_store["processed"],
+            "latest_point_timestamp_ms": latest_ms,
+            "latest_point_iran": latest_point_iran,
+            "latest_point_age_seconds": round(max(0, (now_ms - latest_ms) / 1000), 1) if latest_ms else None,
+            "events_errors_15m": event_store["error_count_15m"],
+        },
+        "stores": {"points": point_store, "events": event_store},
+        "series": sorted(
+            normalized_series,
+            key=lambda item: (
+                {"stale": 0, "never_seen": 1, "delayed": 2, "unknown": 3, "fresh": 4, "disabled": 5}.get(item["status"], 6),
+                -(item.get("age_seconds") or 0),
+                item["series_id"].casefold(),
+            ),
+        ),
+        "recent_events": event_store["recent"][:20],
+    }
+    return result
 
 
 class DashboardHandler(SimpleHTTPRequestHandler):
@@ -886,6 +1325,15 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 self.send_json(503, {"error": str(exc)})
             return
 
+        if path == "/api/collector/status":
+            try:
+                self.send_json(200, _collector_status_payload())
+            except DashboardError as exc:
+                self.send_json(503, {"error": str(exc)})
+            except Exception as exc:
+                self.send_json(503, {"error": "Collector telemetry unavailable: " + str(exc)})
+            return
+
         if path == "/api/core/detections":
             query = parse_qs(parsed.query)
             try:
@@ -921,7 +1369,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 404,
                 {
                     "error": f"Unknown API endpoint: {path}",
-                    "available": ["/api/health", "/api/events", "/api/points", "/api/shad-rubika/dashboard", "/api/core/detections", "/api/core/alerts"],
+                    "available": ["/api/health", "/api/events", "/api/points", "/api/shad-rubika/dashboard", "/api/collector/status", "/api/core/detections", "/api/core/alerts"],
                 },
             )
             return
@@ -949,6 +1397,7 @@ def main() -> None:
     print(f"API     : http://{HOST}:{PORT}/api/points")
     print(f"API     : http://{HOST}:{PORT}/api/health")
     print(f"API     : http://{HOST}:{PORT}/api/shad-rubika/dashboard")
+    print(f"API     : http://{HOST}:{PORT}/api/collector/status")
     print(f"API     : http://{HOST}:{PORT}/api/core/detections")
     print(f"API     : http://{HOST}:{PORT}/api/core/alerts")
     print("=" * 64)
