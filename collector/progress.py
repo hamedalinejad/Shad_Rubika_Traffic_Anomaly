@@ -95,7 +95,7 @@ class ParallelCollectionProgress:
         return self
 
     def _render_table(self) -> Any:
-        table = Table(title="Per-panel live status", box=None, expand=True, pad_edge=False)
+        table = Table(title="Live panel intake", box=None, expand=True, pad_edge=False)
         table.add_column("Panel", style="bold", max_width=31, overflow="ellipsis")
         table.add_column("Endpoint", max_width=13, overflow="ellipsis")
         table.add_column("State", max_width=17, overflow="ellipsis")
@@ -206,7 +206,7 @@ class ParallelCollectionProgress:
                         f"| {item.get('detail','')}"
                     )
             return None
-        table = Table(title="Final panel results", expand=True)
+        table = Table(title="Cycle results", expand=True)
         table.add_column("Panel", style="bold", overflow="ellipsis")
         table.add_column("Endpoint")
         table.add_column("Final state")
