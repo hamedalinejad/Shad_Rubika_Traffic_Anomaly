@@ -1,13 +1,13 @@
 {
-  "version": "3.3",
-  "description": "Production collector — multi-endpoint, multi-series, events, auto-retry",
+  "version": "3.4",
+  "description": "Production collector — bounded parallel ingestion, endpoint circuit breaker, resilient retries, live progress",
   "poll": {
     "interval_seconds": 120,
     "slot_offset_seconds": 45,
     "retry_count": 2,
     "retry_delay_seconds": 8,
     "max_consecutive_failures_warn": 3,
-    "note": "Retries query/extract failures, duplicates, and points whose lag exceeds expected_lag_seconds + retry_lag_tolerance_seconds."
+    "note": "Retries transient query failures and data freshness issues. retry_count is the total attempts per series including the first attempt; writes remain idempotent by (series_id, timestamp_ms)."
   },
   "bus": {
     "sqlite_path": "data/bus/points.sqlite",
@@ -1340,7 +1340,13 @@
       "collect_failed": "Series failed after all retries",
       "collect_exception": "Unexpected exception",
       "cycle_error": "Unhandled loop cycle error",
-      "consecutive_fail": "Multiple failed cycles in a row"
+      "consecutive_fail": "Multiple failed cycles in a row",
+      "endpoint_circuit_open": "Grafana endpoint circuit opened after repeated availability failures",
+      "worker_boundary_error": "Unexpected worker exception isolated to one panel",
+      "series_preflight_failed": "Panel configuration or query preflight failed",
+      "series_config_invalid": "Series configuration is invalid",
+      "series_config_duplicate": "Duplicate series_id rejected before parallel collection",
+      "freshness_retry": "Repeat query because the source point is duplicate or stale"
     }
   },
   "events_store": {
@@ -1357,5 +1363,25 @@
     "stale_slack_seconds": 120,
     "stale_error_slack_seconds": 300,
     "note": "Empirical collector delay is 22s after each grid tick to avoid querying before the latest 2-minute point is visible. Data retry threshold is expected_lag_seconds + retry_lag_tolerance_seconds; stale warning/error thresholds remain separate."
+  },
+  "parallel": {
+    "max_workers": 8,
+    "max_per_endpoint": 4,
+    "queue_timeout_seconds": 60,
+    "retry_backoff_max_seconds": 30,
+    "retry_jitter_seconds": 1,
+    "note": "Bounded thread pool; each Grafana endpoint has its own concurrency cap. Retry sleep never holds an endpoint slot. Tune conservatively for the Grafana server capacity."
+  },
+  "resilience": {
+    "failure_threshold": 3,
+    "cooldown_seconds": 15,
+    "max_cooldown_seconds": 180,
+    "auth_cooldown_seconds": 60,
+    "note": "Network/timeouts and HTTP 5xx count toward the endpoint circuit. 401/403 open it immediately; 429 opens a short cooldown. Half-open permits one recovery probe. Per-panel 4xx errors do not trip the whole endpoint."
+  },
+  "runtime": {
+    "heartbeat_path": "data/runtime/collector_heartbeat.json",
+    "heartbeat_interval_seconds": 10,
+    "heartbeat_stale_after_seconds": 35
   }
 }
