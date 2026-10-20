@@ -50,6 +50,11 @@ class EndpointCircuitBreaker:
 
     def record_success(self) -> None:
         with self._lock:
+            # A request that started before the circuit opened may complete late.
+            # It must not close an already-open circuit and re-enable a flood of
+            # requests while other workers are still observing an outage.
+            if self._state == "open":
+                return
             self._state = "closed"
             self._failures = 0
             self._open_count = 0
