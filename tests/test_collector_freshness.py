@@ -1,4 +1,4 @@
-from collector.extract import extract_last_point
+from collector.extract import ExtractError, extract_last_point
 from collector.time_normalize import normalize_timestamp_ms
 
 
@@ -33,6 +33,35 @@ def test_extractor_chooses_max_timestamp_not_last_array_element():
         time_field_names=["clock*1000", "time"],
         value_field_names=["Shad-Traffic", "value"],
     ) == (1783197310000, 12)
+
+
+def test_extractor_skips_non_finite_and_out_of_range_samples():
+    payload = {
+        "results": {
+            "A": {
+                "frames": [{
+                    "schema": {"fields": [
+                        {"name": "clock*1000", "type": "time"},
+                        {"name": "value", "type": "number"},
+                    ]},
+                    "data": {"values": [
+                        [float("inf"), 1783197070000],
+                        [float("nan"), float("inf")],
+                    ]},
+                }]
+            }
+        }
+    }
+    try:
+        extract_last_point(
+            payload,
+            time_field_names=["clock*1000"],
+            value_field_names=["value"],
+        )
+    except ExtractError:
+        pass
+    else:
+        raise AssertionError("non-finite samples must not be accepted")
 
 
 def test_normalizer_default_phase_is_observed_seventy_seconds():
