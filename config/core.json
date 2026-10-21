@@ -102,6 +102,7 @@
       "warn_after_hits": 5,
       "critical_after_hits": 10
     },
-    "note": "Primary operational monitoring covers all enabled Collector series, independent of baseline. Silence thresholds subtract each series' schedule.expected_lag_seconds before counting missed 2-minute slots. Default source lag is 300s; warning starts after 1 additional missed slot and critical after 2. First-ever data has an explicit grace period. Point-change alerts compare adjacent source slots only. Flatline alerts are opt-in to avoid alerts on metrics that legitimately remain constant."
+    "series_overrides": {},
+    "note": "Primary operational monitoring covers all enabled Collector series, independent of baseline. Silence thresholds subtract each series' schedule.expected_lag_seconds before counting missed 2-minute slots. Default source lag is 300s; warning starts after 1 additional missed slot and critical after 2. Use series_overrides.<SERIES_ID> to override point_change, missing_data, flatline, interval_seconds or expected_lag_seconds for one series. First-ever data has an explicit grace period. Point-change alerts compare adjacent source slots only. Flatline alerts are opt-in to avoid alerts on metrics that legitimately remain constant."
   }
 }
