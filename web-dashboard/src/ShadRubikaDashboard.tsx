@@ -23,7 +23,6 @@ import {
   ComposedChart,
   Line,
   ResponsiveContainer,
-  Legend,
   Tooltip,
   XAxis,
   YAxis,
@@ -308,6 +307,8 @@ export default function ShadRubikaDashboard() {
   const [refreshToken, setRefreshToken] = useState(0);
   const [filter, setFilter] = useState<TableFilter>("all");
   const [showMedian, setShowMedian] = useState(false);
+  const [showWeekdayTwin, setShowWeekdayTwin] = useState(false);
+  const [showEnvelope, setShowEnvelope] = useState(true);
 
   useEffect(() => {
     let disposed = false;
@@ -380,6 +381,7 @@ export default function ShadRubikaDashboard() {
         bandBase,
         bandSpan,
         alert: point.detection.alert,
+        alarmTraffic: point.detection.alert ? point.value : null,
         slotIndex: point.slot_index,
         direction: point.detection.direction,
         label: point.detection.label,
@@ -477,9 +479,10 @@ export default function ShadRubikaDashboard() {
               {data?.baseline.available ? "READY" : "MISSING"}
             </strong>
           </div>
-          <div className="sr-meter">
-            <small>WINDOW HI / LO</small>
-            <strong>{compactNumber(windowStats.high)} · {compactNumber(windowStats.low)}</strong>
+          <div className="sr-meter sr-meter-window" title={`Minimum and maximum across ${points.length} loaded source points. These are observed values, not baseline P10/P90.`}>
+            <small>LOADED RANGE · MAX / MIN</small>
+            <strong>{compactNumber(windowStats.high)} <span aria-hidden="true">/</span> {compactNumber(windowStats.low)}</strong>
+            <em>{points.length} points · observed range</em>
           </div>
         </div>
       </div>
@@ -506,14 +509,14 @@ export default function ShadRubikaDashboard() {
           <span className="sr-kpi-hint">Absolute delta: {signedRaw(latest && latestReference ? (latest?.value ?? 0) - latestReference.value : null)}</span>
         </article>
         <article className="sr-kpi sr-kpi-high">
-          <div className="sr-kpi-label">Window high <TrendingUp size={16} /></div>
-          <strong className="sr-kpi-value">{rawNumber(windowStats.high)}</strong>
-          <span className="sr-kpi-hint">Peak of loaded live samples · baseline P90 {rawNumber(latest?.baseline?.p90)}</span>
+          <div className="sr-kpi-label">Observed high · loaded points <TrendingUp size={16} /></div>
+          <strong className="sr-kpi-value" title={rawNumber(windowStats.high)}>{compactNumber(windowStats.high)}</strong>
+          <span className="sr-kpi-hint">Maximum actual value among the {points.length} loaded points. Baseline P90: {compactNumber(latest?.baseline?.p90)}.</span>
         </article>
         <article className="sr-kpi sr-kpi-low">
-          <div className="sr-kpi-label">Window low <TrendingDown size={16} /></div>
-          <strong className="sr-kpi-value">{rawNumber(windowStats.low)}</strong>
-          <span className="sr-kpi-hint">Floor of loaded live samples · baseline P10 {rawNumber(latest?.baseline?.p10)}</span>
+          <div className="sr-kpi-label">Observed low · loaded points <TrendingDown size={16} /></div>
+          <strong className="sr-kpi-value" title={rawNumber(windowStats.low)}>{compactNumber(windowStats.low)}</strong>
+          <span className="sr-kpi-hint">Minimum actual value among the {points.length} loaded points—not baseline P10. Baseline P10: {compactNumber(latest?.baseline?.p10)}.</span>
         </article>
       </div>
 
@@ -527,20 +530,36 @@ export default function ShadRubikaDashboard() {
             </div>
             <span className={"sr-chart-refresh " + (refreshing ? "is-refreshing" : "")}><span /> {refreshing ? "Updating" : "Auto-updates"}</span>
           </div>
-          <div className="sr-chart-legend">
+          <div className="sr-chart-legend" aria-label="Chart series visibility">
             <span><i className="sr-legend-traffic" /> Live traffic</span>
-            <span><i className="sr-legend-band" /> Baseline band (P10–P90)</span>
-            <span><i className="sr-legend-high" /> High (P90)</span>
-            <span><i className="sr-legend-low" /> Low (P10)</span>
-            <span><i className="sr-legend-weekday" /> Weekday twin</span>
+            <button
+              type="button"
+              className={"sr-legend-toggle " + (showEnvelope ? "is-active" : "")}
+              aria-pressed={showEnvelope}
+              onClick={() => setShowEnvelope((value) => !value)}
+              title="Show or hide the learned P10–P90 band and its bounds"
+            >
+              <i className="sr-legend-band" /> Envelope {showEnvelope ? "on" : "off"}
+            </button>
+            <button
+              type="button"
+              className={"sr-legend-toggle " + (showWeekdayTwin ? "is-active" : "")}
+              aria-pressed={showWeekdayTwin}
+              onClick={() => setShowWeekdayTwin((value) => !value)}
+              title="Overlay the previous matching weekday and time; hidden by default to reduce clutter"
+            >
+              <i className="sr-legend-weekday" /> Weekday twin {showWeekdayTwin ? "on" : "off"}
+            </button>
             <button
               type="button"
               className={"sr-legend-toggle " + (showMedian ? "is-active" : "")}
               aria-pressed={showMedian}
               onClick={() => setShowMedian((value) => !value)}
+              title="Overlay the baseline median for the current time slot"
             >
               <i className="sr-legend-median" /> Median {showMedian ? "on" : "off"}
             </button>
+            <span className="sr-chart-legend-note"><i className="sr-legend-alarm" /> Flagged points</span>
           </div>
           <div className="sr-chart">
             {chartData.length === 0 ? (
@@ -550,13 +569,13 @@ export default function ShadRubikaDashboard() {
                 <ComposedChart data={chartData} margin={{ top: 16, right: 18, left: 4, bottom: 8 }}>
                   <defs>
                     <linearGradient id="srTrafficFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#3478f6" stopOpacity={0.28} />
-                      <stop offset="85%" stopColor="#3478f6" stopOpacity={0.02} />
+                      <stop offset="0%" stopColor="#3478f6" stopOpacity={0.14} />
+                      <stop offset="85%" stopColor="#3478f6" stopOpacity={0.025} />
                       <stop offset="100%" stopColor="#3478f6" stopOpacity={0} />
                     </linearGradient>
                     <linearGradient id="srBandFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#8b5cf6" stopOpacity={0.18} />
-                      <stop offset="100%" stopColor="#06b6d4" stopOpacity={0.08} />
+                      <stop offset="0%" stopColor="#8b5cf6" stopOpacity={0.12} />
+                      <stop offset="100%" stopColor="#06b6d4" stopOpacity={0.055} />
                     </linearGradient>
                   </defs>
                   <CartesianGrid stroke="#dfe7f2" strokeDasharray="4 5" vertical={false} />
@@ -572,14 +591,16 @@ export default function ShadRubikaDashboard() {
                       return row ? row.fullTime + (row.referenceTime ? " · reference " + row.referenceTime : "") : "";
                     }}
                   />
-                  <Area type="monotone" dataKey="bandBase" stackId="band" stroke="none" fill="transparent" isAnimationActive={false} connectNulls legendType="none" />
-                  <Area type="monotone" dataKey="bandSpan" name="Baseline band P10–P90" stackId="band" stroke="none" fill="url(#srBandFill)" isAnimationActive={false} connectNulls legendType="none" />
-                  <Line type="monotone" dataKey="high" name="High (P90)" stroke="#f59e0b" strokeWidth={1.6} strokeDasharray="4 4" dot={false} isAnimationActive={false} connectNulls />
-                  <Line type="monotone" dataKey="low" name="Low (P10)" stroke="#0ea5e9" strokeWidth={1.6} strokeDasharray="4 4" dot={false} isAnimationActive={false} connectNulls />
-                  <Area type="monotone" dataKey="traffic" name="Live traffic" stroke="#2764e7" strokeWidth={3.2} fill="url(#srTrafficFill)" activeDot={{ r: 5, strokeWidth: 2, stroke: "#fff", fill: "#2764e7" }} isAnimationActive={false} connectNulls={false} />
-                  <Line type="monotone" dataKey="weekdayReference" name="Last same weekday / time" stroke="#9656ed" strokeWidth={3.3} strokeDasharray="9 5" dot={false} activeDot={{ r: 5, strokeWidth: 2, stroke: "#fff", fill: "#9656ed" }} isAnimationActive={false} connectNulls={false} />
-                  {showMedian && <Line type="monotone" dataKey="median" name="Matching baseline median" stroke="#078f79" strokeWidth={2.2} strokeDasharray="3 4" dot={false} isAnimationActive={false} connectNulls={false} />}
-                <Legend verticalAlign="top" height={28} iconType="plainline" wrapperStyle={{ fontSize: 11, color: '#64748b' }} />
+                  {showEnvelope && <>
+                    <Area type="monotone" dataKey="bandBase" stackId="band" stroke="none" fill="transparent" isAnimationActive={false} connectNulls={false} legendType="none" />
+                    <Area type="monotone" dataKey="bandSpan" name="Baseline band P10–P90" stackId="band" stroke="none" fill="url(#srBandFill)" isAnimationActive={false} connectNulls={false} legendType="none" />
+                    <Line type="monotone" dataKey="high" name="High (P90)" stroke="#d97706" strokeOpacity={0.7} strokeWidth={1.05} strokeDasharray="3 5" dot={false} isAnimationActive={false} connectNulls={false} />
+                    <Line type="monotone" dataKey="low" name="Low (P10)" stroke="#0891b2" strokeOpacity={0.7} strokeWidth={1.05} strokeDasharray="3 5" dot={false} isAnimationActive={false} connectNulls={false} />
+                  </>}
+                  <Area type="monotone" dataKey="traffic" name="Live traffic" stroke="#2563eb" strokeOpacity={0.96} strokeWidth={1.8} fill="url(#srTrafficFill)" activeDot={{ r: 4, strokeWidth: 1.5, stroke: "#fff", fill: "#2563eb" }} isAnimationActive={false} connectNulls={false} />
+                  {showWeekdayTwin && <Line type="monotone" dataKey="weekdayReference" name="Previous matching weekday" stroke="#8b5cf6" strokeOpacity={0.78} strokeWidth={1.35} strokeDasharray="5 5" dot={false} activeDot={{ r: 4, strokeWidth: 1.5, stroke: "#fff", fill: "#8b5cf6" }} isAnimationActive={false} connectNulls={false} />}
+                  <Line type="monotone" dataKey="alarmTraffic" name="Flagged point" stroke="transparent" strokeWidth={0} dot={{ r: 3, fill: "#e11d48", stroke: "#fff", strokeWidth: 1 }} activeDot={{ r: 4, fill: "#e11d48", stroke: "#fff", strokeWidth: 1.5 }} isAnimationActive={false} connectNulls={false} />
+                  {showMedian && <Line type="monotone" dataKey="median" name="Baseline median" stroke="#0f766e" strokeOpacity={0.78} strokeWidth={1.15} strokeDasharray="3 4" dot={false} isAnimationActive={false} connectNulls={false} />}
                 </ComposedChart>
               </ResponsiveContainer>
             )}
