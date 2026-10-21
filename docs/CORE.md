@@ -1,38 +1,72 @@
-# Core Worker
+# Core — primary all-series operational monitoring
 
-Separate process from Collector and Dashboard.
-
-## Role
-
-1. Read **pending** points from `data/bus/points.sqlite`
-2. Lookup baseline (`weekday_index` + `slot_index`)
-3. Run enabled detectors (L1 / L2 / L3)
-4. Apply alert policy (min methods agree)
-5. Persist detections + managed alerts
-6. Mark bus points `processed=1`
+Core is a separate process from Collector and the web dashboard. Its **primary operational monitor is independent of the SHAD baseline** and automatically discovers every enabled series in `config/collector.json`. It uses the series' configured `bus_table`, interval, panel/axis metadata and schedule publication lag. Baseline detectors are optional supplementary analysis for the explicitly listed series in `config/core.json`.
 
 ## Run
 
-```text
-bin\python\python.exe run_core.py status
-bin\python\python.exe run_core.py once
-bin\python\python.exe run_core.py loop
-bin\python\python.exe run_core.py alerts
+From the repository root:
+
+```powershell
+python run_core.py status
+python run_core.py once
+python run_core.py loop
+python run_core.py alerts
 ```
 
-## NOC config
+The long-running Core loop continues after an unexpected cycle exception and prints one concise summary per cycle. Run Collector and Core in separate terminals/processes. The web dashboard only reads Core stores; it does not run detection on its own.
 
-Edit `config/core.json` only:
+## Primary rules and defaults
 
-- per-series `enabled`
-- detector thresholds / enable flags
-- `alert_policy.min_methods_agree`
-- worker `poll_seconds` / `batch_size`
+Edit `config/core.json` → `ops_monitor`:
 
-## Extending
+| Rule | Defaults | Behavior |
+| --- | --- | --- |
+| `point_change` | +20% / -20%; warn on 1st hit; critical on 2 consecutive hits | Compare to the immediately previous valid adjacent sample of the same series. A gap larger than 1.5 configured slots breaks the streak; old/out-of-order timestamps cannot move state backward. |
+| `missing_data` | warning after 1 missed slot; critical after 2 | Subtract that Collector series' `schedule.expected_lag_seconds` before counting missed slots. The global `expected_lag_seconds` defaults to 300 s if a series has no override. |
+| never received a point | warning after 420 s; critical after 540 s | Gives a new series time to publish its first point, then makes never-seen series visible instead of leaving them unmonitored forever. |
+| `flatline` | disabled | Optional rule for repeated identical values. Enable only for metrics where a stable value is actually abnormal. |
 
-1. Add detector module under `core/detectors/`
-2. Register in `core/pipeline.py` REGISTRY
-3. Add toggle block under `defaults.detectors` and series overrides
+With a 120-second interval and 300-second expected source lag, the first stale warning is normally around 420 seconds after the latest timestamp; critical begins around 540 seconds. This is a configured missed-slot policy, not a promise about the real publication SLA. Per-series `schedule.expected_lag_seconds` in Collector configuration takes precedence over the Core default.
 
-No Collector or React changes required.
+Percentage change is calculated as `(current - previous) / abs(previous) * 100`. Transitions from a near-zero previous value are reported separately as zero-to-nonzero changes instead of pretending a percentage is mathematically meaningful. Alerts preserve previous/current values, timestamps, percent change, consecutive-hit count, active thresholds, and available panel/axis/item/query/dashboard metadata.
+
+Threshold edits take effect when a new Core process loads `config/core.json`. The dashboard currently provides read-only visibility; its presence does not change config values.
+
+## Persistence, idempotency and recovery
+
+Core persists per-series monitor state in `data/core/alerts.sqlite` table `ops_series_state`. Alert updates and the corresponding state snapshot are committed together so a crash does not leave a severity transition without the matching saved streak state.
+
+- Duplicate/out-of-order observations do not escalate or rewind the monitor.
+- Each open alert is deduplicated by series plus direction; repeated observations update the active evidence rather than creating a new alert row each cycle.
+- Actual state transitions are kept in `alert_history`: `OPENED`, `ESCALATED`, `DEESCALATED`, and `RESOLVED`. Repeated samples at the same severity do not flood the history.
+- When source data recovers or a point-to-point signal returns inside the configured band, the corresponding alert is resolved.
+- Baseline detectors run only as a supplemental path. A missing/unreadable baseline is counted as a baseline error and must not block primary operational checks for that point. An operator should inspect baseline error counts before relying on baseline detections.
+
+## Web API and dashboard
+
+The dashboard server exposes read-only Core endpoints:
+
+- `GET /api/core/monitor-status` — current status for every enabled Collector series, latest values/timestamps, effective/raw lag, expected lag, missed slots, active alert evidence and source DB health.
+- `GET /api/core/alerts?limit=80` — active/recent alerts including parsed evidence in `detail`.
+- `GET /api/core/alerts?open=1` — active alerts only.
+- `GET /api/core/alert-history?limit=100` — durable lifecycle transitions with structured detail.
+- `GET /api/core/detections?limit=80` — supplemental baseline detector output.
+
+The Core Monitoring page groups monitored axes by health and shows the precise reason, last source point, thresholds, current active alerts and the alert lifecycle history. The source panel link is supplied only when the Collector configuration has a `dashboard_url`.
+
+## Tests and rollout
+
+Run the full regression suite:
+
+```powershell
+python -m pytest -v
+```
+
+Recommended rollout:
+1. Review `config/core.json` and each series' `schedule.expected_lag_seconds` in `config/collector.json`.
+2. Run `python run_core.py once` and review the monitored-series and alert counts.
+3. Run `python run_core.py loop` alongside the Collector; leave both running through several 2-minute source slots.
+4. In the Core Monitoring page, confirm expected-lag series remain healthy, deliberate missing slots progress from warning to critical, and recovery resolves the alert.
+5. Test deliberate datasource outage and restoration in a non-production environment before treating thresholds as production-validated.
+
+CI validates deterministic logic, persistence, API payloads, TypeScript, and the production web build. It cannot by itself prove the actual Grafana/Zabbix publication lag or alert-noise level in the live NOC environment.
