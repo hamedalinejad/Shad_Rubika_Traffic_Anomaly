@@ -126,12 +126,48 @@ def _heartbeat_worker(
 
 
 
+def _series_priority(series: dict[str, Any]) -> int:
+    """Lower number = collect earlier. Explicit series.priority wins; else infer."""
+    raw = series.get("priority")
+    if raw is not None:
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            pass
+    sid = str(series.get("series_id") or "").upper()
+    if "TRAFFIC" in sid:
+        return 10
+    if "SHAD" in sid or "RUBIKA" in sid:
+        return 20
+    if "SESSION" in sid:
+        return 30
+    if "ASR" in sid:
+        return 50
+    if "WAF" in sid or "POLICY" in sid:
+        return 80
+    return 40
+
+
 def _enabled_series(cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return enabled series sorted by intake priority (stable for equal priority)."""
     configured = cfg.get("series")
     if not isinstance(configured, list):
         return []
-    return [item for item in configured if isinstance(item, dict) and item.get("enabled")]
+    enabled = [item for item in configured if isinstance(item, dict) and item.get("enabled")]
+    intake = cfg.get("intake") or {}
+    if intake.get("prefer_priority_order", True) is False:
+        return enabled
+    decorated = list(enumerate(enabled))
+    decorated.sort(key=lambda pair: (_series_priority(pair[1]), pair[0]))
+    return [item for _idx, item in decorated]
 
+
+def _cycle_budget_seconds(cfg: dict[str, Any]) -> float:
+    intake = cfg.get("intake") or {}
+    try:
+        return max(30.0, float(intake.get("cycle_budget_seconds") or 95))
+    except (TypeError, ValueError):
+        return 95.0
 
 
 def _series_bus(cfg: dict[str, Any], series: dict[str, Any]) -> PointBus:
@@ -641,7 +677,14 @@ def cmd_once(with_retry: bool = True) -> dict[str, Any]:
         ui.error("No enabled series in config/collector.json")
         raise SystemExit(1)
 
+    disabled_n = sum(
+        1 for item in (cfg.get("series") or [])
+        if isinstance(item, dict) and not item.get("enabled")
+    )
+
     events = _events(cfg)
+    if disabled_n:
+        ui.dim(f"Panels disabled in config: {disabled_n} (not collected this cycle)")
     base_bus = _bus(cfg)
     bus_cache: dict[str, PointBus] = {base_bus.table: base_bus}
     prepared_clients: dict[str, GrafanaClient] = {}
@@ -654,6 +697,8 @@ def cmd_once(with_retry: bool = True) -> dict[str, Any]:
     seen_series_ids: set[str] = set()
     emitted_preflight_errors: set[tuple[str, str, str]] = set()
     start_clock = time.monotonic()
+    cycle_budget = _cycle_budget_seconds(cfg)
+    cycle_deadline = start_clock + cycle_budget
 
     try:
         breaker_threshold = max(1, int(resilience_cfg.get("failure_threshold") or 3))
@@ -769,6 +814,35 @@ def cmd_once(with_retry: bool = True) -> dict[str, Any]:
 
             for attempt in range(1, retries + 1):
                 attempts_made = attempt
+                # Soft cycle budget: do not start another attempt after the intake window.
+                if time.monotonic() >= cycle_deadline and attempt > 1:
+                    final_state = "BUDGET SKIP"
+                    final_detail = (
+                        f"Cycle budget {cycle_budget:.0f}s exhausted before attempt {attempt}/{retries}"
+                    )
+                    progress.update(
+                        display_id,
+                        endpoint=endpoint_name,
+                        state="BUDGET SKIP",
+                        attempt=f"{attempt}/{retries}",
+                        detail=final_detail,
+                    )
+                    break
+                if time.monotonic() >= cycle_deadline and attempt == 1 and not cycle_had_new_point:
+                    # First attempt past budget — still try once for high-priority series
+                    # only if this job started early; otherwise mark skip.
+                    remaining = cycle_deadline - time.monotonic()
+                    if remaining < -5:
+                        final_state = "BUDGET SKIP"
+                        final_detail = f"Cycle budget {cycle_budget:.0f}s exhausted before first attempt"
+                        progress.update(
+                            display_id,
+                            endpoint=endpoint_name,
+                            state="BUDGET SKIP",
+                            attempt=f"{attempt}/{retries}",
+                            detail=final_detail,
+                        )
+                        break
                 progress.update(display_id, endpoint=endpoint_name, state="WAIT SLOT", attempt=f"{attempt}/{retries}", detail="Waiting for endpoint concurrency permit")
                 acquired = semaphore.acquire(timeout=queue_timeout)
                 if not acquired:
@@ -947,6 +1021,12 @@ def cmd_once(with_retry: bool = True) -> dict[str, Any]:
         1 for item in final_results
         if item.get("status") != "collected" or item.get("final_state") in hard_failure_states
     )
+    budget_skips = sum(1 for item in final_results if item.get("final_state") == "BUDGET SKIP")
+    timeouts = sum(
+        1 for item in final_results
+        if "timeout" in str(item.get("error") or item.get("final_detail") or item.get("detail") or "").lower()
+        or item.get("final_state") == "FAILED" and "timeout" in str(item.get("error") or "").lower()
+    )
     new_points = sum(1 for item in final_results if item.get("cycle_had_new_point"))
     duplicates = sum(1 for item in final_results if item.get("final_state") in {"DUPLICATE", "STALE/DUP"})
     warnings = sum(1 for item in final_results if item.get("retry_exhausted") or (item.get("error") and item.get("cycle_had_new_point")) or bool((item.get("last_result") or {}).get("value_conflict")))
@@ -959,20 +1039,25 @@ def cmd_once(with_retry: bool = True) -> dict[str, Any]:
     duration = time.monotonic() - start_clock
     ui.header("COLLECTION SUMMARY", subtitle=f"elapsed {duration:.1f}s · {max_workers} workers · {retries} max attempts/panel")
     ui.kv_table("Batch results", [
-        ("Panels configured", len(series_list)),
+        ("Panels enabled", len(series_list)),
         ("Workers / endpoint cap", f"{max_workers} / {max_per_endpoint}"),
+        ("Cycle budget", f"{cycle_budget:.0f}s"),
         ("Panel responses accepted", collected),
         ("Failed / preflight rejected", failed),
+        ("Budget skips", budget_skips),
+        ("Timeout-like failures", timeouts),
         ("Points newly inserted", new_points),
         ("No-new-point results", duplicates),
-        ("Retry-exhausted / partial-write warnings", warnings),
+        ("Retry-exhausted / partial warnings", warnings),
         ("Duration", f"{duration:.1f}s"),
     ])
     summary = {
         "total": len(series_list), "collected": collected, "failed": failed,
+        "budget_skips": budget_skips, "timeouts": timeouts,
         "new_points": new_points, "duplicates": duplicates, "warnings": warnings,
         "duration_seconds": round(duration, 3), "max_workers": max_workers,
-        "max_per_endpoint": max_per_endpoint, "results": final_results,
+        "max_per_endpoint": max_per_endpoint, "cycle_budget_seconds": cycle_budget,
+        "results": final_results,
     }
     # Preserve the prior loop contract: a cycle with zero valid panel responses is a failed cycle.
     if collected == 0:

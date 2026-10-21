@@ -1,6 +1,6 @@
 {
-  "version": "3.4",
-  "description": "Production collector — bounded parallel ingestion, endpoint circuit breaker, resilient retries, live progress",
+  "version": "3.5",
+  "description": "Production collector — priority intake, cycle budget, isolated series faults, endpoint circuit only for true outages (WAF Top Policies disabled)",
   "poll": {
     "interval_seconds": 120,
     "slot_offset_seconds": 45,
@@ -73,7 +73,8 @@
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
       },
-      "bus_table": "points"
+      "bus_table": "points",
+      "priority": 10
     },
     {
       "series_id": "SHAD_RUBIKA_SESSIONS",
@@ -104,7 +105,8 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "priority": 20
     },
     {
       "series_id": "MCI_TOHID_FG_SESSIONS_RE608",
@@ -134,7 +136,8 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "priority": 30
     },
     {
       "series_id": "MCI_TOHID_FG_SESSIONS_RE607",
@@ -164,7 +167,8 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "priority": 30
     },
     {
       "series_id": "MCI_TDC_EDGE_SESSIONS_INT",
@@ -195,7 +199,8 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "priority": 30
     },
     {
       "series_id": "MCI_TDC_EDGE_SESSIONS_WAN",
@@ -226,7 +231,8 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "priority": 30
     },
     {
       "series_id": "MCI_TDC_EDGE_SESSIONS_GSM",
@@ -257,7 +263,8 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "priority": 30
     },
     {
       "series_id": "MCI_BABAI_FG_SESSIONS_RE228",
@@ -288,7 +295,8 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "priority": 30
     },
     {
       "series_id": "MCI_BDC_EDGE_SESSIONS_INT",
@@ -319,7 +327,8 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "priority": 30
     },
     {
       "series_id": "MCI_BDC_EDGE_SESSIONS_WAN",
@@ -350,7 +359,8 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "priority": 30
     },
     {
       "series_id": "MCI_BDC_EDGE_SESSIONS_GSM",
@@ -381,7 +391,8 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "priority": 30
     },
     {
       "series_id": "MCI_TOHID_FW_SESSIONS_RE506",
@@ -412,11 +423,12 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "priority": 30
     },
     {
       "series_id": "MCI_TDC_WAF_POLICY_GS1_MCI",
-      "enabled": true,
+      "enabled": false,
       "endpoint": "main",
       "source": "grafana_ds_query",
       "query_file": "config/queries/mci_tdc_waf_policy_gs1_mci.json",
@@ -445,11 +457,13 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "disabled_reason": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint.",
+      "priority": 80
     },
     {
       "series_id": "MCI_TDC_WAF_POLICY_NS76_NOBAT",
-      "enabled": true,
+      "enabled": false,
       "endpoint": "main",
       "source": "grafana_ds_query",
       "query_file": "config/queries/mci_tdc_waf_policy_ns76_nobat.json",
@@ -478,11 +492,13 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "disabled_reason": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint.",
+      "priority": 80
     },
     {
       "series_id": "MCI_TDC_WAF_POLICY_GS252_MYAPP",
-      "enabled": true,
+      "enabled": false,
       "endpoint": "main",
       "source": "grafana_ds_query",
       "query_file": "config/queries/mci_tdc_waf_policy_gs252_myapp.json",
@@ -511,11 +527,13 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "disabled_reason": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint.",
+      "priority": 80
     },
     {
       "series_id": "MCI_TDC_WAF_POLICY_GS51_MAP",
-      "enabled": true,
+      "enabled": false,
       "endpoint": "main",
       "source": "grafana_ds_query",
       "query_file": "config/queries/mci_tdc_waf_policy_gs51_map.json",
@@ -544,11 +562,13 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "disabled_reason": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint.",
+      "priority": 80
     },
     {
       "series_id": "MCI_TDC_WAF_POLICY_NS98_FEEDBACK",
-      "enabled": true,
+      "enabled": false,
       "endpoint": "main",
       "source": "grafana_ds_query",
       "query_file": "config/queries/mci_tdc_waf_policy_ns98_feedback.json",
@@ -577,7 +597,9 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "disabled_reason": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint.",
+      "priority": 80
     },
     {
       "series_id": "MCI_BABAI_FW_SESSIONS_R129",
@@ -608,7 +630,8 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "priority": 30
     },
     {
       "series_id": "MCI_BABAI_FW_SESSIONS_R228",
@@ -639,11 +662,12 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "priority": 30
     },
     {
       "series_id": "MCI_BDC_WAF_POLICY_NS85_EBCOM_02",
-      "enabled": true,
+      "enabled": false,
       "endpoint": "main",
       "source": "grafana_ds_query",
       "query_file": "config/queries/mci_bdc_waf_policy_ns85_ebcom_02.json",
@@ -672,11 +696,13 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "disabled_reason": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint.",
+      "priority": 80
     },
     {
       "series_id": "MCI_BDC_WAF_POLICY_NS65_NEWSHOP",
-      "enabled": true,
+      "enabled": false,
       "endpoint": "main",
       "source": "grafana_ds_query",
       "query_file": "config/queries/mci_bdc_waf_policy_ns65_newshop.json",
@@ -705,11 +731,13 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "disabled_reason": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint.",
+      "priority": 80
     },
     {
       "series_id": "MCI_BDC_WAF_POLICY_GS85_EBCOM_02",
-      "enabled": true,
+      "enabled": false,
       "endpoint": "main",
       "source": "grafana_ds_query",
       "query_file": "config/queries/mci_bdc_waf_policy_gs85_ebcom_02.json",
@@ -738,11 +766,13 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "disabled_reason": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint.",
+      "priority": 80
     },
     {
       "series_id": "MCI_BDC_WAF_POLICY_NS91_ZTRACKER",
-      "enabled": true,
+      "enabled": false,
       "endpoint": "main",
       "source": "grafana_ds_query",
       "query_file": "config/queries/mci_bdc_waf_policy_ns91_ztracker.json",
@@ -771,11 +801,13 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "disabled_reason": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint.",
+      "priority": 80
     },
     {
       "series_id": "MCI_BDC_WAF_POLICY_GS91_ZTRACKER",
-      "enabled": true,
+      "enabled": false,
       "endpoint": "main",
       "source": "grafana_ds_query",
       "query_file": "config/queries/mci_bdc_waf_policy_gs91_ztracker.json",
@@ -804,11 +836,13 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "disabled_reason": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint.",
+      "priority": 80
     },
     {
       "series_id": "MCI_BDC_WAF_POLICY_NS40_PRDAPINEWMY",
-      "enabled": true,
+      "enabled": false,
       "endpoint": "main",
       "source": "grafana_ds_query",
       "query_file": "config/queries/mci_bdc_waf_policy_ns40_prdapinewmy.json",
@@ -837,11 +871,13 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "disabled_reason": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint.",
+      "priority": 80
     },
     {
       "series_id": "MCI_BDC_WAF_POLICY_GS40_PRDAPINEWMY",
-      "enabled": true,
+      "enabled": false,
       "endpoint": "main",
       "source": "grafana_ds_query",
       "query_file": "config/queries/mci_bdc_waf_policy_gs40_prdapinewmy.json",
@@ -870,7 +906,9 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "disabled_reason": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint.",
+      "priority": 80
     },
     {
       "series_id": "MCI_TOHID_E806_ASR1013L_RX_IG",
@@ -901,7 +939,8 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "priority": 50
     },
     {
       "series_id": "MCI_TOHID_E806_ASR1013L_TX_IG",
@@ -932,7 +971,8 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "priority": 50
     },
     {
       "series_id": "MCI_TOHID_E806_ASR1013L_RX_IP",
@@ -963,7 +1003,8 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "priority": 50
     },
     {
       "series_id": "MCI_TOHID_E806_ASR1013L_TX_IP",
@@ -994,7 +1035,8 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "priority": 50
     },
     {
       "series_id": "MCI_TOHID_E805_ASR1013R_RX_IP",
@@ -1025,7 +1067,8 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "priority": 50
     },
     {
       "series_id": "MCI_TOHID_E805_ASR1013R_TX_IP",
@@ -1056,7 +1099,8 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "priority": 50
     },
     {
       "series_id": "MCI_BABAI_RE230_ASR1013_RX_IG",
@@ -1087,7 +1131,8 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "priority": 50
     },
     {
       "series_id": "MCI_BABAI_RE230_ASR1013_TX_IG",
@@ -1118,7 +1163,8 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "priority": 50
     },
     {
       "series_id": "MCI_BABAI_RE230_ASR1013_RX_IP",
@@ -1149,7 +1195,8 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "priority": 50
     },
     {
       "series_id": "MCI_BABAI_RE230_ASR1013_TX_IP",
@@ -1180,7 +1227,8 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "priority": 50
     },
     {
       "series_id": "MCI_BABAI_RE130_ASR1013_RX_IG",
@@ -1211,7 +1259,8 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "priority": 50
     },
     {
       "series_id": "MCI_BABAI_RE130_ASR1013_TX_IG",
@@ -1242,7 +1291,8 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "priority": 50
     },
     {
       "series_id": "MCI_BABAI_RE130_ASR1013_RX_IP",
@@ -1273,7 +1323,8 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "priority": 50
     },
     {
       "series_id": "MCI_BABAI_RE130_ASR1013_TX_IP",
@@ -1304,7 +1355,8 @@
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
-      }
+      },
+      "priority": 50
     }
   ],
   "events": {
@@ -1366,12 +1418,12 @@
     "note": "Empirical collector delay is 22s after each grid tick to avoid querying before the latest 2-minute point is visible. Data retry threshold is expected_lag_seconds + retry_lag_tolerance_seconds; stale warning/error thresholds remain separate."
   },
   "parallel": {
-    "max_workers": 8,
+    "max_workers": 6,
     "max_per_endpoint": 2,
-    "queue_timeout_seconds": 60,
+    "queue_timeout_seconds": 50,
     "retry_backoff_max_seconds": 30,
     "retry_jitter_seconds": 1,
-    "note": "Bounded thread pool. max_per_endpoint=2 avoids hammering slow MSSQL/WAF queries. Per-panel timeouts do not open the shared endpoint circuit."
+    "note": "Bounded pool. Priority-ordered jobs. max_per_endpoint=2 protects Grafana under load."
   },
   "resilience": {
     "failure_threshold": 3,
@@ -1384,5 +1436,10 @@
     "heartbeat_path": "data/runtime/collector_heartbeat.json",
     "heartbeat_interval_seconds": 10,
     "heartbeat_stale_after_seconds": 35
+  },
+  "intake": {
+    "cycle_budget_seconds": 95,
+    "prefer_priority_order": true,
+    "note": "Series are collected in ascending priority (lower = sooner). cycle_budget_seconds caps a collect cycle so the 2-minute grid is not overrun. When budget is exhausted, remaining series are marked BUDGET SKIP (not a Grafana outage)."
   }
 }

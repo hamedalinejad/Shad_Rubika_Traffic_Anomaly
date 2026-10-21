@@ -29,7 +29,7 @@ except Exception:
 
 _FINAL_STATES = {
     "NEW", "DUPLICATE", "FAILED", "CIRCUIT OPEN", "SKIPPED",
-    "INVALID QUERY", "STALE/DUP", "RETRY EXHAUSTED", "QUEUE TIMEOUT",
+    "INVALID QUERY", "STALE/DUP", "RETRY EXHAUSTED", "BUDGET SKIP", "QUEUE TIMEOUT",
 }
 
 
@@ -216,7 +216,7 @@ class ParallelCollectionProgress:
             for series_id in self.series_ids:
                 item = self._states.get(series_id, {})
                 state = str(item.get("state", "UNKNOWN"))
-                color = "green" if state == "NEW" else "yellow" if state in {"DUPLICATE","STALE/DUP","RETRY EXHAUSTED"} else "red" if state in {"FAILED","CIRCUIT OPEN","INVALID QUERY","QUEUE TIMEOUT"} else "white"
+                color = "green" if state == "NEW" else "yellow" if state in {"DUPLICATE","STALE/DUP","RETRY EXHAUSTED","BUDGET SKIP"} else "red" if state in {"FAILED","CIRCUIT OPEN","INVALID QUERY","QUEUE TIMEOUT"} else "white"
                 table.add_row(
                     series_id,
                     str(item.get("endpoint", "—")),
