@@ -418,10 +418,16 @@ class AlertStore:
                 ).fetchall()
         return [dict(row) for row in rows]
 
-    def open_alerts(self, limit: int = 50) -> list[dict[str, Any]]:
+    def open_alerts(self, limit: int | None = 50) -> list[dict[str, Any]]:
+        """Read active alerts; pass None when a report/health count must be complete."""
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM alerts WHERE status = 'OPEN' ORDER BY last_seen_utc DESC LIMIT ?",
-                (int(limit),),
-            ).fetchall()
+            if limit is None:
+                rows = conn.execute(
+                    "SELECT * FROM alerts WHERE status = 'OPEN' ORDER BY last_seen_utc DESC, id DESC"
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM alerts WHERE status = 'OPEN' ORDER BY last_seen_utc DESC, id DESC LIMIT ?",
+                    (max(0, int(limit)),),
+                ).fetchall()
         return [dict(row) for row in rows]
