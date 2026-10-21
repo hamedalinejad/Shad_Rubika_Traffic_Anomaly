@@ -128,6 +128,13 @@ def test_core_monitor_status_subtracts_expected_source_lag_and_lists_all_enabled
                 "never_seen_warn_after_seconds": 420,
                 "never_seen_critical_after_seconds": 540,
             },
+            "point_change": {"high_pct": 20.0, "low_pct": -20.0, "warn_after_hits": 1, "critical_after_hits": 2},
+            "series_overrides": {
+                "A": {
+                    "point_change": {"high_pct": 40.0, "low_pct": -35.0},
+                    "missing_data": {"warn_after_missed_slots": 2, "critical_after_missed_slots": 3},
+                }
+            },
         },
         "series": {},
     }
@@ -145,6 +152,10 @@ def test_core_monitor_status_subtracts_expected_source_lag_and_lists_all_enabled
     assert by_id["A"]["status"] == "healthy"
     assert by_id["A"]["effective_age_seconds"] < 2
     assert by_id["A"]["panel_title"] == "Router A RX"
+    assert by_id["A"]["rule_thresholds"]["point_change"]["high_pct"] == 40.0
+    assert by_id["A"]["rule_thresholds"]["point_change"]["low_pct"] == -35.0
+    assert by_id["A"]["rule_thresholds"]["missing_data"]["warn_after_missed_slots"] == 2
+    assert by_id["B"]["rule_thresholds"]["point_change"]["high_pct"] == 20.0
     assert by_id["B"]["status"] == "critical"
     assert by_id["B"]["missed_slots"] == 2
     assert by_id["B"]["active_alerts"][0]["direction"] == "SPIKE_UP"
