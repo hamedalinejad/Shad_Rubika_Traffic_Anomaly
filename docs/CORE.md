@@ -36,7 +36,7 @@ Global rule settings above apply unless a series has a targeted override in `con
 
 ```json
 "series_overrides": {
-  "MCI_TDC_EDGE_SESSIONS_INT": {
+  "MY_SERIES_ID": {
     "point_change": {
       "high_pct": 30,
       "low_pct": -25,
