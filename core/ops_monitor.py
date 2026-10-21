@@ -218,6 +218,30 @@ class OpsMonitor:
             st.change_streak = 0
             st.change_direction = None
 
+        if direction and st.change_direction and st.change_direction != direction:
+            # A direct reversal must close the old directional alert before
+            # opening the opposite one; otherwise the old fingerprint could
+            # remain OPEN indefinitely.
+            actions.append({
+                "action": "resolve",
+                "direction": st.change_direction,
+                "series_id": series_id,
+                "detail": {
+                    "rule": "point_change",
+                    "reason": "direction_reversed",
+                    "previous_direction": st.change_direction,
+                    "new_direction": direction,
+                    "previous_value": float(previous_value) if previous_value is not None else None,
+                    "value": current,
+                    "percent_change": round(pct, 3) if pct is not None else None,
+                    "previous_timestamp_ms": previous_ts,
+                    "timestamp_ms": ts,
+                    **metadata,
+                },
+            })
+            st.change_streak = 0
+            st.change_direction = None
+
         if direction:
             if st.change_direction == direction and adjacent:
                 st.change_streak += 1
