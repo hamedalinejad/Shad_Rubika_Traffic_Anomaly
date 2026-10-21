@@ -353,7 +353,7 @@ def read_core_alerts(limit: int, open_only: bool = False) -> dict:
                 rows = connection.execute(
                     """
                     SELECT id, fingerprint, series_id, direction, severity,
-                           status, title, first_seen_utc, last_seen_utc,
+                           status, title, detail_json, first_seen_utc, last_seen_utc,
                            resolved_at_utc
                     FROM alerts
                     ORDER BY id DESC
