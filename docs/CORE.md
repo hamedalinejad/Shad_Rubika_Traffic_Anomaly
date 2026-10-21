@@ -30,6 +30,30 @@ With a 120-second interval and 300-second expected source lag, the first stale w
 
 Percentage change is calculated as `(current - previous) / abs(previous) * 100`. Transitions from a near-zero previous value are reported separately as zero-to-nonzero changes instead of pretending a percentage is mathematically meaningful. Alerts preserve previous/current values, timestamps, percent change, consecutive-hit count, active thresholds, and available panel/axis/item/query/dashboard metadata.
 
+### Per-series overrides
+
+Global rule settings above apply unless a series has a targeted override in `config/core.json`. Only specified keys override the defaults; other keys fall back to the global values. For example:
+
+```json
+"series_overrides": {
+  "MCI_TDC_EDGE_SESSIONS_INT": {
+    "point_change": {
+      "high_pct": 30,
+      "low_pct": -25,
+      "critical_after_hits": 3
+    },
+    "missing_data": {
+      "warn_after_missed_slots": 2,
+      "critical_after_missed_slots": 4
+    },
+    "interval_seconds": 120,
+    "expected_lag_seconds": 300
+  }
+}
+```
+
+The series ID must exactly match `series_id` in `config/collector.json`. Supported rule objects are `point_change`, `missing_data`, and `flatline`; cadence and expected source lag can also be overridden per series. The Core monitor API and dashboard expose the effective threshold values used for each series.
+
 Threshold edits take effect when a new Core process loads `config/core.json`. The dashboard currently provides read-only visibility; its presence does not change config values.
 
 ## Persistence, idempotency and recovery
