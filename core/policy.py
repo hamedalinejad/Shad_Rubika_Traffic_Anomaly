@@ -1,6 +1,4 @@
-
-"""Combine detector hits into a single decision (NOC-configurable)."""
-
+"""Combine detector hits into one explicit, auditable decision."""
 from __future__ import annotations
 
 from typing import Any
@@ -19,38 +17,56 @@ def evaluate_policy(
             "agree": 0,
             "flags": [],
             "should_alert": False,
+            "hits": [hit.to_dict() for hit in hits],
         }
 
-    flags = [h for h in hits if h.status in ("HIGH", "LOW")]
+    flags = [hit for hit in hits if hit.status in ("HIGH", "LOW")]
+    active = [hit for hit in hits if hit.status != "SKIP"]
     agree = len(flags)
-    min_agree = int(alert_policy.get("min_methods_agree", 2))
+    min_agree = max(1, int(alert_policy.get("min_methods_agree", 2)))
+    directions = {hit.status for hit in flags}
+    all_flagged = bool(active) and agree == len(active)
+    enough_votes = agree >= min_agree
 
-    if agree == 0:
-        label = "NORMAL"
-        severity = "none"
-        should = False
-    elif agree >= max(min_agree, 1) and agree >= len([h for h in hits if h.status != "SKIP"]):
-        # all non-skip detectors flag
-        directions = {h.status for h in flags}
-        label = "ANOMALY_" + (flags[0].status if len(directions) == 1 else "MIXED")
-        severity = "critical" if agree >= 3 or (
-            agree >= min_agree and len(hits) <= agree
-        ) else "warning"
-        should = True
-    elif agree >= min_agree:
-        label = "ANOMALY_" + flags[0].status
-        severity = "warning"
-        should = True
+    if not enough_votes:
+        label, severity, should_alert = "NORMAL", "none", False
     else:
-        label = "NORMAL"
-        severity = "none"
-        should = False
+        # Never hide conflicting evidence behind whichever detector happens to
+        # be first in registry order.
+        direction_label = next(iter(directions)) if len(directions) == 1 else "MIXED"
+        label = f"ANOMALY_{direction_label}"
+        severities = alert_policy.get("severities")
+        severities = severities if isinstance(severities, dict) else {}
+        critical_when = str(severities.get("critical_when", "all_agree")).strip().lower()
+        warning_when = str(severities.get("warning_when", "min_agree")).strip().lower()
+
+        critical = (
+            critical_when == "all_agree" and all_flagged and len(directions) == 1
+        ) or critical_when in {"min_agree", "any_alert"}
+        # Direction disagreement remains actionable, but is capped at warning
+        # because the detector evidence is not directionally consistent.
+        if len(directions) > 1:
+            critical = False
+        if critical:
+            severity = "critical"
+        elif warning_when in {"min_agree", "any_alert"} or enough_votes:
+            severity = "warning"
+        else:
+            severity = "none"
+        should_alert = severity != "none"
 
     return {
         "label": label,
         "severity": severity,
         "agree": agree,
-        "flags": [h.detector_id for h in flags],
-        "should_alert": should and alert_policy.get("enabled", True),
-        "hits": [h.to_dict() for h in hits],
+        "flags": [hit.detector_id for hit in flags],
+        "should_alert": should_alert and alert_policy.get("enabled", True),
+        "hits": [hit.to_dict() for hit in hits],
+        "evidence": {
+            "active_methods": len(active),
+            "flagged_methods": agree,
+            "minimum_methods_agree": min_agree,
+            "all_active_methods_flagged": all_flagged,
+            "directions": sorted(directions),
+        },
     }
