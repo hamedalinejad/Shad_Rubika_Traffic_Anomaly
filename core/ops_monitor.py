@@ -377,9 +377,12 @@ class OpsMonitor:
             expected_lag_seconds if expected_lag_seconds is not None else self.cfg.get("expected_lag_seconds", 0),
             0.0,
         )
-        expected_lag_ms = int(expected_lag * 1000)
-        warn_after = max(1, int(missing_cfg.get("warn_after_missed_slots", 1)))
-        critical_after = max(warn_after, int(missing_cfg.get("critical_after_missed_slots", 2)))
+        lag_slack = _positive_seconds(missing_cfg.get("lag_slack_seconds"), 0.0)
+        # Budget = known Grafana publication lag + slack (covers retry windows)
+        lag_budget = expected_lag + lag_slack
+        expected_lag_ms = int(lag_budget * 1000)
+        warn_after = max(1, int(missing_cfg.get("warn_after_missed_slots", 2)))
+        critical_after = max(warn_after, int(missing_cfg.get("critical_after_missed_slots", 3)))
         st = self._state(series_id, now_ms=now)
         metadata = self._meta_detail(series_id, context)
 
@@ -432,25 +435,20 @@ class OpsMonitor:
             }]
 
         if missed < warn_after:
-            if st.missing_streak == 0 and raw_age_ms <= expected_lag_ms:
-                return [{
-                    "action": "resolve", "direction": "MISSING", "series_id": series_id,
-                    "detail": {
-                        "rule": "missing_data", "reason": "within_expected_lag",
-                        "last_timestamp_ms": reference_ts,
-                        "raw_age_seconds": round(raw_age_ms / 1000.0, 1),
-                        "expected_lag_seconds": expected_lag,
-                        **metadata,
-                    },
-                }] if raw_age_ms <= expected_lag_ms else []
+            # Always clear false-positive MISSING when inside the lag budget.
             return [{
-                "action": "resolve", "direction": "MISSING", "series_id": series_id,
+                "action": "resolve",
+                "direction": "MISSING",
+                "series_id": series_id,
                 "detail": {
-                    "rule": "missing_data", "reason": "recovered_within_threshold",
+                    "rule": "missing_data",
+                    "reason": "within_lag_budget",
                     "missed_slots": int(missed),
                     "raw_age_seconds": round(raw_age_ms / 1000.0, 1),
                     "effective_age_seconds": round(effective_age_ms / 1000.0, 1),
                     "expected_lag_seconds": expected_lag,
+                    "lag_slack_seconds": lag_slack,
+                    "lag_budget_seconds": lag_budget,
                     "last_timestamp_ms": reference_ts,
                     **metadata,
                 },
@@ -470,6 +468,8 @@ class OpsMonitor:
             "raw_age_seconds": round(raw_age_ms / 1000.0, 1),
             "effective_age_seconds": round(effective_age_ms / 1000.0, 1),
             "expected_lag_seconds": expected_lag,
+            "lag_slack_seconds": lag_slack,
+            "lag_budget_seconds": lag_budget,
             "interval_seconds": interval,
             "warn_after_missed_slots": warn_after,
             "critical_after_missed_slots": critical_after,

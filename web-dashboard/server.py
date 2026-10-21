@@ -35,6 +35,11 @@ IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 IRAN = timezone(timedelta(hours=3, minutes=30))
 
 
+def _is_excluded_series(series_id):
+    """Hide disabled Top-Policy WAF series from dashboard views."""
+    return "WAF_POLICY" in str(series_id or "").upper()
+
+
 class DashboardError(Exception):
     """Expected, user-safe dashboard error."""
 
@@ -366,11 +371,14 @@ def read_core_alerts(limit: int, open_only: bool = False) -> dict:
 
     alerts = []
     for row in rows:
+        series_id = str(row["series_id"] or "")
+        if _is_excluded_series(series_id):
+            continue
         alerts.append(
             {
                 "id": int(row["id"]),
                 "fingerprint": str(row["fingerprint"] or ""),
-                "series_id": str(row["series_id"] or ""),
+                "series_id": series_id,
                 "direction": str(row["direction"] or ""),
                 "severity": str(row["severity"] or ""),
                 "status": str(row["status"] or ""),
@@ -1593,7 +1601,7 @@ def _collector_status_payload() -> dict:
     normalized_series = []
     for item in series_cfg:
         series_id = str(item.get("series_id") or "").strip()
-        if not series_id:
+        if not series_id or _is_excluded_series(series_id):
             continue
         table_name = str(item.get("bus_table") or default_table)
         if not IDENTIFIER_RE.fullmatch(table_name):

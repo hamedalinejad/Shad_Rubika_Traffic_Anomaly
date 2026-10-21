@@ -47,6 +47,8 @@ def _monitored_catalog(core_cfg: dict[str, Any]) -> list[dict[str, Any]]:
             sid = str(item.get("series_id") or "").strip()
             if not sid:
                 continue
+            if "WAF_POLICY" in sid.upper():
+                continue
             schedule = item.get("schedule") if isinstance(item.get("schedule"), dict) else {}
             override = series_overrides.get(sid) if isinstance(series_overrides, dict) else {}
             override = override if isinstance(override, dict) else {}
@@ -259,6 +261,13 @@ class CoreWorker:
         stats["open_warning"] = sum(1 for row in open_rows if str(row.get("severity") or "").lower() == "warning")
         # Back-compat key used by older CLI printers
         stats["anomalies"] = int(stats.get("baseline_anomalies") or 0) + int(stats.get("ops_actions") or 0)
+        try:
+            from core.reports import write_core_cycle_report
+            stats["report_path"] = str(write_core_cycle_report(self.cfg, self.alerts, stats) or "")
+        except Exception as exc:
+            stats["report_path"] = None
+            print(f"WARN: core report write failed: {type(exc).__name__}: {exc}")
+
         return stats
 
     def run_loop(self) -> None:

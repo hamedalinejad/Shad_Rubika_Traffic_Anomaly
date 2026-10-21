@@ -12,7 +12,8 @@
   },
   "stores": {
     "detections_sqlite": "data/core/detections.sqlite",
-    "alerts_sqlite": "data/core/alerts.sqlite"
+    "alerts_sqlite": "data/core/alerts.sqlite",
+    "reports_dir": "data/reports/core"
   },
   "time": {
     "timezone": "Asia/Tehran",
@@ -79,7 +80,7 @@
   "ops_monitor": {
     "enabled": true,
     "auto_discover_collector_series": true,
-    "expected_lag_seconds": 300,
+    "expected_lag_seconds": 360,
     "point_change": {
       "enabled": true,
       "high_pct": 20.0,
@@ -92,10 +93,11 @@
     },
     "missing_data": {
       "enabled": true,
-      "warn_after_missed_slots": 1,
-      "critical_after_missed_slots": 2,
-      "never_seen_warn_after_seconds": 420,
-      "never_seen_critical_after_seconds": 540
+      "warn_after_missed_slots": 2,
+      "critical_after_missed_slots": 3,
+      "never_seen_warn_after_seconds": 600,
+      "never_seen_critical_after_seconds": 900,
+      "lag_slack_seconds": 120
     },
     "flatline": {
       "enabled": false,
@@ -103,6 +105,6 @@
       "critical_after_hits": 10
     },
     "series_overrides": {},
-    "note": "Primary operational monitoring covers all enabled Collector series, independent of baseline. Silence thresholds subtract each series' schedule.expected_lag_seconds before counting missed 2-minute slots. Default source lag is 300s; warning starts after 1 additional missed slot and critical after 2. Use series_overrides.<SERIES_ID> to override point_change, missing_data, flatline, interval_seconds or expected_lag_seconds for one series. First-ever data has an explicit grace period. Point-change alerts compare adjacent source slots only. Flatline alerts are opt-in to avoid alerts on metrics that legitimately remain constant."
+    "note": "MISSING uses effective age = raw_age - expected_lag (default 360s) - optional slack. Warn after 2 missed 2-min slots beyond budget; critical after 3. WAF_POLICY series are excluded from monitoring. Alerts and normals are reported in separate files under data/reports/core/."
   }
 }
