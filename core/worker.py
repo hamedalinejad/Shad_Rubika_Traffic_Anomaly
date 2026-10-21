@@ -170,6 +170,8 @@ class CoreWorker:
         stats["bus"] = self.bus.stats()
         stats["open_alerts"] = len(self.alerts.open_alerts(50))
         stats["monitored_series"] = len(self._catalog)
+        # Back-compat key used by older CLI printers
+        stats["anomalies"] = int(stats.get("baseline_anomalies") or 0) + int(stats.get("ops_actions") or 0)
         return stats
 
     def run_loop(self) -> None:

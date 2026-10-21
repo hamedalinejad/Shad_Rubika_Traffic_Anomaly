@@ -1,12 +1,26 @@
-
 """CLI for Core worker."""
 
 from __future__ import annotations
 
 import sys
+import time
 
 from core.config import load_core_config, resolve_path
 from core.worker import CoreWorker
+
+
+def _print_stats(stats: dict, *, prefix: str = "") -> None:
+    bus = stats.get("bus") or {}
+    print(
+        f"{prefix}fetched={stats.get('fetched', 0)} "
+        f"processed={stats.get('processed', 0)} "
+        f"ops={stats.get('ops_actions', 0)} "
+        f"base_anom={stats.get('baseline_anomalies', stats.get('anomalies', 0))} "
+        f"pending={bus.get('pending', 0)} "
+        f"alerts={stats.get('open_alerts', 0)} "
+        f"monitored={stats.get('monitored_series', 0)} "
+        f"errors={stats.get('errors', 0)}"
+    )
 
 
 def cmd_status() -> None:
@@ -22,36 +36,36 @@ def cmd_status() -> None:
     print(f"  Baseline   : {resolve_path((cfg.get('baseline') or {}).get('path', ''))}")
     print(f"  Detections : {resolve_path((cfg.get('stores') or {}).get('detections_sqlite', ''))}")
     print(f"  Alerts     : {resolve_path((cfg.get('stores') or {}).get('alerts_sqlite', ''))}")
+    print(f"  Monitored  : {len(w._catalog)} series (ops auto-discover)")
     open_a = w.alerts.open_alerts(10)
     print(f"  Open alerts: {len(open_a)}")
     for a in open_a[:5]:
         print(f"    - [{a.get('severity')}] {a.get('title')}  last={a.get('last_seen_utc')}")
     series = cfg.get("series") or {}
-    print("  Series:")
-    for sid, sc in series.items():
-        en = "ON" if sc.get("enabled", True) else "OFF"
-        print(f"    [{en}] {sid}")
+    if series:
+        print("  Baseline-configured series:")
+        for sid, sc in series.items():
+            en = "ON" if sc.get("enabled", True) else "OFF"
+            print(f"    [{en}] {sid}")
     print("=" * 56)
+
+
+def _load_baseline_soft(w: CoreWorker) -> None:
+    """Baseline is optional for ops monitor; required only for baseline detectors."""
+    try:
+        w.baseline.load()
+        print("  Baseline loaded.")
+    except FileNotFoundError as e:
+        print(f"  WARN: baseline not loaded ({e})")
+        print("  Ops monitor will still run for all collector series.")
 
 
 def cmd_once() -> None:
     w = CoreWorker()
     print("CORE RUN ONCE")
-    try:
-        w.baseline.load()
-    except FileNotFoundError as e:
-        print(f"ERROR: {e}")
-        print("Build baseline first (main.py option 6).")
-        raise SystemExit(1)
+    _load_baseline_soft(w)
     stats = w.run_once()
-    print(
-        f"  fetched={stats['fetched']}  processed={stats['processed']}  "
-        f"anomalies={stats['anomalies']}  skipped={stats['skipped_series']}  "
-        f"errors={stats['errors']}"
-    )
-    print(
-        f"  bus pending={stats['bus']['pending']}  open_alerts={stats['open_alerts']}"
-    )
+    _print_stats(stats, prefix="  ")
 
 
 def cmd_loop() -> None:
@@ -59,20 +73,11 @@ def cmd_loop() -> None:
     print("CORE LOOP")
     print(f"  poll every {w.poll_seconds}s  batch={w.batch_size}")
     print("  Ctrl+C to stop")
-    try:
-        w.baseline.load()
-    except FileNotFoundError as e:
-        print(f"ERROR: {e}")
-        raise SystemExit(1)
+    _load_baseline_soft(w)
     try:
         while True:
             stats = w.run_once()
-            print(
-                f"  [cycle] fetched={stats['fetched']} processed={stats['processed']} "
-                f"anom={stats['anomalies']} pending={stats['bus']['pending']} "
-                f"alerts={stats['open_alerts']}"
-            )
-            import time
+            _print_stats(stats, prefix="  [cycle] ")
             time.sleep(w.poll_seconds)
     except KeyboardInterrupt:
         print("\nCore loop stopped.")
