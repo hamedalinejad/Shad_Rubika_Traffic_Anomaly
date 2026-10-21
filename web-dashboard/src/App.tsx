@@ -275,6 +275,27 @@ function formatDateTime(value: string): string {
   }).format(date);
 }
 
+function formatDateTimeIran(value: string): string {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Tehran",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).format(date);
+}
+
+function formatEpochIran(value: number): string {
+  if (!Number.isFinite(value)) return "—";
+  return formatDateTimeIran(new Date(value).toISOString());
+}
+
 function formatValue(value: number): string {
   if (!Number.isFinite(value)) return "—";
   if (value >= 1e12) return `${(value / 1e12).toFixed(2)}T`;
@@ -916,7 +937,7 @@ function App() {
                         </td>
                         <td>
                           <strong>{series.latest_time_iran || "No point stored"}</strong>
-                          <small>{series.last_collected_at_utc ? `collected ${formatDateTime(series.last_collected_at_utc)}` : "—"}</small>
+                          <small>{series.last_collected_at_utc ? `collected ${formatDateTimeIran(series.last_collected_at_utc)}` : "—"}</small>
                         </td>
                         <td>
                           <strong>{formatSeconds(series.effective_age_seconds)}</strong>
@@ -992,15 +1013,15 @@ function App() {
                               <p>{alertEvidence(alert)}</p>
                               <dl>
                                 {typeof detail.expected_lag_seconds === "number" && <div><dt>Expected lag</dt><dd>{formatSeconds(detail.expected_lag_seconds)}</dd></div>}
-                                {typeof detail.previous_timestamp_ms === "number" && <div><dt>Previous point</dt><dd>{new Date(detail.previous_timestamp_ms).toLocaleString()}</dd></div>}
-                                {typeof detail.timestamp_ms === "number" && <div><dt>Triggered at</dt><dd>{new Date(detail.timestamp_ms).toLocaleString()}</dd></div>}
+                                {typeof detail.previous_timestamp_ms === "number" && <div><dt>Previous point</dt><dd>{formatEpochIran(detail.previous_timestamp_ms)}</dd></div>}
+                                {typeof detail.timestamp_ms === "number" && <div><dt>Triggered at</dt><dd>{formatEpochIran(detail.timestamp_ms)}</dd></div>}
                                 {typeof detail.itemid === "string" && detail.itemid && <div><dt>Zabbix item</dt><dd>{detail.itemid}</dd></div>}
                                 {typeof detail.query_file === "string" && detail.query_file && <div><dt>Query JSON</dt><dd>{detail.query_file}</dd></div>}
                               </dl>
                             </details>
                           </td>
-                          <td>{formatDateTime(alert.first_seen_utc)}</td>
-                          <td>{formatDateTime(alert.last_seen_utc)}</td>
+                          <td>{formatDateTimeIran(alert.first_seen_utc)}</td>
+                          <td>{formatDateTimeIran(alert.last_seen_utc)}</td>
                         </tr>
                       );
                     })
@@ -1024,7 +1045,7 @@ function App() {
                       <strong>{entry.title}</strong>
                       <small>{entry.series_id} · {entry.direction} · {entry.severity}</small>
                     </div>
-                    <time>{formatDateTime(entry.created_at_utc)}</time>
+                    <time>{formatDateTimeIran(entry.created_at_utc)}</time>
                   </article>
                 ))
               )}
