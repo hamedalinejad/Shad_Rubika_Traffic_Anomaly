@@ -196,3 +196,59 @@ def test_alert_updates_title_escalation_history_and_monitor_state_are_persisted_
     apply_ops_actions(store, [resolved], state_updates={"S": critical_state})
     assert store.open_alerts(10) == []
     assert store.alert_history(10)[0]["event_type"] == "RESOLVED"
+
+
+def test_monitored_catalog_discovers_enabled_axes_and_uses_series_lag_metadata(monkeypatch):
+    from core import worker
+
+    monkeypatch.setattr(worker, "_load_collector_series", lambda: [
+        {
+            "series_id": "AXIS_A",
+            "enabled": True,
+            "bus_table": "points_axis_a",
+            "panel_title": "Router A traffic",
+            "axis_name": "RX",
+            "panel_id": 11,
+            "itemid": "1001",
+            "dashboard_url": "http://grafana.local/d/abc/router",
+            "query_file": "config/queries/axis_a.json",
+            "schedule": {"slot_seconds": 120, "expected_lag_seconds": 300},
+            "priority": 10,
+        },
+        {
+            "series_id": "AXIS_B",
+            "enabled": True,
+            "bus_table": "points_axis_b",
+            "axis_name": "TX",
+            "schedule": {"slot_seconds": 120},
+        },
+    ])
+    config = {
+        "bus": {"table": "points"},
+        "time": {"slot_minutes": 2},
+        "ops_monitor": {"auto_discover_collector_series": True, "expected_lag_seconds": 240},
+        "series": {
+            "AXIS_A": {"enabled": True, "panel_title": "Core override"},
+            "CUSTOM_SERIES": {
+                "enabled": True,
+                "bus_table": "points_custom",
+                "panel_title": "Custom counter",
+                "interval_seconds": 60,
+                "expected_lag_seconds": 90,
+            },
+            "OFF_SERIES": {"enabled": False},
+        },
+    }
+
+    catalog = worker._monitored_catalog(config)
+    by_id = {row["series_id"]: row for row in catalog}
+
+    assert set(by_id) == {"AXIS_A", "AXIS_B", "CUSTOM_SERIES"}
+    assert by_id["AXIS_A"]["bus_table"] == "points_axis_a"
+    assert by_id["AXIS_A"]["expected_lag_seconds"] == 300
+    assert by_id["AXIS_A"]["panel_title"] == "Core override"
+    assert by_id["AXIS_A"]["axis_name"] == "RX"
+    assert by_id["AXIS_A"]["dashboard_url"] == "http://grafana.local/d/abc/router"
+    assert by_id["AXIS_B"]["expected_lag_seconds"] == 240
+    assert by_id["CUSTOM_SERIES"]["expected_lag_seconds"] == 90
+    assert by_id["CUSTOM_SERIES"]["interval_seconds"] == 60
