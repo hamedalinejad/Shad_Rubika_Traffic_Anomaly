@@ -280,7 +280,7 @@ class CoreWorker:
                     f"errors={stats.get('errors', 0)}"
                 )
             except KeyboardInterrupt:
-                print("\\nCore loop stopped.")
+                print("\nCore loop stopped.")
                 return
             except Exception as exc:
                 # An unexpected cycle-level exception must not kill the long-running process.
