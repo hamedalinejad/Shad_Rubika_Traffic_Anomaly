@@ -358,6 +358,15 @@ export default function ShadRubikaDashboard() {
   const chartData = useMemo(
     () => points.map((point) => {
       const reference = historicalByLiveTimestamp.get(point.timestamp_ms);
+      const bl = point.baseline;
+      const low = bl?.p10 ?? bl?.min ?? null;
+      const high = bl?.p90 ?? bl?.max ?? null;
+      // Recharts band trick: base = low, span = high-low for stacked areas
+      const bandBase = low !== null && Number.isFinite(low) ? low : null;
+      const bandSpan =
+        low !== null && high !== null && Number.isFinite(low) && Number.isFinite(high)
+          ? Math.max(0, high - low)
+          : null;
       return {
         time: point.label_iran,
         fullTime: point.datetime_iran,
@@ -365,13 +374,27 @@ export default function ShadRubikaDashboard() {
         traffic: point.value,
         weekdayReference: reference?.value ?? null,
         referenceTime: reference?.reference_datetime_iran ?? null,
-        median: point.baseline?.median ?? null,
+        median: bl?.median ?? null,
+        high,
+        low,
+        bandBase,
+        bandSpan,
         alert: point.detection.alert,
         slotIndex: point.slot_index,
+        direction: point.detection.direction,
+        label: point.detection.label,
       };
     }),
     [points, historicalByLiveTimestamp],
   );
+  const windowStats = useMemo(() => {
+    const vals = points.map((p) => p.value).filter((v) => Number.isFinite(v));
+    if (!vals.length) return { high: null as number | null, low: null as number | null, avg: null as number | null };
+    const high = Math.max(...vals);
+    const low = Math.min(...vals);
+    const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+    return { high, low, avg };
+  }, [points]);
   const tableRows = useMemo(() => {
     const rows = filter === "alarms" ? points.filter((point) => point.detection.alert) : points;
     return [...rows].reverse();
@@ -393,7 +416,7 @@ export default function ShadRubikaDashboard() {
         <div className="sr-heading-copy">
           <span className="sr-eyebrow"><Activity size={14} /> LIVE OPERATIONS <span className="sr-eyebrow-divider" /> WEEKDAY TWIN · BASELINE</span>
           <h2>SHAD + RUBIKA traffic</h2>
-          <p>Blue = live traffic · Purple dashed = last same weekday &amp; time slot from historical parquet · Teal = baseline slot median. Values stay in the raw source unit.</p>
+          <p>Live blue path inside the learned P10–P90 envelope · amber high · cyan low · purple weekday twin. Intelligence scores every point against baseline and history.</p>
         </div>
         <div className="sr-heading-actions">
           <span className="sr-updated"><Clock3 size={14} /> Updated {formatWhen(data?.generated_at_utc)}</span>
@@ -414,18 +437,52 @@ export default function ShadRubikaDashboard() {
         </div>
       )}
 
-      <div className="sr-service-strip">
-        <span className={"sr-source-dot " + (stale ? "is-stale" : statusKnown ? "is-live" : "")} />
-        <span className="sr-strip-main"><strong>{data?.series_id ?? "SHAD_RUBIKA_TRAFFIC"}</strong><small>Latest source point: {formatWhen(latest?.datetime_iran)}</small></span>
-        <span className="sr-strip-divider" />
-        <span><small>Source age</small><strong className={stale ? "sr-text-warning" : ""}>{formatAge(age)}</strong></span>
-        <span className="sr-strip-divider" />
-        <span><small>Live refresh</small><strong>Every {data?.poll_seconds ?? 5}s</strong></span>
-        <span className="sr-strip-spacer" />
-        <span className={"sr-strip-state " + (data?.baseline.available ? "is-ok" : "is-unknown")}>
-          {data?.baseline.available ? <ShieldCheck size={14} /> : <AlertTriangle size={14} />}
-          {data?.baseline.available ? "Baseline ready" : "Baseline missing"}
-        </span>
+      <div className="sr-intel-hero">
+        <div className="sr-intel-orb" aria-hidden="true">
+          <span className={"sr-orb-core " + (latest?.detection.alert ? "is-alert" : stale ? "is-stale" : "is-ok")} />
+          <span className="sr-orb-ring" />
+          <span className="sr-orb-ring sr-orb-ring-2" />
+        </div>
+        <div className="sr-intel-copy">
+          <span className="sr-intel-kicker">AUTONOMOUS TRAFFIC INTELLIGENCE</span>
+          <strong>
+            {latest?.detection.alert
+              ? (latest.detection.direction === "HIGH" || latest.detection.label.includes("HIGH")
+                  ? "Anomaly vector · elevated traffic"
+                  : latest.detection.direction === "LOW" || latest.detection.label.includes("LOW")
+                    ? "Anomaly vector · depressed traffic"
+                    : "Anomaly vector · detector consensus")
+              : stale
+                ? "Sensing degraded · source lag above threshold"
+                : baselineReady
+                  ? "Nominal · live path inside learned envelope"
+                  : "Warming models · baseline not ready for this slot"}
+          </strong>
+          <p>
+            Continuous scoring against weekday twins and slot baseline ·
+            methods L1% · L2 robust-z · L3 quantile · agree {latest?.detection.agree ?? 0}/{latest?.detection.min_methods_agree ?? data?.thresholds.min_methods_agree ?? 2}
+          </p>
+        </div>
+        <div className="sr-intel-meters">
+          <div className="sr-meter">
+            <small>SOURCE AGE</small>
+            <strong className={stale ? "is-warn" : ""}>{formatAge(age)}</strong>
+          </div>
+          <div className="sr-meter">
+            <small>DETECTOR HITS</small>
+            <strong>{detectorHits}</strong>
+          </div>
+          <div className="sr-meter">
+            <small>BASELINE</small>
+            <strong className={data?.baseline.available ? "is-ok" : "is-warn"}>
+              {data?.baseline.available ? "READY" : "MISSING"}
+            </strong>
+          </div>
+          <div className="sr-meter">
+            <small>WINDOW HI / LO</small>
+            <strong>{compactNumber(windowStats.high)} · {compactNumber(windowStats.low)}</strong>
+          </div>
+        </div>
       </div>
 
       <div className="sr-kpi-grid">
@@ -449,6 +506,16 @@ export default function ShadRubikaDashboard() {
           <strong className="sr-kpi-value">{signedPct(priorWeekDelta)}</strong>
           <span className="sr-kpi-hint">Absolute delta: {signedRaw(latest && latestReference ? (latest?.value ?? 0) - latestReference.value : null)}</span>
         </article>
+        <article className="sr-kpi sr-kpi-high">
+          <div className="sr-kpi-label">Window high <TrendingUp size={16} /></div>
+          <strong className="sr-kpi-value">{rawNumber(windowStats.high)}</strong>
+          <span className="sr-kpi-hint">Peak of loaded live samples · baseline P90 {rawNumber(latest?.baseline?.p90)}</span>
+        </article>
+        <article className="sr-kpi sr-kpi-low">
+          <div className="sr-kpi-label">Window low <TrendingDown size={16} /></div>
+          <strong className="sr-kpi-value">{rawNumber(windowStats.low)}</strong>
+          <span className="sr-kpi-hint">Floor of loaded live samples · baseline P10 {rawNumber(latest?.baseline?.p10)}</span>
+        </article>
       </div>
 
       <div className="sr-primary-grid">
@@ -456,21 +523,24 @@ export default function ShadRubikaDashboard() {
           <div className="sr-panel-heading sr-chart-heading">
             <div>
               <span className="sr-panel-kicker">TRAFFIC PROFILE</span>
-              <h3>Live traffic vs last matching weekday</h3>
+              <h3>Live path · high/low envelope · weekday twin</h3>
               <p>{points.length} recent source samples · {historical?.matching_points ?? 0} historical matches · latest reference date {historical?.reference_date ?? "not available"} · Asia/Tehran</p>
             </div>
             <span className={"sr-chart-refresh " + (refreshing ? "is-refreshing" : "")}><span /> {refreshing ? "Updating" : "Auto-updates"}</span>
           </div>
           <div className="sr-chart-legend">
             <span><i className="sr-legend-traffic" /> Live traffic</span>
-            <span><i className="sr-legend-weekday" /> Last same weekday / time</span>
+            <span><i className="sr-legend-band" /> Baseline band (P10–P90)</span>
+            <span><i className="sr-legend-high" /> High (P90)</span>
+            <span><i className="sr-legend-low" /> Low (P10)</span>
+            <span><i className="sr-legend-weekday" /> Weekday twin</span>
             <button
               type="button"
               className={"sr-legend-toggle " + (showMedian ? "is-active" : "")}
               aria-pressed={showMedian}
               onClick={() => setShowMedian((value) => !value)}
             >
-              <i className="sr-legend-median" /> Slot baseline {showMedian ? "on" : "off"}
+              <i className="sr-legend-median" /> Median {showMedian ? "on" : "off"}
             </button>
           </div>
           <div className="sr-chart">
@@ -481,9 +551,13 @@ export default function ShadRubikaDashboard() {
                 <ComposedChart data={chartData} margin={{ top: 16, right: 18, left: 4, bottom: 8 }}>
                   <defs>
                     <linearGradient id="srTrafficFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#3478f6" stopOpacity={0.24} />
-                      <stop offset="85%" stopColor="#3478f6" stopOpacity={0.015} />
+                      <stop offset="0%" stopColor="#3478f6" stopOpacity={0.28} />
+                      <stop offset="85%" stopColor="#3478f6" stopOpacity={0.02} />
                       <stop offset="100%" stopColor="#3478f6" stopOpacity={0} />
+                    </linearGradient>
+                    <linearGradient id="srBandFill" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#8b5cf6" stopOpacity={0.18} />
+                      <stop offset="100%" stopColor="#06b6d4" stopOpacity={0.08} />
                     </linearGradient>
                   </defs>
                   <CartesianGrid stroke="#dfe7f2" strokeDasharray="4 5" vertical={false} />
@@ -499,6 +573,10 @@ export default function ShadRubikaDashboard() {
                       return row ? row.fullTime + (row.referenceTime ? " · reference " + row.referenceTime : "") : "";
                     }}
                   />
+                  <Area type="monotone" dataKey="bandBase" stackId="band" stroke="none" fill="transparent" isAnimationActive={false} connectNulls legendType="none" />
+                  <Area type="monotone" dataKey="bandSpan" name="Baseline band P10–P90" stackId="band" stroke="none" fill="url(#srBandFill)" isAnimationActive={false} connectNulls legendType="none" />
+                  <Line type="monotone" dataKey="high" name="High (P90)" stroke="#f59e0b" strokeWidth={1.6} strokeDasharray="4 4" dot={false} isAnimationActive={false} connectNulls />
+                  <Line type="monotone" dataKey="low" name="Low (P10)" stroke="#0ea5e9" strokeWidth={1.6} strokeDasharray="4 4" dot={false} isAnimationActive={false} connectNulls />
                   <Area type="monotone" dataKey="traffic" name="Live traffic" stroke="#2764e7" strokeWidth={3.2} fill="url(#srTrafficFill)" activeDot={{ r: 5, strokeWidth: 2, stroke: "#fff", fill: "#2764e7" }} isAnimationActive={false} connectNulls={false} />
                   <Line type="monotone" dataKey="weekdayReference" name="Last same weekday / time" stroke="#9656ed" strokeWidth={3.3} strokeDasharray="9 5" dot={false} activeDot={{ r: 5, strokeWidth: 2, stroke: "#fff", fill: "#9656ed" }} isAnimationActive={false} connectNulls={false} />
                   {showMedian && <Line type="monotone" dataKey="median" name="Matching baseline median" stroke="#078f79" strokeWidth={2.2} strokeDasharray="3 4" dot={false} isAnimationActive={false} connectNulls={false} />}
