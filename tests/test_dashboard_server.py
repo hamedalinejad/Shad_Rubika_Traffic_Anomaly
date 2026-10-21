@@ -1,5 +1,7 @@
 import importlib.util
+import json
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 
 
@@ -38,3 +40,160 @@ def test_store_health_reports_missing_table_without_modifying_database(tmp_path)
     assert result["exists"] is True
     assert result["readable"] is False
     assert "no such table" in result["error"].lower()
+
+
+
+def test_core_monitor_status_subtracts_expected_source_lag_and_lists_all_enabled_series(tmp_path, monkeypatch):
+    server = _load_dashboard_server()
+    points_db = tmp_path / "points.sqlite"
+    alerts_db = tmp_path / "alerts.sqlite"
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+
+    with sqlite3.connect(points_db) as connection:
+        connection.execute("""
+            CREATE TABLE points_a (
+                id INTEGER PRIMARY KEY,
+                series_id TEXT,
+                timestamp_ms INTEGER,
+                value INTEGER,
+                collected_at_utc TEXT,
+                created_at_utc TEXT
+            )
+        """)
+        connection.execute("""
+            CREATE TABLE points_b (
+                id INTEGER PRIMARY KEY,
+                series_id TEXT,
+                timestamp_ms INTEGER,
+                value INTEGER,
+                collected_at_utc TEXT,
+                created_at_utc TEXT
+            )
+        """)
+        connection.execute(
+            "INSERT INTO points_a VALUES(1, 'A', ?, 1000, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            (now_ms - 300_000,),
+        )
+        connection.execute(
+            "INSERT INTO points_b VALUES(1, 'B', ?, 2000, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            (now_ms - 540_000,),
+        )
+
+    with sqlite3.connect(alerts_db) as connection:
+        connection.execute("""
+            CREATE TABLE ops_series_state (
+                series_id TEXT PRIMARY KEY,
+                state_json TEXT NOT NULL,
+                updated_at_utc TEXT
+            )
+        """)
+        connection.execute(
+            "INSERT INTO ops_series_state(series_id, state_json, updated_at_utc) VALUES(?,?,?)",
+            ("A", json.dumps({"last_timestamp_ms": now_ms - 300_000, "last_value": 1000, "monitored_since_ms": now_ms - 600_000}), "2026-01-01T00:00:00Z"),
+        )
+        connection.execute("""
+            CREATE TABLE alerts (
+                id INTEGER PRIMARY KEY,
+                series_id TEXT,
+                direction TEXT,
+                severity TEXT,
+                status TEXT,
+                title TEXT,
+                detail_json TEXT,
+                first_seen_utc TEXT,
+                last_seen_utc TEXT
+            )
+        """)
+        connection.execute(
+            "INSERT INTO alerts VALUES(1,'B','SPIKE_UP','critical','OPEN','B spike','{}','2026-01-01T00:00:00Z','2026-01-01T00:01:00Z')"
+        )
+
+    collector_config = {
+        "bus": {"sqlite_path": "data/bus/points.sqlite", "table": "points"},
+        "series": [
+            {"series_id": "A", "enabled": True, "bus_table": "points_a", "panel_title": "Router A RX", "axis_name": "RX", "schedule": {"expected_lag_seconds": 300}},
+            {"series_id": "B", "enabled": True, "bus_table": "points_b", "panel_title": "Router B TX", "axis_name": "TX", "schedule": {"expected_lag_seconds": 300}},
+            {"series_id": "OFF", "enabled": False, "bus_table": "points_off"},
+        ],
+    }
+    core_config = {
+        "bus": {"sqlite_path": "data/bus/points.sqlite", "table": "points"},
+        "stores": {"alerts_sqlite": "data/core/alerts.sqlite"},
+        "time": {"slot_minutes": 2},
+        "ops_monitor": {
+            "expected_lag_seconds": 300,
+            "missing_data": {
+                "warn_after_missed_slots": 1,
+                "critical_after_missed_slots": 2,
+                "never_seen_warn_after_seconds": 420,
+                "never_seen_critical_after_seconds": 540,
+            },
+        },
+        "series": {},
+    }
+    monkeypatch.setattr(server, "load_config", lambda: collector_config)
+    monkeypatch.setattr(server, "load_core_config", lambda: core_config)
+    monkeypatch.setattr(server, "_resolve", lambda relative: {
+        "data/bus/points.sqlite": points_db,
+        "data/core/alerts.sqlite": alerts_db,
+    }[relative])
+
+    result = server.read_core_monitor_status()
+    by_id = {row["series_id"]: row for row in result["series"]}
+
+    assert result["summary"]["total"] == 2
+    assert by_id["A"]["status"] == "healthy"
+    assert by_id["A"]["effective_age_seconds"] == 0
+    assert by_id["A"]["panel_title"] == "Router A RX"
+    assert by_id["B"]["status"] == "critical"
+    assert by_id["B"]["missed_slots"] == 2
+    assert by_id["B"]["active_alerts"][0]["direction"] == "SPIKE_UP"
+    assert "OFF" not in by_id
+
+
+def test_core_alert_api_returns_structured_evidence_and_transition_history(tmp_path, monkeypatch):
+    server = _load_dashboard_server()
+    detections_db = tmp_path / "detections.sqlite"
+    alerts_db = tmp_path / "alerts.sqlite"
+    with sqlite3.connect(alerts_db) as connection:
+        connection.execute("""
+            CREATE TABLE alerts (
+                id INTEGER PRIMARY KEY, fingerprint TEXT, series_id TEXT, direction TEXT,
+                severity TEXT, status TEXT, title TEXT, detail_json TEXT,
+                first_seen_utc TEXT, last_seen_utc TEXT, resolved_at_utc TEXT
+            )
+        """)
+        connection.execute(
+            "INSERT INTO alerts VALUES(1,'A:SPIKE_UP','A','SPIKE_UP','warning','OPEN','A spike',?,"
+            "'2026-01-01T00:00:00Z','2026-01-01T00:01:00Z',NULL)",
+            (json.dumps({"rule": "point_change", "percent_change": 25.0, "axis_name": "RX"}),),
+        )
+        connection.execute("""
+            CREATE TABLE alert_history (
+                id INTEGER PRIMARY KEY, alert_id INTEGER, fingerprint TEXT, series_id TEXT,
+                direction TEXT, event_type TEXT, severity TEXT, status TEXT, title TEXT,
+                detail_json TEXT, created_at_utc TEXT
+            )
+        """)
+        connection.execute(
+            "INSERT INTO alert_history VALUES(1,1,'A:SPIKE_UP','A','SPIKE_UP','OPENED','warning','OPEN','A spike',?,'2026-01-01T00:00:00Z')",
+            (json.dumps({"rule": "point_change", "percent_change": 25.0}),),
+        )
+    core_config = {
+        "stores": {
+            "detections_sqlite": "data/core/detections.sqlite",
+            "alerts_sqlite": "data/core/alerts.sqlite",
+        }
+    }
+    monkeypatch.setattr(server, "load_core_config", lambda: core_config)
+    monkeypatch.setattr(server, "_resolve", lambda relative: {
+        "data/core/detections.sqlite": detections_db,
+        "data/core/alerts.sqlite": alerts_db,
+    }[relative])
+
+    alerts = server.read_core_alerts(10)
+    history = server.read_core_alert_history(10)
+    assert alerts["alerts"][0]["detail"]["percent_change"] == 25.0
+    assert alerts["alerts"][0]["detail"]["axis_name"] == "RX"
+    assert history["history"][0]["event_type"] == "OPENED"
+    assert history["history"][0]["detail"]["percent_change"] == 25.0
