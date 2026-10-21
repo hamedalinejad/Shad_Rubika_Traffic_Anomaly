@@ -283,6 +283,53 @@ function formatValue(value: number): string {
   return value.toLocaleString();
 }
 
+function formatSeconds(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  if (value < 60) return `${Math.round(value)}s`;
+  const minutes = value / 60;
+  return `${minutes.toFixed(minutes >= 10 ? 0 : 1)}m`;
+}
+
+function coreStatusLabel(status: string): string {
+  const labels: Record<string, string> = {
+    healthy: "HEALTHY",
+    warning: "WARNING",
+    critical: "CRITICAL",
+    waiting: "WAITING",
+    unknown: "UNKNOWN",
+  };
+  return labels[status] ?? status.toUpperCase();
+}
+
+function alertEvidence(alert: CoreAlert): string {
+  const detail = alert.detail ?? {};
+  const rule = String(detail.rule ?? alert.direction);
+  if (rule === "point_change") {
+    const pct = detail.percent_change;
+    const previous = detail.previous_value;
+    const value = detail.value;
+    const streak = detail.streak;
+    const movement = typeof pct === "number" ? `${pct >= 0 ? "+" : ""}${pct.toFixed(1)}% vs previous` : "zero-to-nonzero transition";
+    const values = typeof previous === "number" && typeof value === "number"
+      ? `${formatValue(previous)} → ${formatValue(value)}`
+      : "values unavailable";
+    return `${movement} · ${values} · consecutive hits ${typeof streak === "number" ? streak : "—"}`;
+  }
+  if (rule === "missing_data") {
+    const missed = detail.missed_slots;
+    const age = detail.effective_age_seconds;
+    const lag = detail.expected_lag_seconds;
+    if (detail.never_seen === true) {
+      return `Never received · grace ${formatSeconds(typeof detail.warn_after_seconds === "number" ? detail.warn_after_seconds : undefined)}`;
+    }
+    return `${typeof missed === "number" ? missed : "—"} missed slot(s) · effective lag ${formatSeconds(typeof age === "number" ? age : undefined)} · expected source lag ${formatSeconds(typeof lag === "number" ? lag : undefined)}`;
+  }
+  if (rule === "flatline") {
+    return `Value unchanged · ${typeof detail.streak === "number" ? detail.streak : "—"} consecutive intervals`;
+  }
+  return rule.replace(/_/g, " ");
+}
+
 function InfoIcon() {
   return <span className="info-icon" aria-hidden="true">i</span>;
 }
@@ -507,6 +554,9 @@ function App() {
   const criticalCount = events.filter((e) => e.status === "Critical").length;
   const warningCount = events.filter((e) => e.status === "Warning").length;
   const isConnected = health?.ok === true;
+  const coreSummary = coreMonitor?.summary ?? {
+    total: 0, healthy: 0, warning: 0, critical: 0, waiting: 0, unknown: 0, open_alerts: 0,
+  };
 
   const chartData = useMemo(
     () =>
@@ -770,50 +820,129 @@ function App() {
             </div>
           </section>
         ) : nav === "core" ? (
-          <section className="card logs-module core-module">
+          <section className="card logs-module core-monitor-module">
             <div className="card-head">
               <div>
-                <h2><ShieldAlert size={18} /> Core detections & alerts</h2>
-                <p>Live output from the Core worker (not Collector logs).</p>
+                <h2><ShieldAlert size={18} /> Core · all-series monitoring</h2>
+                <p>Baseline-independent operational rules for every enabled Collector panel and axis. Freshness is evaluated after subtracting the expected Grafana/Zabbix publication lag.</p>
               </div>
-              <span className="tag">
-                {coreAlerts.filter((a) => a.status === "OPEN").length} open
-              </span>
+              <span className="tag">{coreSummary.open_alerts} active</span>
             </div>
 
-            <h3 className="core-subtitle">Open / recent alerts</h3>
-            <div className="table-wrap">
-              <table className="data-table">
+            <div className="core-monitor-kpis">
+              <article className="core-monitor-kpi">
+                <span>MONITORED AXES</span>
+                <strong>{coreSummary.total}</strong>
+                <small>Enabled Collector series</small>
+              </article>
+              <article className="core-monitor-kpi is-healthy">
+                <span>HEALTHY</span>
+                <strong>{coreSummary.healthy}</strong>
+                <small>Within adjusted freshness limits</small>
+              </article>
+              <article className="core-monitor-kpi is-warning">
+                <span>WARNING</span>
+                <strong>{coreSummary.warning}</strong>
+                <small>Requires operator review</small>
+              </article>
+              <article className="core-monitor-kpi is-critical">
+                <span>CRITICAL</span>
+                <strong>{coreSummary.critical}</strong>
+                <small>Threshold escalated or no data</small>
+              </article>
+            </div>
+
+            <div className="core-monitor-policy">
+              <div>
+                <strong>Operational policy</strong>
+                <p>
+                  Point-to-point change: ±20% by default, warning on the first qualifying sample and critical after consecutive hits.
+                  Data silence: thresholds count only time beyond the expected source lag.
+                </p>
+              </div>
+              <div className="core-policy-values">
+                <span><small>Default source lag</small><strong>{formatSeconds(coreMonitor?.thresholds?.expected_lag_default_seconds)}</strong></span>
+                <span><small>Warn after missed slots</small><strong>{coreMonitor?.thresholds?.warn_after_missed_slots ?? "—"}</strong></span>
+                <span><small>Critical after missed slots</small><strong>{coreMonitor?.thresholds?.critical_after_missed_slots ?? "—"}</strong></span>
+              </div>
+            </div>
+
+            {coreMonitor?.source && (!coreMonitor.source.points_database_available || !coreMonitor.source.alert_state_database_available) && (
+              <div className="core-monitor-source-warning">
+                <AlertCircle size={16} />
+                <div>
+                  <strong>Some monitoring data sources are unavailable</strong>
+                  <p>{coreMonitor.source.points_error || coreMonitor.source.alert_state_error || "A Core data store could not be verified."}</p>
+                </div>
+              </div>
+            )}
+
+            <h3 className="core-subtitle">
+              Monitored panels and axes
+              <span className="core-subtitle-meta">{coreMonitor?.series?.length ?? 0} series · refreshed every {POLL_MS / 1000}s</span>
+            </h3>
+            <div className="table-wrap core-monitor-table-wrap">
+              <table className="data-table core-monitor-table">
                 <thead>
                   <tr>
-                    <th>Status</th>
-                    <th>Severity</th>
-                    <th>Series</th>
-                    <th>Direction</th>
-                    <th>Title</th>
-                    <th>Last seen</th>
+                    <th>Health</th>
+                    <th>Panel / axis</th>
+                    <th>Series / item</th>
+                    <th>Latest value</th>
+                    <th>Last source point (Iran)</th>
+                    <th>Effective lag</th>
+                    <th>Open</th>
+                    <th>Investigation</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {coreAlerts.length === 0 ? (
-                    <tr>
-                      <td colSpan={6} className="table-empty">
-                        {loading ? "Loading..." : "No Core alerts yet. Run the Core worker."}
-                      </td>
-                    </tr>
+                  {(coreMonitor?.series ?? []).length === 0 ? (
+                    <tr><td colSpan={8} className="table-empty">{loading ? "Loading Core monitor…" : "No monitor rows returned. Start the Core worker and verify config/collector.json."}</td></tr>
                   ) : (
-                    coreAlerts.map((a) => (
-                      <tr key={`alert-${a.id}`}>
+                    (coreMonitor?.series ?? []).map((series) => (
+                      <tr key={series.series_id} className={`core-row-${series.status}`}>
+                        <td><span className={`core-monitor-state state-${series.status}`}>{coreStatusLabel(series.status)}</span></td>
                         <td>
-                          <span className={`pill pill-${a.status === "OPEN" ? "critical" : "info"}`}>
-                            {a.status}
-                          </span>
+                          <strong>{series.panel_title || series.series_id}</strong>
+                          <small className="core-axis-name">{series.axis_name || "Axis not named"}</small>
+                          {series.panel_id !== null && series.panel_id !== undefined && <small>Panel #{series.panel_id}</small>}
                         </td>
-                        <td>{a.severity || "—"}</td>
-                        <td>{a.series_id}</td>
-                        <td>{a.direction}</td>
-                        <td>{a.title}</td>
-                        <td>{formatDateTime(a.last_seen_utc)}</td>
+                        <td>
+                          <code>{series.series_id}</code>
+                          {series.itemid && <small>itemid {series.itemid}</small>}
+                        </td>
+                        <td className="core-value-cell">
+                          {typeof series.latest_value === "number" ? formatValue(series.latest_value) : series.latest_value ?? "—"}
+                        </td>
+                        <td>
+                          <strong>{series.latest_time_iran || "No point stored"}</strong>
+                          <small>{series.last_collected_at_utc ? `collected ${formatDateTime(series.last_collected_at_utc)}` : "—"}</small>
+                        </td>
+                        <td>
+                          <strong>{formatSeconds(series.effective_age_seconds)}</strong>
+                          <small>raw {formatSeconds(series.raw_age_seconds)} · expected {formatSeconds(series.expected_lag_seconds)}</small>
+                          {typeof series.missed_slots === "number" && series.missed_slots > 0 && <small>{series.missed_slots} missed slot(s)</small>}
+                        </td>
+                        <td>
+                          <span className={series.active_alert_count > 0 ? "core-open-alert-count is-open" : "core-open-alert-count"}>
+                            {series.active_alert_count}
+                          </span>
+                          {series.active_alerts?.[0] && <small>{series.active_alerts[0].severity}</small>}
+                        </td>
+                        <td>
+                          <details className="core-row-details">
+                            <summary>Evidence</summary>
+                            <p>{series.reason}</p>
+                            <dl>
+                              <div><dt>Cadence</dt><dd>{formatSeconds(series.interval_seconds)}</dd></div>
+                              <div><dt>Source lag allowance</dt><dd>{formatSeconds(series.expected_lag_seconds)}</dd></div>
+                              <div><dt>Query</dt><dd>{series.query_file || "—"}</dd></div>
+                              <div><dt>Endpoint</dt><dd>{series.endpoint || "—"}</dd></div>
+                            </dl>
+                            {series.dashboard_url && <a href={series.dashboard_url} target="_blank" rel="noreferrer">Open source Grafana panel ↗</a>}
+                            {series.bus_error && <p className="core-evidence-error">{series.bus_error}</p>}
+                          </details>
+                        </td>
                       </tr>
                     ))
                   )}
@@ -821,44 +950,104 @@ function App() {
               </table>
             </div>
 
-            <h3 className="core-subtitle">Detection log</h3>
+            <h3 className="core-subtitle">
+              Active and recent alerts
+              <span className="core-subtitle-meta">{coreAlerts.length} records loaded</span>
+            </h3>
             <div className="table-wrap">
-              <table className="data-table">
+              <table className="data-table core-alert-table">
                 <thead>
                   <tr>
-                    <th>Time (Iran)</th>
-                    <th>Label</th>
+                    <th>Status</th>
                     <th>Severity</th>
-                    <th>Agree</th>
-                    <th>Value</th>
-                    <th>Series</th>
-                    <th>Baseline</th>
+                    <th>Panel / series</th>
+                    <th>Signal</th>
+                    <th>Evidence</th>
+                    <th>First seen</th>
+                    <th>Last seen</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {coreDetections.length === 0 ? (
-                    <tr>
-                      <td colSpan={7} className="table-empty">
-                        {loading ? "Loading..." : "No detections yet."}
-                      </td>
-                    </tr>
+                  {coreAlerts.length === 0 ? (
+                    <tr><td colSpan={7} className="table-empty">{loading ? "Loading…" : "No Core alerts yet. The Core worker must run for operational alerts to be evaluated."}</td></tr>
                   ) : (
-                    coreDetections.map((d) => (
-                      <tr key={`det-${d.id}`} className={d.label.startsWith("ANOMALY") ? "row-anomaly" : ""}>
-                        <td>{d.time_iran || formatDateTime(d.created_at_utc)}</td>
-                        <td>
-                          <strong className={d.label.startsWith("ANOMALY") ? "text-anomaly" : ""}>
-                            {d.label}
-                          </strong>
-                        </td>
-                        <td>{d.severity}</td>
-                        <td>{d.agree}</td>
-                        <td>{formatValue(d.value)}</td>
-                        <td>{d.series_id}</td>
-                        <td>{d.baseline_status || "—"}</td>
-                      </tr>
-                    ))
+                    coreAlerts.map((alert) => {
+                      const detail = alert.detail ?? {};
+                      const panelTitle = typeof detail.panel_title === "string" ? detail.panel_title : alert.series_id;
+                      const axisName = typeof detail.axis_name === "string" ? detail.axis_name : "";
+                      const sourceUrl = typeof detail.dashboard_url === "string" ? detail.dashboard_url : "";
+                      return (
+                        <tr key={`alert-${alert.id}`} className={`core-row-${alert.severity}`}>
+                          <td><span className={`pill pill-${alert.status === "OPEN" ? "critical" : "info"}`}>{alert.status}</span></td>
+                          <td><span className={`core-monitor-state state-${alert.severity}`}>{alert.severity.toUpperCase()}</span></td>
+                          <td>
+                            <strong>{panelTitle}</strong>
+                            <small>{axisName || alert.series_id}</small>
+                            {sourceUrl && <a className="core-inline-link" href={sourceUrl} target="_blank" rel="noreferrer">Open panel ↗</a>}
+                          </td>
+                          <td><strong>{alert.direction}</strong><small>{alert.title}</small></td>
+                          <td>
+                            <details className="core-row-details">
+                              <summary>View evidence</summary>
+                              <p>{alertEvidence(alert)}</p>
+                              <dl>
+                                {typeof detail.expected_lag_seconds === "number" && <div><dt>Expected lag</dt><dd>{formatSeconds(detail.expected_lag_seconds)}</dd></div>}
+                                {typeof detail.previous_timestamp_ms === "number" && <div><dt>Previous point</dt><dd>{new Date(detail.previous_timestamp_ms).toLocaleString()}</dd></div>}
+                                {typeof detail.timestamp_ms === "number" && <div><dt>Triggered at</dt><dd>{new Date(detail.timestamp_ms).toLocaleString()}</dd></div>}
+                                {typeof detail.itemid === "string" && detail.itemid && <div><dt>Zabbix item</dt><dd>{detail.itemid}</dd></div>}
+                                {typeof detail.query_file === "string" && detail.query_file && <div><dt>Query JSON</dt><dd>{detail.query_file}</dd></div>}
+                              </dl>
+                            </details>
+                          </td>
+                          <td>{formatDateTime(alert.first_seen_utc)}</td>
+                          <td>{formatDateTime(alert.last_seen_utc)}</td>
+                        </tr>
+                      );
+                    })
                   )}
+                </tbody>
+              </table>
+            </div>
+
+            <h3 className="core-subtitle">
+              Alert transition history
+              <span className="core-subtitle-meta">{coreAlertHistory.length} recent transitions</span>
+            </h3>
+            <div className="core-alert-history">
+              {coreAlertHistory.length === 0 ? (
+                <div className="empty compact"><p>{loading ? "Loading alert history…" : "No transitions recorded yet. OPENED, ESCALATED and RESOLVED records appear here as Core evaluates samples."}</p></div>
+              ) : (
+                coreAlertHistory.slice(0, 20).map((entry) => (
+                  <article className="core-history-row" key={entry.id}>
+                    <span className={`core-history-event event-${entry.event_type.toLowerCase()}`}>{entry.event_type}</span>
+                    <div>
+                      <strong>{entry.title}</strong>
+                      <small>{entry.series_id} · {entry.direction} · {entry.severity}</small>
+                    </div>
+                    <time>{formatDateTime(entry.created_at_utc)}</time>
+                  </article>
+                ))
+              )}
+            </div>
+
+            <h3 className="core-subtitle">Baseline detection log (optional)</h3>
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead><tr><th>Time (Iran)</th><th>Label</th><th>Severity</th><th>Agree</th><th>Value</th><th>Series</th><th>Baseline</th></tr></thead>
+                <tbody>
+                  {coreDetections.length === 0 ? (
+                    <tr><td colSpan={7} className="table-empty">{loading ? "Loading…" : "No baseline detections yet. Operational monitoring above does not require a baseline."}</td></tr>
+                  ) : coreDetections.map((detection) => (
+                    <tr key={`det-${detection.id}`} className={detection.label.startsWith("ANOMALY") ? "row-anomaly" : ""}>
+                      <td>{detection.time_iran || formatDateTime(detection.created_at_utc)}</td>
+                      <td><strong className={detection.label.startsWith("ANOMALY") ? "text-anomaly" : ""}>{detection.label}</strong></td>
+                      <td>{detection.severity}</td>
+                      <td>{detection.agree}</td>
+                      <td>{formatValue(detection.value)}</td>
+                      <td>{detection.series_id}</td>
+                      <td>{detection.baseline_status || "—"}</td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>
