@@ -50,6 +50,27 @@ interface CollectorEvent {
   created_at_utc: string;
 }
 
+interface CoreAlertLive {
+  id: number;
+  fingerprint?: string;
+  series_id: string;
+  direction: string;
+  severity: string;
+  status: string;
+  title: string;
+  first_seen_utc?: string;
+  last_seen_utc?: string;
+}
+
+interface CoreAlertsSlice {
+  available: boolean;
+  error?: string | null;
+  open_count: number;
+  critical_count: number;
+  alerts: CoreAlertLive[];
+  critical_alerts: CoreAlertLive[];
+}
+
 interface StoreStatus {
   exists: boolean;
   readable: boolean;
@@ -121,6 +142,7 @@ interface CollectorStatusResponse {
   stores: { points: StoreStatus; events: StoreStatus };
   series: CollectorSeries[];
   recent_events: CollectorEvent[];
+  core_alerts?: CoreAlertsSlice | null;
 }
 
 type SeriesFilter = "all" | "fresh" | "delayed" | "stale" | "never_seen";
@@ -279,14 +301,32 @@ export default function CollectorStatusPage() {
     <section className="collector-page">
       <header className="collector-hero">
         <div className="collector-scanline" aria-hidden="true" />
-        <div className="collector-hero-copy">
-          <div className="collector-eyebrow"><span className={"collector-eyebrow-dot " + (telemetryHealthy ? "is-live" : processAlive ? "is-warning" : "")} /> OPERATIONS TELEMETRY <span className="collector-divider">/</span> GRAFANA COLLECTOR</div>
-          <h2>Collector live monitor</h2>
-          <p>Operational view of observed writes, series freshness, queue pressure, and recent collector events. Values refresh automatically while this page is open.</p>
-          <div className="collector-hero-meta">
-            <span><Clock3 size={14} /> Polling every {data?.poll_seconds ?? 3}s</span>
-            <span><Activity size={14} /> Expected schedule: {data?.poll_interval_seconds ?? 120}s</span>
-            <span><Radio size={14} /> Last API sample: {formatTime(data?.generated_at_utc)}</span>
+        <div className="collector-hero-ai">
+          <div className="collector-ai-top">
+            <div className={"collector-ai-orb " + (telemetryHealthy ? "is-live" : processAlive ? "is-warn" : "is-off")}>
+              <span /><span /><span />
+              <Zap size={22} />
+            </div>
+            <div>
+              <div className="collector-eyebrow"><span className={"collector-eyebrow-dot " + (telemetryHealthy ? "is-live" : processAlive ? "is-warning" : "")} /> AUTONOMOUS OPS <span className="collector-divider">/</span> INTELLIGENCE LAYER</div>
+              <h2>Collector + Core live brain</h2>
+              <p>Continuous intake, freshness scoring, and Core anomaly correlation — spikes, drops, and outages stream here the moment they open.</p>
+            </div>
+          </div>
+          <div className="collector-ai-chips">
+            <span className={telemetryHealthy ? "is-live" : ""}><Radio size={12} /> {telemetryHealthy ? "Intake online" : processAlive ? "Intake degraded" : "Intake offline"}</span>
+            <span><Activity size={12} /> Grid {data?.poll_interval_seconds ?? 120}s</span>
+            <span><Clock3 size={12} /> Poll {data?.poll_seconds ?? 3}s</span>
+            <span className={(data?.core_alerts?.critical_count ?? 0) > 0 ? "is-crit" : ""}>
+              <AlertOctagon size={12} /> Core critical {data?.core_alerts?.critical_count ?? 0}
+            </span>
+            <span><ShieldCheck size={12} /> Open alerts {data?.core_alerts?.open_count ?? 0}</span>
+          </div>
+          <div className="collector-ai-metrics">
+            <div><small>FRESH SERIES</small><strong>{freshN}/{seriesList.length || 0}</strong></div>
+            <div><small>QUEUE</small><strong>{pendingN.toLocaleString()}</strong></div>
+            <div><small>CYCLES</small><strong>{heartbeat?.cycle_count ?? "—"}</strong></div>
+            <div><small>CLOCK</small><strong className="collector-ai-clock">{liveSecond}</strong></div>
           </div>
         </div>
         <div className={"collector-state-card " + stateClass(heartbeatStatus)}>
@@ -331,6 +371,63 @@ export default function CollectorStatusPage() {
         </div>
       )}
 
+
+      <section className="collector-core-live" aria-label="Live Core critical alerts">
+        <div className="collector-core-live-head">
+          <div>
+            <span className="collector-section-index">01</span>
+            <h3>Core critical alerts</h3>
+            <p>Live from Core worker — SPIKE_UP, SPIKE_DOWN, MISSING, and other OPEN anomalies.</p>
+          </div>
+          <div className="collector-core-live-badges">
+            <span className={"collector-core-badge " + ((data?.core_alerts?.critical_count ?? 0) > 0 ? "is-crit" : "is-ok")}>
+              Critical {data?.core_alerts?.critical_count ?? 0}
+            </span>
+            <span className="collector-core-badge">Open {data?.core_alerts?.open_count ?? 0}</span>
+          </div>
+        </div>
+        {!data?.core_alerts?.available ? (
+          <div className="collector-core-empty">
+            <ShieldCheck size={18} />
+            <p>{data?.core_alerts?.error || "Core alert store not available yet. Start Core loop to stream alerts here."}</p>
+          </div>
+        ) : (data.core_alerts.critical_alerts?.length ?? 0) === 0 && (data.core_alerts.alerts?.length ?? 0) === 0 ? (
+          <div className="collector-core-empty is-ok">
+            <CheckCircle2 size={18} />
+            <p>No open Core alerts. Intelligence layer is watching every enabled series.</p>
+          </div>
+        ) : (
+          <div className="collector-core-live-list">
+            {(data.core_alerts.critical_alerts.length
+              ? data.core_alerts.critical_alerts
+              : data.core_alerts.alerts
+            ).slice(0, 12).map((alert) => (
+              <article
+                key={alert.id}
+                className={"collector-core-alert-card " + (String(alert.severity).toLowerCase() === "critical" ? "is-crit" : "is-warn")}
+              >
+                <div className="collector-core-alert-icon">
+                  {String(alert.direction).includes("SPIKE") || String(alert.direction) === "MISSING"
+                    ? <AlertOctagon size={16} />
+                    : <AlertTriangle size={16} />}
+                </div>
+                <div className="collector-core-alert-body">
+                  <div className="collector-core-alert-title">
+                    <strong>{alert.title || alert.series_id}</strong>
+                    <span>{alert.direction}</span>
+                  </div>
+                  <div className="collector-core-alert-meta">
+                    <em>{alert.series_id}</em>
+                    <span>{String(alert.severity).toUpperCase()}</span>
+                    <time>{formatTime(alert.last_seen_utc)}</time>
+                  </div>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
+
       <div className="collector-live-ribbon">
         <div className={"collector-ribbon-pulse " + (telemetryHealthy ? "is-live" : processAlive ? "is-degraded" : "")}><span /><span /><span /></div>
         <div><strong>Data pulse</strong><span>{processAlive ? "Collector heartbeat is current; persisted source-data freshness is measured independently." : confirmedActivity ? "A source point exists, but the collector process has no fresh heartbeat." : "Waiting for the first recorded point and a fresh process heartbeat."}</span></div>
@@ -341,7 +438,7 @@ export default function CollectorStatusPage() {
       <div className="collector-intel-console" aria-label="Live collector intelligence">
         <div className="collector-intel-left">
           <div className="collector-intel-clock">
-            <span className="collector-intel-kicker">LIVE INTAKE CLOCK</span>
+            <span className="collector-intel-kicker">NEURAL INTAKE CLOCK</span>
             <strong>{liveSecond}</strong>
             <small>Local browser time · pulse #{tick}</small>
           </div>
@@ -371,7 +468,7 @@ export default function CollectorStatusPage() {
         </div>
         <div className="collector-intel-right">
           <div className="collector-intel-right-head">
-            <span className="collector-intel-kicker">SECONDARY PROCESSING FEED</span>
+            <span className="collector-intel-kicker">SERIES INTELLIGENCE FEED</span>
             <span className={"collector-intel-status " + (telemetryHealthy ? "is-live" : processAlive ? "is-warn" : "is-bad")}>
               {telemetryHealthy ? "AUTONOMOUS" : processAlive ? "DEGRADED" : "NO HEARTBEAT"}
             </span>

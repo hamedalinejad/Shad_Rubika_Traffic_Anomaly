@@ -1814,8 +1814,47 @@ def _collector_status_payload() -> dict:
             ),
         ),
         "recent_events": event_store["recent"][:20],
+        "core_alerts": _collector_core_alerts_slice(),
     }
     return result
+
+
+def _collector_core_alerts_slice() -> dict:
+    """Live Core alerts for the Collector page (critical spikes/drops/outages first)."""
+    try:
+        data = read_core_alerts(80, open_only=True)
+    except Exception as exc:
+        return {
+            "available": False,
+            "error": str(exc),
+            "open_count": 0,
+            "critical_count": 0,
+            "alerts": [],
+            "critical_alerts": [],
+        }
+    alerts = [
+        a for a in (data.get("alerts") or [])
+        if not _is_excluded_series(a.get("series_id"))
+    ]
+    critical = [
+        a for a in alerts
+        if str(a.get("severity") or "").lower() == "critical"
+        or str(a.get("direction") or "") in {"SPIKE_UP", "SPIKE_DOWN", "MISSING"}
+    ]
+    # Sort critical first, then by last_seen desc
+    def _key(a):
+        sev = 0 if str(a.get("severity") or "").lower() == "critical" else 1
+        return (sev, str(a.get("last_seen_utc") or ""))
+    alerts_sorted = sorted(alerts, key=_key)
+    critical_sorted = sorted(critical, key=lambda a: str(a.get("last_seen_utc") or ""), reverse=True)
+    return {
+        "available": bool(data.get("exists", True)),
+        "error": None,
+        "open_count": len(alerts_sorted),
+        "critical_count": len(critical_sorted),
+        "alerts": alerts_sorted[:30],
+        "critical_alerts": critical_sorted[:20],
+    }
 
 
 class DashboardHandler(SimpleHTTPRequestHandler):
