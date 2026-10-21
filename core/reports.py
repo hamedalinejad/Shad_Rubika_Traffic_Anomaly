@@ -110,56 +110,6 @@ def _append_csv_ledger(out_dir: Path, rows: list[dict[str, Any]]) -> Path:
     return path
 
 
-def _history_rows(alerts_db: Path, limit: int = 200) -> list[dict[str, Any]]:
-    if not alerts_db.is_file():
-        return []
-    try:
-        with sqlite3.connect(str(alerts_db), timeout=30) as conn:
-            conn.row_factory = sqlite3.Row
-            try:
-                rows = conn.execute(
-                    """
-                    SELECT id, alert_id, fingerprint, series_id, direction, event_type,
-                           severity, status, title, detail_json, created_at_utc
-                    FROM alert_history
-                    ORDER BY id DESC
-                    LIMIT ?
-                    """,
-                    (int(limit),),
-                ).fetchall()
-            except sqlite3.Error:
-                return []
-    except sqlite3.Error:
-        return []
-    out = []
-    for row in rows:
-        detail = {}
-        try:
-            detail = json.loads(row["detail_json"] or "{}")
-        except Exception:
-            detail = {}
-        if "WAF_POLICY" in str(row["series_id"] or "").upper():
-            continue
-        out.append({
-            "recorded_at_utc": row["created_at_utc"] or _utc_now_iso(),
-            "event": row["event_type"],
-            "alert_id": row["alert_id"],
-            "fingerprint": row["fingerprint"],
-            "series_id": row["series_id"],
-            "direction": row["direction"],
-            "severity": row["severity"],
-            "status": row["status"],
-            "title": row["title"],
-            "rule": detail.get("rule", ""),
-            "percent_change": detail.get("percent_change", detail.get("pct", "")),
-            "value": detail.get("value", ""),
-            "previous_value": detail.get("previous_value", ""),
-            "timestamp_ms": detail.get("timestamp_ms", ""),
-            "detail_json": row["detail_json"] or "",
-        })
-    return out
-
-
 def write_core_cycle_report(
     cfg: dict[str, Any],
     alerts: Any,
@@ -180,7 +130,7 @@ def write_core_cycle_report(
     alerts_db = resolve_path(stores.get("alerts_sqlite") or "data/core/alerts.sqlite")
 
     try:
-        open_alerts = list(alerts.open_alerts(500) or [])
+        open_alerts = list(alerts.open_alerts(None) or [])
     except Exception:
         open_alerts = []
     open_alerts = [
@@ -193,66 +143,78 @@ def write_core_cycle_report(
         or str(a.get("direction") or "") in {"SPIKE_UP", "SPIKE_DOWN", "MISSING"}
     ]
 
-    # 1) Append recent history into CSV ledger (dedupe by alert_history id via last watermark)
+    # 1) Append new alert transitions in bounded pages. Advance the watermark over
+    # every source row (including intentionally filtered series) after its page has
+    # been written, so restarts do not rescan the entire history table.
     watermark_path = out_dir / ".ledger_watermark"
     last_id = 0
     if watermark_path.is_file():
         try:
-            last_id = int(watermark_path.read_text(encoding="utf-8").strip() or "0")
-        except Exception:
+            last_id = max(0, int(watermark_path.read_text(encoding="utf-8").strip() or "0"))
+        except (OSError, ValueError):
             last_id = 0
-    # history is newest-first; take only newer ids
-    new_rows = []
-    max_id = last_ = last_id
-    # _history_rows doesn't include history id as first-class - reload with id
+    ledger_path = out_dir / "alerts_ledger.csv"
+
     if alerts_db.is_file():
         try:
             with sqlite3.connect(str(alerts_db), timeout=30) as conn:
                 conn.row_factory = sqlite3.Row
-                rows = conn.execute(
-                    """
-                    SELECT id, alert_id, fingerprint, series_id, direction, event_type,
-                           severity, status, title, detail_json, created_at_utc
-                    FROM alert_history
-                    WHERE id > ?
-                    ORDER BY id ASC
-                    """,
-                    (last_id,),
-                ).fetchall()
-            for row in rows:
-                # Advance the watermark even for deliberately filtered events;
-                # otherwise a stream containing only filtered rows is re-read forever.
-                max_id = max(max_id, int(row["id"]))
-                if "WAF_POLICY" in str(row["series_id"] or "").upper():
-                    continue
-                detail = {}
-                try:
-                    detail = json.loads(row["detail_json"] or "{}")
-                except Exception:
-                    pass
-                new_rows.append({
-                    "recorded_at_utc": row["created_at_utc"] or _utc_now_iso(),
-                    "event": row["event_type"],
-                    "alert_id": row["alert_id"],
-                    "fingerprint": row["fingerprint"],
-                    "series_id": row["series_id"],
-                    "direction": row["direction"],
-                    "severity": row["severity"],
-                    "status": row["status"],
-                    "title": row["title"],
-                    "rule": detail.get("rule", ""),
-                    "percent_change": detail.get("percent_change", detail.get("pct", "")),
-                    "value": detail.get("value", ""),
-                    "previous_value": detail.get("previous_value", ""),
-                    "timestamp_ms": detail.get("timestamp_ms", ""),
-                    "detail_json": row["detail_json"] or "",
-                })
-        except sqlite3.Error:
-            new_rows = []
+                while True:
+                    rows = conn.execute(
+                        """
+                        SELECT id, alert_id, fingerprint, series_id, direction, event_type,
+                               severity, status, title, detail_json, created_at_utc
+                        FROM alert_history
+                        WHERE id > ?
+                        ORDER BY id ASC
+                        LIMIT 1000
+                        """,
+                        (last_id,),
+                    ).fetchall()
+                    if not rows:
+                        break
 
-    ledger_path = _append_csv_ledger(out_dir, new_rows) if new_rows else (out_dir / "alerts_ledger.csv")
-    if max_id > last_id:
-        watermark_path.write_text(str(max_id), encoding="utf-8")
+                    page_rows: list[dict[str, Any]] = []
+                    page_max_id = last_id
+                    for row in rows:
+                        page_max_id = max(page_max_id, int(row["id"]))
+                        if "WAF_POLICY" in str(row["series_id"] or "").upper():
+                            continue
+                        try:
+                            detail = json.loads(row["detail_json"] or "{}")
+                        except (TypeError, json.JSONDecodeError):
+                            detail = {}
+                        if not isinstance(detail, dict):
+                            detail = {}
+                        page_rows.append({
+                            "recorded_at_utc": row["created_at_utc"] or _utc_now_iso(),
+                            "event": row["event_type"],
+                            "alert_id": row["alert_id"],
+                            "fingerprint": row["fingerprint"],
+                            "series_id": row["series_id"],
+                            "direction": row["direction"],
+                            "severity": row["severity"],
+                            "status": row["status"],
+                            "title": row["title"],
+                            "rule": detail.get("rule", ""),
+                            "percent_change": detail.get("percent_change", detail.get("pct", "")),
+                            "value": detail.get("value", ""),
+                            "previous_value": detail.get("previous_value", ""),
+                            "timestamp_ms": detail.get("timestamp_ms", ""),
+                            "detail_json": row["detail_json"] or "",
+                        })
+
+                    if page_rows:
+                        ledger_path = _append_csv_ledger(out_dir, page_rows)
+                    if page_max_id > last_id:
+                        _write_text_atomic(watermark_path, str(page_max_id))
+                        last_id = page_max_id
+                    if len(rows) < 1000:
+                        break
+        except sqlite3.Error:
+            # Reporting failure is surfaced by the absent/stale watermark on the
+            # next cycle; Core alert state remains authoritative in SQLite.
+            pass
 
     # 2) Current OPEN set (CSV)
     open_csv = out_dir / "alerts_open.csv"
