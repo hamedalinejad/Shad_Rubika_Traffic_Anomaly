@@ -244,7 +244,10 @@ class CoreWorker:
             stats["bus"] = {"pending": -1, "total": -1, "processed": -1}
             stats["errors"] += 1
             print(f"WARN: Core bus statistics unavailable: {exc}")
-        stats["open_alerts"] = len(self.alerts.open_alerts(5000))
+        open_rows = self.alerts.open_alerts(5000)
+        stats["open_alerts"] = len(open_rows)
+        stats["open_critical"] = sum(1 for row in open_rows if str(row.get("severity") or "").lower() == "critical")
+        stats["open_warning"] = sum(1 for row in open_rows if str(row.get("severity") or "").lower() == "warning")
         # Back-compat key used by older CLI printers
         stats["anomalies"] = int(stats.get("baseline_anomalies") or 0) + int(stats.get("ops_actions") or 0)
         return stats
