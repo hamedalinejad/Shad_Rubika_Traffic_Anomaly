@@ -116,6 +116,11 @@ interface CoreMonitorSeries {
   expected_lag_seconds: number;
   interval_seconds: number;
   missed_slots?: number | null;
+  rule_thresholds?: {
+    point_change?: Record<string, unknown>;
+    missing_data?: Record<string, unknown>;
+    flatline?: Record<string, unknown>;
+  };
   active_alert_count: number;
   active_alerts: CoreAlert[];
   bus_error?: string | null;
@@ -957,6 +962,10 @@ function App() {
                             <dl>
                               <div><dt>Cadence</dt><dd>{formatSeconds(series.interval_seconds)}</dd></div>
                               <div><dt>Source lag allowance</dt><dd>{formatSeconds(series.expected_lag_seconds)}</dd></div>
+                              <div><dt>Change band</dt><dd>+{String(series.rule_thresholds?.point_change?.high_pct ?? 20)}% / {String(series.rule_thresholds?.point_change?.low_pct ?? -20)}%</dd></div>
+                              <div><dt>Change escalation</dt><dd>warn {String(series.rule_thresholds?.point_change?.warn_after_hits ?? 1)} hit(s) · critical {String(series.rule_thresholds?.point_change?.critical_after_hits ?? 2)}</dd></div>
+                              <div><dt>Missing escalation</dt><dd>warn {String(series.rule_thresholds?.missing_data?.warn_after_missed_slots ?? 1)} slot(s) · critical {String(series.rule_thresholds?.missing_data?.critical_after_missed_slots ?? 2)}</dd></div>
+                              <div><dt>Never-seen grace</dt><dd>{formatSeconds(typeof series.rule_thresholds?.missing_data?.never_seen_warn_after_seconds === "number" ? series.rule_thresholds.missing_data.never_seen_warn_after_seconds : undefined)} / {formatSeconds(typeof series.rule_thresholds?.missing_data?.never_seen_critical_after_seconds === "number" ? series.rule_thresholds.missing_data.never_seen_critical_after_seconds : undefined)}</dd></div>
                               <div><dt>Query</dt><dd>{series.query_file || "—"}</dd></div>
                               <div><dt>Endpoint</dt><dd>{series.endpoint || "—"}</dd></div>
                             </dl>
