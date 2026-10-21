@@ -549,6 +549,20 @@ def read_core_monitor_status() -> dict:
     core_cfg = load_core_config()
     ops_cfg = core_cfg.get("ops_monitor") or {}
     missing_cfg = ops_cfg.get("missing_data") or {}
+    series_overrides = ops_cfg.get("series_overrides") or {}
+
+    def _series_override(series_id: str) -> dict:
+        value = series_overrides.get(series_id) if isinstance(series_overrides, dict) else None
+        return value if isinstance(value, dict) else {}
+
+    def _rule_for_series(series_id: str, rule_name: str) -> dict:
+        value = ops_cfg.get(rule_name) or {}
+        merged = dict(value) if isinstance(value, dict) else {}
+        override = _series_override(series_id).get(rule_name)
+        if isinstance(override, dict):
+            merged.update(override)
+        return merged
+
     bus_cfg = core_cfg.get("bus") or {}
     store_cfg = core_cfg.get("stores") or {}
     bus_path = _resolve(str(bus_cfg.get("sqlite_path") or (collector_cfg.get("bus") or {}).get("sqlite_path") or "data/bus/points.sqlite"))
@@ -569,11 +583,19 @@ def read_core_monitor_status() -> dict:
         if not sid:
             continue
         schedule = item.get("schedule") if isinstance(item.get("schedule"), dict) else {}
+        override = _series_override(sid)
+        interval = override.get("interval_seconds", schedule.get("slot_seconds") or default_interval)
+        expected_lag = override.get("expected_lag_seconds", schedule.get("expected_lag_seconds", default_lag))
         catalog[sid] = {
             "series_id": sid,
             "bus_table": str(item.get("bus_table") or (collector_cfg.get("bus") or {}).get("table") or "points"),
-            "interval_seconds": max(30, int(schedule.get("slot_seconds") or default_interval)),
-            "expected_lag_seconds": max(0.0, float(schedule.get("expected_lag_seconds", default_lag) or 0)),
+            "interval_seconds": max(30, int(interval or default_interval)),
+            "expected_lag_seconds": max(0.0, float(expected_lag or 0)),
+            "rule_thresholds": {
+                "point_change": _rule_for_series(sid, "point_change"),
+                "missing_data": _rule_for_series(sid, "missing_data"),
+                "flatline": _rule_for_series(sid, "flatline"),
+            },
             "panel_title": str(item.get("panel_title") or item.get("axis_name") or sid),
             "axis_name": str(item.get("axis_name") or ""),
             "panel_id": item.get("panel_id"),
@@ -588,11 +610,19 @@ def read_core_monitor_status() -> dict:
             continue
         sid = str(sid)
         if sid not in catalog:
+            override = _series_override(sid)
+            interval = override.get("interval_seconds", entry.get("interval_seconds") or default_interval)
+            expected_lag = override.get("expected_lag_seconds", entry.get("expected_lag_seconds", default_lag))
             catalog[sid] = {
                 "series_id": sid,
                 "bus_table": str(entry.get("bus_table") or bus_cfg.get("table") or "points"),
-                "interval_seconds": max(30, int(entry.get("interval_seconds") or default_interval)),
-                "expected_lag_seconds": max(0.0, float(entry.get("expected_lag_seconds", default_lag) or 0)),
+                "interval_seconds": max(30, int(interval or default_interval)),
+                "expected_lag_seconds": max(0.0, float(expected_lag or 0)),
+                "rule_thresholds": {
+                    "point_change": _rule_for_series(sid, "point_change"),
+                    "missing_data": _rule_for_series(sid, "missing_data"),
+                    "flatline": _rule_for_series(sid, "flatline"),
+                },
                 "panel_title": str(entry.get("panel_title") or entry.get("axis_name") or sid),
                 "axis_name": str(entry.get("axis_name") or ""),
                 "panel_id": entry.get("panel_id"),
@@ -674,6 +704,12 @@ def read_core_monitor_status() -> dict:
         alerts = active_alerts.get(sid) or []
         interval = float(item["interval_seconds"])
         expected_lag = float(item["expected_lag_seconds"])
+        rule_thresholds = item.get("rule_thresholds") or {}
+        row_missing_cfg = rule_thresholds.get("missing_data") if isinstance(rule_thresholds.get("missing_data"), dict) else missing_cfg
+        row_warn_slots = max(1, int(row_missing_cfg.get("warn_after_missed_slots", 1) or 1))
+        row_critical_slots = max(row_warn_slots, int(row_missing_cfg.get("critical_after_missed_slots", 2) or 2))
+        row_never_warn = max(0.0, float(row_missing_cfg.get("never_seen_warn_after_seconds", expected_lag + interval * row_warn_slots) or 0))
+        row_never_critical = max(row_never_warn, float(row_missing_cfg.get("never_seen_critical_after_seconds", expected_lag + interval * row_critical_slots) or 0))
         last_ts = int(latest["timestamp_ms"]) if latest.get("timestamp_ms") is not None else None
         raw_age = max(0.0, (now_ms - last_ts) / 1000.0) if last_ts is not None else None
         effective_age = max(0.0, raw_age - expected_lag) if raw_age is not None else None
@@ -700,19 +736,19 @@ def read_core_monitor_status() -> dict:
             if since_seconds is None:
                 status = "waiting"
                 reason = "Core has not initialized its persisted first-seen timer for this series yet."
-            elif since_seconds >= never_critical:
+            elif since_seconds >= row_never_critical:
                 status = "critical"
                 reason = "No data has ever been stored for this enabled series; the no-data critical grace has elapsed."
-            elif since_seconds >= never_warn:
+            elif since_seconds >= row_never_warn:
                 status = "warning"
                 reason = "No data has ever been stored for this enabled series; the first-data grace has elapsed."
             else:
                 status = "waiting"
                 reason = "Waiting for the first source point within the configured startup grace."
-        elif missed_slots is not None and missed_slots >= critical_slots:
+        elif missed_slots is not None and missed_slots >= row_critical_slots:
             status = "critical"
             reason = f"Source point is overdue by {missed_slots} interval(s) after subtracting {expected_lag:.0f}s expected lag."
-        elif missed_slots is not None and missed_slots >= warn_slots:
+        elif missed_slots is not None and missed_slots >= row_warn_slots:
             status = "warning"
             reason = f"Source point is overdue by {missed_slots} interval(s) after subtracting {expected_lag:.0f}s expected lag."
         else:
@@ -744,6 +780,7 @@ def read_core_monitor_status() -> dict:
             "expected_lag_seconds": expected_lag,
             "interval_seconds": interval,
             "missed_slots": missed_slots,
+            "rule_thresholds": rule_thresholds,
             "active_alert_count": len(alerts),
             "active_alerts": [{
                 "id": int(alert["id"]),
