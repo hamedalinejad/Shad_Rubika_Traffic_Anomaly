@@ -296,6 +296,100 @@ export default function CollectorStatusPage() {
     .filter((s) => s.last_point_iran || s.age_seconds !== null)
     .sort((a, b) => (a.age_seconds ?? 9e9) - (b.age_seconds ?? 9e9))
     .slice(0, 8);
+  const attentionSeries = seriesList.filter((s) => s.status === "stale" || s.status === "never_seen");
+  const delayedSeries = seriesList.filter((s) => s.status === "delayed");
+  const topCriticalAlert = data?.core_alerts?.critical_alerts?.[0];
+  const diagnosticInsight = !data
+    ? {
+        level: "neutral",
+        title: "Synchronizing live operational evidence",
+        detail: "The first collector status frame has not arrived yet. No health conclusion is being inferred from an empty response.",
+        action: "Wait for the first API response, then verify the Collector heartbeat and point-store status.",
+        evidence: "No telemetry frame loaded",
+      }
+    : !data.stores.points.readable
+      ? {
+          level: "critical",
+          title: "Point-store evidence is unavailable",
+          detail: data.stores.points.error || "Core cannot reliably assess source freshness while the points database is unreadable.",
+          action: "Check the points SQLite path, file permissions, database locks, and configured table names before adjusting freshness thresholds.",
+          evidence: "Points database is not readable",
+        }
+      : !processAlive
+        ? {
+            level: "critical",
+            title: "Collector process liveness is not confirmed",
+            detail: heartbeat?.status === "stale"
+              ? `Last process heartbeat is ${formatAge(heartbeat.age_seconds)} old.`
+              : heartbeat?.status === "stopped"
+                ? "The collector recorded a clean stop."
+                : "A current process heartbeat is missing or invalid; stored points alone do not prove the collector loop is alive.",
+            action: "Verify the collector loop and its heartbeat file first, then re-check point freshness.",
+            evidence: `Heartbeat state: ${stateLabel(heartbeatStatus)}`,
+          }
+        : heartbeatStatus === "degraded"
+          ? {
+              level: "warning",
+              title: "Collection is alive but recent cycles are degraded",
+              detail: heartbeat?.last_error || `${heartbeat?.consecutive_failures ?? 0} consecutive collection failures are recorded.`,
+              action: "Review failed-panel counts and the latest Collector event before treating the source as healthy.",
+              evidence: `${heartbeat?.last_cycle_counts?.failed ?? 0} failed panel(s) in the latest cycle`,
+            }
+          : (data.core_alerts?.critical_count ?? 0) > 0
+            ? {
+                level: "critical",
+                title: `${data.core_alerts?.critical_count ?? 0} critical Core alert(s) need triage`,
+                detail: topCriticalAlert?.title || "Core has persisted active critical alerts.",
+                action: "Open the Core Monitoring page and investigate the highest-severity alert before changing thresholds.",
+                evidence: topCriticalAlert ? `${topCriticalAlert.series_id} · ${topCriticalAlert.direction}` : "Critical alert count reported by Core",
+              }
+            : data.core_alerts && !data.core_alerts.available
+              ? {
+                  level: "warning",
+                  title: "Core alert evidence is unavailable",
+                  detail: data.core_alerts.error || "The alert store could not be confirmed, so the absence of alerts cannot be treated as a clean state.",
+                  action: "Check that Core is running and the configured alert database can be read.",
+                  evidence: "Core alert feed unverified",
+                }
+              : attentionSeries.length > 0
+                ? {
+                    level: "warning",
+                    title: `${attentionSeries.length} series are stale or have never produced a point`,
+                    detail: attentionSeries.slice(0, 3).map((item) => item.series_id).join(" · "),
+                    action: "Inspect the affected series' endpoint, query binding, and last source timestamp. Compare source lag before tuning alert thresholds.",
+                    evidence: `${freshN}/${seriesList.length} series currently fresh`,
+                  }
+                : delayedSeries.length > 0
+                  ? {
+                      level: "warning",
+                      title: `${delayedSeries.length} series are delayed`,
+                      detail: delayedSeries.slice(0, 3).map((item) => item.series_id).join(" · "),
+                      action: "Check source publication delay and cycle timings; confirm whether the lag is expected before escalating.",
+                      evidence: `${freshN} fresh · ${delayedN} delayed · ${staleN} stale/no data`,
+                    }
+                  : (data.summary.events_errors_15m ?? 0) > 0
+                    ? {
+                        level: "warning",
+                        title: "Recent Collector warnings or errors were recorded",
+                        detail: `${data.summary.events_errors_15m} warning/error event(s) in the last 15 minutes.`,
+                        action: "Review the Collector event stream for repeated query, extraction, or persistence errors.",
+                        evidence: "Event telemetry · last 15 minutes",
+                      }
+                    : seriesList.length > 0 && freshN === seriesList.length
+                      ? {
+                          level: "healthy",
+                          title: "All monitored series are currently fresh",
+                          detail: "The Collector heartbeat is current, the points store is readable, and no active critical Core alerts were reported.",
+                          action: "Continue observing the feed. Keep source freshness and Core alert checks independent.",
+                          evidence: `${freshN}/${seriesList.length} fresh · ${pendingN.toLocaleString()} pending point(s)`,
+                        }
+                      : {
+                          level: "neutral",
+                          title: "Monitoring is active; evidence is still incomplete",
+                          detail: data.state_explanation || "At least one required status has not reached a conclusive state.",
+                          action: "Review the heartbeat, series table, and database health panels before classifying the system.",
+                          evidence: `${freshN} fresh · ${delayedN} delayed · ${staleN} stale/no data`,
+                        };
 
   return (
     <section className="collector-page">
@@ -493,6 +587,28 @@ export default function CollectorStatusPage() {
           </div>
         </div>
       </div>
+
+      <section className={`collector-diagnostic-insight is-${diagnosticInsight.level}`} aria-live="polite" aria-label="Live operational diagnostic insight">
+        <div className="collector-insight-icon">
+          {diagnosticInsight.level === "critical" ? <AlertOctagon size={19} /> :
+            diagnosticInsight.level === "warning" ? <AlertTriangle size={19} /> :
+              diagnosticInsight.level === "healthy" ? <CheckCircle2 size={19} /> : <Activity size={19} />}
+        </div>
+        <div className="collector-insight-copy">
+          <div className="collector-insight-topline">
+            <span>LIVE DIAGNOSTIC INSIGHT</span>
+            <small>{refreshing ? "Evaluating latest frame…" : `Updated ${formatTime(data?.generated_at_utc)}`}</small>
+          </div>
+          <h3>{diagnosticInsight.title}</h3>
+          <p>{diagnosticInsight.detail}</p>
+          <div className="collector-insight-action"><Zap size={14} /><span><strong>Suggested next step:</strong> {diagnosticInsight.action}</span></div>
+        </div>
+        <div className="collector-insight-evidence">
+          <small>SUPPORTING EVIDENCE</small>
+          <strong>{diagnosticInsight.evidence}</strong>
+          <span>Derived from current heartbeat, data freshness, store health and Core alert telemetry.</span>
+        </div>
+      </section>
 
       <div className="collector-kpi-grid">
         <article className="collector-kpi collector-kpi-blue">
