@@ -650,9 +650,19 @@ def cmd_once(with_retry: bool = True) -> dict[str, Any]:
     parallel_cfg = cfg.get("parallel") or {}
     resilience_cfg = cfg.get("resilience") or {}
     try:
-        retries = max(1, min(8, int(poll.get("retry_count") or 2))) if with_retry else 1
+        error_retries = max(1, min(8, int(poll.get("retry_count") or 2))) if with_retry else 1
     except (TypeError, ValueError):
-        retries = 2 if with_retry else 1
+        error_retries = 2 if with_retry else 1
+    try:
+        freshness_retries = max(1, min(12, int(poll.get("freshness_retry_count") or 5))) if with_retry else 1
+    except (TypeError, ValueError):
+        freshness_retries = 5 if with_retry else 1
+    try:
+        freshness_delay = max(2.0, float(poll.get("freshness_retry_delay_seconds") or 12))
+    except (TypeError, ValueError):
+        freshness_delay = 12.0
+    # Loop bound: enough room for either error retries or freshness polling.
+    retries = max(error_retries, freshness_retries) if with_retry else 1
     try:
         base_delay = max(0.0, float(poll.get("retry_delay_seconds") or 8))
     except (TypeError, ValueError):
@@ -917,12 +927,46 @@ def cmd_once(with_retry: bool = True) -> dict[str, Any]:
                     cycle_had_new_point = cycle_had_new_point or bool(result.get("inserted"))
                     retry_lag_threshold = _retry_lag_threshold(cfg, job["series"])
                     should_retry_data = _should_retry_data(result, retry_lag_threshold)
-                    if should_retry_data and attempt < retries:
-                        reason = "duplicate timestamp" if not result["inserted"] else f"source lag {result['lag_seconds']:.0f}s >= {retry_lag_threshold:.0f}s"
-                        final_detail = f"{reason}; ts={result['timestamp_ms']} · lag={result['lag_seconds']/60:.1f}m"
-                        progress.update(display_id, state="RETRYING", attempt=f"{attempt}/{retries}", detail=final_detail)
-                        _safe_emit(events, "info", "freshness_retry", reason, series_id=sid, detail={"attempt": attempt, "timestamp_ms": result["timestamp_ms"], "lag_seconds": result["lag_seconds"]})
-                        time.sleep(_retry_delay_seconds(base_delay, attempt, max_seconds=max_backoff, jitter_seconds=jitter_seconds))
+                    # Freshness path: Grafana has not published a newer point yet.
+                    # Keep polling inside the cycle budget until a NEW timestamp arrives.
+                    if should_retry_data and attempt < freshness_retries:
+                        remaining_budget = cycle_deadline - time.monotonic()
+                        wait_s = min(freshness_delay, max(0.0, remaining_budget - 1.0))
+                        is_dup = not bool(result["inserted"])
+                        reason = (
+                            "duplicate timestamp — waiting for next source point"
+                            if is_dup
+                            else f"source lag {result['lag_seconds']:.0f}s >= {retry_lag_threshold:.0f}s"
+                        )
+                        final_detail = (
+                            f"{reason}; ts={result['timestamp_ms']} · lag={result['lag_seconds']/60:.1f}m · "
+                            f"next try in {wait_s:.0f}s ({attempt}/{freshness_retries})"
+                        )
+                        progress.update(
+                            display_id,
+                            state="RETRYING",
+                            attempt=f"{attempt}/{freshness_retries}",
+                            detail=final_detail,
+                        )
+                        if attempt == 1 or attempt + 1 >= freshness_retries:
+                            _safe_emit(
+                                events,
+                                "info",
+                                "freshness_retry",
+                                reason,
+                                series_id=sid,
+                                detail={
+                                    "attempt": attempt,
+                                    "max_attempts": freshness_retries,
+                                    "timestamp_ms": result["timestamp_ms"],
+                                    "lag_seconds": result["lag_seconds"],
+                                    "wait_seconds": round(wait_s, 1),
+                                },
+                            )
+                        if wait_s <= 0.5:
+                            # No time left in the cycle budget for another poll.
+                            break
+                        time.sleep(wait_s)
                         continue
                     if cycle_had_new_point:
                         final_state = "NEW"
@@ -958,12 +1002,12 @@ def cmd_once(with_retry: bool = True) -> dict[str, Any]:
                     else:
                         retryable = False
                     final_detail = f"{type(attempt_error).__name__}: {attempt_error}"
-                    if not retryable or attempt >= retries:
+                    if not retryable or attempt >= error_retries:
                         final_state = "FAILED"
                         break
-                    progress.update(display_id, state="RETRYING", attempt=f"{attempt}/{retries}", detail=final_detail)
+                    progress.update(display_id, state="RETRYING", attempt=f"{attempt}/{error_retries}", detail=final_detail)
                     delay = _retry_delay_seconds(base_delay, attempt, max_seconds=max_backoff, jitter_seconds=jitter_seconds)
-                    logger.warning("retrying panel=%s attempt=%s/%s endpoint=%s error=%s wait=%.1fs", sid, attempt, retries, endpoint_name, attempt_error, delay)
+                    logger.warning("retrying panel=%s attempt=%s/%s endpoint=%s error=%s wait=%.1fs", sid, attempt, error_retries, endpoint_name, attempt_error, delay)
                     time.sleep(delay)
                     continue
 
@@ -1037,7 +1081,7 @@ def cmd_once(with_retry: bool = True) -> dict[str, Any]:
         logger.exception("Could not read final points bus statistics")
         ui.warn(f"Points bus statistics unavailable: {exc}")
     duration = time.monotonic() - start_clock
-    ui.header("COLLECTION SUMMARY", subtitle=f"elapsed {duration:.1f}s · {max_workers} workers · {retries} max attempts/panel")
+    ui.header("COLLECTION SUMMARY", subtitle=f"elapsed {duration:.1f}s · {max_workers} workers · error×{error_retries} · freshness×{freshness_retries}")
     ui.kv_table("Batch results", [
         ("Panels enabled", len(series_list)),
         ("Workers / endpoint cap", f"{max_workers} / {max_per_endpoint}"),

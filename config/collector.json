@@ -1,13 +1,15 @@
 {
-  "version": "3.5",
+  "version": "3.6",
   "description": "Production collector — priority intake, cycle budget, isolated series faults, endpoint circuit only for true outages (WAF Top Policies disabled)",
   "poll": {
     "interval_seconds": 120,
     "slot_offset_seconds": 45,
     "retry_count": 2,
-    "retry_delay_seconds": 8,
+    "retry_delay_seconds": 8.0,
     "max_consecutive_failures_warn": 3,
-    "note": "Retries transient query failures and data freshness issues. retry_count is the total attempts per series including the first attempt; writes remain idempotent by (series_id, timestamp_ms)."
+    "note": "retry_count = total attempts for transport/extract errors. freshness_retry_count = total attempts when Grafana still returns the same timestamp (duplicate) or a point older than the freshness threshold. Freshness waits use a fixed delay and release the endpoint slot between tries.",
+    "freshness_retry_count": 5,
+    "freshness_retry_delay_seconds": 12
   },
   "bus": {
     "sqlite_path": "data/bus/points.sqlite",
@@ -1438,8 +1440,8 @@
     "heartbeat_stale_after_seconds": 35
   },
   "intake": {
-    "cycle_budget_seconds": 95,
+    "cycle_budget_seconds": 110,
     "prefer_priority_order": true,
-    "note": "Series are collected in ascending priority (lower = sooner). cycle_budget_seconds caps a collect cycle so the 2-minute grid is not overrun. When budget is exhausted, remaining series are marked BUDGET SKIP (not a Grafana outage)."
+    "note": "Series collected by priority. cycle_budget_seconds allows duplicate/freshness retries inside the 2-minute grid without blocking the next aligned collect."
   }
 }
