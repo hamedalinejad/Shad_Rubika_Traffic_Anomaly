@@ -417,7 +417,7 @@ export default function ShadRubikaDashboard() {
         <div className="sr-heading-copy">
           <span className="sr-eyebrow"><Activity size={14} /> LIVE OPERATIONS <span className="sr-eyebrow-divider" /> WEEKDAY TWIN · BASELINE</span>
           <h2>SHAD + RUBIKA traffic</h2>
-          <p>Live blue path inside the learned P10–P90 envelope · amber high · cyan low · purple weekday twin. Intelligence scores every point against baseline and history.</p>
+          <p>Live traffic in blue against the learned P10–P90 envelope. The previous-weekday overlay is optional, keeping the main signal readable while each point is still scored against baseline and history.</p>
         </div>
         <div className="sr-heading-actions">
           <span className="sr-updated"><Clock3 size={14} /> Updated {formatWhen(data?.generated_at_utc)}</span>
