@@ -1,18 +1,14 @@
+"""Baseline-independent operational monitoring for every enabled collector series.
+
+The monitor is deliberately deterministic and configurable: data gaps account for
+known source publication lag; duplicate/out-of-order samples never rewind state;
+and each alert includes enough evidence for an operator to investigate it.
 """
-Operational monitoring for every collected series (baseline-independent).
-
-Rules (NOC-configurable via config/core.json → ops_monitor):
-  1) point_change — |Δ| vs previous point ≥ pct threshold → warn, then escalate
-  2) missing_data — no new point for N schedule intervals → warn, then escalate
-  3) zero_or_flat — optional: repeated identical values (optional soft signal)
-
-State is process-local (resets on restart). Alerts are durable in AlertStore.
-"""
-
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
+import math
 from typing import Any
 
 
@@ -20,19 +16,48 @@ def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _finite_float(value: Any, default: float) -> float:
+    try:
+        out = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return out if math.isfinite(out) else default
+
+
+def _positive_seconds(value: Any, default: float) -> float:
+    return max(0.0, _finite_float(value, default))
+
+
+def _context(series_id: str, context: dict[str, Any] | None) -> dict[str, Any]:
+    raw = context or {}
+    return {
+        "series_id": series_id,
+        "panel_title": str(raw.get("panel_title") or raw.get("title") or series_id),
+        "axis_name": str(raw.get("axis_name") or ""),
+        "panel_id": raw.get("panel_id"),
+        "itemid": str(raw.get("itemid") or ""),
+        "dashboard_uid": str(raw.get("dashboard_uid") or ""),
+        "dashboard_url": str(raw.get("dashboard_url") or ""),
+        "query_file": str(raw.get("query_file") or ""),
+        "endpoint": str(raw.get("endpoint") or ""),
+    }
+
+
 @dataclass
 class SeriesOpsState:
     last_timestamp_ms: int | None = None
     last_value: float | None = None
     change_streak: int = 0
-    change_direction: str | None = None  # SPIKE_UP | SPIKE_DOWN
+    change_direction: str | None = None
+    flatline_streak: int = 0
     missing_streak: int = 0
-    last_seen_monotonic_slots: int = 0
+    monitored_since_ms: int | None = None
+    last_percent_change: float | None = None
 
 
 @dataclass
 class OpsMonitor:
-    """Stateful consecutive-hit evaluator for operational anomalies."""
+    """Stateful evaluator for point-to-point changes, flatlines and data silence."""
 
     cfg: dict[str, Any]
     states: dict[str, SeriesOpsState] = field(default_factory=dict)
@@ -44,113 +69,252 @@ class OpsMonitor:
     def enabled(self) -> bool:
         return bool(self.cfg.get("enabled", True))
 
-    def _state(self, series_id: str) -> SeriesOpsState:
-        st = self.states.get(series_id)
-        if st is None:
-            st = SeriesOpsState()
-            self.states[series_id] = st
-        return st
+    def _state(self, series_id: str, now_ms: int | None = None) -> SeriesOpsState:
+        state = self.states.get(series_id)
+        if state is None:
+            state = SeriesOpsState(monitored_since_ms=now_ms)
+            self.states[series_id] = state
+        elif state.monitored_since_ms is None and now_ms is not None:
+            state.monitored_since_ms = int(now_ms)
+        return state
+
+    def state_payload(self, series_id: str) -> dict[str, Any]:
+        return asdict(self._state(series_id))
+
+    def snapshot(self, series_id: str) -> dict[str, Any] | None:
+        state = self.states.get(series_id)
+        return asdict(state) if state is not None else None
+
+    def restore(self, series_id: str, snapshot: dict[str, Any] | None) -> None:
+        if snapshot is None:
+            self.states.pop(series_id, None)
+            return
+        self.states[series_id] = SeriesOpsState(**snapshot)
+
+    def load_states(self, stored: dict[str, dict[str, Any]]) -> None:
+        for series_id, payload in stored.items():
+            if not isinstance(payload, dict):
+                continue
+            valid = {}
+            for key in SeriesOpsState.__dataclass_fields__:
+                if key in payload:
+                    valid[key] = payload[key]
+            try:
+                self.states[str(series_id)] = SeriesOpsState(**valid)
+            except (TypeError, ValueError):
+                # One malformed state row must not disable monitoring for other series.
+                continue
+
+    def _meta_detail(
+        self,
+        series_id: str,
+        context: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        return _context(series_id, context)
 
     def on_point(
         self,
         series_id: str,
         timestamp_ms: int,
         value: float,
+        *,
+        interval_seconds: float = 120.0,
+        context: dict[str, Any] | None = None,
+        now_ms: int | None = None,
     ) -> list[dict[str, Any]]:
-        """Evaluate a newly observed point. Returns list of alert actions."""
+        """Evaluate a single observation; duplicate/out-of-order timestamps are inert."""
         if not self.enabled():
+            return []
+        ts = int(timestamp_ms)
+        current = float(value)
+        if ts <= 0 or not math.isfinite(current):
             return []
 
         actions: list[dict[str, Any]] = []
-        st = self._state(series_id)
+        st = self._state(series_id, now_ms=now_ms or int(_utc_now().timestamp() * 1000))
         change_cfg = self.cfg.get("point_change") or {}
-        missing_cfg = self.cfg.get("missing_data") or {}
+        flat_cfg = self.cfg.get("flatline") or {}
+        interval = max(30.0, _positive_seconds(interval_seconds, 120.0))
+        metadata = self._meta_detail(series_id, context)
 
-        # --- missing streak resets when a point arrives ---
+        # Replayed pending rows after a Core restart are common in at-least-once
+        # processing. Never rewind a series or resolve a newer alert from old data.
+        if st.last_timestamp_ms is not None and ts <= int(st.last_timestamp_ms):
+            return []
+
+        previous_ts = st.last_timestamp_ms
+        previous_value = st.last_value
+        gap_seconds = ((ts - previous_ts) / 1000.0) if previous_ts is not None else None
+        max_gap_slots = max(1.0, _finite_float(change_cfg.get("max_comparison_gap_slots", 1.5), 1.5))
+        adjacent = previous_ts is not None and gap_seconds is not None and gap_seconds <= interval * max_gap_slots
+
+        # Any newly accepted point proves that the series has resumed.
         if st.missing_streak > 0:
-            actions.append(
-                {
-                    "action": "resolve",
-                    "direction": "MISSING",
-                    "series_id": series_id,
-                    "detail": {"reason": "point_received", "timestamp_ms": timestamp_ms},
-                }
-            )
+            actions.append({
+                "action": "resolve",
+                "direction": "MISSING",
+                "series_id": series_id,
+                "detail": {
+                    "rule": "missing_data",
+                    "reason": "new_point_received",
+                    "timestamp_ms": ts,
+                    "value": current,
+                    "previous_missing_slots": st.missing_streak,
+                    **metadata,
+                },
+            })
         st.missing_streak = 0
 
-        # --- point-to-point percent change ---
-        if change_cfg.get("enabled", True) and st.last_value is not None and st.last_timestamp_ms is not None:
-            prev = float(st.last_value)
-            if abs(prev) > 1e-12:
-                pct = (float(value) - prev) / abs(prev) * 100.0
+        direction: str | None = None
+        pct: float | None = None
+        zero_transition = False
+        can_check_change = bool(change_cfg.get("enabled", True)) and adjacent and previous_value is not None
+        if can_check_change:
+            previous = float(previous_value)
+            delta = current - previous
+            epsilon = max(0.0, _finite_float(change_cfg.get("zero_epsilon", 1e-12), 1e-12))
+            if abs(previous) <= epsilon:
+                zero_transition = abs(current) > epsilon
+                if zero_transition and bool(change_cfg.get("alert_zero_transition", True)):
+                    direction = "SPIKE_UP" if current > 0 else "SPIKE_DOWN"
             else:
-                pct = 0.0 if abs(float(value)) < 1e-12 else (100.0 if value > 0 else -100.0)
+                pct = delta / abs(previous) * 100.0
+                high = _finite_float(change_cfg.get("high_pct", 20.0), 20.0)
+                low = _finite_float(change_cfg.get("low_pct", -20.0), -20.0)
+                if pct >= high:
+                    direction = "SPIKE_UP"
+                elif pct <= low:
+                    direction = "SPIKE_DOWN"
 
-            high = float(change_cfg.get("high_pct", 20.0))
-            low = float(change_cfg.get("low_pct", -20.0))
+        # A comparison gap breaks the consecutive-run contract. We deliberately
+        # do not compare across skipped/missing source slots.
+        if previous_ts is not None and not adjacent and st.change_direction:
+            actions.append({
+                "action": "resolve",
+                "direction": st.change_direction,
+                "series_id": series_id,
+                "detail": {
+                    "rule": "point_change",
+                    "reason": "comparison_gap",
+                    "previous_timestamp_ms": previous_ts,
+                    "timestamp_ms": ts,
+                    "gap_seconds": gap_seconds,
+                    "max_comparison_gap_seconds": round(interval * max_gap_slots, 3),
+                    **metadata,
+                },
+            })
+            st.change_streak = 0
+            st.change_direction = None
+
+        if direction:
+            if st.change_direction == direction and adjacent:
+                st.change_streak += 1
+            else:
+                st.change_direction = direction
+                st.change_streak = 1
+
             warn_hits = max(1, int(change_cfg.get("warn_after_hits", 1)))
-            crit_hits = max(warn_hits, int(change_cfg.get("critical_after_hits", 2)))
+            critical_hits = max(warn_hits, int(change_cfg.get("critical_after_hits", 2)))
+            severity = "critical" if st.change_streak >= critical_hits else "warning" if st.change_streak >= warn_hits else None
+            if severity:
+                current_high = _finite_float(change_cfg.get("high_pct", 20.0), 20.0)
+                current_low = _finite_float(change_cfg.get("low_pct", -20.0), -20.0)
+                pct_text = f"{pct:+.1f}%" if pct is not None else ("zero → non-zero" if zero_transition else "undefined")
+                label = metadata["panel_title"]
+                axis = f" / {metadata['axis_name']}" if metadata.get("axis_name") else ""
+                actions.append({
+                    "action": "open",
+                    "direction": direction,
+                    "series_id": series_id,
+                    "severity": severity,
+                    "title": f"{label}{axis}: {direction.replace('_', ' ').lower()} {pct_text} (hit {st.change_streak})",
+                    "detail": {
+                        "rule": "point_change",
+                        "reason": "zero_transition" if zero_transition else "consecutive_point_change",
+                        "percent_change": round(pct, 3) if pct is not None else None,
+                        "delta": round(current - float(previous_value), 6) if previous_value is not None else None,
+                        "previous_value": float(previous_value) if previous_value is not None else None,
+                        "value": current,
+                        "previous_timestamp_ms": previous_ts,
+                        "timestamp_ms": ts,
+                        "gap_seconds": gap_seconds,
+                        "streak": st.change_streak,
+                        "high_pct": current_high,
+                        "low_pct": current_low,
+                        "warn_after_hits": warn_hits,
+                        "critical_after_hits": critical_hits,
+                        "zero_transition": zero_transition,
+                        **metadata,
+                    },
+                })
+        else:
+            if st.change_streak > 0 and st.change_direction:
+                actions.append({
+                    "action": "resolve",
+                    "direction": st.change_direction,
+                    "series_id": series_id,
+                    "detail": {
+                        "rule": "point_change",
+                        "reason": "back_within_threshold" if adjacent else "comparison_gap",
+                        "percent_change": round(pct, 3) if pct is not None else None,
+                        "previous_timestamp_ms": previous_ts,
+                        "timestamp_ms": ts,
+                        "value": current,
+                        **metadata,
+                    },
+                })
+            st.change_streak = 0
+            st.change_direction = None
+        st.last_percent_change = round(pct, 3) if pct is not None else None
 
-            direction: str | None = None
-            if pct >= high:
-                direction = "SPIKE_UP"
-            elif pct <= low:
-                direction = "SPIKE_DOWN"
+        # Optional flatline detector. Disabled by default because a stable value
+        # can be legitimate for counters/sessions; configure it per NOC series.
+        flat_enabled = bool(flat_cfg.get("enabled", False))
+        if flat_enabled and adjacent and previous_value is not None and current == float(previous_value):
+            st.flatline_streak += 1
+            warn_hits = max(1, int(flat_cfg.get("warn_after_hits", 5)))
+            critical_hits = max(warn_hits, int(flat_cfg.get("critical_after_hits", 10)))
+            if st.flatline_streak >= warn_hits:
+                severity = "critical" if st.flatline_streak >= critical_hits else "warning"
+                label = metadata["panel_title"]
+                axis = f" / {metadata['axis_name']}" if metadata.get("axis_name") else ""
+                actions.append({
+                    "action": "open",
+                    "direction": "FLATLINE",
+                    "series_id": series_id,
+                    "severity": severity,
+                    "title": f"{label}{axis}: value unchanged for {st.flatline_streak} intervals",
+                    "detail": {
+                        "rule": "flatline",
+                        "value": current,
+                        "streak": st.flatline_streak,
+                        "warn_after_hits": warn_hits,
+                        "critical_after_hits": critical_hits,
+                        "interval_seconds": interval,
+                        "timestamp_ms": ts,
+                        **metadata,
+                    },
+                })
+        else:
+            if st.flatline_streak > 0:
+                actions.append({
+                    "action": "resolve",
+                    "direction": "FLATLINE",
+                    "series_id": series_id,
+                    "detail": {
+                        "rule": "flatline",
+                        "reason": "value_changed_or_gap",
+                        "timestamp_ms": ts,
+                        "value": current,
+                        **metadata,
+                    },
+                })
+            st.flatline_streak = 0
 
-            if direction:
-                if st.change_direction == direction:
-                    st.change_streak += 1
-                else:
-                    st.change_direction = direction
-                    st.change_streak = 1
-
-                if st.change_streak >= crit_hits:
-                    severity = "critical"
-                elif st.change_streak >= warn_hits:
-                    severity = "warning"
-                else:
-                    severity = None
-
-                if severity:
-                    actions.append(
-                        {
-                            "action": "open",
-                            "direction": direction,
-                            "series_id": series_id,
-                            "severity": severity,
-                            "title": (
-                                f"{series_id} {direction.replace('_', ' ').lower()} "
-                                f"{pct:+.1f}% vs previous point (streak={st.change_streak})"
-                            ),
-                            "detail": {
-                                "rule": "point_change",
-                                "pct": round(pct, 3),
-                                "previous_value": prev,
-                                "value": float(value),
-                                "previous_timestamp_ms": st.last_timestamp_ms,
-                                "timestamp_ms": timestamp_ms,
-                                "streak": st.change_streak,
-                                "high_pct": high,
-                                "low_pct": low,
-                            },
-                        }
-                    )
-            else:
-                # back to normal band — resolve spike alerts
-                if st.change_streak > 0 and st.change_direction:
-                    actions.append(
-                        {
-                            "action": "resolve",
-                            "direction": st.change_direction,
-                            "series_id": series_id,
-                            "detail": {"reason": "back_to_band", "pct": round(pct, 3)},
-                        }
-                    )
-                st.change_streak = 0
-                st.change_direction = None
-
-        st.last_timestamp_ms = int(timestamp_ms)
-        st.last_value = float(value)
+        st.last_timestamp_ms = ts
+        st.last_value = current
+        if st.monitored_since_ms is None:
+            st.monitored_since_ms = int(now_ms or _utc_now().timestamp() * 1000)
         return actions
 
     def evaluate_silence(
@@ -160,67 +324,149 @@ class OpsMonitor:
         *,
         now_ms: int | None = None,
         interval_seconds: float = 120.0,
+        expected_lag_seconds: float | None = None,
+        context: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
-        """Call periodically for series that may have stopped reporting."""
+        """Detect missing observations after subtracting normal upstream source lag."""
         if not self.enabled():
             return []
         missing_cfg = self.cfg.get("missing_data") or {}
         if not missing_cfg.get("enabled", True):
             return []
 
-        now = now_ms if now_ms is not None else int(_utc_now().timestamp() * 1000)
-        interval_ms = max(30_000, int(float(interval_seconds) * 1000))
+        now = int(now_ms if now_ms is not None else _utc_now().timestamp() * 1000)
+        interval = max(30.0, _positive_seconds(interval_seconds, 120.0))
+        interval_ms = int(interval * 1000)
+        expected_lag = _positive_seconds(
+            expected_lag_seconds if expected_lag_seconds is not None else self.cfg.get("expected_lag_seconds", 0),
+            0.0,
+        )
+        expected_lag_ms = int(expected_lag * 1000)
         warn_after = max(1, int(missing_cfg.get("warn_after_missed_slots", 1)))
-        crit_after = max(warn_after, int(missing_cfg.get("critical_after_missed_slots", 2)))
+        critical_after = max(warn_after, int(missing_cfg.get("critical_after_missed_slots", 2)))
+        st = self._state(series_id, now_ms=now)
+        metadata = self._meta_detail(series_id, context)
 
-        st = self._state(series_id)
-        if last_timestamp_ms is None:
-            # never seen — do not alert until collector has produced at least once
-            return []
+        never_seen = last_timestamp_ms is None
+        if never_seen:
+            observed_since = int(st.monitored_since_ms if st.monitored_since_ms is not None else now)
+            raw_age_ms = max(0, now - observed_since)
+            reference_ts = None
+        else:
+            reference_ts = int(last_timestamp_ms)
+            raw_age_ms = max(0, now - reference_ts)
 
-        age_ms = max(0, now - int(last_timestamp_ms))
-        missed = int(age_ms // interval_ms)
-        st.missing_streak = missed
+        effective_age_ms = max(0, raw_age_ms - expected_lag_ms)
+        missed = effective_age_ms // interval_ms
+        st.missing_streak = int(missed)
+
+        if never_seen:
+            # No first value should not stay invisible forever. Grace defaults to
+            # the expected upstream delay plus the configured number of missed slots.
+            warn_seconds = _positive_seconds(
+                missing_cfg.get("never_seen_warn_after_seconds"),
+                expected_lag + interval * warn_after,
+            )
+            critical_seconds = _positive_seconds(
+                missing_cfg.get("never_seen_critical_after_seconds"),
+                expected_lag + interval * critical_after,
+            )
+            critical_seconds = max(warn_seconds, critical_seconds)
+            elapsed_seconds = raw_age_ms / 1000.0
+            if elapsed_seconds < warn_seconds:
+                return []
+            severity = "critical" if elapsed_seconds >= critical_seconds else "warning"
+            title = f"{metadata['panel_title']}: no data has ever been received"
+            detail = {
+                "rule": "missing_data",
+                "reason": "never_seen",
+                "never_seen": True,
+                "seconds_since_monitoring_started": round(elapsed_seconds, 1),
+                "warn_after_seconds": warn_seconds,
+                "critical_after_seconds": critical_seconds,
+                "expected_lag_seconds": expected_lag,
+                "interval_seconds": interval,
+                "last_timestamp_ms": None,
+                "last_value": None,
+                **metadata,
+            }
+            return [{
+                "action": "open", "direction": "MISSING", "series_id": series_id,
+                "severity": severity, "title": title, "detail": detail,
+            }]
 
         if missed < warn_after:
-            # healthy enough — resolve any open MISSING
-            if missed == 0:
-                return [
-                    {
-                        "action": "resolve",
-                        "direction": "MISSING",
-                        "series_id": series_id,
-                        "detail": {"reason": "fresh", "age_ms": age_ms},
-                    }
-                ]
-            return []
-
-        severity = "critical" if missed >= crit_after else "warning"
-        return [
-            {
-                "action": "open",
-                "direction": "MISSING",
-                "series_id": series_id,
-                "severity": severity,
-                "title": (
-                    f"{series_id} missing data · ~{missed} slot(s) "
-                    f"({age_ms/60000:.1f} min lag)"
-                ),
+            if st.missing_streak == 0 and raw_age_ms <= expected_lag_ms:
+                return [{
+                    "action": "resolve", "direction": "MISSING", "series_id": series_id,
+                    "detail": {
+                        "rule": "missing_data", "reason": "within_expected_lag",
+                        "last_timestamp_ms": reference_ts,
+                        "raw_age_seconds": round(raw_age_ms / 1000.0, 1),
+                        "expected_lag_seconds": expected_lag,
+                        **metadata,
+                    },
+                }] if raw_age_ms <= expected_lag_ms else []
+            return [{
+                "action": "resolve", "direction": "MISSING", "series_id": series_id,
                 "detail": {
-                    "rule": "missing_data",
-                    "missed_slots": missed,
-                    "age_seconds": round(age_ms / 1000.0, 1),
-                    "last_timestamp_ms": last_timestamp_ms,
-                    "interval_seconds": interval_seconds,
-                    "warn_after_missed_slots": warn_after,
-                    "critical_after_missed_slots": crit_after,
+                    "rule": "missing_data", "reason": "recovered_within_threshold",
+                    "missed_slots": int(missed),
+                    "raw_age_seconds": round(raw_age_ms / 1000.0, 1),
+                    "effective_age_seconds": round(effective_age_ms / 1000.0, 1),
+                    "expected_lag_seconds": expected_lag,
+                    "last_timestamp_ms": reference_ts,
+                    **metadata,
                 },
-            }
-        ]
+            }]
+
+        severity = "critical" if missed >= critical_after else "warning"
+        last_value = st.last_value
+        title = (
+            f"{metadata['panel_title']}: no fresh data for {effective_age_ms / 60000.0:.1f} min"
+            f" ({int(missed)} missed slot(s))"
+        )
+        detail = {
+            "rule": "missing_data",
+            "reason": "source_point_overdue",
+            "never_seen": False,
+            "missed_slots": int(missed),
+            "raw_age_seconds": round(raw_age_ms / 1000.0, 1),
+            "effective_age_seconds": round(effective_age_ms / 1000.0, 1),
+            "expected_lag_seconds": expected_lag,
+            "interval_seconds": interval,
+            "warn_after_missed_slots": warn_after,
+            "critical_after_missed_slots": critical_after,
+            "last_timestamp_ms": reference_ts,
+            "last_value": last_value,
+            **metadata,
+        }
+        return [{
+            "action": "open",
+            "direction": "MISSING",
+            "series_id": series_id,
+            "severity": severity,
+            "title": title,
+            "detail": detail,
+        }]
 
 
-def apply_ops_actions(alerts: Any, actions: list[dict[str, Any]]) -> dict[str, int]:
-    """Apply open/resolve actions to AlertStore. Returns counters."""
+def apply_ops_actions(
+    alerts: Any,
+    actions: list[dict[str, Any]],
+    *,
+    state_updates: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, int]:
+    """Apply alert transitions and optional monitor state updates.
+
+    AlertStore implementations that support atomic updates commit the actions and
+    series state in one transaction. The fallback keeps compatibility with small
+    test doubles and downstream integrations.
+    """
+    atomic = getattr(alerts, "apply_ops_actions_with_state", None)
+    if callable(atomic) and state_updates is not None:
+        return atomic(actions, state_updates)
+
     counts = {"opened": 0, "updated": 0, "resolved": 0}
     for act in actions:
         action = act.get("action")
