@@ -112,6 +112,18 @@ class OpsMonitor:
     ) -> dict[str, Any]:
         return _context(series_id, context)
 
+
+    def _rule_config(self, series_id: str, rule_name: str) -> dict[str, Any]:
+        """Resolve global rule defaults plus an optional per-series override."""
+        resolved = dict(self.cfg.get(rule_name) or {})
+        overrides = self.cfg.get("series_overrides") or {}
+        series_override = overrides.get(series_id) if isinstance(overrides, dict) else None
+        if isinstance(series_override, dict):
+            rule_override = series_override.get(rule_name)
+            if isinstance(rule_override, dict):
+                resolved.update(rule_override)
+        return resolved
+
     def on_point(
         self,
         series_id: str,
@@ -132,8 +144,8 @@ class OpsMonitor:
 
         actions: list[dict[str, Any]] = []
         st = self._state(series_id, now_ms=now_ms or int(_utc_now().timestamp() * 1000))
-        change_cfg = self.cfg.get("point_change") or {}
-        flat_cfg = self.cfg.get("flatline") or {}
+        change_cfg = self._rule_config(series_id, "point_change")
+        flat_cfg = self._rule_config(series_id, "flatline")
         interval = max(30.0, _positive_seconds(interval_seconds, 120.0))
         metadata = self._meta_detail(series_id, context)
 
@@ -330,7 +342,7 @@ class OpsMonitor:
         """Detect missing observations after subtracting normal upstream source lag."""
         if not self.enabled():
             return []
-        missing_cfg = self.cfg.get("missing_data") or {}
+        missing_cfg = self._rule_config(series_id, "missing_data")
         if not missing_cfg.get("enabled", True):
             return []
 
