@@ -241,10 +241,14 @@ class CoreWorker:
         table_series: dict[str, list[str]] = {}
         for item in self._catalog:
             table_series.setdefault(str(item.get("bus_table") or "points"), []).append(str(item["series_id"]))
+        latest_read_ok = True
         try:
             latest_by_series = self.bus.latest_points(table_series)
         except Exception as exc:
+            # A database-read failure is not evidence that every series has no
+            # data. Skip this sweep rather than emit mass false MISSING alerts.
             latest_by_series = {}
+            latest_read_ok = False
             stats["errors"] += 1
             stats["silence_errors"] += len(self._catalog)
             print(f"WARN: latest bus state could not be read for silence sweep: {type(exc).__name__}: {exc}")
@@ -252,7 +256,7 @@ class CoreWorker:
         silence_actions: list[dict[str, Any]] = []
         silence_initial_states: dict[str, dict[str, Any] | None] = {}
         silence_touched: set[str] = set()
-        for item in self._catalog:
+        for item in (self._catalog if latest_read_ok else []):
             sid = str(item["series_id"])
             table = str(item.get("bus_table") or "points")
             interval = float(item.get("interval_seconds") or 120)
