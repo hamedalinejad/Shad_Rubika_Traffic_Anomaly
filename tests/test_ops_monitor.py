@@ -290,7 +290,14 @@ def test_monitored_catalog_discovers_enabled_axes_and_uses_series_lag_metadata(m
     config = {
         "bus": {"table": "points"},
         "time": {"slot_minutes": 2},
-        "ops_monitor": {"auto_discover_collector_series": True, "expected_lag_seconds": 240},
+        "ops_monitor": {
+            "auto_discover_collector_series": True,
+            "expected_lag_seconds": 240,
+            "series_overrides": {
+                "AXIS_A": {"interval_seconds": 90, "expected_lag_seconds": 480},
+                "CUSTOM_SERIES": {"interval_seconds": 150, "expected_lag_seconds": 180},
+            },
+        },
         "series": {
             "AXIS_A": {"enabled": True, "panel_title": "Core override"},
             "CUSTOM_SERIES": {
@@ -309,10 +316,11 @@ def test_monitored_catalog_discovers_enabled_axes_and_uses_series_lag_metadata(m
 
     assert set(by_id) == {"AXIS_A", "AXIS_B", "CUSTOM_SERIES"}
     assert by_id["AXIS_A"]["bus_table"] == "points_axis_a"
-    assert by_id["AXIS_A"]["expected_lag_seconds"] == 300
+    assert by_id["AXIS_A"]["expected_lag_seconds"] == 480
+    assert by_id["AXIS_A"]["interval_seconds"] == 90
     assert by_id["AXIS_A"]["panel_title"] == "Core override"
     assert by_id["AXIS_A"]["axis_name"] == "RX"
     assert by_id["AXIS_A"]["dashboard_url"] == "http://grafana.local/d/abc/router"
     assert by_id["AXIS_B"]["expected_lag_seconds"] == 240
-    assert by_id["CUSTOM_SERIES"]["expected_lag_seconds"] == 90
-    assert by_id["CUSTOM_SERIES"]["interval_seconds"] == 60
+    assert by_id["CUSTOM_SERIES"]["expected_lag_seconds"] == 180
+    assert by_id["CUSTOM_SERIES"]["interval_seconds"] == 150
