@@ -133,6 +133,7 @@
       "dashboard_url": "http://172.21.19.40:3000/d/siRpZy14z/mci-wan",
       "panel_id": 3,
       "panel_title": "MCI - Tohid - FG-Sessions",
+      "axis_name": "RE608",
       "itemid": "832473",
       "note": "MCI WAN / panel FG-Sessions / line RE608 / zabbix itemid 832473",
       "schedule": {
@@ -164,6 +165,7 @@
       "dashboard_url": "http://172.21.19.40:3000/d/siRpZy14z/mci-wan",
       "panel_id": 3,
       "panel_title": "MCI - Tohid - FG-Sessions",
+      "axis_name": "RE607",
       "itemid": "832472",
       "note": "MCI WAN / panel FG-Sessions / line RE607 / zabbix itemid 832472",
       "schedule": {
