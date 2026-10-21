@@ -212,16 +212,24 @@ def _endpoint_failure_policy(
     exc: GrafanaClientError,
     circuit: Any | None = None,
 ) -> tuple[bool, bool, float | None]:
-    """Return (counts_as_endpoint_failure, force_open, cooldown_override)."""
+    """Return (counts_as_endpoint_failure, force_open, cooldown_override).
+
+    Critical design rule for multi-series collectors sharing one Grafana URL:
+    - Per-panel query timeouts / extract/json issues must NOT open the endpoint
+      circuit. Slow MSSQL WAF panels would otherwise blacklist healthy Zabbix series.
+    - Only true endpoint-level signals open the circuit: auth, rate-limit, 5xx,
+      and hard network failures (connection refused/reset/DNS).
+    """
     if exc.kind == "unauthorized" or exc.status in (401, 403):
         return True, True, float(getattr(circuit, "auth_cooldown", 60.0))
     if exc.status == 429:
         return True, True, min(30.0, float(getattr(circuit, "max_cooldown", 180.0)))
     if exc.status is not None and exc.status >= 500:
         return True, False, None
-    if exc.kind in {"network", "timeout", "json"}:
+    if exc.kind == "network":
+        # Connection refused / reset / DNS — whole endpoint likely unhealthy.
         return True, False, None
-    # HTTP 4xx often describes one invalid panel/query, not an endpoint outage.
+    # timeout, json, panel 4xx: series-local failures only.
     return False, False, None
 
 
@@ -1016,12 +1024,6 @@ def cmd_loop() -> None:
     ])
     ui.dim("Aligned to Iran wall clock — not random UTC offset")
     ui.dim("Ctrl+C to stop")
-
-    # optional: wait for first aligned slot before first collect
-    wait0 = seconds_until_next_collect(sched)
-    if wait0 > 2:
-        ui.info(f"Aligning to grid — first collect at {describe_next_collect(sched)}")
-        ui.sleep_with_countdown(wait0, label="Align to grid")
 
     runtime_cfg = cfg.get("runtime") or {}
     try:

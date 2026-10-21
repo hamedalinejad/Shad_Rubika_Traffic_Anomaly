@@ -23,7 +23,7 @@
     "auth_mode": "basic",
     "username_env": "GRAFANA_USER",
     "password_env": "GRAFANA_PASSWORD",
-    "timeout_seconds": 30,
+    "timeout_seconds": 45,
     "verify_tls": false,
     "time_field_names": [
       "clock*1000",
@@ -39,7 +39,7 @@
     "main": {
       "base_url": "http://172.21.19.40:3000",
       "auth_mode": "basic",
-      "timeout_seconds": 30,
+      "timeout_seconds": 45,
       "verify_tls": false,
       "note": "Primary Grafana (MCI / NOC)"
     }
@@ -1342,7 +1342,7 @@
       "cycle_error": "Unhandled loop cycle error",
       "consecutive_fail": "Multiple failed cycles in a row",
       "endpoint_circuit_open": "Grafana endpoint circuit opened after repeated availability failures",
-    "endpoint_circuit_skipped": "Panel request deliberately skipped while endpoint circuit is open",
+      "endpoint_circuit_skipped": "Panel request deliberately skipped while endpoint circuit is open",
       "worker_boundary_error": "Unexpected worker exception isolated to one panel",
       "series_preflight_failed": "Panel configuration or query preflight failed",
       "series_config_invalid": "Series configuration is invalid",
@@ -1367,18 +1367,18 @@
   },
   "parallel": {
     "max_workers": 8,
-    "max_per_endpoint": 4,
+    "max_per_endpoint": 2,
     "queue_timeout_seconds": 60,
     "retry_backoff_max_seconds": 30,
     "retry_jitter_seconds": 1,
-    "note": "Bounded thread pool; each Grafana endpoint has its own concurrency cap. Retry sleep never holds an endpoint slot. Tune conservatively for the Grafana server capacity."
+    "note": "Bounded thread pool. max_per_endpoint=2 avoids hammering slow MSSQL/WAF queries. Per-panel timeouts do not open the shared endpoint circuit."
   },
   "resilience": {
     "failure_threshold": 3,
     "cooldown_seconds": 15,
     "max_cooldown_seconds": 180,
     "auth_cooldown_seconds": 60,
-    "note": "Network/timeouts and HTTP 5xx count toward the endpoint circuit. 401/403 open it immediately; 429 opens a short cooldown. Half-open permits one recovery probe. Per-panel 4xx errors do not trip the whole endpoint."
+    "note": "Endpoint circuit opens only on auth, 429, HTTP 5xx, and hard network failures. Per-panel query timeouts do not blacklist other series on the same Grafana URL."
   },
   "runtime": {
     "heartbeat_path": "data/runtime/collector_heartbeat.json",
