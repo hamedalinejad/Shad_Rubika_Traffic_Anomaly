@@ -104,18 +104,12 @@ def cmd_once() -> None:
 
 def cmd_loop() -> None:
     w = CoreWorker()
-    print("CORE LOOP")
-    print(f"  poll every {w.poll_seconds}s  batch={w.batch_size}")
-    print("  Ctrl+C to stop")
+    print("=" * 76)
+    print("CORE LOOP · ALL-SERIES MONITOR")
+    print(f"  poll={w.poll_seconds:g}s · batch={w.batch_size} · monitored={len(w._catalog)}")
+    print("  Ctrl+C to stop safely.")
     _load_baseline_soft(w)
-    try:
-        while True:
-            stats = w.run_once()
-            _print_stats(stats, prefix="  [cycle] ")
-            time.sleep(w.poll_seconds)
-    except KeyboardInterrupt:
-        print("\nCore loop stopped.")
-
+    w.run_loop()
 
 def cmd_alerts() -> None:
     w = CoreWorker()
