@@ -90,9 +90,78 @@ interface CoreAlert {
   severity: string;
   status: string;
   title: string;
+  detail?: Record<string, unknown>;
   first_seen_utc: string;
   last_seen_utc: string;
   resolved_at_utc: string;
+}
+
+interface CoreMonitorSeries {
+  series_id: string;
+  panel_title: string;
+  axis_name: string;
+  panel_id?: string | number | null;
+  itemid?: string;
+  dashboard_url?: string;
+  query_file?: string;
+  endpoint?: string;
+  status: string;
+  reason: string;
+  latest_value?: number | string | null;
+  latest_timestamp_ms?: number | null;
+  latest_time_iran?: string;
+  last_collected_at_utc?: string;
+  raw_age_seconds?: number | null;
+  effective_age_seconds?: number | null;
+  expected_lag_seconds: number;
+  interval_seconds: number;
+  missed_slots?: number | null;
+  active_alert_count: number;
+  active_alerts: CoreAlert[];
+  bus_error?: string | null;
+}
+
+interface CoreMonitorStatusResponse {
+  series?: CoreMonitorSeries[];
+  summary?: {
+    total: number;
+    healthy: number;
+    warning: number;
+    critical: number;
+    waiting: number;
+    unknown: number;
+    open_alerts: number;
+  };
+  thresholds?: Record<string, number>;
+  source?: {
+    points_database_available?: boolean;
+    alert_state_database_available?: boolean;
+    points_error?: string | null;
+    alert_state_error?: string | null;
+  };
+  generated_at_utc?: string;
+  error?: string;
+}
+
+interface CoreAlertHistoryItem {
+  id: number;
+  alert_id?: number | null;
+  series_id: string;
+  direction: string;
+  event_type: string;
+  severity: string;
+  status: string;
+  title: string;
+  created_at_utc: string;
+  time_iran?: string;
+  detail?: Record<string, unknown>;
+}
+
+interface CoreAlertHistoryResponse {
+  history?: CoreAlertHistoryItem[];
+  count?: number;
+  exists?: boolean;
+  error?: string;
 }
 
 interface CoreDetectionsResponse {
@@ -148,7 +217,7 @@ const NAV_GROUPS: { label: string; items: { id: NavId; label: string; icon: type
     label: "OPERATIONS",
     items: [
       { id: "logs", label: "Event log", icon: Bell },
-      { id: "core", label: "Core alerts", icon: ShieldAlert },
+      { id: "core", label: "Core monitoring", icon: ShieldAlert },
     ],
   },
   {
@@ -254,6 +323,8 @@ function App() {
   const [events, setEvents] = useState<TrafficEvent[]>([]);
   const [coreDetections, setCoreDetections] = useState<CoreDetection[]>([]);
   const [coreAlerts, setCoreAlerts] = useState<CoreAlert[]>([]);
+  const [coreMonitor, setCoreMonitor] = useState<CoreMonitorStatusResponse | null>(null);
+  const [coreAlertHistory, setCoreAlertHistory] = useState<CoreAlertHistoryItem[]>([]);
   const [points, setPoints] = useState<TrafficPoint[]>([]);
   const [latest, setLatest] = useState<TrafficPoint | null>(null);
   const [busStats, setBusStats] = useState({ total: 0, pending: 0, processed: 0 });
@@ -298,7 +369,7 @@ function App() {
       if (!disposed) setRefreshing(true);
 
       try {
-        const [eventsResult, pointsResult, healthResult, coreDetResult, coreAlertResult] =
+        const [eventsResult, pointsResult, healthResult, coreDetResult, coreAlertResult, coreMonitorResult, coreHistoryResult] =
           await Promise.allSettled([
           fetchJson<EventsResponse>(`/api/events?limit=${EVENT_LIMIT}`, controller.signal),
           fetchJson<PointsResponse>(`/api/points?limit=${POINT_LIMIT}`, controller.signal),
@@ -307,6 +378,8 @@ function App() {
           }),
           fetchJson<CoreDetectionsResponse>(`/api/core/detections?limit=80`, controller.signal),
           fetchJson<CoreAlertsResponse>(`/api/core/alerts?limit=80`, controller.signal),
+          fetchJson<CoreMonitorStatusResponse>("/api/core/monitor-status", controller.signal),
+          fetchJson<CoreAlertHistoryResponse>("/api/core/alert-history?limit=40", controller.signal),
         ]);
 
         if (!disposed) {
@@ -362,6 +435,18 @@ function App() {
             setCoreAlerts([]);
           }
 
+          if (coreMonitorResult.status === "fulfilled") {
+            setCoreMonitor(coreMonitorResult.value);
+          } else if (!isAbortError(coreMonitorResult.reason)) {
+            setCoreMonitor(null);
+            errors.push(`Core monitor: ${errorMessage(coreMonitorResult.reason)}`);
+          }
+
+          if (coreHistoryResult.status === "fulfilled") {
+            setCoreAlertHistory(Array.isArray(coreHistoryResult.value.history) ? coreHistoryResult.value.history : []);
+          } else if (!isAbortError(coreHistoryResult.reason)) {
+            setCoreAlertHistory([]);
+          }
 
           if (healthResult.status === "fulfilled") {
             setHealth(healthResult.value);
