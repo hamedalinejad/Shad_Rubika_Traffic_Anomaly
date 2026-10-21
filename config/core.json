@@ -1,6 +1,6 @@
 {
   "version": "2.0",
-  "description": "Core worker: operational monitoring for ALL collector series (missing data + point-to-point change), optional baseline detectors for configured series.",
+  "description": "Core primary path monitors every enabled Collector series independent of baseline; baseline detectors remain optional for explicitly configured series.",
   "bus": {
     "sqlite_path": "data/bus/points.sqlite",
     "table": "points",
@@ -79,18 +79,29 @@
   "ops_monitor": {
     "enabled": true,
     "auto_discover_collector_series": true,
+    "expected_lag_seconds": 300,
     "point_change": {
       "enabled": true,
       "high_pct": 20.0,
       "low_pct": -20.0,
       "warn_after_hits": 1,
-      "critical_after_hits": 2
+      "critical_after_hits": 2,
+      "max_comparison_gap_slots": 1.5,
+      "alert_zero_transition": true,
+      "zero_epsilon": 1e-12
     },
     "missing_data": {
       "enabled": true,
       "warn_after_missed_slots": 1,
-      "critical_after_missed_slots": 2
+      "critical_after_missed_slots": 2,
+      "never_seen_warn_after_seconds": 420,
+      "never_seen_critical_after_seconds": 540
     },
-    "note": "point_change compares each new sample to the previous sample of the same series. missing_data escalates when no new point arrives for N schedule slots (default 2 minutes each)."
+    "flatline": {
+      "enabled": false,
+      "warn_after_hits": 5,
+      "critical_after_hits": 10
+    },
+    "note": "Primary operational monitoring covers all enabled Collector series, independent of baseline. Silence thresholds subtract each series' schedule.expected_lag_seconds before counting missed 2-minute slots. Default source lag is 300s; warning starts after 1 additional missed slot and critical after 2. First-ever data has an explicit grace period. Point-change alerts compare adjacent source slots only. Flatline alerts are opt-in to avoid alerts on metrics that legitimately remain constant."
   }
 }
