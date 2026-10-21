@@ -164,6 +164,9 @@ class CoreWorker:
         }
         catalog_by_id = {str(item["series_id"]): item for item in self._catalog}
         done: list[tuple[str, int]] = []
+        pending_ops_actions: list[dict[str, Any]] = []
+        ops_initial_states: dict[str, dict[str, Any] | None] = {}
+        ops_touched: set[str] = set()
 
         for point in pending:
             sid = str(point["series_id"])
@@ -179,16 +182,6 @@ class CoreWorker:
                     interval_seconds=float(meta.get("interval_seconds") or 120),
                     context=meta,
                 )
-                try:
-                    counts = apply_ops_actions(
-                        self.alerts,
-                        actions,
-                        state_updates={sid: self.ops.state_payload(sid)},
-                    )
-                except Exception:
-                    self.ops.restore(sid, state_before)
-                    raise
-                stats["ops_actions"] += sum(counts.values())
 
                 # Baseline detectors remain optional and isolated. A missing or
                 # temporarily unreadable baseline must not block primary ops checks
@@ -208,24 +201,64 @@ class CoreWorker:
                 else:
                     stats["skipped_series"] += 1
 
+                # Collect operational transitions for a single atomic DB commit
+                # after this bounded batch; this avoids opening SQLite per point.
+                ops_initial_states.setdefault(sid, state_before)
+                ops_touched.add(sid)
+                pending_ops_actions.extend(actions)
                 done.append((table, int(point["id"])))
                 stats["processed"] += 1
             except Exception as exc:
+                self.ops.restore(sid, state_before if "state_before" in locals() else None)
                 stats["errors"] += 1
                 print(f"WARN: Core point processing failed for {sid}: {type(exc).__name__}: {exc}")
                 continue
 
+        if ops_touched:
+            try:
+                state_updates = {sid: self.ops.state_payload(sid) for sid in ops_touched}
+                counts = apply_ops_actions(
+                    self.alerts, pending_ops_actions, state_updates=state_updates
+                )
+                stats["ops_actions"] += sum(counts.values())
+            except Exception as exc:
+                # Never acknowledge bus rows if operational state/transitions did not
+                # persist. Replaying the bounded batch is safe because timestamps and
+                # detector keys are idempotent.
+                for sid, snapshot in ops_initial_states.items():
+                    self.ops.restore(sid, snapshot)
+                stats["errors"] += max(1, len(done))
+                stats["ops_persist_errors"] = 1
+                print(f"WARN: operational batch was not persisted; bus rows will retry: {type(exc).__name__}: {exc}")
+                done = []
+                stats["processed"] = 0
+
         self.bus.mark_processed_grouped(done)
 
-        # 3) Sweep every monitored series, including panels that have never produced a point.
+        # 3) Sweep every monitored series in one read pass per bus table, then
+        # persist all silence transitions and states in one atomic write.
         now_ms = int(time.time() * 1000)
+        table_series: dict[str, list[str]] = {}
+        for item in self._catalog:
+            table_series.setdefault(str(item.get("bus_table") or "points"), []).append(str(item["series_id"]))
+        try:
+            latest_by_series = self.bus.latest_points(table_series)
+        except Exception as exc:
+            latest_by_series = {}
+            stats["errors"] += 1
+            stats["silence_errors"] += len(self._catalog)
+            print(f"WARN: latest bus state could not be read for silence sweep: {type(exc).__name__}: {exc}")
+
+        silence_actions: list[dict[str, Any]] = []
+        silence_initial_states: dict[str, dict[str, Any] | None] = {}
+        silence_touched: set[str] = set()
         for item in self._catalog:
             sid = str(item["series_id"])
             table = str(item.get("bus_table") or "points")
             interval = float(item.get("interval_seconds") or 120)
             state_before = self.ops.snapshot(sid)
             try:
-                latest = self.bus.latest_point(table, sid)
+                latest = latest_by_series.get((table, sid))
                 last_ts = int(latest["timestamp_ms"]) if latest else None
                 actions = self.ops.evaluate_silence(
                     sid,
@@ -235,12 +268,9 @@ class CoreWorker:
                     expected_lag_seconds=float(item.get("expected_lag_seconds") or 0),
                     context=item,
                 )
-                counts = apply_ops_actions(
-                    self.alerts,
-                    actions,
-                    state_updates={sid: self.ops.state_payload(sid)},
-                )
-                stats["ops_actions"] += sum(counts.values())
+                silence_initial_states.setdefault(sid, state_before)
+                silence_touched.add(sid)
+                silence_actions.extend(actions)
                 stats["silence_checks"] += 1
             except Exception as exc:
                 self.ops.restore(sid, state_before)
@@ -249,8 +279,22 @@ class CoreWorker:
                 print(f"WARN: silence monitor failed for {sid}: {type(exc).__name__}: {exc}")
                 continue
 
+        if silence_touched:
+            try:
+                state_updates = {sid: self.ops.state_payload(sid) for sid in silence_touched}
+                counts = apply_ops_actions(
+                    self.alerts, silence_actions, state_updates=state_updates
+                )
+                stats["ops_actions"] += sum(counts.values())
+            except Exception as exc:
+                for sid, snapshot in silence_initial_states.items():
+                    self.ops.restore(sid, snapshot)
+                stats["silence_errors"] += len(silence_touched)
+                stats["errors"] += len(silence_touched)
+                print(f"WARN: silence states/transitions were not persisted: {type(exc).__name__}: {exc}")
+
         try:
-            stats["bus"] = self.bus.stats()
+            stats["bus"] = self.bus.stats_many(tables)
         except Exception as exc:
             stats["bus"] = {"pending": -1, "total": -1, "processed": -1}
             stats["errors"] += 1
