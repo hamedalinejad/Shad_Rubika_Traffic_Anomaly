@@ -199,8 +199,18 @@ export default function CollectorStatusPage() {
   const [refreshToken, setRefreshToken] = useState(0);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<SeriesFilter>("all");
+  const [liveSecond, setLiveSecond] = useState(() => new Date().toLocaleTimeString("en-GB", { hour12: false }));
+  const [tick, setTick] = useState(0);
 
   const refresh = useCallback(() => setRefreshToken((value) => value + 1), []);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setLiveSecond(new Date().toLocaleTimeString("en-GB", { hour12: false }));
+      setTick((value) => value + 1);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, []);
 
   useEffect(() => {
     let disposed = false;
@@ -255,6 +265,15 @@ export default function CollectorStatusPage() {
   const heartbeatStatus = heartbeat?.status ?? "missing";
   const processAlive = Boolean(heartbeat?.available && ["running", "degraded"].includes(heartbeatStatus));
   const telemetryHealthy = Boolean(processAlive && heartbeatStatus === "running");
+  const seriesList = data?.series ?? [];
+  const freshN = seriesList.filter((s) => s.status === "fresh").length;
+  const delayedN = seriesList.filter((s) => s.status === "delayed").length;
+  const staleN = seriesList.filter((s) => s.status === "stale" || s.status === "never_seen").length;
+  const pendingN = seriesList.reduce((acc, s) => acc + (s.pending || 0), 0);
+  const liveFeed = [...seriesList]
+    .filter((s) => s.last_point_iran || s.age_seconds !== null)
+    .sort((a, b) => (a.age_seconds ?? 9e9) - (b.age_seconds ?? 9e9))
+    .slice(0, 8);
 
   return (
     <section className="collector-page">
@@ -316,6 +335,66 @@ export default function CollectorStatusPage() {
         <div className={"collector-ribbon-pulse " + (telemetryHealthy ? "is-live" : processAlive ? "is-degraded" : "")}><span /><span /><span /></div>
         <div><strong>Data pulse</strong><span>{processAlive ? "Collector heartbeat is current; persisted source-data freshness is measured independently." : confirmedActivity ? "A source point exists, but the collector process has no fresh heartbeat." : "Waiting for the first recorded point and a fresh process heartbeat."}</span></div>
         <div className="collector-ribbon-latest"><small>LATEST SOURCE POINT</small><strong>{formatTime(summary?.latest_point_iran)}</strong><span>{formatAge(summary?.latest_point_age_seconds)} old</span></div>
+      </div>
+
+
+      <div className="collector-intel-console" aria-label="Live collector intelligence">
+        <div className="collector-intel-left">
+          <div className="collector-intel-clock">
+            <span className="collector-intel-kicker">LIVE INTAKE CLOCK</span>
+            <strong>{liveSecond}</strong>
+            <small>Local browser time · pulse #{tick}</small>
+          </div>
+          <div className="collector-intel-bars">
+            <div className="collector-intel-bar">
+              <span>Fresh</span>
+              <div><i style={{ width: seriesList.length ? (freshN / seriesList.length) * 100 + "%" : "0%" }} /></div>
+              <em>{freshN}</em>
+            </div>
+            <div className="collector-intel-bar is-warn">
+              <span>Delayed</span>
+              <div><i style={{ width: seriesList.length ? (delayedN / seriesList.length) * 100 + "%" : "0%" }} /></div>
+              <em>{delayedN}</em>
+            </div>
+            <div className="collector-intel-bar is-bad">
+              <span>Stale / never</span>
+              <div><i style={{ width: seriesList.length ? (staleN / seriesList.length) * 100 + "%" : "0%" }} /></div>
+              <em>{staleN}</em>
+            </div>
+          </div>
+          <div className="collector-intel-metrics">
+            <div><small>QUEUE</small><strong>{pendingN.toLocaleString()}</strong></div>
+            <div><small>CYCLES</small><strong>{heartbeat?.cycle_count ?? "—"}</strong></div>
+            <div><small>PHASE</small><strong>{heartbeat?.phase ?? "—"}</strong></div>
+            <div><small>PID</small><strong>{heartbeat?.pid ?? "—"}</strong></div>
+          </div>
+        </div>
+        <div className="collector-intel-right">
+          <div className="collector-intel-right-head">
+            <span className="collector-intel-kicker">SECONDARY PROCESSING FEED</span>
+            <span className={"collector-intel-status " + (telemetryHealthy ? "is-live" : processAlive ? "is-warn" : "is-bad")}>
+              {telemetryHealthy ? "AUTONOMOUS" : processAlive ? "DEGRADED" : "NO HEARTBEAT"}
+            </span>
+          </div>
+          <div className="collector-intel-feed">
+            {liveFeed.length === 0 ? (
+              <div className="collector-intel-feed-empty">
+                <Zap size={18} />
+                <p>Waiting for series telemetry… Start collector loop to stream intake states here.</p>
+              </div>
+            ) : (
+              liveFeed.map((series) => (
+                <div className="collector-intel-feed-row" key={series.series_id}>
+                  <span className={"collector-intel-dot " + series.status} />
+                  <strong title={series.series_id}>{series.series_id}</strong>
+                  <em>{series.last_point_iran || "—"}</em>
+                  <span>{formatAge(series.age_seconds)}</span>
+                  <b className={series.status}>{series.status}</b>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
       </div>
 
       <div className="collector-kpi-grid">

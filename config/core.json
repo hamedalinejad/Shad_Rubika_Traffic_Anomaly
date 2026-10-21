@@ -1,34 +1,28 @@
 {
-  "version": "1.0",
-  "description": "NOC-editable Core worker config. Collector and dashboard stay separate.",
-
+  "version": "2.0",
+  "description": "Core worker: operational monitoring for ALL collector series (missing data + point-to-point change), optional baseline detectors for configured series.",
   "bus": {
     "sqlite_path": "data/bus/points.sqlite",
     "table": "points",
     "batch_size": 50
   },
-
   "baseline": {
     "path": "data/baseline/baseline_current.parquet",
     "csv_fallback": "data/baseline/baseline_current.csv"
   },
-
   "stores": {
     "detections_sqlite": "data/core/detections.sqlite",
     "alerts_sqlite": "data/core/alerts.sqlite"
   },
-
   "time": {
     "timezone": "Asia/Tehran",
     "slot_minutes": 2,
     "weekday_start": "saturday"
   },
-
   "worker": {
     "poll_seconds": 30,
-    "batch_size": 50
+    "batch_size": 300
   },
-
   "defaults": {
     "detectors": {
       "l1_pct": {
@@ -55,19 +49,48 @@
       }
     }
   },
-
   "series": {
     "SHAD_RUBIKA_TRAFFIC": {
       "enabled": true,
       "detectors": {
-        "l1_pct": { "enabled": true, "high_pct": 15.0, "low_pct": -20.0 },
-        "l2_robust_z": { "enabled": true, "z_threshold": 2.5 },
-        "l3_quantile": { "enabled": true }
+        "l1_pct": {
+          "enabled": true,
+          "high_pct": 15.0,
+          "low_pct": -20.0
+        },
+        "l2_robust_z": {
+          "enabled": true,
+          "z_threshold": 2.5
+        },
+        "l3_quantile": {
+          "enabled": true
+        }
       },
       "alert_policy": {
         "enabled": true,
         "min_methods_agree": 2
       }
     }
+  },
+  "baseline_detect": {
+    "enabled": true,
+    "note": "Baseline L1/L2/L3 only for series listed under series{} with enabled=true. Ops monitor is independent."
+  },
+  "ops_monitor": {
+    "enabled": true,
+    "auto_discover_collector_series": true,
+    "point_change": {
+      "enabled": true,
+      "high_pct": 20.0,
+      "low_pct": -20.0,
+      "warn_after_hits": 1,
+      "critical_after_hits": 2
+    },
+    "missing_data": {
+      "enabled": true,
+      "warn_after_missed_slots": 1,
+      "critical_after_missed_slots": 2
+    },
+    "note": "point_change compares each new sample to the previous sample of the same series. missing_data escalates when no new point arrives for N schedule slots (default 2 minutes each)."
   }
 }
