@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import json
 import sqlite3
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -43,6 +44,58 @@ def _reports_dir(cfg: dict[str, Any]) -> Path:
     out = resolve_path(stores.get("reports_dir") or "data/reports/core")
     out.mkdir(parents=True, exist_ok=True)
     return out
+
+
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
+    temporary.replace(path)
+
+
+def _write_text_atomic(path: Path, value: str) -> None:
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(value, encoding="utf-8")
+    temporary.replace(path)
+
+
+def _write_periodic_snapshots(
+    out_dir: Path,
+    stamp: str,
+    alerts_payload: dict[str, Any],
+    summary_payload: dict[str, Any],
+    stores_cfg: dict[str, Any],
+) -> None:
+    """Bound historical JSON snapshots rather than creating one per poll cycle."""
+    interval_seconds = max(0, int(stores_cfg.get("snapshot_interval_seconds", 300)))
+    retention = max(0, int(stores_cfg.get("snapshot_retention", 100)))
+    if interval_seconds == 0 or retention == 0:
+        return
+
+    watermark = out_dir / ".snapshot_watermark"
+    now = time.time()
+    try:
+        last_snapshot = float(watermark.read_text(encoding="utf-8").strip() or "0")
+    except (OSError, ValueError):
+        last_snapshot = 0.0
+    if now - last_snapshot < interval_seconds:
+        return
+
+    _write_json_atomic(out_dir / f"alerts_{stamp}.json", alerts_payload)
+    _write_json_atomic(out_dir / f"summary_{stamp}.json", summary_payload)
+    _write_text_atomic(watermark, f"{now:.3f}")
+
+    for prefix in ("alerts", "summary"):
+        snapshots = sorted(out_dir.glob(f"{prefix}_????????T??????Z.json"))
+        for old_path in snapshots[:-retention]:
+            try:
+                old_path.unlink()
+            except OSError:
+                # Latest JSON files remain authoritative if a historical file is
+                # locked by backup/scanning software.
+                pass
 
 
 def _append_csv_ledger(out_dir: Path, rows: list[dict[str, Any]]) -> Path:
@@ -141,7 +194,6 @@ def write_core_cycle_report(
     ]
 
     # 1) Append recent history into CSV ledger (dedupe by alert_history id via last watermark)
-    history = _history_rows(alerts_db, limit=300)
     watermark_path = out_dir / ".ledger_watermark"
     last_id = 0
     if watermark_path.is_file():
@@ -168,6 +220,9 @@ def write_core_cycle_report(
                     (last_id,),
                 ).fetchall()
             for row in rows:
+                # Advance the watermark even for deliberately filtered events;
+                # otherwise a stream containing only filtered rows is re-read forever.
+                max_id = max(max_id, int(row["id"]))
                 if "WAF_POLICY" in str(row["series_id"] or "").upper():
                     continue
                 detail = {}
@@ -192,7 +247,6 @@ def write_core_cycle_report(
                     "timestamp_ms": detail.get("timestamp_ms", ""),
                     "detail_json": row["detail_json"] or "",
                 })
-                max_id = max(max_id, int(row["id"]))
         except sqlite3.Error:
             new_rows = []
 
@@ -238,12 +292,7 @@ def write_core_cycle_report(
         "critical_csv": str(crit_csv),
         "note": "SQLite alerts + alert_history is source of truth. CSV ledger is the durable append-only audit trail.",
     }
-    (out_dir / "alerts_latest.json").write_text(
-        json.dumps(alerts_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
-    (out_dir / f"alerts_{stamp}.json").write_text(
-        json.dumps(alerts_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
+    _write_json_atomic(out_dir / "alerts_latest.json", alerts_payload)
 
     summary_payload = {
         "kind": "core_cycle_summary",
@@ -267,10 +316,6 @@ def write_core_cycle_report(
             "alerts_sqlite": str(alerts_db),
         },
     }
-    (out_dir / "summary_latest.json").write_text(
-        json.dumps(summary_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
-    (out_dir / f"summary_{stamp}.json").write_text(
-        json.dumps(summary_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
+    _write_json_atomic(out_dir / "summary_latest.json", summary_payload)
+    _write_periodic_snapshots(out_dir, stamp, alerts_payload, summary_payload, stores)
     return crit_csv if critical else open_csv
