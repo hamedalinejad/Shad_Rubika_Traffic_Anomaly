@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+import json
 import sys
-import time
 
 from core.config import load_core_config, resolve_path
 from core.worker import CoreWorker
@@ -14,12 +14,16 @@ def _print_stats(stats: dict, *, prefix: str = "") -> None:
     print(
         f"{prefix}fetched={stats.get('fetched', 0)} "
         f"processed={stats.get('processed', 0)} "
-        f"ops={stats.get('ops_actions', 0)} "
-        f"base_anom={stats.get('baseline_anomalies', stats.get('anomalies', 0))} "
+        f"ops_actions={stats.get('ops_actions', 0)} "
+        f"baseline_anom={stats.get('baseline_anomalies', 0)} "
+        f"baseline_errors={stats.get('baseline_errors', 0)} "
         f"pending={bus.get('pending', 0)} "
-        f"alerts={stats.get('open_alerts', 0)} "
-        f"monitored={stats.get('monitored_series', 0)} "
-        f"errors={stats.get('errors', 0)}"
+        f"open={stats.get('open_alerts', 0)} "
+        f"critical={stats.get('open_critical', 0)} "
+        f"warning={stats.get('open_warning', 0)} "
+        f"series={stats.get('monitored_series', 0)} "
+        f"errors={stats.get('errors', 0)} "
+        f"silence_errors={stats.get('silence_errors', 0)}"
     )
 
 
@@ -51,13 +55,16 @@ def cmd_status() -> None:
 
 
 def _load_baseline_soft(w: CoreWorker) -> None:
-    """Baseline is optional for ops monitor; required only for baseline detectors."""
+    """Any baseline-file issue must not disable primary operational monitoring."""
+    if not (w.cfg.get("baseline_detect") or {}).get("enabled", True):
+        print("  Baseline detectors disabled; operational monitor remains enabled.")
+        return
     try:
         w.baseline.load()
-        print("  Baseline loaded.")
-    except FileNotFoundError as e:
-        print(f"  WARN: baseline not loaded ({e})")
-        print("  Ops monitor will still run for all collector series.")
+        print("  Optional baseline loaded.")
+    except Exception as exc:
+        print(f"  WARN: optional baseline unavailable ({type(exc).__name__}: {exc})")
+        print("  Primary all-series operational monitor will continue.")
 
 
 def cmd_once() -> None:
