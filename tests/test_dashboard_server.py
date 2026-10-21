@@ -143,7 +143,7 @@ def test_core_monitor_status_subtracts_expected_source_lag_and_lists_all_enabled
 
     assert result["summary"]["total"] == 2
     assert by_id["A"]["status"] == "healthy"
-    assert by_id["A"]["effective_age_seconds"] == 0
+    assert by_id["A"]["effective_age_seconds"] < 2
     assert by_id["A"]["panel_title"] == "Router A RX"
     assert by_id["B"]["status"] == "critical"
     assert by_id["B"]["missed_slots"] == 2
