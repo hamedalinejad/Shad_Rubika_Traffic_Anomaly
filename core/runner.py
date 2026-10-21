@@ -111,30 +111,92 @@ def cmd_loop() -> None:
     _load_baseline_soft(w)
     w.run_loop()
 
+def _alert_detail(row: dict) -> dict:
+    try:
+        value = row.get("detail_json") or "{}"
+        if isinstance(value, dict):
+            return value
+        parsed = json.loads(value)
+    except (TypeError, json.JSONDecodeError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
 def cmd_alerts() -> None:
     w = CoreWorker()
-    rows = w.alerts.open_alerts(50)
-    print(f"OPEN ALERTS ({len(rows)})")
+    rows = w.alerts.open_alerts(100)
+    print("=" * 92)
+    print(f"OPEN CORE ALERTS · {len(rows)}")
+    print("=" * 92)
     if not rows:
-        print("  (none)")
+        print("  No open alerts.")
         return
-    for a in rows:
+    for row in rows:
+        detail = _alert_detail(row)
+        severity = str(row.get("severity") or "unknown").upper()
+        title = str(row.get("title") or row.get("series_id") or "Alert")
+        panel = detail.get("panel_title") or row.get("series_id")
+        axis = detail.get("axis_name")
+        print(f"[{severity:8}] {panel}" + (f" / {axis}" if axis else ""))
+        print(f"          {title}")
+        evidence = []
+        if detail.get("percent_change") is not None:
+            evidence.append(f"change={float(detail['percent_change']):+.1f}%")
+        if detail.get("previous_value") is not None or detail.get("value") is not None:
+            evidence.append(f"value {detail.get('previous_value', '—')} → {detail.get('value', '—')}")
+        if detail.get("missed_slots") is not None:
+            evidence.append(f"missed slots={detail.get('missed_slots')}")
+        if detail.get("expected_lag_seconds") is not None:
+            evidence.append(f"expected lag={detail.get('expected_lag_seconds')}s")
+        if detail.get("streak") is not None:
+            evidence.append(f"streak={detail.get('streak')}")
+        if evidence:
+            print("          " + " · ".join(evidence))
+        if detail.get("timestamp_ms") is not None:
+            print(f"          source timestamp_ms={detail['timestamp_ms']}")
+        if detail.get("dashboard_url"):
+            print(f"          Grafana: {detail['dashboard_url']}")
+        print(f"          first={row.get('first_seen_utc')} · last={row.get('last_seen_utc')}")
+        print("-" * 92)
+
+
+def cmd_history() -> None:
+    w = CoreWorker()
+    rows = w.alerts.alert_history(50)
+    print("=" * 92)
+    print(f"CORE ALERT TRANSITIONS · {len(rows)}")
+    print("=" * 92)
+    if not rows:
+        print("  No alert transitions stored yet.")
+        return
+    for row in rows:
         print(
-            f"  [{a.get('severity')}] {a.get('series_id')} {a.get('direction')}  "
-            f"last={a.get('last_seen_utc')}"
+            f"[{row.get('event_type', 'EVENT'):11}] "
+            f"[{str(row.get('severity') or 'none').upper():8}] "
+            f"{row.get('title') or row.get('series_id')} | {row.get('created_at_utc')}"
         )
+        detail = _alert_detail(row)
+        if detail.get("percent_change") is not None:
+            print(f"             change={float(detail['percent_change']):+.1f}%")
+        elif detail.get("missed_slots") is not None:
+            print(f"             missed_slots={detail.get('missed_slots')} effective_age={detail.get('effective_age_seconds')}s")
 
 
 def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
-    cmd = argv[0] if argv else "status"
-    {
+    cmd = argv[0].lower() if argv else "status"
+    actions = {
         "status": cmd_status,
         "once": cmd_once,
         "loop": cmd_loop,
         "alerts": cmd_alerts,
-    }.get(cmd, cmd_status)()
-
+        "history": cmd_history,
+    }
+    action = actions.get(cmd)
+    if action is None:
+        print("Usage: python run_core.py [status|once|loop|alerts|history]")
+        raise SystemExit(2)
+    action()
 
 if __name__ == "__main__":
     main()
