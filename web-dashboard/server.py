@@ -806,33 +806,61 @@ def read_shad_rubika_dashboard(limit: int = 120) -> dict:
 # claimed unless a future collector heartbeat is explicitly implemented.
 # ---------------------------------------------------------------------------
 HISTORICAL_PARQUET_NAME = "shad_rubika_traffic_historical.parquet"
+HISTORICAL_CSV_NAME = "shad_rubika_traffic_historical.csv"
 _HISTORICAL_CACHE = {
     "path": None, "mtime_ns": None, "size": None, "records": [],
     "rows": 0, "min_timestamp_ms": None, "max_timestamp_ms": None, "error": None,
 }
 
 
-def _historical_parquet_path() -> Path:
-    candidates = (
-        PROJECT_ROOT / "data" / "historical" / HISTORICAL_PARQUET_NAME,
-        PROJECT_ROOT / "data" / "raw" / HISTORICAL_PARQUET_NAME,
-        PROJECT_ROOT / HISTORICAL_PARQUET_NAME,
+def _historical_data_path() -> Path:
+    """Prefer parquet, then CSV, under common project locations."""
+    names = (HISTORICAL_PARQUET_NAME, HISTORICAL_CSV_NAME)
+    dirs = (
+        PROJECT_ROOT / "data" / "historical",
+        PROJECT_ROOT / "data" / "raw",
+        PROJECT_ROOT / "data",
+        PROJECT_ROOT,
     )
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate
-    return candidates[0]
+    for directory in dirs:
+        for name in names:
+            candidate = directory / name
+            if candidate.is_file():
+                return candidate
+    return PROJECT_ROOT / "data" / "historical" / HISTORICAL_PARQUET_NAME
+
+
+def _slot_index_iran(local: datetime) -> int:
+    """2-minute slot index in Iran local wall clock (00:00=0, 00:01=0, 00:02=1, ...)."""
+    return (int(local.hour) * 60 + int(local.minute)) // 2
+
+
+def _grid_minute_pair(local: datetime) -> tuple[int, int]:
+    """Floor to the active 2-minute grid used by SHAD (:01/:03/... or even minutes)."""
+    total = int(local.hour) * 60 + int(local.minute)
+    # Snap to nearest lower odd-minute grid first (collector phase_minute_mod=1),
+    # then even grid as fallback key material.
+    odd_floor = total if (total % 2 == 1) else max(0, total - 1)
+    even_floor = total if (total % 2 == 0) else max(0, total - 1)
+    return odd_floor, even_floor
 
 
 def _load_historical_records() -> dict:
-    """Read only timestamp/value columns and cache until file size/mtime changes."""
-    path = _historical_parquet_path()
-    relative = str(path.relative_to(PROJECT_ROOT)) if path.is_relative_to(PROJECT_ROOT) else str(path)
+    """Load historical traffic rows; cache until file size/mtime changes."""
+    path = _historical_data_path()
+    try:
+        relative = str(path.relative_to(PROJECT_ROOT)) if path.is_relative_to(PROJECT_ROOT) else str(path)
+    except Exception:
+        relative = str(path)
+
     if not path.is_file():
         return {
             "available": False, "path": relative, "rows": 0,
             "coverage_start": None, "coverage_end": None,
-            "error": "Historical parquet was not found. Expected data/historical/" + HISTORICAL_PARQUET_NAME,
+            "error": (
+                "Historical file not found. Expected data/historical/"
+                + HISTORICAL_PARQUET_NAME + " or " + HISTORICAL_CSV_NAME
+            ),
             "records": [],
         }
     try:
@@ -841,7 +869,7 @@ def _load_historical_records() -> dict:
         return {
             "available": False, "path": relative, "rows": 0,
             "coverage_start": None, "coverage_end": None,
-            "error": "Cannot inspect historical parquet: " + str(exc), "records": [],
+            "error": "Cannot inspect historical file: " + str(exc), "records": [],
         }
 
     if (
@@ -857,48 +885,77 @@ def _load_historical_records() -> dict:
 
     try:
         import pandas as pd
-        import pyarrow.parquet as pq
 
-        parquet = pq.ParquetFile(path)
-        available_columns = set(parquet.schema.names)
-        timestamp_column = next(
-            (name for name in ("timestamp_ms", "timestamp", "datetime_iran", "datetime", "time")
-             if name in available_columns),
-            None,
+        suffix = path.suffix.lower()
+        if suffix == ".parquet":
+            try:
+                frame = pd.read_parquet(path)
+            except Exception:
+                # Explicit pyarrow path for environments where engine discovery fails.
+                import pyarrow.parquet as pq
+                frame = pq.read_table(path).to_pandas()
+        else:
+            frame = pd.read_csv(path)
+
+        if frame is None or frame.empty:
+            raise ValueError("Historical file contains zero rows.")
+
+        # Normalize columns
+        cols = {str(c).strip(): c for c in frame.columns}
+        lower = {str(c).strip().lower(): c for c in frame.columns}
+
+        def pick(*names: str):
+            for name in names:
+                if name in cols:
+                    return cols[name]
+                if name.lower() in lower:
+                    return lower[name.lower()]
+            return None
+
+        timestamp_column = pick(
+            "timestamp_ms", "timestamp", "clock*1000", "datetime_iran", "datetime", "time"
         )
-        value_column = next(
-            (name for name in ("value", "traffic", "traffic_value", "bytes")
-             if name in available_columns),
-            None,
+        value_column = pick(
+            "value", "traffic", "traffic_value", "bytes",
+            "Shad-Trraffic", "Shad-Traffic", "shad-traffic", "Shad-Trraffic".lower(),
         )
         if timestamp_column is None or value_column is None:
             raise ValueError(
-                "Parquet must contain a timestamp_ms/timestamp/datetime column and a value/traffic column."
+                "Historical file must contain timestamp_ms/timestamp and value/traffic columns. "
+                f"Found: {list(frame.columns)[:12]}"
             )
-        frame = pq.read_table(path, columns=[timestamp_column, value_column]).to_pandas()
-        if frame.empty:
-            raise ValueError("Historical parquet contains zero rows.")
 
         timestamp_values = frame[timestamp_column]
-        if timestamp_column == "timestamp_ms":
-            timestamp_numbers = pd.to_numeric(timestamp_values, errors="coerce")
-            ts_ms_values = timestamp_numbers
-            if timestamp_numbers.dropna().empty:
-                ts_ms_values = pd.Series([], dtype="int64")
-        elif pd.api.types.is_numeric_dtype(timestamp_values):
+        if str(timestamp_column).lower() in {"timestamp_ms", "clock*1000"} or (
+            pd.api.types.is_numeric_dtype(timestamp_values)
+            and not str(timestamp_column).lower().startswith("datetime")
+        ):
             timestamp_numbers = pd.to_numeric(timestamp_values, errors="coerce")
             valid_sample = timestamp_numbers.dropna()
-            divisor = 1 if (not valid_sample.empty and abs(float(valid_sample.iloc[0])) >= 100000000000) else 1000
-            ts_ms_values = timestamp_numbers * divisor
+            if not valid_sample.empty and abs(float(valid_sample.iloc[0])) < 100_000_000_000:
+                ts_ms_values = timestamp_numbers * 1000
+            else:
+                ts_ms_values = timestamp_numbers
         else:
             parsed = pd.to_datetime(timestamp_values, errors="coerce", utc=True)
+            # If values are naive Iran-local strings, interpret as Iran then convert.
+            if parsed.isna().all():
+                parsed = pd.to_datetime(timestamp_values, errors="coerce")
+                if getattr(parsed.dt, "tz", None) is None:
+                    # treat as Iran local wall time
+                    parsed = parsed.dt.tz_localize(
+                        "Asia/Tehran", ambiguous="NaT", nonexistent="NaT"
+                    ).dt.tz_convert("UTC")
             ts_ms_values = parsed.astype("int64", copy=False) // 1_000_000
             ts_ms_values = ts_ms_values.where(parsed.notna())
 
         values = pd.to_numeric(frame[value_column], errors="coerce")
+        slot_col = pick("slot_index")
+        weekday_col = pick("weekday_index")
+
         records = []
-        seen = {}
-        for ts_raw, value_raw in zip(ts_ms_values, values):
+        seen: dict[int, dict] = {}
+        for idx, (ts_raw, value_raw) in enumerate(zip(ts_ms_values, values)):
             try:
                 if pd.isna(ts_raw) or pd.isna(value_raw):
                     continue
@@ -906,25 +963,34 @@ def _load_historical_records() -> dict:
                 value_number = float(value_raw)
                 if not (value_number == value_number and abs(value_number) != float("inf")):
                     continue
-                # These are traffic counters/measurements; retain integral values as integers.
-                value = int(value_number) if value_number.is_integer() else value_number
+                value = int(value_number) if float(value_number).is_integer() else value_number
                 local = datetime.fromtimestamp(ts_ms / 1000.0, tz=IRAN)
+                slot = _slot_index_iran(local)
+                if slot_col is not None:
+                    try:
+                        raw_slot = frame.iloc[idx][slot_col]
+                        if not pd.isna(raw_slot):
+                            slot = int(raw_slot)
+                    except Exception:
+                        pass
                 seen[ts_ms] = {
                     "timestamp_ms": ts_ms,
                     "value": value,
                     "date": local.strftime("%Y-%m-%d"),
                     "time": local.strftime("%H:%M"),
                     "weekday_index_python": local.weekday(),
-                    "slot_index": (local.hour * 60 + local.minute) // 2,
+                    "slot_index": slot,
                     "label_iran": local.strftime("%H:%M"),
                     "datetime_iran": local.strftime("%Y-%m-%d %H:%M:%S"),
                 }
             except (TypeError, ValueError, OverflowError, OSError):
                 continue
+
         records = [seen[key] for key in sorted(seen)]
         if not records:
-            raise ValueError("Historical parquet had no valid timestamp/value rows.")
-        result = {
+            raise ValueError("Historical file had no valid timestamp/value rows.")
+
+        payload = {
             "available": True,
             "path": relative,
             "rows": len(records),
@@ -932,16 +998,22 @@ def _load_historical_records() -> dict:
             "coverage_end": records[-1]["datetime_iran"],
             "error": None,
             "records": records,
+            "min_timestamp_ms": records[0]["timestamp_ms"],
+            "max_timestamp_ms": records[-1]["timestamp_ms"],
         }
         _HISTORICAL_CACHE.update({
-            "path": str(path.resolve()), "mtime_ns": stat.st_mtime_ns, "size": stat.st_size,
-            "records": records, "rows": len(records),
+            "path": str(path.resolve()),
+            "mtime_ns": stat.st_mtime_ns,
+            "size": stat.st_size,
+            "records": records,
+            "rows": len(records),
             "min_timestamp_ms": records[0]["timestamp_ms"],
-            "max_timestamp_ms": records[-1]["timestamp_ms"], "error": None,
+            "max_timestamp_ms": records[-1]["timestamp_ms"],
+            "error": None,
         })
-        return result
+        return payload
     except Exception as exc:
-        message = f"Cannot read historical parquet ({type(exc).__name__}): {exc}"
+        message = f"Cannot read historical file ({type(exc).__name__}): {exc}"
         _HISTORICAL_CACHE.update({
             "path": str(path.resolve()), "mtime_ns": stat.st_mtime_ns, "size": stat.st_size,
             "records": [], "rows": 0, "min_timestamp_ms": None, "max_timestamp_ms": None,
@@ -955,26 +1027,36 @@ def _load_historical_records() -> dict:
 
 
 def _historical_weekday_comparison(live_points: list[dict]) -> dict:
-    """Align each live point to the latest older historical point on the same weekday/2-minute slot."""
+    """Align each live point to the latest older historical point on same weekday/slot."""
     from bisect import bisect_left
 
     loaded = _load_historical_records()
-    public = {key: value for key, value in loaded.items() if key != "records"}
-    if not loaded.get("available"):
-        return public | {
-            "reference_date": None, "reference_weekday": None,
-            "matching_points": 0, "points": [], "reference_dates": [],
-            "message": loaded.get("error") or "Historical comparison is unavailable.",
-        }
+    public = {
+        "available": bool(loaded.get("available")),
+        "path": loaded.get("path"),
+        "rows": int(loaded.get("rows") or 0),
+        "coverage_start": loaded.get("coverage_start"),
+        "coverage_end": loaded.get("coverage_end"),
+        "error": loaded.get("error"),
+        "reference_date": None,
+        "reference_weekday": None,
+        "matching_points": 0,
+        "points": [],
+        "reference_dates": [],
+        "message": None,
+    }
+    records = loaded.get("records") or []
+    if not records:
+        public["message"] = loaded.get("error") or "No historical records available."
+        return public
 
-    records = loaded["records"]
-    records_by_key = {}
+    # Index by (python_weekday, slot). Values sorted by date ascending.
+    records_by_key: dict[tuple[int, int], list[dict]] = {}
     for record in records:
-        key = (record["weekday_index_python"], record["slot_index"])
+        key = (int(record["weekday_index_python"]), int(record["slot_index"]))
         records_by_key.setdefault(key, []).append(record)
-
-    for values in records_by_key.values():
-        values.sort(key=lambda record: record["date"])
+    for key in records_by_key:
+        records_by_key[key].sort(key=lambda item: item["date"])
 
     aligned = []
     reference_dates = set()
@@ -982,20 +1064,28 @@ def _historical_weekday_comparison(live_points: list[dict]) -> dict:
     latest_live_ts = int(live_points[-1]["timestamp_ms"]) if live_points else None
     weekday_names = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
+    def _pick_reference(live_dt: datetime, slot: int) -> dict | None:
+        live_date = live_dt.strftime("%Y-%m-%d")
+        weekday = live_dt.weekday()
+        # Try exact slot, then ±1 neighbor slots (handles off-by-one minute grids).
+        for delta in (0, -1, 1, -2, 2):
+            candidates = records_by_key.get((weekday, slot + delta), [])
+            if not candidates:
+                continue
+            dates = [item["date"] for item in candidates]
+            index = bisect_left(dates, live_date) - 1
+            if index >= 0:
+                return candidates[index]
+        return None
+
     for point in live_points:
         try:
             live_ts = int(point["timestamp_ms"])
             live_dt = datetime.fromtimestamp(live_ts / 1000.0, tz=IRAN)
-            slot = int(point.get("slot_index", (live_dt.hour * 60 + live_dt.minute) // 2))
-            key = (live_dt.weekday(), slot)
-            candidates = records_by_key.get(key, [])
-            candidate_dates = [record["date"] for record in candidates]
-            # Strictly prior calendar date: do not compare a live sample against
-            # the same day's historical copy if the Parquet includes overlapping dates.
-            candidate_index = bisect_left(candidate_dates, live_dt.strftime("%Y-%m-%d")) - 1
-            if candidate_index < 0:
+            slot = int(point.get("slot_index")) if point.get("slot_index") is not None else _slot_index_iran(live_dt)
+            reference = _pick_reference(live_dt, slot)
+            if reference is None:
                 continue
-            reference = candidates[candidate_index]
             aligned.append({
                 "live_timestamp_ms": live_ts,
                 "live_label_iran": live_dt.strftime("%H:%M"),
@@ -1018,18 +1108,25 @@ def _historical_weekday_comparison(live_points: list[dict]) -> dict:
         if latest_live_ts is not None else datetime.now(IRAN)
     )
     latest_weekday = weekday_names[latest_live_dt.weekday()]
+    if aligned:
+        message = (
+            "Each live point is aligned to the latest historical value on the same weekday "
+            "and 2-minute Iran-local slot (neighbor slots allowed), strictly before that live date."
+        )
+    else:
+        message = (
+            f"No historical {latest_weekday} samples matched the live time slots before "
+            f"{latest_live_dt.date().isoformat()}. Coverage: "
+            f"{loaded.get('coverage_start')} → {loaded.get('coverage_end')} "
+            f"({public['rows']} rows from {public['path']})."
+        )
     return public | {
         "reference_date": latest_reference["date"] if latest_reference else None,
         "reference_weekday": latest_weekday,
         "matching_points": len(aligned),
         "points": aligned,
         "reference_dates": sorted(reference_dates),
-        "message": (
-            "Each live point is aligned to the latest historical value on the same weekday and 2-minute Iran-local slot, "
-            "strictly before that point's local date."
-        ) if aligned else (
-            f"No historical {latest_weekday} samples matched the live time slots before {latest_live_dt.date().isoformat()}."
-        ),
+        "message": message,
     }
 
 
