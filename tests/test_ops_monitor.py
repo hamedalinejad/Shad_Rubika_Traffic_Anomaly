@@ -122,6 +122,25 @@ def test_in_band_change_resolves_spike_alert():
     assert any(a["action"] == "resolve" and a["direction"] == "SPIKE_UP" for a in recovery)
 
 
+def test_direction_reversal_resolves_old_alert_before_opening_opposite_direction():
+    monitor = _monitor()
+    start = 1_800_000_000_000
+    monitor.on_point("S", start, 100)
+
+    upward = monitor.on_point("S", start + 120_000, 130)
+    assert any(a["action"] == "open" and a["direction"] == "SPIKE_UP" for a in upward)
+
+    reversal = monitor.on_point("S", start + 240_000, 95)
+    assert any(
+        a["action"] == "resolve"
+        and a["direction"] == "SPIKE_UP"
+        and a["detail"]["reason"] == "direction_reversed"
+        for a in reversal
+    )
+    assert any(a["action"] == "open" and a["direction"] == "SPIKE_DOWN" for a in reversal)
+    assert monitor.snapshot("S")["change_direction"] == "SPIKE_DOWN"
+
+
 def test_duplicate_or_out_of_order_point_does_not_rewind_or_escalate():
     monitor = _monitor()
     start = 1_800_000_000_000
