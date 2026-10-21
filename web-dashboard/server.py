@@ -340,7 +340,7 @@ def read_core_alerts(limit: int, open_only: bool = False) -> dict:
                 rows = connection.execute(
                     """
                     SELECT id, fingerprint, series_id, direction, severity,
-                           status, title, first_seen_utc, last_seen_utc,
+                           status, title, detail_json, first_seen_utc, last_seen_utc,
                            resolved_at_utc
                     FROM alerts
                     WHERE status = 'OPEN'
@@ -375,6 +375,7 @@ def read_core_alerts(limit: int, open_only: bool = False) -> dict:
                 "severity": str(row["severity"] or ""),
                 "status": str(row["status"] or ""),
                 "title": str(row["title"] or ""),
+                "detail": _parse_json_object(row["detail_json"]),
                 "first_seen_utc": str(row["first_seen_utc"] or ""),
                 "last_seen_utc": str(row["last_seen_utc"] or ""),
                 "resolved_at_utc": str(row["resolved_at_utc"] or ""),
@@ -473,6 +474,321 @@ def _load_baseline_csv():
         "path": relative_path,
         "rows": len(lookup),
         "error": None if lookup else "Baseline CSV has no usable rows.",
+    }
+
+
+
+def _parse_json_object(value: object) -> dict:
+    if not isinstance(value, str) or not value.strip():
+        return {}
+    try:
+        data = json.loads(value)
+    except json.JSONDecodeError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def read_core_alert_history(limit: int) -> dict:
+    """Read alert open/escalation/recovery transitions from the read-only dashboard."""
+    _, db_path = core_store_paths()
+    if not db_path.is_file():
+        return {"history": [], "count": 0, "exists": False, "generated_at_utc": utc_now()}
+    db_uri = db_path.as_uri() + "?mode=ro"
+    try:
+        with sqlite3.connect(db_uri, uri=True, timeout=3.0) as connection:
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA query_only = ON")
+            table = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='alert_history'"
+            ).fetchone()
+            if not table:
+                return {
+                    "history": [], "count": 0, "exists": True,
+                    "note": "Alert history will populate after the upgraded Core first records a transition.",
+                    "generated_at_utc": utc_now(),
+                }
+            rows = connection.execute(
+                "SELECT id, alert_id, fingerprint, series_id, direction, event_type, severity, "
+                "status, title, detail_json, created_at_utc FROM alert_history "
+                "ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+    except sqlite3.Error as exc:
+        raise DashboardError(f"Cannot read Core alert history: {exc}") from exc
+
+    history = []
+    for row in rows:
+        detail = _parse_json_object(row["detail_json"])
+        ts_ms = detail.get("timestamp_ms") or detail.get("last_timestamp_ms")
+        iran_time = ""
+        try:
+            if ts_ms is not None:
+                iran_time = datetime.fromtimestamp(int(ts_ms) / 1000.0, tz=IRAN).strftime("%Y-%m-%d %H:%M:%S")
+        except (TypeError, ValueError, OverflowError, OSError):
+            iran_time = ""
+        history.append({
+            "id": int(row["id"]),
+            "alert_id": row["alert_id"],
+            "fingerprint": str(row["fingerprint"] or ""),
+            "series_id": str(row["series_id"] or ""),
+            "direction": str(row["direction"] or ""),
+            "event_type": str(row["event_type"] or ""),
+            "severity": str(row["severity"] or ""),
+            "status": str(row["status"] or ""),
+            "title": str(row["title"] or ""),
+            "created_at_utc": str(row["created_at_utc"] or ""),
+            "time_iran": iran_time,
+            "detail": detail,
+        })
+    return {"history": history, "count": len(history), "exists": True, "generated_at_utc": utc_now()}
+
+
+def read_core_monitor_status() -> dict:
+    """Return one status row per monitored collector axis, adjusted for source lag."""
+    collector_cfg = load_config()
+    core_cfg = load_core_config()
+    ops_cfg = core_cfg.get("ops_monitor") or {}
+    missing_cfg = ops_cfg.get("missing_data") or {}
+    bus_cfg = core_cfg.get("bus") or {}
+    store_cfg = core_cfg.get("stores") or {}
+    bus_path = _resolve(str(bus_cfg.get("sqlite_path") or (collector_cfg.get("bus") or {}).get("sqlite_path") or "data/bus/points.sqlite"))
+    alert_path = _resolve(str(store_cfg.get("alerts_sqlite") or "data/core/alerts.sqlite"))
+    default_interval = max(30, int((core_cfg.get("time") or {}).get("slot_minutes", 2) * 60 or 120))
+    default_lag = max(0.0, float(ops_cfg.get("expected_lag_seconds", 300) or 0))
+    warn_slots = max(1, int(missing_cfg.get("warn_after_missed_slots", 1) or 1))
+    critical_slots = max(warn_slots, int(missing_cfg.get("critical_after_missed_slots", 2) or 2))
+    never_warn = max(0.0, float(missing_cfg.get("never_seen_warn_after_seconds", default_lag + default_interval * warn_slots) or 0))
+    never_critical = max(never_warn, float(missing_cfg.get("never_seen_critical_after_seconds", default_lag + default_interval * critical_slots) or 0))
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+
+    catalog: dict[str, dict] = {}
+    for item in collector_cfg.get("series") or []:
+        if not isinstance(item, dict) or not item.get("enabled", True):
+            continue
+        sid = str(item.get("series_id") or "").strip()
+        if not sid:
+            continue
+        schedule = item.get("schedule") if isinstance(item.get("schedule"), dict) else {}
+        catalog[sid] = {
+            "series_id": sid,
+            "bus_table": str(item.get("bus_table") or (collector_cfg.get("bus") or {}).get("table") or "points"),
+            "interval_seconds": max(30, int(schedule.get("slot_seconds") or default_interval)),
+            "expected_lag_seconds": max(0.0, float(schedule.get("expected_lag_seconds", default_lag) or 0)),
+            "panel_title": str(item.get("panel_title") or item.get("axis_name") or sid),
+            "axis_name": str(item.get("axis_name") or ""),
+            "panel_id": item.get("panel_id"),
+            "itemid": str(item.get("itemid") or ""),
+            "dashboard_url": str(item.get("dashboard_url") or ""),
+            "query_file": str(item.get("query_file") or ""),
+            "endpoint": str(item.get("endpoint") or ""),
+            "enabled": True,
+        }
+    for sid, entry in (core_cfg.get("series") or {}).items():
+        if not isinstance(entry, dict) or entry.get("enabled", True) is False:
+            continue
+        sid = str(sid)
+        if sid not in catalog:
+            catalog[sid] = {
+                "series_id": sid,
+                "bus_table": str(entry.get("bus_table") or bus_cfg.get("table") or "points"),
+                "interval_seconds": max(30, int(entry.get("interval_seconds") or default_interval)),
+                "expected_lag_seconds": max(0.0, float(entry.get("expected_lag_seconds", default_lag) or 0)),
+                "panel_title": str(entry.get("panel_title") or entry.get("axis_name") or sid),
+                "axis_name": str(entry.get("axis_name") or ""),
+                "panel_id": entry.get("panel_id"),
+                "itemid": str(entry.get("itemid") or ""),
+                "dashboard_url": str(entry.get("dashboard_url") or ""),
+                "query_file": str(entry.get("query_file") or ""),
+                "endpoint": str(entry.get("endpoint") or ""),
+                "enabled": True,
+            }
+
+    latest_points: dict[str, dict] = {}
+    bus_available = bus_path.is_file()
+    bus_error = None
+    if bus_available:
+        uri = bus_path.as_uri() + "?mode=ro"
+        try:
+            with sqlite3.connect(uri, uri=True, timeout=3.0) as connection:
+                connection.row_factory = sqlite3.Row
+                connection.execute("PRAGMA query_only = ON")
+                for sid, item in catalog.items():
+                    table_name = str(item["bus_table"])
+                    if not IDENTIFIER_RE.fullmatch(table_name):
+                        latest_points[sid] = {"error": "Invalid bus table identifier"}
+                        continue
+                    table_exists = connection.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                        (table_name,),
+                    ).fetchone()
+                    if not table_exists:
+                        latest_points[sid] = {"error": f"Bus table '{table_name}' does not exist"}
+                        continue
+                    row = connection.execute(
+                        f'SELECT timestamp_ms, value, collected_at_utc, created_at_utc FROM "{table_name}" '
+                        "WHERE series_id = ? ORDER BY timestamp_ms DESC LIMIT 1",
+                        (sid,),
+                    ).fetchone()
+                    latest_points[sid] = dict(row) if row else {}
+        except sqlite3.Error as exc:
+            bus_error = str(exc)
+    else:
+        bus_error = f"Points database not found: {bus_path}"
+
+    stored_states: dict[str, dict] = {}
+    active_alerts: dict[str, list[dict]] = {}
+    alert_db_available = alert_path.is_file()
+    alert_error = None
+    if alert_db_available:
+        uri = alert_path.as_uri() + "?mode=ro"
+        try:
+            with sqlite3.connect(uri, uri=True, timeout=3.0) as connection:
+                connection.row_factory = sqlite3.Row
+                connection.execute("PRAGMA query_only = ON")
+                has_states = connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ops_series_state'"
+                ).fetchone()
+                if has_states:
+                    for row in connection.execute("SELECT series_id, state_json FROM ops_series_state"):
+                        stored_states[str(row["series_id"])] = _parse_json_object(row["state_json"])
+                has_alerts = connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='alerts'"
+                ).fetchone()
+                if has_alerts:
+                    for row in connection.execute(
+                        "SELECT id, series_id, direction, severity, status, title, detail_json, first_seen_utc, last_seen_utc "
+                        "FROM alerts WHERE status='OPEN' ORDER BY last_seen_utc DESC"
+                    ):
+                        item = dict(row)
+                        item["detail"] = _parse_json_object(item.pop("detail_json", None))
+                        active_alerts.setdefault(str(item["series_id"]), []).append(item)
+        except sqlite3.Error as exc:
+            alert_error = str(exc)
+
+    rows = []
+    counts = {"healthy": 0, "warning": 0, "critical": 0, "waiting": 0, "unknown": 0}
+    now_iso = utc_now()
+    for sid, item in catalog.items():
+        latest = latest_points.get(sid) or {}
+        state = stored_states.get(sid) or {}
+        alerts = active_alerts.get(sid) or []
+        interval = float(item["interval_seconds"])
+        expected_lag = float(item["expected_lag_seconds"])
+        last_ts = int(latest["timestamp_ms"]) if latest.get("timestamp_ms") is not None else None
+        raw_age = max(0.0, (now_ms - last_ts) / 1000.0) if last_ts is not None else None
+        effective_age = max(0.0, raw_age - expected_lag) if raw_age is not None else None
+        missed_slots = int(effective_age // interval) if effective_age is not None else None
+        latest_iran = ""
+        if last_ts is not None:
+            try:
+                latest_iran = datetime.fromtimestamp(last_ts / 1000.0, tz=IRAN).strftime("%Y-%m-%d %H:%M:%S")
+            except (OverflowError, OSError, ValueError):
+                latest_iran = ""
+        state_since = state.get("monitored_since_ms")
+        if state_since is not None:
+            try:
+                since_seconds = max(0.0, (now_ms - int(state_since)) / 1000.0)
+            except (TypeError, ValueError, OverflowError):
+                since_seconds = 0.0
+        else:
+            since_seconds = None
+
+        if latest.get("error") or bus_error:
+            status = "unknown"
+            reason = str(latest.get("error") or bus_error)
+        elif last_ts is None:
+            if since_seconds is None:
+                status = "waiting"
+                reason = "Core has not initialized its persisted first-seen timer for this series yet."
+            elif since_seconds >= never_critical:
+                status = "critical"
+                reason = "No data has ever been stored for this enabled series; the no-data critical grace has elapsed."
+            elif since_seconds >= never_warn:
+                status = "warning"
+                reason = "No data has ever been stored for this enabled series; the first-data grace has elapsed."
+            else:
+                status = "waiting"
+                reason = "Waiting for the first source point within the configured startup grace."
+        elif missed_slots is not None and missed_slots >= critical_slots:
+            status = "critical"
+            reason = f"Source point is overdue by {missed_slots} interval(s) after subtracting {expected_lag:.0f}s expected lag."
+        elif missed_slots is not None and missed_slots >= warn_slots:
+            status = "warning"
+            reason = f"Source point is overdue by {missed_slots} interval(s) after subtracting {expected_lag:.0f}s expected lag."
+        else:
+            status = "healthy"
+            reason = "Latest source point is within the expected publication lag and missed-slot thresholds."
+
+        if alerts:
+            severity_rank = {"critical": 3, "warning": 2, "info": 1}
+            top = max(alerts, key=lambda a: severity_rank.get(str(a.get("severity") or "").lower(), 0))
+            alert_severity = str(top.get("severity") or "").lower()
+            if alert_severity == "critical":
+                status = "critical"
+                reason = f"Active Core alert: {top.get('title') or top.get('direction')}"
+            elif alert_severity == "warning" and status not in {"critical", "unknown"}:
+                status = "warning"
+                reason = f"Active Core alert: {top.get('title') or top.get('direction')}"
+
+        counts[status] = counts.get(status, 0) + 1
+        rows.append({
+            **item,
+            "status": status,
+            "reason": reason,
+            "latest_value": latest.get("value"),
+            "latest_timestamp_ms": last_ts,
+            "latest_time_iran": latest_iran,
+            "last_collected_at_utc": str(latest.get("collected_at_utc") or ""),
+            "raw_age_seconds": round(raw_age, 1) if raw_age is not None else None,
+            "effective_age_seconds": round(effective_age, 1) if effective_age is not None else None,
+            "expected_lag_seconds": expected_lag,
+            "interval_seconds": interval,
+            "missed_slots": missed_slots,
+            "active_alert_count": len(alerts),
+            "active_alerts": [{
+                "id": int(alert["id"]),
+                "direction": str(alert["direction"] or ""),
+                "severity": str(alert["severity"] or ""),
+                "title": str(alert["title"] or ""),
+                "last_seen_utc": str(alert["last_seen_utc"] or ""),
+                "detail": alert.get("detail") or {},
+            } for alert in alerts],
+            "monitored_since_ms": state_since,
+            "state_updated_at_utc": "",
+            "bus_error": latest.get("error") or bus_error,
+        })
+    order = {"critical": 0, "warning": 1, "unknown": 2, "waiting": 3, "healthy": 4}
+    rows.sort(key=lambda row: (order.get(row["status"], 9), int(row.get("priority") or 100), row["series_id"]))
+    summary = {
+        "total": len(rows),
+        "healthy": counts["healthy"],
+        "warning": counts["warning"],
+        "critical": counts["critical"],
+        "waiting": counts["waiting"],
+        "unknown": counts["unknown"],
+        "open_alerts": sum(len(active_alerts.get(sid) or []) for sid in catalog),
+    }
+    return {
+        "series": rows,
+        "summary": summary,
+        "source": {
+            "collector_config": "config/collector.json",
+            "core_config": "config/core.json",
+            "points_database": bus_path.name,
+            "alerts_database": alert_path.name,
+            "points_database_available": bus_available and bus_error is None,
+            "alert_state_database_available": alert_db_available and alert_error is None,
+            "points_error": bus_error,
+            "alert_state_error": alert_error,
+        },
+        "thresholds": {
+            "expected_lag_default_seconds": default_lag,
+            "warn_after_missed_slots": warn_slots,
+            "critical_after_missed_slots": critical_slots,
+            "never_seen_warn_after_seconds": never_warn,
+            "never_seen_critical_after_seconds": never_critical,
+        },
+        "generated_at_utc": now_iso,
     }
 
 
@@ -1567,6 +1883,29 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 self.send_json(503, {"error": str(exc)})
             return
 
+        if path == "/api/core/monitor-status":
+            try:
+                self.send_json(200, read_core_monitor_status())
+            except DashboardError as exc:
+                self.send_json(503, {"error": str(exc)})
+            except Exception as exc:
+                self.send_json(503, {"error": "Core monitoring status unavailable: " + str(exc)})
+            return
+
+        if path == "/api/core/alert-history":
+            query = parse_qs(parsed.query)
+            try:
+                requested_limit = int(query.get("limit", [str(DEFAULT_LIMIT)])[0])
+            except (ValueError, TypeError):
+                self.send_json(400, {"error": "The limit parameter must be an integer."})
+                return
+            limit = max(1, min(requested_limit, MAX_LIMIT))
+            try:
+                self.send_json(200, read_core_alert_history(limit))
+            except DashboardError as exc:
+                self.send_json(503, {"error": str(exc)})
+            return
+
         if path == "/api/core/alerts":
             query = parse_qs(parsed.query)
             try:
@@ -1588,7 +1927,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 404,
                 {
                     "error": f"Unknown API endpoint: {path}",
-                    "available": ["/api/health", "/api/events", "/api/points", "/api/shad-rubika/dashboard", "/api/collector/status", "/api/core/detections", "/api/core/alerts"],
+                    "available": ["/api/health", "/api/events", "/api/points", "/api/shad-rubika/dashboard", "/api/collector/status", "/api/core/detections", "/api/core/alerts", "/api/core/monitor-status", "/api/core/alert-history"],
                 },
             )
             return
