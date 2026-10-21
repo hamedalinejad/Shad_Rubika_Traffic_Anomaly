@@ -69,6 +69,8 @@
       "panel_id": 4,
       "itemid": "771910",
       "note": "Panel SHAD-Traffic / zabbix history_uint itemid 771910",
+      "panel_title": "SHAD-Traffic",
+      "axis_name": "Shad-Traffic",
       "schedule": {
         "phase_minute_mod": 1,
         "collect_delay_seconds": 22,
