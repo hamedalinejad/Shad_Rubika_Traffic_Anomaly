@@ -558,3 +558,101 @@
   .sr-intel-hero { grid-template-columns: 1fr; }
   .sr-intel-meters { grid-template-columns: 1fr 1fr; }
 }
+
+
+/* Chart legibility + numerical resilience */
+.sr-chart-legend { align-items: center; gap: 8px 10px; margin: 6px 0 12px; }
+.sr-chart-legend > span { gap: 6px; }
+.sr-chart-legend button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 29px;
+  padding: 5px 9px;
+  font-size: 10px;
+  line-height: 1.2;
+  color: #61718a;
+  border-color: #e1e7f0;
+  background: #fff;
+}
+.sr-chart-legend button.is-active {
+  color: #264b94;
+  border-color: #c8d8fb;
+  background: #f2f6ff;
+}
+.sr-chart-legend button:not(.is-active) { opacity: .72; }
+.sr-legend-traffic { height: 2px; }
+.sr-legend-weekday, .sr-legend-median { height: 2px; }
+.sr-legend-band { width: 13px; height: 8px; flex: 0 0 13px; }
+.sr-legend-alarm {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  flex: 0 0 7px;
+  border: 1px solid #fff;
+  border-radius: 50%;
+  background: #e11d48;
+  box-shadow: 0 0 0 1px #e11d48;
+}
+.sr-chart { min-width: 0; overflow: hidden; }
+.sr-chart .recharts-wrapper, .sr-chart .recharts-surface { max-width: 100%; }
+.sr-chart .recharts-cartesian-axis-tick-value { font-variant-numeric: tabular-nums; }
+.sr-chart .recharts-tooltip-wrapper { max-width: calc(100% - 12px); }
+.sr-chart .recharts-default-tooltip { max-width: 100%; overflow-wrap: anywhere; }
+.sr-chart .recharts-tooltip-item { font-variant-numeric: tabular-nums; }
+.sr-chart-summary strong { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+
+.sr-kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
+.sr-kpi { min-width: 0; padding: 15px 16px; }
+.sr-kpi-label { min-width: 0; font-size: 10px; line-height: 1.45; overflow-wrap: anywhere; }
+.sr-kpi-label svg { flex: 0 0 auto; }
+.sr-kpi-value {
+  display: block;
+  max-width: 100%;
+  min-width: 0;
+  font-size: clamp(17px, 1.45vw, 24px);
+  line-height: 1.22;
+  letter-spacing: -.025em;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+.sr-kpi-status-value { font-size: clamp(15px, 1.2vw, 20px); }
+.sr-kpi-hint { font-size: 10px; line-height: 1.6; overflow-wrap: anywhere; }
+.sr-kpi-value[title] { cursor: help; }
+.sr-meter { min-width: 0; padding: 9px 10px; }
+.sr-meter small { font-size: 8px; letter-spacing: .07em; line-height: 1.45; }
+.sr-meter strong { display: block; max-width: 100%; min-width: 0; font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; }
+.sr-meter-window strong { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; font-size: clamp(11px, 1vw, 13px); }
+.sr-meter-window strong span { color: #8292ab; font-weight: 500; }
+.sr-meter-window em { display: block; margin-top: 4px; color: #8292ab; font-size: 8px; line-height: 1.4; font-style: normal; }
+
+@media (max-width: 1200px) {
+  .sr-primary-grid { grid-template-columns: minmax(0, 1fr); }
+  .sr-intel-hero { grid-template-columns: auto minmax(0, 1fr); }
+  .sr-intel-meters { grid-column: 1 / -1; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .sr-kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
+  .sr-kpi-value { font-size: clamp(17px, 1.7vw, 24px); }
+}
+@media (max-width: 760px) {
+  .sr-intel-hero { grid-template-columns: minmax(0, 1fr); }
+  .sr-intel-orb { width: 48px; height: 48px; }
+  .sr-intel-copy { min-width: 0; }
+  .sr-intel-meters { grid-column: auto; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sr-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: 9px; }
+  .sr-kpi { padding: 12px; border-radius: 14px; }
+  .sr-kpi-value { font-size: clamp(16px, 3.8vw, 22px); }
+  .sr-kpi-hint { font-size: 9px; }
+  .sr-chart-legend { gap: 7px; }
+  .sr-chart-legend button { min-height: 28px; padding: 5px 8px; }
+  .sr-chart { height: 330px; }
+}
+@media (max-width: 430px) {
+  .sr-kpi-grid { grid-template-columns: minmax(0, 1fr) !important; }
+  .sr-kpi-value { font-size: 21px; }
+  .sr-intel-meters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sr-page-heading { padding: 17px; }
+  .sr-chart { height: 300px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sr-intel-hero::before, .sr-orb-core.is-alert, .sr-orb-ring, .sr-orb-ring-2 { animation: none !important; }
+}
