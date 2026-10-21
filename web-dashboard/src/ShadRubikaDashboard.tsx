@@ -406,7 +406,6 @@ export default function ShadRubikaDashboard() {
   const thresholdAge = data?.freshness_threshold_seconds ?? 360;
   const stale = age !== null && age > thresholdAge;
   const alarmCount = data?.summary.alarms ?? 0;
-  const statusKnown = Boolean(latest && latest.detection.label !== "NO_BASELINE" && latest.detection.label !== "DISABLED");
   const baselineReady = Boolean(latest?.baseline_ready && latest?.baseline);
   const detectorHits = latest ? Object.values(latest.detection.detectors).filter((hit) => hit.status === "HIGH" || hit.status === "LOW").length : 0;
 
