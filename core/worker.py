@@ -34,8 +34,11 @@ def _load_collector_series() -> list[dict[str, Any]]:
 
 
 def _monitored_catalog(core_cfg: dict[str, Any]) -> list[dict[str, Any]]:
-    """Build series catalog: collector enabled series + core series map."""
+    """Build an operator-friendly catalog from enabled Collector axes plus Core overrides."""
     ops = core_cfg.get("ops_monitor") or {}
+    bus_cfg = core_cfg.get("bus") or {}
+    default_interval = max(30, int((core_cfg.get("time") or {}).get("slot_minutes", 2) * 60 or 120))
+    default_lag = max(0.0, float(ops.get("expected_lag_seconds", 300) or 0))
     auto = bool(ops.get("auto_discover_collector_series", True))
     catalog: dict[str, dict[str, Any]] = {}
     if auto:
@@ -43,32 +46,54 @@ def _monitored_catalog(core_cfg: dict[str, Any]) -> list[dict[str, Any]]:
             sid = str(item.get("series_id") or "").strip()
             if not sid:
                 continue
+            schedule = item.get("schedule") if isinstance(item.get("schedule"), dict) else {}
             catalog[sid] = {
                 "series_id": sid,
-                "bus_table": item.get("bus_table") or (core_cfg.get("bus") or {}).get("table") or "points",
-                "interval_seconds": int(
-                    (item.get("schedule") or {}).get("slot_seconds")
-                    or (core_cfg.get("time") or {}).get("slot_minutes", 2) * 60
-                    or 120
-                ),
+                "bus_table": str(item.get("bus_table") or bus_cfg.get("table") or "points"),
+                "interval_seconds": max(30, int(schedule.get("slot_seconds") or default_interval)),
+                "expected_lag_seconds": max(0.0, float(schedule.get("expected_lag_seconds", default_lag) or 0)),
+                "panel_title": str(item.get("panel_title") or item.get("axis_name") or sid),
+                "axis_name": str(item.get("axis_name") or ""),
+                "panel_id": item.get("panel_id"),
+                "itemid": str(item.get("itemid") or ""),
+                "dashboard_uid": str(item.get("dashboard_uid") or ""),
+                "dashboard_url": str(item.get("dashboard_url") or ""),
+                "query_file": str(item.get("query_file") or ""),
+                "endpoint": str(item.get("endpoint") or ""),
+                "enabled": True,
+                "priority": int(item.get("priority") or 100),
             }
-    # explicit core series always included
+    # Explicit Core entries are kept for non-Collector series and may add display metadata.
     for sid, sc in (core_cfg.get("series") or {}).items():
         if not isinstance(sc, dict):
             continue
         if sc.get("enabled", True) is False and sid not in catalog:
             continue
-        catalog.setdefault(
-            sid,
-            {
-                "series_id": sid,
-                "bus_table": sc.get("bus_table")
-                or (core_cfg.get("bus") or {}).get("table")
-                or "points",
-                "interval_seconds": int(sc.get("interval_seconds") or 120),
-            },
-        )
-    return list(catalog.values())
+        if sid in catalog:
+            for key in (
+                "panel_title", "axis_name", "panel_id", "itemid",
+                "dashboard_uid", "dashboard_url", "query_file", "endpoint",
+            ):
+                if sc.get(key) is not None:
+                    catalog[sid][key] = sc[key]
+            continue
+        catalog[sid] = {
+            "series_id": sid,
+            "bus_table": str(sc.get("bus_table") or bus_cfg.get("table") or "points"),
+            "interval_seconds": max(30, int(sc.get("interval_seconds") or default_interval)),
+            "expected_lag_seconds": max(0.0, float(sc.get("expected_lag_seconds", default_lag) or 0)),
+            "panel_title": str(sc.get("panel_title") or sc.get("axis_name") or sid),
+            "axis_name": str(sc.get("axis_name") or ""),
+            "panel_id": sc.get("panel_id"),
+            "itemid": str(sc.get("itemid") or ""),
+            "dashboard_uid": str(sc.get("dashboard_uid") or ""),
+            "dashboard_url": str(sc.get("dashboard_url") or ""),
+            "query_file": str(sc.get("query_file") or ""),
+            "endpoint": str(sc.get("endpoint") or ""),
+            "enabled": True,
+            "priority": 100,
+        }
+    return sorted(catalog.values(), key=lambda item: (int(item.get("priority") or 100), item["series_id"]))
 
 
 class CoreWorker:
@@ -97,6 +122,11 @@ class CoreWorker:
             resolve_path(stores.get("alerts_sqlite", "data/core/alerts.sqlite"))
         )
         self.ops = OpsMonitor.from_core_config(self.cfg)
+        try:
+            self.ops.load_states(self.alerts.load_ops_states())
+        except Exception as exc:
+            # Persisted monitor state is helpful, but corrupt state must not prevent Core startup.
+            print(f"WARN: operational monitor state could not be restored: {exc}")
         self._catalog = _monitored_catalog(self.cfg)
 
     def _tables(self) -> list[str]:
@@ -116,65 +146,132 @@ class CoreWorker:
             "baseline_anomalies": 0,
             "skipped_series": 0,
             "errors": 0,
+            "baseline_errors": 0,
             "silence_checks": 0,
+            "silence_errors": 0,
+            "monitored_series": len(self._catalog),
         }
+        catalog_by_id = {str(item["series_id"]): item for item in self._catalog}
         done: list[tuple[str, int]] = []
 
         for point in pending:
             sid = str(point["series_id"])
             table = str(point.get("_table") or self.bus.table)
             try:
-                # 1) Operational rules (all series)
-                actions = self.ops.on_point(sid, int(point["timestamp_ms"]), float(point["value"]))
-                counts = apply_ops_actions(self.alerts, actions)
+                # Operational monitoring is primary and baseline-independent.
+                meta = catalog_by_id.get(sid, {"series_id": sid, "panel_title": sid})
+                state_before = self.ops.snapshot(sid)
+                actions = self.ops.on_point(
+                    sid,
+                    int(point["timestamp_ms"]),
+                    float(point["value"]),
+                    interval_seconds=float(meta.get("interval_seconds") or 120),
+                    context=meta,
+                )
+                try:
+                    counts = apply_ops_actions(
+                        self.alerts,
+                        actions,
+                        state_updates={sid: self.ops.state_payload(sid)},
+                    )
+                except Exception:
+                    self.ops.restore(sid, state_before)
+                    raise
                 stats["ops_actions"] += sum(counts.values())
 
-                # 2) Optional baseline detectors (only if series configured in core.json)
+                # Baseline detectors remain optional and isolated. A missing or
+                # temporarily unreadable baseline must not block primary ops checks
+                # or starve the oldest row in its Collector table.
                 sc = series_config(self.cfg, sid)
                 if sc is not None and (self.cfg.get("baseline_detect") or {}).get("enabled", True):
                     if sc.get("alert_policy", {}).get("enabled", True):
-                        result = process_point(
-                            point, sc, self.baseline, self.detections, self.alerts
-                        )
-                        if str(result.get("label", "")).startswith("ANOMALY"):
-                            stats["baseline_anomalies"] += 1
+                        try:
+                            result = process_point(
+                                point, sc, self.baseline, self.detections, self.alerts
+                            )
+                            if str(result.get("label", "")).startswith("ANOMALY"):
+                                stats["baseline_anomalies"] += 1
+                        except Exception as exc:
+                            stats["baseline_errors"] += 1
+                            print(f"WARN: baseline detector failed for {sid}; operational monitor completed: {exc}")
                 else:
                     stats["skipped_series"] += 1
 
                 done.append((table, int(point["id"])))
                 stats["processed"] += 1
-            except Exception:
+            except Exception as exc:
                 stats["errors"] += 1
+                print(f"WARN: Core point processing failed for {sid}: {type(exc).__name__}: {exc}")
                 continue
 
         self.bus.mark_processed_grouped(done)
 
-        # 3) Silence / missing-data sweep across catalog
+        # 3) Sweep every monitored series, including panels that have never produced a point.
         now_ms = int(time.time() * 1000)
         for item in self._catalog:
             sid = str(item["series_id"])
             table = str(item.get("bus_table") or "points")
             interval = float(item.get("interval_seconds") or 120)
-            latest = self.bus.latest_point(table, sid)
-            last_ts = int(latest["timestamp_ms"]) if latest else None
-            actions = self.ops.evaluate_silence(
-                sid,
-                last_ts,
-                now_ms=now_ms,
-                interval_seconds=interval,
-            )
-            counts = apply_ops_actions(self.alerts, actions)
-            stats["ops_actions"] += sum(counts.values())
-            stats["silence_checks"] += 1
+            state_before = self.ops.snapshot(sid)
+            try:
+                latest = self.bus.latest_point(table, sid)
+                last_ts = int(latest["timestamp_ms"]) if latest else None
+                actions = self.ops.evaluate_silence(
+                    sid,
+                    last_ts,
+                    now_ms=now_ms,
+                    interval_seconds=interval,
+                    expected_lag_seconds=float(item.get("expected_lag_seconds") or 0),
+                    context=item,
+                )
+                counts = apply_ops_actions(
+                    self.alerts,
+                    actions,
+                    state_updates={sid: self.ops.state_payload(sid)},
+                )
+                stats["ops_actions"] += sum(counts.values())
+                stats["silence_checks"] += 1
+            except Exception as exc:
+                self.ops.restore(sid, state_before)
+                stats["silence_errors"] += 1
+                stats["errors"] += 1
+                print(f"WARN: silence monitor failed for {sid}: {type(exc).__name__}: {exc}")
+                continue
 
-        stats["bus"] = self.bus.stats()
-        stats["open_alerts"] = len(self.alerts.open_alerts(50))
-        stats["monitored_series"] = len(self._catalog)
+        try:
+            stats["bus"] = self.bus.stats()
+        except Exception as exc:
+            stats["bus"] = {"pending": -1, "total": -1, "processed": -1}
+            stats["errors"] += 1
+            print(f"WARN: Core bus statistics unavailable: {exc}")
+        stats["open_alerts"] = len(self.alerts.open_alerts(5000))
         # Back-compat key used by older CLI printers
         stats["anomalies"] = int(stats.get("baseline_anomalies") or 0) + int(stats.get("ops_actions") or 0)
         return stats
 
     def run_loop(self) -> None:
         while True:
-            self.run_once()
-            time.sleep(self.poll_seconds)
+            started = time.monotonic()
+            try:
+                stats = self.run_once()
+                bus = stats.get("bus") or {}
+                print(
+                    "CORE CYCLE | "
+                    f"fetched={stats.get('fetched', 0)} "
+                    f"processed={stats.get('processed', 0)} "
+                    f"ops_actions={stats.get('ops_actions', 0)} "
+                    f"baseline_anom={stats.get('baseline_anomalies', 0)} "
+                    f"baseline_errors={stats.get('baseline_errors', 0)} "
+                    f"pending={bus.get('pending', '?')} "
+                    f"open_alerts={stats.get('open_alerts', 0)} "
+                    f"series={stats.get('monitored_series', 0)} "
+                    f"errors={stats.get('errors', 0)}"
+                )
+            except KeyboardInterrupt:
+                print("\\nCore loop stopped.")
+                return
+            except Exception as exc:
+                # An unexpected cycle-level exception must not kill the long-running process.
+                print(f"CORE CYCLE ERROR: {type(exc).__name__}: {exc}")
+            elapsed = time.monotonic() - started
+            time.sleep(max(0.5, self.poll_seconds - elapsed))
