@@ -198,6 +198,51 @@ def test_alert_updates_title_escalation_history_and_monitor_state_are_persisted_
     assert store.alert_history(10)[0]["event_type"] == "RESOLVED"
 
 
+def test_per_series_rule_overrides_replace_global_thresholds_and_escalation():
+    monitor = _monitor(series_overrides={
+        "CUSTOM": {
+            "point_change": {
+                "high_pct": 30.0,
+                "low_pct": -30.0,
+                "warn_after_hits": 1,
+                "critical_after_hits": 2,
+            },
+            "missing_data": {
+                "warn_after_missed_slots": 2,
+                "critical_after_missed_slots": 3,
+            },
+        }
+    })
+    start = 1_800_000_000_000
+    monitor.on_point("CUSTOM", start, 100, interval_seconds=120)
+
+    # Global threshold is 20%; this series overrides it to 30%.
+    assert monitor.on_point("CUSTOM", start + 120_000, 125, interval_seconds=120) == []
+    warning = monitor.on_point("CUSTOM", start + 240_000, 166, interval_seconds=120)
+    alert = next(item for item in warning if item["action"] == "open")
+    assert alert["severity"] == "warning"
+    assert alert["detail"]["high_pct"] == 30.0
+
+    # Series-specific missing-data thresholds are evaluated after 300 s
+    # of expected upstream lag has already been subtracted.
+    assert not [
+        item for item in monitor.evaluate_silence(
+            "CUSTOM", start, now_ms=start + 420_000,
+            interval_seconds=120, expected_lag_seconds=300,
+        ) if item["action"] == "open"
+    ]
+    at_two_slots = monitor.evaluate_silence(
+        "CUSTOM", start, now_ms=start + 540_000,
+        interval_seconds=120, expected_lag_seconds=300,
+    )
+    assert next(item for item in at_two_slots if item["action"] == "open")["severity"] == "warning"
+    at_three_slots = monitor.evaluate_silence(
+        "CUSTOM", start, now_ms=start + 660_000,
+        interval_seconds=120, expected_lag_seconds=300,
+    )
+    assert next(item for item in at_three_slots if item["action"] == "open")["severity"] == "critical"
+
+
 def test_monitored_catalog_discovers_enabled_axes_and_uses_series_lag_metadata(monkeypatch):
     from core import worker
 
