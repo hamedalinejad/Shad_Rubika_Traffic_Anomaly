@@ -351,6 +351,14 @@ export default function CollectorStatusPage() {
                   action: "Check that Core is running and the configured alert database can be read.",
                   evidence: "Core alert feed unverified",
                 }
+              : (data.core_alerts?.open_count ?? 0) > 0
+                ? {
+                    level: "warning",
+                    title: `${data.core_alerts?.open_count ?? 0} open Core alert(s) need review`,
+                    detail: data.core_alerts?.alerts?.[0]?.title || "Core reports open alerts that are not critical but still require follow-up.",
+                    action: "Review the active alert list and confirm the relevant source panels have recovered before closing incidents.",
+                    evidence: `${data.core_alerts?.critical_count ?? 0} critical · ${data.core_alerts?.open_count ?? 0} total open`,
+                  }
               : attentionSeries.length > 0
                 ? {
                     level: "warning",
