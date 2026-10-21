@@ -250,8 +250,20 @@ class OpsMonitor:
                 st.change_streak = 1
 
             warn_hits = max(1, int(change_cfg.get("warn_after_hits", 1)))
-            critical_hits = max(warn_hits, int(change_cfg.get("critical_after_hits", 2)))
-            severity = "critical" if st.change_streak >= critical_hits else "warning" if st.change_streak >= warn_hits else None
+            critical_hits = max(warn_hits, int(change_cfg.get("critical_after_hits", 1)))
+            # Immediate critical when magnitude reaches critical_pct (default = high_pct),
+            # otherwise escalate by consecutive hits.
+            critical_pct = abs(_finite_float(
+                change_cfg.get("critical_pct", change_cfg.get("high_pct", 20.0)),
+                20.0,
+            ))
+            magnitude = abs(pct) if pct is not None else (critical_pct if zero_transition else 0.0)
+            if st.change_streak >= critical_hits or magnitude >= critical_pct:
+                severity = "critical"
+            elif st.change_streak >= warn_hits:
+                severity = "warning"
+            else:
+                severity = None
             if severity:
                 current_high = _finite_float(change_cfg.get("high_pct", 20.0), 20.0)
                 current_low = _finite_float(change_cfg.get("low_pct", -20.0), -20.0)
