@@ -41,17 +41,22 @@ def _monitored_catalog(core_cfg: dict[str, Any]) -> list[dict[str, Any]]:
     default_lag = max(0.0, float(ops.get("expected_lag_seconds", 300) or 0))
     auto = bool(ops.get("auto_discover_collector_series", True))
     catalog: dict[str, dict[str, Any]] = {}
+    series_overrides = ops.get("series_overrides") or {}
     if auto:
         for item in _load_collector_series():
             sid = str(item.get("series_id") or "").strip()
             if not sid:
                 continue
             schedule = item.get("schedule") if isinstance(item.get("schedule"), dict) else {}
+            override = series_overrides.get(sid) if isinstance(series_overrides, dict) else {}
+            override = override if isinstance(override, dict) else {}
+            interval = override.get("interval_seconds", schedule.get("slot_seconds") or default_interval)
+            expected_lag = override.get("expected_lag_seconds", schedule.get("expected_lag_seconds", default_lag))
             catalog[sid] = {
                 "series_id": sid,
                 "bus_table": str(item.get("bus_table") or bus_cfg.get("table") or "points"),
-                "interval_seconds": max(30, int(schedule.get("slot_seconds") or default_interval)),
-                "expected_lag_seconds": max(0.0, float(schedule.get("expected_lag_seconds", default_lag) or 0)),
+                "interval_seconds": max(30, int(interval or default_interval)),
+                "expected_lag_seconds": max(0.0, float(expected_lag or 0)),
                 "panel_title": str(item.get("panel_title") or item.get("axis_name") or sid),
                 "axis_name": str(item.get("axis_name") or ""),
                 "panel_id": item.get("panel_id"),
@@ -77,11 +82,15 @@ def _monitored_catalog(core_cfg: dict[str, Any]) -> list[dict[str, Any]]:
                 if sc.get(key) is not None:
                     catalog[sid][key] = sc[key]
             continue
+        override = series_overrides.get(sid) if isinstance(series_overrides, dict) else {}
+        override = override if isinstance(override, dict) else {}
+        interval = override.get("interval_seconds", sc.get("interval_seconds") or default_interval)
+        expected_lag = override.get("expected_lag_seconds", sc.get("expected_lag_seconds", default_lag))
         catalog[sid] = {
             "series_id": sid,
             "bus_table": str(sc.get("bus_table") or bus_cfg.get("table") or "points"),
-            "interval_seconds": max(30, int(sc.get("interval_seconds") or default_interval)),
-            "expected_lag_seconds": max(0.0, float(sc.get("expected_lag_seconds", default_lag) or 0)),
+            "interval_seconds": max(30, int(interval or default_interval)),
+            "expected_lag_seconds": max(0.0, float(expected_lag or 0)),
             "panel_title": str(sc.get("panel_title") or sc.get("axis_name") or sid),
             "axis_name": str(sc.get("axis_name") or ""),
             "panel_id": sc.get("panel_id"),
