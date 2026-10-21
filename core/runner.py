@@ -30,29 +30,56 @@ def _print_stats(stats: dict, *, prefix: str = "") -> None:
 def cmd_status() -> None:
     cfg = load_core_config()
     w = CoreWorker(cfg)
-    bus = w.bus.stats()
-    print("=" * 56)
-    print("CORE STATUS")
-    print("=" * 56)
-    print(f"  Config     : v{cfg.get('version')}")
-    print(f"  Bus        : {resolve_path((cfg.get('bus') or {}).get('sqlite_path', ''))}")
-    print(f"  Bus total  : {bus['total']}  pending={bus['pending']}  done={bus['processed']}")
-    print(f"  Baseline   : {resolve_path((cfg.get('baseline') or {}).get('path', ''))}")
-    print(f"  Detections : {resolve_path((cfg.get('stores') or {}).get('detections_sqlite', ''))}")
-    print(f"  Alerts     : {resolve_path((cfg.get('stores') or {}).get('alerts_sqlite', ''))}")
-    print(f"  Monitored  : {len(w._catalog)} series (ops auto-discover)")
-    open_a = w.alerts.open_alerts(10)
-    print(f"  Open alerts: {len(open_a)}")
-    for a in open_a[:5]:
-        print(f"    - [{a.get('severity')}] {a.get('title')}  last={a.get('last_seen_utc')}")
-    series = cfg.get("series") or {}
-    if series:
-        print("  Baseline-configured series:")
-        for sid, sc in series.items():
-            en = "ON" if sc.get("enabled", True) else "OFF"
-            print(f"    [{en}] {sid}")
-    print("=" * 56)
+    tables = w._tables()
+    aggregate = {"total": 0, "pending": 0, "processed": 0}
+    for table in tables:
+        stats = w.bus.stats(table)
+        for key in aggregate:
+            aggregate[key] += int(stats.get(key, 0))
+    open_rows = w.alerts.open_alerts(5000)
+    critical = sum(1 for row in open_rows if str(row.get("severity") or "").lower() == "critical")
+    warning = sum(1 for row in open_rows if str(row.get("severity") or "").lower() == "warning")
+    ops_cfg = cfg.get("ops_monitor") or {}
+    change = ops_cfg.get("point_change") or {}
+    missing = ops_cfg.get("missing_data") or {}
 
+    print("=" * 76)
+    print("CORE · ALL-SERIES OPERATIONS MONITOR")
+    print("=" * 76)
+    print(f"  Config              : v{cfg.get('version')}")
+    print(f"  Collector tables    : {len(tables)}")
+    print(f"  Bus total/pending   : {aggregate['total']:,} / {aggregate['pending']:,}")
+    print(f"  Bus processed       : {aggregate['processed']:,}")
+    print(f"  Monitored series    : {len(w._catalog)}")
+    print(f"  Operations monitor  : {'ON' if ops_cfg.get('enabled', True) else 'OFF'}")
+    print("  Point-change rule   : " + f"+{change.get('high_pct', 20)}% / {change.get('low_pct', -20)}% · warn={change.get('warn_after_hits', 1)} hit · critical={change.get('critical_after_hits', 2)} consecutive hits")
+    print("  Missing-data rule   : " + f"warn={missing.get('warn_after_missed_slots', 1)} slot · critical={missing.get('critical_after_missed_slots', 2)} slots · default source lag={ops_cfg.get('expected_lag_seconds', 300)}s")
+    print(f"  Baseline detector   : {'ON' if (cfg.get('baseline_detect') or {}).get('enabled', True) else 'OFF'} (supplemental)")
+    print(f"  Alerts open         : {len(open_rows)} · critical={critical} · warning={warning}")
+    print(f"  Alert store         : {resolve_path((cfg.get('stores') or {}).get('alerts_sqlite', 'data/core/alerts.sqlite'))}")
+    print(f"  Detection store     : {resolve_path((cfg.get('stores') or {}).get('detections_sqlite', 'data/core/detections.sqlite'))}")
+    if open_rows:
+        print("-" * 76)
+        print("  MOST RECENT OPEN ALERTS")
+        for row in open_rows[:8]:
+            try:
+                detail = json.loads(row.get("detail_json") or "{}")
+            except (TypeError, json.JSONDecodeError):
+                detail = {}
+            detail = detail if isinstance(detail, dict) else {}
+            print(f"  [{str(row.get('severity') or 'unknown').upper():8}] {row.get('title') or row.get('series_id')}")
+            evidence = []
+            if detail.get("percent_change") is not None:
+                evidence.append(f"change={detail['percent_change']:+.1f}%")
+            if detail.get("missed_slots") is not None:
+                evidence.append(f"missed_slots={detail['missed_slots']}")
+            if detail.get("expected_lag_seconds") is not None:
+                evidence.append(f"expected_lag={detail['expected_lag_seconds']}s")
+            if detail.get("previous_value") is not None or detail.get("value") is not None:
+                evidence.append(f"value={detail.get('previous_value', '—')}→{detail.get('value', '—')}")
+            if evidence:
+                print("             " + " · ".join(evidence))
+    print("=" * 76)
 
 def _load_baseline_soft(w: CoreWorker) -> None:
     """Any baseline-file issue must not disable primary operational monitoring."""
