@@ -38,6 +38,22 @@ def _number(
     return number
 
 
+def _integer(
+    value: Any,
+    label: str,
+    errors: list[str],
+    *,
+    minimum: int = 1,
+) -> int | None:
+    number = _number(value, label, errors, minimum=minimum)
+    if number is None:
+        return None
+    if not number.is_integer():
+        errors.append(f"{label} must be an integer")
+        return None
+    return int(number)
+
+
 def _validate_rule(
     rule: Any,
     label: str,
@@ -65,16 +81,16 @@ def _validate_rule(
             _number(rule["max_comparison_gap_slots"], f"{label}.max_comparison_gap_slots", errors, minimum=1)
         warn = rule.get("warn_after_hits", 1)
         critical = rule.get("critical_after_hits", warn)
-        warn_n = _number(warn, f"{label}.warn_after_hits", errors, minimum=1)
-        critical_n = _number(critical, f"{label}.critical_after_hits", errors, minimum=1)
+        warn_n = _integer(warn, f"{label}.warn_after_hits", errors, minimum=1)
+        critical_n = _integer(critical, f"{label}.critical_after_hits", errors, minimum=1)
         if warn_n is not None and critical_n is not None and critical_n < warn_n:
             errors.append(f"{label}.critical_after_hits must be >= warn_after_hits")
     elif label.endswith("missing_data"):
-        warn_n = _number(
+        warn_n = _integer(
             rule.get("warn_after_missed_slots", 2),
             f"{label}.warn_after_missed_slots", errors, minimum=1,
         )
-        critical_n = _number(
+        critical_n = _integer(
             rule.get("critical_after_missed_slots", warn_n or 3),
             f"{label}.critical_after_missed_slots", errors, minimum=1,
         )
@@ -91,8 +107,8 @@ def _validate_rule(
             elif key.startswith("never_seen") and default <= 0:
                 errors.append(f"{label}.{key} must be > 0")
     elif label.endswith("flatline"):
-        warn_n = _number(rule.get("warn_after_hits", 5), f"{label}.warn_after_hits", errors, minimum=1)
-        critical_n = _number(rule.get("critical_after_hits", 10), f"{label}.critical_after_hits", errors, minimum=1)
+        warn_n = _integer(rule.get("warn_after_hits", 5), f"{label}.warn_after_hits", errors, minimum=1)
+        critical_n = _integer(rule.get("critical_after_hits", 10), f"{label}.critical_after_hits", errors, minimum=1)
         if warn_n is not None and critical_n is not None and critical_n < warn_n:
             errors.append(f"{label}.critical_after_hits must be >= warn_after_hits")
 
@@ -118,15 +134,15 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
 
     worker = cfg.get("worker") or {}
     if "batch_size" in worker:
-        _number(worker["batch_size"], "worker.batch_size", errors, minimum=1)
+        _integer(worker["batch_size"], "worker.batch_size", errors, minimum=1)
     if "poll_seconds" in worker:
         _number(worker["poll_seconds"], "worker.poll_seconds", errors, strictly_positive=True)
     if "max_processing_attempts" in worker:
-        _number(worker["max_processing_attempts"], "worker.max_processing_attempts", errors, minimum=1)
+        _integer(worker["max_processing_attempts"], "worker.max_processing_attempts", errors, minimum=1)
 
     time_cfg = cfg.get("time") or {}
     if "slot_minutes" in time_cfg:
-        _number(time_cfg["slot_minutes"], "time.slot_minutes", errors, strictly_positive=True)
+        _integer(time_cfg["slot_minutes"], "time.slot_minutes", errors, minimum=1)
 
     ops = cfg.get("ops_monitor") or {}
     if "enabled" in ops and not isinstance(ops["enabled"], bool):
@@ -166,7 +182,7 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
             if "enabled" in item and not isinstance(item["enabled"], bool):
                 errors.append(f"series[{series_id!r}].enabled must be boolean")
             if "interval_seconds" in item:
-                _number(item["interval_seconds"], f"series[{series_id!r}].interval_seconds", errors, minimum=30)
+                _integer(item["interval_seconds"], f"series[{series_id!r}].interval_seconds", errors, minimum=30)
             if "expected_lag_seconds" in item:
                 _number(item["expected_lag_seconds"], f"series[{series_id!r}].expected_lag_seconds", errors, minimum=0)
 
