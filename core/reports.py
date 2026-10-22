@@ -35,7 +35,37 @@ def _utc_now_iso() -> str:
 
 
 def _stamp() -> str:
-    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    # One durable snapshot per hour, not per worker polling cycle.
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H")
+
+
+def _prune_snapshots(out_dir: Path, retention_days: int = 7) -> int:
+    """Remove timestamped snapshots outside retention; never delete latest pointers."""
+    from datetime import timedelta
+
+    cutoff = datetime.now(timezone.utc) - timedelta(days=max(1, int(retention_days)))
+    removed = 0
+    for pattern, prefix in (("alerts_*.json", "alerts_"), ("summary_*.json", "summary_")):
+        for path in out_dir.glob(pattern):
+            if path.stem.endswith("_latest"):
+                continue
+            stamp = path.stem[len(prefix):]
+            snapshot_dt = None
+            for fmt in ("%Y%m%dT%H%M%SZ", "%Y%m%dT%H"):
+                try:
+                    snapshot_dt = datetime.strptime(stamp, fmt).replace(tzinfo=timezone.utc)
+                    break
+                except ValueError:
+                    continue
+            if snapshot_dt is not None and snapshot_dt < cutoff:
+                try:
+                    path.unlink()
+                    removed += 1
+                except OSError:
+                    # Snapshot pruning is housekeeping; a locked file must not
+                    # interrupt alert processing or the cycle report.
+                    pass
+    return removed
 
 
 def _reports_dir(cfg: dict[str, Any]) -> Path:
@@ -140,8 +170,8 @@ def write_core_cycle_report(
         or str(a.get("direction") or "") in {"SPIKE_UP", "SPIKE_DOWN", "MISSING"}
     ]
 
-    # 1) Append recent history into CSV ledger (dedupe by alert_history id via last watermark)
-    history = _history_rows(alerts_db, limit=300)
+    # 1) Append history into the CSV ledger in bounded pages. The watermark
+    # advances only through rows actually observed in this page.
     watermark_path = out_dir / ".ledger_watermark"
     last_id = 0
     if watermark_path.is_file():
@@ -157,6 +187,8 @@ def write_core_cycle_report(
         try:
             with sqlite3.connect(str(alerts_db), timeout=30) as conn:
                 conn.row_factory = sqlite3.Row
+                stores_cfg = cfg.get("stores") or {}
+                ledger_batch_size = max(1, min(int(stores_cfg.get("ledger_batch_size", 5000)), 50000))
                 rows = conn.execute(
                     """
                     SELECT id, alert_id, fingerprint, series_id, direction, event_type,
@@ -164,10 +196,14 @@ def write_core_cycle_report(
                     FROM alert_history
                     WHERE id > ?
                     ORDER BY id ASC
+                    LIMIT ?
                     """,
-                    (last_id,),
+                    (last_id, ledger_batch_size),
                 ).fetchall()
             for row in rows:
+                # Advance over intentionally excluded series too, otherwise a
+                # WAF-only tail can cause repeated rescans on every Core cycle.
+                max_id = max(max_id, int(row["id"]))
                 if "WAF_POLICY" in str(row["series_id"] or "").upper():
                     continue
                 detail = {}
@@ -226,6 +262,9 @@ def write_core_cycle_report(
 
     # 4) Secondary JSON snapshots (not the only store)
     stamp = _stamp()
+    alerts_snapshot_path = out_dir / f"alerts_{stamp}.json"
+    summary_snapshot_path = out_dir / f"summary_{stamp}.json"
+    is_new_hour = not alerts_snapshot_path.exists() or not summary_snapshot_path.exists()
     alerts_payload = {
         "kind": "core_alerts_only",
         "generated_at_utc": _utc_now_iso(),
@@ -241,7 +280,7 @@ def write_core_cycle_report(
     (out_dir / "alerts_latest.json").write_text(
         json.dumps(alerts_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
-    (out_dir / f"alerts_{stamp}.json").write_text(
+    alerts_snapshot_path.write_text(
         json.dumps(alerts_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
 
@@ -270,7 +309,11 @@ def write_core_cycle_report(
     (out_dir / "summary_latest.json").write_text(
         json.dumps(summary_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
-    (out_dir / f"summary_{stamp}.json").write_text(
+    summary_snapshot_path.write_text(
         json.dumps(summary_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
+
+    if is_new_hour:
+        retention_days = max(1, int((cfg.get("stores") or {}).get("snapshot_retention_days", 7)))
+        _prune_snapshots(out_dir, retention_days=retention_days)
     return crit_csv if critical else open_csv
