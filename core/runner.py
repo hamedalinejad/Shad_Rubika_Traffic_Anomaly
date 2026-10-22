@@ -212,9 +212,11 @@ def cmd_status() -> None:
     w = CoreWorker(cfg)
     tables = w._tables()
     aggregate = w.bus.stats_many(tables)
-    open_rows = w.alerts.open_alerts(5000)
-    critical = sum(1 for row in open_rows if str(row.get("severity") or "").lower() == "critical")
-    warning = sum(1 for row in open_rows if str(row.get("severity") or "").lower() == "warning")
+    alert_counts = w.alerts.alert_counts()
+    # CLI output is intentionally bounded; exact counts come from SQL aggregation.
+    open_rows = w.alerts.open_alerts(200)
+    critical = alert_counts["critical"]
+    warning = alert_counts["warning"]
     ops_cfg = cfg.get("ops_monitor") or {}
     change = ops_cfg.get("point_change") or {}
     missing = ops_cfg.get("missing_data") or {}
@@ -227,7 +229,7 @@ def cmd_status() -> None:
             f"ops={'ON' if ops_cfg.get('enabled', True) else 'OFF'} · "
             f"point-change +{change.get('high_pct', 20)}%/{change.get('low_pct', -20)}% · "
             f"missing warn={missing.get('warn_after_missed_slots', 2)} crit={missing.get('critical_after_missed_slots', 3)}\n"
-            f"[bold red]critical={critical}[/]  [bold yellow]warning={warning}[/]  open={len(open_rows)}",
+            f"[bold red]critical={critical}[/]  [bold yellow]warning={warning}[/]  open={alert_counts['open']} (showing up to {len(open_rows)})",
             border_style="cyan",
         ))
     else:
@@ -240,7 +242,8 @@ def cmd_status() -> None:
         print(f"  Bus processed       : {aggregate['processed']:,}")
         print(f"  Monitored series    : {len(w._catalog)}")
         print(f"  Operations monitor  : {'ON' if ops_cfg.get('enabled', True) else 'OFF'}")
-        print(f"  Open alerts         : {len(open_rows)}  (critical={critical} warning={warning})")
+        print(f"  Open alerts         : {alert_counts['open']}  (critical={critical} warning={warning})")
+        print(f"  Displayed alerts    : {len(open_rows)} (most recent, capped at 200)")
         print("=" * 76)
 
     if open_rows:
@@ -296,7 +299,9 @@ def cmd_loop() -> None:
                 time.sleep(max(0.5, w.poll_seconds - elapsed))
                 continue
 
-            open_rows = w.alerts.open_alerts(5000)
+            # Keep terminal-loop payload bounded even if the active alert set grows
+            # into thousands. Counts remain exact from the worker's aggregate query.
+            open_rows = w.alerts.open_alerts(200)
             open_n = int(stats.get("open_alerts", len(open_rows)))
             crit_n = int(stats.get("open_critical", sum(
                 1 for r in open_rows if str(r.get("severity") or "").lower() == "critical"
@@ -312,7 +317,9 @@ def cmd_loop() -> None:
             )
             _write_status_line(status)
 
-            fp = _fingerprint_open(open_rows)
+            # Include total counts because rows outside the visible 200 may change
+            # while the first page remains the same.
+            fp = (open_n, crit_n, warn_n, tuple(_fingerprint_open(open_rows)))
             if fp != last_fp:
                 _end_status_line()
                 if open_rows:
