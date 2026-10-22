@@ -258,7 +258,15 @@ class OpsMonitor:
                 20.0,
             ))
             magnitude = abs(pct) if pct is not None else (critical_pct if zero_transition else 0.0)
-            if st.change_streak >= critical_hits or magnitude >= critical_pct:
+            # Magnitude escalation is opt-in. Falling back to high_pct here
+            # made every first threshold crossing immediately CRITICAL, bypassing
+            # warn_after_hits / critical_after_hits and creating noisy paging.
+            configured_critical_pct = change_cfg.get("critical_pct")
+            magnitude_is_critical = (
+                configured_critical_pct is not None
+                and magnitude >= abs(_finite_float(configured_critical_pct, critical_pct))
+            )
+            if st.change_streak >= critical_hits or magnitude_is_critical:
                 severity = "critical"
             elif st.change_streak >= warn_hits:
                 severity = "warning"
@@ -408,6 +416,7 @@ class OpsMonitor:
             raw_age_ms = max(0, now - reference_ts)
 
         effective_age_ms = max(0, raw_age_ms - expected_lag_ms)
+        previous_missing_streak = int(st.missing_streak)
         missed = effective_age_ms // interval_ms
         st.missing_streak = int(missed)
 
@@ -454,7 +463,11 @@ class OpsMonitor:
                 "series_id": series_id,
                 "detail": {
                     "rule": "missing_data",
-                    "reason": "within_lag_budget",
+                    "reason": (
+                        "recovered_within_threshold"
+                        if previous_missing_streak > 0
+                        else "within_lag_budget"
+                    ),
                     "missed_slots": int(missed),
                     "raw_age_seconds": round(raw_age_ms / 1000.0, 1),
                     "effective_age_seconds": round(effective_age_ms / 1000.0, 1),
