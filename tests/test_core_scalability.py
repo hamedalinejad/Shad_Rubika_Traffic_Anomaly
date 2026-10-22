@@ -350,6 +350,11 @@ def test_worker_commits_all_point_alerts_and_states_once_per_cycle(tmp_path, mon
 
     assert stats["processed"] == 3
     assert stats["bus"]["pending"] == 0
+    assert stats["processing_seconds"] >= 0
+    assert stats["throughput_points_per_second"] >= 0
+    assert stats["batch_capacity_utilization"] == 0.3
+    assert stats["batch_full"] is False
+    assert stats["cycle_seconds"] >= stats["processing_seconds"]
     assert len(calls) == 1
     alert = core.alerts.open_alerts(10)[0]
     assert alert["series_id"] == "S"
