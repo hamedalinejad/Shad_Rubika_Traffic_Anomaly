@@ -211,11 +211,7 @@ def cmd_status() -> None:
     cfg = load_core_config()
     w = CoreWorker(cfg)
     tables = w._tables()
-    aggregate = {"total": 0, "pending": 0, "processed": 0}
-    for table in tables:
-        stats = w.bus.stats(table)
-        for key in aggregate:
-            aggregate[key] += int(stats.get(key, 0))
+    aggregate = w.bus.stats_many(tables)
     open_rows = w.alerts.open_alerts(5000)
     critical = sum(1 for row in open_rows if str(row.get("severity") or "").lower() == "critical")
     warning = sum(1 for row in open_rows if str(row.get("severity") or "").lower() == "warning")
@@ -230,7 +226,7 @@ def cmd_status() -> None:
             f"bus total={aggregate['total']:,} pending={aggregate['pending']:,} processed={aggregate['processed']:,}\n"
             f"ops={'ON' if ops_cfg.get('enabled', True) else 'OFF'} · "
             f"point-change +{change.get('high_pct', 20)}%/{change.get('low_pct', -20)}% · "
-            f"missing warn={missing.get('warn_after_missed_slots', 1)} crit={missing.get('critical_after_missed_slots', 2)}\n"
+            f"missing warn={missing.get('warn_after_missed_slots', 2)} crit={missing.get('critical_after_missed_slots', 3)}\n"
             f"[bold red]critical={critical}[/]  [bold yellow]warning={warning}[/]  open={len(open_rows)}",
             border_style="cyan",
         ))
