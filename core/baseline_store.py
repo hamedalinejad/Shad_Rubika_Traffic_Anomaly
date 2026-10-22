@@ -111,6 +111,13 @@ class BaselineStore:
 
     def reload_if_changed(self) -> bool:
         """Reload when the preferred baseline file changes; keep last-good data on failure."""
+        if (
+            self._last_load_error is not None
+            and self._last_load_error_at is not None
+            and time.monotonic() - self._last_load_error_at < self.failed_load_retry_seconds
+        ):
+            return False
+
         if self._df is None:
             preferred_exists = self.parquet_path.is_file() or bool(
                 self.csv_fallback and self.csv_fallback.is_file()
