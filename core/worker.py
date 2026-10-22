@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 import time
+import uuid
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from core.baseline_store import BaselineStore
 from core.bus_consumer import BusConsumer
@@ -154,7 +158,75 @@ class CoreWorker:
             tables = [self.bus.table]
         return tables
 
+    @staticmethod
+    def _pid_is_alive(pid: int) -> bool:
+        if pid <= 0:
+            return False
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except OSError as exc:
+            return exc.errno != errno.ESRCH
+
+    @contextmanager
+    def _exclusive_cycle_lock(self) -> Iterator[None]:
+        """Allow one Core writer per alerts database, across processes and OSes."""
+        lock_path = self.alerts.db_path.with_name(self.alerts.db_path.name + ".cycle.lock")
+        token = f"{os.getpid()}\\t{uuid.uuid4().hex}\\t{time.time():.6f}\\n"
+        fd: int | None = None
+
+        for _attempt in range(2):
+            try:
+                fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                break
+            except FileExistsError:
+                try:
+                    existing = lock_path.read_text(encoding="utf-8")
+                    owner_pid = int(existing.split("\\t", 1)[0])
+                except (OSError, ValueError, IndexError) as exc:
+                    raise RuntimeError(
+                        f"Core cycle lock is unreadable at {lock_path}; "
+                        "inspect the file and remove it only after confirming no Core process is running"
+                    ) from exc
+
+                if self._pid_is_alive(owner_pid):
+                    raise RuntimeError(
+                        f"Another Core cycle is already active (PID {owner_pid}; lock {lock_path}). "
+                        "Run only one Core writer against a given alerts database."
+                    )
+
+                # Remove only the exact stale lock we inspected; never knowingly
+                # unlink a newer owner's lock after a concurrent restart.
+                try:
+                    if lock_path.read_text(encoding="utf-8") == existing:
+                        lock_path.unlink()
+                except FileNotFoundError:
+                    pass
+        if fd is None:
+            raise RuntimeError(f"Could not acquire Core cycle lock: {lock_path}")
+
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(token)
+                handle.flush()
+                os.fsync(handle.fileno())
+            yield
+        finally:
+            try:
+                if lock_path.read_text(encoding="utf-8") == token:
+                    lock_path.unlink()
+            except FileNotFoundError:
+                pass
+
     def run_once(self) -> dict[str, Any]:
+        with self._exclusive_cycle_lock():
+            return self._run_once_unlocked()
+
+    def _run_once_unlocked(self) -> dict[str, Any]:
         catalog_error: Exception | None = None
         try:
             # Collector config is refreshed each cycle, but an invalid transient
