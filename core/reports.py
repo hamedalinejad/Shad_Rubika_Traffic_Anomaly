@@ -131,6 +131,69 @@ def _write_csv_snapshot(
                 pass
 
 
+def _write_open_alert_csv_snapshots(
+    alerts: Any,
+    open_path: Path,
+    critical_path: Path,
+    fieldnames: list[str],
+    *,
+    batch_size: int = 1000,
+) -> tuple[int, int]:
+    """Stream the full OPEN set into atomically replaced CSV snapshots."""
+    open_path.parent.mkdir(parents=True, exist_ok=True)
+    critical_path.parent.mkdir(parents=True, exist_ok=True)
+    open_tmp: Path | None = None
+    critical_tmp: Path | None = None
+    open_count = critical_count = 0
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", newline="",
+            prefix=f".{open_path.name}.", suffix=".tmp",
+            dir=open_path.parent, delete=False,
+        ) as open_handle, tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", newline="",
+            prefix=f".{critical_path.name}.", suffix=".tmp",
+            dir=critical_path.parent, delete=False,
+        ) as critical_handle:
+            open_tmp = Path(open_handle.name)
+            critical_tmp = Path(critical_handle.name)
+            open_writer = csv.DictWriter(open_handle, fieldnames=fieldnames, extrasaction="ignore")
+            critical_writer = csv.DictWriter(critical_handle, fieldnames=fieldnames, extrasaction="ignore")
+            open_writer.writeheader()
+            critical_writer.writeheader()
+
+            iterator = alerts.iter_open_alerts(batch_size) if hasattr(alerts, "iter_open_alerts") else alerts.open_alerts(10000)
+            for alert in iterator:
+                if "WAF_POLICY" in str(alert.get("series_id") or "").upper():
+                    continue
+                row = {key: alert.get(key, "") for key in fieldnames}
+                open_writer.writerow(row)
+                open_count += 1
+                direction = str(alert.get("direction") or "").upper()
+                severity = str(alert.get("severity") or "").lower()
+                if severity == "critical" or direction in {"SPIKE_UP", "SPIKE_DOWN", "MISSING"}:
+                    critical_writer.writerow(row)
+                    critical_count += 1
+
+            for handle in (open_handle, critical_handle):
+                handle.flush()
+                os.fsync(handle.fileno())
+
+        # Only publish after both complete snapshots are fully written.
+        os.replace(open_tmp, open_path)
+        open_tmp = None
+        os.replace(critical_tmp, critical_path)
+        critical_tmp = None
+        return open_count, critical_count
+    finally:
+        for temp_path in (open_tmp, critical_tmp):
+            if temp_path is not None and temp_path.exists():
+                try:
+                    temp_path.unlink()
+                except OSError:
+                    pass
+
+
 def _reports_dir(cfg: dict[str, Any]) -> Path:
     stores = cfg.get("stores") or {}
     out = resolve_path(stores.get("reports_dir") or "data/reports/core")
@@ -257,11 +320,18 @@ def write_core_cycle_report(
         "title", "first_seen_utc", "last_seen_utc",
     ]
     open_csv = out_dir / "alerts_open.csv"
-    _write_csv_snapshot(open_csv, fields, open_alerts)
-
-    # 3) Significant signals (spikes / drops / outages), atomically published.
     crit_csv = out_dir / "alerts_critical.csv"
-    _write_csv_snapshot(crit_csv, fields, critical)
+    # Export every OPEN alert using a streaming cursor; only JSON detail arrays
+    # are intentionally capped at 500 records for dashboard responsiveness.
+    try:
+        exported_open_count, exported_critical_count = _write_open_alert_csv_snapshots(
+            alerts, open_csv, crit_csv, fields, batch_size=1000
+        )
+    except Exception as exc:
+        # Preserve previously complete CSVs if this cycle's export fails.
+        exported_open_count = -1
+        exported_critical_count = -1
+        print(f"WARN: Core alert CSV snapshot refresh failed: {type(exc).__name__}: {exc}")
 
     # 4) Secondary JSON snapshots (not the only store)
     stamp = _stamp()
@@ -297,7 +367,8 @@ def write_core_cycle_report(
         "ledger_csv": str(ledger_path),
         "open_csv": str(open_csv),
         "critical_csv": str(crit_csv),
-        "note": "SQLite alerts + alert_history is source of truth. CSV ledger is the durable append-only audit trail. Arrays are limited to 500 most recent open rows.",
+        "csv_export": {"open_alerts": exported_open_count, "critical_alerts": exported_critical_count},
+        "note": "SQLite alerts + alert_history is source of truth. CSV ledger is the durable append-only audit trail. CSV snapshots stream the full OPEN set; JSON arrays are limited to 500 most recent open rows.",
     }
     _atomic_write_text(
         out_dir / "alerts_latest.json",
