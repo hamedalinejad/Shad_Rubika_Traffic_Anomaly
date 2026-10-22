@@ -346,3 +346,46 @@ def test_worker_commits_all_point_alerts_and_states_once_per_cycle(tmp_path, mon
     assert alert["direction"] == "SPIKE_UP"
     assert alert["severity"] == "critical"
     assert core.alerts.load_ops_states()["S"]["last_value"] == 170.0
+
+
+def test_repository_core_config_passes_startup_validation():
+    from core.config import load_core_config
+
+    cfg = load_core_config()
+    assert cfg["worker"]["max_processing_attempts"] == 5
+    assert cfg["ops_monitor"]["point_change"]["critical_after_hits"] == 2
+
+
+def test_core_config_rejects_impossible_escalation_thresholds(tmp_path):
+    import json
+
+    from core.config import load_core_config
+
+    path = tmp_path / "core.json"
+    path.write_text(json.dumps({
+        "worker": {"batch_size": 10, "poll_seconds": 1},
+        "ops_monitor": {
+            "point_change": {
+                "enabled": True,
+                "warn_after_hits": 4,
+                "critical_after_hits": 2,
+            }
+        },
+    }), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="critical_after_hits must be >= warn_after_hits"):
+        load_core_config(path)
+
+
+def test_core_config_rejects_non_finite_and_non_positive_worker_values(tmp_path):
+    import json
+
+    from core.config import load_core_config
+
+    path = tmp_path / "core.json"
+    path.write_text(json.dumps({
+        "worker": {"batch_size": 0, "poll_seconds": float("nan")},
+    }), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Invalid Core configuration"):
+        load_core_config(path)
