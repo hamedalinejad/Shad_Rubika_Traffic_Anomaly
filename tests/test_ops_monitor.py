@@ -383,7 +383,15 @@ def test_healthy_silence_check_does_not_emit_redundant_resolve_action():
 
 
 def test_zero_to_nonzero_transition_warns_before_consecutive_hit_escalation():
-    monitor = _monitor()
+    monitor = _monitor(point_change={
+        "enabled": True,
+        "high_pct": 20.0,
+        "low_pct": -20.0,
+        "critical_pct": 60.0,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "max_comparison_gap_slots": 1.5,
+    })
     start = 1_800_000_000_000
 
     assert monitor.on_point("ZERO", start, 0.0, interval_seconds=120) == []
