@@ -1,30 +1,208 @@
-"""CLI for Core worker."""
+"""CLI for Core worker — single-line live status + clear alert panels."""
 
 from __future__ import annotations
 
 import json
+import shutil
 import sys
+import time
+from datetime import datetime, timezone
+from typing import Any
 
 from core.config import load_core_config, resolve_path
 from core.worker import CoreWorker
 
+try:
+    from rich.console import Console
+    from rich.table import Table
+    from rich.panel import Panel
+    from rich.text import Text
+    from rich import box
 
-def _print_stats(stats: dict, *, prefix: str = "") -> None:
-    bus = stats.get("bus") or {}
-    print(
-        f"{prefix}fetched={stats.get('fetched', 0)} "
-        f"processed={stats.get('processed', 0)} "
-        f"ops_actions={stats.get('ops_actions', 0)} "
-        f"baseline_anom={stats.get('baseline_anomalies', 0)} "
-        f"baseline_errors={stats.get('baseline_errors', 0)} "
-        f"pending={bus.get('pending', 0)} "
-        f"open={stats.get('open_alerts', 0)} "
-        f"critical={stats.get('open_critical', 0)} "
-        f"warning={stats.get('open_warning', 0)} "
-        f"series={stats.get('monitored_series', 0)} "
-        f"errors={stats.get('errors', 0)} "
-        f"silence_errors={stats.get('silence_errors', 0)}"
+    _RICH = Console(highlight=False, soft_wrap=False)
+except Exception:  # pragma: no cover
+    _RICH = None
+
+
+def _term_width() -> int:
+    try:
+        return max(80, shutil.get_terminal_size(fallback=(100, 24)).columns)
+    except Exception:
+        return 100
+
+
+def _utc_clock() -> str:
+    return datetime.now(timezone.utc).strftime("%H:%M:%S")
+
+
+def _alert_detail(row: dict) -> dict:
+    try:
+        value = row.get("detail_json") or "{}"
+        if isinstance(value, dict):
+            return value
+        parsed = json.loads(value)
+    except (TypeError, json.JSONDecodeError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _severity_rank(sev: str) -> int:
+    s = (sev or "").lower()
+    if s == "critical":
+        return 0
+    if s == "warning":
+        return 1
+    return 2
+
+
+def _sort_alerts(rows: list[dict]) -> list[dict]:
+    return sorted(
+        rows,
+        key=lambda r: (
+            _severity_rank(str(r.get("severity") or "")),
+            str(r.get("direction") or ""),
+            str(r.get("series_id") or ""),
+        ),
     )
+
+
+def _fingerprint_open(rows: list[dict]) -> tuple:
+    items = []
+    for r in rows:
+        items.append(
+            (
+                str(r.get("fingerprint") or r.get("series_id")),
+                str(r.get("direction") or ""),
+                str(r.get("severity") or ""),
+                str(r.get("title") or ""),
+            )
+        )
+    return tuple(sorted(items))
+
+
+def _write_status_line(text: str) -> None:
+    width = _term_width()
+    line = text.replace("\n", " ").replace("\r", " ")
+    if len(line) >= width:
+        line = line[: max(0, width - 2)] + "…"
+    else:
+        line = line.ljust(width - 1)
+    sys.stdout.write("\r" + line)
+    sys.stdout.flush()
+
+
+def _end_status_line() -> None:
+    sys.stdout.write("\n")
+    sys.stdout.flush()
+
+
+def _print_stats_line(stats: dict, *, prefix: str = "") -> str:
+    bus = stats.get("bus") or {}
+    return (
+        f"{prefix}"
+        f"fetched={stats.get('fetched', 0)} "
+        f"proc={stats.get('processed', 0)} "
+        f"ops={stats.get('ops_actions', 0)} "
+        f"pend={bus.get('pending', 0)} "
+        f"open={stats.get('open_alerts', 0)} "
+        f"crit={stats.get('open_critical', 0)} "
+        f"warn={stats.get('open_warning', 0)} "
+        f"series={stats.get('monitored_series', 0)} "
+        f"err={stats.get('errors', 0)}"
+    )
+
+
+def _render_alerts_panel(rows: list[dict], *, title: str | None = None) -> None:
+    rows = _sort_alerts(rows)
+    n = len(rows)
+    crit = sum(1 for r in rows if str(r.get("severity") or "").lower() == "critical")
+    warn = sum(1 for r in rows if str(r.get("severity") or "").lower() == "warning")
+    header = title or f"OPEN ALERTS  ·  total={n}  critical={crit}  warning={warn}"
+
+    if _RICH is not None:
+        table = Table(
+            title=header,
+            box=box.SIMPLE_HEAVY,
+            show_header=True,
+            header_style="bold",
+            expand=True,
+            pad_edge=False,
+        )
+        table.add_column("SEV", style="bold", width=9)
+        table.add_column("DIR", width=11)
+        table.add_column("SERIES", ratio=2, overflow="fold")
+        table.add_column("TITLE / EVIDENCE", ratio=4, overflow="fold")
+        table.add_column("LAST SEEN", width=20)
+
+        if not rows:
+            table.add_row("—", "—", "—", "No open alerts.", "—")
+        for row in rows:
+            detail = _alert_detail(row)
+            sev = str(row.get("severity") or "unknown").upper()
+            direction = str(row.get("direction") or "—")
+            series = str(row.get("series_id") or "—")
+            title_txt = str(row.get("title") or series)
+            evidence: list[str] = []
+            if detail.get("percent_change") is not None:
+                try:
+                    evidence.append(f"{float(detail['percent_change']):+.1f}%")
+                except (TypeError, ValueError):
+                    pass
+            if detail.get("previous_value") is not None or detail.get("value") is not None:
+                evidence.append(f"{detail.get('previous_value', '—')} → {detail.get('value', '—')}")
+            if detail.get("missed_slots") is not None:
+                evidence.append(f"missed={detail.get('missed_slots')}")
+            if detail.get("effective_age_seconds") is not None:
+                evidence.append(f"age={detail.get('effective_age_seconds')}s")
+            if detail.get("streak") is not None:
+                evidence.append(f"streak={detail.get('streak')}")
+            body = title_txt if not evidence else f"{title_txt}\n" + " · ".join(evidence)
+            sev_style = "bold red" if sev == "CRITICAL" else ("bold yellow" if sev == "WARNING" else "white")
+            table.add_row(
+                Text(sev, style=sev_style),
+                direction,
+                series,
+                body,
+                str(row.get("last_seen_utc") or "—"),
+            )
+        _RICH.print(table)
+        return
+
+    bar = "=" * min(92, _term_width())
+    print(bar)
+    print(header)
+    print(bar)
+    if not rows:
+        print("  (none)")
+        print(bar)
+        return
+    for row in rows:
+        detail = _alert_detail(row)
+        sev = str(row.get("severity") or "unknown").upper()
+        direction = str(row.get("direction") or "—")
+        series = str(row.get("series_id") or "—")
+        title_txt = str(row.get("title") or series)
+        print(f"  [{sev:8}]  {direction:11}  {series}")
+        print(f"            {title_txt}")
+        evidence = []
+        if detail.get("percent_change") is not None:
+            try:
+                evidence.append(f"change={float(detail['percent_change']):+.1f}%")
+            except (TypeError, ValueError):
+                pass
+        if detail.get("previous_value") is not None or detail.get("value") is not None:
+            evidence.append(f"value {detail.get('previous_value', '—')} → {detail.get('value', '—')}")
+        if detail.get("missed_slots") is not None:
+            evidence.append(f"missed_slots={detail.get('missed_slots')}")
+        if detail.get("effective_age_seconds") is not None:
+            evidence.append(f"effective_age={detail.get('effective_age_seconds')}s")
+        if detail.get("streak") is not None:
+            evidence.append(f"streak={detail.get('streak')}")
+        if evidence:
+            print("            " + " · ".join(evidence))
+        print(f"            first={row.get('first_seen_utc')}  last={row.get('last_seen_utc')}")
+        print("  " + "-" * 70)
+    print(bar)
 
 
 def cmd_status() -> None:
@@ -43,46 +221,35 @@ def cmd_status() -> None:
     change = ops_cfg.get("point_change") or {}
     missing = ops_cfg.get("missing_data") or {}
 
-    print("=" * 76)
-    print("CORE · ALL-SERIES OPERATIONS MONITOR")
-    print("=" * 76)
-    print(f"  Config              : v{cfg.get('version')}")
-    print(f"  Collector tables    : {len(tables)}")
-    print(f"  Bus total/pending   : {aggregate['total']:,} / {aggregate['pending']:,}")
-    print(f"  Bus processed       : {aggregate['processed']:,}")
-    print(f"  Monitored series    : {len(w._catalog)}")
-    print(f"  Operations monitor  : {'ON' if ops_cfg.get('enabled', True) else 'OFF'}")
-    print("  Point-change rule   : " + f"+{change.get('high_pct', 20)}% / {change.get('low_pct', -20)}% · warn={change.get('warn_after_hits', 1)} hit · critical={change.get('critical_after_hits', 2)} consecutive hits")
-    print("  Missing-data rule   : " + f"warn={missing.get('warn_after_missed_slots', 1)} slot · critical={missing.get('critical_after_missed_slots', 2)} slots · default source lag={ops_cfg.get('expected_lag_seconds', 300)}s")
-    print(f"  Baseline detector   : {'ON' if (cfg.get('baseline_detect') or {}).get('enabled', True) else 'OFF'} (supplemental)")
-    print(f"  Alerts open         : {len(open_rows)} · critical={critical} · warning={warning}")
-    print(f"  Alert store         : {resolve_path((cfg.get('stores') or {}).get('alerts_sqlite', 'data/core/alerts.sqlite'))}")
-    print(f"  Detection store     : {resolve_path((cfg.get('stores') or {}).get('detections_sqlite', 'data/core/detections.sqlite'))}")
+    if _RICH is not None:
+        _RICH.print(Panel.fit(
+            f"[bold]CORE · ALL-SERIES OPERATIONS MONITOR[/bold]\n"
+            f"config v{cfg.get('version')} · tables={len(tables)} · monitored={len(w._catalog)}\n"
+            f"bus total={aggregate['total']:,} pending={aggregate['pending']:,} processed={aggregate['processed']:,}\n"
+            f"ops={'ON' if ops_cfg.get('enabled', True) else 'OFF'} · "
+            f"point-change +{change.get('high_pct', 20)}%/{change.get('low_pct', -20)}% · "
+            f"missing warn={missing.get('warn_after_missed_slots', 1)} crit={missing.get('critical_after_missed_slots', 2)}\n"
+            f"[bold red]critical={critical}[/]  [bold yellow]warning={warning}[/]  open={len(open_rows)}",
+            border_style="cyan",
+        ))
+    else:
+        print("=" * 76)
+        print("CORE · ALL-SERIES OPERATIONS MONITOR")
+        print("=" * 76)
+        print(f"  Config              : v{cfg.get('version')}")
+        print(f"  Collector tables    : {len(tables)}")
+        print(f"  Bus total/pending   : {aggregate['total']:,} / {aggregate['pending']:,}")
+        print(f"  Bus processed       : {aggregate['processed']:,}")
+        print(f"  Monitored series    : {len(w._catalog)}")
+        print(f"  Operations monitor  : {'ON' if ops_cfg.get('enabled', True) else 'OFF'}")
+        print(f"  Open alerts         : {len(open_rows)}  (critical={critical} warning={warning})")
+        print("=" * 76)
+
     if open_rows:
-        print("-" * 76)
-        print("  MOST RECENT OPEN ALERTS")
-        for row in open_rows[:8]:
-            try:
-                detail = json.loads(row.get("detail_json") or "{}")
-            except (TypeError, json.JSONDecodeError):
-                detail = {}
-            detail = detail if isinstance(detail, dict) else {}
-            print(f"  [{str(row.get('severity') or 'unknown').upper():8}] {row.get('title') or row.get('series_id')}")
-            evidence = []
-            if detail.get("percent_change") is not None:
-                evidence.append(f"change={detail['percent_change']:+.1f}%")
-            if detail.get("missed_slots") is not None:
-                evidence.append(f"missed_slots={detail['missed_slots']}")
-            if detail.get("expected_lag_seconds") is not None:
-                evidence.append(f"expected_lag={detail['expected_lag_seconds']}s")
-            if detail.get("previous_value") is not None or detail.get("value") is not None:
-                evidence.append(f"value={detail.get('previous_value', '—')}→{detail.get('value', '—')}")
-            if evidence:
-                print("             " + " · ".join(evidence))
-    print("=" * 76)
+        _render_alerts_panel(open_rows)
+
 
 def _load_baseline_soft(w: CoreWorker) -> None:
-    """Any baseline-file issue must not disable primary operational monitoring."""
     if not (w.cfg.get("baseline_detect") or {}).get("enabled", True):
         print("  Baseline detectors disabled; operational monitor remains enabled.")
         return
@@ -99,65 +266,82 @@ def cmd_once() -> None:
     print("CORE RUN ONCE")
     _load_baseline_soft(w)
     stats = w.run_once()
-    _print_stats(stats, prefix="  ")
+    print("  " + _print_stats_line(stats))
+    open_rows = w.alerts.open_alerts(100)
+    if open_rows:
+        _render_alerts_panel(open_rows)
 
 
 def cmd_loop() -> None:
+    """Live loop: one updating status line; alert panel only when OPEN set changes."""
     w = CoreWorker()
     print("=" * 76)
     print("CORE LOOP · ALL-SERIES MONITOR")
     print(f"  poll={w.poll_seconds:g}s · batch={w.batch_size} · monitored={len(w._catalog)}")
+    print("  Status line updates in-place. Alert list prints only when OPEN set changes.")
     print("  Ctrl+C to stop safely.")
+    print("=" * 76)
     _load_baseline_soft(w)
-    w.run_loop()
 
-def _alert_detail(row: dict) -> dict:
+    last_fp: tuple | None = None
+    cycle = 0
     try:
-        value = row.get("detail_json") or "{}"
-        if isinstance(value, dict):
-            return value
-        parsed = json.loads(value)
-    except (TypeError, json.JSONDecodeError):
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
+        while True:
+            started = time.monotonic()
+            cycle += 1
+            try:
+                stats = w.run_once()
+            except Exception as exc:
+                _end_status_line()
+                print(f"CORE CYCLE ERROR: {type(exc).__name__}: {exc}")
+                elapsed = time.monotonic() - started
+                time.sleep(max(0.5, w.poll_seconds - elapsed))
+                continue
+
+            open_rows = w.alerts.open_alerts(5000)
+            open_n = int(stats.get("open_alerts", len(open_rows)))
+            crit_n = int(stats.get("open_critical", sum(
+                1 for r in open_rows if str(r.get("severity") or "").lower() == "critical"
+            )))
+            warn_n = int(stats.get("open_warning", sum(
+                1 for r in open_rows if str(r.get("severity") or "").lower() == "warning"
+            )))
+
+            status = (
+                f"CORE {_utc_clock()}  cycle={cycle}  "
+                f"{_print_stats_line(stats)}  "
+                f"| open={open_n} crit={crit_n} warn={warn_n}"
+            )
+            _write_status_line(status)
+
+            fp = _fingerprint_open(open_rows)
+            if fp != last_fp:
+                _end_status_line()
+                if open_rows:
+                    print()
+                    _render_alerts_panel(
+                        open_rows,
+                        title=(
+                            f"OPEN ALERTS CHANGED  ·  total={open_n}  "
+                            f"critical={crit_n}  warning={warn_n}"
+                        ),
+                    )
+                else:
+                    print("  OK  No open alerts.")
+                last_fp = fp
+                _write_status_line(status)
+
+            elapsed = time.monotonic() - started
+            time.sleep(max(0.5, w.poll_seconds - elapsed))
+    except KeyboardInterrupt:
+        _end_status_line()
+        print("Core loop stopped.")
 
 
 def cmd_alerts() -> None:
     w = CoreWorker()
-    rows = w.alerts.open_alerts(100)
-    print("=" * 92)
-    print(f"OPEN CORE ALERTS · {len(rows)}")
-    print("=" * 92)
-    if not rows:
-        print("  No open alerts.")
-        return
-    for row in rows:
-        detail = _alert_detail(row)
-        severity = str(row.get("severity") or "unknown").upper()
-        title = str(row.get("title") or row.get("series_id") or "Alert")
-        panel = detail.get("panel_title") or row.get("series_id")
-        axis = detail.get("axis_name")
-        print(f"[{severity:8}] {panel}" + (f" / {axis}" if axis else ""))
-        print(f"          {title}")
-        evidence = []
-        if detail.get("percent_change") is not None:
-            evidence.append(f"change={float(detail['percent_change']):+.1f}%")
-        if detail.get("previous_value") is not None or detail.get("value") is not None:
-            evidence.append(f"value {detail.get('previous_value', '—')} → {detail.get('value', '—')}")
-        if detail.get("missed_slots") is not None:
-            evidence.append(f"missed slots={detail.get('missed_slots')}")
-        if detail.get("expected_lag_seconds") is not None:
-            evidence.append(f"expected lag={detail.get('expected_lag_seconds')}s")
-        if detail.get("streak") is not None:
-            evidence.append(f"streak={detail.get('streak')}")
-        if evidence:
-            print("          " + " · ".join(evidence))
-        if detail.get("timestamp_ms") is not None:
-            print(f"          source timestamp_ms={detail['timestamp_ms']}")
-        if detail.get("dashboard_url"):
-            print(f"          Grafana: {detail['dashboard_url']}")
-        print(f"          first={row.get('first_seen_utc')} · last={row.get('last_seen_utc')}")
-        print("-" * 92)
+    rows = w.alerts.open_alerts(200)
+    _render_alerts_panel(rows, title=f"OPEN CORE ALERTS · {len(rows)}")
 
 
 def cmd_history() -> None:
@@ -177,9 +361,15 @@ def cmd_history() -> None:
         )
         detail = _alert_detail(row)
         if detail.get("percent_change") is not None:
-            print(f"             change={float(detail['percent_change']):+.1f}%")
+            try:
+                print(f"             change={float(detail['percent_change']):+.1f}%")
+            except (TypeError, ValueError):
+                pass
         elif detail.get("missed_slots") is not None:
-            print(f"             missed_slots={detail.get('missed_slots')} effective_age={detail.get('effective_age_seconds')}s")
+            print(
+                f"             missed_slots={detail.get('missed_slots')} "
+                f"effective_age={detail.get('effective_age_seconds')}s"
+            )
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -197,6 +387,7 @@ def main(argv: list[str] | None = None) -> None:
         print("Usage: python run_core.py [status|once|loop|alerts|history]")
         raise SystemExit(2)
     action()
+
 
 if __name__ == "__main__":
     main()

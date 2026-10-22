@@ -271,28 +271,15 @@ class CoreWorker:
         return stats
 
     def run_loop(self) -> None:
+        """Simple loop without CLI formatting (prefer core.runner.cmd_loop for live UI)."""
         while True:
             started = time.monotonic()
             try:
-                stats = self.run_once()
-                bus = stats.get("bus") or {}
-                print(
-                    "CORE CYCLE | "
-                    f"fetched={stats.get('fetched', 0)} "
-                    f"processed={stats.get('processed', 0)} "
-                    f"ops_actions={stats.get('ops_actions', 0)} "
-                    f"baseline_anom={stats.get('baseline_anomalies', 0)} "
-                    f"baseline_errors={stats.get('baseline_errors', 0)} "
-                    f"pending={bus.get('pending', '?')} "
-                    f"open_alerts={stats.get('open_alerts', 0)} "
-                    f"series={stats.get('monitored_series', 0)} "
-                    f"errors={stats.get('errors', 0)}"
-                )
+                self.run_once()
             except KeyboardInterrupt:
                 print("\nCore loop stopped.")
                 return
             except Exception as exc:
-                # An unexpected cycle-level exception must not kill the long-running process.
                 print(f"CORE CYCLE ERROR: {type(exc).__name__}: {exc}")
             elapsed = time.monotonic() - started
             time.sleep(max(0.5, self.poll_seconds - elapsed))
