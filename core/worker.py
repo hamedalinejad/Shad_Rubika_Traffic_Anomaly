@@ -115,8 +115,9 @@ class CoreWorker:
         stores = self.cfg.get("stores") or {}
         worker = self.cfg.get("worker") or {}
 
-        self.batch_size = int(worker.get("batch_size") or bus.get("batch_size") or 200)
-        self.poll_seconds = float(worker.get("poll_seconds") or 30)
+        self.batch_size = max(1, int(worker.get("batch_size") or bus.get("batch_size") or 200))
+        self.poll_seconds = max(0.5, float(worker.get("poll_seconds") or 30))
+        self.max_processing_attempts = max(1, int(worker.get("max_processing_attempts") or 5))
 
         self.bus = BusConsumer(
             resolve_path(bus.get("sqlite_path", "data/bus/points.sqlite")),
@@ -157,6 +158,8 @@ class CoreWorker:
             "baseline_anomalies": 0,
             "skipped_series": 0,
             "errors": 0,
+            "retrying_points": 0,
+            "quarantined_points": 0,
             "baseline_errors": 0,
             "silence_checks": 0,
             "silence_errors": 0,
@@ -164,6 +167,7 @@ class CoreWorker:
         }
         catalog_by_id = {str(item["series_id"]): item for item in self._catalog}
         done: list[tuple[str, int]] = []
+        recovered_points: list[tuple[str, int]] = []
 
         for point in pending:
             sid = str(point["series_id"])
@@ -208,14 +212,53 @@ class CoreWorker:
                 else:
                     stats["skipped_series"] += 1
 
-                done.append((table, int(point["id"])))
+                point_key = (table, int(point["id"]))
+                done.append(point_key)
+                recovered_points.append(point_key)
                 stats["processed"] += 1
             except Exception as exc:
                 stats["errors"] += 1
-                print(f"WARN: Core point processing failed for {sid}: {type(exc).__name__}: {exc}")
+                error_text = f"{type(exc).__name__}: {exc}"
+                # A poison row must not block its table forever. Keep retrying
+                # transient errors, but after a bounded number of attempts record
+                # the failure durably before acknowledging the row in the bus.
+                try:
+                    failure = self.alerts.record_processing_failure(
+                        table,
+                        int(point["id"]),
+                        sid,
+                        error_text,
+                        max_attempts=self.max_processing_attempts,
+                    )
+                    if failure["quarantined"]:
+                        done.append((table, int(point["id"])))
+                        stats["quarantined_points"] += 1
+                        print(
+                            f"ERROR: quarantined Core point table={table} id={point['id']} "
+                            f"series={sid} attempts={failure['attempts']}: {error_text}"
+                        )
+                    else:
+                        stats["retrying_points"] += 1
+                        print(
+                            f"WARN: Core point processing failed for {sid} "
+                            f"(attempt {failure['attempts']}/{failure['max_attempts']}): {error_text}"
+                        )
+                except Exception as ledger_exc:
+                    # If the retry ledger itself is unavailable, leave the source
+                    # point unacknowledged so the failure cannot be silently lost.
+                    print(
+                        f"ERROR: point failure could not be persisted for table={table} "
+                        f"id={point.get('id')}: {error_text}; retry-ledger error: {ledger_exc}"
+                    )
                 continue
 
         self.bus.mark_processed_grouped(done)
+        if recovered_points:
+            try:
+                self.alerts.mark_processing_recovered(recovered_points)
+            except Exception as exc:
+                # Processing succeeded; stale recovery metadata is non-fatal.
+                print(f"WARN: could not update Core retry recovery status: {type(exc).__name__}: {exc}")
 
         # 3) Sweep every monitored series, including panels that have never produced a point.
         now_ms = int(time.time() * 1000)
