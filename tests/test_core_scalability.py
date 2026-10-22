@@ -328,6 +328,16 @@ def test_worker_commits_all_point_alerts_and_states_once_per_cycle(tmp_path, mon
         },
     }
     core = CoreWorker(cfg)
+
+    # Two separate Core cycles may not mutate the same alert database at once.
+    lock_path = core.alerts.db_path.with_name(core.alerts.db_path.name + ".cycle.lock")
+    with core._exclusive_cycle_lock():
+        assert lock_path.exists()
+        with pytest.raises(RuntimeError, match="Another Core cycle is already active"):
+            with core._exclusive_cycle_lock():
+                pass
+    assert not lock_path.exists()
+
     calls = []
     original = core.alerts.apply_ops_actions_with_state
 
@@ -480,3 +490,18 @@ def test_baseline_store_keeps_last_good_index_when_hot_reload_fails(tmp_path):
     with pytest.raises(ValueError, match="required columns"):
         store.reload_if_changed()
     assert store.lookup("A", 1, 2)["median"] == 10
+
+
+def test_latest_points_lookup_chunks_large_series_catalog(tmp_path):
+    from core.bus_consumer import BusConsumer
+
+    db = tmp_path / "bus.sqlite"
+    _create_bus_table(db, "points_large")
+    _insert_bus_points(db, "points_large", "SERIES_0", [1, 2])
+    bus = BusConsumer(db)
+    series_ids = [f"SERIES_{i}" for i in range(1100)]
+
+    latest = bus.latest_points_by_table({"points_large": series_ids})
+
+    assert latest[("points_large", "SERIES_0")]["value"] == 2
+    assert len(latest) == 1
