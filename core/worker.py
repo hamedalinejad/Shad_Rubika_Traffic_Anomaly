@@ -261,6 +261,22 @@ class CoreWorker:
                 print(f"WARN: could not update Core retry recovery status: {type(exc).__name__}: {exc}")
 
         # 3) Sweep every monitored series, including panels that have never produced a point.
+        # Fetch latest points in one query per table rather than opening one SQLite
+        # connection and issuing a SELECT for every individual series.
+        series_by_table: dict[str, list[str]] = {}
+        for item in self._catalog:
+            series_by_table.setdefault(
+                str(item.get("bus_table") or "points"), []
+            ).append(str(item["series_id"]))
+        try:
+            latest_by_key = self.bus.latest_points_by_table(series_by_table)
+        except Exception as exc:
+            # Degraded compatibility path: monitor the series even if a batched
+            # latest-point query is unsupported by an older/custom bus schema.
+            latest_by_key = {}
+            stats["errors"] += 1
+            print(f"WARN: batched latest-point lookup failed; using per-series fallback: {exc}")
+
         now_ms = int(time.time() * 1000)
         for item in self._catalog:
             sid = str(item["series_id"])
@@ -268,7 +284,9 @@ class CoreWorker:
             interval = float(item.get("interval_seconds") or 120)
             state_before = self.ops.snapshot(sid)
             try:
-                latest = self.bus.latest_point(table, sid)
+                latest = latest_by_key.get((table, sid))
+                if latest is None and (table, sid) not in latest_by_key:
+                    latest = self.bus.latest_point(table, sid)
                 last_ts = int(latest["timestamp_ms"]) if latest else None
                 actions = self.ops.evaluate_silence(
                     sid,
@@ -293,7 +311,7 @@ class CoreWorker:
                 continue
 
         try:
-            stats["bus"] = self.bus.stats()
+            stats["bus"] = self.bus.stats_many(tables)
         except Exception as exc:
             stats["bus"] = {"pending": -1, "total": -1, "processed": -1}
             stats["errors"] += 1
