@@ -40,6 +40,16 @@ class BusConsumer:
         ).fetchone()
         return row is not None
 
+    @staticmethod
+    def _existing_tables(conn: sqlite3.Connection) -> set[str]:
+        """Read the SQLite catalog once instead of querying it per bus table."""
+        return {
+            str(row["name"])
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+
     def fetch_pending(self, limit: int = 50, tables: list[str] | None = None) -> list[dict[str, Any]]:
         """Fetch unprocessed rows fairly; retain oldest-first order within each table."""
         if not self.db_path.is_file():
@@ -74,8 +84,9 @@ class BusConsumer:
 
         rows_by_table: dict[str, list[dict[str, Any]]] = {}
         with self._connect() as conn:
+            existing_tables = self._existing_tables(conn)
             for table in selected:
-                if not self._table_exists(conn, table):
+                if table not in existing_tables:
                     rows_by_table[table] = []
                     continue
                 rows = conn.execute(
@@ -158,8 +169,9 @@ class BusConsumer:
         for table, point_id in items:
             by_table.setdefault(self._safe_table(table), []).append(int(point_id))
         with self._connect() as conn:
+            existing_tables = self._existing_tables(conn)
             for table, ids in by_table.items():
-                if not self._table_exists(conn, table):
+                if table not in existing_tables:
                     continue
                 conn.executemany(
                     f"UPDATE {table} SET processed = 1 WHERE id = ?",
@@ -183,10 +195,11 @@ class BusConsumer:
         out: dict[tuple[str, str], dict[str, Any]] = {}
         chunk_size = 500  # Well below SQLite's traditional 999 bind-variable limit.
         with self._connect() as conn:
+            existing_tables = self._existing_tables(conn)
             for raw_table, raw_series_ids in series_by_table.items():
                 table = self._safe_table(raw_table)
                 series_ids = list(dict.fromkeys(str(s) for s in raw_series_ids if str(s)))
-                if not series_ids or not self._table_exists(conn, table):
+                if not series_ids or table not in existing_tables:
                     continue
                 for offset in range(0, len(series_ids), chunk_size):
                     chunk = series_ids[offset:offset + chunk_size]
@@ -261,8 +274,9 @@ class BusConsumer:
         use_tables = list(dict.fromkeys(self._safe_table(t) for t in (tables or [self.table])))
         total = pending = 0
         with self._connect() as conn:
+            existing_tables = self._existing_tables(conn)
             for table in use_tables:
-                if not self._table_exists(conn, table):
+                if table not in existing_tables:
                     continue
                 if exact_total:
                     row = conn.execute(
