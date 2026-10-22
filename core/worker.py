@@ -9,6 +9,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
+from threading import get_ident
 from typing import Any, Iterator
 
 from core.baseline_store import BaselineStore
@@ -129,6 +130,8 @@ class CoreWorker:
         self.batch_size = max(1, int(worker.get("batch_size") or bus.get("batch_size") or 200))
         self.poll_seconds = max(0.5, float(worker.get("poll_seconds") or 30))
         self.max_processing_attempts = max(1, int(worker.get("max_processing_attempts") or 5))
+        self._cycle_lock_depth = 0
+        self._cycle_lock_owner_thread: int | None = None
 
         self.bus = BusConsumer(
             resolve_path(bus.get("sqlite_path", "data/bus/points.sqlite")),
@@ -174,7 +177,20 @@ class CoreWorker:
 
     @contextmanager
     def _exclusive_cycle_lock(self) -> Iterator[None]:
-        """Allow one Core writer per alerts database, across processes and OSes."""
+        """Enforce one active writer for this database, with same-thread nesting."""
+        owner_thread = get_ident()
+        if self._cycle_lock_depth:
+            if self._cycle_lock_owner_thread != owner_thread:
+                raise RuntimeError(
+                    "Concurrent threads may not call CoreWorker on the same instance."
+                )
+            self._cycle_lock_depth += 1
+            try:
+                yield
+            finally:
+                self._cycle_lock_depth -= 1
+            return
+
         lock_path = self.alerts.db_path.with_name(self.alerts.db_path.name + ".cycle.lock")
         token = f"{os.getpid()}\\t{uuid.uuid4().hex}\\t{time.time():.6f}\\n"
         fd: int | None = None
@@ -195,32 +211,40 @@ class CoreWorker:
 
                 if self._pid_is_alive(owner_pid):
                     raise RuntimeError(
-                        f"Another Core cycle is already active (PID {owner_pid}; lock {lock_path}). "
-                        "Run only one Core writer against a given alerts database."
+                        f"Another Core process is already active (PID {owner_pid}; lock {lock_path}). "
+                        "Run only one Core loop against a given alerts database."
                     )
 
-                # Remove only the exact stale lock we inspected; never knowingly
-                # unlink a newer owner's lock after a concurrent restart.
                 try:
                     if lock_path.read_text(encoding="utf-8") == existing:
                         lock_path.unlink()
                 except FileNotFoundError:
                     pass
         if fd is None:
-            raise RuntimeError(f"Could not acquire Core cycle lock: {lock_path}")
+            raise RuntimeError(f"Could not acquire Core writer lock: {lock_path}")
 
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 handle.write(token)
                 handle.flush()
                 os.fsync(handle.fileno())
+            self._cycle_lock_depth = 1
+            self._cycle_lock_owner_thread = owner_thread
             yield
         finally:
+            self._cycle_lock_depth = 0
+            self._cycle_lock_owner_thread = None
             try:
                 if lock_path.read_text(encoding="utf-8") == token:
                     lock_path.unlink()
             except FileNotFoundError:
                 pass
+
+    @contextmanager
+    def exclusive_service_lock(self) -> Iterator[None]:
+        """Hold the writer lock for a long-running loop, not just one cycle."""
+        with self._exclusive_cycle_lock():
+            yield
 
     def run_once(self) -> dict[str, Any]:
         with self._exclusive_cycle_lock():
@@ -518,15 +542,16 @@ class CoreWorker:
         return stats
 
     def run_loop(self) -> None:
-        """Simple loop without CLI formatting (prefer core.runner.cmd_loop for live UI)."""
-        while True:
-            started = time.monotonic()
-            try:
-                self.run_once()
-            except KeyboardInterrupt:
-                print("\nCore loop stopped.")
-                return
-            except Exception as exc:
-                print(f"CORE CYCLE ERROR: {type(exc).__name__}: {exc}")
-            elapsed = time.monotonic() - started
-            time.sleep(max(0.5, self.poll_seconds - elapsed))
+        """Long-running loop that owns the Core writer lock for its lifetime."""
+        with self.exclusive_service_lock():
+            while True:
+                started = time.monotonic()
+                try:
+                    self.run_once()
+                except KeyboardInterrupt:
+                    print("\\nCore loop stopped.")
+                    return
+                except Exception as exc:
+                    print(f"CORE CYCLE ERROR: {type(exc).__name__}: {exc}")
+                elapsed = time.monotonic() - started
+                time.sleep(max(0.5, self.poll_seconds - elapsed))
