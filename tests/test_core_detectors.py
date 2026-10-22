@@ -67,3 +67,31 @@ def test_policy_reports_insufficient_when_every_detector_skips():
 
     assert decision["label"] == "INSUFFICIENT"
     assert decision["should_alert"] is False
+
+
+def test_policy_does_not_call_single_valid_normal_vote_normal():
+    from core.detectors.base import DetectionHit
+
+    hits = [
+        DetectionHit("l1_pct", "OK", 0.0, "within_band", {}),
+        DetectionHit("l2_robust_z", "SKIP", 0.0, "mad_zero", {}),
+        DetectionHit("l3_quantile", "SKIP", 0.0, "missing_quantiles", {}),
+    ]
+    decision = evaluate_policy(hits, {"enabled": True, "min_methods_agree": 2})
+
+    assert decision["label"] == "INSUFFICIENT"
+    assert decision["should_alert"] is False
+
+
+def test_policy_does_not_clear_alert_on_below_consensus_anomaly_vote():
+    from core.detectors.base import DetectionHit
+
+    hits = [
+        DetectionHit("l1_pct", "HIGH", 24.0, "high", {"dev_pct": 24}),
+        DetectionHit("l2_robust_z", "OK", 0.5, "normal", {}),
+        DetectionHit("l3_quantile", "SKIP", 0.0, "missing_quantiles", {}),
+    ]
+    decision = evaluate_policy(hits, {"enabled": True, "min_methods_agree": 2})
+
+    assert decision["label"] == "INCONCLUSIVE_HIGH"
+    assert decision["should_alert"] is False
