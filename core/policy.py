@@ -26,14 +26,13 @@ def evaluate_policy(
     agree = len(flags)
     min_agree = max(1, int(alert_policy.get("min_methods_agree", 2)))
 
-    # If every method was skipped (invalid/incomplete baseline), never represent
-    # that as NORMAL. Downstream code should not resolve an existing alert without
-    # enough valid detector evidence.
+    # A missing/invalid detector result is not a NORMAL vote. In particular,
+    # insufficiently observed data must not auto-resolve an existing alert.
     if not hits:
         label = "NO_DETECTORS"
         severity = "none"
         should = False
-    elif not evaluated:
+    elif not evaluated or len(evaluated) < min_agree:
         label = "INSUFFICIENT"
         severity = "none"
         should = False
@@ -41,22 +40,20 @@ def evaluate_policy(
         label = "NORMAL"
         severity = "none"
         should = False
-    elif agree >= min_agree and agree >= len(evaluated):
+    elif agree < min_agree:
+        # Keep a below-consensus anomaly vote visible, but don't page and don't
+        # call it NORMAL. The pipeline must not resolve an alert from mixed votes.
         directions = {h.status for h in flags}
-        label = "ANOMALY_" + (flags[0].status if len(directions) == 1 else "MIXED")
-        severity = "critical" if agree >= 3 or (agree >= min_agree and len(hits) <= agree) else "warning"
-        should = True
-    elif agree >= min_agree:
-        directions = {h.status for h in flags}
-        label = "ANOMALY_" + (flags[0].status if len(directions) == 1 else "MIXED")
-        severity = "warning"
-        should = True
-    else:
-        # A single method's vote is not sufficient to page when consensus is
-        # configured, but evidence remains visible in the detection record.
-        label = "NORMAL"
+        label = "INCONCLUSIVE_" + (flags[0].status if len(directions) == 1 else "MIXED")
         severity = "none"
         should = False
+    else:
+        directions = {h.status for h in flags}
+        label = "ANOMALY_" + (flags[0].status if len(directions) == 1 else "MIXED")
+        # Critical requires full agreement from all valid/evaluated detectors.
+        # Agreement among a subset remains a warning, regardless of skipped methods.
+        severity = "critical" if agree == len(evaluated) else "warning"
+        should = True
 
     return {
         "label": label,
