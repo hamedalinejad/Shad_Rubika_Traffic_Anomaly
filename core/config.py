@@ -113,6 +113,47 @@ def _validate_rule(
             errors.append(f"{label}.critical_after_hits must be >= warn_after_hits")
 
 
+def _validate_detector_config(detectors: Any, label: str, errors: list[str]) -> None:
+    if not isinstance(detectors, dict):
+        errors.append(f"{label} must be an object")
+        return
+
+    supported = {"l1_pct", "l2_robust_z", "l3_quantile"}
+    for name, rule in detectors.items():
+        detector_label = f"{label}.{name}"
+        if name not in supported:
+            errors.append(f"{detector_label} is not registered; supported detectors: {', '.join(sorted(supported))}")
+            continue
+        if not isinstance(rule, dict):
+            errors.append(f"{detector_label} must be an object")
+            continue
+        if "enabled" in rule and not isinstance(rule["enabled"], bool):
+            errors.append(f"{detector_label}.enabled must be boolean")
+
+        if name == "l1_pct":
+            high = _number(rule.get("high_pct", 15), f"{detector_label}.high_pct", errors)
+            low = _number(rule.get("low_pct", -20), f"{detector_label}.low_pct", errors)
+            if high is not None and high < 0:
+                errors.append(f"{detector_label}.high_pct must be >= 0")
+            if low is not None and low > 0:
+                errors.append(f"{detector_label}.low_pct must be <= 0")
+        elif name == "l2_robust_z":
+            _number(rule.get("z_threshold", 2.5), f"{detector_label}.z_threshold", errors, strictly_positive=True)
+            _number(rule.get("mad_scale", 1.4826), f"{detector_label}.mad_scale", errors, strictly_positive=True)
+
+
+def _validate_alert_policy(policy: Any, label: str, errors: list[str]) -> None:
+    if not isinstance(policy, dict):
+        errors.append(f"{label} must be an object")
+        return
+    if "enabled" in policy and not isinstance(policy["enabled"], bool):
+        errors.append(f"{label}.enabled must be boolean")
+    if "min_methods_agree" in policy:
+        _integer(policy["min_methods_agree"], f"{label}.min_methods_agree", errors, minimum=1)
+    if "cooldown_slots" in policy:
+        _integer(policy["cooldown_slots"], f"{label}.cooldown_slots", errors, minimum=0)
+
+
 def validate_core_config(cfg: dict[str, Any]) -> None:
     """Validate structure and high-impact runtime thresholds before worker startup."""
     errors: list[str] = []
@@ -125,6 +166,11 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
             errors.append(f"{section} must be an object")
     if errors:
         raise ValueError("Invalid Core configuration:\n- " + "\n- ".join(errors))
+
+    defaults = cfg.get("defaults") or {}
+    if defaults:
+        _validate_detector_config(defaults.get("detectors") or {}, "defaults.detectors", errors)
+        _validate_alert_policy(defaults.get("alert_policy") or {}, "defaults.alert_policy", errors)
 
     bus = cfg.get("bus") or {}
     if "table" in bus:
@@ -168,10 +214,10 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
                     _validate_rule(override[rule_name], f"{label}.{rule_name}", errors)
             for key in ("interval_seconds", "expected_lag_seconds"):
                 if key in override:
-                    _number(
-                        override[key], f"{label}.{key}", errors,
-                        minimum=30 if key == "interval_seconds" else 0,
-                    )
+                    if key == "interval_seconds":
+                        _integer(override[key], f"{label}.{key}", errors, minimum=30)
+                    else:
+                        _number(override[key], f"{label}.{key}", errors, minimum=0)
 
     series = cfg.get("series") or {}
     if isinstance(series, dict):
@@ -185,6 +231,12 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
                 _integer(item["interval_seconds"], f"series[{series_id!r}].interval_seconds", errors, minimum=30)
             if "expected_lag_seconds" in item:
                 _number(item["expected_lag_seconds"], f"series[{series_id!r}].expected_lag_seconds", errors, minimum=0)
+            _validate_detector_config(
+                item.get("detectors") or {}, f"series[{series_id!r}].detectors", errors
+            )
+            _validate_alert_policy(
+                item.get("alert_policy") or {}, f"series[{series_id!r}].alert_policy", errors
+            )
 
     if errors:
         raise ValueError("Invalid Core configuration:\n- " + "\n- ".join(errors))
