@@ -110,6 +110,9 @@ def _print_stats_line(stats: dict, *, prefix: str = "") -> str:
         f"series={stats.get('monitored_series', 0)} "
         f"retry={stats.get('retrying_points', 0)} "
         f"q={stats.get('quarantined_points', 0)} "
+        f"proc_s={stats.get('processing_seconds', 0):.2f} "
+        f"pts_s={stats.get('throughput_points_per_second', 0):.1f} "
+        f"batch={stats.get('batch_capacity_utilization', 0):.0%} "
         f"err={stats.get('errors', 0)}"
     )
 
