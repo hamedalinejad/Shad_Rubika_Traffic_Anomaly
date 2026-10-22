@@ -235,3 +235,26 @@ def test_bus_consumer_batches_latest_points_and_stats_for_multiple_tables(tmp_pa
     assert bus.stats_many(["points_a", "points_b"]) == {
         "pending": 3, "total": 5, "processed": 2
     }
+
+
+def test_detection_store_ignores_only_duplicate_idempotency_key(tmp_path):
+    import sqlite3
+
+    from core.stores import DetectionStore
+
+    store = DetectionStore(tmp_path / "detections.sqlite")
+    row = {
+        "bus_id": 1,
+        "series_id": "S",
+        "timestamp_ms": 1_800_000_000_000,
+        "value": 100.0,
+        "label": "NORMAL",
+        "severity": "none",
+        "agree": 0,
+        "detail": {},
+    }
+    assert store.save(row) is True
+    assert store.save({**row, "bus_id": 2}) is False
+
+    with pytest.raises(sqlite3.IntegrityError):
+        store.save({**row, "series_id": None})
