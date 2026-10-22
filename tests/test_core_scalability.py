@@ -261,3 +261,88 @@ def test_detection_store_ignores_only_duplicate_idempotency_key(tmp_path):
 
     with pytest.raises(sqlite3.IntegrityError):
         store.save({**row, "series_id": None})
+
+
+def test_worker_commits_all_point_alerts_and_states_once_per_cycle(tmp_path, monkeypatch):
+    import time
+
+    from core import worker as worker_module
+    from core.worker import CoreWorker
+
+    db = tmp_path / "bus.sqlite"
+    _create_bus_table(db, "points_a")
+    now_ms = int(time.time() * 1000)
+    import sqlite3
+    with sqlite3.connect(db) as conn:
+        conn.executemany(
+            "INSERT INTO points_a (series_id, timestamp_ms, value, processed) VALUES (?, ?, ?, 0)",
+            [
+                ("S", now_ms - 241_000, 100.0),
+                ("S", now_ms - 121_000, 130.0),
+                ("S", now_ms - 1_000, 170.0),
+            ],
+        )
+
+    monkeypatch.setattr(worker_module, "_monitored_catalog", lambda _cfg: [
+        {
+            "series_id": "S",
+            "bus_table": "points_a",
+            "interval_seconds": 120,
+            "expected_lag_seconds": 600,
+            "panel_title": "Test metric",
+            "priority": 1,
+        }
+    ])
+    cfg = {
+        "bus": {"sqlite_path": str(db), "table": "points_a", "batch_size": 10},
+        "baseline": {"path": str(tmp_path / "missing.parquet")},
+        "stores": {
+            "detections_sqlite": str(tmp_path / "detections.sqlite"),
+            "alerts_sqlite": str(tmp_path / "alerts.sqlite"),
+            "reports_dir": str(tmp_path / "reports"),
+        },
+        "worker": {"batch_size": 10, "poll_seconds": 1, "max_processing_attempts": 3},
+        "time": {"slot_minutes": 2},
+        "series": {},
+        "baseline_detect": {"enabled": False},
+        "ops_monitor": {
+            "enabled": True,
+            "expected_lag_seconds": 0,
+            "point_change": {
+                "enabled": True,
+                "high_pct": 20,
+                "low_pct": -20,
+                "warn_after_hits": 1,
+                "critical_after_hits": 2,
+                "max_comparison_gap_slots": 1.5,
+            },
+            "missing_data": {
+                "enabled": True,
+                "warn_after_missed_slots": 2,
+                "critical_after_missed_slots": 3,
+                "never_seen_warn_after_seconds": 600,
+                "never_seen_critical_after_seconds": 900,
+                "lag_slack_seconds": 120,
+            },
+            "flatline": {"enabled": False},
+        },
+    }
+    core = CoreWorker(cfg)
+    calls = []
+    original = core.alerts.apply_ops_actions_with_state
+
+    def counted_batch(actions, state_updates):
+        calls.append((list(actions), dict(state_updates)))
+        return original(actions, state_updates)
+
+    core.alerts.apply_ops_actions_with_state = counted_batch
+    stats = core.run_once()
+
+    assert stats["processed"] == 3
+    assert stats["bus"]["pending"] == 0
+    assert len(calls) == 1
+    alert = core.alerts.open_alerts(10)[0]
+    assert alert["series_id"] == "S"
+    assert alert["direction"] == "SPIKE_UP"
+    assert alert["severity"] == "critical"
+    assert core.alerts.load_ops_states()["S"]["last_value"] == 170.0
