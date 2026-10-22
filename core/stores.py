@@ -558,7 +558,7 @@ class AlertStore:
         batch_size = max(1, min(int(batch_size), 10000))
         with self._connect() as conn:
             cursor = conn.execute(
-                "SELECT * FROM alerts WHERE status = 'OPEN' ORDER BY id ASC"
+                "SELECT * FROM alerts WHERE status = 'OPEN' AND upper(series_id) NOT LIKE '%WAF_POLICY%' ORDER BY id ASC"
             )
             while True:
                 rows = cursor.fetchmany(batch_size)
@@ -577,6 +577,7 @@ class AlertStore:
                 SELECT severity, direction, COUNT(*) AS count
                 FROM alerts
                 WHERE status = 'OPEN'
+                  AND upper(series_id) NOT LIKE '%WAF_POLICY%'
                 GROUP BY severity, direction
                 """
             ).fetchall()
@@ -610,7 +611,7 @@ class AlertStore:
         limit = max(1, min(int(limit), 10000))
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM alerts WHERE status = 'OPEN' ORDER BY last_seen_utc DESC LIMIT ?",
+                "SELECT * FROM alerts WHERE status = 'OPEN' AND upper(series_id) NOT LIKE '%WAF_POLICY%' ORDER BY last_seen_utc DESC LIMIT ?",
                 (int(limit),),
             ).fetchall()
         return [dict(row) for row in rows]
