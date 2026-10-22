@@ -44,7 +44,7 @@ def evaluate_policy(
     elif agree >= min_agree and agree >= len(evaluated):
         directions = {h.status for h in flags}
         label = "ANOMALY_" + (flags[0].status if len(directions) == 1 else "MIXED")
-        severity = "critical" if agree >= 3 or agree >= min_agree else "warning"
+        severity = "critical" if agree >= 3 or (agree >= min_agree and len(hits) <= agree) else "warning"
         should = True
     elif agree >= min_agree:
         directions = {h.status for h in flags}
