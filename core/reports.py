@@ -275,8 +275,13 @@ def write_core_cycle_report(
             "open": len(open_alerts),
             "critical": sum(1 for row in open_alerts if str(row.get("severity") or "").lower() == "critical"),
             "warning": sum(1 for row in open_alerts if str(row.get("severity") or "").lower() == "warning"),
+            "critical_signals": sum(
+                1 for row in open_alerts
+                if str(row.get("severity") or "").lower() == "critical"
+                or str(row.get("direction") or "").upper() in ("SPIKE_UP", "SPIKE_DOWN", "MISSING")
+            ),
         }
-    critical_signals_total = stats.get("critical_signals", len(critical))
+    critical_signals_total = stats.get("critical_signals", severity_counts.get("critical_signals", len(critical)))
     alerts_payload = {
         "kind": "core_alerts_only",
         "generated_at_utc": _utc_now_iso(),
