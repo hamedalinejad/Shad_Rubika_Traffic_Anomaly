@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -175,8 +176,10 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
     bus = cfg.get("bus") or {}
     if "table" in bus:
         table = str(bus["table"])
-        if not table or not table.replace("_", "").isalnum() or not table.isascii():
-            errors.append("bus.table must contain only ASCII letters, digits, and underscores")
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table) is None:
+            errors.append(
+                "bus.table must start with an ASCII letter or underscore and contain only ASCII letters, digits, and underscores"
+            )
 
     worker = cfg.get("worker") or {}
     if "batch_size" in worker:
