@@ -324,3 +324,104 @@ def test_monitored_catalog_discovers_enabled_axes_and_uses_series_lag_metadata(m
     assert by_id["AXIS_B"]["expected_lag_seconds"] == 240
     assert by_id["CUSTOM_SERIES"]["expected_lag_seconds"] == 180
     assert by_id["CUSTOM_SERIES"]["interval_seconds"] == 150
+
+
+def test_extreme_magnitude_escalation_requires_explicit_critical_pct():
+    monitor = _monitor()
+    start = 1_800_000_000_000
+    monitor.on_point("S", start, 100)
+
+    first = monitor.on_point("S", start + 120_000, 125)
+    assert next(a for a in first if a["action"] == "open")["severity"] == "warning"
+
+    # Explicit emergency threshold can still page immediately for a major jump.
+    emergency = _monitor(point_change={
+        "enabled": True,
+        "high_pct": 20.0,
+        "low_pct": -20.0,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "critical_pct": 50.0,
+    })
+    emergency.on_point("E", start, 100)
+    extreme = emergency.on_point("E", start + 120_000, 160)
+    assert next(a for a in extreme if a["action"] == "open")["severity"] == "critical"
+
+
+def test_never_seen_alert_resolves_on_first_real_point():
+    monitor = _monitor()
+    start = 1_800_000_000_000
+
+    assert monitor.evaluate_silence(
+        "NEW_SERIES", None, now_ms=start,
+        interval_seconds=120, expected_lag_seconds=300,
+    ) == []
+    opened = monitor.evaluate_silence(
+        "NEW_SERIES", None, now_ms=start + 420_000,
+        interval_seconds=120, expected_lag_seconds=300,
+    )
+    assert next(item for item in opened if item["action"] == "open")["direction"] == "MISSING"
+    assert monitor.snapshot("NEW_SERIES")["missing_streak"] >= 1
+
+    recovered = monitor.on_point("NEW_SERIES", start + 421_000, 100, interval_seconds=120)
+    assert any(
+        item["action"] == "resolve"
+        and item["direction"] == "MISSING"
+        and item["detail"]["reason"] == "new_point_received"
+        for item in recovered
+    )
+
+
+def test_healthy_silence_check_does_not_emit_redundant_resolve_action():
+    monitor = _monitor()
+    now = 1_800_000_000_000
+    actions = monitor.evaluate_silence(
+        "HEALTHY", now - 30_000, now_ms=now,
+        interval_seconds=120, expected_lag_seconds=300,
+    )
+    assert actions == []
+
+
+def test_zero_to_nonzero_transition_warns_before_consecutive_hit_escalation():
+    monitor = _monitor(point_change={
+        "enabled": True,
+        "high_pct": 20.0,
+        "low_pct": -20.0,
+        "critical_pct": 60.0,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "max_comparison_gap_slots": 1.5,
+    })
+    start = 1_800_000_000_000
+
+    assert monitor.on_point("ZERO", start, 0.0, interval_seconds=120) == []
+    first = monitor.on_point("ZERO", start + 120_000, 5.0, interval_seconds=120)
+    first_alert = next(item for item in first if item["action"] == "open")
+    assert first_alert["severity"] == "warning"
+    assert first_alert["detail"]["reason"] == "zero_transition"
+    assert first_alert["detail"]["percent_change"] is None
+
+    second = monitor.on_point("ZERO", start + 240_000, 6.0, interval_seconds=120)
+    second_alert = next(item for item in second if item["action"] == "open")
+    assert second_alert["severity"] == "critical"
+    assert second_alert["detail"]["streak"] == 2
+
+
+def test_duplicate_and_out_of_order_points_are_inert():
+    monitor = _monitor()
+    start = 1_800_000_000_000
+
+    assert monitor.on_point("ORDERED", start, 100.0, interval_seconds=120) == []
+    actions = monitor.on_point("ORDERED", start + 120_000, 130.0, interval_seconds=120)
+    assert any(item["action"] == "open" for item in actions)
+    accepted_state = monitor.snapshot("ORDERED")
+
+    # This timestamp is older than the last accepted point and must not create
+    # a false low spike, resolve the new spike, or rewind state.
+    stale_actions = monitor.on_point("ORDERED", start + 60_000, 1.0, interval_seconds=120)
+    assert stale_actions == []
+    assert monitor.snapshot("ORDERED") == accepted_state
+
+    duplicate_actions = monitor.on_point("ORDERED", start + 120_000, 1000.0, interval_seconds=120)
+    assert duplicate_actions == []
+    assert monitor.snapshot("ORDERED") == accepted_state

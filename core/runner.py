@@ -108,6 +108,11 @@ def _print_stats_line(stats: dict, *, prefix: str = "") -> str:
         f"crit={stats.get('open_critical', 0)} "
         f"warn={stats.get('open_warning', 0)} "
         f"series={stats.get('monitored_series', 0)} "
+        f"retry={stats.get('retrying_points', 0)} "
+        f"q={stats.get('quarantined_points', 0)} "
+        f"proc_s={stats.get('processing_seconds', 0):.2f} "
+        f"pts_s={stats.get('throughput_points_per_second', 0):.1f} "
+        f"batch={stats.get('batch_capacity_utilization', 0):.0%} "
         f"err={stats.get('errors', 0)}"
     )
 
@@ -209,14 +214,12 @@ def cmd_status() -> None:
     cfg = load_core_config()
     w = CoreWorker(cfg)
     tables = w._tables()
-    aggregate = {"total": 0, "pending": 0, "processed": 0}
-    for table in tables:
-        stats = w.bus.stats(table)
-        for key in aggregate:
-            aggregate[key] += int(stats.get(key, 0))
-    open_rows = w.alerts.open_alerts(5000)
-    critical = sum(1 for row in open_rows if str(row.get("severity") or "").lower() == "critical")
-    warning = sum(1 for row in open_rows if str(row.get("severity") or "").lower() == "warning")
+    aggregate = w.bus.stats_many(tables)
+    alert_counts = w.alerts.alert_counts()
+    # CLI output is intentionally bounded; exact counts come from SQL aggregation.
+    open_rows = w.alerts.open_alerts(200)
+    critical = alert_counts["critical"]
+    warning = alert_counts["warning"]
     ops_cfg = cfg.get("ops_monitor") or {}
     change = ops_cfg.get("point_change") or {}
     missing = ops_cfg.get("missing_data") or {}
@@ -228,8 +231,8 @@ def cmd_status() -> None:
             f"bus total={aggregate['total']:,} pending={aggregate['pending']:,} processed={aggregate['processed']:,}\n"
             f"ops={'ON' if ops_cfg.get('enabled', True) else 'OFF'} · "
             f"point-change +{change.get('high_pct', 20)}%/{change.get('low_pct', -20)}% · "
-            f"missing warn={missing.get('warn_after_missed_slots', 1)} crit={missing.get('critical_after_missed_slots', 2)}\n"
-            f"[bold red]critical={critical}[/]  [bold yellow]warning={warning}[/]  open={len(open_rows)}",
+            f"missing warn={missing.get('warn_after_missed_slots', 2)} crit={missing.get('critical_after_missed_slots', 3)}\n"
+            f"[bold red]critical={critical}[/]  [bold yellow]warning={warning}[/]  open={alert_counts['open']} (showing up to {len(open_rows)})",
             border_style="cyan",
         ))
     else:
@@ -242,7 +245,8 @@ def cmd_status() -> None:
         print(f"  Bus processed       : {aggregate['processed']:,}")
         print(f"  Monitored series    : {len(w._catalog)}")
         print(f"  Operations monitor  : {'ON' if ops_cfg.get('enabled', True) else 'OFF'}")
-        print(f"  Open alerts         : {len(open_rows)}  (critical={critical} warning={warning})")
+        print(f"  Open alerts         : {alert_counts['open']}  (critical={critical} warning={warning})")
+        print(f"  Displayed alerts    : {len(open_rows)} (most recent, capped at 200)")
         print("=" * 76)
 
     if open_rows:
@@ -286,62 +290,92 @@ def cmd_loop() -> None:
     last_fp: tuple | None = None
     cycle = 0
     try:
-        while True:
-            started = time.monotonic()
-            cycle += 1
-            try:
-                stats = w.run_once()
-            except Exception as exc:
-                _end_status_line()
-                print(f"CORE CYCLE ERROR: {type(exc).__name__}: {exc}")
-                elapsed = time.monotonic() - started
-                time.sleep(max(0.5, w.poll_seconds - elapsed))
-                continue
+        with w.exclusive_service_lock():
+            while True:
+                started = time.monotonic()
+                cycle += 1
+                try:
+                    stats = w.run_once()
+                except Exception as exc:
+                    _end_status_line()
+                    print(f"CORE CYCLE ERROR: {type(exc).__name__}: {exc}")
+                    elapsed = time.monotonic() - started
+                    time.sleep(max(0.5, w.poll_seconds - elapsed))
+                    continue
 
-            open_rows = w.alerts.open_alerts(5000)
-            open_n = int(stats.get("open_alerts", len(open_rows)))
-            crit_n = int(stats.get("open_critical", sum(
-                1 for r in open_rows if str(r.get("severity") or "").lower() == "critical"
-            )))
-            warn_n = int(stats.get("open_warning", sum(
-                1 for r in open_rows if str(r.get("severity") or "").lower() == "warning"
-            )))
+                # Keep terminal-loop payload bounded even if the active alert set grows
+                # into thousands. Counts remain exact from the worker's aggregate query.
+                open_rows = w.alerts.open_alerts(200)
+                open_n = int(stats.get("open_alerts", len(open_rows)))
+                crit_n = int(stats.get("open_critical", sum(
+                    1 for r in open_rows if str(r.get("severity") or "").lower() == "critical"
+                )))
+                warn_n = int(stats.get("open_warning", sum(
+                    1 for r in open_rows if str(r.get("severity") or "").lower() == "warning"
+                )))
 
-            status = (
-                f"CORE {_utc_clock()}  cycle={cycle}  "
-                f"{_print_stats_line(stats)}  "
-                f"| open={open_n} crit={crit_n} warn={warn_n}"
-            )
-            _write_status_line(status)
-
-            fp = _fingerprint_open(open_rows)
-            if fp != last_fp:
-                _end_status_line()
-                if open_rows:
-                    print()
-                    _render_alerts_panel(
-                        open_rows,
-                        title=(
-                            f"OPEN ALERTS CHANGED  ·  total={open_n}  "
-                            f"critical={crit_n}  warning={warn_n}"
-                        ),
-                    )
-                else:
-                    print("  OK  No open alerts.")
-                last_fp = fp
+                status = (
+                    f"CORE {_utc_clock()}  cycle={cycle}  "
+                    f"{_print_stats_line(stats)}  "
+                    f"| open={open_n} crit={crit_n} warn={warn_n}"
+                )
                 _write_status_line(status)
 
-            elapsed = time.monotonic() - started
-            time.sleep(max(0.5, w.poll_seconds - elapsed))
+                # Include total counts because rows outside the visible 200 may change
+                # while the first page remains the same.
+                fp = (open_n, crit_n, warn_n, tuple(_fingerprint_open(open_rows)))
+                if fp != last_fp:
+                    _end_status_line()
+                    if open_rows:
+                        print()
+                        _render_alerts_panel(
+                            open_rows,
+                            title=(
+                                f"OPEN ALERTS CHANGED  ·  total={open_n}  "
+                                f"critical={crit_n}  warning={warn_n}"
+                            ),
+                        )
+                    else:
+                        print("  OK  No open alerts.")
+                    last_fp = fp
+                    _write_status_line(status)
+
+                elapsed = time.monotonic() - started
+                time.sleep(max(0.5, w.poll_seconds - elapsed))
+
     except KeyboardInterrupt:
         _end_status_line()
         print("Core loop stopped.")
+    except RuntimeError as exc:
+        _end_status_line()
+        print(f"CORE LOCK ERROR: {type(exc).__name__}: {exc}")
 
 
 def cmd_alerts() -> None:
     w = CoreWorker()
     rows = w.alerts.open_alerts(200)
     _render_alerts_panel(rows, title=f"OPEN CORE ALERTS · {len(rows)}")
+
+
+def cmd_failures() -> None:
+    """Show durable retry/quarantine records left by failed point processing."""
+    w = CoreWorker()
+    rows = w.alerts.processing_failures(100)
+    print("=" * 92)
+    print(f"CORE PROCESSING FAILURES · {len(rows)}")
+    print("=" * 92)
+    if not rows:
+        print("  No processing failures recorded.")
+        return
+    for row in rows:
+        print(
+            f"[{row.get('status', 'UNKNOWN'):11}] "
+            f"table={row.get('bus_table')} id={row.get('bus_id')} "
+            f"series={row.get('series_id')} attempts={row.get('attempts')}"
+        )
+        print(f"  first={row.get('first_seen_utc')} last={row.get('last_seen_utc')}")
+        print(f"  {row.get('last_error')}")
+        print("  " + "-" * 70)
 
 
 def cmd_history() -> None:
@@ -381,10 +415,11 @@ def main(argv: list[str] | None = None) -> None:
         "loop": cmd_loop,
         "alerts": cmd_alerts,
         "history": cmd_history,
+        "failures": cmd_failures,
     }
     action = actions.get(cmd)
     if action is None:
-        print("Usage: python run_core.py [status|once|loop|alerts|history]")
+        print("Usage: python run_core.py [status|once|loop|alerts|history|failures]")
         raise SystemExit(2)
     action()
 

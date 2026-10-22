@@ -251,14 +251,17 @@ class OpsMonitor:
 
             warn_hits = max(1, int(change_cfg.get("warn_after_hits", 1)))
             critical_hits = max(warn_hits, int(change_cfg.get("critical_after_hits", 1)))
-            # Immediate critical when magnitude reaches critical_pct (default = high_pct),
-            # otherwise escalate by consecutive hits.
-            critical_pct = abs(_finite_float(
-                change_cfg.get("critical_pct", change_cfg.get("high_pct", 20.0)),
-                20.0,
-            ))
-            magnitude = abs(pct) if pct is not None else (critical_pct if zero_transition else 0.0)
-            if st.change_streak >= critical_hits or magnitude >= critical_pct:
+            # Extreme percentage jumps may page immediately only when the
+            # operator explicitly configures critical_pct. A zero-to-nonzero
+            # transition has no finite percentage, so it follows the consecutive
+            # hit escalation policy instead of being critical by construction.
+            configured_critical_pct = change_cfg.get("critical_pct")
+            magnitude_is_critical = (
+                pct is not None
+                and configured_critical_pct is not None
+                and abs(pct) >= abs(_finite_float(configured_critical_pct, 0.0))
+            )
+            if st.change_streak >= critical_hits or magnitude_is_critical:
                 severity = "critical"
             elif st.change_streak >= warn_hits:
                 severity = "warning"
@@ -408,6 +411,7 @@ class OpsMonitor:
             raw_age_ms = max(0, now - reference_ts)
 
         effective_age_ms = max(0, raw_age_ms - expected_lag_ms)
+        previous_missing_streak = int(st.missing_streak)
         missed = effective_age_ms // interval_ms
         st.missing_streak = int(missed)
 
@@ -426,6 +430,9 @@ class OpsMonitor:
             elapsed_seconds = raw_age_ms / 1000.0
             if elapsed_seconds < warn_seconds:
                 return []
+            # Remember the never-seen alert in the same persisted state field used
+            # for normal gaps, so the first real point can resolve it deterministically.
+            st.missing_streak = max(int(st.missing_streak), warn_after)
             severity = "critical" if elapsed_seconds >= critical_seconds else "warning"
             title = f"{metadata['panel_title']}: no data has ever been received"
             detail = {
@@ -447,14 +454,17 @@ class OpsMonitor:
             }]
 
         if missed < warn_after:
-            # Always clear false-positive MISSING when inside the lag budget.
+            # Resolving is necessary only after this series had entered a missing
+            # state. Avoid a no-op SQLite lookup/write for every healthy series poll.
+            if previous_missing_streak <= 0:
+                return []
             return [{
                 "action": "resolve",
                 "direction": "MISSING",
                 "series_id": series_id,
                 "detail": {
                     "rule": "missing_data",
-                    "reason": "within_lag_budget",
+                    "reason": "recovered_within_threshold",
                     "missed_slots": int(missed),
                     "raw_age_seconds": round(raw_age_ms / 1000.0, 1),
                     "effective_age_seconds": round(effective_age_ms / 1000.0, 1),
