@@ -11,7 +11,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-_SAFE_TABLE = re.compile(r"^[A-Za-z0-9_]+$")
+_SAFE_TABLE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 class BusConsumer:
