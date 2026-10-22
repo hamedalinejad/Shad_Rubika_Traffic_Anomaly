@@ -587,3 +587,25 @@ def test_detection_store_caches_latest_timestamp_and_updates_cache_on_save(tmp_p
         "value": 12.0, "label": "NORMAL", "severity": "none", "agree": 0, "detail": {},
     })
     assert store.latest_timestamp("S") == 1_800_000_120_000
+
+
+def test_core_config_rejects_unknown_detector_and_invalid_robust_threshold(tmp_path):
+    import json
+
+    from core.config import load_core_config
+
+    path = tmp_path / "core.json"
+    path.write_text(json.dumps({
+        "defaults": {
+            "detectors": {
+                "l2_robust_z": {"enabled": True, "z_threshold": 0},
+                "l2_robust": {"enabled": True},
+            },
+            "alert_policy": {"enabled": True, "min_methods_agree": 1},
+        }
+    }), encoding="utf-8")
+
+    with pytest.raises(ValueError) as exc:
+        load_core_config(path)
+    assert "z_threshold must be > 0" in str(exc.value)
+    assert "l2_robust is not registered" in str(exc.value)
