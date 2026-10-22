@@ -11,6 +11,7 @@ class DetectionStore:
     def __init__(self, db_path: Path):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._latest_timestamp_cache: dict[str, int | None] = {}
         self._init()
 
     def _connect(self) -> sqlite3.Connection:
@@ -79,6 +80,11 @@ class DetectionStore:
                     ),
                 )
                 conn.commit()
+                series_id = str(row["series_id"])
+                timestamp_ms = int(row["timestamp_ms"])
+                cached = self._latest_timestamp_cache.get(series_id)
+                if cached is None or timestamp_ms > cached:
+                    self._latest_timestamp_cache[series_id] = timestamp_ms
                 return True
             except sqlite3.IntegrityError as exc:
                 # Only the declared idempotency key is a harmless duplicate.
@@ -100,15 +106,18 @@ class DetectionStore:
         return [dict(row) for row in rows]
 
     def latest_timestamp(self, series_id: str) -> int | None:
-        """Return the latest already-detected timestamp for stale/replay protection."""
+        """Return the latest timestamp, cached per series after the first indexed query."""
+        sid = str(series_id)
+        if sid in self._latest_timestamp_cache:
+            return self._latest_timestamp_cache[sid]
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT MAX(timestamp_ms) AS timestamp_ms FROM detections WHERE series_id = ?",
-                (str(series_id),),
+                (sid,),
             ).fetchone()
-        if not row or row["timestamp_ms"] is None:
-            return None
-        return int(row["timestamp_ms"])
+        latest = int(row["timestamp_ms"]) if row and row["timestamp_ms"] is not None else None
+        self._latest_timestamp_cache[sid] = latest
+        return latest
 
 
 class AlertStore:
