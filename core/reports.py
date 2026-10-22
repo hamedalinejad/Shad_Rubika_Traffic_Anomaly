@@ -293,6 +293,8 @@ def write_core_cycle_report(
             "ops_actions": stats.get("ops_actions"),
             "baseline_anomalies": stats.get("baseline_anomalies"),
             "errors": stats.get("errors"),
+            "retrying_points": stats.get("retrying_points"),
+            "quarantined_points": stats.get("quarantined_points"),
             "silence_checks": stats.get("silence_checks"),
             "open_alerts": len(open_alerts),
             "critical_alerts": len(critical),
