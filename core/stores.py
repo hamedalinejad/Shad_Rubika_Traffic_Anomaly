@@ -505,17 +505,19 @@ class AlertStore:
                     )
                     counts["opened" if result == "opened" else "updated"] += 1
 
-            for series_id, state in state_updates.items():
-                conn.execute(
-                    """
-                    INSERT INTO ops_series_state (series_id, state_json)
-                    VALUES (?, ?)
-                    ON CONFLICT(series_id) DO UPDATE SET
-                        state_json = excluded.state_json,
-                        updated_at_utc = strftime('%Y-%m-%dT%H:%M:%SZ','now')
-                    """,
-                    (str(series_id), json.dumps(state, ensure_ascii=False, allow_nan=False)),
-                )
+            conn.executemany(
+                """
+                INSERT INTO ops_series_state (series_id, state_json)
+                VALUES (?, ?)
+                ON CONFLICT(series_id) DO UPDATE SET
+                    state_json = excluded.state_json,
+                    updated_at_utc = strftime('%Y-%m-%dT%H:%M:%SZ','now')
+                """,
+                (
+                    (str(series_id), json.dumps(state, ensure_ascii=False, allow_nan=False))
+                    for series_id, state in state_updates.items()
+                ),
+            )
             conn.commit()
         return counts
 
