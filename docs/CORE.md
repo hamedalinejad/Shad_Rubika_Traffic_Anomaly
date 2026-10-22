@@ -72,12 +72,17 @@ Core persists per-series monitor state in `data/core/alerts.sqlite` table `ops_s
 
 ## Scale, performance and recovery boundaries
 
+Core validates high-impact configuration structure, numeric bounds and escalation consistency before startup. Invalid settings fail fast with field-level errors instead of failing later inside the worker cycle.
+
 The baseline lookup is indexed by the `(series_id, weekday_index, slot_index)` key in memory, rather than rescanning the full Pandas table for every point. The three built-in detectors reject non-finite or malformed baseline values as `SKIP`; if all detectors skip, policy reports `INSUFFICIENT` rather than `NORMAL`, and an existing alert is not cleared from missing evidence. Duplicate or older baseline samples are ignored so replayed history cannot resolve an alert created from a newer sample.
 
 SQLite remains the embedded persistence layer. Core enables WAL, a busy timeout and `synchronous=NORMAL` per connection, while changing WAL mode only during store initialization rather than on every hot-path connection. This reduces write contention, but it does **not** make SQLite a horizontally scalable multi-writer database.
 
 Operational failure controls:
 - `core_processing_failures` preserves retry, recovery and quarantine evidence by bus table + row ID.
+- The worker evaluates each fetched batch in memory and commits the operational alert transitions plus final per-series states in one transaction per cycle, rather than one transaction per point. Latest-point reads and status summaries are also grouped by bus table.
+- Background-cycle bus totals use the append-only table's SQLite AUTOINCREMENT high-water mark to avoid scanning all historical rows. This is fast while Collector tables remain append-only; `python run_core.py status` intentionally uses exact table counts and can take longer as history grows.
+- Alert reports use indexed aggregate counts without loading every alert's JSON. Latest JSON and CSV snapshots are replaced atomically so readers cannot see a partially written report.
 - Alert state and alert transition history stay in SQLite as the source of truth.
 - The CSV alert ledger is exported in bounded pages (default 5,000 history rows per cycle), so a growing audit table cannot be loaded all at once.
 - Latest report files are rewritten every cycle; timestamped JSON snapshots are hourly and old snapshots are pruned after `stores.snapshot_retention_days` (default 7 days).
