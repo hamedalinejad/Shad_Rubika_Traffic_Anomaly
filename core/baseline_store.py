@@ -54,7 +54,8 @@ class BaselineStore:
                 "Baseline is missing required columns: " + ", ".join(sorted(missing))
             )
 
-        indexed = df.copy()
+        # The frame was freshly read for this load and is not shared with callers;
+        # mutate it in place to avoid doubling peak RAM on a large baseline.
         weekday = pd.to_numeric(indexed["weekday_index"], errors="coerce")
         slot = pd.to_numeric(indexed["slot_index"], errors="coerce")
         valid = indexed["series_id"].notna() & weekday.notna() & slot.notna()
@@ -66,7 +67,7 @@ class BaselineStore:
         # Match the old first-match behavior for duplicate keys and avoid a
         # non-unique MultiIndex (which would allocate a DataFrame for every hit).
         indexed = indexed.drop_duplicates(subset=_KEY_COLUMNS, keep="first")
-        indexed = indexed.set_index(_KEY_COLUMNS, drop=False).sort_index()
+        indexed = indexed.set_index(_KEY_COLUMNS, drop=True).sort_index()
         return indexed
 
     def load(self, *, force_reload: bool = False) -> pd.DataFrame:
