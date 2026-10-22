@@ -75,19 +75,27 @@ class DetectionStore:
                         row["severity"],
                         row.get("agree", 0),
                         row.get("baseline_status"),
-                        json.dumps(row.get("detail") or {}, ensure_ascii=False),
+                        json.dumps(row.get("detail") or {}, ensure_ascii=False, allow_nan=False),
                     ),
                 )
                 conn.commit()
                 return True
-            except sqlite3.IntegrityError:
-                return False
+            except sqlite3.IntegrityError as exc:
+                # Only the declared idempotency key is a harmless duplicate.
+                # Do not mask NOT NULL, CHECK, or other integrity violations.
+                if (
+                    "UNIQUE constraint failed: detections.series_id, detections.timestamp_ms"
+                    in str(exc)
+                ):
+                    return False
+                raise
 
     def recent(self, limit: int = 20) -> list[dict[str, Any]]:
+        limit = max(1, min(int(limit), 10000))
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM detections ORDER BY id DESC LIMIT ?",
-                (int(limit),),
+                (limit,),
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -519,6 +527,7 @@ class AlertStore:
         return out
 
     def alert_history(self, limit: int = 100, *, series_id: str | None = None) -> list[dict[str, Any]]:
+        limit = max(1, min(int(limit), 10000))
         with self._connect() as conn:
             if series_id:
                 rows = conn.execute(
@@ -533,6 +542,7 @@ class AlertStore:
         return [dict(row) for row in rows]
 
     def open_alerts(self, limit: int = 50) -> list[dict[str, Any]]:
+        limit = max(1, min(int(limit), 10000))
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM alerts WHERE status = 'OPEN' ORDER BY last_seen_utc DESC LIMIT ?",
