@@ -107,3 +107,44 @@ def test_report_snapshots_are_hourly_and_old_files_are_pruned(tmp_path):
     assert not old.exists()
     assert latest.exists()
     assert current.exists()
+
+
+def test_stale_baseline_point_cannot_resolve_newer_alert(tmp_path):
+    from core.pipeline import process_point
+    from core.stores import DetectionStore
+
+    class BaselineMustNotBeRead:
+        def lookup(self, *_args, **_kwargs):
+            raise AssertionError("stale sample should be ignored before baseline lookup")
+
+    class AlertsMustNotBeTouched:
+        def resolve_if_open(self, *_args, **_kwargs):
+            raise AssertionError("stale sample must not resolve active alerts")
+
+        def open_or_touch(self, *_args, **_kwargs):
+            raise AssertionError("stale sample must not create/update alerts")
+
+    store = DetectionStore(tmp_path / "detections.sqlite")
+    earlier = 1_800_000_000_000
+    later = earlier + 120_000
+    assert store.save({
+        "bus_id": 2,
+        "series_id": "S",
+        "timestamp_ms": later,
+        "value": 140.0,
+        "label": "ANOMALY_HIGH",
+        "severity": "warning",
+        "agree": 2,
+        "detail": {},
+    })
+
+    result = process_point(
+        {"id": 1, "series_id": "S", "timestamp_ms": earlier, "value": 100.0},
+        {"detectors": {}, "alert_policy": {"enabled": True, "min_methods_agree": 1}},
+        BaselineMustNotBeRead(),
+        store,
+        AlertsMustNotBeTouched(),
+    )
+
+    assert result["label"] == "STALE_SAMPLE"
+    assert result["skip_reason"] == "duplicate_or_out_of_order_timestamp"
