@@ -181,6 +181,18 @@ class AlertStore:
                 "ON alerts(status, last_seen_utc DESC)"
             )
             conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_alerts_status_severity "
+                "ON alerts(status, severity)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_alerts_series_status "
+                "ON alerts(series_id, status, direction)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_alert_history_series_id "
+                "ON alert_history(series_id, id DESC)"
+            )
+            conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS core_processing_failures (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -525,6 +537,26 @@ class AlertStore:
                 "updated_at_utc": str(row["updated_at_utc"] or ""),
             })
         return out
+
+    def alert_counts(self) -> dict[str, int]:
+        """Get exact open-alert counts without loading every alert JSON payload."""
+        counts = {"open": 0, "critical": 0, "warning": 0}
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT severity, COUNT(*) AS count
+                FROM alerts
+                WHERE status = 'OPEN'
+                GROUP BY severity
+                """
+            ).fetchall()
+        for row in rows:
+            severity = str(row["severity"] or "").lower()
+            count = int(row["count"] or 0)
+            counts["open"] += count
+            if severity in ("critical", "warning"):
+                counts[severity] += count
+        return counts
 
     def alert_history(self, limit: int = 100, *, series_id: str | None = None) -> list[dict[str, Any]]:
         limit = max(1, min(int(limit), 10000))
