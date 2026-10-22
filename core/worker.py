@@ -367,6 +367,7 @@ class CoreWorker:
             stats["open_alerts"] = counts["open"]
             stats["open_critical"] = counts["critical"]
             stats["open_warning"] = counts["warning"]
+            stats["critical_signals"] = counts["critical_signals"]
         except Exception as exc:
             # Compatibility fallback for custom alert-store adapters.
             open_rows = self.alerts.open_alerts(5000)
@@ -376,6 +377,11 @@ class CoreWorker:
             )
             stats["open_warning"] = sum(
                 1 for row in open_rows if str(row.get("severity") or "").lower() == "warning"
+            )
+            stats["critical_signals"] = sum(
+                1 for row in open_rows
+                if str(row.get("severity") or "").lower() == "critical"
+                or str(row.get("direction") or "").upper() in ("SPIKE_UP", "SPIKE_DOWN", "MISSING")
             )
             print(f"WARN: aggregate alert counts unavailable: {exc}")
         # Back-compat key used by older CLI printers.
