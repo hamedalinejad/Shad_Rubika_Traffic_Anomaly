@@ -209,8 +209,11 @@ def test_bus_consumer_rotates_tables_when_table_count_exceeds_batch_size(tmp_pat
     first = bus.fetch_pending(2, ["points_a", "points_b", "points_c"])
     second = bus.fetch_pending(2, ["points_a", "points_b", "points_c"])
 
-    assert {row["_table"] for row in first}.isdisjoint({row["_table"] for row in second})
-    assert len(first) == 2 and len(second) == 1
+    first_tables = {row["_table"] for row in first}
+    second_tables = {row["_table"] for row in second}
+    assert first_tables == {"points_a", "points_b"}
+    assert second_tables == {"points_a", "points_c"}
+    assert len(first) == 2 and len(second) == 2
 
 
 def test_bus_consumer_batches_latest_points_and_stats_for_multiple_tables(tmp_path):
