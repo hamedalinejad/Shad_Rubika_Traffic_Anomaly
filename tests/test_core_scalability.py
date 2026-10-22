@@ -613,3 +613,15 @@ def test_core_config_rejects_unknown_detector_and_invalid_robust_threshold(tmp_p
         load_core_config(path)
     assert "z_threshold must be > 0" in str(exc.value)
     assert "l2_robust is not registered" in str(exc.value)
+
+
+def test_core_config_rejects_numeric_prefix_table_name(tmp_path):
+    import json
+
+    from core.config import load_core_config
+
+    path = tmp_path / "core.json"
+    path.write_text(json.dumps({"bus": {"table": "123points"}}), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="bus.table must start with"):
+        load_core_config(path)
