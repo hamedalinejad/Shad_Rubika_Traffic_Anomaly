@@ -1,4 +1,3 @@
-
 """Combine detector hits into a single decision (NOC-configurable)."""
 
 from __future__ import annotations
@@ -19,29 +18,42 @@ def evaluate_policy(
             "agree": 0,
             "flags": [],
             "should_alert": False,
+            "hits": [h.to_dict() for h in hits],
         }
 
     flags = [h for h in hits if h.status in ("HIGH", "LOW")]
+    evaluated = [h for h in hits if h.status != "SKIP"]
     agree = len(flags)
-    min_agree = int(alert_policy.get("min_methods_agree", 2))
+    min_agree = max(1, int(alert_policy.get("min_methods_agree", 2)))
 
-    if agree == 0:
+    # If every method was skipped (invalid/incomplete baseline), never represent
+    # that as NORMAL. Downstream code should not resolve an existing alert without
+    # enough valid detector evidence.
+    if not hits:
+        label = "NO_DETECTORS"
+        severity = "none"
+        should = False
+    elif not evaluated:
+        label = "INSUFFICIENT"
+        severity = "none"
+        should = False
+    elif agree == 0:
         label = "NORMAL"
         severity = "none"
         should = False
-    elif agree >= max(min_agree, 1) and agree >= len([h for h in hits if h.status != "SKIP"]):
-        # all non-skip detectors flag
+    elif agree >= min_agree and agree >= len(evaluated):
         directions = {h.status for h in flags}
         label = "ANOMALY_" + (flags[0].status if len(directions) == 1 else "MIXED")
-        severity = "critical" if agree >= 3 or (
-            agree >= min_agree and len(hits) <= agree
-        ) else "warning"
+        severity = "critical" if agree >= 3 or agree >= min_agree else "warning"
         should = True
     elif agree >= min_agree:
-        label = "ANOMALY_" + flags[0].status
+        directions = {h.status for h in flags}
+        label = "ANOMALY_" + (flags[0].status if len(directions) == 1 else "MIXED")
         severity = "warning"
         should = True
     else:
+        # A single method's vote is not sufficient to page when consensus is
+        # configured, but evidence remains visible in the detection record.
         label = "NORMAL"
         severity = "none"
         should = False
