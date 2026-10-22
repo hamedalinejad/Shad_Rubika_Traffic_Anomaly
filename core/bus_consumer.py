@@ -171,35 +171,43 @@ class BusConsumer:
         self,
         series_by_table: dict[str, list[str]],
     ) -> dict[tuple[str, str], dict[str, Any]]:
-        """Read latest points for many series using one connection and one query/table."""
+        """Read latest points with indexed per-series seeks, in bounded SQL chunks.
+
+        Do not use ROW_NUMBER over all historical points here: on an append-only
+        bus that repeatedly scans every historical sample in each table. The
+        Collector's UNIQUE(series_id, timestamp_ms) index makes the correlated
+        ORDER BY ... LIMIT 1 lookup proportional to monitored series instead.
+        """
         if not self.db_path.is_file() or not series_by_table:
             return {}
         out: dict[tuple[str, str], dict[str, Any]] = {}
+        chunk_size = 500  # Well below SQLite's traditional 999 bind-variable limit.
         with self._connect() as conn:
             for raw_table, raw_series_ids in series_by_table.items():
                 table = self._safe_table(raw_table)
                 series_ids = list(dict.fromkeys(str(s) for s in raw_series_ids if str(s)))
                 if not series_ids or not self._table_exists(conn, table):
                     continue
-                placeholders = ",".join("?" for _ in series_ids)
-                rows = conn.execute(
-                    f"""
-                    SELECT id, series_id, timestamp_ms, value, collected_at_utc
-                    FROM (
-                        SELECT id, series_id, timestamp_ms, value, collected_at_utc,
-                               ROW_NUMBER() OVER (
-                                   PARTITION BY series_id
-                                   ORDER BY timestamp_ms DESC, id DESC
-                               ) AS row_number
-                        FROM {table}
-                        WHERE series_id IN ({placeholders})
-                    ) latest
-                    WHERE row_number = 1
-                    """,
-                    series_ids,
-                ).fetchall()
-                for row in rows:
-                    out[(table, str(row["series_id"]))] = dict(row)
+                for offset in range(0, len(series_ids), chunk_size):
+                    chunk = series_ids[offset:offset + chunk_size]
+                    values_sql = ", ".join("(?)" for _ in chunk)
+                    rows = conn.execute(
+                        f"""
+                        WITH wanted(series_id) AS (VALUES {values_sql})
+                        SELECT p.id, p.series_id, p.timestamp_ms, p.value, p.collected_at_utc
+                        FROM wanted
+                        JOIN {table} AS p ON p.id = (
+                            SELECT q.id
+                            FROM {table} AS q
+                            WHERE q.series_id = wanted.series_id
+                            ORDER BY q.timestamp_ms DESC, q.id DESC
+                            LIMIT 1
+                        )
+                        """,
+                        chunk,
+                    ).fetchall()
+                    for row in rows:
+                        out[(table, str(row["series_id"]))] = dict(row)
         return out
 
     def latest_point(self, table: str, series_id: str | None = None) -> dict[str, Any] | None:
