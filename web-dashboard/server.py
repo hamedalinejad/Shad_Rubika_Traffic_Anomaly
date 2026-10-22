@@ -832,6 +832,8 @@ def read_core_monitor_status() -> dict:
             "critical_after_missed_slots": critical_slots,
             "never_seen_warn_after_seconds": never_warn,
             "never_seen_critical_after_seconds": never_critical,
+            "point_change_high_pct": float(((ops_cfg.get("point_change") or {}).get("high_pct") or 20)),
+            "point_change_low_pct": float(((ops_cfg.get("point_change") or {}).get("low_pct") or -20)),
         },
         "generated_at_utc": now_iso,
     }

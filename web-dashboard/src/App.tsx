@@ -577,12 +577,27 @@ function App() {
     });
   }, [events, search, filter]);
 
-  const criticalCount = events.filter((e) => e.status === "Critical").length;
-  const warningCount = events.filter((e) => e.status === "Warning").length;
+  const eventCritical = events.filter((e) => e.status === "Critical").length;
+  const eventWarning = events.filter((e) => e.status === "Warning").length;
+  const coreCriticalAlerts = coreAlerts.filter(
+    (a) =>
+      String(a.severity || "").toLowerCase() === "critical" ||
+      ["SPIKE_UP", "SPIKE_DOWN", "MISSING"].includes(String(a.direction || "")),
+  );
+  const coreWarningAlerts = coreAlerts.filter(
+    (a) => String(a.severity || "").toLowerCase() === "warning",
+  );
+  const criticalCount = Math.max(eventCritical, coreCriticalAlerts.length);
+  const warningCount = Math.max(eventWarning, coreWarningAlerts.length);
   const isConnected = health?.ok === true;
   const coreSummary = coreMonitor?.summary ?? {
     total: 0, healthy: 0, warning: 0, critical: 0, waiting: 0, unknown: 0, open_alerts: 0,
   };
+  const openCoreSorted = [...coreAlerts].sort((a, b) => {
+    const sa = String(a.severity || "").toLowerCase() === "critical" ? 0 : 1;
+    const sb = String(b.severity || "").toLowerCase() === "critical" ? 0 : 1;
+    return sa - sb || String(b.last_seen_utc || "").localeCompare(String(a.last_seen_utc || ""));
+  });
 
   const chartData = useMemo(
     () =>
@@ -1147,221 +1162,232 @@ function App() {
           </section>
         ) : (
           <>
-            <section className="cmd-hero">
-              <div>
-                <h2>Operations intelligence</h2>
-                <p>
-                  Live command surface for SHAD + RUBIKA traffic. Collector intake,
-                  bus pressure and detector signals refresh continuously while this
-                  console stays open.
-                </p>
+            <section className="noc-hero" aria-label="Live operations command center">
+              <div className="noc-hero-main">
+                <div className="noc-pulse-ring" aria-hidden="true">
+                  <span /><span /><span />
+                  <Activity size={22} />
+                </div>
+                <div>
+                  <div className="noc-eyebrow">
+                    <span className={"noc-dot " + (isConnected ? "is-live" : "is-bad")} />
+                    AUTONOMOUS NOC · IRAN {liveClock || "—"}
+                  </div>
+                  <h2>Operations intelligence center</h2>
+                  <p>
+                    Single surface for intake, thresholds, Core anomalies and traffic signal.
+                    Auto-refresh every {POLL_MS / 1000}s — critical spikes, drops and outages surface here first.
+                  </p>
+                </div>
               </div>
-              <div className="cmd-metrics">
-                <div className="cmd-metric">
+              <div className="noc-hero-kpis">
+                <article className={"noc-kpi " + (coreCriticalAlerts.length > 0 ? "is-crit" : "is-ok")}>
+                  <small>CORE CRITICAL</small>
+                  <strong>{coreCriticalAlerts.length}</strong>
+                  <span>SPIKE / DROP / MISSING</span>
+                </article>
+                <article className={"noc-kpi " + (coreSummary.critical > 0 ? "is-crit" : coreSummary.warning > 0 ? "is-warn" : "is-ok")}>
+                  <small>SERIES HEALTH</small>
+                  <strong>{coreSummary.healthy}/{coreSummary.total || "—"}</strong>
+                  <span>warn {coreSummary.warning} · crit {coreSummary.critical}</span>
+                </article>
+                <article className="noc-kpi">
+                  <small>BUS PRESSURE</small>
+                  <strong>{busStats.pending.toLocaleString()}</strong>
+                  <span>pending · {busStats.total.toLocaleString()} total</span>
+                </article>
+                <article className="noc-kpi">
                   <small>LATEST TRAFFIC</small>
                   <strong>{latest ? formatValue(latest.value) : loading ? "…" : "—"}</strong>
-                </div>
-                <div className="cmd-metric">
-                  <small>BUS PRESSURE</small>
-                  <strong>{busStats.pending.toLocaleString()} pending</strong>
-                </div>
-                <div className="cmd-metric">
-                  <small>CRITICAL / WARN</small>
-                  <strong>{criticalCount} / {warningCount}</strong>
-                </div>
-                <div className="cmd-metric">
-                  <small>POINTS STORED</small>
-                  <strong>{busStats.total.toLocaleString()}</strong>
-                </div>
+                  <span>{latest ? latest.datetime_iran : "awaiting collector"}</span>
+                </article>
               </div>
             </section>
 
-            <section className="stream-panel" aria-label="Live signal stream">
-              <h3>LIVE SIGNAL STREAM</h3>
-              {(events.slice(0, 6).length === 0) ? (
-                <div className="stream-line">
-                  <span className="t">—</span>
-                  <span className="m">{loading ? "Waiting for first telemetry frame…" : "No recent operational signals"}</span>
-                  <span className="s">IDLE</span>
-                </div>
-              ) : (
-                events.slice(0, 6).map((event) => (
-                  <div className="stream-line" key={event.id}>
-                    <span className="t">{formatTime(event.time)}</span>
-                    <span className="m">{event.title} · {event.description || event.source}</span>
-                    <span className={"s " + (event.status === "Critical" ? "crit" : event.status === "Warning" ? "warn" : "")}>
-                      {event.status === "Critical" ? "CRIT" : event.status === "Warning" ? "WARN" : "OK"}
-                    </span>
-                  </div>
-                ))
-              )}
+            <section className="noc-threshold-bar" aria-label="Detection sensitivity">
+              <div>
+                <strong>Sensitivity policy</strong>
+                <p>
+                  Point change ±{coreMonitor?.thresholds?.point_change_high_pct ?? 20}% ·
+                  silence after lag budget · warn {coreMonitor?.thresholds?.warn_after_missed_slots ?? 2} slots ·
+                  critical {coreMonitor?.thresholds?.critical_after_missed_slots ?? 2} slots ·
+                  expected lag {formatSeconds(coreMonitor?.thresholds?.expected_lag_default_seconds ?? 360)}
+                </p>
+              </div>
+              <div className="noc-threshold-chips">
+                <span className={coreCriticalAlerts.length ? "is-crit" : "is-ok"}>
+                  <Bell size={13} /> Core open {coreAlerts.length}
+                </span>
+                <span className={eventCritical ? "is-crit" : eventWarning ? "is-warn" : "is-ok"}>
+                  <ShieldAlert size={13} /> Collector events C{eventCritical}/W{eventWarning}
+                </span>
+                <span className={isConnected ? "is-ok" : "is-bad"}>
+                  <Radio size={13} /> API {isConnected ? "healthy" : "degraded"}
+                </span>
+                <span className={refreshing ? "is-warn" : "is-ok"}>
+                  <RefreshCw size={13} /> {refreshing ? "syncing…" : "live"}
+                </span>
+              </div>
             </section>
 
-            <section className="stat-grid">
-              <article className="stat-card">
-                <span className="stat-label">Latest traffic</span>
-                <strong className="stat-value">
-                  {latest ? formatValue(latest.value) : loading ? "…" : "—"}
-                </strong>
-                <span className="stat-hint">
-                  {latest ? latest.datetime_iran : "Waiting for collector points"}
-                </span>
-              </article>
-              <article className="stat-card">
-                <span className="stat-label">Stored points</span>
-                <strong className="stat-value">{busStats.total.toLocaleString()}</strong>
-                <span className="stat-hint">
-                  Pending {busStats.pending} · Processed {busStats.processed}
-                </span>
-              </article>
-              <article className="stat-card accent-red">
-                <span className="stat-label">Critical</span>
-                <strong className="stat-value">{criticalCount}</strong>
-                <span className="stat-hint">In loaded event window</span>
-              </article>
-              <article className="stat-card accent-amber">
-                <span className="stat-label">Warnings</span>
-                <strong className="stat-value">{warningCount}</strong>
-                <span className="stat-hint">Needs review</span>
-              </article>
-            </section>
-
-            <section className="content-grid">
-              <div className="card chart-card">
-                <div className="card-head">
+            <div className="noc-board">
+              <section className="noc-panel noc-alerts-panel">
+                <div className="noc-panel-head">
                   <div>
-                    <h2>
-                      <TrendingUp size={18} /> Traffic trend
-                    </h2>
-                    <p>Recent collected values (Iran time axis)</p>
+                    <h3>Core critical & open alerts</h3>
+                    <p>Live from Core worker — spikes, drops, outages and escalations.</p>
                   </div>
-                  <span className="tag">{points.length} points</span>
+                  <span className={"noc-badge " + (coreCriticalAlerts.length ? "is-crit" : "is-ok")}>
+                    {coreCriticalAlerts.length} critical · {coreAlerts.length} open
+                  </span>
                 </div>
-                <div className="chart-body">
+                {openCoreSorted.length === 0 ? (
+                  <div className="noc-empty is-ok">
+                    <CheckCircle2 size={18} />
+                    <p>No open Core alerts. Intelligence layer is watching all enabled series.</p>
+                  </div>
+                ) : (
+                  <div className="noc-alert-list">
+                    {openCoreSorted.slice(0, 10).map((alert) => (
+                      <article
+                        key={alert.id}
+                        className={
+                          "noc-alert-card " +
+                          (String(alert.severity).toLowerCase() === "critical" ||
+                          ["SPIKE_UP", "SPIKE_DOWN", "MISSING"].includes(String(alert.direction || ""))
+                            ? "is-crit"
+                            : "is-warn")
+                        }
+                      >
+                        <div className="noc-alert-top">
+                          <strong>{alert.title || alert.series_id}</strong>
+                          <span>{String(alert.severity || "").toUpperCase()}</span>
+                        </div>
+                        <div className="noc-alert-meta">
+                          <code>{alert.series_id}</code>
+                          <em>{alert.direction}</em>
+                          <time>{formatDateTimeIran(alert.last_seen_utc || alert.first_seen_utc || "")}</time>
+                        </div>
+                        <p className="noc-alert-evidence">{alertEvidence(alert)}</p>
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              <section className="noc-panel">
+                <div className="noc-panel-head">
+                  <div>
+                    <h3>Series health snapshot</h3>
+                    <p>All monitored axes — status after lag budget.</p>
+                  </div>
+                  <span className="noc-badge">{coreSummary.total} series</span>
+                </div>
+                <div className="noc-series-mini">
+                  {(coreMonitor?.series ?? []).length === 0 ? (
+                    <div className="noc-empty">
+                      <p>{loading ? "Loading monitor…" : "Start Core loop to populate series health."}</p>
+                    </div>
+                  ) : (
+                    (coreMonitor?.series ?? []).slice(0, 12).map((series) => (
+                      <div key={series.series_id} className={"noc-series-row state-" + series.status}>
+                        <span className={"noc-series-dot state-" + series.status} />
+                        <div>
+                          <strong>{series.panel_title || series.series_id}</strong>
+                          <small>{series.axis_name || series.series_id}</small>
+                        </div>
+                        <em>{coreStatusLabel(series.status)}</em>
+                        <time>
+                          {typeof series.effective_age_seconds === "number"
+                            ? formatSeconds(series.effective_age_seconds)
+                            : "—"}
+                        </time>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </section>
+
+              <section className="noc-panel noc-chart-panel">
+                <div className="noc-panel-head">
+                  <div>
+                    <h3>Traffic pulse</h3>
+                    <p>Recent SHAD/RUBIKA points · Iran time axis</p>
+                  </div>
+                  <span className="noc-badge">{points.length} pts</span>
+                </div>
+                <div className="noc-chart-body">
                   {chartData.length === 0 ? (
-                    <div className="empty">
-                      <CheckCircle2 size={28} />
-                      <p>No points yet. Start collector loop to populate the chart.</p>
+                    <div className="noc-empty">
+                      <p>No points yet. Start collector loop.</p>
                     </div>
                   ) : (
                     <ResponsiveContainer width="100%" height="100%">
                       <AreaChart data={chartData}>
                         <defs>
-                          <linearGradient id="mgmtFill" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="0%" stopColor="#2563eb" stopOpacity={0.22} />
-                            <stop offset="100%" stopColor="#2563eb" stopOpacity={0} />
+                          <linearGradient id="nocFill" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stopColor="#2563eb" stopOpacity={0.35} />
+                            <stop offset="100%" stopColor="#2563eb" stopOpacity={0.02} />
                           </linearGradient>
                         </defs>
-                        <CartesianGrid stroke="#e5eaf2" vertical={false} />
-                        <XAxis
-                          dataKey="label"
-                          tick={{ fill: "#64748b", fontSize: 11 }}
-                          axisLine={false}
-                          tickLine={false}
-                          minTickGap={28}
-                        />
-                        <YAxis
-                          tick={{ fill: "#64748b", fontSize: 11 }}
-                          axisLine={false}
-                          tickLine={false}
-                          width={58}
-                          tickFormatter={(v: number) => formatValue(v)}
-                        />
+                        <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                        <XAxis dataKey="label" tick={{ fontSize: 10 }} minTickGap={24} />
+                        <YAxis tick={{ fontSize: 10 }} width={56} tickFormatter={(v) => formatValue(Number(v))} />
                         <Tooltip
-                          contentStyle={{
-                            background: "#fff",
-                            border: "1px solid #e2e8f0",
-                            borderRadius: 10,
-                            boxShadow: "0 8px 24px rgba(15,23,42,0.08)",
-                          }}
-                          formatter={(value) => [
-                            typeof value === "number"
-                              ? value.toLocaleString()
-                              : String(value ?? ""),
-                            "Traffic",
-                          ]}
-                          labelFormatter={(_, payload) =>
-                            payload?.[0]?.payload?.full ?? ""
-                          }
+                          formatter={(v: number) => [formatValue(Number(v)), "value"]}
+                          labelFormatter={(_, payload) => payload?.[0]?.payload?.full || ""}
                         />
-                        <Area
-                          type="monotone"
-                          dataKey="value"
-                          stroke="#2563eb"
-                          strokeWidth={2.5}
-                          fill="url(#mgmtFill)"
-                          isAnimationActive={false}
-                        />
+                        <Area type="monotone" dataKey="value" stroke="#2563eb" fill="url(#nocFill)" strokeWidth={2} dot={false} isAnimationActive={false} />
                       </AreaChart>
                     </ResponsiveContainer>
                   )}
                 </div>
-              </div>
+              </section>
 
-              <div className="card events-card">
-                <div className="card-head">
+              <section className="noc-panel">
+                <div className="noc-panel-head">
                   <div>
-                    <h2>
-                      <Bell size={18} /> Operational events
-                    </h2>
-                    <p>Collector alerts and system signals</p>
+                    <h3>Live signal stream</h3>
+                    <p>Collector operational events (warn/crit prioritized in full logs).</p>
                   </div>
-                  <span className="tag">
-                    {filteredEvents.length}/{events.length}
-                  </span>
+                  <span className="noc-badge">{events.length}</span>
                 </div>
-
-                <div className="toolbar">
-                  <label className="search">
-                    <Search size={15} />
-                    <input
-                      value={search}
-                      onChange={(e) => setSearch(e.target.value)}
-                      placeholder="Search events..."
-                    />
-                  </label>
-                  <div className="filters">
-                    {FILTERS.map((item) => (
-                      <button
-                        key={item}
-                        type="button"
-                        className={filter === item ? "active" : ""}
-                        onClick={() => setFilter(item)}
-                      >
-                        {item}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="event-list">
-                  {filteredEvents.length === 0 ? (
-                    <div className="empty compact">
-                      <ShieldAlert size={22} />
-                      <p>{loading ? "Loading…" : "No events for this filter."}</p>
+                <div className="noc-stream">
+                  {events.slice(0, 8).length === 0 ? (
+                    <div className="noc-empty">
+                      <p>{loading ? "Waiting for telemetry…" : "No recent operational signals"}</p>
                     </div>
                   ) : (
-                    filteredEvents.map((event) => (
-                      <article key={event.id} className="event-row">
-                        <div className="event-main">
-                          <div className="event-title-row">
-                            <StatusPill status={event.status} />
-                            <strong>{event.title}</strong>
-                          </div>
-                          <p>{event.description || "—"}</p>
-                          <div className="event-meta">
-                            <span>{event.source}</span>
-                            <span>{event.id}</span>
-                          </div>
-                        </div>
-                        <time>{formatTime(event.time)}</time>
-                      </article>
+                    events.slice(0, 8).map((event) => (
+                      <div className="noc-stream-line" key={event.id}>
+                        <span className="t">{formatTime(event.time)}</span>
+                        <span className="m">{event.title} · {event.description || event.source}</span>
+                        <span className={"s " + (event.status === "Critical" ? "crit" : event.status === "Warning" ? "warn" : "")}>
+                          {event.status === "Critical" ? "CRIT" : event.status === "Warning" ? "WARN" : "OK"}
+                        </span>
+                      </div>
                     ))
                   )}
                 </div>
-              </div>
+              </section>
+            </div>
+
+            <section className="noc-quick-actions" aria-label="Jump to detail pages">
+              <button type="button" className="noc-jump" onClick={() => setNav("core")}>
+                <ShieldAlert size={16} /> Core monitor detail
+              </button>
+              <button type="button" className="noc-jump" onClick={() => setNav("collector")}>
+                <Server size={16} /> Collector live
+              </button>
+              <button type="button" className="noc-jump" onClick={() => setNav("shad-rubika")}>
+                <TrendingUp size={16} /> SHAD + RUBIKA panel
+              </button>
+              <button type="button" className="noc-jump" onClick={() => setNav("logs")}>
+                <FileText size={16} /> Full event logs
+              </button>
             </section>
           </>
+
         )}
 
         <footer className="footer">
