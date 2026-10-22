@@ -1,6 +1,6 @@
 # Core — primary all-series operational monitoring
 
-Core is a separate process from Collector and the web dashboard. Its **primary operational monitor is independent of the SHAD baseline** and automatically discovers every enabled series in `config/collector.json`. It uses the series' configured `bus_table`, interval, panel/axis metadata and schedule publication lag. Baseline detectors are optional supplementary analysis for the explicitly listed series in `config/core.json`.
+Core is a separate process from Collector and the web dashboard. A per-alert-database cycle lock enforces a single active Core writer and prevents accidental parallel `run_once`/loop processes from racing on the same state. Its **primary operational monitor is independent of the SHAD baseline** and automatically discovers every enabled series in `config/collector.json`. It uses the series' configured `bus_table`, interval, panel/axis metadata and schedule publication lag. Baseline detectors are optional supplementary analysis for the explicitly listed series in `config/core.json`.
 
 ## Run
 
@@ -90,7 +90,7 @@ Operational failure controls:
 
 ### What is required for a much larger deployment
 
-This hardening makes the existing single-Core-process, SQLite-backed design more predictable; it is not a claim that one process can efficiently serve an arbitrary number of series. Current bus reads visit the configured per-series tables, Core walks the monitoring catalog each cycle, and the report/detection stores are embedded SQLite databases. For hundreds to thousands of high-frequency metrics, plan the next phase before the workload reaches the limits:
+This hardening makes the existing single-Core-process, SQLite-backed design more predictable; the per-database cycle lock intentionally prevents concurrent Core writers from using the same state database. It is not a claim that one process can efficiently serve an arbitrary number of series. Current bus reads visit the configured per-series tables, Core walks the monitoring catalog each cycle, and the report/detection stores are embedded SQLite databases. For hundreds to thousands of high-frequency metrics, plan the next phase before the workload reaches the limits:
 
 1. Replace per-series table polling with a partitioned/shared queue (or a broker) with stable event IDs, consumer groups, explicit retry and dead-letter topics.
 2. Move coordination and durable shared state to a server database designed for concurrent writers; keep raw telemetry separated from alert transitions and derived detections.
