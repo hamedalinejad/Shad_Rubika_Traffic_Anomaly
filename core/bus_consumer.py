@@ -95,6 +95,37 @@ class BusConsumer:
                     item["_table"] = table
                     rows_by_table[table].append(item)
 
+            # If some selected tables are idle or have less backlog than their
+            # fair-share quota, use the spare batch capacity from already-active
+            # tables. This keeps high-volume queues flowing even when the catalog
+            # contains many low-volume or never-seen series.
+            fetched_count = sum(len(rows) for rows in rows_by_table.values())
+            remaining = limit - fetched_count
+            if remaining > 0:
+                for table in selected:
+                    if remaining <= 0:
+                        break
+                    existing_rows = rows_by_table.get(table) or []
+                    if not existing_rows:
+                        continue
+                    last_id = int(existing_rows[-1]["id"])
+                    extra = conn.execute(
+                        f"""
+                        SELECT id, series_id, timestamp_ms, value, source,
+                               collected_at_utc, created_at_utc
+                        FROM {table}
+                        WHERE processed = 0 AND id > ?
+                        ORDER BY id ASC
+                        LIMIT ?
+                        """,
+                        (last_id, remaining),
+                    ).fetchall()
+                    for row in extra:
+                        item = dict(row)
+                        item["_table"] = table
+                        rows_by_table[table].append(item)
+                    remaining -= len(extra)
+
         # Round-robin multiplexing keeps per-table order while making each cycle
         # less sensitive to local SQLite row IDs, which are not globally unique.
         out: list[dict[str, Any]] = []
