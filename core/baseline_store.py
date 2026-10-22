@@ -56,6 +56,7 @@ class BaselineStore:
 
         # The frame was freshly read for this load and is not shared with callers;
         # mutate it in place to avoid doubling peak RAM on a large baseline.
+        indexed = df
         weekday = pd.to_numeric(indexed["weekday_index"], errors="coerce")
         slot = pd.to_numeric(indexed["slot_index"], errors="coerce")
         valid = indexed["series_id"].notna() & weekday.notna() & slot.notna()
