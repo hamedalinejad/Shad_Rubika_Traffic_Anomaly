@@ -185,6 +185,10 @@ class AlertStore:
                 "ON alerts(status, severity)"
             )
             conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_alerts_status_severity_direction "
+                "ON alerts(status, severity, direction)"
+            )
+            conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_alerts_series_status "
                 "ON alerts(series_id, status, direction)"
             )
@@ -539,23 +543,27 @@ class AlertStore:
         return out
 
     def alert_counts(self) -> dict[str, int]:
-        """Get exact open-alert counts without loading every alert JSON payload."""
-        counts = {"open": 0, "critical": 0, "warning": 0}
+        """Aggregate open-alert counts without materializing alert detail JSON."""
+        counts = {"open": 0, "critical": 0, "warning": 0, "critical_signals": 0}
+        signal_directions = {"SPIKE_UP", "SPIKE_DOWN", "MISSING"}
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT severity, COUNT(*) AS count
+                SELECT severity, direction, COUNT(*) AS count
                 FROM alerts
                 WHERE status = 'OPEN'
-                GROUP BY severity
+                GROUP BY severity, direction
                 """
             ).fetchall()
         for row in rows:
             severity = str(row["severity"] or "").lower()
+            direction = str(row["direction"] or "").upper()
             count = int(row["count"] or 0)
             counts["open"] += count
             if severity in ("critical", "warning"):
                 counts[severity] += count
+            if severity == "critical" or direction in signal_directions:
+                counts["critical_signals"] += count
         return counts
 
     def alert_history(self, limit: int = 100, *, series_id: str | None = None) -> list[dict[str, Any]]:
