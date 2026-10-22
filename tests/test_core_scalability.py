@@ -505,3 +505,56 @@ def test_latest_points_lookup_chunks_large_series_catalog(tmp_path):
 
     assert latest[("points_large", "SERIES_0")]["value"] == 2
     assert len(latest) == 1
+
+
+def test_report_streams_full_open_set_but_caps_json_payload(tmp_path):
+    import csv
+    import json
+    import sqlite3
+
+    from core.reports import write_core_cycle_report
+    from core.stores import AlertStore
+
+    alerts_db = tmp_path / "alerts.sqlite"
+    reports_dir = tmp_path / "reports"
+    store = AlertStore(alerts_db)
+    rows = []
+    for index in range(1205):
+        critical = index % 100 == 0
+        rows.append((
+            f"fp-{index}", f"S{index}", "SPIKE_UP" if critical else "OTHER",
+            "critical" if critical else "warning", "OPEN", f"Alert {index}",
+        ))
+    with sqlite3.connect(alerts_db) as conn:
+        conn.executemany(
+            """
+            INSERT INTO alerts (fingerprint, series_id, direction, severity, status, title)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+
+    write_core_cycle_report(
+        {
+            "stores": {
+                "alerts_sqlite": str(alerts_db),
+                "reports_dir": str(reports_dir),
+                "ledger_batch_size": 5000,
+                "snapshot_retention_days": 7,
+            }
+        },
+        store,
+        {"fetched": 0, "processed": 0, "errors": 0, "ops_actions": 0},
+    )
+
+    latest = json.loads((reports_dir / "alerts_latest.json").read_text(encoding="utf-8"))
+    with (reports_dir / "alerts_open.csv").open(encoding="utf-8", newline="") as handle:
+        open_rows = list(csv.DictReader(handle))
+    with (reports_dir / "alerts_critical.csv").open(encoding="utf-8", newline="") as handle:
+        critical_rows = list(csv.DictReader(handle))
+
+    assert latest["open_count"] == 1205
+    assert latest["truncated"] is True
+    assert len(latest["alerts"]) == 500
+    assert len(open_rows) == 1205
+    assert len(critical_rows) == 13
