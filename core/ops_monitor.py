@@ -435,6 +435,9 @@ class OpsMonitor:
             elapsed_seconds = raw_age_ms / 1000.0
             if elapsed_seconds < warn_seconds:
                 return []
+            # Remember the never-seen alert in the same persisted state field used
+            # for normal gaps, so the first real point can resolve it deterministically.
+            st.missing_streak = max(int(st.missing_streak), warn_after)
             severity = "critical" if elapsed_seconds >= critical_seconds else "warning"
             title = f"{metadata['panel_title']}: no data has ever been received"
             detail = {
@@ -456,18 +459,17 @@ class OpsMonitor:
             }]
 
         if missed < warn_after:
-            # Always clear false-positive MISSING when inside the lag budget.
+            # Resolving is necessary only after this series had entered a missing
+            # state. Avoid a no-op SQLite lookup/write for every healthy series poll.
+            if previous_missing_streak <= 0:
+                return []
             return [{
                 "action": "resolve",
                 "direction": "MISSING",
                 "series_id": series_id,
                 "detail": {
                     "rule": "missing_data",
-                    "reason": (
-                        "recovered_within_threshold"
-                        if previous_missing_streak > 0
-                        else "within_lag_budget"
-                    ),
+                    "reason": "recovered_within_threshold",
                     "missed_slots": int(missed),
                     "raw_age_seconds": round(raw_age_ms / 1000.0, 1),
                     "effective_age_seconds": round(effective_age_ms / 1000.0, 1),
