@@ -168,14 +168,55 @@ class CoreWorker:
         catalog_by_id = {str(item["series_id"]): item for item in self._catalog}
         done: list[tuple[str, int]] = []
         recovered_points: list[tuple[str, int]] = []
+        point_candidates: list[dict[str, Any]] = []
+        ops_actions: list[dict[str, Any]] = []
+        ops_state_updates: dict[str, dict[str, Any]] = {}
+        initial_states: dict[str, dict[str, Any] | None] = {}
 
-        for point in pending:
-            sid = str(point["series_id"])
-            table = str(point.get("_table") or self.bus.table)
+        def persist_failure(point: dict[str, Any], sid: str, table: str, error_text: str) -> None:
             try:
-                # Operational monitoring is primary and baseline-independent.
+                failure = self.alerts.record_processing_failure(
+                    table,
+                    int(point["id"]),
+                    sid,
+                    error_text,
+                    max_attempts=self.max_processing_attempts,
+                )
+                if failure["quarantined"]:
+                    done.append((table, int(point["id"])))
+                    stats["quarantined_points"] += 1
+                    print(
+                        f"ERROR: quarantined Core point table={table} id={point.get('id')} "
+                        f"series={sid} attempts={failure['attempts']}: {error_text}"
+                    )
+                else:
+                    stats["retrying_points"] += 1
+                    print(
+                        f"WARN: Core point processing failed for {sid} "
+                        f"(attempt {failure['attempts']}/{failure['max_attempts']}): {error_text}"
+                    )
+            except Exception as ledger_exc:
+                # If the retry ledger itself is unavailable, leave the source
+                # point unacknowledged so the failure cannot be silently lost.
+                print(
+                    f"ERROR: point failure could not be persisted for table={table} "
+                    f"id={point.get('id')}: {error_text}; retry-ledger error: {ledger_exc}"
+                )
+
+        # First pass: evaluate point rules in memory. Persist all resulting
+        # transitions and final per-series states in one SQLite transaction below.
+        # This prevents a batch of N points from causing N database connections
+        # and commits for the primary all-series monitor.
+        for point in pending:
+            sid = str(point.get("series_id") or "")
+            table = str(point.get("_table") or self.bus.table)
+            row_snapshot = self.ops.snapshot(sid) if sid else None
+            if sid:
+                initial_states.setdefault(sid, row_snapshot)
+            try:
+                if not sid:
+                    raise ValueError("point has no series_id")
                 meta = catalog_by_id.get(sid, {"series_id": sid, "panel_title": sid})
-                state_before = self.ops.snapshot(sid)
                 actions = self.ops.on_point(
                     sid,
                     int(point["timestamp_ms"]),
@@ -183,86 +224,22 @@ class CoreWorker:
                     interval_seconds=float(meta.get("interval_seconds") or 120),
                     context=meta,
                 )
-                try:
-                    counts = apply_ops_actions(
-                        self.alerts,
-                        actions,
-                        state_updates={sid: self.ops.state_payload(sid)},
-                    )
-                except Exception:
-                    self.ops.restore(sid, state_before)
-                    raise
-                stats["ops_actions"] += sum(counts.values())
-
-                # Baseline detectors remain optional and isolated. A missing or
-                # temporarily unreadable baseline must not block primary ops checks
-                # or starve the oldest row in its Collector table.
-                sc = series_config(self.cfg, sid)
-                if sc is not None and (self.cfg.get("baseline_detect") or {}).get("enabled", True):
-                    if sc.get("alert_policy", {}).get("enabled", True):
-                        try:
-                            result = process_point(
-                                point, sc, self.baseline, self.detections, self.alerts
-                            )
-                            if str(result.get("label", "")).startswith("ANOMALY"):
-                                stats["baseline_anomalies"] += 1
-                        except Exception as exc:
-                            stats["baseline_errors"] += 1
-                            print(f"WARN: baseline detector failed for {sid}; operational monitor completed: {exc}")
-                else:
-                    stats["skipped_series"] += 1
-
-                point_key = (table, int(point["id"]))
-                done.append(point_key)
-                recovered_points.append(point_key)
-                stats["processed"] += 1
+                payload = self.ops.state_payload(sid)
+                ops_actions.extend(actions)
+                ops_state_updates[sid] = payload
+                point_candidates.append(point)
             except Exception as exc:
+                if sid:
+                    self.ops.restore(sid, row_snapshot)
+                    if sid in ops_state_updates:
+                        # Keep the successful earlier points of this series in the
+                        # batch state; undo only the failed current row.
+                        ops_state_updates[sid] = self.ops.state_payload(sid)
                 stats["errors"] += 1
-                error_text = f"{type(exc).__name__}: {exc}"
-                # A poison row must not block its table forever. Keep retrying
-                # transient errors, but after a bounded number of attempts record
-                # the failure durably before acknowledging the row in the bus.
-                try:
-                    failure = self.alerts.record_processing_failure(
-                        table,
-                        int(point["id"]),
-                        sid,
-                        error_text,
-                        max_attempts=self.max_processing_attempts,
-                    )
-                    if failure["quarantined"]:
-                        done.append((table, int(point["id"])))
-                        stats["quarantined_points"] += 1
-                        print(
-                            f"ERROR: quarantined Core point table={table} id={point['id']} "
-                            f"series={sid} attempts={failure['attempts']}: {error_text}"
-                        )
-                    else:
-                        stats["retrying_points"] += 1
-                        print(
-                            f"WARN: Core point processing failed for {sid} "
-                            f"(attempt {failure['attempts']}/{failure['max_attempts']}): {error_text}"
-                        )
-                except Exception as ledger_exc:
-                    # If the retry ledger itself is unavailable, leave the source
-                    # point unacknowledged so the failure cannot be silently lost.
-                    print(
-                        f"ERROR: point failure could not be persisted for table={table} "
-                        f"id={point.get('id')}: {error_text}; retry-ledger error: {ledger_exc}"
-                    )
-                continue
+                persist_failure(point, sid or "<missing-series>", table, f"{type(exc).__name__}: {exc}")
 
-        self.bus.mark_processed_grouped(done)
-        if recovered_points:
-            try:
-                self.alerts.mark_processing_recovered(recovered_points)
-            except Exception as exc:
-                # Processing succeeded; stale recovery metadata is non-fatal.
-                print(f"WARN: could not update Core retry recovery status: {type(exc).__name__}: {exc}")
-
-        # 3) Sweep every monitored series, including panels that have never produced a point.
-        # Fetch latest points in one query per table rather than opening one SQLite
-        # connection and issuing a SELECT for every individual series.
+        # Read latest observed point for every monitored series with one query per
+        # bus table, then evaluate missing-data state without per-series DB reads.
         series_by_table: dict[str, list[str]] = {}
         for item in self._catalog:
             series_by_table.setdefault(
@@ -272,8 +249,6 @@ class CoreWorker:
         try:
             latest_by_key = self.bus.latest_points_by_table(series_by_table)
         except Exception as exc:
-            # Degraded compatibility path: monitor the series even if a batched
-            # latest-point query is unsupported by an older/custom bus schema.
             batch_latest_ok = False
             latest_by_key = {}
             stats["errors"] += 1
@@ -284,7 +259,8 @@ class CoreWorker:
             sid = str(item["series_id"])
             table = str(item.get("bus_table") or "points")
             interval = float(item.get("interval_seconds") or 120)
-            state_before = self.ops.snapshot(sid)
+            series_snapshot = self.ops.snapshot(sid)
+            initial_states.setdefault(sid, series_snapshot)
             try:
                 latest = latest_by_key.get((table, sid))
                 if not batch_latest_ok:
@@ -298,19 +274,87 @@ class CoreWorker:
                     expected_lag_seconds=float(item.get("expected_lag_seconds") or 0),
                     context=item,
                 )
-                counts = apply_ops_actions(
-                    self.alerts,
-                    actions,
-                    state_updates={sid: self.ops.state_payload(sid)},
-                )
-                stats["ops_actions"] += sum(counts.values())
+                payload = self.ops.state_payload(sid)
+                ops_actions.extend(actions)
+                # Avoid writing unchanged monitor state on every idle poll.
+                if payload != series_snapshot or actions:
+                    ops_state_updates[sid] = payload
                 stats["silence_checks"] += 1
             except Exception as exc:
-                self.ops.restore(sid, state_before)
+                self.ops.restore(sid, series_snapshot)
+                if sid in ops_state_updates:
+                    ops_state_updates[sid] = self.ops.state_payload(sid)
                 stats["silence_errors"] += 1
                 stats["errors"] += 1
                 print(f"WARN: silence monitor failed for {sid}: {type(exc).__name__}: {exc}")
-                continue
+
+        # One commit makes all operational alert transitions and their matching
+        # monitor state snapshots atomic for this cycle.
+        ops_commit_ok = True
+        try:
+            if ops_actions or ops_state_updates:
+                counts = apply_ops_actions(
+                    self.alerts,
+                    ops_actions,
+                    state_updates=ops_state_updates,
+                )
+                stats["ops_actions"] += sum(counts.values())
+        except Exception as exc:
+            ops_commit_ok = False
+            stats["errors"] += 1
+            for sid, snapshot in initial_states.items():
+                self.ops.restore(sid, snapshot)
+            error_text = f"OpsBatchPersistenceError: {type(exc).__name__}: {exc}"
+            print(f"ERROR: operational alert/state batch could not be committed: {error_text}")
+            # Do not acknowledge point candidates when their primary rule state
+            # could not be saved. They are retried, or durably quarantined.
+            for point in point_candidates:
+                sid = str(point.get("series_id") or "<missing-series>")
+                table = str(point.get("_table") or self.bus.table)
+                persist_failure(point, sid, table, error_text)
+            point_candidates = []
+
+        if ops_commit_ok:
+            # Second pass: supplementary baseline detection runs only after the
+            # primary monitor transaction succeeded. Baseline errors remain isolated
+            # and cannot prevent the primary operational state from being durable.
+            for point in point_candidates:
+                sid = str(point["series_id"])
+                table = str(point.get("_table") or self.bus.table)
+                try:
+                    series_cfg = series_config(self.cfg, sid)
+                    if series_cfg is not None and (self.cfg.get("baseline_detect") or {}).get("enabled", True):
+                        if series_cfg.get("alert_policy", {}).get("enabled", True):
+                            try:
+                                result = process_point(
+                                    point, series_cfg, self.baseline, self.detections, self.alerts
+                                )
+                                if str(result.get("label", "")).startswith("ANOMALY"):
+                                    stats["baseline_anomalies"] += 1
+                            except Exception as exc:
+                                stats["baseline_errors"] += 1
+                                print(
+                                    f"WARN: baseline detector failed for {sid}; "
+                                    f"operational monitor completed: {exc}"
+                                )
+                    else:
+                        stats["skipped_series"] += 1
+
+                    key = (table, int(point["id"]))
+                    done.append(key)
+                    recovered_points.append(key)
+                    stats["processed"] += 1
+                except Exception as exc:
+                    stats["errors"] += 1
+                    persist_failure(point, sid, table, f"{type(exc).__name__}: {exc}")
+
+        self.bus.mark_processed_grouped(done)
+        if recovered_points:
+            try:
+                self.alerts.mark_processing_recovered(recovered_points)
+            except Exception as exc:
+                # Processing succeeded; stale recovery metadata is non-fatal.
+                print(f"WARN: could not update Core retry recovery status: {type(exc).__name__}: {exc}")
 
         try:
             stats["bus"] = self.bus.stats_many(tables)
@@ -320,9 +364,13 @@ class CoreWorker:
             print(f"WARN: Core bus statistics unavailable: {exc}")
         open_rows = self.alerts.open_alerts(5000)
         stats["open_alerts"] = len(open_rows)
-        stats["open_critical"] = sum(1 for row in open_rows if str(row.get("severity") or "").lower() == "critical")
-        stats["open_warning"] = sum(1 for row in open_rows if str(row.get("severity") or "").lower() == "warning")
-        # Back-compat key used by older CLI printers
+        stats["open_critical"] = sum(
+            1 for row in open_rows if str(row.get("severity") or "").lower() == "critical"
+        )
+        stats["open_warning"] = sum(
+            1 for row in open_rows if str(row.get("severity") or "").lower() == "warning"
+        )
+        # Back-compat key used by older CLI printers.
         stats["anomalies"] = int(stats.get("baseline_anomalies") or 0) + int(stats.get("ops_actions") or 0)
         try:
             from core.reports import write_core_cycle_report
