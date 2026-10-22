@@ -380,3 +380,20 @@ def test_healthy_silence_check_does_not_emit_redundant_resolve_action():
         interval_seconds=120, expected_lag_seconds=300,
     )
     assert actions == []
+
+
+def test_zero_to_nonzero_transition_warns_before_consecutive_hit_escalation():
+    monitor = _monitor()
+    start = 1_800_000_000_000
+
+    assert monitor.on_point("ZERO", start, 0.0, interval_seconds=120) == []
+    first = monitor.on_point("ZERO", start + 120_000, 5.0, interval_seconds=120)
+    first_alert = next(item for item in first if item["action"] == "open")
+    assert first_alert["severity"] == "warning"
+    assert first_alert["detail"]["reason"] == "zero_transition"
+    assert first_alert["detail"]["percent_change"] is None
+
+    second = monitor.on_point("ZERO", start + 240_000, 6.0, interval_seconds=120)
+    second_alert = next(item for item in second if item["action"] == "open")
+    assert second_alert["severity"] == "critical"
+    assert second_alert["detail"]["streak"] == 2
