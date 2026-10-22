@@ -1,5 +1,9 @@
-"""Read/mark points from Collector bus SQLite (read+update processed only)."""
+"""Read/acknowledge points from Collector SQLite bus tables.
 
+Reads are fair across tables, preserve per-table ID order, and share one SQLite
+connection per batch. The consumer deliberately does not change the Collector
+database's journal mode on every read.
+"""
 from __future__ import annotations
 
 import re
@@ -14,11 +18,13 @@ class BusConsumer:
     def __init__(self, db_path: Path, table: str = "points"):
         self.db_path = Path(db_path)
         self.table = table
+        self._table_cursor = 0
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=30)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA busy_timeout=30000;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
         return conn
 
     def _safe_table(self, table: str) -> str:
@@ -35,15 +41,42 @@ class BusConsumer:
         return row is not None
 
     def fetch_pending(self, limit: int = 50, tables: list[str] | None = None) -> list[dict[str, Any]]:
-        """Fetch unprocessed rows from one or many series tables."""
+        """Fetch unprocessed rows fairly; retain oldest-first order within each table."""
         if not self.db_path.is_file():
             return []
-        use_tables = [self._safe_table(t) for t in (tables or [self.table])]
-        per = max(1, int(limit // max(1, len(use_tables))))
-        out: list[dict[str, Any]] = []
+        limit = max(1, int(limit))
+        raw_tables = tables or [self.table]
+        use_tables = list(dict.fromkeys(self._safe_table(t) for t in raw_tables))
+        if not use_tables:
+            return []
+
+        count = len(use_tables)
+        start = self._table_cursor % count
+        rotated = use_tables[start:] + use_tables[:start]
+
+        # When there are more tables than available batch slots, query only a
+        # rotating subset. This avoids repeatedly querying every idle table and
+        # prevents earlier tables from monopolizing a small batch.
+        if count > limit:
+            selected = rotated[:limit]
+            quotas = {table: 1 for table in selected}
+            self._table_cursor = (start + len(selected)) % count
+        else:
+            selected = rotated
+            base, remainder = divmod(limit, count)
+            quotas = {
+                table: base + (1 if index < remainder else 0)
+                for index, table in enumerate(selected)
+            }
+            # Move the extra slots each call so no table permanently receives
+            # the remainder when the batch limit is not divisible by table count.
+            self._table_cursor = (start + 1) % count
+
+        rows_by_table: dict[str, list[dict[str, Any]]] = {}
         with self._connect() as conn:
-            for table in use_tables:
+            for table in selected:
                 if not self._table_exists(conn, table):
+                    rows_by_table[table] = []
                     continue
                 rows = conn.execute(
                     f"""
@@ -54,14 +87,24 @@ class BusConsumer:
                     ORDER BY id ASC
                     LIMIT ?
                     """,
-                    (int(per),),
+                    (quotas[table],),
                 ).fetchall()
-                for r in rows:
-                    d = dict(r)
-                    d["_table"] = table
-                    out.append(d)
-        out.sort(key=lambda r: int(r.get("id") or 0))
-        return out[: int(limit)]
+                rows_by_table[table] = []
+                for row in rows:
+                    item = dict(row)
+                    item["_table"] = table
+                    rows_by_table[table].append(item)
+
+        # Round-robin multiplexing keeps per-table order while making each cycle
+        # less sensitive to local SQLite row IDs, which are not globally unique.
+        out: list[dict[str, Any]] = []
+        max_rows = max((len(rows) for rows in rows_by_table.values()), default=0)
+        for row_index in range(max_rows):
+            for table in selected:
+                rows = rows_by_table.get(table, [])
+                if row_index < len(rows):
+                    out.append(rows[row_index])
+        return out[:limit]
 
     def mark_processed(self, ids: list[int], table: str | None = None) -> None:
         if not ids or not self.db_path.is_file():
@@ -77,21 +120,56 @@ class BusConsumer:
             conn.commit()
 
     def mark_processed_grouped(self, items: list[tuple[str, int]]) -> None:
-        """items: list of (table, id)."""
+        """Mark (table, id) rows in one transaction; IDs are table-local."""
         if not items or not self.db_path.is_file():
             return
         by_table: dict[str, list[int]] = {}
-        for table, pid in items:
-            by_table.setdefault(self._safe_table(table), []).append(int(pid))
+        for table, point_id in items:
+            by_table.setdefault(self._safe_table(table), []).append(int(point_id))
         with self._connect() as conn:
             for table, ids in by_table.items():
                 if not self._table_exists(conn, table):
                     continue
                 conn.executemany(
                     f"UPDATE {table} SET processed = 1 WHERE id = ?",
-                    [(i,) for i in ids],
+                    [(point_id,) for point_id in ids],
                 )
             conn.commit()
+
+    def latest_points_by_table(
+        self,
+        series_by_table: dict[str, list[str]],
+    ) -> dict[tuple[str, str], dict[str, Any]]:
+        """Read latest points for many series using one connection and one query/table."""
+        if not self.db_path.is_file() or not series_by_table:
+            return {}
+        out: dict[tuple[str, str], dict[str, Any]] = {}
+        with self._connect() as conn:
+            for raw_table, raw_series_ids in series_by_table.items():
+                table = self._safe_table(raw_table)
+                series_ids = list(dict.fromkeys(str(s) for s in raw_series_ids if str(s)))
+                if not series_ids or not self._table_exists(conn, table):
+                    continue
+                placeholders = ",".join("?" for _ in series_ids)
+                rows = conn.execute(
+                    f"""
+                    SELECT id, series_id, timestamp_ms, value, collected_at_utc
+                    FROM (
+                        SELECT id, series_id, timestamp_ms, value, collected_at_utc,
+                               ROW_NUMBER() OVER (
+                                   PARTITION BY series_id
+                                   ORDER BY timestamp_ms DESC, id DESC
+                               ) AS row_number
+                        FROM {table}
+                        WHERE series_id IN ({placeholders})
+                    ) latest
+                    WHERE row_number = 1
+                    """,
+                    series_ids,
+                ).fetchall()
+                for row in rows:
+                    out[(table, str(row["series_id"]))] = dict(row)
+        return out
 
     def latest_point(self, table: str, series_id: str | None = None) -> dict[str, Any] | None:
         if not self.db_path.is_file():
@@ -106,7 +184,7 @@ class BusConsumer:
                     SELECT id, series_id, timestamp_ms, value, collected_at_utc
                     FROM {table}
                     WHERE series_id = ?
-                    ORDER BY timestamp_ms DESC
+                    ORDER BY timestamp_ms DESC, id DESC
                     LIMIT 1
                     """,
                     (series_id,),
@@ -116,25 +194,32 @@ class BusConsumer:
                     f"""
                     SELECT id, series_id, timestamp_ms, value, collected_at_utc
                     FROM {table}
-                    ORDER BY timestamp_ms DESC
+                    ORDER BY timestamp_ms DESC, id DESC
                     LIMIT 1
                     """,
                 ).fetchone()
         return dict(row) if row else None
 
-    def stats(self, table: str | None = None) -> dict[str, int]:
-        table = self._safe_table(table or self.table)
+    def stats_many(self, tables: list[str] | None = None) -> dict[str, int]:
+        """Aggregate bus counts for multiple tables using one SQLite connection."""
         if not self.db_path.is_file():
             return {"pending": 0, "total": 0, "processed": 0}
+        use_tables = list(dict.fromkeys(self._safe_table(t) for t in (tables or [self.table])))
+        total = pending = 0
         with self._connect() as conn:
-            if not self._table_exists(conn, table):
-                return {"pending": 0, "total": 0, "processed": 0}
-            total = conn.execute(f"SELECT COUNT(*) AS c FROM {table}").fetchone()["c"]
-            pending = conn.execute(
-                f"SELECT COUNT(*) AS c FROM {table} WHERE processed = 0"
-            ).fetchone()["c"]
-        return {
-            "pending": int(pending),
-            "total": int(total),
-            "processed": int(total) - int(pending),
-        }
+            for table in use_tables:
+                if not self._table_exists(conn, table):
+                    continue
+                row = conn.execute(
+                    f"""
+                    SELECT COUNT(*) AS total,
+                           COALESCE(SUM(CASE WHEN processed = 0 THEN 1 ELSE 0 END), 0) AS pending
+                    FROM {table}
+                    """
+                ).fetchone()
+                total += int(row["total"] or 0)
+                pending += int(row["pending"] or 0)
+        return {"pending": pending, "total": total, "processed": total - pending}
+
+    def stats(self, table: str | None = None) -> dict[str, int]:
+        return self.stats_many([self._safe_table(table or self.table)])
