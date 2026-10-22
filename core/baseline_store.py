@@ -54,26 +54,22 @@ class BaselineStore:
                 "Baseline is missing required columns: " + ", ".join(sorted(missing))
             )
 
-        # The frame was freshly read for this load and is not shared with callers;
-        # mutate it in place to reduce peak RAM for large baseline files.
+        # Avoid the old extra df.copy() before filtering; it doubled peak
+        # DataFrame memory on large baseline files.
         indexed = df
-        indexed.reset_index(drop=True, inplace=True)
         weekday = pd.to_numeric(indexed["weekday_index"], errors="coerce")
         slot = pd.to_numeric(indexed["slot_index"], errors="coerce")
         valid = indexed["series_id"].notna() & weekday.notna() & slot.notna()
-        if not bool(valid.all()):
-            indexed.drop(index=indexed.index[~valid], inplace=True)
-        retained_index = indexed.index
+        indexed = indexed.loc[valid]
         indexed["series_id"] = indexed["series_id"].astype(str)
-        indexed["weekday_index"] = weekday.loc[retained_index].astype("int32")
-        indexed["slot_index"] = slot.loc[retained_index].astype("int32")
+        indexed["weekday_index"] = weekday.loc[valid].astype("int32")
+        indexed["slot_index"] = slot.loc[valid].astype("int32")
         del weekday, slot, valid
 
         # Keep the first duplicate exactly as the legacy df.iloc[0] path did,
-        # then index in place so keys are not also retained as duplicate columns.
-        indexed.drop_duplicates(subset=_KEY_COLUMNS, keep="first", inplace=True)
-        indexed.set_index(_KEY_COLUMNS, drop=True, inplace=True)
-        indexed.sort_index(inplace=True)
+        # then drop key columns because they are already represented by the index.
+        indexed = indexed.drop_duplicates(subset=_KEY_COLUMNS, keep="first")
+        indexed = indexed.set_index(_KEY_COLUMNS, drop=True).sort_index()
         return indexed
 
     def load(self, *, force_reload: bool = False) -> pd.DataFrame:
