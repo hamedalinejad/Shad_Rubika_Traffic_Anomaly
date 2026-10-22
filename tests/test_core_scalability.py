@@ -445,3 +445,38 @@ def test_report_json_snapshots_are_atomic_valid_and_use_exact_alert_counts(tmp_p
     assert (reports_dir / "alerts_ledger.csv").is_file()
     assert (reports_dir / f"alerts_{_stamp()}.json").is_file()
     assert (reports_dir / f"summary_{_stamp()}.json").is_file()
+
+
+def test_baseline_store_automatically_reloads_changed_file(tmp_path):
+    import os
+
+    source = tmp_path / "baseline.csv"
+    _write_baseline(source, [
+        {"series_id": "A", "weekday_index": 1, "slot_index": 2, "median": 10, "mad": 2, "p10": 5, "p90": 20},
+    ])
+    store = BaselineStore(str(tmp_path / "missing.parquet"), str(source))
+    assert store.lookup("A", 1, 2)["median"] == 10
+    assert store.reload_if_changed() is False
+
+    old_stat = source.stat()
+    _write_baseline(source, [
+        {"series_id": "A", "weekday_index": 1, "slot_index": 2, "median": 42, "mad": 5, "p10": 10, "p90": 60},
+    ])
+    os.utime(source, ns=(old_stat.st_atime_ns, old_stat.st_mtime_ns + 1_000_000))
+
+    assert store.reload_if_changed() is True
+    assert store.lookup("A", 1, 2)["median"] == 42
+
+
+def test_baseline_store_keeps_last_good_index_when_hot_reload_fails(tmp_path):
+    source = tmp_path / "baseline.csv"
+    _write_baseline(source, [
+        {"series_id": "A", "weekday_index": 1, "slot_index": 2, "median": 10, "mad": 2, "p10": 5, "p90": 20},
+    ])
+    store = BaselineStore(str(tmp_path / "missing.parquet"), str(source))
+    assert store.lookup("A", 1, 2)["median"] == 10
+
+    source.write_text("series_id,median\nA,10\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="required columns"):
+        store.reload_if_changed()
+    assert store.lookup("A", 1, 2)["median"] == 10
