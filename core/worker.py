@@ -227,6 +227,7 @@ class CoreWorker:
             return self._run_once_unlocked()
 
     def _run_once_unlocked(self) -> dict[str, Any]:
+        cycle_started = time.monotonic()
         catalog_error: Exception | None = None
         try:
             # Collector config is refreshed each cycle, but an invalid transient
@@ -491,14 +492,28 @@ class CoreWorker:
                 or str(row.get("direction") or "").upper() in ("SPIKE_UP", "SPIKE_DOWN", "MISSING")
             )
             print(f"WARN: aggregate alert counts unavailable: {exc}")
+        # Keep capacity metrics on every cycle so operators can see when the
+        # batch limit is being hit before the pending queue grows uncontrollably.
+        stats["processing_seconds"] = round(max(0.0, time.monotonic() - cycle_started), 4)
+        stats["throughput_points_per_second"] = round(
+            stats["processed"] / max(stats["processing_seconds"], 0.001), 2
+        )
+        stats["batch_capacity_utilization"] = round(
+            min(1.0, stats["fetched"] / max(1, self.batch_size)), 3
+        )
+        stats["batch_full"] = bool(stats["fetched"] >= self.batch_size)
         # Back-compat key used by older CLI printers.
         stats["anomalies"] = int(stats.get("baseline_anomalies") or 0) + int(stats.get("ops_actions") or 0)
+        report_started = time.monotonic()
         try:
             from core.reports import write_core_cycle_report
             stats["report_path"] = str(write_core_cycle_report(self.cfg, self.alerts, stats) or "")
         except Exception as exc:
             stats["report_path"] = None
             print(f"WARN: core report write failed: {type(exc).__name__}: {exc}")
+        finally:
+            stats["report_write_seconds"] = round(max(0.0, time.monotonic() - report_started), 4)
+            stats["cycle_seconds"] = round(max(0.0, time.monotonic() - cycle_started), 4)
 
         return stats
 
