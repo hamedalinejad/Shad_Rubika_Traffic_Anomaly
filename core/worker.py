@@ -362,14 +362,22 @@ class CoreWorker:
             stats["bus"] = {"pending": -1, "total": -1, "processed": -1}
             stats["errors"] += 1
             print(f"WARN: Core bus statistics unavailable: {exc}")
-        open_rows = self.alerts.open_alerts(5000)
-        stats["open_alerts"] = len(open_rows)
-        stats["open_critical"] = sum(
-            1 for row in open_rows if str(row.get("severity") or "").lower() == "critical"
-        )
-        stats["open_warning"] = sum(
-            1 for row in open_rows if str(row.get("severity") or "").lower() == "warning"
-        )
+        try:
+            counts = self.alerts.alert_counts()
+            stats["open_alerts"] = counts["open"]
+            stats["open_critical"] = counts["critical"]
+            stats["open_warning"] = counts["warning"]
+        except Exception as exc:
+            # Compatibility fallback for custom alert-store adapters.
+            open_rows = self.alerts.open_alerts(5000)
+            stats["open_alerts"] = len(open_rows)
+            stats["open_critical"] = sum(
+                1 for row in open_rows if str(row.get("severity") or "").lower() == "critical"
+            )
+            stats["open_warning"] = sum(
+                1 for row in open_rows if str(row.get("severity") or "").lower() == "warning"
+            )
+            print(f"WARN: aggregate alert counts unavailable: {exc}")
         # Back-compat key used by older CLI printers.
         stats["anomalies"] = int(stats.get("baseline_anomalies") or 0) + int(stats.get("ops_actions") or 0)
         try:
