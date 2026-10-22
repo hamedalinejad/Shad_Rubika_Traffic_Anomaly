@@ -91,6 +91,17 @@ class DetectionStore:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def latest_timestamp(self, series_id: str) -> int | None:
+        """Return the latest already-detected timestamp for stale/replay protection."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT MAX(timestamp_ms) AS timestamp_ms FROM detections WHERE series_id = ?",
+                (str(series_id),),
+            ).fetchone()
+        if not row or row["timestamp_ms"] is None:
+            return None
+        return int(row["timestamp_ms"])
+
 
 class AlertStore:
     """Managed alerts with durable per-series state and a transition audit trail."""
