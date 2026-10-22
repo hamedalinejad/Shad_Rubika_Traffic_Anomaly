@@ -542,6 +542,20 @@ class AlertStore:
             })
         return out
 
+    def iter_open_alerts(self, batch_size: int = 1000):
+        """Yield every OPEN alert in bounded memory for durable report exports."""
+        batch_size = max(1, min(int(batch_size), 10000))
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "SELECT * FROM alerts WHERE status = 'OPEN' ORDER BY id ASC"
+            )
+            while True:
+                rows = cursor.fetchmany(batch_size)
+                if not rows:
+                    break
+                for row in rows:
+                    yield dict(row)
+
     def alert_counts(self) -> dict[str, int]:
         """Aggregate open-alert counts without materializing alert detail JSON."""
         counts = {"open": 0, "critical": 0, "warning": 0, "critical_signals": 0}
