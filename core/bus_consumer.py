@@ -200,26 +200,65 @@ class BusConsumer:
                 ).fetchone()
         return dict(row) if row else None
 
-    def stats_many(self, tables: list[str] | None = None) -> dict[str, int]:
-        """Aggregate bus counts for multiple tables using one SQLite connection."""
+    def stats_many(
+        self,
+        tables: list[str] | None = None,
+        *,
+        exact_total: bool = True,
+    ) -> dict[str, Any]:
+        """Aggregate multi-table counts in one connection.
+
+        The worker uses exact_total=False on its hot path: pending rows are counted
+        through each table's (processed, id) index, while the append-only total is
+        read from sqlite_sequence in O(1) rather than scanning every historical row.
+        CLI status can request exact_total=True when an operator explicitly asks for
+        a full count.
+        """
         if not self.db_path.is_file():
-            return {"pending": 0, "total": 0, "processed": 0}
+            result: dict[str, Any] = {"pending": 0, "total": 0, "processed": 0}
+            if not exact_total:
+                result["total_exact"] = False
+            return result
         use_tables = list(dict.fromkeys(self._safe_table(t) for t in (tables or [self.table])))
         total = pending = 0
         with self._connect() as conn:
             for table in use_tables:
                 if not self._table_exists(conn, table):
                     continue
-                row = conn.execute(
-                    f"""
-                    SELECT COUNT(*) AS total,
-                           COALESCE(SUM(CASE WHEN processed = 0 THEN 1 ELSE 0 END), 0) AS pending
-                    FROM {table}
-                    """
-                ).fetchone()
-                total += int(row["total"] or 0)
-                pending += int(row["pending"] or 0)
-        return {"pending": pending, "total": total, "processed": total - pending}
+                if exact_total:
+                    row = conn.execute(
+                        f"""
+                        SELECT COUNT(*) AS total,
+                               COALESCE(SUM(CASE WHEN processed = 0 THEN 1 ELSE 0 END), 0) AS pending
+                        FROM {table}
+                        """
+                    ).fetchone()
+                    table_total = int(row["total"] or 0)
+                    table_pending = int(row["pending"] or 0)
+                else:
+                    # Collector bus tables are append-only by design. sqlite_sequence
+                    # supplies the committed AUTOINCREMENT high-water mark without a
+                    # full historical scan. Manual deletion makes this total an upper
+                    # bound until the table is rebuilt; status output labels it as such.
+                    sequence = conn.execute(
+                        "SELECT seq FROM sqlite_sequence WHERE name = ?",
+                        (table,),
+                    ).fetchone()
+                    table_total = int(sequence["seq"] or 0) if sequence else 0
+                    pending_row = conn.execute(
+                        f"SELECT COUNT(*) AS pending FROM {table} WHERE processed = 0"
+                    ).fetchone()
+                    table_pending = int(pending_row["pending"] or 0)
+                total += table_total
+                pending += table_pending
+        result = {
+            "pending": pending,
+            "total": total,
+            "processed": max(0, total - pending),
+        }
+        if not exact_total:
+            result["total_exact"] = False
+        return result
 
-    def stats(self, table: str | None = None) -> dict[str, int]:
+    def stats(self, table: str | None = None) -> dict[str, Any]:
         return self.stats_many([self._safe_table(table or self.table)])
