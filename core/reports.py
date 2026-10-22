@@ -300,7 +300,7 @@ def write_core_cycle_report(
     )
     _atomic_write_text(
         alerts_snapshot_path,
-        json.dumps(alerts_payload, ensure_ascii=False, indent=2, allow_nan=False) + "\\n",
+        json.dumps(alerts_payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
     )
 
     summary_payload = {
