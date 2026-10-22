@@ -148,3 +148,90 @@ def test_stale_baseline_point_cannot_resolve_newer_alert(tmp_path):
 
     assert result["label"] == "STALE_SAMPLE"
     assert result["skip_reason"] == "duplicate_or_out_of_order_timestamp"
+
+
+def _create_bus_table(db_path: Path, table: str) -> None:
+    import sqlite3
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            f"""
+            CREATE TABLE {table} (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                series_id TEXT NOT NULL,
+                timestamp_ms INTEGER NOT NULL,
+                value REAL NOT NULL,
+                source TEXT,
+                collected_at_utc TEXT,
+                created_at_utc TEXT,
+                processed INTEGER NOT NULL DEFAULT 0
+            )
+            """
+        )
+
+
+def _insert_bus_points(db_path: Path, table: str, series_id: str, values: list[float]) -> None:
+    import sqlite3
+
+    with sqlite3.connect(db_path) as conn:
+        conn.executemany(
+            f"INSERT INTO {table} (series_id, timestamp_ms, value, processed) VALUES (?, ?, ?, 0)",
+            [(series_id, 1_800_000_000_000 + index * 120_000, value) for index, value in enumerate(values)],
+        )
+
+
+def test_bus_consumer_fairly_interleaves_rows_across_tables(tmp_path):
+    from core.bus_consumer import BusConsumer
+
+    db = tmp_path / "bus.sqlite"
+    _create_bus_table(db, "points_a")
+    _create_bus_table(db, "points_b")
+    _insert_bus_points(db, "points_a", "A", [1, 2, 3])
+    _insert_bus_points(db, "points_b", "B", [10, 20, 30])
+    bus = BusConsumer(db)
+
+    rows = bus.fetch_pending(4, ["points_a", "points_b"])
+
+    assert [(row["_table"], row["id"]) for row in rows] == [
+        ("points_a", 1), ("points_b", 1), ("points_a", 2), ("points_b", 2)
+    ]
+
+
+def test_bus_consumer_rotates_tables_when_table_count_exceeds_batch_size(tmp_path):
+    from core.bus_consumer import BusConsumer
+
+    db = tmp_path / "bus.sqlite"
+    for table in ("points_a", "points_b", "points_c"):
+        _create_bus_table(db, table)
+        _insert_bus_points(db, table, table.upper(), [1])
+    bus = BusConsumer(db)
+
+    first = bus.fetch_pending(2, ["points_a", "points_b", "points_c"])
+    second = bus.fetch_pending(2, ["points_a", "points_b", "points_c"])
+
+    assert {row["_table"] for row in first}.isdisjoint({row["_table"] for row in second})
+    assert len(first) == 2 and len(second) == 1
+
+
+def test_bus_consumer_batches_latest_points_and_stats_for_multiple_tables(tmp_path):
+    from core.bus_consumer import BusConsumer
+
+    db = tmp_path / "bus.sqlite"
+    _create_bus_table(db, "points_a")
+    _create_bus_table(db, "points_b")
+    _insert_bus_points(db, "points_a", "A", [1, 2, 3])
+    _insert_bus_points(db, "points_b", "B", [10, 20])
+    bus = BusConsumer(db)
+
+    latest = bus.latest_points_by_table({"points_a": ["A", "MISSING"], "points_b": ["B"]})
+    stats = bus.stats_many(["points_a", "points_b"])
+
+    assert latest[("points_a", "A")]["value"] == 3
+    assert ("points_a", "MISSING") not in latest
+    assert latest[("points_b", "B")]["value"] == 20
+    assert stats == {"pending": 5, "total": 5, "processed": 0}
+
+    bus.mark_processed_grouped([("points_a", 1), ("points_b", 1)])
+    assert bus.stats_many(["points_a", "points_b"]) == {
+        "pending": 3, "total": 5, "processed": 2
+    }
