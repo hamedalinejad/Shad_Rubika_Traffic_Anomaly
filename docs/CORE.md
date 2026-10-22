@@ -11,6 +11,7 @@ python run_core.py status
 python run_core.py once
 python run_core.py loop
 python run_core.py alerts
+python run_core.py failures
 ```
 
 The long-running Core loop continues after an unexpected cycle exception and prints one concise summary per cycle. Run Collector and Core in separate terminals/processes. The web dashboard only reads Core stores; it does not run detection on its own.
@@ -22,11 +23,11 @@ Edit `config/core.json` → `ops_monitor`:
 | Rule | Defaults | Behavior |
 | --- | --- | --- |
 | `point_change` | +20% / -20%; warn on 1st hit; critical on 2 consecutive hits | Compare to the immediately previous valid adjacent sample of the same series. A gap larger than 1.5 configured slots breaks the streak; old/out-of-order timestamps cannot move state backward. |
-| `missing_data` | warning after 1 missed slot; critical after 2 | Subtract that Collector series' `schedule.expected_lag_seconds` before counting missed slots. The global `expected_lag_seconds` defaults to 300 s if a series has no override. |
-| never received a point | warning after 420 s; critical after 540 s | Gives a new series time to publish its first point, then makes never-seen series visible instead of leaving them unmonitored forever. |
+| `missing_data` | warning after 2 missed slots; critical after 3 | Count missed slots only after subtracting the series' source lag and configured lag slack. Global source lag is 360 s and slack is 120 s unless the collector series or Core override supplies other values. |
+| never received a point | warning after 600 s; critical after 900 s | Gives a new series time to publish its first point, then makes never-seen series visible instead of leaving them unmonitored forever. |
 | `flatline` | disabled | Optional rule for repeated identical values. Enable only for metrics where a stable value is actually abnormal. |
 
-With a 120-second interval and 300-second expected source lag, the first stale warning is normally around 420 seconds after the latest timestamp; critical begins around 540 seconds. This is a configured missed-slot policy, not a promise about the real publication SLA. Per-series `schedule.expected_lag_seconds` in Collector configuration takes precedence over the Core default.
+With the default 120-second interval, 360-second source lag and 120-second slack, the two-slot warning normally begins around 720 seconds after the latest source timestamp; the three-slot critical threshold begins around 840 seconds. Actual times vary with each series' configured interval and lag. These are guardrails, not a promise about the real publication SLA. Per-series `schedule.expected_lag_seconds` in Collector configuration takes precedence over the Core default.
 
 Percentage change is calculated as `(current - previous) / abs(previous) * 100`. Transitions from a near-zero previous value are reported separately as zero-to-nonzero changes instead of pretending a percentage is mathematically meaningful. Alerts preserve previous/current values, timestamps, percent change, consecutive-hit count, active thresholds, and available panel/axis/item/query/dashboard metadata.
 
@@ -65,6 +66,33 @@ Core persists per-series monitor state in `data/core/alerts.sqlite` table `ops_s
 - Actual state transitions are kept in `alert_history`: `OPENED`, `ESCALATED`, `DEESCALATED`, and `RESOLVED`. Repeated samples at the same severity do not flood the history.
 - When source data recovers or a point-to-point signal returns inside the configured band, the corresponding alert is resolved.
 - Baseline detectors run only as a supplemental path. A missing/unreadable baseline is counted as a baseline error and must not block primary operational checks for that point. An operator should inspect baseline error counts before relying on baseline detections.
+- Core retries point-processing failures up to `worker.max_processing_attempts` (default 5). After that, the source row is acknowledged only after its error and attempt history is persisted in `core_processing_failures`; this prevents a poison row from blocking the queue indefinitely. Review these records using `python run_core.py failures`. Successful retries are marked `RECOVERED`; quarantined records remain available for investigation.
+
+
+
+## Scale, performance and recovery boundaries
+
+The baseline lookup is indexed by the `(series_id, weekday_index, slot_index)` key in memory, rather than rescanning the full Pandas table for every point. The three built-in detectors reject non-finite or malformed baseline values as `SKIP`; if all detectors skip, policy reports `INSUFFICIENT` rather than `NORMAL`, and an existing alert is not cleared from missing evidence. Duplicate or older baseline samples are ignored so replayed history cannot resolve an alert created from a newer sample.
+
+SQLite remains the embedded persistence layer. Core enables WAL, a busy timeout and `synchronous=NORMAL` per connection, while changing WAL mode only during store initialization rather than on every hot-path connection. This reduces write contention, but it does **not** make SQLite a horizontally scalable multi-writer database.
+
+Operational failure controls:
+- `core_processing_failures` preserves retry, recovery and quarantine evidence by bus table + row ID.
+- Alert state and alert transition history stay in SQLite as the source of truth.
+- The CSV alert ledger is exported in bounded pages (default 5,000 history rows per cycle), so a growing audit table cannot be loaded all at once.
+- Latest report files are rewritten every cycle; timestamped JSON snapshots are hourly and old snapshots are pruned after `stores.snapshot_retention_days` (default 7 days).
+- `python run_core.py failures` is the operator view for rows that are retrying, recovered or quarantined.
+
+### What is required for a much larger deployment
+
+This hardening makes the existing single-Core-process, SQLite-backed design more predictable; it is not a claim that one process can efficiently serve an arbitrary number of series. Current bus reads visit the configured per-series tables, Core walks the monitoring catalog each cycle, and the report/detection stores are embedded SQLite databases. For hundreds to thousands of high-frequency metrics, plan the next phase before the workload reaches the limits:
+
+1. Replace per-series table polling with a partitioned/shared queue (or a broker) with stable event IDs, consumer groups, explicit retry and dead-letter topics.
+2. Move coordination and durable shared state to a server database designed for concurrent writers; keep raw telemetry separated from alert transitions and derived detections.
+3. Add bounded worker pools with per-series ordering, idempotency keys, backpressure, and explicit max-in-flight limits. Do not parallelize `OpsMonitor` mutations for the same series without keyed serialization.
+4. Load-test with realistic series counts, point rates, history retention, failure injection and collector publication lag. Measure p50/p95 cycle latency, queue age, rows/sec, SQLite lock time, memory per baseline row and alert false-positive rate before selecting infrastructure.
+
+The migration to a broker or server database is a separate architectural step; the current code intentionally preserves the deployed SQLite data model and its existing dashboard interfaces.
 
 ## Web API and dashboard
 
