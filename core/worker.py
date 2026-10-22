@@ -22,12 +22,19 @@ def _load_collector_series() -> list[dict[str, Any]]:
     if not path.is_file():
         return []
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            cfg = json.load(f)
-    except Exception:
-        return []
+        with open(path, "r", encoding="utf-8") as handle:
+            cfg = json.load(handle)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Collector configuration is not valid JSON ({path}): {exc}") from exc
+    except OSError as exc:
+        raise RuntimeError(f"Collector configuration could not be read ({path}): {exc}") from exc
+    if not isinstance(cfg, dict):
+        raise ValueError(f"Collector configuration must be an object: {path}")
+    raw_series = cfg.get("series") or []
+    if not isinstance(raw_series, list):
+        raise ValueError(f"Collector configuration series must be a list: {path}")
     out = []
-    for item in cfg.get("series") or []:
+    for item in raw_series:
         if isinstance(item, dict) and item.get("enabled", True):
             out.append(item)
     return out
@@ -148,7 +155,13 @@ class CoreWorker:
         return tables
 
     def run_once(self) -> dict[str, Any]:
-        self._catalog = _monitored_catalog(self.cfg)
+        catalog_error: Exception | None = None
+        try:
+            # Collector config is refreshed each cycle, but an invalid transient
+            # edit must not erase the last known-good monitoring catalog.
+            self._catalog = _monitored_catalog(self.cfg)
+        except Exception as exc:
+            catalog_error = exc
         tables = self._tables()
         pending = self.bus.fetch_pending(self.batch_size, tables=tables)
         stats = {
@@ -165,6 +178,24 @@ class CoreWorker:
             "silence_errors": 0,
             "monitored_series": len(self._catalog),
         }
+        if catalog_error is not None:
+            stats["errors"] += 1
+            stats["catalog_errors"] = 1
+            print(
+                "WARN: Collector/Core catalog refresh failed; continuing with last known-good catalog: "
+                f"{type(catalog_error).__name__}: {catalog_error}"
+            )
+
+        try:
+            if self.baseline.reload_if_changed():
+                print("INFO: baseline file changed; refreshed indexed baseline.")
+        except Exception as exc:
+            stats["baseline_errors"] += 1
+            print(
+                f"WARN: baseline refresh failed; the last good index will be retained: "
+                f"{type(exc).__name__}: {exc}"
+            )
+
         catalog_by_id = {str(item["series_id"]): item for item in self._catalog}
         done: list[tuple[str, int]] = []
         recovered_points: list[tuple[str, int]] = []
@@ -333,10 +364,14 @@ class CoreWorker:
                                     stats["baseline_anomalies"] += 1
                             except Exception as exc:
                                 stats["baseline_errors"] += 1
-                                print(
-                                    f"WARN: baseline detector failed for {sid}; "
-                                    f"operational monitor completed: {exc}"
-                                )
+                                # A broken/missing baseline can affect every point in
+                                # this batch. Emit one detailed log line per cycle and
+                                # keep the aggregate counter for the remaining failures.
+                                if stats["baseline_errors"] <= 2:
+                                    print(
+                                        f"WARN: baseline detector failed for {sid}; "
+                                        f"operational monitor completed: {exc}"
+                                    )
                     else:
                         stats["skipped_series"] += 1
 
