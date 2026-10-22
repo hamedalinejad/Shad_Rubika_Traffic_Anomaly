@@ -108,6 +108,8 @@ def _print_stats_line(stats: dict, *, prefix: str = "") -> str:
         f"crit={stats.get('open_critical', 0)} "
         f"warn={stats.get('open_warning', 0)} "
         f"series={stats.get('monitored_series', 0)} "
+        f"retry={stats.get('retrying_points', 0)} "
+        f"q={stats.get('quarantined_points', 0)} "
         f"err={stats.get('errors', 0)}"
     )
 
@@ -344,6 +346,27 @@ def cmd_alerts() -> None:
     _render_alerts_panel(rows, title=f"OPEN CORE ALERTS · {len(rows)}")
 
 
+def cmd_failures() -> None:
+    """Show durable retry/quarantine records left by failed point processing."""
+    w = CoreWorker()
+    rows = w.alerts.processing_failures(100)
+    print("=" * 92)
+    print(f"CORE PROCESSING FAILURES · {len(rows)}")
+    print("=" * 92)
+    if not rows:
+        print("  No processing failures recorded.")
+        return
+    for row in rows:
+        print(
+            f"[{row.get('status', 'UNKNOWN'):11}] "
+            f"table={row.get('bus_table')} id={row.get('bus_id')} "
+            f"series={row.get('series_id')} attempts={row.get('attempts')}"
+        )
+        print(f"  first={row.get('first_seen_utc')} last={row.get('last_seen_utc')}")
+        print(f"  {row.get('last_error')}")
+        print("  " + "-" * 70)
+
+
 def cmd_history() -> None:
     w = CoreWorker()
     rows = w.alerts.alert_history(50)
@@ -381,10 +404,11 @@ def main(argv: list[str] | None = None) -> None:
         "loop": cmd_loop,
         "alerts": cmd_alerts,
         "history": cmd_history,
+        "failures": cmd_failures,
     }
     action = actions.get(cmd)
     if action is None:
-        print("Usage: python run_core.py [status|once|loop|alerts|history]")
+        print("Usage: python run_core.py [status|once|loop|alerts|history|failures]")
         raise SystemExit(2)
     action()
 
