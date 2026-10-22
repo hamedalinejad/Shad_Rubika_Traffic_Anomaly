@@ -558,3 +558,27 @@ def test_report_streams_full_open_set_but_caps_json_payload(tmp_path):
     assert len(latest["alerts"]) == 500
     assert len(open_rows) == 1205
     assert len(critical_rows) == 13
+
+
+def test_detection_store_caches_latest_timestamp_and_updates_cache_on_save(tmp_path, monkeypatch):
+    from core.stores import DetectionStore
+
+    store = DetectionStore(tmp_path / "detections.sqlite")
+    assert store.latest_timestamp("S") is None
+
+    # After the first read, an already-known series should not need another SQL connection.
+    monkeypatch.setattr(store, "_connect", lambda: (_ for _ in ()).throw(AssertionError("unexpected database lookup")))
+    assert store.latest_timestamp("S") is None
+
+    # Restore a fresh instance to verify successful inserts advance its hot-path cache.
+    store = DetectionStore(tmp_path / "other-detections.sqlite")
+    assert store.save({
+        "bus_id": 1, "series_id": "S", "timestamp_ms": 1_800_000_000_000,
+        "value": 10.0, "label": "NORMAL", "severity": "none", "agree": 0, "detail": {},
+    })
+    assert store.latest_timestamp("S") == 1_800_000_000_000
+    assert store.save({
+        "bus_id": 2, "series_id": "S", "timestamp_ms": 1_800_000_120_000,
+        "value": 12.0, "label": "NORMAL", "severity": "none", "agree": 0, "detail": {},
+    })
+    assert store.latest_timestamp("S") == 1_800_000_120_000
