@@ -31,6 +31,21 @@ def process_point(
     value = float(point["value"])
     feat = features_from_timestamp_ms(ts)
 
+    # Do not let duplicate/out-of-order bus rows replay stale baseline decisions.
+    # In particular, an old NORMAL point must never resolve a newer open alert.
+    latest_timestamp = getattr(detections, "latest_timestamp", None)
+    if callable(latest_timestamp):
+        latest = latest_timestamp(series_id)
+        if latest is not None and ts <= int(latest):
+            return {
+                "label": "STALE_SAMPLE",
+                "severity": "none",
+                "agree": 0,
+                "alert": None,
+                "skip_reason": "duplicate_or_out_of_order_timestamp",
+                **feat,
+            }
+
     ref = baseline.lookup(series_id, feat["weekday_index"], feat["slot_index"])
     if ref is None:
         detail = {
