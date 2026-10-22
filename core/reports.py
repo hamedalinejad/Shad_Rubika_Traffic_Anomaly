@@ -296,7 +296,7 @@ def write_core_cycle_report(
     }
     _atomic_write_text(
         out_dir / "alerts_latest.json",
-        json.dumps(alerts_payload, ensure_ascii=False, indent=2, allow_nan=False) + "\\n",
+        json.dumps(alerts_payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
     )
     _atomic_write_text(
         alerts_snapshot_path,
@@ -329,11 +329,13 @@ def write_core_cycle_report(
             "alerts_sqlite": str(alerts_db),
         },
     }
-    (out_dir / "summary_latest.json").write_text(
-        json.dumps(summary_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    _atomic_write_text(
+        out_dir / "summary_latest.json",
+        json.dumps(summary_payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
     )
-    summary_snapshot_path.write_text(
-        json.dumps(summary_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    _atomic_write_text(
+        summary_snapshot_path,
+        json.dumps(summary_payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
     )
 
     if is_new_hour:
