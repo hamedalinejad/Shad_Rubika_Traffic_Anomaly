@@ -290,60 +290,65 @@ def cmd_loop() -> None:
     last_fp: tuple | None = None
     cycle = 0
     try:
-        while True:
-            started = time.monotonic()
-            cycle += 1
-            try:
-                stats = w.run_once()
-            except Exception as exc:
-                _end_status_line()
-                print(f"CORE CYCLE ERROR: {type(exc).__name__}: {exc}")
-                elapsed = time.monotonic() - started
-                time.sleep(max(0.5, w.poll_seconds - elapsed))
-                continue
+        with w.exclusive_service_lock():
+            while True:
+                started = time.monotonic()
+                cycle += 1
+                try:
+                    stats = w.run_once()
+                except Exception as exc:
+                    _end_status_line()
+                    print(f"CORE CYCLE ERROR: {type(exc).__name__}: {exc}")
+                    elapsed = time.monotonic() - started
+                    time.sleep(max(0.5, w.poll_seconds - elapsed))
+                    continue
 
-            # Keep terminal-loop payload bounded even if the active alert set grows
-            # into thousands. Counts remain exact from the worker's aggregate query.
-            open_rows = w.alerts.open_alerts(200)
-            open_n = int(stats.get("open_alerts", len(open_rows)))
-            crit_n = int(stats.get("open_critical", sum(
-                1 for r in open_rows if str(r.get("severity") or "").lower() == "critical"
-            )))
-            warn_n = int(stats.get("open_warning", sum(
-                1 for r in open_rows if str(r.get("severity") or "").lower() == "warning"
-            )))
+                # Keep terminal-loop payload bounded even if the active alert set grows
+                # into thousands. Counts remain exact from the worker's aggregate query.
+                open_rows = w.alerts.open_alerts(200)
+                open_n = int(stats.get("open_alerts", len(open_rows)))
+                crit_n = int(stats.get("open_critical", sum(
+                    1 for r in open_rows if str(r.get("severity") or "").lower() == "critical"
+                )))
+                warn_n = int(stats.get("open_warning", sum(
+                    1 for r in open_rows if str(r.get("severity") or "").lower() == "warning"
+                )))
 
-            status = (
-                f"CORE {_utc_clock()}  cycle={cycle}  "
-                f"{_print_stats_line(stats)}  "
-                f"| open={open_n} crit={crit_n} warn={warn_n}"
-            )
-            _write_status_line(status)
-
-            # Include total counts because rows outside the visible 200 may change
-            # while the first page remains the same.
-            fp = (open_n, crit_n, warn_n, tuple(_fingerprint_open(open_rows)))
-            if fp != last_fp:
-                _end_status_line()
-                if open_rows:
-                    print()
-                    _render_alerts_panel(
-                        open_rows,
-                        title=(
-                            f"OPEN ALERTS CHANGED  ·  total={open_n}  "
-                            f"critical={crit_n}  warning={warn_n}"
-                        ),
-                    )
-                else:
-                    print("  OK  No open alerts.")
-                last_fp = fp
+                status = (
+                    f"CORE {_utc_clock()}  cycle={cycle}  "
+                    f"{_print_stats_line(stats)}  "
+                    f"| open={open_n} crit={crit_n} warn={warn_n}"
+                )
                 _write_status_line(status)
 
-            elapsed = time.monotonic() - started
-            time.sleep(max(0.5, w.poll_seconds - elapsed))
+                # Include total counts because rows outside the visible 200 may change
+                # while the first page remains the same.
+                fp = (open_n, crit_n, warn_n, tuple(_fingerprint_open(open_rows)))
+                if fp != last_fp:
+                    _end_status_line()
+                    if open_rows:
+                        print()
+                        _render_alerts_panel(
+                            open_rows,
+                            title=(
+                                f"OPEN ALERTS CHANGED  ·  total={open_n}  "
+                                f"critical={crit_n}  warning={warn_n}"
+                            ),
+                        )
+                    else:
+                        print("  OK  No open alerts.")
+                    last_fp = fp
+                    _write_status_line(status)
+
+                elapsed = time.monotonic() - started
+                time.sleep(max(0.5, w.poll_seconds - elapsed))
+
     except KeyboardInterrupt:
         _end_status_line()
         print("Core loop stopped.")
+    except RuntimeError as exc:
+        _end_status_line()
+        print(f"CORE LOCK ERROR: {type(exc).__name__}: {exc}")
 
 
 def cmd_alerts() -> None:
