@@ -357,7 +357,7 @@ class CoreWorker:
                 print(f"WARN: could not update Core retry recovery status: {type(exc).__name__}: {exc}")
 
         try:
-            stats["bus"] = self.bus.stats_many(tables)
+            stats["bus"] = self.bus.stats_many(tables, exact_total=False)
         except Exception as exc:
             stats["bus"] = {"pending": -1, "total": -1, "processed": -1}
             stats["errors"] += 1
