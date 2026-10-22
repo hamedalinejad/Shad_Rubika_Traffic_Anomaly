@@ -346,3 +346,33 @@ def test_extreme_magnitude_escalation_requires_explicit_critical_pct():
     emergency.on_point("E", start, 100)
     extreme = emergency.on_point("E", start + 120_000, 160)
     assert next(a for a in extreme if a["action"] == "open")["severity"] == "critical"
+
+
+def test_never_seen_alert_resolves_on_first_real_point():
+    monitor = _monitor()
+    start = 1_800_000_000_000
+
+    opened = monitor.evaluate_silence(
+        "NEW_SERIES", None, now_ms=start + 420_000,
+        interval_seconds=120, expected_lag_seconds=300,
+    )
+    assert next(item for item in opened if item["action"] == "open")["direction"] == "MISSING"
+    assert monitor.snapshot("NEW_SERIES")["missing_streak"] >= 1
+
+    recovered = monitor.on_point("NEW_SERIES", start + 421_000, 100, interval_seconds=120)
+    assert any(
+        item["action"] == "resolve"
+        and item["direction"] == "MISSING"
+        and item["detail"]["reason"] == "new_point_received"
+        for item in recovered
+    )
+
+
+def test_healthy_silence_check_does_not_emit_redundant_resolve_action():
+    monitor = _monitor()
+    now = 1_800_000_000_000
+    actions = monitor.evaluate_silence(
+        "HEALTHY", now - 30_000, now_ms=now,
+        interval_seconds=120, expected_lag_seconds=300,
+    )
+    assert actions == []
