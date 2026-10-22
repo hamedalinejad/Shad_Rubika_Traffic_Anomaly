@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import sqlite3
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -68,6 +70,67 @@ def _prune_snapshots(out_dir: Path, retention_days: int = 7) -> int:
     return removed
 
 
+def _atomic_write_text(path: Path, content: str) -> None:
+    """Replace a file atomically so readers never observe a half-written snapshot."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="",
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            dir=path.parent,
+            delete=False,
+        ) as handle:
+            temp_path = Path(handle.name)
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, path)
+    finally:
+        if temp_path is not None and temp_path.exists():
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
+
+
+def _write_csv_snapshot(
+    path: Path,
+    fieldnames: list[str],
+    rows: list[dict[str, Any]],
+) -> None:
+    """Write a complete CSV snapshot and publish it atomically."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="",
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            dir=path.parent,
+            delete=False,
+        ) as handle:
+            temp_path = Path(handle.name)
+            writer = csv.DictWriter(handle, fieldnames=fieldnames, extrasaction="ignore")
+            writer.writeheader()
+            for row in rows:
+                writer.writerow({key: row.get(key, "") for key in fieldnames})
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, path)
+    finally:
+        if temp_path is not None and temp_path.exists():
+            try:
+                temp_path.unlink()
+            except OSError:
+                pass
+
+
 def _reports_dir(cfg: dict[str, Any]) -> Path:
     stores = cfg.get("stores") or {}
     out = resolve_path(stores.get("reports_dir") or "data/reports/core")
@@ -77,64 +140,16 @@ def _reports_dir(cfg: dict[str, Any]) -> Path:
 
 def _append_csv_ledger(out_dir: Path, rows: list[dict[str, Any]]) -> Path:
     path = out_dir / "alerts_ledger.csv"
-    exists = path.is_file()
+    exists = path.is_file() and path.stat().st_size > 0
     with path.open("a", encoding="utf-8", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=LEDGER_COLUMNS, extrasaction="ignore")
         if not exists:
             writer.writeheader()
         for row in rows:
             writer.writerow({key: row.get(key, "") for key in LEDGER_COLUMNS})
+        fh.flush()
+        os.fsync(fh.fileno())
     return path
-
-
-def _history_rows(alerts_db: Path, limit: int = 200) -> list[dict[str, Any]]:
-    if not alerts_db.is_file():
-        return []
-    try:
-        with sqlite3.connect(str(alerts_db), timeout=30) as conn:
-            conn.row_factory = sqlite3.Row
-            try:
-                rows = conn.execute(
-                    """
-                    SELECT id, alert_id, fingerprint, series_id, direction, event_type,
-                           severity, status, title, detail_json, created_at_utc
-                    FROM alert_history
-                    ORDER BY id DESC
-                    LIMIT ?
-                    """,
-                    (int(limit),),
-                ).fetchall()
-            except sqlite3.Error:
-                return []
-    except sqlite3.Error:
-        return []
-    out = []
-    for row in rows:
-        detail = {}
-        try:
-            detail = json.loads(row["detail_json"] or "{}")
-        except Exception:
-            detail = {}
-        if "WAF_POLICY" in str(row["series_id"] or "").upper():
-            continue
-        out.append({
-            "recorded_at_utc": row["created_at_utc"] or _utc_now_iso(),
-            "event": row["event_type"],
-            "alert_id": row["alert_id"],
-            "fingerprint": row["fingerprint"],
-            "series_id": row["series_id"],
-            "direction": row["direction"],
-            "severity": row["severity"],
-            "status": row["status"],
-            "title": row["title"],
-            "rule": detail.get("rule", ""),
-            "percent_change": detail.get("percent_change", detail.get("pct", "")),
-            "value": detail.get("value", ""),
-            "previous_value": detail.get("previous_value", ""),
-            "timestamp_ms": detail.get("timestamp_ms", ""),
-            "detail_json": row["detail_json"] or "",
-        })
-    return out
 
 
 def write_core_cycle_report(
@@ -234,54 +249,58 @@ def write_core_cycle_report(
 
     ledger_path = _append_csv_ledger(out_dir, new_rows) if new_rows else (out_dir / "alerts_ledger.csv")
     if max_id > last_id:
-        watermark_path.write_text(str(max_id), encoding="utf-8")
+        _atomic_write_text(watermark_path, str(max_id))
 
-    # 2) Current OPEN set (CSV)
+    # 2) Current OPEN set (CSV), atomically published for concurrent readers.
+    fields = [
+        "id", "fingerprint", "series_id", "direction", "severity", "status",
+        "title", "first_seen_utc", "last_seen_utc",
+    ]
     open_csv = out_dir / "alerts_open.csv"
-    with open_csv.open("w", encoding="utf-8", newline="") as fh:
-        fields = [
-            "id", "fingerprint", "series_id", "direction", "severity", "status",
-            "title", "first_seen_utc", "last_seen_utc",
-        ]
-        writer = csv.DictWriter(fh, fieldnames=fields, extrasaction="ignore")
-        writer.writeheader()
-        for a in open_alerts:
-            writer.writerow({k: a.get(k, "") for k in fields})
+    _write_csv_snapshot(open_csv, fields, open_alerts)
 
-    # 3) Critical only (spikes / drops / outages)
+    # 3) Significant signals (spikes / drops / outages), atomically published.
     crit_csv = out_dir / "alerts_critical.csv"
-    with crit_csv.open("w", encoding="utf-8", newline="") as fh:
-        fields = [
-            "id", "fingerprint", "series_id", "direction", "severity", "status",
-            "title", "first_seen_utc", "last_seen_utc",
-        ]
-        writer = csv.DictWriter(fh, fieldnames=fields, extrasaction="ignore")
-        writer.writeheader()
-        for a in critical:
-            writer.writerow({k: a.get(k, "") for k in fields})
+    _write_csv_snapshot(crit_csv, fields, critical)
 
     # 4) Secondary JSON snapshots (not the only store)
     stamp = _stamp()
     alerts_snapshot_path = out_dir / f"alerts_{stamp}.json"
     summary_snapshot_path = out_dir / f"summary_{stamp}.json"
     is_new_hour = not alerts_snapshot_path.exists() or not summary_snapshot_path.exists()
+    try:
+        severity_counts = alerts.alert_counts()
+    except Exception:
+        severity_counts = {
+            "open": len(open_alerts),
+            "critical": sum(1 for row in open_alerts if str(row.get("severity") or "").lower() == "critical"),
+            "warning": sum(1 for row in open_alerts if str(row.get("severity") or "").lower() == "warning"),
+        }
+    critical_signals_total = stats.get("critical_signals", len(critical))
     alerts_payload = {
         "kind": "core_alerts_only",
         "generated_at_utc": _utc_now_iso(),
-        "open_count": len(open_alerts),
-        "critical_count": len(critical),
+        "open_count": int(severity_counts["open"]),
+        "critical_count": int(severity_counts["critical"]),
+        "warning_count": int(severity_counts["warning"]),
+        "critical_signal_count": int(critical_signals_total),
+        "truncated": int(severity_counts["open"]) > len(open_alerts),
+        "severity_counts": severity_counts,
         "alerts": open_alerts,
         "critical_alerts": critical,
+        "critical_signals": critical,
         "ledger_csv": str(ledger_path),
         "open_csv": str(open_csv),
         "critical_csv": str(crit_csv),
-        "note": "SQLite alerts + alert_history is source of truth. CSV ledger is the durable append-only audit trail.",
+        "note": "SQLite alerts + alert_history is source of truth. CSV ledger is the durable append-only audit trail. Arrays are limited to 500 most recent open rows.",
     }
-    (out_dir / "alerts_latest.json").write_text(
-        json.dumps(alerts_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    _atomic_write_text(
+        out_dir / "alerts_latest.json",
+        json.dumps(alerts_payload, ensure_ascii=False, indent=2, allow_nan=False) + "\\n",
     )
-    alerts_snapshot_path.write_text(
-        json.dumps(alerts_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    _atomic_write_text(
+        alerts_snapshot_path,
+        json.dumps(alerts_payload, ensure_ascii=False, indent=2, allow_nan=False) + "\\n",
     )
 
     summary_payload = {
@@ -296,8 +315,10 @@ def write_core_cycle_report(
             "retrying_points": stats.get("retrying_points"),
             "quarantined_points": stats.get("quarantined_points"),
             "silence_checks": stats.get("silence_checks"),
-            "open_alerts": len(open_alerts),
-            "critical_alerts": len(critical),
+            "open_alerts": int(severity_counts["open"]),
+            "critical_alerts": int(severity_counts["critical"]),
+            "warning_alerts": int(severity_counts["warning"]),
+            "critical_signals": int(critical_signals_total),
             "monitored_series": stats.get("monitored_series"),
             "bus": stats.get("bus"),
         },
