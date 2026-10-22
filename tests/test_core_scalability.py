@@ -389,3 +389,59 @@ def test_core_config_rejects_non_finite_and_non_positive_worker_values(tmp_path)
 
     with pytest.raises(ValueError, match="Invalid Core configuration"):
         load_core_config(path)
+
+
+def test_bus_consumer_refills_batch_capacity_from_active_tables(tmp_path):
+    from core.bus_consumer import BusConsumer
+
+    db = tmp_path / "bus.sqlite"
+    _create_bus_table(db, "points_busy")
+    _create_bus_table(db, "points_idle")
+    _insert_bus_points(db, "points_busy", "BUSY", list(range(1, 9)))
+    bus = BusConsumer(db)
+
+    rows = bus.fetch_pending(4, ["points_busy", "points_idle"])
+
+    assert len(rows) == 4
+    assert [row["id"] for row in rows] == [1, 2, 3, 4]
+    assert all(row["_table"] == "points_busy" for row in rows)
+
+
+def test_report_json_snapshots_are_atomic_valid_and_use_exact_alert_counts(tmp_path):
+    import json
+
+    from core.reports import write_core_cycle_report
+    from core.stores import AlertStore
+
+    alerts_db = tmp_path / "alerts.sqlite"
+    reports_dir = tmp_path / "reports"
+    alerts = AlertStore(alerts_db)
+    alerts.open_or_touch("S1", "SPIKE_UP", "warning", "High traffic", {"value": 130})
+    alerts.open_or_touch("S2", "MISSING", "critical", "No data", {"missed_slots": 3})
+    alerts.open_or_touch("S3", "OTHER", "warning", "Other warning", {})
+    alerts.resolve_if_open("S3", "OTHER", detail={"reason": "test"})
+
+    cfg = {"stores": {
+        "alerts_sqlite": str(alerts_db),
+        "reports_dir": str(reports_dir),
+        "ledger_batch_size": 10,
+        "snapshot_retention_days": 7,
+    }}
+    write_core_cycle_report(cfg, alerts, {
+        "fetched": 0, "processed": 0, "errors": 0, "ops_actions": 0,
+        "monitored_series": 2, "bus": {"total": 100, "total_exact": False},
+    })
+
+    latest = json.loads((reports_dir / "alerts_latest.json").read_text(encoding="utf-8"))
+    summary = json.loads((reports_dir / "summary_latest.json").read_text(encoding="utf-8"))
+
+    assert latest["open_count"] == 2
+    assert latest["critical_count"] == 1
+    assert latest["warning_count"] == 1
+    assert latest["critical_signal_count"] == 2
+    assert latest["truncated"] is False
+    assert summary["stats"]["open_alerts"] == 2
+    assert summary["stats"]["critical_alerts"] == 1
+    assert (reports_dir / "alerts_ledger.csv").is_file()
+    assert (reports_dir / f"alerts_{_stamp()}.json").is_file()
+    assert (reports_dir / f"summary_{_stamp()}.json").is_file()
