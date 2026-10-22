@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import time
 from collections.abc import Iterable, Iterator
 from typing import Any, TypeVar
@@ -104,6 +105,27 @@ def _status(label: str, msg: Any, style: str, fallback_label: str) -> None:
         console.print(line)
     else:
         print(f"[{fallback_label}] {message}")
+
+
+def status_line(text: str) -> None:
+    """Overwrite a single terminal line (no scroll spam between cycles)."""
+    import shutil
+    try:
+        width = max(80, shutil.get_terminal_size(fallback=(100, 24)).columns)
+    except Exception:
+        width = 100
+    line = str(text).replace("\n", " ").replace("\r", " ")
+    if len(line) >= width:
+        line = line[: max(0, width - 2)] + "…"
+    else:
+        line = line.ljust(width - 1)
+    sys.stdout.write("\r" + line)
+    sys.stdout.flush()
+
+
+def end_status_line() -> None:
+    sys.stdout.write("\n")
+    sys.stdout.flush()
 
 
 def ok(msg: str) -> None:
@@ -357,31 +379,20 @@ def dual_panels(left_title: str, left_rows: list[tuple[str, Any]], right_title: 
 
 
 def sleep_with_countdown(seconds: float, label: str = "Next collect") -> None:
-    """Visual countdown until next cycle (Rich progress bar or plain ticks)."""
-    total = max(1, int(seconds))
-    if _RICH and console:
-        with Progress(
-            SpinnerColumn(style="bright_cyan"),
-            TextColumn("{task.description}", style="cyan"),
-            BarColumn(bar_width=40),
-            TaskProgressColumn(),
-            TimeRemainingColumn(),
-            console=console,
-            transient=True,
-            refresh_per_second=4,
-        ) as progress:
-            task = progress.add_task(label, total=total)
-            for _ in range(total):
-                time.sleep(1)
-                progress.advance(task)
+    """In-place countdown on one line (does not scroll the terminal)."""
+    total = max(0.0, float(seconds))
+    if total <= 0:
         return
-
-    print(f"  {label}: sleep {total}s")
-    step = 10 if total >= 30 else 5
-    left = total
-    while left > 0:
-        chunk = min(step, left)
-        time.sleep(chunk)
-        left -= chunk
-        if left > 0:
-            print(f"  ... {left}s left")
+    end_at = time.monotonic() + total
+    # Prefer a lightweight single-line countdown over multi-line progress spam.
+    while True:
+        left = end_at - time.monotonic()
+        if left <= 0:
+            break
+        pct = max(0.0, min(100.0, (1.0 - left / total) * 100.0)) if total else 100.0
+        bar_w = 24
+        filled = int(bar_w * pct / 100.0)
+        bar = "█" * filled + "░" * (bar_w - filled)
+        status_line(f"{label}  [{bar}]  {left:5.0f}s left  ({pct:5.1f}%)")
+        time.sleep(min(1.0, max(0.05, left)))
+    end_status_line()

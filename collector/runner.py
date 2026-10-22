@@ -643,7 +643,7 @@ def _collect_series_once(
     }
 
 
-def cmd_once(with_retry: bool = True) -> dict[str, Any]:
+def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
     """Collect configured series in parallel, with per-endpoint backpressure and isolation."""
     cfg = load_collector_config()
     poll = cfg.get("poll") or {}
@@ -693,7 +693,7 @@ def cmd_once(with_retry: bool = True) -> dict[str, Any]:
     )
 
     events = _events(cfg)
-    if disabled_n:
+    if disabled_n and not quiet:
         ui.dim(f"Panels disabled in config: {disabled_n} (not collected this cycle)")
     base_bus = _bus(cfg)
     bus_cache: dict[str, PointBus] = {base_bus.table: base_bus}
@@ -1055,8 +1055,6 @@ def cmd_once(with_retry: bool = True) -> dict[str, Any]:
 
     # Render the complete summary after Rich's live region has been closed.
     final_table = progress.final_table()
-    if final_table is not None and ui.console is not None:
-        ui.console.print(final_table)
 
     final_results.sort(key=lambda item: display_ids.index(item["progress_id"]) if item.get("progress_id") in display_ids else len(display_ids))
     collected = sum(1 for item in final_results if item.get("status") == "collected")
@@ -1076,25 +1074,36 @@ def cmd_once(with_retry: bool = True) -> dict[str, Any]:
     warnings = sum(1 for item in final_results if item.get("retry_exhausted") or (item.get("error") and item.get("cycle_had_new_point")) or bool((item.get("last_result") or {}).get("value_conflict")))
     try:
         stats = base_bus.stats()
-        ui.dim(f"Points bus · pending={stats['pending']:,} · total={stats['total']:,} · processed={stats['processed']:,}")
+        if not quiet:
+            ui.dim(f"Points bus · pending={stats['pending']:,} · total={stats['total']:,} · processed={stats['processed']:,}")
     except Exception as exc:
         logger.exception("Could not read final points bus statistics")
-        ui.warn(f"Points bus statistics unavailable: {exc}")
+        if not quiet:
+            ui.warn(f"Points bus statistics unavailable: {exc}")
+        stats = {"pending": -1, "total": -1, "processed": -1}
     duration = time.monotonic() - start_clock
-    ui.header("COLLECTION SUMMARY", subtitle=f"elapsed {duration:.1f}s · {max_workers} workers · error×{error_retries} · freshness×{freshness_retries}")
-    ui.kv_table("Batch results", [
-        ("Panels enabled", len(series_list)),
-        ("Workers / endpoint cap", f"{max_workers} / {max_per_endpoint}"),
-        ("Cycle budget", f"{cycle_budget:.0f}s"),
-        ("Panel responses accepted", collected),
-        ("Failed / preflight rejected", failed),
-        ("Budget skips", budget_skips),
-        ("Timeout-like failures", timeouts),
-        ("Points newly inserted", new_points),
-        ("No-new-point results", duplicates),
-        ("Retry-exhausted / partial warnings", warnings),
-        ("Duration", f"{duration:.1f}s"),
-    ])
+    # Show detailed table when not quiet, or when quiet but something failed.
+    if (not quiet) or failed > 0:
+        if final_table is not None and ui.console is not None:
+            ui.console.print(final_table)
+        elif final_table is None and failed > 0:
+            # Plain fallback already printed inside final_table()
+            pass
+    if not quiet:
+        ui.header("COLLECTION SUMMARY", subtitle=f"elapsed {duration:.1f}s · {max_workers} workers · error×{error_retries} · freshness×{freshness_retries}")
+        ui.kv_table("Batch results", [
+            ("Panels enabled", len(series_list)),
+            ("Workers / endpoint cap", f"{max_workers} / {max_per_endpoint}"),
+            ("Cycle budget", f"{cycle_budget:.0f}s"),
+            ("Panel responses accepted", collected),
+            ("Failed / preflight rejected", failed),
+            ("Budget skips", budget_skips),
+            ("Timeout-like failures", timeouts),
+            ("Points newly inserted", new_points),
+            ("No-new-point results", duplicates),
+            ("Retry-exhausted / partial warnings", warnings),
+            ("Duration", f"{duration:.1f}s"),
+        ])
     summary = {
         "total": len(series_list), "collected": collected, "failed": failed,
         "budget_skips": budget_skips, "timeouts": timeouts,
@@ -1202,12 +1211,14 @@ def cmd_loop() -> None:
         ui.sleep_with_countdown(wait0, label="Align to grid")
 
     consecutive_fail = 0
+    last_issue_fp: tuple | None = None
     try:
         while True:
             utc_s, iran_s = now_pair()
             cycle_started = _utc_stamp()
             with heartbeat_lock:
                 heartbeat_state["cycle_count"] += 1
+                cycle_no = int(heartbeat_state["cycle_count"])
                 heartbeat_state["status"] = "running"
                 heartbeat_state["phase"] = "collecting"
                 heartbeat_state["last_cycle_started_utc"] = cycle_started
@@ -1218,13 +1229,48 @@ def cmd_loop() -> None:
             except Exception:
                 logger.exception("Could not publish collector cycle-start heartbeat")
 
-            ui.rule(f"cycle  {utc_s}  |  {iran_s}")
+            # One compact status line while collecting starts (collection itself still uses live progress).
+            ui.status_line(f"COLLECT cycle={cycle_no}  {iran_s} IRAN  ·  running panels…")
             try:
-                cycle_summary = cmd_once(with_retry=True)
+                cycle_summary = cmd_once(with_retry=True, quiet=True)
                 consecutive_fail = 0
                 has_panel_failures = bool(cycle_summary.get("failed", 0))
                 cycle_result = "partial" if has_panel_failures else "success"
                 cycle_status = "degraded" if has_panel_failures else "running"
+                # Compact one-line cycle result (no scroll spam).
+                ui.end_status_line()
+                ui.status_line(
+                    f"COLLECT cycle={cycle_no}  {iran_s}  "
+                    f"ok={cycle_summary.get('collected', 0)}/{cycle_summary.get('total', 0)}  "
+                    f"new={cycle_summary.get('new_points', 0)}  "
+                    f"dup={cycle_summary.get('duplicates', 0)}  "
+                    f"fail={cycle_summary.get('failed', 0)}  "
+                    f"warn={cycle_summary.get('warnings', 0)}  "
+                    f"in {cycle_summary.get('duration_seconds', 0)}s"
+                )
+                # Expand failure list only when the issue set changes.
+                fail_rows = [
+                    r for r in (cycle_summary.get("results") or [])
+                    if str(r.get("final_state") or r.get("status") or "").upper() in {
+                        "FAILED", "CIRCUIT OPEN", "INVALID QUERY", "QUEUE TIMEOUT", "RETRY EXHAUSTED"
+                    } or r.get("status") == "failed"
+                ]
+                issue_fp = tuple(sorted(
+                    (str(r.get("series_id") or ""), str(r.get("final_state") or r.get("status") or ""), str(r.get("error") or "")[:80])
+                    for r in fail_rows
+                ))
+                if fail_rows and issue_fp != last_issue_fp:
+                    ui.end_status_line()
+                    ui.warn(f"Panel issues this cycle ({len(fail_rows)}):")
+                    for r in fail_rows[:30]:
+                        ui.error(
+                            f"{r.get('series_id') or r.get('progress_id')}  "
+                            f"[{r.get('final_state') or r.get('status')}]  "
+                            f"{r.get('error') or (r.get('last_result') or {}).get('detail') or ''}"
+                        )
+                    last_issue_fp = issue_fp
+                elif not fail_rows:
+                    last_issue_fp = None
                 _update_heartbeat_state(
                     heartbeat_state, heartbeat_lock,
                     last_cycle_result=cycle_result,
@@ -1284,8 +1330,11 @@ def cmd_loop() -> None:
                 logger.exception("Could not publish collector cycle-end heartbeat")
 
             sleep_for = seconds_until_next_collect(sched)
-            ui.dim(f"Next aligned collect: {describe_next_collect(sched)}")
-            ui.sleep_with_countdown(sleep_for, label="Next collect in")
+            ui.end_status_line()
+            ui.sleep_with_countdown(
+                sleep_for,
+                label=f"Next collect {describe_next_collect(sched)} |",
+            )
     except KeyboardInterrupt:
         if _policy(cfg).get("log_loop_lifecycle", True):
             _safe_emit(events, "info", "loop_stop", "stopped by user (Ctrl+C)")
