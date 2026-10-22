@@ -9,102 +9,27 @@ from typing import Any
 
 from core.baseline_store import BaselineStore
 from core.bus_consumer import BusConsumer
+from core.catalog import build_series_catalog
 from core.config import load_core_config, resolve_path, series_config
+from core.logging_util import get_logger
 from core.ops_monitor import OpsMonitor, apply_ops_actions
 from core.pipeline import process_point
 from core.stores import AlertStore, DetectionStore
 
+log = get_logger("core.worker")
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def _load_collector_series() -> list[dict[str, Any]]:
-    path = ROOT / "config" / "collector.json"
-    if not path.is_file():
-        return []
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            cfg = json.load(f)
-    except Exception:
-        return []
-    out = []
-    for item in cfg.get("series") or []:
-        if isinstance(item, dict) and item.get("enabled", True):
-            out.append(item)
-    return out
-
 
 def _monitored_catalog(core_cfg: dict[str, Any]) -> list[dict[str, Any]]:
-    """Build an operator-friendly catalog from enabled Collector axes plus Core overrides."""
-    ops = core_cfg.get("ops_monitor") or {}
-    bus_cfg = core_cfg.get("bus") or {}
-    default_interval = max(30, int((core_cfg.get("time") or {}).get("slot_minutes", 2) * 60 or 120))
-    default_lag = max(0.0, float(ops.get("expected_lag_seconds", 300) or 0))
-    auto = bool(ops.get("auto_discover_collector_series", True))
-    catalog: dict[str, dict[str, Any]] = {}
-    series_overrides = ops.get("series_overrides") or {}
-    if auto:
-        for item in _load_collector_series():
-            sid = str(item.get("series_id") or "").strip()
-            if not sid:
-                continue
-            if "WAF_POLICY" in sid.upper():
-                continue
-            schedule = item.get("schedule") if isinstance(item.get("schedule"), dict) else {}
-            override = series_overrides.get(sid) if isinstance(series_overrides, dict) else {}
-            override = override if isinstance(override, dict) else {}
-            interval = override.get("interval_seconds", schedule.get("slot_seconds") or default_interval)
-            expected_lag = override.get("expected_lag_seconds", schedule.get("expected_lag_seconds", default_lag))
-            catalog[sid] = {
-                "series_id": sid,
-                "bus_table": str(item.get("bus_table") or bus_cfg.get("table") or "points"),
-                "interval_seconds": max(30, int(interval or default_interval)),
-                "expected_lag_seconds": max(0.0, float(expected_lag or 0)),
-                "panel_title": str(item.get("panel_title") or item.get("axis_name") or sid),
-                "axis_name": str(item.get("axis_name") or ""),
-                "panel_id": item.get("panel_id"),
-                "itemid": str(item.get("itemid") or ""),
-                "dashboard_uid": str(item.get("dashboard_uid") or ""),
-                "dashboard_url": str(item.get("dashboard_url") or ""),
-                "query_file": str(item.get("query_file") or ""),
-                "endpoint": str(item.get("endpoint") or ""),
-                "enabled": True,
-                "priority": int(item.get("priority") or 100),
-            }
-    # Explicit Core entries are kept for non-Collector series and may add display metadata.
-    for sid, sc in (core_cfg.get("series") or {}).items():
-        if not isinstance(sc, dict):
-            continue
-        if sc.get("enabled", True) is False and sid not in catalog:
-            continue
-        if sid in catalog:
-            for key in (
-                "panel_title", "axis_name", "panel_id", "itemid",
-                "dashboard_uid", "dashboard_url", "query_file", "endpoint",
-            ):
-                if sc.get(key) is not None:
-                    catalog[sid][key] = sc[key]
-            continue
-        override = series_overrides.get(sid) if isinstance(series_overrides, dict) else {}
-        override = override if isinstance(override, dict) else {}
-        interval = override.get("interval_seconds", sc.get("interval_seconds") or default_interval)
-        expected_lag = override.get("expected_lag_seconds", sc.get("expected_lag_seconds", default_lag))
-        catalog[sid] = {
-            "series_id": sid,
-            "bus_table": str(sc.get("bus_table") or bus_cfg.get("table") or "points"),
-            "interval_seconds": max(30, int(interval or default_interval)),
-            "expected_lag_seconds": max(0.0, float(expected_lag or 0)),
-            "panel_title": str(sc.get("panel_title") or sc.get("axis_name") or sid),
-            "axis_name": str(sc.get("axis_name") or ""),
-            "panel_id": sc.get("panel_id"),
-            "itemid": str(sc.get("itemid") or ""),
-            "dashboard_uid": str(sc.get("dashboard_uid") or ""),
-            "dashboard_url": str(sc.get("dashboard_url") or ""),
-            "query_file": str(sc.get("query_file") or ""),
-            "endpoint": str(sc.get("endpoint") or ""),
-            "enabled": True,
-            "priority": 100,
-        }
-    return sorted(catalog.values(), key=lambda item: (int(item.get("priority") or 100), item["series_id"]))
+    """Series list for ops monitor + multi-table bus routing (extensible catalog)."""
+    catalog = build_series_catalog(core_cfg)
+    return sorted(
+        catalog.values(),
+        key=lambda item: (int(item.get("priority") or 100), str(item.get("series_id") or "")),
+    )
+
 
 
 class CoreWorker:
@@ -137,7 +62,7 @@ class CoreWorker:
             self.ops.load_states(self.alerts.load_ops_states())
         except Exception as exc:
             # Persisted monitor state is helpful, but corrupt state must not prevent Core startup.
-            print(f"WARN: operational monitor state could not be restored: {exc}")
+            log.warning(f"operational monitor state could not be restored: {exc}")
         self._catalog = _monitored_catalog(self.cfg)
 
     def _tables(self) -> list[str]:
@@ -204,7 +129,7 @@ class CoreWorker:
                                 stats["baseline_anomalies"] += 1
                         except Exception as exc:
                             stats["baseline_errors"] += 1
-                            print(f"WARN: baseline detector failed for {sid}; operational monitor completed: {exc}")
+                            log.warning(f"baseline detector failed for {sid}; operational monitor completed: {exc}")
                 else:
                     stats["skipped_series"] += 1
 
@@ -212,7 +137,7 @@ class CoreWorker:
                 stats["processed"] += 1
             except Exception as exc:
                 stats["errors"] += 1
-                print(f"WARN: Core point processing failed for {sid}: {type(exc).__name__}: {exc}")
+                log.warning(f"Core point processing failed for {sid}: {type(exc).__name__}: {exc}")
                 continue
 
         self.bus.mark_processed_grouped(done)
@@ -246,7 +171,7 @@ class CoreWorker:
                 self.ops.restore(sid, state_before)
                 stats["silence_errors"] += 1
                 stats["errors"] += 1
-                print(f"WARN: silence monitor failed for {sid}: {type(exc).__name__}: {exc}")
+                log.warning(f"silence monitor failed for {sid}: {type(exc).__name__}: {exc}")
                 continue
 
         try:
@@ -254,7 +179,7 @@ class CoreWorker:
         except Exception as exc:
             stats["bus"] = {"pending": -1, "total": -1, "processed": -1}
             stats["errors"] += 1
-            print(f"WARN: Core bus statistics unavailable: {exc}")
+            log.warning(f"Core bus statistics unavailable: {exc}")
         open_rows = self.alerts.open_alerts(5000)
         stats["open_alerts"] = len(open_rows)
         stats["open_critical"] = sum(1 for row in open_rows if str(row.get("severity") or "").lower() == "critical")
@@ -266,7 +191,7 @@ class CoreWorker:
             stats["report_path"] = str(write_core_cycle_report(self.cfg, self.alerts, stats) or "")
         except Exception as exc:
             stats["report_path"] = None
-            print(f"WARN: core report write failed: {type(exc).__name__}: {exc}")
+            log.warning(f"core report write failed: {type(exc).__name__}: {exc}")
 
         return stats
 

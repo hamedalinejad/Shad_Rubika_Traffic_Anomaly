@@ -6,17 +6,11 @@ from __future__ import annotations
 from typing import Any
 
 from core.baseline_store import BaselineStore
-from core.detectors import l1_pct, l2_robust_z, l3_quantile
 from core.detectors.base import run_detectors
+from core.detectors.registry import get_registry
 from core.features import features_from_timestamp_ms
 from core.policy import evaluate_policy
 from core.stores import AlertStore, DetectionStore
-
-REGISTRY = {
-    "l1_pct": l1_pct.detect,
-    "l2_robust_z": l2_robust_z.detect,
-    "l3_quantile": l3_quantile.detect,
-}
 
 
 def process_point(
@@ -73,7 +67,7 @@ def process_point(
         )
         return {"label": "BASELINE_INSUFFICIENT", "alert": None, **feat}
 
-    hits = run_detectors(value, ref, series_cfg.get("detectors") or {}, REGISTRY)
+    hits = run_detectors(value, ref, series_cfg.get("detectors") or {}, get_registry())
     decision = evaluate_policy(hits, series_cfg.get("alert_policy") or {})
 
     detections.save(

@@ -1,2 +1,4 @@
 """Core worker: bus consumer, detection, alerts (separate from Collector/UI)."""
-__version__ = "1.0.0"
+from core.constants import CORE_VERSION as __version__
+
+__all__ = ["__version__"]
