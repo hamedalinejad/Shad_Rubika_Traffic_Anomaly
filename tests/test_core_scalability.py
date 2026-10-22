@@ -329,12 +329,16 @@ def test_worker_commits_all_point_alerts_and_states_once_per_cycle(tmp_path, mon
     }
     core = CoreWorker(cfg)
 
-    # Two separate Core cycles may not mutate the same alert database at once.
+    # A single service loop can re-enter its own lock for each cycle, but
+    # another CoreWorker object targeting that same database must be rejected.
     lock_path = core.alerts.db_path.with_name(core.alerts.db_path.name + ".cycle.lock")
-    with core._exclusive_cycle_lock():
+    second_worker = CoreWorker(cfg)
+    with core.exclusive_service_lock():
         assert lock_path.exists()
-        with pytest.raises(RuntimeError, match="Another Core cycle is already active"):
-            with core._exclusive_cycle_lock():
+        with core._exclusive_cycle_lock():
+            assert lock_path.exists()
+        with pytest.raises(RuntimeError, match="Another Core process is already active"):
+            with second_worker._exclusive_cycle_lock():
                 pass
     assert not lock_path.exists()
 
