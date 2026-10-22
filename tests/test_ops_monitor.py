@@ -352,6 +352,10 @@ def test_never_seen_alert_resolves_on_first_real_point():
     monitor = _monitor()
     start = 1_800_000_000_000
 
+    assert monitor.evaluate_silence(
+        "NEW_SERIES", None, now_ms=start,
+        interval_seconds=120, expected_lag_seconds=300,
+    ) == []
     opened = monitor.evaluate_silence(
         "NEW_SERIES", None, now_ms=start + 420_000,
         interval_seconds=120, expected_lag_seconds=300,
