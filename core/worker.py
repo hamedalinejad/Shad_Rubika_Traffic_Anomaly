@@ -268,11 +268,13 @@ class CoreWorker:
             series_by_table.setdefault(
                 str(item.get("bus_table") or "points"), []
             ).append(str(item["series_id"]))
+        batch_latest_ok = True
         try:
             latest_by_key = self.bus.latest_points_by_table(series_by_table)
         except Exception as exc:
             # Degraded compatibility path: monitor the series even if a batched
             # latest-point query is unsupported by an older/custom bus schema.
+            batch_latest_ok = False
             latest_by_key = {}
             stats["errors"] += 1
             print(f"WARN: batched latest-point lookup failed; using per-series fallback: {exc}")
@@ -285,7 +287,7 @@ class CoreWorker:
             state_before = self.ops.snapshot(sid)
             try:
                 latest = latest_by_key.get((table, sid))
-                if latest is None and (table, sid) not in latest_by_key:
+                if not batch_latest_ok:
                     latest = self.bus.latest_point(table, sid)
                 last_ts = int(latest["timestamp_ms"]) if latest else None
                 actions = self.ops.evaluate_silence(
