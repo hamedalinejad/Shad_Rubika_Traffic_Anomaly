@@ -251,20 +251,15 @@ class OpsMonitor:
 
             warn_hits = max(1, int(change_cfg.get("warn_after_hits", 1)))
             critical_hits = max(warn_hits, int(change_cfg.get("critical_after_hits", 1)))
-            # Immediate critical when magnitude reaches critical_pct (default = high_pct),
-            # otherwise escalate by consecutive hits.
-            critical_pct = abs(_finite_float(
-                change_cfg.get("critical_pct", change_cfg.get("high_pct", 20.0)),
-                20.0,
-            ))
-            magnitude = abs(pct) if pct is not None else (critical_pct if zero_transition else 0.0)
-            # Magnitude escalation is opt-in. Falling back to high_pct here
-            # made every first threshold crossing immediately CRITICAL, bypassing
-            # warn_after_hits / critical_after_hits and creating noisy paging.
+            # Extreme percentage jumps may page immediately only when the
+            # operator explicitly configures critical_pct. A zero-to-nonzero
+            # transition has no finite percentage, so it follows the consecutive
+            # hit escalation policy instead of being critical by construction.
             configured_critical_pct = change_cfg.get("critical_pct")
             magnitude_is_critical = (
-                configured_critical_pct is not None
-                and magnitude >= abs(_finite_float(configured_critical_pct, critical_pct))
+                pct is not None
+                and configured_critical_pct is not None
+                and abs(pct) >= abs(_finite_float(configured_critical_pct, 0.0))
             )
             if st.change_streak >= critical_hits or magnitude_is_critical:
                 severity = "critical"
