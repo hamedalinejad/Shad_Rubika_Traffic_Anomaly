@@ -46,3 +46,24 @@ def test_features_slot():
     # 1792251300000 -> 19:05 Iran from earlier conversation
     feat = features_from_timestamp_ms(1792251300000)
     assert feat["slot_index"] == (19 * 60 + 5) // 2
+
+
+def test_non_finite_detector_inputs_are_skipped_not_normal():
+    import math
+
+    assert l1_pct.detect(110.0, {"median": math.nan}, {}).status == "SKIP"
+    assert l2_robust_z.detect(110.0, {"median": 100.0, "mad": math.nan}, {}).status == "SKIP"
+    assert l3_quantile.detect(110.0, {"p10": math.nan, "p90": 120.0}, {}).status == "SKIP"
+
+
+def test_policy_reports_insufficient_when_every_detector_skips():
+    from core.detectors.base import DetectionHit
+
+    hits = [
+        DetectionHit("l1_pct", "SKIP", 0.0, "non_finite_numeric_input", {}),
+        DetectionHit("l2_robust_z", "SKIP", 0.0, "mad_zero", {}),
+    ]
+    decision = evaluate_policy(hits, {"enabled": True, "min_methods_agree": 2})
+
+    assert decision["label"] == "INSUFFICIENT"
+    assert decision["should_alert"] is False
