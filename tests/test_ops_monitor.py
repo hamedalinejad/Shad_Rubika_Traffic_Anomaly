@@ -405,3 +405,23 @@ def test_zero_to_nonzero_transition_warns_before_consecutive_hit_escalation():
     second_alert = next(item for item in second if item["action"] == "open")
     assert second_alert["severity"] == "critical"
     assert second_alert["detail"]["streak"] == 2
+
+
+def test_duplicate_and_out_of_order_points_are_inert():
+    monitor = _monitor()
+    start = 1_800_000_000_000
+
+    assert monitor.on_point("ORDERED", start, 100.0, interval_seconds=120) == []
+    actions = monitor.on_point("ORDERED", start + 120_000, 130.0, interval_seconds=120)
+    assert any(item["action"] == "open" for item in actions)
+    accepted_state = monitor.snapshot("ORDERED")
+
+    # This timestamp is older than the last accepted point and must not create
+    # a false low spike, resolve the new spike, or rewind state.
+    stale_actions = monitor.on_point("ORDERED", start + 60_000, 1.0, interval_seconds=120)
+    assert stale_actions == []
+    assert monitor.snapshot("ORDERED") == accepted_state
+
+    duplicate_actions = monitor.on_point("ORDERED", start + 120_000, 1000.0, interval_seconds=120)
+    assert duplicate_actions == []
+    assert monitor.snapshot("ORDERED") == accepted_state
