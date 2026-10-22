@@ -324,3 +324,25 @@ def test_monitored_catalog_discovers_enabled_axes_and_uses_series_lag_metadata(m
     assert by_id["AXIS_B"]["expected_lag_seconds"] == 240
     assert by_id["CUSTOM_SERIES"]["expected_lag_seconds"] == 180
     assert by_id["CUSTOM_SERIES"]["interval_seconds"] == 150
+
+
+def test_extreme_magnitude_escalation_requires_explicit_critical_pct():
+    monitor = _monitor()
+    start = 1_800_000_000_000
+    monitor.on_point("S", start, 100)
+
+    first = monitor.on_point("S", start + 120_000, 125)
+    assert next(a for a in first if a["action"] == "open")["severity"] == "warning"
+
+    # Explicit emergency threshold can still page immediately for a major jump.
+    emergency = _monitor(point_change={
+        "enabled": True,
+        "high_pct": 20.0,
+        "low_pct": -20.0,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "critical_pct": 50.0,
+    })
+    emergency.on_point("E", start, 100)
+    extreme = emergency.on_point("E", start + 120_000, 160)
+    assert next(a for a in extreme if a["action"] == "open")["severity"] == "critical"
