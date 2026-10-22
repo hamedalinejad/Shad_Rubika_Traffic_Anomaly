@@ -28,8 +28,8 @@
     "detectors": {
       "l1_pct": {
         "enabled": true,
-        "high_pct": 15.0,
-        "low_pct": -20.0
+        "high_pct": 15,
+        "low_pct": -20
       },
       "l2_robust_z": {
         "enabled": true,
@@ -56,8 +56,8 @@
       "detectors": {
         "l1_pct": {
           "enabled": true,
-          "high_pct": 15.0,
-          "low_pct": -20.0
+          "high_pct": 15,
+          "low_pct": -20
         },
         "l2_robust_z": {
           "enabled": true,
@@ -83,14 +83,14 @@
     "expected_lag_seconds": 360,
     "point_change": {
       "enabled": true,
-      "high_pct": 20.0,
-      "low_pct": -20.0,
+      "high_pct": 20,
+      "low_pct": -20,
       "warn_after_hits": 1,
-      "critical_after_hits": 1,
+      "critical_after_hits": 2,
       "max_comparison_gap_slots": 1.5,
       "alert_zero_transition": true,
       "zero_epsilon": 1e-12,
-      "critical_pct": 20.0
+      "critical_pct": 60
     },
     "missing_data": {
       "enabled": true,
@@ -107,6 +107,6 @@
       "critical_after_hits": 10
     },
     "series_overrides": {},
-    "note": "MISSING uses effective age = raw_age - expected_lag (default 360s) - optional slack. Warn after 2 missed 2-min slots beyond budget; critical after 3. WAF_POLICY series are excluded from monitoring. Alerts and normals are reported in separate files under data/reports/core/."
+    "note": "MISSING uses effective age = raw_age - expected_lag (default 360s) - optional slack. Warn after 2 missed 2-min slots beyond budget; critical after 2 missed slots. Point-change alerts warn on threshold crossings and escalate after 2 consecutive hits; a single extreme jump at or above critical_pct can escalate immediately. WAF_POLICY series are excluded from monitoring. Alerts and normals are reported in separate files under data/reports/core/."
   }
 }
