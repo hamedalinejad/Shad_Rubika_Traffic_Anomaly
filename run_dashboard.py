@@ -3,16 +3,13 @@
 
 Usage (project root):
   bin\\python\\python.exe run_dashboard.py
-  bin\\python\\python.exe run_dashboard.py --host 0.0.0.0 --port 8765
+  bin\\python\\python.exe run_dashboard.py --port 8766
+  bin\\python\\python.exe run_dashboard.py 8766
+  bin\\python\\python.exe run_dashboard.py --host 0.0.0.0 --port 8766 --auto-port
 
 Environment (optional):
-  DASHBOARD_HOST   default 127.0.0.1  (use 0.0.0.0 to accept LAN/server clients)
+  DASHBOARD_HOST   default 127.0.0.1
   DASHBOARD_PORT   default 8765
-
-Notes:
-  - Another React app on a *different* port does NOT block this dashboard.
-  - Same port already in use → OSError; pick another port with --port.
-  - Requires web-dashboard/dist (run: cd web-dashboard && npm run build).
 """
 
 from __future__ import annotations
@@ -31,28 +28,71 @@ WEB = ROOT / "web-dashboard"
 DIST = WEB / "dist"
 
 
-def _port_in_use(host: str, port: int) -> bool:
-    # For 0.0.0.0 / "" check against localhost bind conflict is approximate.
-    probe_host = "127.0.0.1" if host in ("0.0.0.0", "", "::") else host
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.settimeout(0.5)
-        return sock.connect_ex((probe_host, int(port))) == 0
+def _can_bind(host: str, port: int) -> bool:
+    """Return True if we can bind the port (more reliable than connect_ex on Windows)."""
+    bind_host = host if host not in ("",) else "0.0.0.0"
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            # Required on Windows so a TIME_WAIT from a previous run does not block forever.
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind((bind_host, int(port)))
+            return True
+    except OSError:
+        return False
+
+
+def _find_free_port(host: str, start: int, tries: int = 30) -> int | None:
+    for port in range(int(start), int(start) + int(tries)):
+        if _can_bind(host, port):
+            return port
+    return None
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Start SHAD/RUBIKA web dashboard")
+    env_host = os.environ.get("DASHBOARD_HOST", "127.0.0.1")
+    try:
+        env_port = int(os.environ.get("DASHBOARD_PORT", "8765"))
+    except ValueError:
+        env_port = 8765
+
+    parser = argparse.ArgumentParser(
+        description="Start SHAD/RUBIKA web dashboard",
+        epilog="Example: bin\\python\\python.exe run_dashboard.py --port 8766 --auto-port",
+    )
     parser.add_argument(
         "--host",
-        default=os.environ.get("DASHBOARD_HOST", "127.0.0.1"),
-        help="Bind address (127.0.0.1 = this machine only; 0.0.0.0 = all interfaces)",
+        default=env_host,
+        help="Bind address (127.0.0.1 = local only; 0.0.0.0 = all interfaces)",
     )
     parser.add_argument(
         "--port",
         type=int,
-        default=int(os.environ.get("DASHBOARD_PORT", "8765")),
-        help="TCP port (default 8765)",
+        default=None,
+        help="TCP port (default from DASHBOARD_PORT or 8765)",
+    )
+    parser.add_argument(
+        "port_positional",
+        nargs="?",
+        type=int,
+        default=None,
+        help="Optional port as positional arg, e.g. run_dashboard.py 8766",
+    )
+    parser.add_argument(
+        "--auto-port",
+        action="store_true",
+        help="If requested port is busy, automatically try the next free ports",
     )
     args = parser.parse_args()
+
+    requested_port = args.port if args.port is not None else args.port_positional
+    if requested_port is None:
+        requested_port = env_port
+    host = str(args.host)
+    port = int(requested_port)
+
+    print(f"Requested bind: host={host}  port={port}")
+    if os.environ.get("DASHBOARD_PORT"):
+        print(f"  (DASHBOARD_PORT env is set to {os.environ.get('DASHBOARD_PORT')})")
 
     if not DIST.is_dir() or not (DIST / "index.html").is_file():
         print("ERROR: React build not found.")
@@ -62,20 +102,28 @@ def main() -> None:
         print("    npm run build")
         raise SystemExit(2)
 
-    if _port_in_use(args.host, args.port):
-        print(f"ERROR: Port {args.port} is already in use on this host.")
-        print("  Another process (maybe a different React/dashboard) is listening.")
-        print("  Options:")
-        print(f"    1) Stop the other process, or")
-        print(f"    2) Start this dashboard on another port, e.g.:")
-        print(f"       python run_dashboard.py --host {args.host} --port {args.port + 1}")
-        raise SystemExit(3)
+    if not _can_bind(host, port):
+        if args.auto_port:
+            free = _find_free_port(host, port + 1)
+            if free is None:
+                print(f"ERROR: Port {port} busy and no free port found in the next 30 ports.")
+                raise SystemExit(3)
+            print(f"WARN: Port {port} is busy — switching to free port {free}")
+            port = free
+        else:
+            print(f"ERROR: Cannot bind {host}:{port} (already in use or not permitted).")
+            print("  Another process is using this port, OR Windows denied the bind.")
+            print("  Try exactly:")
+            print(f"    bin\\python\\python.exe run_dashboard.py --host {host} --port {port + 1}")
+            print("  Or auto-pick a free port:")
+            print(f"    bin\\python\\python.exe run_dashboard.py --host {host} --port {port} --auto-port")
+            print("  To see who holds 8765 on Windows:")
+            print("    netstat -ano | findstr :8765")
+            raise SystemExit(3)
 
-    # Export for server.py
-    os.environ["DASHBOARD_HOST"] = str(args.host)
-    os.environ["DASHBOARD_PORT"] = str(args.port)
+    os.environ["DASHBOARD_HOST"] = host
+    os.environ["DASHBOARD_PORT"] = str(port)
 
-    # Prefer running the maintained server next to dist layout.
     server_py = WEB / "server.py"
     if not server_py.is_file():
         alt = DIST / "server.py"
@@ -90,15 +138,15 @@ def main() -> None:
     print(f"  Project : {ROOT}")
     print(f"  Dist    : {DIST}")
     print(f"  Server  : {server_py}")
-    print(f"  URL     : http://{args.host}:{args.port}/")
-    if args.host == "127.0.0.1":
-        print("  Note    : bound to localhost only. Use --host 0.0.0.0 for remote access.")
+    print(f"  URL     : http://{host}:{port}/")
+    if host == "127.0.0.1":
+        print("  Note    : localhost only. For remote access use --host 0.0.0.0")
     print("=" * 64)
 
-    # Execute server.py as __main__ with updated env.
     import runpy
+
+    # Keep launcher args out of server.py argv.
     sys.argv = [str(server_py)]
-    # Ensure server resolves PROJECT_ROOT correctly when loaded from web-dashboard/
     os.chdir(ROOT)
     runpy.run_path(str(server_py), run_name="__main__")
 
