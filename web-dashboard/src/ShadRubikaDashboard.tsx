@@ -405,6 +405,30 @@ export default function ShadRubikaDashboard() {
     const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
     return { high, low, avg };
   }, [points]);
+
+  const yDomain = useMemo(() => {
+    const nums: number[] = [];
+    for (const row of chartData) {
+      for (const key of ["traffic", "high", "low", "median", "weekdayReference"] as const) {
+        const v = row[key];
+        if (typeof v === "number" && Number.isFinite(v)) nums.push(v);
+      }
+    }
+    if (!nums.length) return ["auto", "auto"] as const;
+    const min = Math.min(...nums);
+    const max = Math.max(...nums);
+    if (min === max) {
+      const pad = Math.max(Math.abs(min) * 0.05, 1);
+      return [min - pad, max + pad] as const;
+    }
+    const pad = (max - min) * 0.08;
+    return [Math.max(0, min - pad), max + pad] as const;
+  }, [chartData]);
+
+  const hasEnvelopeData = useMemo(
+    () => chartData.some((row) => typeof row.high === "number" && typeof row.low === "number"),
+    [chartData],
+  );
   const tableRows = useMemo(() => {
     const rows = filter === "alarms" ? points.filter((point) => point.detection.alert) : points;
     return [...rows].reverse();
@@ -569,7 +593,7 @@ export default function ShadRubikaDashboard() {
             </button>
             <span className="sr-chart-legend-note"><i className="sr-legend-alarm" /> Flagged points</span>
           </div>
-          <div className="sr-chart">
+          <div className="sr-chart" style={{ width: "100%", height: 380, minHeight: 380 }}>
             {chartData.length === 0 ? (
               <div className="sr-empty">
                 <Activity size={28} />
@@ -587,44 +611,86 @@ export default function ShadRubikaDashboard() {
                 )}
               </div>
             ) : (
-              <ResponsiveContainer width="100%" height={360}>
-                <ComposedChart data={chartData} margin={{ top: 16, right: 18, left: 4, bottom: 8 }}>
-                  <defs>
-                    <linearGradient id="srTrafficFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#3478f6" stopOpacity={0.14} />
-                      <stop offset="85%" stopColor="#3478f6" stopOpacity={0.025} />
-                      <stop offset="100%" stopColor="#3478f6" stopOpacity={0} />
-                    </linearGradient>
-                    <linearGradient id="srBandFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#8b5cf6" stopOpacity={0.12} />
-                      <stop offset="100%" stopColor="#06b6d4" stopOpacity={0.055} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid stroke="#dfe7f2" strokeDasharray="4 5" vertical={false} />
-                  <XAxis dataKey="time" tick={{ fill: "#70819b", fontSize: 11 }} axisLine={false} tickLine={false} minTickGap={42} tickMargin={13} />
-                  <YAxis tick={{ fill: "#70819b", fontSize: 11 }} axisLine={false} tickLine={false} width={84} tickFormatter={(value: number) => compactNumber(value)} tickMargin={10} />
-                  <Tooltip
-                    contentStyle={{ background: "#fff", border: "1px solid #dce4ef", borderRadius: 14, boxShadow: "0 16px 44px rgba(15,23,42,0.15)", padding: "13px 15px" }}
-                    itemStyle={{ fontSize: 12, padding: "3px 0" }}
-                    labelStyle={{ color: "#34445d", fontSize: 11, marginBottom: 8, fontWeight: 800 }}
-                    formatter={(value, name) => [typeof value === "number" ? rawNumber(value) : String(value ?? "—"), String(name)]}
-                    labelFormatter={(_, payload) => {
-                      const row = payload?.[0]?.payload;
-                      return row ? row.fullTime + (row.referenceTime ? " · reference " + row.referenceTime : "") : "";
-                    }}
-                  />
-                  {showEnvelope && <>
-                    <Area type="monotone" dataKey="bandBase" stackId="band" stroke="none" fill="transparent" isAnimationActive={false} connectNulls={false} legendType="none" />
-                    <Area type="monotone" dataKey="bandSpan" name="Baseline band P10–P90" stackId="band" stroke="none" fill="url(#srBandFill)" isAnimationActive={false} connectNulls={false} legendType="none" />
-                    <Line type="monotone" dataKey="high" name="High (P90)" stroke="#d97706" strokeOpacity={0.7} strokeWidth={1.05} strokeDasharray="3 5" dot={false} isAnimationActive={false} connectNulls={false} />
-                    <Line type="monotone" dataKey="low" name="Low (P10)" stroke="#0891b2" strokeOpacity={0.7} strokeWidth={1.05} strokeDasharray="3 5" dot={false} isAnimationActive={false} connectNulls={false} />
-                  </>}
-                  <Area type="monotone" dataKey="traffic" name="Live traffic" stroke="#2563eb" strokeOpacity={0.96} strokeWidth={2.2} fill="url(#srTrafficFill)" activeDot={{ r: 4, strokeWidth: 1.5, stroke: "#fff", fill: "#2563eb" }} isAnimationActive={false} connectNulls dot={false} />
-                  {showWeekdayTwin && <Line type="monotone" dataKey="weekdayReference" name="Previous matching weekday" stroke="#8b5cf6" strokeOpacity={0.78} strokeWidth={1.35} strokeDasharray="5 5" dot={false} activeDot={{ r: 4, strokeWidth: 1.5, stroke: "#fff", fill: "#8b5cf6" }} isAnimationActive={false} connectNulls={false} />}
-                  <Line type="monotone" dataKey="alarmTraffic" name="Flagged point" stroke="transparent" strokeWidth={0} dot={{ r: 3, fill: "#e11d48", stroke: "#fff", strokeWidth: 1 }} activeDot={{ r: 4, fill: "#e11d48", stroke: "#fff", strokeWidth: 1.5 }} isAnimationActive={false} connectNulls={false} />
-                  {showMedian && <Line type="monotone" dataKey="median" name="Baseline median" stroke="#0f766e" strokeOpacity={0.78} strokeWidth={1.15} strokeDasharray="3 4" dot={false} isAnimationActive={false} connectNulls={false} />}
-                </ComposedChart>
-              </ResponsiveContainer>
+              <div className="sr-chart-canvas" style={{ width: "100%", height: 360 }}>
+                <ResponsiveContainer width="100%" height="100%" minWidth={280} minHeight={300}>
+                  <ComposedChart
+                    key={"traffic-" + chartData.length + "-" + (chartData[chartData.length - 1]?.timestamp ?? 0)}
+                    data={chartData}
+                    margin={{ top: 18, right: 20, left: 8, bottom: 10 }}
+                  >
+                    <defs>
+                      <linearGradient id="srTrafficFill" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="#2563eb" stopOpacity={0.22} />
+                        <stop offset="100%" stopColor="#2563eb" stopOpacity={0.02} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid stroke="#e2e8f0" strokeDasharray="3 4" vertical={false} />
+                    <XAxis
+                      dataKey="time"
+                      tick={{ fill: "#64748b", fontSize: 11 }}
+                      axisLine={{ stroke: "#cbd5e1" }}
+                      tickLine={false}
+                      minTickGap={36}
+                      tickMargin={10}
+                    />
+                    <YAxis
+                      domain={[yDomain[0], yDomain[1]]}
+                      tick={{ fill: "#64748b", fontSize: 11 }}
+                      axisLine={false}
+                      tickLine={false}
+                      width={88}
+                      tickFormatter={(value: number) => compactNumber(Number(value))}
+                      tickMargin={8}
+                      allowDataOverflow={false}
+                    />
+                    <Tooltip
+                      contentStyle={{ background: "#fff", border: "1px solid #dce4ef", borderRadius: 12, boxShadow: "0 12px 32px rgba(15,23,42,0.12)", padding: "12px 14px" }}
+                      itemStyle={{ fontSize: 12, padding: "2px 0" }}
+                      labelStyle={{ color: "#334155", fontSize: 11, marginBottom: 6, fontWeight: 700 }}
+                      formatter={(value, name) => [typeof value === "number" ? rawNumber(value) : String(value ?? "—"), String(name)]}
+                      labelFormatter={(_, payload) => {
+                        const row = payload?.[0]?.payload;
+                        return row ? String(row.fullTime || row.time || "") : "";
+                      }}
+                    />
+                    {showEnvelope && hasEnvelopeData && (
+                      <>
+                        <Line type="monotone" dataKey="high" name="High (P90)" stroke="#d97706" strokeOpacity={0.75} strokeWidth={1.2} strokeDasharray="4 4" dot={false} isAnimationActive={false} connectNulls />
+                        <Line type="monotone" dataKey="low" name="Low (P10)" stroke="#0891b2" strokeOpacity={0.75} strokeWidth={1.2} strokeDasharray="4 4" dot={false} isAnimationActive={false} connectNulls />
+                      </>
+                    )}
+                    {showWeekdayTwin && (
+                      <Line type="monotone" dataKey="weekdayReference" name="Weekday twin" stroke="#7c3aed" strokeOpacity={0.85} strokeWidth={1.4} strokeDasharray="5 4" dot={false} isAnimationActive={false} connectNulls />
+                    )}
+                    {showMedian && (
+                      <Line type="monotone" dataKey="median" name="Slot median" stroke="#0d9488" strokeOpacity={0.85} strokeWidth={1.3} strokeDasharray="3 3" dot={false} isAnimationActive={false} connectNulls />
+                    )}
+                    <Area
+                      type="monotone"
+                      dataKey="traffic"
+                      name="Live traffic"
+                      stroke="#2563eb"
+                      strokeWidth={2.4}
+                      fill="url(#srTrafficFill)"
+                      dot={false}
+                      activeDot={{ r: 4, strokeWidth: 1.5, stroke: "#fff", fill: "#2563eb" }}
+                      isAnimationActive={false}
+                      connectNulls
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="alarmTraffic"
+                      name="Flagged"
+                      stroke="transparent"
+                      strokeWidth={0}
+                      dot={{ r: 3.5, fill: "#e11d48", stroke: "#fff", strokeWidth: 1.2 }}
+                      activeDot={{ r: 4.5, fill: "#e11d48", stroke: "#fff", strokeWidth: 1.5 }}
+                      isAnimationActive={false}
+                      connectNulls={false}
+                    />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              </div>
             )}
           </div>
           <div className="sr-chart-summary">
