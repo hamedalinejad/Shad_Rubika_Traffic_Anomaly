@@ -237,8 +237,10 @@
 }
 .sr-chart .recharts-default-legend { font-size: 11px !important; }
 .sr-empty {
-  height: 100%; display: grid; place-items: center; color: #94a3b8; text-align: center; gap: 8px;
+  height: 100%; display: grid; place-items: center; color: #94a3b8; text-align: center; gap: 8px; padding: 16px;
 }
+.sr-empty-meta { font-size: 11px; color: #94a3b8; max-width: 52ch; line-height: 1.5; }
+.sr-chart .recharts-responsive-container { width: 100% !important; height: 360px !important; }
 
 .sr-chart-summary {
   display: grid;

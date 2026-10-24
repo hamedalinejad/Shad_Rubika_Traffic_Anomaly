@@ -985,29 +985,73 @@ def _live_detection(value, reference, core_config):
     }
 
 
+def _resolve_shad_points_table(collector_cfg: dict) -> tuple[str, str]:
+    """Prefer the bus_table declared on SHAD_RUBIKA_TRAFFIC series."""
+    points_path, default_table = load_points_settings()
+    table = default_table
+    for item in (collector_cfg.get("series") or []):
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("series_id") or "").strip() == SHAD_RUBIKA_SERIES_ID:
+            candidate = str(item.get("bus_table") or "").strip()
+            if candidate and IDENTIFIER_RE.fullmatch(candidate):
+                table = candidate
+            break
+    return str(points_path), table
+
+
+def _fetch_shad_point_rows(connection: sqlite3.Connection, table: str, limit: int):
+    """Load SHAD traffic points with resilient series matching."""
+    quoted_table = '"' + table.replace('"', '""') + '"'
+    limit = max(1, min(int(limit), MAX_POINTS))
+    # 1) Exact series_id
+    rows = connection.execute(
+        "SELECT id, series_id, timestamp_ms, value, source, collected_at_utc, processed "
+        "FROM " + quoted_table + " WHERE series_id = ? "
+        "ORDER BY timestamp_ms DESC LIMIT ?",
+        (SHAD_RUBIKA_SERIES_ID, limit),
+    ).fetchall()
+    if rows:
+        return rows, "exact:" + SHAD_RUBIKA_SERIES_ID
+    # 2) Case-insensitive / partial traffic id
+    rows = connection.execute(
+        "SELECT id, series_id, timestamp_ms, value, source, collected_at_utc, processed "
+        "FROM " + quoted_table + " WHERE upper(series_id) LIKE ? "
+        "ORDER BY timestamp_ms DESC LIMIT ?",
+        ("%SHAD%TRAFFIC%", limit),
+    ).fetchall()
+    if rows:
+        return rows, "like:SHAD%TRAFFIC"
+    # 3) Last resort: newest rows in this table (single-series deployments)
+    rows = connection.execute(
+        "SELECT id, series_id, timestamp_ms, value, source, collected_at_utc, processed "
+        "FROM " + quoted_table + " ORDER BY timestamp_ms DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    if rows:
+        return rows, "table_latest"
+    return [], "none"
+
+
 def read_shad_rubika_dashboard(limit: int = 120) -> dict:
     """Return read-only SHAD/RUBIKA live points, matching baselines and explainable decisions."""
-    points_path, table = load_points_settings()
+    collector_cfg = load_config()
+    points_path_str, table = _resolve_shad_points_table(collector_cfg)
+    points_path = Path(points_path_str)
     if not points_path.is_file():
         raise DashboardError("Points database not found: " + str(points_path))
     db_uri = points_path.as_uri() + "?mode=ro"
-    quoted_table = '"' + table.replace('"', '""') + '"'
+    match_mode = "none"
     try:
         with sqlite3.connect(db_uri, uri=True, timeout=3.0) as connection:
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA query_only = ON")
-            rows = connection.execute(
-                "SELECT id, series_id, timestamp_ms, value, source, collected_at_utc, processed "
-                "FROM " + quoted_table + " WHERE series_id = ? "
-                "ORDER BY timestamp_ms DESC LIMIT ?",
-                (SHAD_RUBIKA_SERIES_ID, limit),
-            ).fetchall()
+            rows, match_mode = _fetch_shad_point_rows(connection, table, limit)
     except sqlite3.Error as exc:
         raise DashboardError("Cannot read SHAD/RUBIKA points: " + str(exc)) from exc
 
     baseline_lookup, baseline_meta = _load_baseline_csv()
     core_config = load_core_config()
-    collector_cfg = load_config()
     configured_series = next(
         (item for item in (collector_cfg.get("series") or [])
          if str(item.get("series_id") or "") == SHAD_RUBIKA_SERIES_ID),

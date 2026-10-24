@@ -145,6 +145,14 @@ interface DashboardResponse {
   poll_seconds: number;
   freshness_threshold_seconds: number;
   points: LivePoint[];
+  source?: {
+    database?: string;
+    table?: string;
+    series_id?: string;
+    match_mode?: string;
+    rows_raw?: number;
+    rows_prepared?: number;
+  };
   latest: LivePoint | null;
   recent_alarms: LivePoint[];
   persisted_core_alerts: StoredAlert[];
@@ -357,7 +365,7 @@ export default function ShadRubikaDashboard() {
     [historical?.points],
   );
   const chartData = useMemo(
-    () => points.map((point) => {
+    () => [...points].sort((a, b) => a.timestamp_ms - b.timestamp_ms).map((point) => {
       const reference = historicalByLiveTimestamp.get(point.timestamp_ms);
       const bl = point.baseline;
       const low = bl?.p10 ?? bl?.min ?? null;
@@ -563,9 +571,23 @@ export default function ShadRubikaDashboard() {
           </div>
           <div className="sr-chart">
             {chartData.length === 0 ? (
-              <div className="sr-empty"><Activity size={28} /><p>{loading ? "Loading live traffic…" : "No SHAD/RUBIKA points were returned from the points database."}</p></div>
+              <div className="sr-empty">
+                <Activity size={28} />
+                <p>
+                  {loading
+                    ? "Loading live traffic…"
+                    : error
+                      ? ("Chart unavailable: " + error)
+                      : "No SHAD/RUBIKA points were returned from the points database."}
+                </p>
+                {!loading && !error && data?.source && (
+                  <small className="sr-empty-meta">
+                    db={data.source.database || "—"} · table={data.source.table || "—"} · match={data.source.match_mode || "—"} · rows={data.source.rows_raw ?? 0}
+                  </small>
+                )}
+              </div>
             ) : (
-              <ResponsiveContainer width="100%" height="100%">
+              <ResponsiveContainer width="100%" height={360}>
                 <ComposedChart data={chartData} margin={{ top: 16, right: 18, left: 4, bottom: 8 }}>
                   <defs>
                     <linearGradient id="srTrafficFill" x1="0" y1="0" x2="0" y2="1">
@@ -597,7 +619,7 @@ export default function ShadRubikaDashboard() {
                     <Line type="monotone" dataKey="high" name="High (P90)" stroke="#d97706" strokeOpacity={0.7} strokeWidth={1.05} strokeDasharray="3 5" dot={false} isAnimationActive={false} connectNulls={false} />
                     <Line type="monotone" dataKey="low" name="Low (P10)" stroke="#0891b2" strokeOpacity={0.7} strokeWidth={1.05} strokeDasharray="3 5" dot={false} isAnimationActive={false} connectNulls={false} />
                   </>}
-                  <Area type="monotone" dataKey="traffic" name="Live traffic" stroke="#2563eb" strokeOpacity={0.96} strokeWidth={1.8} fill="url(#srTrafficFill)" activeDot={{ r: 4, strokeWidth: 1.5, stroke: "#fff", fill: "#2563eb" }} isAnimationActive={false} connectNulls={false} />
+                  <Area type="monotone" dataKey="traffic" name="Live traffic" stroke="#2563eb" strokeOpacity={0.96} strokeWidth={2.2} fill="url(#srTrafficFill)" activeDot={{ r: 4, strokeWidth: 1.5, stroke: "#fff", fill: "#2563eb" }} isAnimationActive={false} connectNulls dot={false} />
                   {showWeekdayTwin && <Line type="monotone" dataKey="weekdayReference" name="Previous matching weekday" stroke="#8b5cf6" strokeOpacity={0.78} strokeWidth={1.35} strokeDasharray="5 5" dot={false} activeDot={{ r: 4, strokeWidth: 1.5, stroke: "#fff", fill: "#8b5cf6" }} isAnimationActive={false} connectNulls={false} />}
                   <Line type="monotone" dataKey="alarmTraffic" name="Flagged point" stroke="transparent" strokeWidth={0} dot={{ r: 3, fill: "#e11d48", stroke: "#fff", strokeWidth: 1 }} activeDot={{ r: 4, fill: "#e11d48", stroke: "#fff", strokeWidth: 1.5 }} isAnimationActive={false} connectNulls={false} />
                   {showMedian && <Line type="monotone" dataKey="median" name="Baseline median" stroke="#0f766e" strokeOpacity={0.78} strokeWidth={1.15} strokeDasharray="3 4" dot={false} isAnimationActive={false} connectNulls={false} />}
