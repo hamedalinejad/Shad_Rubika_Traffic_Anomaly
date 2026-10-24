@@ -49,6 +49,7 @@ class SeriesOpsState:
     last_value: float | None = None
     change_streak: int = 0
     change_direction: str | None = None
+    ok_streak: int = 0  # consecutive in-band points (for resolve hysteresis)
     flatline_streak: int = 0
     missing_streak: int = 0
     monitored_since_ms: int | None = None
@@ -89,7 +90,14 @@ class OpsMonitor:
         if snapshot is None:
             self.states.pop(series_id, None)
             return
-        self.states[series_id] = SeriesOpsState(**snapshot)
+        valid = {}
+        for key in SeriesOpsState.__dataclass_fields__:
+            if key in snapshot:
+                valid[key] = snapshot[key]
+        try:
+            self.states[series_id] = SeriesOpsState(**valid)
+        except (TypeError, ValueError):
+            self.states.pop(series_id, None)
 
     def load_states(self, stored: dict[str, dict[str, Any]]) -> None:
         for series_id, payload in stored.items():
@@ -241,6 +249,7 @@ class OpsMonitor:
             })
             st.change_streak = 0
             st.change_direction = None
+            st.ok_streak = 0
 
         if direction:
             if st.change_direction == direction and adjacent:
@@ -248,6 +257,7 @@ class OpsMonitor:
             else:
                 st.change_direction = direction
                 st.change_streak = 1
+            st.ok_streak = 0
 
             warn_hits = max(1, int(change_cfg.get("warn_after_hits", 1)))
             critical_hits = max(warn_hits, int(change_cfg.get("critical_after_hits", 1)))
@@ -296,23 +306,39 @@ class OpsMonitor:
                     },
                 })
         else:
-            if st.change_streak > 0 and st.change_direction:
-                actions.append({
-                    "action": "resolve",
-                    "direction": st.change_direction,
-                    "series_id": series_id,
-                    "detail": {
-                        "rule": "point_change",
-                        "reason": "back_within_threshold" if adjacent else "comparison_gap",
-                        "percent_change": round(pct, 3) if pct is not None else None,
-                        "previous_timestamp_ms": previous_ts,
-                        "timestamp_ms": ts,
-                        "value": current,
-                        **metadata,
-                    },
-                })
-            st.change_streak = 0
-            st.change_direction = None
+            # Point is inside the configured high/low band (or not comparable).
+            # Critical/warning SPIKE alerts clear only after resolve_after_ok_hits
+            # consecutive in-band samples (hysteresis). Default = 1 (immediate).
+            resolve_hits = max(1, int(change_cfg.get("resolve_after_ok_hits", 1)))
+            if st.change_direction:
+                if adjacent:
+                    st.ok_streak = int(st.ok_streak or 0) + 1
+                else:
+                    # Gap too large: still count as recovery signal but reset streak base.
+                    st.ok_streak = 1
+                if st.ok_streak >= resolve_hits:
+                    actions.append({
+                        "action": "resolve",
+                        "direction": st.change_direction,
+                        "series_id": series_id,
+                        "detail": {
+                            "rule": "point_change",
+                            "reason": "back_within_threshold" if adjacent else "comparison_gap",
+                            "percent_change": round(pct, 3) if pct is not None else None,
+                            "ok_streak": st.ok_streak,
+                            "resolve_after_ok_hits": resolve_hits,
+                            "previous_timestamp_ms": previous_ts,
+                            "timestamp_ms": ts,
+                            "value": current,
+                            **metadata,
+                        },
+                    })
+                    st.change_streak = 0
+                    st.change_direction = None
+                    st.ok_streak = 0
+            else:
+                st.ok_streak = 0
+                st.change_streak = 0
         st.last_percent_change = round(pct, 3) if pct is not None else None
 
         # Optional flatline detector. Disabled by default because a stable value
