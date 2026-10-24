@@ -19,8 +19,8 @@ import {
 } from "lucide-react";
 import {
   Area,
+  AreaChart,
   CartesianGrid,
-  ComposedChart,
   Line,
   ResponsiveContainer,
   Tooltip,
@@ -386,41 +386,27 @@ export default function ShadRubikaDashboard() {
     () => new Map((historical?.points ?? []).map((point) => [point.live_timestamp_ms, point])),
     [historical?.points],
   );
-  const chartData = useMemo(
-    () => [...points].sort((a, b) => a.timestamp_ms - b.timestamp_ms).map((point) => {
-      const reference = historicalByLiveTimestamp.get(point.timestamp_ms);
-      const bl = point.baseline;
-      const low = bl?.p10 ?? bl?.min ?? null;
-      const high = bl?.p90 ?? bl?.max ?? null;
-      // Recharts band trick: base = low, span = high-low for stacked areas
-      const bandBase = low !== null && Number.isFinite(low) ? low : null;
-      const bandSpan =
-        low !== null && high !== null && Number.isFinite(low) && Number.isFinite(high)
-          ? Math.max(0, high - low)
-          : null;
-      return {
-        time: point.label_iran,
-        fullTime: point.datetime_iran,
-        timestamp: point.timestamp_ms,
-        traffic: point.value,
-        weekdayReference: reference?.value ?? null,
-        referenceTime: reference?.reference_datetime_iran ?? null,
-        median: bl?.median ?? null,
-        high,
-        low,
-        bandBase,
-        bandSpan,
-        alert: point.detection.alert,
-        alarmTraffic: point.detection.alert ? point.value : null,
-        slotIndex: point.slot_index,
-        direction: point.detection.direction,
-        label: point.detection.label,
-      };
-    }),
-    [points, historicalByLiveTimestamp],
-  );
-  // Render grid/axes even when the live query returns no rows; null scaffold values are never shown as measurements.
-  const chartPlotData = chartData.length ? chartData : EMPTY_CHART_DATA;
+  // Overview-compatible series (label/value/full) — same AreaChart contract as Traffic pulse.
+  const chartData = useMemo(() => {
+    return [...points]
+      .filter((p) => Number.isFinite(Number(p.value)) && Number.isFinite(Number(p.timestamp_ms)))
+      .sort((a, b) => a.timestamp_ms - b.timestamp_ms)
+      .map((point) => {
+        const reference = historicalByLiveTimestamp.get(point.timestamp_ms);
+        const bl = point.baseline;
+        return {
+          label: point.label_iran || String(point.timestamp_ms),
+          value: Number(point.value),
+          full: point.datetime_iran || point.label_iran || "",
+          weekdayReference:
+            reference && Number.isFinite(Number(reference.value)) ? Number(reference.value) : null,
+          median:
+            bl && bl.median != null && Number.isFinite(Number(bl.median)) ? Number(bl.median) : null,
+          high: bl && bl.p90 != null && Number.isFinite(Number(bl.p90)) ? Number(bl.p90) : null,
+          low: bl && bl.p10 != null && Number.isFinite(Number(bl.p10)) ? Number(bl.p10) : null,
+        };
+      });
+  }, [points, historicalByLiveTimestamp]);
 
   const windowStats = useMemo(() => {
     const vals = points.map((p) => p.value).filter((v) => Number.isFinite(v));
@@ -430,25 +416,6 @@ export default function ShadRubikaDashboard() {
     const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
     return { high, low, avg };
   }, [points]);
-
-  const yDomain = useMemo(() => {
-    const nums: number[] = [];
-    for (const row of chartData) {
-      for (const key of ["traffic", "high", "low", "median", "weekdayReference"] as const) {
-        const v = row[key];
-        if (typeof v === "number" && Number.isFinite(v)) nums.push(v);
-      }
-    }
-    if (!nums.length) return ["auto", "auto"] as const;
-    const min = Math.min(...nums);
-    const max = Math.max(...nums);
-    if (min === max) {
-      const pad = Math.max(Math.abs(min) * 0.05, 1);
-      return [min - pad, max + pad] as const;
-    }
-    const pad = (max - min) * 0.08;
-    return [Math.max(0, min - pad), max + pad] as const;
-  }, [chartData]);
 
   const hasEnvelopeData = useMemo(
     () => chartData.some((row) => typeof row.high === "number" && typeof row.low === "number"),
@@ -618,115 +585,54 @@ export default function ShadRubikaDashboard() {
             </button>
             <span className="sr-chart-legend-note"><i className="sr-legend-alarm" /> Flagged points</span>
           </div>
-          <div className="sr-chart" style={{ width: "100%", height: 380, minHeight: 380 }}>
-            <div className="sr-chart-canvas" style={{ width: "100%", height: 360 }}>
-              <ResponsiveContainer width="100%" height="100%" minWidth={280} minHeight={300}>
-                <ComposedChart
-                  key={"traffic-" + (chartData.length ? chartData[chartData.length - 1]?.timestamp ?? 0 : "empty")}
-                  data={chartPlotData}
-                  margin={{ top: 18, right: 20, left: 8, bottom: 10 }}
-                >
+          <div className="sr-chart-body">
+            {chartData.length === 0 ? (
+              <div className="sr-empty">
+                <Activity size={28} />
+                <p>
+                  {loading
+                    ? "Loading live traffic…"
+                    : error
+                      ? ("Chart unavailable: " + error)
+                      : "No SHAD/RUBIKA points were returned from the points database."}
+                </p>
+                {!loading && !error && data?.source && (
+                  <small className="sr-empty-meta">
+                    db={data.source.database || "—"} · table={data.source.table || "—"} · match={data.source.match_mode || "—"} · rows={data.source.rows_raw ?? 0}
+                  </small>
+                )}
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={chartData} margin={{ top: 12, right: 16, left: 4, bottom: 4 }}>
                   <defs>
-                    <linearGradient id="srTrafficFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#2563eb" stopOpacity={0.22} />
+                    <linearGradient id="srPageFill" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#2563eb" stopOpacity={0.35} />
                       <stop offset="100%" stopColor="#2563eb" stopOpacity={0.02} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid stroke="#e2e8f0" strokeDasharray="3 4" vertical={false} />
-                  <XAxis
-                    dataKey="time"
-                    tick={chartData.length ? { fill: "#64748b", fontSize: 11 } : false}
-                    axisLine={{ stroke: "#cbd5e1" }}
-                    tickLine={false}
-                    minTickGap={36}
-                    tickMargin={10}
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                  <XAxis dataKey="label" tick={{ fontSize: 10 }} minTickGap={24} />
+                  <YAxis tick={{ fontSize: 10 }} width={64} tickFormatter={(v) => compactNumber(Number(v))} />
+                  <Tooltip
+                    formatter={(v, name) => [rawNumber(typeof v === "number" ? v : Number(v ?? 0)), String(name)]}
+                    labelFormatter={(_, payload) => payload?.[0]?.payload?.full || ""}
                   />
-                  <YAxis
-                    domain={chartData.length ? [yDomain[0], yDomain[1]] : [0, 1]}
-                    tick={chartData.length ? { fill: "#64748b", fontSize: 11 } : false}
-                    tickCount={5}
-                    axisLine={false}
-                    tickLine={false}
-                    width={88}
-                    tickFormatter={(value: number) => compactNumber(Number(value))}
-                    tickMargin={8}
-                    allowDataOverflow={false}
-                  />
-                  {chartData.length > 0 && (
-                    <Tooltip
-                      contentStyle={{ background: "#fff", border: "1px solid #dce4ef", borderRadius: 12, boxShadow: "0 12px 32px rgba(15,23,42,0.12)", padding: "12px 14px" }}
-                      itemStyle={{ fontSize: 12, padding: "2px 0" }}
-                      labelStyle={{ color: "#334155", fontSize: 11, marginBottom: 6, fontWeight: 700 }}
-                      formatter={(value, name) => [typeof value === "number" ? rawNumber(value) : String(value ?? "—"), String(name)]}
-                      labelFormatter={(_, payload) => {
-                        const row = payload?.[0]?.payload;
-                        return row ? String(row.fullTime || row.time || "") : "";
-                      }}
-                    />
-                  )}
-                  {chartData.length > 0 && showEnvelope && hasEnvelopeData && (
+                  {showEnvelope && (
                     <>
-                      <Line type="monotone" dataKey="high" name="High (P90)" stroke="#d97706" strokeOpacity={0.75} strokeWidth={1.2} strokeDasharray="4 4" dot={false} isAnimationActive={false} connectNulls />
-                      <Line type="monotone" dataKey="low" name="Low (P10)" stroke="#0891b2" strokeOpacity={0.75} strokeWidth={1.2} strokeDasharray="4 4" dot={false} isAnimationActive={false} connectNulls />
+                      <Line type="monotone" dataKey="high" name="High (P90)" stroke="#d97706" strokeWidth={1} strokeDasharray="4 4" dot={false} isAnimationActive={false} connectNulls />
+                      <Line type="monotone" dataKey="low" name="Low (P10)" stroke="#0891b2" strokeWidth={1} strokeDasharray="4 4" dot={false} isAnimationActive={false} connectNulls />
                     </>
                   )}
-                  {chartData.length > 0 && showWeekdayTwin && (
-                    <Line type="monotone" dataKey="weekdayReference" name="Weekday twin" stroke="#7c3aed" strokeOpacity={0.85} strokeWidth={1.4} strokeDasharray="5 4" dot={false} isAnimationActive={false} connectNulls />
+                  {showWeekdayTwin && (
+                    <Line type="monotone" dataKey="weekdayReference" name="Weekday twin" stroke="#7c3aed" strokeWidth={1.2} strokeDasharray="5 4" dot={false} isAnimationActive={false} connectNulls />
                   )}
-                  {chartData.length > 0 && showMedian && (
-                    <Line type="monotone" dataKey="median" name="Slot median" stroke="#0d9488" strokeOpacity={0.85} strokeWidth={1.3} strokeDasharray="3 3" dot={false} isAnimationActive={false} connectNulls />
+                  {showMedian && (
+                    <Line type="monotone" dataKey="median" name="Median" stroke="#0d9488" strokeWidth={1.2} strokeDasharray="3 3" dot={false} isAnimationActive={false} connectNulls />
                   )}
-                  {chartData.length > 0 && (
-                    <>
-                      <Area
-                        type="monotone"
-                        dataKey="traffic"
-                        name="Live traffic"
-                        stroke="#2563eb"
-                        strokeWidth={2.4}
-                        fill="url(#srTrafficFill)"
-                        dot={false}
-                        activeDot={{ r: 4, strokeWidth: 1.5, stroke: "#fff", fill: "#2563eb" }}
-                        isAnimationActive={false}
-                        connectNulls
-                      />
-                      <Line
-                        type="monotone"
-                        dataKey="alarmTraffic"
-                        name="Flagged"
-                        stroke="transparent"
-                        strokeWidth={0}
-                        dot={{ r: 3.5, fill: "#e11d48", stroke: "#fff", strokeWidth: 1.2 }}
-                        activeDot={{ r: 4.5, fill: "#e11d48", stroke: "#fff", strokeWidth: 1.5 }}
-                        isAnimationActive={false}
-                        connectNulls={false}
-                      />
-                    </>
-                  )}
-                </ComposedChart>
+                  <Area type="monotone" dataKey="value" name="Live traffic" stroke="#2563eb" fill="url(#srPageFill)" strokeWidth={2} isAnimationActive={false} dot={false} />
+                </AreaChart>
               </ResponsiveContainer>
-            </div>
-            {chartData.length === 0 && (
-              <div className="sr-chart-empty-overlay" role="status" aria-live="polite">
-                <div className="sr-chart-empty-card">
-                  <span className="sr-chart-empty-icon"><Activity size={24} /></span>
-                  <strong>{loading ? "Loading live traffic" : error ? "Live chart unavailable" : "No live samples to plot yet"}</strong>
-                  <p>
-                    {loading
-                      ? "Querying the source database. The chart grid is ready and will populate when samples arrive."
-                      : error
-                        ? error
-                        : "The API returned no SHAD/RUBIKA source points. The axes remain visible while the source is checked."}
-                  </p>
-                  {!loading && data?.source && (
-                    <small>
-                      DB: {data.source.database || "—"} · table: {data.source.table || "—"} ·
-                      series: {data.source.series_id || "—"} · match: {data.source.match_mode || "—"} ·
-                      returned/prepared: {data.source.rows_raw ?? 0}/{data.source.rows_prepared ?? 0} · state: {data.source.status || "—"}
-                    </small>
-                  )}
-                </div>
-              </div>
             )}
           </div>
           <div className="sr-chart-summary">

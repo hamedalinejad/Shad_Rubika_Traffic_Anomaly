@@ -738,3 +738,28 @@
   .sr-chart-empty-card { gap: 6px 9px; padding: 12px; }
   .sr-chart-empty-icon { width: 34px; height: 34px; border-radius: 10px; }
 }
+
+
+/* Match Overview noc-chart-body (working Traffic pulse chart). */
+.sr-chart-body {
+  height: 320px;
+  width: 100%;
+  min-height: 320px;
+  position: relative;
+  border-radius: 16px;
+  border: 1px solid #eef2f7;
+  background: linear-gradient(180deg, rgba(248,250,252,0.9), rgba(255,255,255,0.3));
+}
+.sr-chart-body .recharts-responsive-container {
+  width: 100% !important;
+  height: 100% !important;
+}
+.sr-chart-body .sr-empty {
+  height: 100%;
+  display: grid;
+  place-items: center;
+  color: #94a3b8;
+  text-align: center;
+  gap: 8px;
+  padding: 16px;
+}
