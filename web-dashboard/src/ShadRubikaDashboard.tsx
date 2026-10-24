@@ -192,26 +192,6 @@ type TableFilter = "all" | "alarms";
 const REFRESH_MS = 5_000;
 const EMPTY_POINTS: LivePoint[] = [];
 
-// Keeps a real chart canvas mounted before the source has returned its first sample.
-// Null measurements are intentional: this is an empty plotting scaffold, not fake traffic.
-const EMPTY_CHART_DATA = Array.from({ length: 5 }, (_, index) => ({
-  time: "",
-  fullTime: "",
-  timestamp: index,
-  traffic: null as number | null,
-  weekdayReference: null as number | null,
-  referenceTime: null as string | null,
-  median: null as number | null,
-  high: null as number | null,
-  low: null as number | null,
-  bandBase: null as number | null,
-  bandSpan: null as number | null,
-  alert: false,
-  alarmTraffic: null as number | null,
-  slotIndex: 0,
-  direction: "",
-  label: "NO_DATA",
-}));
 
 function rawNumber(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return "—";
@@ -417,10 +397,6 @@ export default function ShadRubikaDashboard() {
     return { high, low, avg };
   }, [points]);
 
-  const hasEnvelopeData = useMemo(
-    () => chartData.some((row) => typeof row.high === "number" && typeof row.low === "number"),
-    [chartData],
-  );
   const tableRows = useMemo(() => {
     const rows = filter === "alarms" ? points.filter((point) => point.detection.alert) : points;
     return [...rows].reverse();

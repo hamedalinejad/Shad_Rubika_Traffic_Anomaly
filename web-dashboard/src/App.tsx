@@ -616,7 +616,7 @@ function App() {
           <div className="logo">SR</div>
           <div className="sidebar-brand-copy">
             <strong>SHAD + RUBIKA</strong>
-            <span>Traffic intelligence</span>
+            <span>Traffic intelligence console</span>
             <small>OPERATIONS CONSOLE</small>
           </div>
         </div>

@@ -2175,3 +2175,168 @@ body { font-family: var(--font); font-size: 14px; }
   .noc-board { grid-template-columns: 1fr; }
   .noc-chart-panel { grid-column: auto; }
 }
+
+
+/* === dashboard polish 2026-10 === */
+:root {
+  --dash-bg: #f1f5f9;
+  --dash-panel: #ffffff;
+  --dash-ink: #0f172a;
+  --dash-muted: #64748b;
+  --dash-line: #e2e8f0;
+  --dash-blue: #2563eb;
+  --dash-crit: #dc2626;
+  --dash-warn: #d97706;
+  --dash-ok: #059669;
+}
+
+.app-shell {
+  background:
+    radial-gradient(900px 420px at 0% -10%, rgba(37,99,235,0.08), transparent 55%),
+    radial-gradient(700px 360px at 100% 0%, rgba(14,165,233,0.06), transparent 50%),
+    var(--dash-bg);
+}
+
+.sidebar {
+  border-right: 1px solid rgba(226,232,240,0.95);
+  background: linear-gradient(180deg, #0b1220 0%, #111827 55%, #0f172a 100%);
+  color: #e2e8f0;
+}
+.sidebar-brand strong { letter-spacing: -0.03em; }
+.sidebar-brand span,
+.sidebar-brand small { color: #94a3b8; }
+.side-nav-label {
+  color: #64748b;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.side-nav-items button {
+  border-radius: 12px;
+  color: #cbd5e1;
+  transition: background 0.15s ease, color 0.15s ease, transform 0.12s ease;
+}
+.side-nav-items button:hover {
+  background: rgba(148,163,184,0.12);
+  color: #f8fafc;
+}
+.side-nav-items button.is-active {
+  background: linear-gradient(135deg, rgba(37,99,235,0.35), rgba(14,165,233,0.22));
+  color: #fff;
+  box-shadow: inset 0 0 0 1px rgba(147,197,253,0.25);
+}
+
+.main-panel {
+  background: transparent;
+}
+.topbar {
+  backdrop-filter: blur(10px);
+  background: rgba(255,255,255,0.82);
+  border-bottom: 1px solid var(--dash-line);
+}
+.topbar h1 {
+  letter-spacing: -0.035em;
+  font-weight: 800;
+}
+
+.noc-hero {
+  border: 1px solid #dbe4f3;
+  border-radius: 22px;
+  background:
+    radial-gradient(600px 220px at 0% 0%, rgba(37,99,235,0.10), transparent 60%),
+    linear-gradient(180deg, #ffffff, #f8fafc);
+  box-shadow: 0 18px 40px rgba(15,23,42,0.05);
+}
+.noc-kpi {
+  border-radius: 16px;
+  border: 1px solid #e2e8f0;
+  background: #fff;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+.noc-kpi:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 10px 24px rgba(15,23,42,0.06);
+}
+.noc-kpi.is-crit {
+  border-color: #fecaca;
+  background: linear-gradient(180deg, #fff5f5, #fff);
+}
+.noc-kpi.is-warn {
+  border-color: #fde68a;
+  background: linear-gradient(180deg, #fffbeb, #fff);
+}
+.noc-kpi.is-ok {
+  border-color: #a7f3d0;
+}
+
+.noc-panel {
+  border-radius: 18px;
+  border: 1px solid #e2e8f0;
+  background: #fff;
+  box-shadow: 0 10px 28px rgba(15,23,42,0.04);
+}
+.noc-panel-head h3 {
+  letter-spacing: -0.03em;
+  font-weight: 800;
+}
+.noc-badge {
+  border-radius: 999px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+.noc-badge.is-crit { background: #fef2f2; color: #b91c1c; }
+.noc-badge.is-ok { background: #ecfdf5; color: #047857; }
+
+.noc-chart-body {
+  height: 240px;
+  border-radius: 14px;
+  border: 1px solid #eef2f7;
+  background: linear-gradient(180deg, #f8fafc, #fff);
+}
+
+.noc-alert-card {
+  border-radius: 14px;
+  border: 1px solid #e2e8f0;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.noc-alert-card:hover {
+  border-color: #cbd5e1;
+  box-shadow: 0 8px 20px rgba(15,23,42,0.05);
+}
+.noc-alert-card.is-critical {
+  border-color: #fecaca;
+  background: linear-gradient(180deg, #fff7f7, #fff);
+}
+
+.noc-series-row {
+  border-radius: 12px;
+  border: 1px solid transparent;
+  transition: background 0.12s ease;
+}
+.noc-series-row:hover {
+  background: #f8fafc;
+  border-color: #eef2f7;
+}
+.noc-series-dot.state-critical { background: var(--dash-crit); box-shadow: 0 0 0 4px rgba(220,38,38,0.12); }
+.noc-series-dot.state-warning { background: var(--dash-warn); box-shadow: 0 0 0 4px rgba(217,119,6,0.12); }
+.noc-series-dot.state-ok { background: var(--dash-ok); box-shadow: 0 0 0 4px rgba(5,150,105,0.12); }
+
+.noc-threshold-bar {
+  border-radius: 16px;
+  border: 1px solid #e2e8f0;
+  background: #fff;
+}
+.noc-threshold-chips span {
+  border-radius: 999px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  font-weight: 700;
+}
+
+.content-card {
+  border-radius: 18px;
+  border: 1px solid #e2e8f0;
+  background: #fff;
+  box-shadow: 0 10px 28px rgba(15,23,42,0.04);
+}
