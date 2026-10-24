@@ -212,3 +212,65 @@ def test_core_alert_api_returns_structured_evidence_and_transition_history(tmp_p
     assert alerts["alerts"][0]["detail"]["axis_name"] == "RX"
     assert history["history"][0]["event_type"] == "OPENED"
     assert history["history"][0]["detail"]["percent_change"] == 25.0
+
+
+def test_shad_rubika_dashboard_keeps_source_diagnostics_when_points_table_is_empty(tmp_path, monkeypatch):
+    server = _load_dashboard_server()
+    points_db = tmp_path / "points.sqlite"
+
+    with sqlite3.connect(points_db) as connection:
+        connection.execute("""
+            CREATE TABLE points (
+                id INTEGER PRIMARY KEY,
+                series_id TEXT,
+                timestamp_ms INTEGER,
+                value INTEGER,
+                source TEXT,
+                collected_at_utc TEXT,
+                processed INTEGER
+            )
+        """)
+
+    collector_config = {
+        "bus": {"sqlite_path": "data/bus/points.sqlite", "table": "points"},
+        "series": [
+            {
+                "series_id": server.SHAD_RUBIKA_SERIES_ID,
+                "enabled": True,
+                "bus_table": "points",
+                "schedule": {"expected_lag_seconds": 300},
+            }
+        ],
+    }
+    monkeypatch.setattr(server, "load_config", lambda: collector_config)
+    monkeypatch.setattr(server, "load_core_config", lambda: {"series": {}})
+    monkeypatch.setattr(
+        server, "_resolve",
+        lambda relative: points_db if relative == "data/bus/points.sqlite" else tmp_path / relative,
+    )
+    monkeypatch.setattr(
+        server, "_load_baseline_csv",
+        lambda: ({}, {"available": False, "path": "baseline.csv", "rows": 0, "error": None}),
+    )
+    monkeypatch.setattr(server, "read_core_alerts", lambda *args, **kwargs: {"exists": True, "alerts": []})
+    monkeypatch.setattr(server, "read_recent_events", lambda *args, **kwargs: {"events": []})
+    monkeypatch.setattr(
+        server, "_historical_weekday_comparison",
+        lambda points: {
+            "available": False, "path": "history.csv", "rows": 0,
+            "coverage_start": None, "coverage_end": None, "reference_date": None,
+            "reference_weekday": None, "reference_dates": [], "matching_points": 0,
+            "points": [], "message": "No historical records available.", "error": None,
+        },
+    )
+
+    result = server.read_shad_rubika_dashboard(180)
+
+    assert result["points"] == []
+    assert result["source"]["database"] == "points.sqlite"
+    assert result["source"]["table"] == "points"
+    assert result["source"]["series_id"] == server.SHAD_RUBIKA_SERIES_ID
+    assert result["source"]["match_mode"] == "none"
+    assert result["source"]["rows_raw"] == 0
+    assert result["source"]["rows_prepared"] == 0
+    assert result["source"]["status"] == "empty"
