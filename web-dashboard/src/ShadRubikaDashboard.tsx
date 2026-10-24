@@ -152,6 +152,7 @@ interface DashboardResponse {
     match_mode?: string;
     rows_raw?: number;
     rows_prepared?: number;
+    status?: string;
   };
   latest: LivePoint | null;
   recent_alarms: LivePoint[];
@@ -720,7 +721,8 @@ export default function ShadRubikaDashboard() {
                   {!loading && data?.source && (
                     <small>
                       DB: {data.source.database || "—"} · table: {data.source.table || "—"} ·
-                      match: {data.source.match_mode || "—"} · returned rows: {data.source.rows_raw ?? 0}
+                      series: {data.source.series_id || "—"} · match: {data.source.match_mode || "—"} ·
+                      returned/prepared: {data.source.rows_raw ?? 0}/{data.source.rows_prepared ?? 0} · state: {data.source.status || "—"}
                     </small>
                   )}
                 </div>
