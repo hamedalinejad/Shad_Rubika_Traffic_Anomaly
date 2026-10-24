@@ -240,7 +240,7 @@ def main(argv: list[str] | None = None) -> int:
 
         for index, panel in enumerate(panels, start=1):
             try:
-                body = _build_body(panel, cfg, epochs)
+                body = _panel_request(panel, cfg, epochs)
             except (QueryConfigurationError, ConfigurationError, ValueError) as exc:
                 print(f"\nSKIP (cannot build request): {panel.name}: {exc}", file=sys.stderr)
                 continue
