@@ -17,17 +17,20 @@ import {
   Wifi,
   WifiOff,
 } from "lucide-react";
-import {
-  Area,
-  AreaChart,
-  CartesianGrid,
-  Line,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
 import { errorMessage, fetchJson, isAbortError } from "./api/client";
+import SimpleLineChart from "./components/SimpleLineChart";
+
+interface PointsApiPoint {
+  series_id?: string;
+  timestamp_ms: number;
+  value: number;
+  label_iran?: string;
+  datetime_iran?: string;
+}
+interface PointsApiResponse {
+  points?: PointsApiPoint[];
+  latest?: PointsApiPoint | null;
+}
 import "./ShadRubikaDashboard.css";
 
 type DetectorStatus = "HIGH" | "LOW" | "OK" | "SKIP" | string;
@@ -319,6 +322,8 @@ export default function ShadRubikaDashboard() {
   const [showMedian, setShowMedian] = useState(false);
   const [showWeekdayTwin, setShowWeekdayTwin] = useState(false);
   const [showEnvelope, setShowEnvelope] = useState(true);
+  const [chartPoints, setChartPoints] = useState<PointsApiPoint[]>([]);
+  const [chartError, setChartError] = useState("");
 
   useEffect(() => {
     let disposed = false;
@@ -331,13 +336,40 @@ export default function ShadRubikaDashboard() {
       controller = new AbortController();
       if (!disposed) setRefreshing(true);
       try {
-        const result = await fetchJson<DashboardResponse>(
-          "/api/shad-rubika/dashboard?limit=180",
-          controller.signal,
-        );
+        // Chart series from the same /api/points path that Overview uses (proven).
+        // Enrichment (baseline/detection) still comes from the dedicated dashboard API.
+        const [pointsResult, dashResult] = await Promise.allSettled([
+          fetchJson<PointsApiResponse>("/api/points?limit=180", controller.signal),
+          fetchJson<DashboardResponse>("/api/shad-rubika/dashboard?limit=180", controller.signal),
+        ]);
+
         if (!disposed) {
-          setData(result);
-          setError("");
+          if (pointsResult.status === "fulfilled") {
+            const all = Array.isArray(pointsResult.value.points) ? pointsResult.value.points : [];
+            const filtered = all.filter((p) => {
+              const sid = String(p.series_id || "").toUpperCase();
+              if (!sid) return true;
+              if (sid === "SHAD_RUBIKA_TRAFFIC") return true;
+              return sid.includes("SHAD") && sid.includes("TRAFFIC");
+            });
+            // If filter empties but table has points (mixed bus), keep all numeric samples.
+            const usable = (filtered.length ? filtered : all).filter((p) =>
+              Number.isFinite(Number(p.value)) && Number.isFinite(Number(p.timestamp_ms)),
+            );
+            setChartPoints(usable);
+            setChartError(usable.length ? "" : "Points API returned no numeric samples.");
+          } else if (!isAbortError(pointsResult.reason)) {
+            setChartPoints([]);
+            setChartError(errorMessage(pointsResult.reason));
+          }
+
+          if (dashResult.status === "fulfilled") {
+            setData(dashResult.value);
+            setError("");
+          } else if (!isAbortError(dashResult.reason)) {
+            // Do not blank the whole page if only enrichment fails.
+            setError(errorMessage(dashResult.reason));
+          }
         }
       } catch (reason) {
         if (!disposed && !isAbortError(reason)) setError(errorMessage(reason));
@@ -366,27 +398,15 @@ export default function ShadRubikaDashboard() {
     () => new Map((historical?.points ?? []).map((point) => [point.live_timestamp_ms, point])),
     [historical?.points],
   );
-  // Overview-compatible series (label/value/full) — same AreaChart contract as Traffic pulse.
   const chartData = useMemo(() => {
-    return [...points]
-      .filter((p) => Number.isFinite(Number(p.value)) && Number.isFinite(Number(p.timestamp_ms)))
-      .sort((a, b) => a.timestamp_ms - b.timestamp_ms)
-      .map((point) => {
-        const reference = historicalByLiveTimestamp.get(point.timestamp_ms);
-        const bl = point.baseline;
-        return {
-          label: point.label_iran || String(point.timestamp_ms),
-          value: Number(point.value),
-          full: point.datetime_iran || point.label_iran || "",
-          weekdayReference:
-            reference && Number.isFinite(Number(reference.value)) ? Number(reference.value) : null,
-          median:
-            bl && bl.median != null && Number.isFinite(Number(bl.median)) ? Number(bl.median) : null,
-          high: bl && bl.p90 != null && Number.isFinite(Number(bl.p90)) ? Number(bl.p90) : null,
-          low: bl && bl.p10 != null && Number.isFinite(Number(bl.p10)) ? Number(bl.p10) : null,
-        };
-      });
-  }, [points, historicalByLiveTimestamp]);
+    return [...chartPoints]
+      .sort((a, b) => Number(a.timestamp_ms) - Number(b.timestamp_ms))
+      .map((p) => ({
+        label: p.label_iran || "",
+        value: Number(p.value),
+        full: p.datetime_iran || p.label_iran || "",
+      }));
+  }, [chartPoints]);
 
   const windowStats = useMemo(() => {
     const vals = points.map((p) => p.value).filter((v) => Number.isFinite(v));
@@ -562,53 +582,28 @@ export default function ShadRubikaDashboard() {
             <span className="sr-chart-legend-note"><i className="sr-legend-alarm" /> Flagged points</span>
           </div>
           <div className="sr-chart-body">
-            {chartData.length === 0 ? (
+            {loading && chartData.length === 0 ? (
               <div className="sr-empty">
                 <Activity size={28} />
-                <p>
-                  {loading
-                    ? "Loading live traffic…"
-                    : error
-                      ? ("Chart unavailable: " + error)
-                      : "No SHAD/RUBIKA points were returned from the points database."}
-                </p>
-                {!loading && !error && data?.source && (
-                  <small className="sr-empty-meta">
-                    db={data.source.database || "—"} · table={data.source.table || "—"} · match={data.source.match_mode || "—"} · rows={data.source.rows_raw ?? 0}
-                  </small>
-                )}
+                <p>Loading live traffic…</p>
+              </div>
+            ) : chartData.length === 0 ? (
+              <div className="sr-empty">
+                <Activity size={28} />
+                <p>{chartError || error || "No SHAD/RUBIKA samples available for the chart."}</p>
+                <small className="sr-empty-meta">
+                  source=/api/points · samples={chartPoints.length}
+                  {data?.source
+                    ? ` · dash_match=${data.source.match_mode || "—"} · dash_rows=${data.source.rows_raw ?? 0}`
+                    : ""}
+                </small>
               </div>
             ) : (
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={chartData} margin={{ top: 12, right: 16, left: 4, bottom: 4 }}>
-                  <defs>
-                    <linearGradient id="srPageFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#2563eb" stopOpacity={0.35} />
-                      <stop offset="100%" stopColor="#2563eb" stopOpacity={0.02} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                  <XAxis dataKey="label" tick={{ fontSize: 10 }} minTickGap={24} />
-                  <YAxis tick={{ fontSize: 10 }} width={64} tickFormatter={(v) => compactNumber(Number(v))} />
-                  <Tooltip
-                    formatter={(v, name) => [rawNumber(typeof v === "number" ? v : Number(v ?? 0)), String(name)]}
-                    labelFormatter={(_, payload) => payload?.[0]?.payload?.full || ""}
-                  />
-                  {showEnvelope && (
-                    <>
-                      <Line type="monotone" dataKey="high" name="High (P90)" stroke="#d97706" strokeWidth={1} strokeDasharray="4 4" dot={false} isAnimationActive={false} connectNulls />
-                      <Line type="monotone" dataKey="low" name="Low (P10)" stroke="#0891b2" strokeWidth={1} strokeDasharray="4 4" dot={false} isAnimationActive={false} connectNulls />
-                    </>
-                  )}
-                  {showWeekdayTwin && (
-                    <Line type="monotone" dataKey="weekdayReference" name="Weekday twin" stroke="#7c3aed" strokeWidth={1.2} strokeDasharray="5 4" dot={false} isAnimationActive={false} connectNulls />
-                  )}
-                  {showMedian && (
-                    <Line type="monotone" dataKey="median" name="Median" stroke="#0d9488" strokeWidth={1.2} strokeDasharray="3 3" dot={false} isAnimationActive={false} connectNulls />
-                  )}
-                  <Area type="monotone" dataKey="value" name="Live traffic" stroke="#2563eb" fill="url(#srPageFill)" strokeWidth={2} isAnimationActive={false} dot={false} />
-                </AreaChart>
-              </ResponsiveContainer>
+              <SimpleLineChart
+                data={chartData}
+                height={320}
+                valueFormatter={(v) => compactNumber(v)}
+              />
             )}
           </div>
           <div className="sr-chart-summary">
