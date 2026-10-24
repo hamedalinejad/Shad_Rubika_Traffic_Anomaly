@@ -1334,7 +1334,7 @@ function App() {
                         <XAxis dataKey="label" tick={{ fontSize: 10 }} minTickGap={24} />
                         <YAxis tick={{ fontSize: 10 }} width={56} tickFormatter={(v) => formatValue(Number(v))} />
                         <Tooltip
-                          formatter={(v: number) => [formatValue(Number(v)), "value"]}
+                          formatter={(v) => [formatValue(Number(v ?? 0)), "value"]}
                           labelFormatter={(_, payload) => payload?.[0]?.payload?.full || ""}
                         />
                         <Area type="monotone" dataKey="value" stroke="#2563eb" fill="url(#nocFill)" strokeWidth={2} dot={false} isAnimationActive={false} />
