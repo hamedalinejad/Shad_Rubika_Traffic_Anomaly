@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "timezone": "Asia/Tehran",
   "grafana": {
     "base_url": "http://172.21.19.40:3000",
@@ -13,7 +13,235 @@
   },
   "source": {
     "queries_dir": "config/queries",
-    "panel_files": ["shad_traffic_query.json"]
+    "panel_files": [
+      "shad_traffic_query.json",
+      "shad_sessions_query.json",
+      "mci_tohid_fg_sessions_re608.json",
+      "mci_tohid_fg_sessions_re607.json",
+      "mci_tdc_edge_sessions_int.json",
+      "mci_tdc_edge_sessions_wan.json",
+      "mci_tdc_edge_sessions_gsm.json",
+      "mci_babai_fg_sessions_re228.json",
+      "mci_bdc_edge_sessions_int.json",
+      "mci_bdc_edge_sessions_wan.json",
+      "mci_bdc_edge_sessions_gsm.json",
+      "mci_tohid_fw_sessions_re506.json",
+      "mci_babai_fw_sessions_r129.json",
+      "mci_babai_fw_sessions_r228.json",
+      "mci_tohid_e806_asr1013l_rx_ig.json",
+      "mci_tohid_e806_asr1013l_tx_ig.json",
+      "mci_tohid_e806_asr1013l_rx_ip.json",
+      "mci_tohid_e806_asr1013l_tx_ip.json",
+      "mci_tohid_e805_asr1013r_rx_ip.json",
+      "mci_tohid_e805_asr1013r_tx_ip.json",
+      "mci_babai_re230_asr1013_rx_ig.json",
+      "mci_babai_re230_asr1013_tx_ig.json",
+      "mci_babai_re230_asr1013_rx_ip.json",
+      "mci_babai_re230_asr1013_tx_ip.json",
+      "mci_babai_re130_asr1013_rx_ig.json",
+      "mci_babai_re130_asr1013_tx_ig.json",
+      "mci_babai_re130_asr1013_rx_ip.json",
+      "mci_babai_re130_asr1013_tx_ip.json"
+    ],
+    "series_catalog": [
+      {
+        "series_id": "SHAD_RUBIKA_TRAFFIC",
+        "panel_title": "SHAD-Traffic",
+        "axis_name": "Shad-Traffic",
+        "query_file": "shad_traffic_query.json",
+        "dashboard_uid": "5oujDq14k"
+      },
+      {
+        "series_id": "SHAD_RUBIKA_SESSIONS",
+        "panel_title": "SHAD-Sessions",
+        "axis_name": "Shad-Sessions",
+        "query_file": "shad_sessions_query.json",
+        "dashboard_uid": "5oujDq14k"
+      },
+      {
+        "series_id": "MCI_TOHID_FG_SESSIONS_RE608",
+        "panel_title": "MCI - Tohid - FG-Sessions",
+        "axis_name": "RE608",
+        "query_file": "mci_tohid_fg_sessions_re608.json",
+        "dashboard_uid": "siRpZy14z"
+      },
+      {
+        "series_id": "MCI_TOHID_FG_SESSIONS_RE607",
+        "panel_title": "MCI - Tohid - FG-Sessions",
+        "axis_name": "RE607",
+        "query_file": "mci_tohid_fg_sessions_re607.json",
+        "dashboard_uid": "siRpZy14z"
+      },
+      {
+        "series_id": "MCI_TDC_EDGE_SESSIONS_INT",
+        "panel_title": "TDC(Edge) - Sessions Per VDOM",
+        "axis_name": "INT",
+        "query_file": "mci_tdc_edge_sessions_int.json",
+        "dashboard_uid": "siRpZy14z"
+      },
+      {
+        "series_id": "MCI_TDC_EDGE_SESSIONS_WAN",
+        "panel_title": "TDC(Edge) - Sessions Per VDOM",
+        "axis_name": "WAN",
+        "query_file": "mci_tdc_edge_sessions_wan.json",
+        "dashboard_uid": "siRpZy14z"
+      },
+      {
+        "series_id": "MCI_TDC_EDGE_SESSIONS_GSM",
+        "panel_title": "TDC(Edge) - Sessions Per VDOM",
+        "axis_name": "GSM",
+        "query_file": "mci_tdc_edge_sessions_gsm.json",
+        "dashboard_uid": "siRpZy14z"
+      },
+      {
+        "series_id": "MCI_BABAI_FG_SESSIONS_RE228",
+        "panel_title": "MCI - BABAI - FG-Sessions",
+        "axis_name": "TEH-BDC-F02-RE228-MCI-FWL-FG6000F-01",
+        "query_file": "mci_babai_fg_sessions_re228.json",
+        "dashboard_uid": "siRpZy14z"
+      },
+      {
+        "series_id": "MCI_BDC_EDGE_SESSIONS_INT",
+        "panel_title": "BDC(Edge) - Sessions Per VDOM",
+        "axis_name": "INT",
+        "query_file": "mci_bdc_edge_sessions_int.json",
+        "dashboard_uid": "siRpZy14z"
+      },
+      {
+        "series_id": "MCI_BDC_EDGE_SESSIONS_WAN",
+        "panel_title": "BDC(Edge) - Sessions Per VDOM",
+        "axis_name": "WAN",
+        "query_file": "mci_bdc_edge_sessions_wan.json",
+        "dashboard_uid": "siRpZy14z"
+      },
+      {
+        "series_id": "MCI_BDC_EDGE_SESSIONS_GSM",
+        "panel_title": "BDC(Edge) - Sessions Per VDOM",
+        "axis_name": "GSM",
+        "query_file": "mci_bdc_edge_sessions_gsm.json",
+        "dashboard_uid": "siRpZy14z"
+      },
+      {
+        "series_id": "MCI_TOHID_FW_SESSIONS_RE506",
+        "panel_title": "MCI - Tohid - FW-Sessions",
+        "axis_name": "TEH-TDC-F01-RE506-MCI-FWL-WAF-02",
+        "query_file": "mci_tohid_fw_sessions_re506.json",
+        "dashboard_uid": "siRpZy14z"
+      },
+      {
+        "series_id": "MCI_BABAI_FW_SESSIONS_R129",
+        "panel_title": "MCI - BABAI - FW-Sessions",
+        "axis_name": "R129-MCI-FWL-WAF-01",
+        "query_file": "mci_babai_fw_sessions_r129.json",
+        "dashboard_uid": "siRpZy14z"
+      },
+      {
+        "series_id": "MCI_BABAI_FW_SESSIONS_R228",
+        "panel_title": "MCI - BABAI - FW-Sessions",
+        "axis_name": "R228-MCI-FWL-WAF-02",
+        "query_file": "mci_babai_fw_sessions_r228.json",
+        "dashboard_uid": "siRpZy14z"
+      },
+      {
+        "series_id": "MCI_TOHID_E806_ASR1013L_RX_IG",
+        "panel_title": "MCI - Tohid - E806-ASR1013L-01",
+        "axis_name": "Receive-IG",
+        "query_file": "mci_tohid_e806_asr1013l_rx_ig.json",
+        "dashboard_uid": "siRpZy14z"
+      },
+      {
+        "series_id": "MCI_TOHID_E806_ASR1013L_TX_IG",
+        "panel_title": "MCI - Tohid - E806-ASR1013L-01",
+        "axis_name": "Transmit-IG",
+        "query_file": "mci_tohid_e806_asr1013l_tx_ig.json",
+        "dashboard_uid": "siRpZy14z"
+      },
+      {
+        "series_id": "MCI_TOHID_E806_ASR1013L_RX_IP",
+        "panel_title": "MCI - Tohid - E806-ASR1013L-01",
+        "axis_name": "Receive-IP",
+        "query_file": "mci_tohid_e806_asr1013l_rx_ip.json",
+        "dashboard_uid": "siRpZy14z"
+      },
+      {
+        "series_id": "MCI_TOHID_E806_ASR1013L_TX_IP",
+        "panel_title": "MCI - Tohid - E806-ASR1013L-01",
+        "axis_name": "Transmit-IP",
+        "query_file": "mci_tohid_e806_asr1013l_tx_ip.json",
+        "dashboard_uid": "siRpZy14z"
+      },
+      {
+        "series_id": "MCI_TOHID_E805_ASR1013R_RX_IP",
+        "panel_title": "MCI - Tohid - E805-ASR1013R-01",
+        "axis_name": "Receive-IP",
+        "query_file": "mci_tohid_e805_asr1013r_rx_ip.json",
+        "dashboard_uid": "siRpZy14z"
+      },
+      {
+        "series_id": "MCI_TOHID_E805_ASR1013R_TX_IP",
+        "panel_title": "MCI - Tohid - E805-ASR1013R-01",
+        "axis_name": "Transmit-IP",
+        "query_file": "mci_tohid_e805_asr1013r_tx_ip.json",
+        "dashboard_uid": "siRpZy14z"
+      },
+      {
+        "series_id": "MCI_BABAI_RE230_ASR1013_RX_IG",
+        "panel_title": "MCI - BABAI- RE230-ASR1013-01",
+        "axis_name": "Receive-IG",
+        "query_file": "mci_babai_re230_asr1013_rx_ig.json",
+        "dashboard_uid": "siRpZy14z"
+      },
+      {
+        "series_id": "MCI_BABAI_RE230_ASR1013_TX_IG",
+        "panel_title": "MCI - BABAI- RE230-ASR1013-01",
+        "axis_name": "Transmit-IG",
+        "query_file": "mci_babai_re230_asr1013_tx_ig.json",
+        "dashboard_uid": "siRpZy14z"
+      },
+      {
+        "series_id": "MCI_BABAI_RE230_ASR1013_RX_IP",
+        "panel_title": "MCI - BABAI- RE230-ASR1013-01",
+        "axis_name": "Receive-IP",
+        "query_file": "mci_babai_re230_asr1013_rx_ip.json",
+        "dashboard_uid": "siRpZy14z"
+      },
+      {
+        "series_id": "MCI_BABAI_RE230_ASR1013_TX_IP",
+        "panel_title": "MCI - BABAI- RE230-ASR1013-01",
+        "axis_name": "Transmit-IP",
+        "query_file": "mci_babai_re230_asr1013_tx_ip.json",
+        "dashboard_uid": "siRpZy14z"
+      },
+      {
+        "series_id": "MCI_BABAI_RE130_ASR1013_RX_IG",
+        "panel_title": "MCI - BABAI- RE130-ASR1013-01",
+        "axis_name": "Receive-IG",
+        "query_file": "mci_babai_re130_asr1013_rx_ig.json",
+        "dashboard_uid": "siRpZy14z"
+      },
+      {
+        "series_id": "MCI_BABAI_RE130_ASR1013_TX_IG",
+        "panel_title": "MCI - BABAI- RE130-ASR1013-01",
+        "axis_name": "Transmit-IG",
+        "query_file": "mci_babai_re130_asr1013_tx_ig.json",
+        "dashboard_uid": "siRpZy14z"
+      },
+      {
+        "series_id": "MCI_BABAI_RE130_ASR1013_RX_IP",
+        "panel_title": "MCI - BABAI- RE130-ASR1013-01",
+        "axis_name": "Receive-IP",
+        "query_file": "mci_babai_re130_asr1013_rx_ip.json",
+        "dashboard_uid": "siRpZy14z"
+      },
+      {
+        "series_id": "MCI_BABAI_RE130_ASR1013_TX_IP",
+        "panel_title": "MCI - BABAI- RE130-ASR1013-01",
+        "axis_name": "Transmit-IP",
+        "query_file": "mci_babai_re130_asr1013_tx_ip.json",
+        "dashboard_uid": "siRpZy14z"
+      }
+    ],
+    "note": "panel_files lists all enabled collector series (28). Each download still requires interactive y/N confirmation unless --yes is passed. series_catalog maps query file → series_id for operator prompts."
   },
   "range": {
     "start": "2026-07-05T00:01:00",

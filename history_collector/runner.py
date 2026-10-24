@@ -21,6 +21,38 @@ from .query_loader import (
 )
 from .storage import make_output_paths, write_csv, write_metadata
 
+def _series_catalog(cfg: CollectorConfig) -> dict[str, dict[str, Any]]:
+    """Map query filename / stem → series metadata from config source.series_catalog."""
+    out: dict[str, dict[str, Any]] = {}
+    rows = (cfg.raw.get("source") or {}).get("series_catalog") or []
+    if not isinstance(rows, list):
+        return out
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        qf = str(row.get("query_file") or "").strip()
+        if not qf:
+            continue
+        meta = {
+            "series_id": str(row.get("series_id") or ""),
+            "panel_title": str(row.get("panel_title") or row.get("series_id") or qf),
+            "axis_name": str(row.get("axis_name") or ""),
+            "query_file": qf,
+        }
+        out[qf.casefold()] = meta
+        out[Path(qf).stem.casefold()] = meta
+    return out
+
+
+def _panel_label(panel: PanelQueryFile, catalog: dict[str, dict[str, Any]], index: int, total: int) -> str:
+    meta = catalog.get(panel.name.casefold()) or catalog.get(panel.panel_id.casefold()) or {}
+    series_id = meta.get("series_id") or panel.panel_id
+    title = meta.get("panel_title") or series_id
+    axis = meta.get("axis_name") or ""
+    axis_bit = f" · axis={axis}" if axis else ""
+    return f"[{index}/{total}] {series_id} — {title}{axis_bit}\n    file={panel.name}"
+
+
 
 def _epochs(cfg: CollectorConfig) -> tuple[int, int, int, int]:
     # Zabbix clock stores whole epoch seconds: ceil the lower bound so a
@@ -196,29 +228,33 @@ def main(argv: list[str] | None = None) -> int:
 
         accepted: list[tuple[PanelQueryFile, dict[str, Any]]] = []
         attempts = int(cfg.raw.get("runtime", {}).get("prompt_attempts", 3))
-        for panel in panels:
+        catalog = _series_catalog(cfg)
+        total_panels = len(panels)
+
+        print("=" * 78)
+        print("HISTORY COLLECTOR — panel confirmation")
+        print(f"Range : {cfg.start.isoformat()}  →  {cfg.end.isoformat()}  ({cfg.timezone_name})")
+        print(f"Panels configured: {total_panels}")
+        print("Each panel below requires explicit approval (y/N). Nothing downloads without your OK.")
+        print("=" * 78)
+
+        for index, panel in enumerate(panels, start=1):
             try:
-                body = _panel_request(panel, cfg, epochs)
-            except Exception as exc:
-                print(f"SKIP {panel.name}: cannot prepare query: {exc}", file=sys.stderr)
+                body = _build_body(panel, cfg, epochs)
+            except (QueryConfigurationError, ConfigurationError, ValueError) as exc:
+                print(f"\nSKIP (cannot build request): {panel.name}: {exc}", file=sys.stderr)
                 continue
-            print(f"PANEL: {panel.name}")
-            print(f"  Destination: {cfg.output_dir}")
-            print(f"  Query count: {len(body.get('queries', []))}")
-            if args.dry_run:
-                _print_sql_preview(body)
-                continue
-            confirmed = True if args.yes else _is_confirmed("  Download this panel's history? [y/N]: ", attempts)
+
+            print()
+            print(_panel_label(panel, catalog, index, total_panels))
+            _print_sql_preview(body)
+            confirmed = True if args.yes else _is_confirmed("  Download this panel history? [y/N]: ", attempts)
             if confirmed:
                 accepted.append((panel, body))
-                print("  Confirmed.")
+                print("  → queued")
             else:
-                print("  Skipped by user.")
-            print("-" * 78)
+                print("  → skipped")
 
-        if args.dry_run:
-            print("Dry run completed. No network requests were made and no files were written.")
-            return 0
         if not accepted:
             print("No panels were approved; nothing was downloaded.")
             return 0

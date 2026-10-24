@@ -100,3 +100,25 @@ These offline tests need no Grafana connection:
 ```powershell
 python -m unittest discover -s history_collector\tests -v
 ```
+
+
+## All 28 panels
+
+`config.json` → `source.panel_files` lists every enabled collector series query file.
+`source.series_catalog` maps each file to `series_id` / panel title for confirmation prompts.
+
+Interactive mode (default):
+
+```text
+python -m history_collector
+```
+
+You will be asked **y/N for each panel** before any download.
+
+Skip prompts only when intentional:
+
+```text
+python -m history_collector --yes
+python -m history_collector --panel shad_traffic_query.json
+python -m history_collector --panel mci_tohid_fg_sessions_re608.json --panel shad_sessions_query.json
+```
