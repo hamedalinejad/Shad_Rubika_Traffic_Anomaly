@@ -7,8 +7,41 @@
     "batch_size": 50
   },
   "baseline": {
+    "root": "data/baseline",
     "path": "data/baseline/baseline_current.parquet",
-    "csv_fallback": "data/baseline/baseline_current.csv"
+    "csv_fallback": "data/baseline/baseline_current.csv",
+    "auto_discover": true,
+    "panel_map": {
+      "SHAD_RUBIKA_TRAFFIC": "shad_traffic",
+      "SHAD_RUBIKA_SESSIONS": "shad_sessions",
+      "MCI_TOHID_FG_SESSIONS_RE608": "mci_tohid_fg_sessions_re608",
+      "MCI_TOHID_FG_SESSIONS_RE607": "mci_tohid_fg_sessions_re607",
+      "MCI_TDC_EDGE_SESSIONS_INT": "mci_tdc_edge_sessions_int",
+      "MCI_TDC_EDGE_SESSIONS_WAN": "mci_tdc_edge_sessions_wan",
+      "MCI_TDC_EDGE_SESSIONS_GSM": "mci_tdc_edge_sessions_gsm",
+      "MCI_BABAI_FG_SESSIONS_RE228": "mci_babai_fg_sessions_re228",
+      "MCI_BDC_EDGE_SESSIONS_INT": "mci_bdc_edge_sessions_int",
+      "MCI_BDC_EDGE_SESSIONS_WAN": "mci_bdc_edge_sessions_wan",
+      "MCI_BDC_EDGE_SESSIONS_GSM": "mci_bdc_edge_sessions_gsm",
+      "MCI_TOHID_FW_SESSIONS_RE506": "mci_tohid_fw_sessions_re506",
+      "MCI_BABAI_FW_SESSIONS_R129": "mci_babai_fw_sessions_r129",
+      "MCI_BABAI_FW_SESSIONS_R228": "mci_babai_fw_sessions_r228",
+      "MCI_TOHID_E806_ASR1013L_RX_IG": "mci_tohid_e806_asr1013l_rx_ig",
+      "MCI_TOHID_E806_ASR1013L_TX_IG": "mci_tohid_e806_asr1013l_tx_ig",
+      "MCI_TOHID_E806_ASR1013L_RX_IP": "mci_tohid_e806_asr1013l_rx_ip",
+      "MCI_TOHID_E806_ASR1013L_TX_IP": "mci_tohid_e806_asr1013l_tx_ip",
+      "MCI_TOHID_E805_ASR1013R_RX_IP": "mci_tohid_e805_asr1013r_rx_ip",
+      "MCI_TOHID_E805_ASR1013R_TX_IP": "mci_tohid_e805_asr1013r_tx_ip",
+      "MCI_BABAI_RE230_ASR1013_RX_IG": "mci_babai_re230_asr1013_rx_ig",
+      "MCI_BABAI_RE230_ASR1013_TX_IG": "mci_babai_re230_asr1013_tx_ig",
+      "MCI_BABAI_RE230_ASR1013_RX_IP": "mci_babai_re230_asr1013_rx_ip",
+      "MCI_BABAI_RE230_ASR1013_TX_IP": "mci_babai_re230_asr1013_tx_ip",
+      "MCI_BABAI_RE130_ASR1013_RX_IG": "mci_babai_re130_asr1013_rx_ig",
+      "MCI_BABAI_RE130_ASR1013_TX_IG": "mci_babai_re130_asr1013_tx_ig",
+      "MCI_BABAI_RE130_ASR1013_RX_IP": "mci_babai_re130_asr1013_rx_ip",
+      "MCI_BABAI_RE130_ASR1013_TX_IP": "mci_babai_re130_asr1013_tx_ip"
+    },
+    "note": "panel_map: collector series_id → folder under data/baseline/{folder}/baseline_current.parquet. Thresholds per series under series.{ID}.detectors."
   },
   "stores": {
     "detections_sqlite": "data/core/detections.sqlite",
@@ -71,11 +104,578 @@
         "enabled": true,
         "min_methods_agree": 2
       }
+    },
+    "SHAD_RUBIKA_SESSIONS": {
+      "enabled": true,
+      "detectors": {
+        "l1_pct": {
+          "enabled": true,
+          "high_pct": 25.0,
+          "low_pct": -25.0
+        },
+        "l2_robust_z": {
+          "enabled": true,
+          "z_threshold": 2.8
+        },
+        "l3_quantile": {
+          "enabled": true
+        }
+      },
+      "alert_policy": {
+        "enabled": true,
+        "min_methods_agree": 2
+      }
+    },
+    "MCI_TOHID_FG_SESSIONS_RE608": {
+      "enabled": true,
+      "detectors": {
+        "l1_pct": {
+          "enabled": true,
+          "high_pct": 25.0,
+          "low_pct": -25.0
+        },
+        "l2_robust_z": {
+          "enabled": true,
+          "z_threshold": 2.8
+        },
+        "l3_quantile": {
+          "enabled": true
+        }
+      },
+      "alert_policy": {
+        "enabled": true,
+        "min_methods_agree": 2
+      }
+    },
+    "MCI_TOHID_FG_SESSIONS_RE607": {
+      "enabled": true,
+      "detectors": {
+        "l1_pct": {
+          "enabled": true,
+          "high_pct": 25.0,
+          "low_pct": -25.0
+        },
+        "l2_robust_z": {
+          "enabled": true,
+          "z_threshold": 2.8
+        },
+        "l3_quantile": {
+          "enabled": true
+        }
+      },
+      "alert_policy": {
+        "enabled": true,
+        "min_methods_agree": 2
+      }
+    },
+    "MCI_TDC_EDGE_SESSIONS_INT": {
+      "enabled": true,
+      "detectors": {
+        "l1_pct": {
+          "enabled": true,
+          "high_pct": 25.0,
+          "low_pct": -25.0
+        },
+        "l2_robust_z": {
+          "enabled": true,
+          "z_threshold": 2.8
+        },
+        "l3_quantile": {
+          "enabled": true
+        }
+      },
+      "alert_policy": {
+        "enabled": true,
+        "min_methods_agree": 2
+      }
+    },
+    "MCI_TDC_EDGE_SESSIONS_WAN": {
+      "enabled": true,
+      "detectors": {
+        "l1_pct": {
+          "enabled": true,
+          "high_pct": 25.0,
+          "low_pct": -25.0
+        },
+        "l2_robust_z": {
+          "enabled": true,
+          "z_threshold": 2.8
+        },
+        "l3_quantile": {
+          "enabled": true
+        }
+      },
+      "alert_policy": {
+        "enabled": true,
+        "min_methods_agree": 2
+      }
+    },
+    "MCI_TDC_EDGE_SESSIONS_GSM": {
+      "enabled": true,
+      "detectors": {
+        "l1_pct": {
+          "enabled": true,
+          "high_pct": 25.0,
+          "low_pct": -25.0
+        },
+        "l2_robust_z": {
+          "enabled": true,
+          "z_threshold": 2.8
+        },
+        "l3_quantile": {
+          "enabled": true
+        }
+      },
+      "alert_policy": {
+        "enabled": true,
+        "min_methods_agree": 2
+      }
+    },
+    "MCI_BABAI_FG_SESSIONS_RE228": {
+      "enabled": true,
+      "detectors": {
+        "l1_pct": {
+          "enabled": true,
+          "high_pct": 25.0,
+          "low_pct": -25.0
+        },
+        "l2_robust_z": {
+          "enabled": true,
+          "z_threshold": 2.8
+        },
+        "l3_quantile": {
+          "enabled": true
+        }
+      },
+      "alert_policy": {
+        "enabled": true,
+        "min_methods_agree": 2
+      }
+    },
+    "MCI_BDC_EDGE_SESSIONS_INT": {
+      "enabled": true,
+      "detectors": {
+        "l1_pct": {
+          "enabled": true,
+          "high_pct": 25.0,
+          "low_pct": -25.0
+        },
+        "l2_robust_z": {
+          "enabled": true,
+          "z_threshold": 2.8
+        },
+        "l3_quantile": {
+          "enabled": true
+        }
+      },
+      "alert_policy": {
+        "enabled": true,
+        "min_methods_agree": 2
+      }
+    },
+    "MCI_BDC_EDGE_SESSIONS_WAN": {
+      "enabled": true,
+      "detectors": {
+        "l1_pct": {
+          "enabled": true,
+          "high_pct": 25.0,
+          "low_pct": -25.0
+        },
+        "l2_robust_z": {
+          "enabled": true,
+          "z_threshold": 2.8
+        },
+        "l3_quantile": {
+          "enabled": true
+        }
+      },
+      "alert_policy": {
+        "enabled": true,
+        "min_methods_agree": 2
+      }
+    },
+    "MCI_BDC_EDGE_SESSIONS_GSM": {
+      "enabled": true,
+      "detectors": {
+        "l1_pct": {
+          "enabled": true,
+          "high_pct": 25.0,
+          "low_pct": -25.0
+        },
+        "l2_robust_z": {
+          "enabled": true,
+          "z_threshold": 2.8
+        },
+        "l3_quantile": {
+          "enabled": true
+        }
+      },
+      "alert_policy": {
+        "enabled": true,
+        "min_methods_agree": 2
+      }
+    },
+    "MCI_TOHID_FW_SESSIONS_RE506": {
+      "enabled": true,
+      "detectors": {
+        "l1_pct": {
+          "enabled": true,
+          "high_pct": 25.0,
+          "low_pct": -25.0
+        },
+        "l2_robust_z": {
+          "enabled": true,
+          "z_threshold": 2.8
+        },
+        "l3_quantile": {
+          "enabled": true
+        }
+      },
+      "alert_policy": {
+        "enabled": true,
+        "min_methods_agree": 2
+      }
+    },
+    "MCI_BABAI_FW_SESSIONS_R129": {
+      "enabled": true,
+      "detectors": {
+        "l1_pct": {
+          "enabled": true,
+          "high_pct": 25.0,
+          "low_pct": -25.0
+        },
+        "l2_robust_z": {
+          "enabled": true,
+          "z_threshold": 2.8
+        },
+        "l3_quantile": {
+          "enabled": true
+        }
+      },
+      "alert_policy": {
+        "enabled": true,
+        "min_methods_agree": 2
+      }
+    },
+    "MCI_BABAI_FW_SESSIONS_R228": {
+      "enabled": true,
+      "detectors": {
+        "l1_pct": {
+          "enabled": true,
+          "high_pct": 25.0,
+          "low_pct": -25.0
+        },
+        "l2_robust_z": {
+          "enabled": true,
+          "z_threshold": 2.8
+        },
+        "l3_quantile": {
+          "enabled": true
+        }
+      },
+      "alert_policy": {
+        "enabled": true,
+        "min_methods_agree": 2
+      }
+    },
+    "MCI_TOHID_E806_ASR1013L_RX_IG": {
+      "enabled": true,
+      "detectors": {
+        "l1_pct": {
+          "enabled": true,
+          "high_pct": 20.0,
+          "low_pct": -20.0
+        },
+        "l2_robust_z": {
+          "enabled": true,
+          "z_threshold": 2.5
+        },
+        "l3_quantile": {
+          "enabled": true
+        }
+      },
+      "alert_policy": {
+        "enabled": true,
+        "min_methods_agree": 2
+      }
+    },
+    "MCI_TOHID_E806_ASR1013L_TX_IG": {
+      "enabled": true,
+      "detectors": {
+        "l1_pct": {
+          "enabled": true,
+          "high_pct": 20.0,
+          "low_pct": -20.0
+        },
+        "l2_robust_z": {
+          "enabled": true,
+          "z_threshold": 2.5
+        },
+        "l3_quantile": {
+          "enabled": true
+        }
+      },
+      "alert_policy": {
+        "enabled": true,
+        "min_methods_agree": 2
+      }
+    },
+    "MCI_TOHID_E806_ASR1013L_RX_IP": {
+      "enabled": true,
+      "detectors": {
+        "l1_pct": {
+          "enabled": true,
+          "high_pct": 20.0,
+          "low_pct": -20.0
+        },
+        "l2_robust_z": {
+          "enabled": true,
+          "z_threshold": 2.5
+        },
+        "l3_quantile": {
+          "enabled": true
+        }
+      },
+      "alert_policy": {
+        "enabled": true,
+        "min_methods_agree": 2
+      }
+    },
+    "MCI_TOHID_E806_ASR1013L_TX_IP": {
+      "enabled": true,
+      "detectors": {
+        "l1_pct": {
+          "enabled": true,
+          "high_pct": 20.0,
+          "low_pct": -20.0
+        },
+        "l2_robust_z": {
+          "enabled": true,
+          "z_threshold": 2.5
+        },
+        "l3_quantile": {
+          "enabled": true
+        }
+      },
+      "alert_policy": {
+        "enabled": true,
+        "min_methods_agree": 2
+      }
+    },
+    "MCI_TOHID_E805_ASR1013R_RX_IP": {
+      "enabled": true,
+      "detectors": {
+        "l1_pct": {
+          "enabled": true,
+          "high_pct": 20.0,
+          "low_pct": -20.0
+        },
+        "l2_robust_z": {
+          "enabled": true,
+          "z_threshold": 2.5
+        },
+        "l3_quantile": {
+          "enabled": true
+        }
+      },
+      "alert_policy": {
+        "enabled": true,
+        "min_methods_agree": 2
+      }
+    },
+    "MCI_TOHID_E805_ASR1013R_TX_IP": {
+      "enabled": true,
+      "detectors": {
+        "l1_pct": {
+          "enabled": true,
+          "high_pct": 20.0,
+          "low_pct": -20.0
+        },
+        "l2_robust_z": {
+          "enabled": true,
+          "z_threshold": 2.5
+        },
+        "l3_quantile": {
+          "enabled": true
+        }
+      },
+      "alert_policy": {
+        "enabled": true,
+        "min_methods_agree": 2
+      }
+    },
+    "MCI_BABAI_RE230_ASR1013_RX_IG": {
+      "enabled": true,
+      "detectors": {
+        "l1_pct": {
+          "enabled": true,
+          "high_pct": 20.0,
+          "low_pct": -20.0
+        },
+        "l2_robust_z": {
+          "enabled": true,
+          "z_threshold": 2.5
+        },
+        "l3_quantile": {
+          "enabled": true
+        }
+      },
+      "alert_policy": {
+        "enabled": true,
+        "min_methods_agree": 2
+      }
+    },
+    "MCI_BABAI_RE230_ASR1013_TX_IG": {
+      "enabled": true,
+      "detectors": {
+        "l1_pct": {
+          "enabled": true,
+          "high_pct": 20.0,
+          "low_pct": -20.0
+        },
+        "l2_robust_z": {
+          "enabled": true,
+          "z_threshold": 2.5
+        },
+        "l3_quantile": {
+          "enabled": true
+        }
+      },
+      "alert_policy": {
+        "enabled": true,
+        "min_methods_agree": 2
+      }
+    },
+    "MCI_BABAI_RE230_ASR1013_RX_IP": {
+      "enabled": true,
+      "detectors": {
+        "l1_pct": {
+          "enabled": true,
+          "high_pct": 20.0,
+          "low_pct": -20.0
+        },
+        "l2_robust_z": {
+          "enabled": true,
+          "z_threshold": 2.5
+        },
+        "l3_quantile": {
+          "enabled": true
+        }
+      },
+      "alert_policy": {
+        "enabled": true,
+        "min_methods_agree": 2
+      }
+    },
+    "MCI_BABAI_RE230_ASR1013_TX_IP": {
+      "enabled": true,
+      "detectors": {
+        "l1_pct": {
+          "enabled": true,
+          "high_pct": 20.0,
+          "low_pct": -20.0
+        },
+        "l2_robust_z": {
+          "enabled": true,
+          "z_threshold": 2.5
+        },
+        "l3_quantile": {
+          "enabled": true
+        }
+      },
+      "alert_policy": {
+        "enabled": true,
+        "min_methods_agree": 2
+      }
+    },
+    "MCI_BABAI_RE130_ASR1013_RX_IG": {
+      "enabled": true,
+      "detectors": {
+        "l1_pct": {
+          "enabled": true,
+          "high_pct": 20.0,
+          "low_pct": -20.0
+        },
+        "l2_robust_z": {
+          "enabled": true,
+          "z_threshold": 2.5
+        },
+        "l3_quantile": {
+          "enabled": true
+        }
+      },
+      "alert_policy": {
+        "enabled": true,
+        "min_methods_agree": 2
+      }
+    },
+    "MCI_BABAI_RE130_ASR1013_TX_IG": {
+      "enabled": true,
+      "detectors": {
+        "l1_pct": {
+          "enabled": true,
+          "high_pct": 20.0,
+          "low_pct": -20.0
+        },
+        "l2_robust_z": {
+          "enabled": true,
+          "z_threshold": 2.5
+        },
+        "l3_quantile": {
+          "enabled": true
+        }
+      },
+      "alert_policy": {
+        "enabled": true,
+        "min_methods_agree": 2
+      }
+    },
+    "MCI_BABAI_RE130_ASR1013_RX_IP": {
+      "enabled": true,
+      "detectors": {
+        "l1_pct": {
+          "enabled": true,
+          "high_pct": 20.0,
+          "low_pct": -20.0
+        },
+        "l2_robust_z": {
+          "enabled": true,
+          "z_threshold": 2.5
+        },
+        "l3_quantile": {
+          "enabled": true
+        }
+      },
+      "alert_policy": {
+        "enabled": true,
+        "min_methods_agree": 2
+      }
+    },
+    "MCI_BABAI_RE130_ASR1013_TX_IP": {
+      "enabled": true,
+      "detectors": {
+        "l1_pct": {
+          "enabled": true,
+          "high_pct": 20.0,
+          "low_pct": -20.0
+        },
+        "l2_robust_z": {
+          "enabled": true,
+          "z_threshold": 2.5
+        },
+        "l3_quantile": {
+          "enabled": true
+        }
+      },
+      "alert_policy": {
+        "enabled": true,
+        "min_methods_agree": 2
+      }
     }
   },
   "baseline_detect": {
     "enabled": true,
-    "note": "Baseline L1/L2/L3 only for series listed under series{} with enabled=true. Ops monitor is independent."
+    "note": "Baseline L1/L2/L3 for every series listed under series{} with enabled=true and a loaded baseline. Ops monitor remains independent."
   },
   "ops_monitor": {
     "enabled": true,

@@ -37,20 +37,18 @@ class CoreWorker:
         self.cfg = cfg or load_core_config()
         bus = self.cfg.get("bus") or {}
         bl = self.cfg.get("baseline") or {}
-        stores = self.cfg.get("stores") or {}
-        worker = self.cfg.get("worker") or {}
-
-        self.batch_size = int(worker.get("batch_size") or bus.get("batch_size") or 200)
-        self.poll_seconds = float(worker.get("poll_seconds") or 30)
-
-        self.bus = BusConsumer(
-            resolve_path(bus.get("sqlite_path", "data/bus/points.sqlite")),
-            table=str(bus.get("table") or "points"),
-        )
+        panel_map = bl.get("panel_map") if isinstance(bl.get("panel_map"), dict) else {}
         self.baseline = BaselineStore(
-            bl.get("path", "data/baseline/baseline_current.parquet"),
+            bl.get("path"),
             bl.get("csv_fallback"),
+            root=str(bl.get("root") or "data/baseline"),
+            auto_discover=bool(bl.get("auto_discover", True)),
+            panel_map=panel_map,
         )
+        try:
+            self.baseline.load()
+        except Exception as exc:
+            log.warning("baseline initial load: %s", exc)
         self.detections = DetectionStore(
             resolve_path(stores.get("detections_sqlite", "data/core/detections.sqlite"))
         )

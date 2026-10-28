@@ -1,4 +1,11 @@
-"""Load production baseline table — O(1) lookup by series/weekday/slot."""
+"""Load production baseline tables — multi-panel, O(1) lookup by series/weekday/slot.
+
+Supports:
+  - Legacy single file: data/baseline/baseline_current.parquet
+  - Per-panel folders: data/baseline/{panel_key}/baseline_current.parquet
+  - Explicit panel_map: collector series_id → panel folder name
+  - Auto-discover of subfolders under baseline root
+"""
 
 from __future__ import annotations
 
@@ -13,76 +20,197 @@ from core.logging_util import get_logger
 log = get_logger("core.baseline")
 
 
+def _row_to_dict(row: Any, columns: list[str]) -> dict[str, Any]:
+    if hasattr(row, "_asdict"):
+        return row._asdict()
+    return dict(zip(columns, row))
+
+
 class BaselineStore:
-    def __init__(self, parquet_path: str, csv_fallback: str | None = None):
-        self.parquet_path = resolve_path(parquet_path)
+    """Unified multi-source baseline index.
+
+    Lookup key is always the *collector* series_id (bus series_id).
+    Rows loaded from a panel folder can be re-keyed via panel_map so that
+    parquet series_id (folder uppercased) does not have to match the bus id.
+    """
+
+    def __init__(
+        self,
+        parquet_path: str | None = None,
+        csv_fallback: str | None = None,
+        *,
+        root: str | None = None,
+        auto_discover: bool = True,
+        panel_map: dict[str, str] | None = None,
+    ):
+        self.parquet_path = resolve_path(parquet_path) if parquet_path else None
         self.csv_fallback = resolve_path(csv_fallback) if csv_fallback else None
-        self._df: pd.DataFrame | None = None
+        self.root = resolve_path(root) if root else (resolve_path("data/baseline"))
+        self.auto_discover = bool(auto_discover)
+        # collector series_id → panel folder name
+        self.panel_map = {str(k): str(v) for k, v in (panel_map or {}).items()}
         self._index: dict[tuple[str, int, int], dict[str, Any]] = {}
+        self._sources: list[dict[str, Any]] = []
+        self._loaded = False
 
-    def load(self) -> pd.DataFrame:
-        if self._df is not None:
-            return self._df
-        if self.parquet_path.is_file():
-            self._df = pd.read_parquet(self.parquet_path)
-            log.info("baseline loaded parquet rows=%s path=%s", len(self._df), self.parquet_path.name)
-        elif self.csv_fallback and self.csv_fallback.is_file():
-            self._df = pd.read_csv(self.csv_fallback)
-            log.info("baseline loaded csv rows=%s path=%s", len(self._df), self.csv_fallback.name)
-        else:
-            raise FileNotFoundError(
-                f"Baseline not found: {self.parquet_path}"
-                + (f" or {self.csv_fallback}" if self.csv_fallback else "")
-            )
-        self._build_index()
-        return self._df
-
-    def reload(self) -> pd.DataFrame:
-        """Force reload from disk (weekly baseline refresh path)."""
-        self._df = None
-        self._index.clear()
-        return self.load()
-
-    def _build_index(self) -> None:
-        assert self._df is not None
-        index: dict[tuple[str, int, int], dict[str, Any]] = {}
-        cols = set(self._df.columns)
-        need = {"series_id", "weekday_index", "slot_index"}
-        if not need.issubset(cols):
-            log.warning("baseline missing columns %s — lookup will scan", need - cols)
-            self._index = {}
+    def load(self) -> None:
+        if self._loaded:
             return
-        for row in self._df.itertuples(index=False):
-            data = row._asdict() if hasattr(row, "_asdict") else dict(zip(self._df.columns, row))
-            try:
-                key = (
-                    str(data["series_id"]),
-                    int(data["weekday_index"]),
-                    int(data["slot_index"]),
+        self._index.clear()
+        self._sources.clear()
+
+        loaded_any = False
+
+        # 1) Explicit panel_map (preferred for multi-panel)
+        for series_id, folder in self.panel_map.items():
+            path = self.root / folder / "baseline_current.parquet"
+            csv_path = self.root / folder / "baseline_current.csv"
+            if path.is_file():
+                ok = self._ingest_file(path, series_id_override=series_id, kind="parquet")
+                loaded_any = loaded_any or ok
+            elif csv_path.is_file():
+                ok = self._ingest_file(csv_path, series_id_override=series_id, kind="csv")
+                loaded_any = loaded_any or ok
+            else:
+                log.warning(
+                    "baseline missing for series=%s folder=%s (expected %s)",
+                    series_id,
+                    folder,
+                    path,
                 )
+
+        # 2) Auto-discover other folders under root (not already mapped)
+        mapped_folders = {v.casefold() for v in self.panel_map.values()}
+        if self.auto_discover and self.root.is_dir():
+            for child in sorted(self.root.iterdir(), key=lambda p: p.name.casefold()):
+                if not child.is_dir() or child.name.startswith("."):
+                    continue
+                if child.name.casefold() in mapped_folders:
+                    continue
+                path = child / "baseline_current.parquet"
+                csv_path = child / "baseline_current.csv"
+                # Infer series_id from folder name (uppercase) — works when preparer used same key
+                inferred = child.name.upper().replace("-", "_")
+                if path.is_file():
+                    ok = self._ingest_file(path, series_id_override=inferred, kind="parquet")
+                    loaded_any = loaded_any or ok
+                elif csv_path.is_file():
+                    ok = self._ingest_file(csv_path, series_id_override=inferred, kind="csv")
+                    loaded_any = loaded_any or ok
+
+        # 3) Legacy single-file baseline at root (SHAD-era path)
+        if self.parquet_path and self.parquet_path.is_file():
+            ok = self._ingest_file(self.parquet_path, series_id_override=None, kind="parquet")
+            loaded_any = loaded_any or ok
+        elif self.csv_fallback and self.csv_fallback.is_file():
+            ok = self._ingest_file(self.csv_fallback, series_id_override=None, kind="csv")
+            loaded_any = loaded_any or ok
+
+        # Also try root/baseline_current.parquet without explicit config path
+        root_pq = self.root / "baseline_current.parquet"
+        root_csv = self.root / "baseline_current.csv"
+        if root_pq.is_file() and (not self.parquet_path or root_pq.resolve() != self.parquet_path.resolve()):
+            ok = self._ingest_file(root_pq, series_id_override=None, kind="parquet")
+            loaded_any = loaded_any or ok
+        elif root_csv.is_file() and (not self.csv_fallback or root_csv.resolve() != self.csv_fallback.resolve()):
+            ok = self._ingest_file(root_csv, series_id_override=None, kind="csv")
+            loaded_any = loaded_any or ok
+
+        self._loaded = True
+        series_ids = sorted({k[0] for k in self._index})
+        log.info(
+            "baseline index ready slots=%s series=%s sources=%s",
+            len(self._index),
+            len(series_ids),
+            len(self._sources),
+        )
+        if series_ids:
+            log.info("baseline series: %s", ", ".join(series_ids[:20]) + ("..." if len(series_ids) > 20 else ""))
+        if not loaded_any:
+            log.warning("no baseline files loaded — baseline detectors will return NO_BASELINE")
+
+    def reload(self) -> None:
+        self._loaded = False
+        self._index.clear()
+        self._sources.clear()
+        self.load()
+
+    def _ingest_file(
+        self,
+        path: Path,
+        *,
+        series_id_override: str | None,
+        kind: str,
+    ) -> bool:
+        try:
+            if kind == "parquet":
+                df = pd.read_parquet(path)
+            else:
+                df = pd.read_csv(path)
+        except Exception as exc:
+            log.warning("failed to read baseline %s: %s", path, exc)
+            return False
+        if df is None or df.empty:
+            log.warning("empty baseline file %s", path)
+            return False
+
+        cols = list(df.columns)
+        need = {"weekday_index", "slot_index"}
+        if not need.issubset(set(cols)):
+            log.warning("baseline %s missing columns %s — skipped", path.name, need - set(cols))
+            return False
+
+        n = 0
+        for row in df.itertuples(index=False):
+            data = _row_to_dict(row, cols)
+            try:
+                wd = int(data["weekday_index"])
+                slot = int(data["slot_index"])
             except (KeyError, TypeError, ValueError):
                 continue
-            index[key] = data
-        self._index = index
-        log.info("baseline index keys=%s", len(self._index))
+            sid = series_id_override or str(data.get("series_id") or "").strip()
+            if not sid:
+                continue
+            # Force collector series_id into the row for downstream detectors
+            data = dict(data)
+            data["series_id"] = sid
+            key = (sid, wd, slot)
+            self._index[key] = data
+            n += 1
 
-    def lookup(
-        self,
-        series_id: str,
-        weekday_index: int,
-        slot_index: int,
-    ) -> dict[str, Any] | None:
-        self.load()
-        key = (str(series_id), int(weekday_index), int(slot_index))
-        if self._index:
-            return self._index.get(key)
-        # Fallback scan if index could not be built
-        assert self._df is not None
-        m = self._df[
-            (self._df["series_id"] == series_id)
-            & (self._df["weekday_index"] == int(weekday_index))
-            & (self._df["slot_index"] == int(slot_index))
-        ]
-        if m.empty:
-            return None
-        return m.iloc[0].to_dict()
+        self._sources.append(
+            {
+                "path": str(path),
+                "series_id_override": series_id_override,
+                "rows_indexed": n,
+            }
+        )
+        log.info(
+            "baseline loaded %s rows=%s override=%s file=%s",
+            kind,
+            n,
+            series_id_override or "(from file)",
+            path,
+        )
+        return n > 0
+
+    def lookup(self, series_id: str, weekday_index: int, slot_index: int) -> dict[str, Any] | None:
+        if not self._loaded:
+            self.load()
+        return self._index.get((str(series_id), int(weekday_index), int(slot_index)))
+
+    def has_series(self, series_id: str) -> bool:
+        if not self._loaded:
+            self.load()
+        sid = str(series_id)
+        return any(k[0] == sid for k in self._index)
+
+    def series_ids(self) -> list[str]:
+        if not self._loaded:
+            self.load()
+        return sorted({k[0] for k in self._index})
+
+    def sources(self) -> list[dict[str, Any]]:
+        if not self._loaded:
+            self.load()
+        return list(self._sources)
