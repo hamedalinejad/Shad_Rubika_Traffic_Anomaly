@@ -349,33 +349,90 @@ function coreStatusLabel(status: string): string {
   return labels[status] ?? status.toUpperCase();
 }
 
+function numOrNull(v: unknown): number | null {
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
 function alertEvidence(alert: CoreAlert): string {
   const detail = alert.detail ?? {};
+  if (typeof detail.explanation === "string" && detail.explanation.trim()) {
+    return detail.explanation.trim();
+  }
   const rule = String(detail.rule ?? alert.direction);
   if (rule === "point_change") {
-    const pct = detail.percent_change;
-    const previous = detail.previous_value;
-    const value = detail.value;
-    const streak = detail.streak;
-    const movement = typeof pct === "number" ? `${pct >= 0 ? "+" : ""}${pct.toFixed(1)}% vs previous` : "zero-to-nonzero transition";
-    const values = typeof previous === "number" && typeof value === "number"
-      ? `${formatValue(previous)} → ${formatValue(value)}`
-      : "values unavailable";
-    return `${movement} · ${values} · consecutive hits ${typeof streak === "number" ? streak : "—"}`;
+    const pct = numOrNull(detail.percent_change);
+    const previous = numOrNull(detail.previous_value);
+    const value = numOrNull(detail.value);
+    const thr = numOrNull(detail.threshold_applied_pct) ?? numOrNull(detail.high_pct);
+    const over = numOrNull(detail.over_threshold_pp);
+    const streak = numOrNull(detail.streak);
+    const movement = pct != null ? `${pct >= 0 ? "+" : ""}${pct.toFixed(1)}% vs previous` : "zero-transition";
+    const values = previous != null && value != null ? `${formatValue(previous)} → ${formatValue(value)}` : "values n/a";
+    const thrBit = thr != null ? `threshold ${thr >= 0 ? "+" : ""}${thr}%` : "";
+    const overBit = over != null ? `${over >= 0 ? "+" : ""}${over.toFixed(1)}pp over thr` : "";
+    return [movement, values, thrBit, overBit, streak != null ? `hits ${streak}` : ""].filter(Boolean).join(" · ");
   }
   if (rule === "missing_data") {
-    const missed = detail.missed_slots;
-    const age = detail.effective_age_seconds;
-    const lag = detail.expected_lag_seconds;
     if (detail.never_seen === true) {
-      return `Never received · grace ${formatSeconds(typeof detail.warn_after_seconds === "number" ? detail.warn_after_seconds : undefined)}`;
+      return `Never received · grace ${formatSeconds(numOrNull(detail.warn_after_seconds) ?? undefined)} / critical ${formatSeconds(numOrNull(detail.critical_after_seconds) ?? undefined)}`;
     }
-    return `${typeof missed === "number" ? missed : "—"} missed slot(s) · effective lag ${formatSeconds(typeof age === "number" ? age : undefined)} · expected source lag ${formatSeconds(typeof lag === "number" ? lag : undefined)}`;
+    const missed = numOrNull(detail.missed_slots);
+    const age = numOrNull(detail.effective_age_seconds);
+    const lag = numOrNull(detail.expected_lag_seconds);
+    const warnSlots = numOrNull(detail.warn_after_missed_slots);
+    const critSlots = numOrNull(detail.critical_after_missed_slots);
+    return [
+      missed != null ? `${missed} missed slot(s)` : null,
+      age != null ? `effective lag ${formatSeconds(age)}` : null,
+      lag != null ? `expected lag ${formatSeconds(lag)}` : null,
+      warnSlots != null ? `warn≥${warnSlots}` : null,
+      critSlots != null ? `crit≥${critSlots}` : null,
+    ].filter(Boolean).join(" · ");
+  }
+  if (rule === "baseline_detect") {
+    const pct = numOrNull(detail.percent_vs_median);
+    const median = numOrNull(detail.median);
+    const value = numOrNull(detail.value);
+    const high = numOrNull(detail.threshold_high_pct);
+    const low = numOrNull(detail.threshold_low_pct);
+    const z = numOrNull(detail.threshold_z);
+    const agree = numOrNull(detail.agree);
+    const flags = Array.isArray(detail.flags) ? detail.flags.join(", ") : "";
+    return [
+      pct != null ? `${pct >= 0 ? "+" : ""}${pct.toFixed(1)}% vs median` : null,
+      value != null ? `value ${formatValue(value)}` : null,
+      median != null ? `median ${formatValue(median)}` : null,
+      high != null || low != null ? `L1 +${high ?? "—"}% / ${low ?? "—"}%` : null,
+      z != null ? `z≥${z}` : null,
+      agree != null ? `methods ${agree}${flags ? ` [${flags}]` : ""}` : null,
+    ].filter(Boolean).join(" · ");
   }
   if (rule === "flatline") {
-    return `Value unchanged · ${typeof detail.streak === "number" ? detail.streak : "—"} consecutive intervals`;
+    return `Value unchanged · ${numOrNull(detail.streak) ?? "—"} consecutive intervals`;
   }
   return rule.replace(/_/g, " ");
+}
+
+function alertWhyChips(alert: CoreAlert): { label: string; value: string }[] {
+  const d = alert.detail ?? {};
+  const chips: { label: string; value: string }[] = [];
+  const rule = String(d.rule ?? "");
+  if (rule) chips.push({ label: "Rule", value: rule });
+  const pct = numOrNull(d.percent_change) ?? numOrNull(d.percent_vs_median);
+  if (pct != null) chips.push({ label: "Δ%", value: `${pct >= 0 ? "+" : ""}${pct.toFixed(1)}%` });
+  const thr = numOrNull(d.threshold_applied_pct) ?? numOrNull(d.threshold_high_pct) ?? numOrNull(d.high_pct);
+  if (thr != null) chips.push({ label: "Threshold", value: `${thr >= 0 ? "+" : ""}${thr}%` });
+  const over = numOrNull(d.over_threshold_pp);
+  if (over != null) chips.push({ label: "Over by", value: `${over >= 0 ? "+" : ""}${over.toFixed(1)}pp` });
+  const median = numOrNull(d.median);
+  if (median != null) chips.push({ label: "Median", value: formatValue(median) });
+  const z = numOrNull(d.threshold_z);
+  if (z != null) chips.push({ label: "z≥", value: String(z) });
+  const missed = numOrNull(d.missed_slots);
+  if (missed != null) chips.push({ label: "Missed", value: String(missed) });
+  const streak = numOrNull(d.streak);
+  if (streak != null) chips.push({ label: "Hits", value: String(streak) });
+  return chips.slice(0, 6);
 }
 
 function InfoIcon() {
@@ -1088,22 +1145,42 @@ function App() {
                       const panelTitle = typeof detail.panel_title === "string" ? detail.panel_title : alert.series_id;
                       const axisName = typeof detail.axis_name === "string" ? detail.axis_name : "";
                       const sourceUrl = typeof detail.dashboard_url === "string" ? detail.dashboard_url : "";
+                      const sev = String(alert.severity || "none").toLowerCase();
+                      const chips = alertWhyChips(alert);
+                      const evidence = alertEvidence(alert);
                       return (
-                        <tr key={`alert-${alert.id}`} className={`core-row-${alert.severity}`}>
-                          <td><span className={`pill pill-${alert.status === "OPEN" ? "critical" : "info"}`}>{alert.status}</span></td>
-                          <td><span className={`core-monitor-state state-${alert.severity}`}>{alert.severity.toUpperCase()}</span></td>
+                        <tr key={`alert-${alert.id}`} className={`core-alert-row is-${sev}`}>
+                          <td><span className={`pill pill-${alert.status === "OPEN" ? (sev === "critical" ? "critical" : "warning") : "info"}`}>{alert.status}</span></td>
+                          <td><span className={`sev-tag is-${sev}`}>{String(alert.severity || "—").toUpperCase()}</span></td>
                           <td>
                             <strong>{panelTitle}</strong>
-                            <small>{axisName || alert.series_id}</small>
+                            <small className="core-axis-name">{axisName || alert.series_id}</small>
+                            <small><code>{alert.series_id}</code></small>
                             {sourceUrl && <a className="core-inline-link" href={sourceUrl} target="_blank" rel="noreferrer">Open panel ↗</a>}
                           </td>
-                          <td><strong>{alert.direction}</strong><small>{alert.title}</small></td>
                           <td>
+                            <strong className={`signal-tag is-${String(alert.direction || "").toLowerCase()}`}>{alert.direction}</strong>
+                          </td>
+                          <td className="core-evidence-cell">
+                            <div className="core-alert-title">{alert.title}</div>
+                            <div className="core-alert-evidence">{evidence}</div>
+                            {chips.length > 0 && (
+                              <div className="core-why-chips">
+                                {chips.map((c) => (
+                                  <span key={c.label} className="core-why-chip"><em>{c.label}</em> {c.value}</span>
+                                ))}
+                              </div>
+                            )}
                             <details className="core-row-details">
-                              <summary>View evidence</summary>
-                              <p>{alertEvidence(alert)}</p>
+                              <summary>Technical detail</summary>
                               <dl>
                                 {typeof detail.expected_lag_seconds === "number" && <div><dt>Expected lag</dt><dd>{formatSeconds(detail.expected_lag_seconds)}</dd></div>}
+                                {typeof detail.previous_value === "number" && <div><dt>Previous value</dt><dd>{formatValue(detail.previous_value)}</dd></div>}
+                                {typeof detail.value === "number" && <div><dt>Current value</dt><dd>{formatValue(detail.value)}</dd></div>}
+                                {typeof detail.median === "number" && <div><dt>Baseline median</dt><dd>{formatValue(detail.median)}</dd></div>}
+                                {typeof detail.threshold_high_pct === "number" && <div><dt>L1 high%</dt><dd>{detail.threshold_high_pct}</dd></div>}
+                                {typeof detail.threshold_low_pct === "number" && <div><dt>L1 low%</dt><dd>{detail.threshold_low_pct}</dd></div>}
+                                {typeof detail.over_threshold_pp === "number" && <div><dt>Over threshold (pp)</dt><dd>{detail.over_threshold_pp}</dd></div>}
                                 {typeof detail.previous_timestamp_ms === "number" && <div><dt>Previous point</dt><dd>{formatEpochIran(detail.previous_timestamp_ms)}</dd></div>}
                                 {typeof detail.timestamp_ms === "number" && <div><dt>Triggered at</dt><dd>{formatEpochIran(detail.timestamp_ms)}</dd></div>}
                                 {typeof detail.itemid === "string" && detail.itemid && <div><dt>Zabbix item</dt><dd>{detail.itemid}</dd></div>}

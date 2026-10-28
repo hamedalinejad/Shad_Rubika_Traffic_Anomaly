@@ -113,95 +113,106 @@ def _print_stats_line(stats: dict, *, prefix: str = "") -> str:
 
 
 def _render_alerts_panel(rows: list[dict], *, title: str | None = None) -> None:
+    """Render OPEN alerts with full why/threshold evidence (latest snapshot)."""
     rows = _sort_alerts(rows)
     n = len(rows)
     crit = sum(1 for r in rows if str(r.get("severity") or "").lower() == "critical")
     warn = sum(1 for r in rows if str(r.get("severity") or "").lower() == "warning")
     header = title or f"OPEN ALERTS  ·  total={n}  critical={crit}  warning={warn}"
 
+    def _detail(row: dict) -> dict:
+        raw = row.get("detail") or row.get("detail_json") or {}
+        if isinstance(raw, str):
+            try:
+                import json
+                raw = json.loads(raw)
+            except Exception:
+                raw = {}
+        return raw if isinstance(raw, dict) else {}
+
+    def _evidence(row: dict) -> list[str]:
+        d = _detail(row)
+        lines: list[str] = []
+        expl = d.get("explanation") or row.get("title")
+        if expl:
+            lines.append(str(expl)[:220])
+        bits = []
+        for key, label in (
+            ("percent_change", "Δ%"),
+            ("percent_vs_median", "Δ%med"),
+            ("threshold_applied_pct", "thr"),
+            ("threshold_high_pct", "thr+"),
+            ("threshold_low_pct", "thr-"),
+            ("over_threshold_pp", "over"),
+            ("median", "median"),
+            ("missed_slots", "missed"),
+            ("streak", "hits"),
+            ("agree", "methods"),
+        ):
+            if d.get(key) is None:
+                continue
+            val = d.get(key)
+            if isinstance(val, float):
+                if "pct" in key or key.startswith("Δ") or key == "over_threshold_pp" or "percent" in key:
+                    bits.append(f"{label}={val:+.1f}" if val >= 0 or "thr" in label else f"{label}={val:.1f}")
+                else:
+                    bits.append(f"{label}={val:,.0f}")
+            else:
+                bits.append(f"{label}={val}")
+        if bits:
+            lines.append("  " + " · ".join(bits[:8]))
+        return lines
+
     if _RICH is not None:
         table = Table(
             title=header,
-            box=box.SIMPLE_HEAVY,
             show_header=True,
-            header_style="bold",
+            header_style="bold cyan",
+            border_style="bright_black",
+            title_style="bold white on dark_blue",
             expand=True,
             pad_edge=False,
         )
-        table.add_column("SEV", style="bold", width=9)
+        table.add_column("SEV", style="bold", width=8)
         table.add_column("DIR", width=11)
-        table.add_column("SERIES", ratio=2, overflow="fold")
-        table.add_column("TITLE / EVIDENCE", ratio=4, overflow="fold")
-        table.add_column("LAST SEEN", width=20)
-
-        if not rows:
-            table.add_row("—", "—", "—", "No open alerts.", "—")
+        table.add_column("SERIES", style="cyan", max_width=28, overflow="ellipsis")
+        table.add_column("WHY / THRESHOLD", overflow="fold")
+        table.add_column("LAST", width=20)
         for row in rows:
-            detail = _alert_detail(row)
-            sev = str(row.get("severity") or "unknown").upper()
-            direction = str(row.get("direction") or "—")
-            series = str(row.get("series_id") or "—")
-            title_txt = str(row.get("title") or series)
-            evidence: list[str] = []
-            if detail.get("percent_change") is not None:
-                try:
-                    evidence.append(f"{float(detail['percent_change']):+.1f}%")
-                except (TypeError, ValueError):
-                    pass
-            if detail.get("previous_value") is not None or detail.get("value") is not None:
-                evidence.append(f"{detail.get('previous_value', '—')} → {detail.get('value', '—')}")
-            if detail.get("missed_slots") is not None:
-                evidence.append(f"missed={detail.get('missed_slots')}")
-            if detail.get("effective_age_seconds") is not None:
-                evidence.append(f"age={detail.get('effective_age_seconds')}s")
-            if detail.get("streak") is not None:
-                evidence.append(f"streak={detail.get('streak')}")
-            body = title_txt if not evidence else f"{title_txt}\n" + " · ".join(evidence)
-            sev_style = "bold red" if sev == "CRITICAL" else ("bold yellow" if sev == "WARNING" else "white")
+            sev = str(row.get("severity") or "none").lower()
+            sev_style = "bold red" if sev == "critical" else ("bold yellow" if sev == "warning" else "dim")
+            series = str(row.get("series_id") or "")
+            direction = str(row.get("direction") or "")
+            why = "\n".join(_evidence(row)) or str(row.get("title") or "")
+            last = str(row.get("last_seen_utc") or "")
             table.add_row(
-                Text(sev, style=sev_style),
+                f"[{sev_style}]{sev.upper()}[/]",
                 direction,
                 series,
-                body,
-                str(row.get("last_seen_utc") or "—"),
+                why,
+                last,
             )
         _RICH.print(table)
         return
 
-    bar = "=" * min(92, _term_width())
+    bar = "═" * 78
+    print()
     print(bar)
-    print(header)
+    print(f"  {header}")
     print(bar)
     if not rows:
         print("  (none)")
         print(bar)
         return
     for row in rows:
-        detail = _alert_detail(row)
-        sev = str(row.get("severity") or "unknown").upper()
-        direction = str(row.get("direction") or "—")
-        series = str(row.get("series_id") or "—")
-        title_txt = str(row.get("title") or series)
-        print(f"  [{sev:8}]  {direction:11}  {series}")
-        print(f"            {title_txt}")
-        evidence = []
-        if detail.get("percent_change") is not None:
-            try:
-                evidence.append(f"change={float(detail['percent_change']):+.1f}%")
-            except (TypeError, ValueError):
-                pass
-        if detail.get("previous_value") is not None or detail.get("value") is not None:
-            evidence.append(f"value {detail.get('previous_value', '—')} → {detail.get('value', '—')}")
-        if detail.get("missed_slots") is not None:
-            evidence.append(f"missed_slots={detail.get('missed_slots')}")
-        if detail.get("effective_age_seconds") is not None:
-            evidence.append(f"effective_age={detail.get('effective_age_seconds')}s")
-        if detail.get("streak") is not None:
-            evidence.append(f"streak={detail.get('streak')}")
-        if evidence:
-            print("            " + " · ".join(evidence))
-        print(f"            first={row.get('first_seen_utc')}  last={row.get('last_seen_utc')}")
-        print("  " + "-" * 70)
+        sev = str(row.get("severity") or "none").upper()
+        direction = str(row.get("direction") or "")
+        series = str(row.get("series_id") or "")
+        print(f"  ▸ [{sev:8}]  {direction:11}  {series}")
+        for line in _evidence(row):
+            print(f"      {line}")
+        print(f"      first={row.get('first_seen_utc')}  last={row.get('last_seen_utc')}")
+        print("  " + ("─" * 74))
     print(bar)
 
 
@@ -233,9 +244,9 @@ def cmd_status() -> None:
             border_style="cyan",
         ))
     else:
-        print("=" * 76)
-        print("CORE · ALL-SERIES OPERATIONS MONITOR")
-        print("=" * 76)
+        print("╔" + "═" * 74 + "╗")
+        print("║  CORE · ALL-SERIES OPERATIONS + BASELINE".ljust(75) + "║")
+        print("╚" + "═" * 74 + "╝")
         print(f"  Config              : v{cfg.get('version')}")
         print(f"  Collector tables    : {len(tables)}")
         print(f"  Bus total/pending   : {aggregate['total']:,} / {aggregate['pending']:,}")
@@ -275,9 +286,15 @@ def cmd_once() -> None:
 def cmd_loop() -> None:
     """Live loop: one updating status line; alert panel only when OPEN set changes."""
     w = CoreWorker()
-    print("=" * 76)
-    print("CORE LOOP · ALL-SERIES MONITOR")
-    print(f"  poll={w.poll_seconds:g}s · batch={w.batch_size} · monitored={len(w._catalog)}")
+    print()
+    print("╔" + "═" * 74 + "╗")
+    print("║  CORE LOOP · ops + multi-panel baseline".ljust(75) + "║")
+    print(
+        f"║  poll={w.poll_seconds:g}s  batch={w.batch_size}  series={len(w._catalog)}".ljust(75)
+        + "║"
+    )
+    print("║  status line = live · panel below = alert set CHANGED (not every cycle)".ljust(75) + "║")
+    print("╚" + "═" * 74 + "╝")
     print("  Status line updates in-place. Alert list prints only when OPEN set changes.")
     print("  Ctrl+C to stop safely.")
     print("=" * 76)
@@ -307,10 +324,11 @@ def cmd_loop() -> None:
                 1 for r in open_rows if str(r.get("severity") or "").lower() == "warning"
             )))
 
+            flag = "CRIT" if crit_n else ("WARN" if warn_n else "OK")
             status = (
-                f"CORE {_utc_clock()}  cycle={cycle}  "
+                f"● {flag}  {_utc_clock()}  cyc={cycle}  "
                 f"{_print_stats_line(stats)}  "
-                f"| open={open_n} crit={crit_n} warn={warn_n}"
+                f"open={open_n} crit={crit_n} warn={warn_n}"
             )
             _write_status_line(status)
 
@@ -327,7 +345,9 @@ def cmd_loop() -> None:
                         ),
                     )
                 else:
-                    print("  OK  No open alerts.")
+                    print()
+                    print("  ✓  CLEAR — no open alerts (previous set resolved).")
+                    print()
                 last_fp = fp
                 _write_status_line(status)
 
