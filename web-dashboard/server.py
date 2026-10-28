@@ -253,6 +253,141 @@ def load_core_config() -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def read_core_config_api() -> dict:
+    """Return core.json for the configuration UI (read-only projection + full document)."""
+    cfg = load_core_config()
+    if not cfg:
+        return {
+            "ok": False,
+            "error": "config/core.json not found or invalid",
+            "path": str(CORE_CONFIG_PATH),
+            "generated_at_utc": utc_now(),
+        }
+    ops = cfg.get("ops_monitor") if isinstance(cfg.get("ops_monitor"), dict) else {}
+    defaults = cfg.get("defaults") if isinstance(cfg.get("defaults"), dict) else {}
+    series = cfg.get("series") if isinstance(cfg.get("series"), dict) else {}
+    baseline = cfg.get("baseline") if isinstance(cfg.get("baseline"), dict) else {}
+    series_overrides = ops.get("series_overrides") if isinstance(ops.get("series_overrides"), dict) else {}
+    return {
+        "ok": True,
+        "path": "config/core.json",
+        "version": cfg.get("version"),
+        "description": cfg.get("description"),
+        "baseline_detect": cfg.get("baseline_detect") or {},
+        "defaults": defaults,
+        "ops_monitor": {
+            "enabled": ops.get("enabled", True),
+            "auto_discover_collector_series": ops.get("auto_discover_collector_series", True),
+            "expected_lag_seconds": ops.get("expected_lag_seconds"),
+            "point_change": ops.get("point_change") or {},
+            "missing_data": ops.get("missing_data") or {},
+            "flatline": ops.get("flatline") or {},
+            "note": ops.get("note"),
+        },
+        "series": series,
+        "series_overrides": series_overrides,
+        "baseline": {
+            "root": baseline.get("root"),
+            "auto_discover": baseline.get("auto_discover"),
+            "panel_map": baseline.get("panel_map") or {},
+            "path": baseline.get("path"),
+        },
+        "worker": cfg.get("worker") or {},
+        "time": cfg.get("time") or {},
+        "document": cfg,
+        "generated_at_utc": utc_now(),
+        "note_reload": "Core process loads config at startup only. Restart run_core.py after save.",
+    }
+
+
+def save_core_config_api(payload: dict) -> dict:
+    """
+    Persist selected threshold sections into config/core.json.
+    Accepts either:
+      - full document under payload['document']
+      - partial update: ops_monitor / defaults / series / baseline_detect / series_overrides
+    Creates a timestamped backup beside the file before write.
+    """
+    if not isinstance(payload, dict):
+        raise DashboardError("Body must be a JSON object")
+
+    current = load_core_config()
+    if not current:
+        # allow creating minimal file
+        current = {"version": "2.0", "ops_monitor": {}, "defaults": {}, "series": {}}
+
+    if isinstance(payload.get("document"), dict):
+        new_cfg = payload["document"]
+    else:
+        new_cfg = dict(current)
+        if "ops_monitor" in payload and isinstance(payload["ops_monitor"], dict):
+            ops = dict(new_cfg.get("ops_monitor") or {})
+            incoming = payload["ops_monitor"]
+            for key in (
+                "enabled",
+                "auto_discover_collector_series",
+                "expected_lag_seconds",
+                "point_change",
+                "missing_data",
+                "flatline",
+                "note",
+            ):
+                if key in incoming:
+                    ops[key] = incoming[key]
+            if "series_overrides" in payload and isinstance(payload["series_overrides"], dict):
+                ops["series_overrides"] = payload["series_overrides"]
+            elif "series_overrides" in incoming and isinstance(incoming.get("series_overrides"), dict):
+                ops["series_overrides"] = incoming["series_overrides"]
+            new_cfg["ops_monitor"] = ops
+        if "series_overrides" in payload and isinstance(payload["series_overrides"], dict):
+            ops = dict(new_cfg.get("ops_monitor") or {})
+            ops["series_overrides"] = payload["series_overrides"]
+            new_cfg["ops_monitor"] = ops
+        if "defaults" in payload and isinstance(payload["defaults"], dict):
+            new_cfg["defaults"] = payload["defaults"]
+        if "series" in payload and isinstance(payload["series"], dict):
+            new_cfg["series"] = payload["series"]
+        if "baseline_detect" in payload and isinstance(payload["baseline_detect"], dict):
+            new_cfg["baseline_detect"] = payload["baseline_detect"]
+        if "baseline" in payload and isinstance(payload["baseline"], dict):
+            bl = dict(new_cfg.get("baseline") or {})
+            for key in ("root", "path", "csv_fallback", "auto_discover", "panel_map", "note"):
+                if key in payload["baseline"]:
+                    bl[key] = payload["baseline"][key]
+            new_cfg["baseline"] = bl
+
+    # light validation
+    if not isinstance(new_cfg, dict):
+        raise DashboardError("Invalid config document")
+    ops = new_cfg.get("ops_monitor")
+    if ops is not None and not isinstance(ops, dict):
+        raise DashboardError("ops_monitor must be an object")
+    series = new_cfg.get("series")
+    if series is not None and not isinstance(series, dict):
+        raise DashboardError("series must be an object map")
+
+    CORE_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    backup = None
+    if CORE_CONFIG_PATH.is_file():
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        backup = CORE_CONFIG_PATH.with_name(f"core.json.bak.{stamp}")
+        backup.write_text(CORE_CONFIG_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+
+    tmp = CORE_CONFIG_PATH.with_suffix(".json.tmp")
+    text = json.dumps(new_cfg, indent=2, ensure_ascii=False) + chr(10)
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(CORE_CONFIG_PATH)
+
+    return {
+        "ok": True,
+        "path": "config/core.json",
+        "backup": str(backup.relative_to(PROJECT_ROOT)) if backup else None,
+        "generated_at_utc": utc_now(),
+        "note_reload": "Restart Core (run_core.py) for thresholds to take effect.",
+    }
+
+
+
 def core_store_paths() -> tuple[Path, Path]:
     """Detections + alerts sqlite paths from core.json with safe defaults."""
     cfg = load_core_config()
@@ -2004,6 +2139,29 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def do_POST(self) -> None:
+        parsed = urlparse(self.path)
+        path = parsed.path.rstrip("/") or "/"
+        if path == "/api/core/config":
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                length = 0
+            raw = self.rfile.read(max(0, min(length, 2_000_000)))
+            try:
+                payload = json.loads(raw.decode("utf-8") or "{}")
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                self.send_json(400, {"ok": False, "error": f"Invalid JSON body: {exc}"})
+                return
+            try:
+                self.send_json(200, save_core_config_api(payload if isinstance(payload, dict) else {}))
+            except DashboardError as exc:
+                self.send_json(400, {"ok": False, "error": str(exc)})
+            except Exception as exc:
+                self.send_json(500, {"ok": False, "error": f"Save failed: {type(exc).__name__}: {exc}"})
+            return
+        self.send_json(404, {"error": "Not found", "path": path})
+
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
@@ -2118,6 +2276,15 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 self.send_json(503, {"error": str(exc)})
             return
 
+        if path == "/api/core/config":
+            try:
+                self.send_json(200, read_core_config_api())
+            except DashboardError as exc:
+                self.send_json(503, {"ok": False, "error": str(exc)})
+            except Exception as exc:
+                self.send_json(503, {"ok": False, "error": "Core config unavailable: " + str(exc)})
+            return
+
         if path == "/api/core/alerts":
             query = parse_qs(parsed.query)
             try:
@@ -2139,7 +2306,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 404,
                 {
                     "error": f"Unknown API endpoint: {path}",
-                    "available": ["/api/health", "/api/events", "/api/points", "/api/shad-rubika/dashboard", "/api/collector/status", "/api/core/detections", "/api/core/alerts", "/api/core/monitor-status", "/api/core/alert-history"],
+                    "available": ["/api/health", "/api/events", "/api/points", "/api/shad-rubika/dashboard", "/api/collector/status", "/api/core/detections", "/api/core/alerts", "/api/core/monitor-status", "/api/core/alert-history", "/api/core/config"],
                 },
             )
             return

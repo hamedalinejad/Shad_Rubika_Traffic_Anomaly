@@ -14,6 +14,7 @@ import {
   Search,
   Server,
   Settings,
+  Settings2,
   ShieldAlert,
   TrendingUp,
   Wifi,
@@ -31,10 +32,11 @@ import {
 import { errorMessage, fetchJson, isAbortError } from "./api/client";
 import ShadRubikaDashboard from "./ShadRubikaDashboard";
 import CollectorStatusPage from "./CollectorStatusPage";
+import CoreConfigPage from "./CoreConfigPage";
 import "./App.css";
 
 type EventStatus = "Critical" | "Warning" | "Info";
-type NavId = "overview" | "shad-rubika" | "collector" | "reports" | "logs" | "core" | "settings";
+type NavId = "overview" | "shad-rubika" | "collector" | "reports" | "logs" | "core" | "core-config" | "settings";
 
 interface TrafficEvent {
   id: string;
@@ -1242,6 +1244,8 @@ function App() {
             </div>
           </section>
 
+        ) : nav === "core-config" ? (
+          <CoreConfigPage />
         ) : nav === "settings" ? (
           <section className="module-page">
             <div className="module-heading">
