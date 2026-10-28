@@ -930,8 +930,9 @@ function App() {
               <div>
                 <strong>Operational policy</strong>
                 <p>
-                  Point-to-point change: ±20% by default, warning on the first qualifying sample and critical after consecutive hits.
-                  Data silence: thresholds count only time beyond the expected source lag.
+                  Ops: point-to-point change (±20% default) and data silence after expected lag.
+                  Baseline: L1/L2/L3 against per-panel parquet under data/baseline/&#123;folder&#125; when coverage is BL ON.
+                  Panel map count: {coreMonitor?.baseline?.panel_map_count ?? "—"} · active {coreSummary.baseline_active ?? 0}.
                 </p>
               </div>
               <div className="core-policy-values">
@@ -962,6 +963,7 @@ function App() {
                     <th>Health</th>
                     <th>Panel / axis</th>
                     <th>Series / item</th>
+                    <th>Baseline</th>
                     <th>Latest value</th>
                     <th>Last source point (Iran)</th>
                     <th>Effective lag</th>
@@ -971,7 +973,7 @@ function App() {
                 </thead>
                 <tbody>
                   {(coreMonitor?.series ?? []).length === 0 ? (
-                    <tr><td colSpan={8} className="table-empty">{loading ? "Loading Core monitor…" : "No monitor rows returned. Start the Core worker and verify config/collector.json."}</td></tr>
+                    <tr><td colSpan={9} className="table-empty">{loading ? "Loading Core monitor…" : "No monitor rows returned. Start the Core worker and verify config/collector.json."}</td></tr>
                   ) : (
                     (coreMonitor?.series ?? []).map((series) => (
                       <tr key={series.series_id} className={`core-row-${series.status}`}>
@@ -984,6 +986,24 @@ function App() {
                         <td>
                           <code>{series.series_id}</code>
                           {series.itemid && <small>itemid {series.itemid}</small>}
+                        </td>
+                        <td>
+                          <span className={"core-bl-pill is-" + (series.baseline_coverage || "off")}>
+                            {series.baseline_coverage === "active"
+                              ? "BL ON"
+                              : series.baseline_coverage === "configured_missing_file"
+                                ? "BL MISSING"
+                                : series.baseline_coverage === "file_only"
+                                  ? "BL FILE"
+                                  : "BL OFF"}
+                          </span>
+                          <small className="core-axis-name">{series.panel_folder || "—"}</small>
+                          {series.baseline_thresholds?.high_pct != null && (
+                            <small>
+                              L1 +{series.baseline_thresholds.high_pct}% / {series.baseline_thresholds.low_pct}%
+                              {series.baseline_thresholds.z_threshold != null ? ` · z≥${series.baseline_thresholds.z_threshold}` : ""}
+                            </small>
+                          )}
                         </td>
                         <td className="core-value-cell">
                           {typeof series.latest_value === "number" ? formatValue(series.latest_value) : series.latest_value ?? "—"}
@@ -1014,6 +1034,9 @@ function App() {
                               <div><dt>Change escalation</dt><dd>warn {String(series.rule_thresholds?.point_change?.warn_after_hits ?? 1)} hit(s) · critical {String(series.rule_thresholds?.point_change?.critical_after_hits ?? 2)}</dd></div>
                               <div><dt>Missing escalation</dt><dd>warn {String(series.rule_thresholds?.missing_data?.warn_after_missed_slots ?? 1)} slot(s) · critical {String(series.rule_thresholds?.missing_data?.critical_after_missed_slots ?? 2)}</dd></div>
                               <div><dt>Never-seen grace</dt><dd>{formatSeconds(typeof series.rule_thresholds?.missing_data?.never_seen_warn_after_seconds === "number" ? series.rule_thresholds.missing_data.never_seen_warn_after_seconds : undefined)} / {formatSeconds(typeof series.rule_thresholds?.missing_data?.never_seen_critical_after_seconds === "number" ? series.rule_thresholds.missing_data.never_seen_critical_after_seconds : undefined)}</dd></div>
+                              <div><dt>Baseline folder</dt><dd>{series.panel_folder || "—"}</dd></div>
+                              <div><dt>Baseline file</dt><dd>{series.baseline_file || (series.baseline_loaded ? "found" : "missing")}</dd></div>
+                              <div><dt>Baseline detect</dt><dd>{series.baseline_detect_enabled ? "enabled" : "disabled"} · {series.baseline_coverage || "off"}</dd></div>
                               <div><dt>Query</dt><dd>{series.query_file || "—"}</dd></div>
                               <div><dt>Endpoint</dt><dd>{series.endpoint || "—"}</dd></div>
                             </dl>
