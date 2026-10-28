@@ -201,7 +201,7 @@ export default function CoreConfigPage() {
         throw new Error(json.error || "HTTP " + String(res.status));
       }
       const backupNote = json.backup ? " · backup " + json.backup : "";
-      const reloadNote = json.note_reload || "Restart Core to apply.";
+      const reloadNote = "If Core is running, thresholds apply on the next poll cycle (hot-reload).";
       setInfo("Saved config/core.json" + backupNote + ". " + reloadNote);
       await load();
     } catch (exc) {
@@ -260,7 +260,7 @@ export default function CoreConfigPage() {
           <h2>Alert & detection thresholds</h2>
           <p>
             Edit <code>config/core.json</code> — ops spike/missing and multi-panel baseline L1/L2/L3.
-            Save writes a disk backup; restart Core to apply live thresholds.
+            Save writes a disk backup. Running Core hot-reloads thresholds automatically within one poll cycle — no restart needed.
           </p>
         </div>
         <div className="cc-hero-actions">
@@ -516,7 +516,7 @@ export default function CoreConfigPage() {
 
       <footer className="cc-foot">
         <AlertTriangle size={14} />
-        Saving updates disk only. Restart Core (<code>run_core.py loop</code>) to load new thresholds.
+        Saving updates disk. If Core loop is running, thresholds apply automatically on the next cycle (hot-reload).
       </footer>
     </section>
   );

@@ -296,7 +296,7 @@ def read_core_config_api() -> dict:
         "time": cfg.get("time") or {},
         "document": cfg,
         "generated_at_utc": utc_now(),
-        "note_reload": "Core process loads config at startup only. Restart run_core.py after save.",
+        "note_reload": "Core hot-reloads config/core.json automatically on the next poll cycle.",
     }
 
 
@@ -383,7 +383,7 @@ def save_core_config_api(payload: dict) -> dict:
         "path": "config/core.json",
         "backup": str(backup.relative_to(PROJECT_ROOT)) if backup else None,
         "generated_at_utc": utc_now(),
-        "note_reload": "Restart Core (run_core.py) for thresholds to take effect.",
+        "note_reload": "Core hot-reloads config/core.json on the next poll cycle — no restart required.",
     }
 
 

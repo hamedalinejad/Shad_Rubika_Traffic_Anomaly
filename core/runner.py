@@ -325,11 +325,15 @@ def cmd_loop() -> None:
             )))
 
             flag = "CRIT" if crit_n else ("WARN" if warn_n else "OK")
+            reload_mark = "  ⟳CFG" if stats.get("config_reloaded") else ""
             status = (
                 f"● {flag}  {_utc_clock()}  cyc={cycle}  "
                 f"{_print_stats_line(stats)}  "
-                f"open={open_n} crit={crit_n} warn={warn_n}"
+                f"open={open_n} crit={crit_n} warn={warn_n}{reload_mark}"
             )
+            if stats.get("config_reloaded"):
+                _end_status_line()
+                print("  ⟳  core.json hot-reloaded — new thresholds active (no restart).")
             _write_status_line(status)
 
             fp = _fingerprint_open(open_rows)

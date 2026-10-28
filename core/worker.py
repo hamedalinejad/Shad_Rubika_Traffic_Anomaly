@@ -10,7 +10,7 @@ from typing import Any
 from core.baseline_store import BaselineStore
 from core.bus_consumer import BusConsumer
 from core.catalog import build_series_catalog
-from core.config import load_core_config, resolve_path, series_config
+from core.config import CONFIG_PATH, load_core_config, resolve_path, series_config
 from core.logging_util import get_logger
 from core.ops_monitor import OpsMonitor, apply_ops_actions
 from core.pipeline import process_point
@@ -73,6 +73,91 @@ class CoreWorker:
             # Persisted monitor state is helpful, but corrupt state must not prevent Core startup.
             log.warning(f"operational monitor state could not be restored: {exc}")
         self._catalog = _monitored_catalog(self.cfg)
+        self._config_path = CONFIG_PATH
+        try:
+            self._config_mtime = self._config_path.stat().st_mtime if self._config_path.is_file() else 0.0
+        except OSError:
+            self._config_mtime = 0.0
+
+    def reload_config_if_changed(self) -> bool:
+        """Hot-reload config/core.json when file mtime changes. Keeps bus + alert DB open."""
+        try:
+            mtime = self._config_path.stat().st_mtime if self._config_path.is_file() else 0.0
+        except OSError:
+            return False
+        if mtime <= float(getattr(self, "_config_mtime", 0.0) or 0.0):
+            return False
+
+        try:
+            new_cfg = load_core_config(self._config_path)
+        except Exception as exc:
+            log.warning("config reload skipped (invalid core.json): %s", exc)
+            # Bump mtime so we do not spam every cycle on a broken save mid-write
+            self._config_mtime = mtime
+            return False
+
+        old_states = {}
+        try:
+            old_states = {sid: self.ops.snapshot(sid) for sid in list(getattr(self.ops, "_states", {}) or {})}
+        except Exception:
+            try:
+                # OpsMonitor may expose state via public API
+                if hasattr(self.ops, "export_states"):
+                    old_states = self.ops.export_states()  # type: ignore[attr-defined]
+            except Exception:
+                old_states = {}
+
+        self.cfg = new_cfg
+        worker = self.cfg.get("worker") or {}
+        bus = self.cfg.get("bus") or {}
+        try:
+            self.batch_size = max(1, int(worker.get("batch_size") or bus.get("batch_size") or self.batch_size))
+        except (TypeError, ValueError):
+            pass
+        try:
+            self.poll_seconds = max(1.0, float(worker.get("poll_seconds") or self.poll_seconds))
+        except (TypeError, ValueError):
+            pass
+
+        # Rebuild ops monitor with new thresholds; restore in-memory streaks if possible
+        prev_ops = self.ops
+        self.ops = OpsMonitor.from_core_config(self.cfg)
+        try:
+            # Prefer persisted SQLite state (authoritative across restarts)
+            self.ops.load_states(self.alerts.load_ops_states())
+        except Exception as exc:
+            log.warning("ops state restore after config reload: %s", exc)
+            # Fallback: re-apply previous memory snapshots
+            for sid, snap in (old_states or {}).items():
+                try:
+                    if hasattr(self.ops, "restore"):
+                        self.ops.restore(sid, snap)
+                except Exception:
+                    continue
+
+        # Reload baseline index (panel_map / new files)
+        bl = self.cfg.get("baseline") or {}
+        panel_map = bl.get("panel_map") if isinstance(bl.get("panel_map"), dict) else {}
+        self.baseline = BaselineStore(
+            bl.get("path"),
+            bl.get("csv_fallback"),
+            root=str(bl.get("root") or "data/baseline"),
+            auto_discover=bool(bl.get("auto_discover", True)),
+            panel_map=panel_map,
+        )
+        try:
+            self.baseline.load()
+        except Exception as exc:
+            log.warning("baseline reload after config change: %s", exc)
+
+        self._catalog = _monitored_catalog(self.cfg)
+        self._config_mtime = mtime
+        log.info(
+            "config hot-reloaded from %s (ops+baseline+series thresholds active; no process restart)",
+            self._config_path.name,
+        )
+        del prev_ops
+        return True
 
     def _tables(self) -> list[str]:
         tables = sorted({str(item.get("bus_table") or "points") for item in self._catalog})
@@ -81,6 +166,7 @@ class CoreWorker:
         return tables
 
     def run_once(self) -> dict[str, Any]:
+        reloaded = self.reload_config_if_changed()
         self._catalog = _monitored_catalog(self.cfg)
         tables = self._tables()
         pending = self.bus.fetch_pending(self.batch_size, tables=tables)
@@ -95,6 +181,7 @@ class CoreWorker:
             "silence_checks": 0,
             "silence_errors": 0,
             "monitored_series": len(self._catalog),
+            "config_reloaded": bool(reloaded),
         }
         catalog_by_id = {str(item["series_id"]): item for item in self._catalog}
         done: list[tuple[str, int]] = []
