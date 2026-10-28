@@ -583,8 +583,66 @@ def read_core_monitor_status() -> dict:
     never_critical = max(never_warn, float(missing_cfg.get("never_seen_critical_after_seconds", default_lag + default_interval * critical_slots) or 0))
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
 
+    # Baseline multi-panel coverage (folder map + file presence)
+    baseline_cfg = core_cfg.get("baseline") or {}
+    baseline_root = _resolve(str(baseline_cfg.get("root") or "data/baseline"))
+    panel_map = baseline_cfg.get("panel_map") if isinstance(baseline_cfg.get("panel_map"), dict) else {}
+    series_detect_cfg = core_cfg.get("series") if isinstance(core_cfg.get("series"), dict) else {}
+    baseline_detect_enabled = bool((core_cfg.get("baseline_detect") or {}).get("enabled", True))
+
+    def _baseline_info_for(series_id: str) -> dict:
+        folder = str(panel_map.get(series_id) or "").strip()
+        if not folder:
+            # fallback: lowercase series id as folder guess
+            folder = series_id.lower()
+        pq = baseline_root / folder / "baseline_current.parquet"
+        csv = baseline_root / folder / "baseline_current.csv"
+        legacy_pq = baseline_root / "baseline_current.parquet"
+        loaded = pq.is_file() or csv.is_file()
+        path_used = ""
+        def _rel(p: Path) -> str:
+            try:
+                return str(p.resolve().relative_to(PROJECT_ROOT.resolve()))
+            except Exception:
+                return str(p)
+        if pq.is_file():
+            path_used = _rel(pq)
+        elif csv.is_file():
+            path_used = _rel(csv)
+        elif legacy_pq.is_file() and series_id in {"SHAD_RUBIKA_TRAFFIC", "SHAD_TRAFFIC"}:
+            loaded = True
+            path_used = _rel(legacy_pq)
+            folder = folder or "(legacy root)"
+        sc = series_detect_cfg.get(series_id) if isinstance(series_detect_cfg.get(series_id), dict) else None
+        detect_enabled = bool(baseline_detect_enabled and sc and sc.get("enabled", True))
+        det = (sc or {}).get("detectors") if isinstance(sc, dict) else {}
+        l1 = det.get("l1_pct") if isinstance(det, dict) else {}
+        thresholds = {
+            "high_pct": (l1 or {}).get("high_pct"),
+            "low_pct": (l1 or {}).get("low_pct"),
+            "z_threshold": ((det or {}).get("l2_robust_z") or {}).get("z_threshold") if isinstance(det, dict) else None,
+            "min_methods_agree": ((sc or {}).get("alert_policy") or {}).get("min_methods_agree") if isinstance(sc, dict) else None,
+        }
+        if detect_enabled and loaded:
+            coverage = "active"
+        elif detect_enabled and not loaded:
+            coverage = "configured_missing_file"
+        elif loaded and not detect_enabled:
+            coverage = "file_only"
+        else:
+            coverage = "off"
+        return {
+            "panel_folder": folder,
+            "baseline_file": path_used,
+            "baseline_loaded": loaded,
+            "baseline_detect_enabled": detect_enabled,
+            "baseline_coverage": coverage,
+            "baseline_thresholds": thresholds,
+        }
+
     catalog: dict[str, dict] = {}
     for item in collector_cfg.get("series") or []:
+
         if not isinstance(item, dict) or not item.get("enabled", True):
             continue
         sid = str(item.get("series_id") or "").strip()
@@ -790,6 +848,7 @@ def read_core_monitor_status() -> dict:
             "missed_slots": missed_slots,
             "rule_thresholds": rule_thresholds,
             "active_alert_count": len(alerts),
+            **_baseline_info_for(sid),
             "active_alerts": [{
                 "id": int(alert["id"]),
                 "direction": str(alert["direction"] or ""),
@@ -804,14 +863,21 @@ def read_core_monitor_status() -> dict:
         })
     order = {"critical": 0, "warning": 1, "unknown": 2, "waiting": 3, "healthy": 4}
     rows.sort(key=lambda row: (order.get(row["status"], 9), int(row.get("priority") or 100), row["series_id"]))
+    baseline_active = sum(1 for r in rows if r.get("baseline_coverage") == "active")
+    baseline_missing = sum(1 for r in rows if r.get("baseline_coverage") == "configured_missing_file")
+    baseline_off = sum(1 for r in rows if r.get("baseline_coverage") in {"off", "file_only"})
     summary = {
         "total": len(rows),
-        "healthy": counts["healthy"],
-        "warning": counts["warning"],
-        "critical": counts["critical"],
-        "waiting": counts["waiting"],
-        "unknown": counts["unknown"],
+        "healthy": counts.get("healthy", 0),
+        "warning": counts.get("warning", 0),
+        "critical": counts.get("critical", 0),
+        "waiting": counts.get("waiting", 0),
+        "unknown": counts.get("unknown", 0),
         "open_alerts": sum(len(active_alerts.get(sid) or []) for sid in catalog),
+        "baseline_active": baseline_active,
+        "baseline_configured_missing_file": baseline_missing,
+        "baseline_not_active": baseline_off,
+        "baseline_detect_global": baseline_detect_enabled,
     }
     return {
         "series": rows,
@@ -834,6 +900,13 @@ def read_core_monitor_status() -> dict:
             "never_seen_critical_after_seconds": never_critical,
             "point_change_high_pct": float(((ops_cfg.get("point_change") or {}).get("high_pct") or 20)),
             "point_change_low_pct": float(((ops_cfg.get("point_change") or {}).get("low_pct") or -20)),
+        },
+        "baseline": {
+            "root": str(baseline_root),
+            "detect_enabled": baseline_detect_enabled,
+            "panel_map_count": len(panel_map),
+            "active_series": baseline_active,
+            "missing_file_series": baseline_missing,
         },
         "generated_at_utc": now_iso,
     }

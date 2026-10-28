@@ -2340,3 +2340,29 @@ body { font-family: var(--font); font-size: 14px; }
   background: #fff;
   box-shadow: 0 10px 28px rgba(15,23,42,0.04);
 }
+
+
+/* Core monitor — multi-panel baseline coverage */
+.core-monitor-kpi.is-baseline strong { color: #2563eb; }
+.core-bl-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 10px;
+  color: #64748b;
+}
+.core-bl-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+.core-bl-pill.is-active { background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe; }
+.core-bl-pill.is-configured_missing_file { background: #fff7ed; color: #c2410c; border-color: #fed7aa; }
+.core-bl-pill.is-file_only { background: #f8fafc; color: #475569; }
+.core-bl-pill.is-off { background: #f1f5f9; color: #94a3b8; }

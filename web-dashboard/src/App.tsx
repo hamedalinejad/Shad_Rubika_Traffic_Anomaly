@@ -116,6 +116,17 @@ interface CoreMonitorSeries {
   expected_lag_seconds: number;
   interval_seconds: number;
   missed_slots?: number | null;
+  panel_folder?: string;
+  baseline_file?: string;
+  baseline_loaded?: boolean;
+  baseline_detect_enabled?: boolean;
+  baseline_coverage?: string;
+  baseline_thresholds?: {
+    high_pct?: number | null;
+    low_pct?: number | null;
+    z_threshold?: number | null;
+    min_methods_agree?: number | null;
+  };
   rule_thresholds?: {
     point_change?: Record<string, unknown>;
     missing_data?: Record<string, unknown>;
@@ -591,8 +602,19 @@ function App() {
   const warningCount = Math.max(eventWarning, coreWarningAlerts.length);
   const isConnected = health?.ok === true;
   const coreSummary = coreMonitor?.summary ?? {
-    total: 0, healthy: 0, warning: 0, critical: 0, waiting: 0, unknown: 0, open_alerts: 0,
+    total: 0,
+    healthy: 0,
+    warning: 0,
+    critical: 0,
+    waiting: 0,
+    unknown: 0,
+    open_alerts: 0,
+    baseline_active: 0,
+    baseline_configured_missing_file: 0,
+    baseline_not_active: 0,
+    baseline_detect_global: false,
   };
+
   const openCoreSorted = [...coreAlerts].sort((a, b) => {
     const sa = String(a.severity || "").toLowerCase() === "critical" ? 0 : 1;
     const sb = String(b.severity || "").toLowerCase() === "critical" ? 0 : 1;
@@ -865,7 +887,7 @@ function App() {
             <div className="card-head">
               <div>
                 <h2><ShieldAlert size={18} /> Core · all-series monitoring</h2>
-                <p>Baseline-independent operational rules for every enabled Collector panel and axis. Freshness is evaluated after subtracting the expected Grafana/Zabbix publication lag.</p>
+                <p>Operational rules (spike / missing) for every Collector axis, plus multi-panel baseline L1/L2/L3 where a baseline file is loaded and series detection is enabled in core.json.</p>
               </div>
               <span className="tag">{coreSummary.open_alerts} active</span>
             </div>
@@ -891,6 +913,17 @@ function App() {
                 <strong>{coreSummary.critical}</strong>
                 <small>Threshold escalated or no data</small>
               </article>
+              <article className="core-monitor-kpi is-baseline">
+                <span>BASELINE ACTIVE</span>
+                <strong>{coreSummary.baseline_active ?? 0}</strong>
+                <small>Series with file + detect on</small>
+              </article>
+              <article className={"core-monitor-kpi " + ((coreSummary.baseline_configured_missing_file ?? 0) > 0 ? "is-warning" : "")}>
+                <span>BASELINE MISSING FILE</span>
+                <strong>{coreSummary.baseline_configured_missing_file ?? 0}</strong>
+                <small>Enabled in config, no parquet yet</small>
+              </article>
+
             </div>
 
             <div className="core-monitor-policy">
@@ -1295,6 +1328,13 @@ function App() {
                         <div>
                           <strong>{series.panel_title || series.series_id}</strong>
                           <small>{series.axis_name || series.series_id}</small>
+                          <small className="core-bl-meta">
+                            BL: {series.baseline_coverage || "off"}
+                            {series.panel_folder ? ` · ${series.panel_folder}` : ""}
+                            {series.baseline_thresholds?.high_pct != null
+                              ? ` · L1 +${series.baseline_thresholds.high_pct}%/${series.baseline_thresholds.low_pct}%`
+                              : ""}
+                          </small>
                         </div>
                         <em>{coreStatusLabel(series.status)}</em>
                         <time>
