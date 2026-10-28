@@ -36,7 +36,17 @@ class CoreWorker:
     def __init__(self, cfg: dict[str, Any] | None = None):
         self.cfg = cfg or load_core_config()
         bus = self.cfg.get("bus") or {}
+        stores = self.cfg.get("stores") or {}
+        worker = self.cfg.get("worker") or {}
         bl = self.cfg.get("baseline") or {}
+
+        self.bus = BusConsumer(
+            resolve_path(str(bus.get("sqlite_path") or "data/bus/points.sqlite")),
+            table=str(bus.get("table") or "points"),
+        )
+        self.batch_size = max(1, int(worker.get("batch_size") or bus.get("batch_size") or 50))
+        self.poll_seconds = max(1.0, float(worker.get("poll_seconds") or 30))
+
         panel_map = bl.get("panel_map") if isinstance(bl.get("panel_map"), dict) else {}
         self.baseline = BaselineStore(
             bl.get("path"),
@@ -49,11 +59,12 @@ class CoreWorker:
             self.baseline.load()
         except Exception as exc:
             log.warning("baseline initial load: %s", exc)
+
         self.detections = DetectionStore(
-            resolve_path(stores.get("detections_sqlite", "data/core/detections.sqlite"))
+            resolve_path(str(stores.get("detections_sqlite") or "data/core/detections.sqlite"))
         )
         self.alerts = AlertStore(
-            resolve_path(stores.get("alerts_sqlite", "data/core/alerts.sqlite"))
+            resolve_path(str(stores.get("alerts_sqlite") or "data/core/alerts.sqlite"))
         )
         self.ops = OpsMonitor.from_core_config(self.cfg)
         try:
