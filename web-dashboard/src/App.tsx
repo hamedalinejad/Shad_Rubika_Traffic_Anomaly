@@ -247,6 +247,7 @@ const NAV_GROUPS: { label: string; items: { id: NavId; label: string; icon: type
     items: [
       { id: "logs", label: "Event log", icon: Bell },
       { id: "core", label: "Core monitoring", icon: ShieldAlert },
+      { id: "core-config", label: "Core config", icon: Settings2 },
     ],
   },
   {
