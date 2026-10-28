@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 
 from src.colors import title, dim, ok, warn, info
+from src.panel_context import PanelContext
 from src.utils import (
     DATA_RAW,
     DATA_HISTORICAL,
@@ -45,10 +46,10 @@ def _save_json_report(name: str, payload: dict) -> Path:
       - {name}.json
       - {name}_YYYYMMDD_HHMMSS.json
     """
-    DATA_REPORTS.mkdir(parents=True, exist_ok=True)
+    self.reports_dir.mkdir(parents=True, exist_ok=True)
     ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-    latest = DATA_REPORTS / f"{name}.json"
-    versioned = DATA_REPORTS / f"{name}_{ts}.json"
+    latest = self.reports_dir / "{name}.json"
+    versioned = self.reports_dir / "{name}_{ts}.json"
 
     body = dict(payload)
     body.setdefault(
@@ -85,11 +86,22 @@ class HistoricalDataPreparer:
     Professional pipeline for preparing historical traffic data.
     """
 
-    def __init__(self, series_id: str = SERIES_ID):
-        self.series_id = series_id
+    def __init__(self, series_id: str = SERIES_ID, panel: PanelContext | None = None):
+        self.panel = panel
+        self.series_id = panel.series_id if panel is not None else series_id
         self.df: Optional[pd.DataFrame] = None
         self.quality_report: dict = {}
         self.gaps: list[dict] = []
+        # Scoped paths (per-panel folders when panel is set)
+        if panel is not None:
+            panel.ensure_output_dirs()
+            self.raw_dir = panel.raw_dir
+            self.historical_dir = panel.historical_dir
+            self.reports_dir = panel.reports_dir
+        else:
+            self.raw_dir = DATA_RAW
+            self.historical_dir = DATA_HISTORICAL
+            self.reports_dir = DATA_REPORTS
 
     # ------------------------------------------------------------------
     # Stage 1: Load, Clean, Merge
@@ -98,10 +110,10 @@ class HistoricalDataPreparer:
         logger.info("Stage 1 | Loading and cleaning raw files...")
 
         if input_files is None:
-            input_files = sorted(DATA_RAW.glob("*.csv"))
+            input_files = sorted(self.raw_dir.glob("*.csv"))
 
         if not input_files:
-            raise FileNotFoundError(f"No CSV files found in {short_path(DATA_RAW)}")
+            raise FileNotFoundError(f"No CSV files found in {short_path(self.raw_dir)}")
 
         frames = []
         for file_path in input_files:
@@ -401,7 +413,7 @@ class HistoricalDataPreparer:
         return df
 
     def load_saved_historical(self) -> pd.DataFrame:
-        path = DATA_HISTORICAL / f"{self.series_id.lower()}_historical.parquet"
+        path = self.historical_dir / f"{self.series_id.lower()}_historical.parquet"
         if not path.exists():
             raise FileNotFoundError(
                 f"Historical file not found: {short_path(path)}\n"
@@ -555,7 +567,7 @@ class HistoricalDataPreparer:
         self.df = df
 
         # Save
-        DATA_HISTORICAL.mkdir(parents=True, exist_ok=True)
+        self.historical_dir.mkdir(parents=True, exist_ok=True)
         out_cols = [
             "series_id", "timestamp_ms", "value",
             "date", "time", "year", "month",
@@ -565,8 +577,8 @@ class HistoricalDataPreparer:
         # keep only existing
         out_cols = [c for c in out_cols if c in df.columns]
         out = df[out_cols].copy()
-        parquet_path = DATA_HISTORICAL / f"{self.series_id.lower()}_historical.parquet"
-        csv_path = DATA_HISTORICAL / f"{self.series_id.lower()}_historical.csv"
+        parquet_path = self.historical_dir / f"{self.series_id.lower()}_historical.parquet"
+        csv_path = self.historical_dir / f"{self.series_id.lower()}_historical.csv"
         out.to_parquet(parquet_path, index=False)
         out.to_csv(csv_path, index=False)
 
@@ -611,8 +623,8 @@ class HistoricalDataPreparer:
         if self.df is None or self.df.empty:
             raise RuntimeError("DataFrame is empty.")
 
-        DATA_HISTORICAL.mkdir(parents=True, exist_ok=True)
-        DATA_REPORTS.mkdir(parents=True, exist_ok=True)
+        self.historical_dir.mkdir(parents=True, exist_ok=True)
+        self.reports_dir.mkdir(parents=True, exist_ok=True)
 
         columns = [
             "series_id",
@@ -632,13 +644,13 @@ class HistoricalDataPreparer:
 
         df_final = self.df[columns].copy()
 
-        parquet_path = DATA_HISTORICAL / f"{self.series_id.lower()}_historical.parquet"
+        parquet_path = self.historical_dir / f"{self.series_id.lower()}_historical.parquet"
         df_final.to_parquet(parquet_path, index=False)
 
-        csv_path = DATA_HISTORICAL / f"{self.series_id.lower()}_historical.csv"
+        csv_path = self.historical_dir / f"{self.series_id.lower()}_historical.csv"
         df_final.to_csv(csv_path, index=False)
 
-        report_path = DATA_REPORTS / "historical_quality_report.json"
+        report_path = self.reports_dir / "historical_quality_report.json"
         # Make gaps serializable
         report_to_save = {k: v for k, v in self.quality_report.items()}
         with open(report_path, "w", encoding="utf-8") as f:
@@ -665,7 +677,7 @@ class HistoricalDataPreparer:
         """
         logger.info(f"Gap Filling | method={method}")
 
-        hist_path = DATA_HISTORICAL / f"{self.series_id.lower()}_historical.parquet"
+        hist_path = self.historical_dir / f"{self.series_id.lower()}_historical.parquet"
         if not hist_path.exists():
             raise FileNotFoundError(
                 f"Historical file not found: {short_path(hist_path)}\n"
@@ -749,7 +761,7 @@ class HistoricalDataPreparer:
 
         # Save
         result.to_parquet(hist_path, index=False)
-        csv_path = DATA_HISTORICAL / f"{self.series_id.lower()}_historical.csv"
+        csv_path = self.historical_dir / f"{self.series_id.lower()}_historical.csv"
         result.to_csv(csv_path, index=False)
 
         filled = len(result) - original_count

@@ -25,6 +25,7 @@ from typing import Any, Optional
 import numpy as np
 import pandas as pd
 
+from src.panel_context import PanelContext
 from src.utils import (
     DATA_BASELINE,
     DATA_HISTORICAL,
@@ -32,6 +33,7 @@ from src.utils import (
     ROOT_DIR,
     SERIES_ID,
     setup_logger,
+    short_path,
 )
 from src.colors import info, ok, warn, title, dim
 
@@ -108,13 +110,24 @@ class BaselineBuilder:
         series_id: str = SERIES_ID,
         window_days: Optional[int] = DEFAULT_WINDOW_DAYS,
         min_samples: int = MIN_SAMPLES_READY,
+        panel: PanelContext | None = None,
     ):
-        self.series_id = series_id
+        self.panel = panel
+        self.series_id = panel.series_id if panel is not None else series_id
         self.window_days = window_days
         self.min_samples = min_samples
         self.df: Optional[pd.DataFrame] = None
         self.baseline: Optional[pd.DataFrame] = None
         self.meta: dict[str, Any] = {}
+        if panel is not None:
+            panel.ensure_output_dirs()
+            self.historical_dir = panel.historical_dir
+            self.baseline_dir = panel.baseline_dir
+            self.reports_dir = panel.reports_dir
+        else:
+            self.historical_dir = DATA_HISTORICAL
+            self.baseline_dir = DATA_BASELINE
+            self.reports_dir = DATA_REPORTS
 
     @staticmethod
     def _step(num: int, total: int, msg: str) -> None:
@@ -126,7 +139,7 @@ class BaselineBuilder:
 
     # ------------------------------------------------------------------
     def load_historical(self) -> pd.DataFrame:
-        path = DATA_HISTORICAL / f"{self.series_id.lower()}_historical.parquet"
+        path = self.historical_dir / f"{self.series_id.lower()}_historical.parquet"
         if not path.exists():
             raise FileNotFoundError(
                 f"Historical file not found: {short_path(path)}\n"
@@ -351,13 +364,13 @@ class BaselineBuilder:
         if self.baseline is None:
             raise RuntimeError("Baseline not computed.")
 
-        DATA_BASELINE.mkdir(parents=True, exist_ok=True)
-        DATA_REPORTS.mkdir(parents=True, exist_ok=True)
+        self.baseline_dir.mkdir(parents=True, exist_ok=True)
+        self.reports_dir.mkdir(parents=True, exist_ok=True)
 
         version = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        parquet_path = DATA_BASELINE / "baseline_current.parquet"
-        csv_path = DATA_BASELINE / "baseline_current.csv"
-        report_path = DATA_REPORTS / "baseline_report.json"
+        parquet_path = self.baseline_dir / "baseline_current.parquet"
+        csv_path = self.baseline_dir / "baseline_current.csv"
+        report_path = self.reports_dir / "baseline_report.json"
 
         # Single active baseline only (no duplicate versioned parquet)
         self.baseline.to_parquet(parquet_path, index=False)

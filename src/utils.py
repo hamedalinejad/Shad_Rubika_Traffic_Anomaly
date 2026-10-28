@@ -70,3 +70,11 @@ def setup_logger(name: str = "anomaly") -> logging.Logger:
         logger.addHandler(fh)
 
     return logger
+
+def short_path(path: Path | str) -> str:
+    """Path relative to project root when possible."""
+    p = Path(path)
+    try:
+        return str(p.resolve().relative_to(ROOT_DIR.resolve()))
+    except Exception:
+        return str(p)

@@ -18,6 +18,7 @@ from src.baseline import BaselineBuilder
 from src.baseline_smooth import SmoothBaselineBuilder
 from src.detect import QuickDetector, SmoothQuickDetector, NeighborhoodQuickDetector
 from src.utils import setup_logger, DATA_RAW
+from src.panel_context import prompt_panel_context
 from src.config import DEFAULT_WINDOW_DAYS
 from src import cli_ui as ui
 from src.colors import C
@@ -50,14 +51,19 @@ def menu() -> str:
 
 def run_prepare_historical() -> None:
     ui.header("[1] Prepare Historical Data")
-    ui.dim("Raw folder: data/raw/")
-    csv_files = list(DATA_RAW.glob("*.csv"))
+    panel = prompt_panel_context(require_raw=True)
+    if panel is None:
+        return
+    ui.dim(f"Panel     : {panel.panel_key}")
+    ui.dim(f"Series ID : {panel.series_id}")
+    ui.dim(f"Raw folder: {panel.raw_dir}")
+    csv_files = list(panel.raw_dir.glob("*.csv"))
     if not csv_files:
-        ui.err("No CSV files found in data/raw/")
+        ui.err(f"No CSV files found in {panel.raw_dir}")
         return
     ui.ok(f"Found {len(csv_files)} CSV file(s). Starting...")
     try:
-        output = HistoricalDataPreparer().run_full_pipeline()
+        output = HistoricalDataPreparer(panel=panel).run_full_pipeline()
         ui.ok("Preparation completed.")
         ui.dim(f"Output: {output.name}")
     except Exception as e:
@@ -67,8 +73,12 @@ def run_prepare_historical() -> None:
 
 def run_detect_time_gaps() -> None:
     ui.header("[2] Detect Time Issues & Gaps")
+    panel = prompt_panel_context(require_raw=False)
+    if panel is None:
+        return
+    ui.dim(f"Panel: {panel.panel_key}")
     try:
-        HistoricalDataPreparer().analyze_time_and_gaps()
+        HistoricalDataPreparer(panel=panel).analyze_time_and_gaps()
     except Exception as e:
         logger.exception("Error during time/gap analysis")
         ui.err(str(e))
@@ -76,26 +86,38 @@ def run_detect_time_gaps() -> None:
 
 def run_fix_time() -> None:
     ui.header("[3] Fix Time Anomalies")
+    panel = prompt_panel_context(require_raw=False)
+    if panel is None:
+        return
+    ui.dim(f"Panel: {panel.panel_key}")
     try:
-        HistoricalDataPreparer().fix_time_anomalies()
+        HistoricalDataPreparer(panel=panel).fix_time_anomalies()
     except Exception as e:
-        logger.exception("Error during time fix")
+        logger.exception("Error during time anomaly fix")
         ui.err(str(e))
 
 
 def run_fill_gaps() -> None:
     ui.header("[4] Fill Missing Gaps")
+    panel = prompt_panel_context(require_raw=False)
+    if panel is None:
+        return
+    ui.dim(f"Panel: {panel.panel_key}")
     try:
-        HistoricalDataPreparer().fill_gaps(method="linear")
+        HistoricalDataPreparer(panel=panel).fill_gaps(method="linear")
     except Exception as e:
-        logger.exception("Error during gap filling")
+        logger.exception("Error during gap fill")
         ui.err(str(e))
 
 
 def run_validate_historical() -> None:
     ui.header("[5] Validate Historical (pre-baseline)")
+    panel = prompt_panel_context(require_raw=False)
+    if panel is None:
+        return
+    ui.dim(f"Panel: {panel.panel_key}")
     try:
-        HistoricalDataPreparer().validate_for_baseline()
+        HistoricalDataPreparer(panel=panel).validate_for_baseline()
     except Exception as e:
         logger.exception("Error during historical validation")
         ui.err(str(e))
@@ -103,10 +125,17 @@ def run_validate_historical() -> None:
 
 def run_build_baseline() -> None:
     ui.header("[6] Build Baseline (production)")
+    panel = prompt_panel_context(require_raw=False)
+    if panel is None:
+        return
+    ui.dim(f"Panel     : {panel.panel_key}")
+    ui.dim(f"Series ID : {panel.series_id}")
+    ui.dim(f"History   : {panel.historical_dir}")
+    ui.dim(f"Baseline  : {panel.baseline_dir}")
     ui.dim("Single table | weekday + slot | all stats as columns")
     ui.dim(f"Default window: {DEFAULT_WINDOW_DAYS} days")
     try:
-        BaselineBuilder().run(interactive_window=True)
+        BaselineBuilder(panel=panel).run(interactive_window=True)
     except Exception as e:
         logger.exception("Error during baseline build")
         ui.err(str(e))
@@ -141,8 +170,19 @@ def run_quick_test_neighbors() -> None:
 def run_lab_smooth_build() -> None:
     ui.header("[9] LAB — Build smooth-5 baseline")
     ui.warn("Lab only — not production path")
+    panel = prompt_panel_context(require_raw=False)
+    if panel is None:
+        return
+    ui.dim(f"Panel: {panel.panel_key}")
     try:
-        SmoothBaselineBuilder(window=5).run(interactive_window=True)
+        SmoothBaselineBuilder(window=5, panel=panel).run(interactive_window=True)
+    except TypeError:
+        # Older constructor without panel kw
+        try:
+            SmoothBaselineBuilder(window=5).run(interactive_window=True)
+        except Exception as e:
+            logger.exception("Error during smooth baseline build")
+            ui.err(str(e))
     except Exception as e:
         logger.exception("Error during smooth baseline build")
         ui.err(str(e))
