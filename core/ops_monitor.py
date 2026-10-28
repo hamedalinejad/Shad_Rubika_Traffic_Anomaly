@@ -277,19 +277,60 @@ class OpsMonitor:
             if severity:
                 current_high = _finite_float(change_cfg.get("high_pct", 20.0), 20.0)
                 current_low = _finite_float(change_cfg.get("low_pct", -20.0), -20.0)
-                pct_text = f"{pct:+.1f}%" if pct is not None else ("zero → non-zero" if zero_transition else "undefined")
                 label = metadata["panel_title"]
                 axis = f" / {metadata['axis_name']}" if metadata.get("axis_name") else ""
+                if zero_transition:
+                    why = (
+                        f"zero→non-zero jump (value={current:,.0f})"
+                        if direction == "SPIKE_UP"
+                        else f"collapsed to ~0 (was {float(previous_value):,.0f})"
+                    )
+                    thr_text = f"threshold band +{current_high:g}% / {current_low:g}%"
+                    over_text = "zero-transition rule"
+                else:
+                    pct_val = float(pct) if pct is not None else 0.0
+                    thr = current_high if direction == "SPIKE_UP" else current_low
+                    # How far past the threshold (percentage points)
+                    if direction == "SPIKE_UP":
+                        over_by = pct_val - current_high
+                        thr_text = f"threshold +{current_high:g}%"
+                        over_text = f"{over_by:+.1f}pp over threshold"
+                    else:
+                        over_by = pct_val - current_low  # more negative = farther
+                        thr_text = f"threshold {current_low:g}%"
+                        over_text = f"{over_by:+.1f}pp vs threshold"
+                    why = (
+                        f"{pct_val:+.1f}% vs previous point "
+                        f"({float(previous_value):,.0f} → {current:,.0f}); "
+                        f"{thr_text}; {over_text}"
+                    )
+                title = (
+                    f"{label}{axis}: {direction.replace('_', ' ')} — {why} "
+                    f"[hits {st.change_streak}/{critical_hits}, severity={severity}]"
+                )
                 actions.append({
                     "action": "open",
                     "direction": direction,
                     "series_id": series_id,
                     "severity": severity,
-                    "title": f"{label}{axis}: {direction.replace('_', ' ').lower()} {pct_text} (hit {st.change_streak})",
+                    "title": title,
                     "detail": {
                         "rule": "point_change",
                         "reason": "zero_transition" if zero_transition else "consecutive_point_change",
+                        "explanation": why,
                         "percent_change": round(pct, 3) if pct is not None else None,
+                        "threshold_high_pct": current_high,
+                        "threshold_low_pct": current_low,
+                        "threshold_applied_pct": current_high if direction == "SPIKE_UP" else current_low,
+                        "over_threshold_pp": (
+                            None if zero_transition or pct is None
+                            else round(
+                                (float(pct) - current_high) if direction == "SPIKE_UP"
+                                else (float(pct) - current_low),
+                                3,
+                            )
+                        ),
+                        "critical_pct": critical_pct,
                         "delta": round(current - float(previous_value), 6) if previous_value is not None else None,
                         "previous_value": float(previous_value) if previous_value is not None else None,
                         "value": current,
@@ -453,7 +494,11 @@ class OpsMonitor:
             if elapsed_seconds < warn_seconds:
                 return []
             severity = "critical" if elapsed_seconds >= critical_seconds else "warning"
-            title = f"{metadata['panel_title']}: no data has ever been received"
+            title = (
+                f"{metadata['panel_title']}: NEVER SEEN — no point stored since monitor start "
+                f"({elapsed_seconds/60.0:.1f} min elapsed; warn≥{warn_seconds/60.0:.1f}m critical≥{critical_seconds/60.0:.1f}m; "
+                f"expected_lag={expected_lag:.0f}s)"
+            )
             detail = {
                 "rule": "missing_data",
                 "reason": "never_seen",
@@ -495,12 +540,18 @@ class OpsMonitor:
         severity = "critical" if missed >= critical_after else "warning"
         last_value = st.last_value
         title = (
-            f"{metadata['panel_title']}: no fresh data for {effective_age_ms / 60000.0:.1f} min"
-            f" ({int(missed)} missed slot(s))"
+            f"{metadata['panel_title']}: MISSING — effective lag {effective_age_ms / 60000.0:.1f} min "
+            f"({int(missed)} missed slot(s); warn≥{warn_after} critical≥{critical_after}; "
+            f"raw_age={raw_age_ms/1000.0:.0f}s expected_lag={expected_lag:.0f}s interval={interval:.0f}s)"
         )
         detail = {
             "rule": "missing_data",
             "reason": "source_point_overdue",
+            "explanation": (
+                f"No new point after lag budget. effective_age={effective_age_ms/1000.0:.1f}s "
+                f"(raw={raw_age_ms/1000.0:.1f}s − expected_lag={expected_lag:.0f}s). "
+                f"missed_slots={int(missed)} vs warn={warn_after}/critical={critical_after}."
+            ),
             "never_seen": False,
             "missed_slots": int(missed),
             "raw_age_seconds": round(raw_age_ms / 1000.0, 1),
