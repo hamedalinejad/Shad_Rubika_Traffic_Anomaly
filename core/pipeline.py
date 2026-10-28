@@ -29,6 +29,8 @@ def process_point(
     if ref is None:
         detail = {
             "error": "baseline_missing_slot",
+            "rule": "baseline_detect",
+            "series_id": series_id,
             "features": feat,
         }
         detections.save(
@@ -83,15 +85,23 @@ def process_point(
             "agree": decision["agree"],
             "baseline_status": status_bl or "READY",
             "detail": {
+                "rule": "baseline_detect",
+                "series_id": series_id,
                 "features": feat,
                 "decision": decision,
                 "median": ref.get("median"),
                 "mad": ref.get("mad"),
+                "p10": ref.get("p10"),
+                "p90": ref.get("p90"),
+                "baseline_count": ref.get("count"),
             },
         }
     )
 
     alert_action = None
+    # Baseline alert directions are isolated from ops directions
+    # (SPIKE_UP / SPIKE_DOWN / MISSING) via fingerprint series_id:direction.
+    baseline_directions = ("HIGH", "LOW", "MIXED")
     if decision.get("should_alert"):
         direction = "HIGH" if "HIGH" in decision["label"] else "LOW"
         if "MIXED" in decision["label"]:
@@ -100,20 +110,35 @@ def process_point(
             series_id=series_id,
             direction=direction,
             severity=decision["severity"],
-            title=f"{series_id} {decision['label']}",
+            title=f"{series_id} baseline {decision['label']}",
             detail={
+                "rule": "baseline_detect",
+                "source": "baseline",
+                "series_id": series_id,
                 "timestamp_ms": ts,
                 "value": value,
                 "agree": decision["agree"],
                 "flags": decision["flags"],
+                "label": decision["label"],
+                "severity": decision["severity"],
                 "datetime_iran": feat["datetime_iran"],
+                "weekday_index": feat["weekday_index"],
+                "slot_index": feat["slot_index"],
+                "median": ref.get("median"),
+                "mad": ref.get("mad"),
+                "p10": ref.get("p10"),
+                "p90": ref.get("p90"),
+                "baseline_status": status_bl or "READY",
+                "baseline_count": ref.get("count"),
             },
         )
     else:
-        # clear open alerts for this series when back to normal
+        # Only clear *baseline* HIGH/LOW/MIXED — never wipe ops SPIKE/MISSING alerts.
         if decision["label"] == "NORMAL":
-            n = alerts.resolve_if_open(series_id)
-            alert_action = f"resolved:{n}" if n else "none"
+            resolved = 0
+            for direction in baseline_directions:
+                resolved += int(alerts.resolve_if_open(series_id, direction) or 0)
+            alert_action = f"resolved:{resolved}" if resolved else "none"
 
     return {
         "label": decision["label"],
