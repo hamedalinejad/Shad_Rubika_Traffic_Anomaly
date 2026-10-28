@@ -147,6 +147,17 @@ interface CoreMonitorStatusResponse {
     waiting: number;
     unknown: number;
     open_alerts: number;
+    baseline_active?: number;
+    baseline_configured_missing_file?: number;
+    baseline_not_active?: number;
+    baseline_detect_global?: boolean;
+  };
+  baseline?: {
+    root?: string;
+    detect_enabled?: boolean;
+    panel_map_count?: number;
+    active_series?: number;
+    missing_file_series?: number;
   };
   thresholds?: Record<string, number>;
   source?: {

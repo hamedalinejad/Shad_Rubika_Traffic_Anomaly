@@ -23,7 +23,7 @@ export default function SimpleLineChart({
   height = 320,
   valueFormatter = (v) => String(v),
   stroke = "#2563eb",
-  fill = "rgba(37,99,235,0.14)",
+  fill: _fill = "rgba(37,99,235,0.14)",
 }: Props) {
   const model = useMemo(() => {
     const pts = (data || []).filter((d) => Number.isFinite(Number(d.value)));
