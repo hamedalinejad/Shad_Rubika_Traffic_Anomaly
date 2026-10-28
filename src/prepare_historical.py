@@ -40,16 +40,17 @@ def short_path(path: Path) -> str:
         return str(path)
 
 
-def _save_json_report(name: str, payload: dict) -> Path:
+def _save_json_report(name: str, payload: dict, reports_dir: Path | None = None) -> Path:
     """
-    Write JSON report under data/reports/:
+    Write JSON report under reports_dir (default: data/reports/):
       - {name}.json
       - {name}_YYYYMMDD_HHMMSS.json
     """
-    self.reports_dir.mkdir(parents=True, exist_ok=True)
+    out_dir = reports_dir if reports_dir is not None else DATA_REPORTS
+    out_dir.mkdir(parents=True, exist_ok=True)
     ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-    latest = self.reports_dir / "{name}.json"
-    versioned = self.reports_dir / "{name}_{ts}.json"
+    latest = out_dir / f"{name}.json"
+    versioned = out_dir / f"{name}_{ts}.json"
 
     body = dict(payload)
     body.setdefault(
@@ -524,7 +525,7 @@ class HistoricalDataPreparer:
             "gaps": self.gaps,
             "off_grid_samples": samples,
         }
-        report_path = _save_json_report("time_issues_and_gaps_report", report)
+        report_path = _save_json_report("time_issues_and_gaps_report", report, reports_dir=self.reports_dir)
 
         print("=" * 65)
         print(f"  Report: {short_path(report_path)}")
@@ -595,7 +596,7 @@ class HistoricalDataPreparer:
                 "csv": short_path(csv_path),
             },
         }
-        report_path = _save_json_report("fix_time_anomalies_report", report)
+        report_path = _save_json_report("fix_time_anomalies_report", report, reports_dir=self.reports_dir)
 
         print(f"  Grid phase           : {phase} ms")
         print(f"  Timestamps adjusted  : {changed:,}")
@@ -715,7 +716,7 @@ class HistoricalDataPreparer:
                 "missing_before": 0,
                 "message": "No missing points found",
             }
-            report_path = _save_json_report("fill_gaps_report", report)
+            report_path = _save_json_report("fill_gaps_report", report, reports_dir=self.reports_dir)
             print()
             print("  No missing points found. Nothing to fill.")
             print(f"  Report: {short_path(report_path)}")
@@ -779,7 +780,7 @@ class HistoricalDataPreparer:
                 "csv": short_path(csv_path),
             },
         }
-        report_path = _save_json_report("fill_gaps_report", report)
+        report_path = _save_json_report("fill_gaps_report", report, reports_dir=self.reports_dir)
 
         print()
         print("=" * 65)
@@ -955,7 +956,7 @@ class HistoricalDataPreparer:
             "grid_phase_ms": int(phase),
             "off_grid_count": off_grid,
         }
-        report_path = _save_json_report("validate_historical_report", report)
+        report_path = _save_json_report("validate_historical_report", report, reports_dir=self.reports_dir)
         print(f"  Report: {short_path(report_path)}")
 
         logger.info(f"Validate historical status={status} report={short_path(report_path)}")
