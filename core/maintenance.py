@@ -22,13 +22,30 @@ from core.config import load_core_config, resolve_path
 
 def _m_cfg(cfg: dict[str, Any]) -> dict[str, Any]:
     root = cfg.get("maintenance") if isinstance(cfg.get("maintenance"), dict) else {}
+    interval_hours = int(root.get("interval_hours") or 24)
     return {
         "enabled": bool(root.get("enabled", True)),
+        "auto_run": bool(root.get("auto_run", False)),
+        "interval_hours": max(1, interval_hours),
+        "state_path": str(root.get("state_path") or "data/core/maintenance_state.json"),
         "notify_log_keep_days": int(root.get("notify_log_keep_days") or 30),
         "feedback_keep_days": int(root.get("feedback_keep_days") or 0),
         "shadow_keep_days": int(root.get("shadow_keep_days") or 30),
         "detections_keep_days": int(root.get("detections_keep_days") or 0),
     }
+
+
+def maintenance_due(last_run_utc: str | None, now: datetime, interval_hours: int) -> bool:
+    """Return whether the configured maintenance interval has elapsed."""
+    if not last_run_utc:
+        return True
+    try:
+        previous = datetime.fromisoformat(str(last_run_utc).replace("Z", "+00:00"))
+        if previous.tzinfo is None:
+            previous = previous.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return True
+    return (now - previous.astimezone(timezone.utc)).total_seconds() >= max(1, int(interval_hours)) * 3600
 
 
 def _purge_sqlite(
