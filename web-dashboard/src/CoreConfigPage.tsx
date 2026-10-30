@@ -244,7 +244,10 @@ export default function CoreConfigPage() {
   }, [applyConfig]);
 
   useEffect(() => {
-    void load();
+    const request = window.setTimeout(() => {
+      void load();
+    }, 0);
+    return () => window.clearTimeout(request);
   }, [load]);
 
   const seriesIds = useMemo(() => {
