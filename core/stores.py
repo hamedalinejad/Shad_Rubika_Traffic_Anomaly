@@ -11,6 +11,7 @@ class DetectionStore:
     def __init__(self, db_path: Path):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._latest_timestamp_cache: dict[str, int | None] = {}
         self._init()
 
     def _connect(self) -> sqlite3.Connection:
@@ -75,6 +76,11 @@ class DetectionStore:
                     ),
                 )
                 conn.commit()
+                series_id = str(row["series_id"])
+                timestamp_ms = int(row["timestamp_ms"])
+                cached = self._latest_timestamp_cache.get(series_id)
+                if cached is None or timestamp_ms > cached:
+                    self._latest_timestamp_cache[series_id] = timestamp_ms
                 return True
             except sqlite3.IntegrityError:
                 return False
@@ -86,6 +92,20 @@ class DetectionStore:
                 (int(limit),),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def latest_timestamp(self, series_id: str) -> int | None:
+        """Return the latest persisted timestamp, caching indexed lookups per series."""
+        sid = str(series_id)
+        if sid in self._latest_timestamp_cache:
+            return self._latest_timestamp_cache[sid]
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT MAX(timestamp_ms) AS timestamp_ms FROM detections WHERE series_id = ?",
+                (sid,),
+            ).fetchone()
+        latest = int(row["timestamp_ms"]) if row and row["timestamp_ms"] is not None else None
+        self._latest_timestamp_cache[sid] = latest
+        return latest
 
 
 class AlertStore:
@@ -673,6 +693,45 @@ class AlertStore:
                 "updated_at_utc": str(row["updated_at_utc"] or ""),
             })
         return out
+
+    def iter_open_alerts(self, batch_size: int = 1000):
+        """Yield every OPEN alert in bounded memory for durable report exports."""
+        batch_size = max(1, min(int(batch_size), 10000))
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "SELECT * FROM alerts WHERE status = 'OPEN' AND upper(series_id) NOT LIKE '%WAF_POLICY%' ORDER BY id ASC"
+            )
+            while True:
+                rows = cursor.fetchmany(batch_size)
+                if not rows:
+                    break
+                for row in rows:
+                    yield dict(row)
+
+    def alert_counts(self) -> dict[str, int]:
+        """Aggregate exact open-alert counts without materializing alert detail JSON."""
+        counts = {"open": 0, "critical": 0, "warning": 0, "critical_signals": 0}
+        signal_directions = {"SPIKE_UP", "SPIKE_DOWN", "MISSING"}
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT severity, direction, COUNT(*) AS count
+                FROM alerts
+                WHERE status = 'OPEN'
+                  AND upper(series_id) NOT LIKE '%WAF_POLICY%'
+                GROUP BY severity, direction
+                """
+            ).fetchall()
+        for row in rows:
+            severity = str(row["severity"] or "").lower()
+            direction = str(row["direction"] or "").upper()
+            count = int(row["count"] or 0)
+            counts["open"] += count
+            if severity in ("critical", "warning"):
+                counts[severity] += count
+            if severity == "critical" or direction in signal_directions:
+                counts["critical_signals"] += count
+        return counts
 
     def alert_history(self, limit: int = 100, *, series_id: str | None = None) -> list[dict[str, Any]]:
         with self._connect() as conn:
