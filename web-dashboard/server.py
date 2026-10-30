@@ -33,6 +33,7 @@ if str(WEB_DIR) not in sys.path:
     sys.path.insert(0, str(WEB_DIR))
 
 from dashboard_api.security import is_loopback_host as _is_loopback_host
+from dashboard_api.security import validate_remote_security as _validate_remote_security
 from dashboard_api.validation import IDENTIFIER_RE
 
 HOST = os.environ.get("DASHBOARD_HOST", "127.0.0.1")
@@ -314,11 +315,10 @@ class DashboardHandler(SimpleHTTPRequestHandler):
 
 
 def main() -> None:
-    if not _is_loopback_host(HOST) and not API_TOKEN:
-        raise SystemExit(
-            "Refusing non-loopback bind without DASHBOARD_API_TOKEN. "
-            "Set a strong token before exposing the dashboard beyond localhost."
-        )
+    try:
+        _validate_remote_security(HOST, API_TOKEN, ALLOWED_ORIGINS)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     if not DIST_DIR.is_dir():
         raise SystemExit(f"React dist directory not found: {DIST_DIR}")
     if not (DIST_DIR / "index.html").is_file():
