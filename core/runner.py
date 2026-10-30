@@ -112,6 +112,8 @@ def _print_stats_line(stats: dict, *, prefix: str = "") -> str:
         f"crit={stats.get('open_critical', 0)} "
         f"warn={stats.get('open_warning', 0)} "
         f"series={stats.get('monitored_series', 0)} "
+        f"retry={stats.get('retrying_points', 0)} "
+        f"quarantine={stats.get('quarantined_points', 0)} "
         f"err={stats.get('errors', 0)}"
     )
 
