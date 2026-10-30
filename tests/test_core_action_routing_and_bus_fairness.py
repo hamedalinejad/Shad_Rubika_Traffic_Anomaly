@@ -294,12 +294,13 @@ def test_regression_comparison_uses_captured_snapshot_points(tmp_path, monkeypat
         "baseline_samples": [],
         "input_points": snapshot_rows,
         "input_source": "live_bus",
+        "initial_ops_state": {"SERIES_A": {"last_timestamp_ms": 900, "last_value": 100.0}},
         "tables": ["points"],
     }
     calls = []
 
-    def fake_replay(cfg, *, series_id=None, limit=200, points_override=None):
-        calls.append(points_override)
+    def fake_replay(cfg, *, series_id=None, limit=200, points_override=None, state_override=None):
+        calls.append((points_override, state_override))
         return {
             **replay_report,
             "input_points": list(points_override) if points_override is not None else snapshot_rows,
@@ -318,8 +319,8 @@ def test_regression_comparison_uses_captured_snapshot_points(tmp_path, monkeypat
     regression.take_snapshot(cfg, tag="immutable", limit=10)
     result = regression.compare_to_snapshot(cfg, tag="immutable")
 
-    assert calls[0] is None
-    assert calls[1] == snapshot_rows
+    assert calls[0] == (None, None)
+    assert calls[1] == (snapshot_rows, replay_report["initial_ops_state"])
     assert result["comparison_input_source"] == "snapshot"
     assert result["gold_ops_actions"] == result["current_ops_actions"] == 1
 
@@ -538,3 +539,97 @@ def test_alert_store_persists_engine_state_checkpoints_atomically(tmp_path):
     assert store.load_engine_state("drift")["S"]["streak"] == 4
     assert store.load_engine_state("drift")["S"]["last_timestamp_ms"] == 123
     assert store.load_engine_state("multi_window")["history"]["S|SPIKE_UP"] == [True, False]
+
+
+
+def test_replay_advances_ops_state_sequentially_and_uses_real_on_point_signature(tmp_path, monkeypatch):
+    import core.replay as replay
+
+    monkeypatch.setattr(
+        replay,
+        "build_series_catalog",
+        lambda cfg: {"SERIES_A": {"series_id": "SERIES_A", "interval_seconds": 120}},
+    )
+    cfg = {
+        "bus": {"sqlite_path": str(tmp_path / "missing-points.sqlite"), "table": "points"},
+        "stores": {"alerts_sqlite": str(tmp_path / "alerts.sqlite")},
+        "time": {"slot_minutes": 2},
+        "ops_monitor": {
+            "enabled": True,
+            "point_change": {
+                "enabled": True,
+                "high_pct": 20,
+                "low_pct": -20,
+                "warn_after_hits": 1,
+                "critical_after_hits": 2,
+                "resolve_after_hits": 2,
+            },
+        },
+        "baseline": {
+            "path": str(tmp_path / "missing-baseline.parquet"),
+            "csv_fallback": str(tmp_path / "missing-baseline.csv"),
+            "root": str(tmp_path / "baseline"),
+            "auto_discover": False,
+        },
+    }
+    rows = [
+        {"id": 1, "series_id": "SERIES_A", "timestamp_ms": 1_000, "value": 100.0},
+        {"id": 2, "series_id": "SERIES_A", "timestamp_ms": 121_000, "value": 125.0},
+        {"id": 3, "series_id": "SERIES_A", "timestamp_ms": 241_000, "value": 155.0},
+    ]
+
+    report = replay.replay_recent(cfg, points_override=rows, state_override={})
+    samples = report["ops_action_samples"]
+
+    assert report["points_scanned"] == 3
+    assert "ops_error" not in report["by_series"]["SERIES_A"]
+    assert [sample["severity"] for sample in samples] == ["warning", "critical"]
+    assert report["initial_ops_state"] == {}
+    assert report["input_source"] == "provided_snapshot"
+
+
+def test_feedback_migration_preserves_existing_idempotency_keys_when_rebuilding(tmp_path):
+    from core.feedback import FeedbackStore
+
+    db = tmp_path / "feedback-with-key.sqlite"
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            """
+            CREATE TABLE alert_feedback (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                alert_id INTEGER,
+                fingerprint TEXT,
+                series_id TEXT NOT NULL,
+                direction TEXT,
+                severity TEXT,
+                label TEXT NOT NULL,
+                note TEXT,
+                source TEXT DEFAULT 'cli',
+                operator TEXT,
+                alert_title TEXT,
+                alert_detail_json TEXT,
+                created_at_utc TEXT NOT NULL,
+                idempotency_key TEXT,
+                UNIQUE(alert_id, label, created_at_utc)
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO alert_feedback(
+                id, alert_id, series_id, label, created_at_utc, idempotency_key
+            ) VALUES (11, 9, 'S', 'false_positive', '2026-01-01T00:00:00Z', 'persist-this-key')
+            """
+        )
+
+    store = FeedbackStore(db)
+    with store._connect() as conn:
+        row = conn.execute(
+            "SELECT id, idempotency_key FROM alert_feedback WHERE id = 11"
+        ).fetchone()
+    assert row["idempotency_key"] == "persist-this-key"
+    retry_id = store.record(
+        series_id="S", label="false_positive", alert_id=9,
+        idempotency_key="persist-this-key",
+    )
+    assert retry_id == 11
