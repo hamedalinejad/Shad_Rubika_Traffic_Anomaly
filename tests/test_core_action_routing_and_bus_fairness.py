@@ -322,3 +322,24 @@ def test_regression_comparison_uses_captured_snapshot_points(tmp_path, monkeypat
     assert calls[1] == snapshot_rows
     assert result["comparison_input_source"] == "snapshot"
     assert result["gold_ops_actions"] == result["current_ops_actions"] == 1
+
+
+def test_json_log_formatter_emits_utc_json_and_extra_context():
+    import json
+    import logging
+    from core.logging_util import JsonLogFormatter
+
+    record = logging.LogRecord(
+        "core.worker", logging.WARNING, "worker.py", 12,
+        "processing failed for %s", ("SERIES_A",), None,
+    )
+    record.series_id = "SERIES_A"
+    record.batch_id = "batch-42"
+    payload = json.loads(JsonLogFormatter().format(record))
+
+    assert payload["level"] == "WARNING"
+    assert payload["logger"] == "core.worker"
+    assert payload["message"] == "processing failed for SERIES_A"
+    assert payload["series_id"] == "SERIES_A"
+    assert payload["batch_id"] == "batch-42"
+    assert payload["timestamp_utc"].endswith("Z")
