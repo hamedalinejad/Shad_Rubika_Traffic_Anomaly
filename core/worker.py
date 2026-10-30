@@ -276,6 +276,7 @@ class CoreWorker:
                             result = process_point(
                                 point, sc, self.baseline, self.detections, self.alerts,
                                 bl_state=bl_state, multi_window=self.multi_window,
+                                core_cfg=self.cfg,
                             )
                             if isinstance(result.get("bl_state"), dict):
                                 self._bl_states[sid] = result["bl_state"]
