@@ -393,3 +393,56 @@ def test_scheduled_maintenance_is_opt_in_by_default(tmp_path, monkeypatch):
 
     result = worker.run_scheduled_maintenance()
     assert result == {"ran": False, "reason": "automatic maintenance disabled"}
+
+
+def test_feedback_tune_widens_and_tightens_negative_low_threshold_correctly(monkeypatch):
+    import core.feedback_tune as tune
+
+    class FakeFeedback:
+        def __init__(self, labels):
+            self.labels = labels
+
+        def list_recent(self, limit):
+            return [
+                {"series_id": "S", "label": label}
+                for label in self.labels
+            ]
+
+    common = {
+        "feedback_tune": {
+            "enabled": True,
+            "min_labels": 5,
+            "fp_rate_widen": 0.4,
+            "fp_rate_tighten": 0.1,
+            "tp_rate_tighten_min": 0.7,
+            "widen_factor": 1.25,
+            "tighten_factor": 0.9,
+            "min_low_pct": -80,
+            "max_low_pct": -10,
+        },
+        "ops_monitor": {
+            "point_change": {
+                "high_pct": 20,
+                "low_pct": -20,
+                "critical_pct": 30,
+                "warn_after_hits": 1,
+                "critical_after_hits": 2,
+            }
+        },
+    }
+
+    monkeypatch.setattr(tune, "open_feedback_store", lambda cfg: FakeFeedback(
+        ["false_positive", "false_positive", "false_positive", "true_positive", "expected"]
+    ))
+    widened = tune.build_tune_plan(common)
+    assert widened["changes"][0]["action"] == "widen"
+    assert widened["changes"][0]["from"]["low_pct"] == -20.0
+    assert widened["changes"][0]["to"]["low_pct"] == -25.0
+
+    monkeypatch.setattr(tune, "open_feedback_store", lambda cfg: FakeFeedback(
+        ["true_positive"] * 5
+    ))
+    tightened = tune.build_tune_plan(common)
+    assert tightened["changes"][0]["action"] == "tighten"
+    assert tightened["changes"][0]["from"]["low_pct"] == -20.0
+    assert tightened["changes"][0]["to"]["low_pct"] == -18.0
