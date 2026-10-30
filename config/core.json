@@ -1665,7 +1665,8 @@
         "baseline_warn_after_hits": 2,
         "baseline_critical_after_hits": 3
       }
-    }
+    },
+    "apply_description": "Suggestions are NEVER applied silently. Use: python run_core.py apply-profiles --dry-run | --write [--series SID]"
   },
   "hard_rules": {
     "enabled": true,
@@ -1728,5 +1729,14 @@
     "description": "Phase 7 — dry-run replay of recent bus points through detectors.",
     "default_limit": 200,
     "report_dir": "data/reports/core"
+  },
+  "regression": {
+    "enabled": true,
+    "description": "Phase 7b — snapshot + regress dry-run detector behaviour.",
+    "dir": "data/reports/core/regression",
+    "default_tag": "gold",
+    "default_limit": 200,
+    "fail_on_new_ops_actions": false,
+    "max_new_ops_actions": 0
   }
 }

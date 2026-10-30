@@ -52,6 +52,8 @@ run_core.py loop
 | 4 Multi-window critical | done | `core/rules/multi_window.py`, `config.multi_window` |
 | 5 Consensus / priority | done | `core/rules/priority.py` |
 | 6 Alert feedback | done | `core/feedback.py`, CLI `feedback` |
-| 7 Ops hardening (replay/health) | done (foundation) | `core/replay.py`, `core/health.py` |
+| 7 Ops hardening (replay/health) | done | `core/replay.py`, `core/health.py` |
+| 7b Regression snapshot/regress | done | `core/regression.py`, CLI `snapshot`/`regress` |
+| 9 Apply profile suggestions | done (explicit CLI) | `core/profiles/apply.py`, CLI `apply-profiles` |
 
 Config keys: `series_profiles`, `hard_rules`, `drift`, `multi_window`, `shadow_mode`, `feedback`, `alert_taxonomy`.

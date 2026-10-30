@@ -597,6 +597,129 @@ def cmd_health() -> None:
 
 
 
+
+def cmd_snapshot(args: list[str] | None = None) -> None:
+    """Save a gold regression snapshot from current dry-run replay."""
+    from core.regression import take_snapshot
+
+    args = list(args or [])
+    tag = None
+    limit = None
+    series_id = None
+    i = 0
+    while i < len(args):
+        if args[i] in ("--tag", "-t") and i + 1 < len(args):
+            tag = args[i + 1]; i += 2; continue
+        if args[i] in ("--limit", "-n") and i + 1 < len(args):
+            limit = int(args[i + 1]); i += 2; continue
+        if args[i] in ("--series", "-s") and i + 1 < len(args):
+            series_id = args[i + 1]; i += 2; continue
+        i += 1
+    payload = take_snapshot(tag=tag, limit=limit, series_id=series_id)
+    rep = payload.get("replay") or {}
+    print("REGRESSION SNAPSHOT")
+    print(f"  tag={payload.get('tag')}  path={payload.get('_path')}")
+    print(f"  points={rep.get('points_scanned')}  series={len(rep.get('by_series') or {})}")
+
+
+def cmd_regress(args: list[str] | None = None) -> None:
+    """Compare current dry-run replay against a gold snapshot."""
+    from core.regression import compare_to_snapshot
+
+    args = list(args or [])
+    tag = None
+    limit = None
+    series_id = None
+    i = 0
+    while i < len(args):
+        if args[i] in ("--tag", "-t") and i + 1 < len(args):
+            tag = args[i + 1]; i += 2; continue
+        if args[i] in ("--limit", "-n") and i + 1 < len(args):
+            limit = int(args[i + 1]); i += 2; continue
+        if args[i] in ("--series", "-s") and i + 1 < len(args):
+            series_id = args[i + 1]; i += 2; continue
+        i += 1
+    try:
+        result = compare_to_snapshot(tag=tag, limit=limit, series_id=series_id)
+    except FileNotFoundError as exc:
+        print(f"ERR  {exc}")
+        raise SystemExit(2)
+    status = "PASS" if result.get("pass") else "FAIL"
+    print(f"REGRESSION {status}")
+    print(f"  tag={result.get('tag')}  report={result.get('_path')}")
+    print(
+        f"  ops_actions gold={result.get('gold_ops_actions')}  "
+        f"current={result.get('current_ops_actions')}  "
+        f"delta={result.get('delta_ops_actions'):+d}"
+    )
+    print(f"  baseline gold={result.get('gold_baseline_labels')}")
+    print(f"  baseline curr={result.get('current_baseline_labels')}")
+    deltas = result.get("series_ops_delta") or []
+    if deltas:
+        print(f"  series with ops delta ({len(deltas)}):")
+        for d in deltas[:15]:
+            print(
+                f"    {d['series_id']}: {d['gold_ops']} → {d['current_ops']} "
+                f"({d['delta']:+d})"
+            )
+    emergent = result.get("emergent_ops_samples") or []
+    if emergent:
+        print(f"  emergent ops samples ({len(emergent)}):")
+        for s in emergent[:8]:
+            print(f"    [{s.get('severity')}] {s.get('series_id')} {s.get('direction')}")
+    if result.get("fail_reasons"):
+        for r in result["fail_reasons"]:
+            print(f"  FAIL: {r}")
+        raise SystemExit(1)
+
+
+def cmd_apply_profiles(args: list[str] | None = None) -> None:
+    """Dry-run or write suggested profile thresholds into core.json.
+
+    Default is dry-run. Use --write to persist (creates backup).
+    """
+    from core.profiles.apply import apply_suggestions
+
+    args = list(args or [])
+    dry_run = True
+    series_ids: list[str] = []
+    only_profiles: list[str] = []
+    i = 0
+    while i < len(args):
+        if args[i] == "--write":
+            dry_run = False; i += 1; continue
+        if args[i] == "--dry-run":
+            dry_run = True; i += 1; continue
+        if args[i] in ("--series", "-s") and i + 1 < len(args):
+            series_ids.append(args[i + 1]); i += 2; continue
+        if args[i] == "--profile" and i + 1 < len(args):
+            only_profiles.append(args[i + 1]); i += 2; continue
+        i += 1
+
+    plan = apply_suggestions(
+        series_ids=series_ids or None,
+        only_profiles=only_profiles or None,
+        dry_run=dry_run,
+    )
+    mode = "DRY-RUN" if plan.get("dry_run") else "WRITTEN"
+    print(f"APPLY PROFILES [{mode}]")
+    print(f"  changes={plan.get('change_count')}  skipped={plan.get('skip_count')}")
+    if plan.get("backup_path"):
+        print(f"  backup={plan.get('backup_path')}")
+        print(f"  config={plan.get('config_path')}")
+    for ch in (plan.get("changes") or [])[:25]:
+        print(f"  - {ch['series_id']} [{ch['profile']}]")
+        for k, d in list((ch.get("diff") or {}).items())[:8]:
+            print(f"      {k}: {d.get('from')} → {d.get('to')}")
+    if (plan.get("change_count") or 0) > 25:
+        print(f"  ... {plan['change_count'] - 25} more")
+    if dry_run:
+        print("  (no files written — re-run with --write to apply)")
+    else:
+        print("  Core hot-reload will pick up thresholds on next cycle if loop is running.")
+
+
+
 def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
     cmd = argv[0].lower() if argv else "status"
@@ -612,10 +735,18 @@ def main(argv: list[str] | None = None) -> None:
         "feedback": lambda: cmd_feedback(argv[1:]),
         "replay": lambda: cmd_replay(argv[1:]),
         "health": cmd_health,
+        "snapshot": lambda: cmd_snapshot(argv[1:]),
+        "regress": lambda: cmd_regress(argv[1:]),
+        "apply-profiles": lambda: cmd_apply_profiles(argv[1:]),
+        "apply_profiles": lambda: cmd_apply_profiles(argv[1:]),
     }
     action = actions.get(cmd)
     if action is None:
-        print("Usage: python run_core.py [status|once|loop|alerts|history|profiles|feedback|replay|health]")
+        print(
+            "Usage: python run_core.py "
+            "[status|once|loop|alerts|history|profiles|feedback|replay|health|"
+            "snapshot|regress|apply-profiles]"
+        )
         raise SystemExit(2)
     action()
 
