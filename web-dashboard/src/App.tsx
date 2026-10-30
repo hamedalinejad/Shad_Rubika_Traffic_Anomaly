@@ -486,19 +486,27 @@ function App() {
     label: "true_positive" | "false_positive" | "expected" | "unknown",
   ) => {
     let note: string | undefined;
+    let resolveOnFp = true;
     if (label === "false_positive") {
-      const entered = window.prompt("False positive — short note (required):", "");
+      const entered = window.prompt(
+        "False positive — short note (required).\nAlert will also be resolved unless you type NORESOLVE at the end.",
+        "",
+      );
       if (entered === null) return;
       note = entered.trim();
       if (!note) {
         setFeedbackMsg("False positive requires a note.");
         return;
       }
+      if (/\bnoresolve\b/i.test(note)) {
+        resolveOnFp = false;
+        note = note.replace(/\bnoresolve\b/ig, "").trim();
+      }
     }
     setFeedbackBusy(alert.id);
     setFeedbackMsg(null);
     try {
-      await postJson<{ ok: boolean; id: number }>("/api/core/feedback", {
+      const res = await postJson<{ ok: boolean; id: number; resolved?: number }>("/api/core/feedback", {
         series_id: alert.series_id,
         label,
         note,
@@ -509,8 +517,45 @@ function App() {
         fingerprint: `${alert.series_id}:${alert.direction}`,
         detail: alert.detail ?? {},
         source: "web",
+        resolve_on_fp: resolveOnFp,
+        resolve_alert: label === "false_positive" ? resolveOnFp : false,
       });
-      setFeedbackMsg(`Saved ${label} on ${alert.series_id}`);
+      const resolved = Number(res.resolved || 0);
+      setFeedbackMsg(
+        resolved > 0
+          ? `Saved ${label} on ${alert.series_id} and resolved ${resolved} open alert(s)`
+          : `Saved ${label} on ${alert.series_id}`,
+      );
+      // refresh alerts shortly
+      try {
+        const latest = await fetchJson<{ alerts?: CoreAlert[] }>("/api/core/alerts?limit=80&open=0");
+        if (Array.isArray(latest.alerts)) setCoreAlerts(latest.alerts);
+      } catch {
+        /* ignore */
+      }
+    } catch (err) {
+      setFeedbackMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setFeedbackBusy(null);
+    }
+  };
+
+  const resolveAlert = async (alert: CoreAlert) => {
+    setFeedbackBusy(alert.id);
+    setFeedbackMsg(null);
+    try {
+      const res = await postJson<{ ok: boolean; resolved?: number }>("/api/core/alerts/resolve", {
+        series_id: alert.series_id,
+        direction: alert.direction,
+        note: "Resolved from dashboard",
+      });
+      setFeedbackMsg(`Resolved ${res.resolved ?? 0} alert(s) for ${alert.series_id}`);
+      try {
+        const latest = await fetchJson<{ alerts?: CoreAlert[] }>("/api/core/alerts?limit=80&open=0");
+        if (Array.isArray(latest.alerts)) setCoreAlerts(latest.alerts);
+      } catch {
+        /* ignore */
+      }
     } catch (err) {
       setFeedbackMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1260,6 +1305,15 @@ function App() {
                                 title="Expected / known behaviour"
                                 onClick={() => void submitAlertFeedback(alert, "expected")}
                               >Exp</button>
+                              {alert.status === "OPEN" && (
+                                <button
+                                  type="button"
+                                  className="fb-btn fb-resolve"
+                                  disabled={feedbackBusy === alert.id}
+                                  title="Resolve open alert"
+                                  onClick={() => void resolveAlert(alert)}
+                                >Resolve</button>
+                              )}
                             </div>
                           </td>
                         </tr>

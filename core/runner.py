@@ -769,6 +769,23 @@ def cmd_webhook_test() -> None:
 
 
 
+
+def cmd_maintenance(args: list[str] | None = None) -> None:
+    from core.maintenance import run_maintenance
+    args = list(args or [])
+    dry_run = "--write" not in args
+    result = run_maintenance(dry_run=dry_run)
+    print("MAINTENANCE", "DRY-RUN" if dry_run else "WRITE")
+    for act in result.get("actions") or []:
+        print(
+            f"  {act.get('table')}: deleted={act.get('deleted')} "
+            f"path={act.get('path')} cutoff={act.get('cutoff_utc')}"
+        )
+    if dry_run:
+        print("  Re-run with --write to apply deletions")
+
+
+
 def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
     cmd = argv[0].lower() if argv else "status"
@@ -793,6 +810,7 @@ def main(argv: list[str] | None = None) -> None:
         "feedback-tune": lambda: cmd_tune_feedback(argv[1:]),
         "webhook-test": cmd_webhook_test,
         "webhook_test": cmd_webhook_test,
+        "maintenance": lambda: cmd_maintenance(argv[1:]),
     }
     action = actions.get(cmd)
     if action is None:

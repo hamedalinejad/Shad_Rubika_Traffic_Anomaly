@@ -148,6 +148,7 @@ export default function CoreConfigPage() {
   const [whMinSev, setWhMinSev] = useState("critical");
   const [whTimeout, setWhTimeout] = useState(5);
   const [whIncludeDetail, setWhIncludeDetail] = useState(true);
+  const [notifyLog, setNotifyLog] = useState<Array<Record<string, unknown>>>([]);
 
   const applyConfig = useCallback((payload: CoreConfigResponse) => {
     setData(payload);
@@ -229,6 +230,10 @@ export default function CoreConfigPage() {
       if (cfg.ok === false) throw new Error(cfg.error || "Config load failed");
       applyConfig(cfg);
       if (stats) setFbStats(stats);
+      try {
+        const nl = await fetchJson<{ rows?: Array<Record<string, unknown>> }>("/api/core/notify-log?limit=30");
+        setNotifyLog(Array.isArray(nl.rows) ? nl.rows : []);
+      } catch { setNotifyLog([]); }
       setInfo(cfg.note_reload || null);
     } catch (err) {
       if (!isAbortError(err)) setError(errorMessage(err));
@@ -419,6 +424,34 @@ export default function CoreConfigPage() {
         dryRun
           ? `Tune dry-run: ${res.change_count ?? 0} proposed changes (${res.skip_count ?? 0} skipped). Report: ${res.report_path || "—"}`
           : `Tune applied: ${res.change_count ?? 0} series updated. Backup: ${res.backup_path || "—"}`,
+      );
+      await load();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const runMaintenance = async (dryRun: boolean) => {
+    setSaving(true);
+    setError(null);
+    setInfo(null);
+    try {
+      if (!dryRun) {
+        const ok = window.confirm("Run maintenance purge for old notify/shadow logs?");
+        if (!ok) { setSaving(false); return; }
+      }
+      const res = await postJson<{ ok: boolean; actions?: Array<Record<string, unknown>>; error?: string }>(
+        "/api/core/maintenance",
+        { dry_run: dryRun },
+      );
+      if (res.ok === false) throw new Error(res.error || "Maintenance failed");
+      const total = (res.actions || []).reduce((acc, a) => acc + Number(a.deleted || 0), 0);
+      setInfo(
+        dryRun
+          ? `Maintenance dry-run: would delete ~${total} rows across stores`
+          : `Maintenance done: deleted ~${total} rows`,
       );
       await load();
     } catch (err) {
@@ -937,6 +970,46 @@ export default function CoreConfigPage() {
             <button type="button" className="cc-btn primary" disabled={saving} onClick={() => void runWebhookTest()}>
               Send test webhook
             </button>
+            <button type="button" className="cc-btn ghost" disabled={saving} onClick={() => void runMaintenance(true)}>
+              Maintenance preview
+            </button>
+            <button type="button" className="cc-btn ghost" disabled={saving} onClick={() => void runMaintenance(false)}>
+              Run maintenance
+            </button>
+          </div>
+
+          <h3>Webhook delivery log</h3>
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>When</th>
+                  <th>Event</th>
+                  <th>Series</th>
+                  <th>Severity</th>
+                  <th>OK</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {notifyLog.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="table-empty">No webhook deliveries logged yet.</td>
+                  </tr>
+                ) : (
+                  notifyLog.map((row, i) => (
+                    <tr key={i}>
+                      <td>{String(row.created_at_utc || "")}</td>
+                      <td>{String(row.event || "")}</td>
+                      <td><code>{String(row.series_id || "")}</code></td>
+                      <td>{String(row.severity || "")}</td>
+                      <td>{Number(row.ok) === 1 ? "yes" : "no"}</td>
+                      <td>{String(row.status_code ?? "—")}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
           </div>
         </div>
       )}

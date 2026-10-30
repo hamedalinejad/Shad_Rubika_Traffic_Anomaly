@@ -1722,7 +1722,8 @@
       "false_positive",
       "expected",
       "unknown"
-    ]
+    ],
+    "resolve_on_fp_default": true
   },
   "replay": {
     "enabled": true,
@@ -1775,5 +1776,13 @@
       "description": "Phase 13 — POST JSON to URL when alert severity >= min_severity"
     },
     "log_path": "data/core/notify_log.sqlite"
+  },
+  "maintenance": {
+    "enabled": true,
+    "description": "Retention for notify_log / shadow / optional feedback & detections.",
+    "notify_log_keep_days": 30,
+    "feedback_keep_days": 0,
+    "shadow_keep_days": 30,
+    "detections_keep_days": 0
   }
 }

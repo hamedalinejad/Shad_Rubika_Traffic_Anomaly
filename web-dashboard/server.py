@@ -2179,10 +2179,11 @@ def post_core_feedback(payload: dict) -> dict:
         alert_id_i = None
 
     store = open_feedback_store(cfg)
+    direction = str(payload.get("direction") or "") or None
     fid = store.record(
         series_id=series_id,
         label=label,
-        direction=str(payload.get("direction") or "") or None,
+        direction=direction,
         severity=str(payload.get("severity") or "") or None,
         alert_id=alert_id_i,
         fingerprint=str(payload.get("fingerprint") or "") or None,
@@ -2192,7 +2193,30 @@ def post_core_feedback(payload: dict) -> dict:
         alert_title=str(payload.get("title") or "") or None,
         alert_detail=payload.get("detail"),
     )
-    return {"ok": True, "id": fid, "series_id": series_id, "label": label, "note": note}
+    resolved = 0
+    resolve_flag = bool(payload.get("resolve_alert"))
+    if resolve_flag or (label == "false_positive" and bool(payload.get("resolve_on_fp", True))):
+        try:
+            from core.config import load_core_config, resolve_path
+            from core.stores import AlertStore
+            cfg2 = load_core_config()
+            stores = cfg2.get("stores") if isinstance(cfg2.get("stores"), dict) else {}
+            alerts = AlertStore(resolve_path(str(stores.get("alerts_sqlite") or "data/core/alerts.sqlite")))
+            resolved = int(alerts.resolve_if_open(
+                series_id,
+                direction,
+                detail={"resolved_via": "feedback", "label": label, "note": note},
+            ) or 0)
+        except Exception:
+            resolved = 0
+    return {
+        "ok": True,
+        "id": fid,
+        "series_id": series_id,
+        "label": label,
+        "note": note,
+        "resolved": resolved,
+    }
 
 
 def list_core_feedback(limit: int = 50, series_id: str | None = None) -> dict:
@@ -2315,6 +2339,55 @@ def notify_log_api(limit: int = 30) -> dict:
         raise DashboardError(f"Cannot read notify log: {exc}") from exc
     return {"ok": True, "rows": out, "count": len(out), "exists": True, "generated_at_utc": utc_now()}
 
+
+
+def resolve_core_alert_api(payload: dict) -> dict:
+    """Resolve an OPEN core alert by series_id + direction (optional alert_id)."""
+    import sys
+    if str(PROJECT_ROOT) not in sys.path:
+        sys.path.insert(0, str(PROJECT_ROOT))
+    try:
+        from core.config import load_core_config, resolve_path
+        from core.stores import AlertStore
+    except Exception as exc:
+        raise DashboardError(f"Core stores unavailable: {type(exc).__name__}: {exc}") from exc
+
+    series_id = str(payload.get("series_id") or "").strip()
+    direction = str(payload.get("direction") or "").strip() or None
+    if not series_id:
+        raise DashboardError("series_id is required")
+    cfg = load_core_config()
+    stores = cfg.get("stores") if isinstance(cfg.get("stores"), dict) else {}
+    path = resolve_path(str(stores.get("alerts_sqlite") or "data/core/alerts.sqlite"))
+    store = AlertStore(path)
+    detail = payload.get("detail") if isinstance(payload.get("detail"), dict) else {
+        "resolved_via": "web",
+        "note": payload.get("note"),
+    }
+    n = store.resolve_if_open(series_id, direction, detail=detail)
+    return {
+        "ok": True,
+        "resolved": int(n or 0),
+        "series_id": series_id,
+        "direction": direction,
+        "generated_at_utc": utc_now(),
+    }
+
+
+def maintenance_api(payload: dict | None = None) -> dict:
+    import sys
+    if str(PROJECT_ROOT) not in sys.path:
+        sys.path.insert(0, str(PROJECT_ROOT))
+    try:
+        from core.maintenance import run_maintenance
+    except Exception as exc:
+        raise DashboardError(f"Maintenance unavailable: {type(exc).__name__}: {exc}") from exc
+    payload = payload or {}
+    dry_run = bool(payload.get("dry_run", True))
+    result = run_maintenance(dry_run=dry_run)
+    result["ok"] = True
+    return result
+
 class DashboardHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(DIST_DIR), **kwargs)
@@ -2425,6 +2498,45 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 self.send_json(400, {"ok": False, "error": str(exc)})
             except Exception as exc:
                 self.send_json(500, {"ok": False, "error": f"Feedback failed: {type(exc).__name__}: {exc}"})
+            return
+        if path == "/api/core/alerts/resolve":
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                length = 0
+            raw = self.rfile.read(max(0, min(length, 50_000)))
+            try:
+                payload = json.loads(raw.decode("utf-8") or "{}")
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                self.send_json(400, {"ok": False, "error": f"Invalid JSON: {exc}"})
+                return
+            if not isinstance(payload, dict):
+                payload = {}
+            try:
+                self.send_json(200, resolve_core_alert_api(payload))
+            except DashboardError as exc:
+                self.send_json(400, {"ok": False, "error": str(exc)})
+            except Exception as exc:
+                self.send_json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+            return
+        if path == "/api/core/maintenance":
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                length = 0
+            raw = self.rfile.read(max(0, min(length, 20_000)))
+            try:
+                payload = json.loads(raw.decode("utf-8") or "{}")
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
+            try:
+                self.send_json(200, maintenance_api(payload))
+            except DashboardError as exc:
+                self.send_json(400, {"ok": False, "error": str(exc)})
+            except Exception as exc:
+                self.send_json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
             return
         self.send_json(404, {"error": "Not found", "path": path})
 
@@ -2590,7 +2702,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 404,
                 {
                     "error": f"Unknown API endpoint: {path}",
-                    "available": ["/api/health", "/api/events", "/api/points", "/api/shad-rubika/dashboard", "/api/collector/status", "/api/core/detections", "/api/core/alerts", "/api/core/monitor-status", "/api/core/alert-history", "/api/core/config", "/api/core/feedback", "/api/core/feedback-stats", "/api/core/tune-feedback", "/api/core/webhook-test", "/api/core/notify-log"],
+                    "available": ["/api/health", "/api/events", "/api/points", "/api/shad-rubika/dashboard", "/api/collector/status", "/api/core/detections", "/api/core/alerts", "/api/core/monitor-status", "/api/core/alert-history", "/api/core/config", "/api/core/feedback", "/api/core/feedback-stats", "/api/core/tune-feedback", "/api/core/webhook-test", "/api/core/notify-log", "/api/core/alerts/resolve", "/api/core/maintenance"],
                 },
             )
             return
