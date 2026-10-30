@@ -12,14 +12,18 @@ CONFIG_PATH = ROOT / "config" / "core.json"
 COLLECTOR_CONFIG_PATH = ROOT / "config" / "collector.json"
 
 
+class ConfigurationError(Exception):
+    """Raised when core.json is missing, unreadable, or structurally invalid."""
+
+
 def load_core_config(path: Path | None = None) -> dict[str, Any]:
     p = path or CONFIG_PATH
     if not p.is_file():
-        raise FileNotFoundError(f"Core config not found: {p}")
+        raise ConfigurationError(f"Core config not found: {p}")
     with open(p, "r", encoding="utf-8") as f:
         cfg = json.load(f)
     if not isinstance(cfg, dict):
-        raise ValueError("core.json must be a JSON object")
+        raise ConfigurationError("core.json must be a JSON object")
     validate_core_config(cfg)
     return cfg
 
@@ -47,14 +51,14 @@ def resolve_path(rel: str) -> Path:
 def validate_core_config(cfg: dict[str, Any]) -> None:
     """Soft structural checks — raise only on clearly broken shapes."""
     if "ops_monitor" in cfg and cfg["ops_monitor"] is not None and not isinstance(cfg["ops_monitor"], dict):
-        raise ValueError("ops_monitor must be an object")
+        raise ConfigurationError("ops_monitor must be an object")
     if "series" in cfg and cfg["series"] is not None and not isinstance(cfg["series"], dict):
-        raise ValueError("series must be an object map")
+        raise ConfigurationError("series must be an object map")
     if "defaults" in cfg and cfg["defaults"] is not None and not isinstance(cfg["defaults"], dict):
-        raise ValueError("defaults must be an object")
+        raise ConfigurationError("defaults must be an object")
     stores = cfg.get("stores")
     if stores is not None and not isinstance(stores, dict):
-        raise ValueError("stores must be an object")
+        raise ConfigurationError("stores must be an object")
 
 
 def series_config(cfg: dict[str, Any], series_id: str) -> dict[str, Any] | None:
