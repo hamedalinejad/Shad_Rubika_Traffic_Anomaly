@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Dict
 
 from core.detectors.base import DetectorFn
-from core.detectors import l1_pct, l2_robust_z, l3_quantile
+from core.detectors import l1_pct, l2_robust_z, l3_quantile, l4_iqr
 
 _REGISTRY: Dict[str, DetectorFn] = {}
 
@@ -33,6 +33,7 @@ def _bootstrap() -> None:
     register_detector("l1_pct", l1_pct.detect)
     register_detector("l2_robust_z", l2_robust_z.detect)
     register_detector("l3_quantile", l3_quantile.detect)
+    register_detector("l4_iqr", l4_iqr.detect)
 
 
 # Eager register on import

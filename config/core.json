@@ -70,7 +70,13 @@
         "mad_scale": 1.4826
       },
       "l3_quantile": {
-        "enabled": true
+        "enabled": true,
+        "low_field": "p10",
+        "high_field": "p90"
+      },
+      "l4_iqr": {
+        "enabled": false,
+        "k": 1.5
       }
     },
     "alert_policy": {
@@ -80,7 +86,10 @@
       "severities": {
         "critical_when": "all_agree",
         "warning_when": "min_agree"
-      }
+      },
+      "warn_after_hits": 1,
+      "critical_after_hits": 2,
+      "resolve_after_ok_hits": 2
     }
   },
   "series": {
@@ -97,12 +106,21 @@
           "z_threshold": 2.5
         },
         "l3_quantile": {
-          "enabled": true
+          "enabled": true,
+          "low_field": "p10",
+          "high_field": "p90"
+        },
+        "l4_iqr": {
+          "enabled": false,
+          "k": 1.5
         }
       },
       "alert_policy": {
         "enabled": true,
-        "min_methods_agree": 2
+        "min_methods_agree": 2,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "resolve_after_ok_hits": 2
       }
     },
     "SHAD_RUBIKA_SESSIONS": {
@@ -118,12 +136,21 @@
           "z_threshold": 2.8
         },
         "l3_quantile": {
-          "enabled": true
+          "enabled": true,
+          "low_field": "p10",
+          "high_field": "p90"
+        },
+        "l4_iqr": {
+          "enabled": false,
+          "k": 1.5
         }
       },
       "alert_policy": {
         "enabled": true,
-        "min_methods_agree": 2
+        "min_methods_agree": 2,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "resolve_after_ok_hits": 2
       }
     },
     "MCI_TOHID_FG_SESSIONS_RE608": {
@@ -139,12 +166,21 @@
           "z_threshold": 2.8
         },
         "l3_quantile": {
-          "enabled": true
+          "enabled": true,
+          "low_field": "p10",
+          "high_field": "p90"
+        },
+        "l4_iqr": {
+          "enabled": false,
+          "k": 1.5
         }
       },
       "alert_policy": {
         "enabled": true,
-        "min_methods_agree": 2
+        "min_methods_agree": 2,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "resolve_after_ok_hits": 2
       }
     },
     "MCI_TOHID_FG_SESSIONS_RE607": {
@@ -160,12 +196,21 @@
           "z_threshold": 2.8
         },
         "l3_quantile": {
-          "enabled": true
+          "enabled": true,
+          "low_field": "p10",
+          "high_field": "p90"
+        },
+        "l4_iqr": {
+          "enabled": false,
+          "k": 1.5
         }
       },
       "alert_policy": {
         "enabled": true,
-        "min_methods_agree": 2
+        "min_methods_agree": 2,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "resolve_after_ok_hits": 2
       }
     },
     "MCI_TDC_EDGE_SESSIONS_INT": {
@@ -181,12 +226,21 @@
           "z_threshold": 2.8
         },
         "l3_quantile": {
-          "enabled": true
+          "enabled": true,
+          "low_field": "p10",
+          "high_field": "p90"
+        },
+        "l4_iqr": {
+          "enabled": false,
+          "k": 1.5
         }
       },
       "alert_policy": {
         "enabled": true,
-        "min_methods_agree": 2
+        "min_methods_agree": 2,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "resolve_after_ok_hits": 2
       }
     },
     "MCI_TDC_EDGE_SESSIONS_WAN": {
@@ -202,12 +256,21 @@
           "z_threshold": 2.8
         },
         "l3_quantile": {
-          "enabled": true
+          "enabled": true,
+          "low_field": "p10",
+          "high_field": "p90"
+        },
+        "l4_iqr": {
+          "enabled": false,
+          "k": 1.5
         }
       },
       "alert_policy": {
         "enabled": true,
-        "min_methods_agree": 2
+        "min_methods_agree": 2,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "resolve_after_ok_hits": 2
       }
     },
     "MCI_TDC_EDGE_SESSIONS_GSM": {
@@ -223,12 +286,21 @@
           "z_threshold": 2.8
         },
         "l3_quantile": {
-          "enabled": true
+          "enabled": true,
+          "low_field": "p10",
+          "high_field": "p90"
+        },
+        "l4_iqr": {
+          "enabled": false,
+          "k": 1.5
         }
       },
       "alert_policy": {
         "enabled": true,
-        "min_methods_agree": 2
+        "min_methods_agree": 2,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "resolve_after_ok_hits": 2
       }
     },
     "MCI_BABAI_FG_SESSIONS_RE228": {
@@ -244,12 +316,21 @@
           "z_threshold": 2.8
         },
         "l3_quantile": {
-          "enabled": true
+          "enabled": true,
+          "low_field": "p10",
+          "high_field": "p90"
+        },
+        "l4_iqr": {
+          "enabled": false,
+          "k": 1.5
         }
       },
       "alert_policy": {
         "enabled": true,
-        "min_methods_agree": 2
+        "min_methods_agree": 2,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "resolve_after_ok_hits": 2
       }
     },
     "MCI_BDC_EDGE_SESSIONS_INT": {
@@ -265,12 +346,21 @@
           "z_threshold": 2.8
         },
         "l3_quantile": {
-          "enabled": true
+          "enabled": true,
+          "low_field": "p10",
+          "high_field": "p90"
+        },
+        "l4_iqr": {
+          "enabled": false,
+          "k": 1.5
         }
       },
       "alert_policy": {
         "enabled": true,
-        "min_methods_agree": 2
+        "min_methods_agree": 2,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "resolve_after_ok_hits": 2
       }
     },
     "MCI_BDC_EDGE_SESSIONS_WAN": {
@@ -286,12 +376,21 @@
           "z_threshold": 2.8
         },
         "l3_quantile": {
-          "enabled": true
+          "enabled": true,
+          "low_field": "p10",
+          "high_field": "p90"
+        },
+        "l4_iqr": {
+          "enabled": false,
+          "k": 1.5
         }
       },
       "alert_policy": {
         "enabled": true,
-        "min_methods_agree": 2
+        "min_methods_agree": 2,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "resolve_after_ok_hits": 2
       }
     },
     "MCI_BDC_EDGE_SESSIONS_GSM": {
@@ -307,12 +406,21 @@
           "z_threshold": 2.8
         },
         "l3_quantile": {
-          "enabled": true
+          "enabled": true,
+          "low_field": "p10",
+          "high_field": "p90"
+        },
+        "l4_iqr": {
+          "enabled": false,
+          "k": 1.5
         }
       },
       "alert_policy": {
         "enabled": true,
-        "min_methods_agree": 2
+        "min_methods_agree": 2,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "resolve_after_ok_hits": 2
       }
     },
     "MCI_TOHID_FW_SESSIONS_RE506": {
@@ -328,12 +436,21 @@
           "z_threshold": 2.8
         },
         "l3_quantile": {
-          "enabled": true
+          "enabled": true,
+          "low_field": "p10",
+          "high_field": "p90"
+        },
+        "l4_iqr": {
+          "enabled": false,
+          "k": 1.5
         }
       },
       "alert_policy": {
         "enabled": true,
-        "min_methods_agree": 2
+        "min_methods_agree": 2,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "resolve_after_ok_hits": 2
       }
     },
     "MCI_BABAI_FW_SESSIONS_R129": {
@@ -349,12 +466,21 @@
           "z_threshold": 2.8
         },
         "l3_quantile": {
-          "enabled": true
+          "enabled": true,
+          "low_field": "p10",
+          "high_field": "p90"
+        },
+        "l4_iqr": {
+          "enabled": false,
+          "k": 1.5
         }
       },
       "alert_policy": {
         "enabled": true,
-        "min_methods_agree": 2
+        "min_methods_agree": 2,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "resolve_after_ok_hits": 2
       }
     },
     "MCI_BABAI_FW_SESSIONS_R228": {
@@ -370,12 +496,21 @@
           "z_threshold": 2.8
         },
         "l3_quantile": {
-          "enabled": true
+          "enabled": true,
+          "low_field": "p10",
+          "high_field": "p90"
+        },
+        "l4_iqr": {
+          "enabled": false,
+          "k": 1.5
         }
       },
       "alert_policy": {
         "enabled": true,
-        "min_methods_agree": 2
+        "min_methods_agree": 2,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "resolve_after_ok_hits": 2
       }
     },
     "MCI_TOHID_E806_ASR1013L_RX_IG": {
@@ -391,12 +526,21 @@
           "z_threshold": 2.5
         },
         "l3_quantile": {
-          "enabled": true
+          "enabled": true,
+          "low_field": "p10",
+          "high_field": "p90"
+        },
+        "l4_iqr": {
+          "enabled": false,
+          "k": 1.5
         }
       },
       "alert_policy": {
         "enabled": true,
-        "min_methods_agree": 2
+        "min_methods_agree": 2,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "resolve_after_ok_hits": 2
       }
     },
     "MCI_TOHID_E806_ASR1013L_TX_IG": {
@@ -412,12 +556,21 @@
           "z_threshold": 2.5
         },
         "l3_quantile": {
-          "enabled": true
+          "enabled": true,
+          "low_field": "p10",
+          "high_field": "p90"
+        },
+        "l4_iqr": {
+          "enabled": false,
+          "k": 1.5
         }
       },
       "alert_policy": {
         "enabled": true,
-        "min_methods_agree": 2
+        "min_methods_agree": 2,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "resolve_after_ok_hits": 2
       }
     },
     "MCI_TOHID_E806_ASR1013L_RX_IP": {
@@ -433,12 +586,21 @@
           "z_threshold": 2.5
         },
         "l3_quantile": {
-          "enabled": true
+          "enabled": true,
+          "low_field": "p10",
+          "high_field": "p90"
+        },
+        "l4_iqr": {
+          "enabled": false,
+          "k": 1.5
         }
       },
       "alert_policy": {
         "enabled": true,
-        "min_methods_agree": 2
+        "min_methods_agree": 2,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "resolve_after_ok_hits": 2
       }
     },
     "MCI_TOHID_E806_ASR1013L_TX_IP": {
@@ -454,12 +616,21 @@
           "z_threshold": 2.5
         },
         "l3_quantile": {
-          "enabled": true
+          "enabled": true,
+          "low_field": "p10",
+          "high_field": "p90"
+        },
+        "l4_iqr": {
+          "enabled": false,
+          "k": 1.5
         }
       },
       "alert_policy": {
         "enabled": true,
-        "min_methods_agree": 2
+        "min_methods_agree": 2,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "resolve_after_ok_hits": 2
       }
     },
     "MCI_TOHID_E805_ASR1013R_RX_IP": {
@@ -475,12 +646,21 @@
           "z_threshold": 2.5
         },
         "l3_quantile": {
-          "enabled": true
+          "enabled": true,
+          "low_field": "p10",
+          "high_field": "p90"
+        },
+        "l4_iqr": {
+          "enabled": false,
+          "k": 1.5
         }
       },
       "alert_policy": {
         "enabled": true,
-        "min_methods_agree": 2
+        "min_methods_agree": 2,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "resolve_after_ok_hits": 2
       }
     },
     "MCI_TOHID_E805_ASR1013R_TX_IP": {
@@ -496,12 +676,21 @@
           "z_threshold": 2.5
         },
         "l3_quantile": {
-          "enabled": true
+          "enabled": true,
+          "low_field": "p10",
+          "high_field": "p90"
+        },
+        "l4_iqr": {
+          "enabled": false,
+          "k": 1.5
         }
       },
       "alert_policy": {
         "enabled": true,
-        "min_methods_agree": 2
+        "min_methods_agree": 2,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "resolve_after_ok_hits": 2
       }
     },
     "MCI_BABAI_RE230_ASR1013_RX_IG": {
@@ -517,12 +706,21 @@
           "z_threshold": 2.5
         },
         "l3_quantile": {
-          "enabled": true
+          "enabled": true,
+          "low_field": "p10",
+          "high_field": "p90"
+        },
+        "l4_iqr": {
+          "enabled": false,
+          "k": 1.5
         }
       },
       "alert_policy": {
         "enabled": true,
-        "min_methods_agree": 2
+        "min_methods_agree": 2,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "resolve_after_ok_hits": 2
       }
     },
     "MCI_BABAI_RE230_ASR1013_TX_IG": {
@@ -538,12 +736,21 @@
           "z_threshold": 2.5
         },
         "l3_quantile": {
-          "enabled": true
+          "enabled": true,
+          "low_field": "p10",
+          "high_field": "p90"
+        },
+        "l4_iqr": {
+          "enabled": false,
+          "k": 1.5
         }
       },
       "alert_policy": {
         "enabled": true,
-        "min_methods_agree": 2
+        "min_methods_agree": 2,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "resolve_after_ok_hits": 2
       }
     },
     "MCI_BABAI_RE230_ASR1013_RX_IP": {
@@ -559,12 +766,21 @@
           "z_threshold": 2.5
         },
         "l3_quantile": {
-          "enabled": true
+          "enabled": true,
+          "low_field": "p10",
+          "high_field": "p90"
+        },
+        "l4_iqr": {
+          "enabled": false,
+          "k": 1.5
         }
       },
       "alert_policy": {
         "enabled": true,
-        "min_methods_agree": 2
+        "min_methods_agree": 2,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "resolve_after_ok_hits": 2
       }
     },
     "MCI_BABAI_RE230_ASR1013_TX_IP": {
@@ -580,12 +796,21 @@
           "z_threshold": 2.5
         },
         "l3_quantile": {
-          "enabled": true
+          "enabled": true,
+          "low_field": "p10",
+          "high_field": "p90"
+        },
+        "l4_iqr": {
+          "enabled": false,
+          "k": 1.5
         }
       },
       "alert_policy": {
         "enabled": true,
-        "min_methods_agree": 2
+        "min_methods_agree": 2,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "resolve_after_ok_hits": 2
       }
     },
     "MCI_BABAI_RE130_ASR1013_RX_IG": {
@@ -601,12 +826,21 @@
           "z_threshold": 2.5
         },
         "l3_quantile": {
-          "enabled": true
+          "enabled": true,
+          "low_field": "p10",
+          "high_field": "p90"
+        },
+        "l4_iqr": {
+          "enabled": false,
+          "k": 1.5
         }
       },
       "alert_policy": {
         "enabled": true,
-        "min_methods_agree": 2
+        "min_methods_agree": 2,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "resolve_after_ok_hits": 2
       }
     },
     "MCI_BABAI_RE130_ASR1013_TX_IG": {
@@ -622,12 +856,21 @@
           "z_threshold": 2.5
         },
         "l3_quantile": {
-          "enabled": true
+          "enabled": true,
+          "low_field": "p10",
+          "high_field": "p90"
+        },
+        "l4_iqr": {
+          "enabled": false,
+          "k": 1.5
         }
       },
       "alert_policy": {
         "enabled": true,
-        "min_methods_agree": 2
+        "min_methods_agree": 2,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "resolve_after_ok_hits": 2
       }
     },
     "MCI_BABAI_RE130_ASR1013_RX_IP": {
@@ -643,12 +886,21 @@
           "z_threshold": 2.5
         },
         "l3_quantile": {
-          "enabled": true
+          "enabled": true,
+          "low_field": "p10",
+          "high_field": "p90"
+        },
+        "l4_iqr": {
+          "enabled": false,
+          "k": 1.5
         }
       },
       "alert_policy": {
         "enabled": true,
-        "min_methods_agree": 2
+        "min_methods_agree": 2,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "resolve_after_ok_hits": 2
       }
     },
     "MCI_BABAI_RE130_ASR1013_TX_IP": {
@@ -664,18 +916,27 @@
           "z_threshold": 2.5
         },
         "l3_quantile": {
-          "enabled": true
+          "enabled": true,
+          "low_field": "p10",
+          "high_field": "p90"
+        },
+        "l4_iqr": {
+          "enabled": false,
+          "k": 1.5
         }
       },
       "alert_policy": {
         "enabled": true,
-        "min_methods_agree": 2
+        "min_methods_agree": 2,
+        "warn_after_hits": 1,
+        "critical_after_hits": 2,
+        "resolve_after_ok_hits": 2
       }
     }
   },
   "baseline_detect": {
     "enabled": true,
-    "note": "Baseline L1/L2/L3 for every series listed under series{} with enabled=true and a loaded baseline. Ops monitor remains independent."
+    "note": "Baseline world independent from ops_monitor. Config toggles L1-L4 and hit hysteresis; parquet supplies stats."
   },
   "ops_monitor": {
     "enabled": true,

@@ -10,7 +10,7 @@ from typing import Any
 from core.baseline_store import BaselineStore
 from core.bus_consumer import BusConsumer
 from core.catalog import build_series_catalog
-from core.config import CONFIG_PATH, load_core_config, resolve_path, series_config
+from core.config import CONFIG_PATH, baseline_detect_enabled, load_core_config, resolve_path, series_config
 from core.logging_util import get_logger
 from core.ops_monitor import OpsMonitor, apply_ops_actions
 from core.pipeline import process_point
@@ -73,6 +73,7 @@ class CoreWorker:
             # Persisted monitor state is helpful, but corrupt state must not prevent Core startup.
             log.warning(f"operational monitor state could not be restored: {exc}")
         self._catalog = _monitored_catalog(self.cfg)
+        self._bl_states: dict[str, dict] = {}
         self._config_path = CONFIG_PATH
         try:
             self._config_mtime = self._config_path.stat().st_mtime if self._config_path.is_file() else 0.0
@@ -214,13 +215,16 @@ class CoreWorker:
                 # Baseline detectors remain optional and isolated. A missing or
                 # temporarily unreadable baseline must not block primary ops checks
                 # or starve the oldest row in its Collector table.
-                sc = series_config(self.cfg, sid)
+                sc = series_config(self.cfg, sid) if baseline_detect_enabled(self.cfg) else None
                 if sc is not None and (self.cfg.get("baseline_detect") or {}).get("enabled", True):
                     if sc.get("alert_policy", {}).get("enabled", True):
                         try:
+                            bl_state = self._bl_states.setdefault(sid, {})
                             result = process_point(
-                                point, sc, self.baseline, self.detections, self.alerts
+                                point, sc, self.baseline, self.detections, self.alerts, bl_state=bl_state
                             )
+                            if isinstance(result.get("bl_state"), dict):
+                                self._bl_states[sid] = result["bl_state"]
                             if str(result.get("label", "")).startswith("ANOMALY"):
                                 stats["baseline_anomalies"] += 1
                         except Exception as exc:

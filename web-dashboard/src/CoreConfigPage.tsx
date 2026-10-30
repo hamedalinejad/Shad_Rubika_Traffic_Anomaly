@@ -238,7 +238,38 @@ export default function CoreConfigPage() {
     });
   };
 
+  const updateSeriesPolicy = (
+    sid: string,
+    field: "warn_after_hits" | "critical_after_hits" | "resolve_after_ok_hits",
+    value: number,
+  ) => {
+    setSeriesDraft((prev) => {
+      const row = { ...(prev[sid] || { enabled: true }) };
+      const ap = { ...((row.alert_policy as JsonMap) || {}) };
+      ap[field] = value;
+      row.alert_policy = ap;
+      return { ...prev, [sid]: row };
+    });
+  };
+
+  const updateDetectorEnabled = (
+    sid: string,
+    detector: "l3_quantile" | "l4_iqr",
+    enabled: boolean,
+  ) => {
+    setSeriesDraft((prev) => {
+      const row = { ...(prev[sid] || { enabled: true }) };
+      const detectors = { ...((row.detectors as JsonMap) || {}) };
+      const d = { ...((detectors[detector] as JsonMap) || {}) };
+      d.enabled = enabled;
+      detectors[detector] = d;
+      row.detectors = detectors;
+      return { ...prev, [sid]: row };
+    });
+  };
+
   const updateOverridePct = (
+
     sid: string,
     field: "high_pct" | "low_pct" | "critical_pct",
     value: number,
@@ -398,6 +429,7 @@ export default function CoreConfigPage() {
                 <span>Min methods agree</span>
                 <input type="number" value={minAgree} onChange={(e) => setMinAgree(Number(e.target.value))} />
               </label>
+              <p className="cc-hint">Per-series baseline warn/critical/resolve hits are edited in the Per-series tab. L3 uses p10–p90; L4 IQR is optional.</p>
             </div>
           </article>
           <article className="cc-card wide">
@@ -436,9 +468,16 @@ export default function CoreConfigPage() {
                   <th>L1 high%</th>
                   <th>L1 low%</th>
                   <th>z≥</th>
+                  <th>L3</th>
+                  <th>L4</th>
+                  <th>BL warn hits</th>
+                  <th>BL crit hits</th>
+                  <th>BL resolve</th>
                   <th>Ops high%</th>
                   <th>Ops low%</th>
                   <th>Ops crit%</th>
+                  <th>Ops warn hits</th>
+                  <th>Ops crit hits</th>
                   <th>Folder</th>
                 </tr>
               </thead>
@@ -485,6 +524,43 @@ export default function CoreConfigPage() {
                       </td>
                       <td>
                         <input
+                          type="checkbox"
+                          checked={bool((det.l3_quantile as JsonMap | undefined)?.enabled, true)}
+                          onChange={(e) => updateDetectorEnabled(sid, "l3_quantile", e.target.checked)}
+                          title="L3 quantile band"
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="checkbox"
+                          checked={bool((det.l4_iqr as JsonMap | undefined)?.enabled, false)}
+                          onChange={(e) => updateDetectorEnabled(sid, "l4_iqr", e.target.checked)}
+                          title="L4 IQR fence"
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="number"
+                          value={num(((row.alert_policy as JsonMap | undefined)?.warn_after_hits), 1)}
+                          onChange={(e) => updateSeriesPolicy(sid, "warn_after_hits", Number(e.target.value))}
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="number"
+                          value={num(((row.alert_policy as JsonMap | undefined)?.critical_after_hits), 2)}
+                          onChange={(e) => updateSeriesPolicy(sid, "critical_after_hits", Number(e.target.value))}
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="number"
+                          value={num(((row.alert_policy as JsonMap | undefined)?.resolve_after_ok_hits), 2)}
+                          onChange={(e) => updateSeriesPolicy(sid, "resolve_after_ok_hits", Number(e.target.value))}
+                        />
+                      </td>
+                      <td>
+                        <input
                           type="number"
                           value={num(opc.high_pct, pcHigh)}
                           onChange={(e) => updateOverridePct(sid, "high_pct", Number(e.target.value))}
@@ -504,8 +580,41 @@ export default function CoreConfigPage() {
                           onChange={(e) => updateOverridePct(sid, "critical_pct", Number(e.target.value))}
                         />
                       </td>
+                      <td>
+                        <input
+                          type="number"
+                          value={num(opc.warn_after_hits, pcWarnHits)}
+                          onChange={(e) => {
+                            const v = Number(e.target.value);
+                            setOverridesDraft((prev) => {
+                              const row2 = { ...(prev[sid] || {}) };
+                              const pc = { ...((row2.point_change as JsonMap) || {}) };
+                              pc.warn_after_hits = v;
+                              row2.point_change = pc;
+                              return { ...prev, [sid]: row2 };
+                            });
+                          }}
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="number"
+                          value={num(opc.critical_after_hits, pcCritHits)}
+                          onChange={(e) => {
+                            const v = Number(e.target.value);
+                            setOverridesDraft((prev) => {
+                              const row2 = { ...(prev[sid] || {}) };
+                              const pc = { ...((row2.point_change as JsonMap) || {}) };
+                              pc.critical_after_hits = v;
+                              row2.point_change = pc;
+                              return { ...prev, [sid]: row2 };
+                            });
+                          }}
+                        />
+                      </td>
                       <td className="muted">{data?.baseline?.panel_map?.[sid] || "—"}</td>
                     </tr>
+
                   );
                 })}
               </tbody>

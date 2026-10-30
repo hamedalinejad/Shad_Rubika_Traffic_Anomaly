@@ -19,11 +19,13 @@ def process_point(
     baseline: BaselineStore,
     detections: DetectionStore,
     alerts: AlertStore,
+    bl_state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     series_id = str(point["series_id"])
     ts = int(point["timestamp_ms"])
     value = float(point["value"])
     feat = features_from_timestamp_ms(ts)
+    state: dict[str, Any] = bl_state if bl_state is not None else {}
 
     ref = baseline.lookup(series_id, feat["weekday_index"], feat["slot_index"])
     if ref is None:
@@ -91,9 +93,31 @@ def process_point(
                 "decision": decision,
                 "median": ref.get("median"),
                 "mad": ref.get("mad"),
+                "mean": ref.get("mean"),
+                "std": ref.get("std"),
                 "p10": ref.get("p10"),
+                "p25": ref.get("p25"),
+                "p75": ref.get("p75"),
                 "p90": ref.get("p90"),
+                "iqr": ref.get("iqr"),
+                "min": ref.get("min"),
+                "max": ref.get("max"),
                 "baseline_count": ref.get("count"),
+                "baseline": {
+                    "count": ref.get("count"),
+                    "median": ref.get("median"),
+                    "mad": ref.get("mad"),
+                    "mean": ref.get("mean"),
+                    "std": ref.get("std"),
+                    "p10": ref.get("p10"),
+                    "p25": ref.get("p25"),
+                    "p75": ref.get("p75"),
+                    "p90": ref.get("p90"),
+                    "iqr": ref.get("iqr"),
+                    "min": ref.get("min"),
+                    "max": ref.get("max"),
+                    "status": status_bl or "READY",
+                },
             },
         }
     )
@@ -102,6 +126,11 @@ def process_point(
     # Baseline alert directions are isolated from ops directions
     # (SPIKE_UP / SPIKE_DOWN / MISSING) via fingerprint series_id:direction.
     baseline_directions = ("HIGH", "LOW", "MIXED")
+    policy = series_cfg.get("alert_policy") or {}
+    warn_after = max(1, int(policy.get("warn_after_hits", 1)))
+    crit_after = max(warn_after, int(policy.get("critical_after_hits", 2)))
+    resolve_after = max(1, int(policy.get("resolve_after_ok_hits", 2)))
+
     if decision.get("should_alert"):
         direction = "HIGH" if "HIGH" in decision["label"] else "LOW"
         if "MIXED" in decision["label"]:
@@ -117,78 +146,131 @@ def process_point(
         dev_pct = None
         if median_f not in (None, 0.0):
             dev_pct = (value - median_f) / abs(median_f) * 100.0
-        # Pull thresholds from series config detectors for the title
         det_cfg = series_cfg.get("detectors") or {}
         l1 = det_cfg.get("l1_pct") or {}
         l2 = det_cfg.get("l2_robust_z") or {}
         high_pct = l1.get("high_pct")
         low_pct = l1.get("low_pct")
         z_thr = l2.get("z_threshold")
-        if direction == "HIGH":
-            thr_bit = f"L1 high≥+{high_pct}%" if high_pct is not None else "L1 high"
-        elif direction == "LOW":
-            thr_bit = f"L1 low≤{low_pct}%" if low_pct is not None else "L1 low"
+
+        state["ok_streak"] = 0
+        prev_dir = state.get("direction")
+        if prev_dir and prev_dir != direction:
+            state["anom_streak"] = 1
         else:
-            thr_bit = "mixed detectors"
-        dev_bit = f"{dev_pct:+.1f}% vs median" if dev_pct is not None else "dev n/a"
-        med_bit = f"median={median_f:,.0f}" if median_f is not None else "median=n/a"
-        band_bit = ""
-        if p10 is not None and p90 is not None:
-            try:
-                band_bit = f", p10–p90={float(p10):,.0f}–{float(p90):,.0f}"
-            except (TypeError, ValueError):
-                band_bit = ""
-        z_bit = f", z≥{z_thr}" if z_thr is not None else ""
-        title = (
-            f"{series_id}: baseline {decision['label']} — value={value:,.0f} "
-            f"({dev_bit}; {med_bit}{band_bit}); "
-            f"methods={decision['agree']} [{', '.join(decision.get('flags') or [])}] "
-            f"thr={thr_bit}{z_bit}; severity={decision['severity']}"
-        )
-        alert_action = alerts.open_or_touch(
-            series_id=series_id,
-            direction=direction,
-            severity=decision["severity"],
-            title=title,
-            detail={
-                "rule": "baseline_detect",
-                "source": "baseline",
-                "series_id": series_id,
-                "timestamp_ms": ts,
-                "value": value,
-                "agree": decision["agree"],
-                "flags": decision["flags"],
-                "label": decision["label"],
-                "severity": decision["severity"],
-                "explanation": title,
-                "percent_vs_median": round(dev_pct, 3) if dev_pct is not None else None,
-                "threshold_high_pct": high_pct,
-                "threshold_low_pct": low_pct,
-                "threshold_z": z_thr,
-                "datetime_iran": feat["datetime_iran"],
-                "weekday_index": feat["weekday_index"],
-                "slot_index": feat["slot_index"],
-                "median": median,
-                "mad": mad,
-                "p10": p10,
-                "p90": p90,
-                "baseline_status": status_bl or "READY",
-                "baseline_count": ref.get("count"),
-                "hits": decision.get("hits"),
-            },
-        )
+            state["anom_streak"] = int(state.get("anom_streak") or 0) + 1
+        state["direction"] = direction
+        streak = int(state["anom_streak"])
+
+        if streak < warn_after:
+            alert_action = f"pending_hits:{streak}/{warn_after}"
+        else:
+            severity = str(decision.get("severity") or "warning")
+            if streak >= crit_after:
+                severity = "critical"
+            elif severity == "none":
+                severity = "warning"
+
+            if direction == "HIGH":
+                thr_bit = f"L1 high>=+{high_pct}%" if high_pct is not None else "L1 high"
+            elif direction == "LOW":
+                thr_bit = f"L1 low<={low_pct}%" if low_pct is not None else "L1 low"
+            else:
+                thr_bit = "mixed detectors"
+            dev_bit = f"{dev_pct:+.1f}% vs median" if dev_pct is not None else "dev n/a"
+            med_bit = f"median={median_f:,.0f}" if median_f is not None else "median=n/a"
+            band_bit = ""
+            if p10 is not None and p90 is not None:
+                try:
+                    band_bit = f", p10-p90={float(p10):,.0f}-{float(p90):,.0f}"
+                except (TypeError, ValueError):
+                    band_bit = ""
+            z_bit = f", z>={z_thr}" if z_thr is not None else ""
+            flags_s = ", ".join(decision.get("flags") or [])
+            title = (
+                f"{series_id}: baseline {decision['label']} — value={value:,.0f} "
+                f"({dev_bit}; {med_bit}{band_bit}); "
+                f"methods={decision['agree']} [{flags_s}] "
+                f"thr={thr_bit}{z_bit}; hits={streak} "
+                f"(warn>={warn_after}, crit>={crit_after}); severity={severity}"
+            )
+            over_pp = None
+            if dev_pct is not None and direction == "HIGH" and high_pct is not None:
+                try:
+                    over_pp = float(dev_pct) - float(high_pct)
+                except (TypeError, ValueError):
+                    over_pp = None
+            if dev_pct is not None and direction == "LOW" and low_pct is not None:
+                try:
+                    over_pp = float(low_pct) - float(dev_pct)
+                except (TypeError, ValueError):
+                    over_pp = None
+            alert_action = alerts.open_or_touch(
+                series_id=series_id,
+                direction=direction,
+                severity=severity,
+                title=title,
+                detail={
+                    "rule": "baseline_detect",
+                    "source": "baseline",
+                    "series_id": series_id,
+                    "timestamp_ms": ts,
+                    "value": value,
+                    "agree": decision["agree"],
+                    "flags": decision["flags"],
+                    "label": decision["label"],
+                    "severity": severity,
+                    "explanation": title,
+                    "percent_vs_median": round(dev_pct, 3) if dev_pct is not None else None,
+                    "over_threshold_pp": round(over_pp, 3) if over_pp is not None else None,
+                    "threshold_high_pct": high_pct,
+                    "threshold_low_pct": low_pct,
+                    "threshold_z": z_thr,
+                    "datetime_iran": feat["datetime_iran"],
+                    "weekday_index": feat["weekday_index"],
+                    "slot_index": feat["slot_index"],
+                    "median": median,
+                    "mad": mad,
+                    "mean": ref.get("mean"),
+                    "std": ref.get("std"),
+                    "p10": p10,
+                    "p25": ref.get("p25"),
+                    "p75": ref.get("p75"),
+                    "p90": p90,
+                    "iqr": ref.get("iqr"),
+                    "min": ref.get("min"),
+                    "max": ref.get("max"),
+                    "baseline_status": status_bl or "READY",
+                    "baseline_count": ref.get("count"),
+                    "anom_streak": streak,
+                    "warn_after_hits": warn_after,
+                    "critical_after_hits": crit_after,
+                    "resolve_after_ok_hits": resolve_after,
+                    "hits": decision.get("hits"),
+                },
+            )
     else:
+        state["anom_streak"] = 0
+        state["direction"] = None
+        state["ok_streak"] = int(state.get("ok_streak") or 0) + 1
         # Only clear *baseline* HIGH/LOW/MIXED — never wipe ops SPIKE/MISSING alerts.
-        if decision["label"] == "NORMAL":
+        if decision["label"] == "NORMAL" and int(state["ok_streak"]) >= resolve_after:
             resolved = 0
             for direction in baseline_directions:
                 resolved += int(alerts.resolve_if_open(series_id, direction) or 0)
             alert_action = f"resolved:{resolved}" if resolved else "none"
+            if resolved:
+                state["ok_streak"] = 0
+        elif decision["label"] == "NORMAL":
+            alert_action = f"ok_pending_resolve:{state.get('ok_streak', 0)}/{resolve_after}"
+        else:
+            alert_action = "none"
 
     return {
         "label": decision["label"],
         "severity": decision["severity"],
         "agree": decision["agree"],
         "alert": alert_action,
+        "bl_state": state,
         **feat,
     }
