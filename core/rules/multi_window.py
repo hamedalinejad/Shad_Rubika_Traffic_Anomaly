@@ -35,11 +35,43 @@ class MultiWindowGate:
         self.apply_dirs = {str(d) for d in dirs} if isinstance(dirs, list) and dirs else None
         # key -> deque of bool breaches (newest last), maxlen = long_slots
         self._hist: dict[str, deque] = defaultdict(lambda: deque(maxlen=self.long_slots))
+        self._last_timestamp_ms: dict[str, int] = {}
         overrides = root.get("series_overrides") if isinstance(root.get("series_overrides"), dict) else {}
         self.overrides = overrides
 
     def _key(self, series_id: str, direction: str) -> str:
         return f"{series_id}|{direction}"
+
+    def export_state(self) -> dict[str, Any]:
+        """Return compact, JSON-safe confirmation windows and timestamp cursors."""
+        return {
+            "history": {key: list(values) for key, values in self._hist.items()},
+            "last_timestamp_ms": dict(self._last_timestamp_ms),
+        }
+
+    def load_state(self, payload: dict[str, Any] | None) -> None:
+        """Restore bounded windows while skipping malformed keys/rows."""
+        self._hist = defaultdict(lambda: deque(maxlen=self.long_slots))
+        self._last_timestamp_ms = {}
+        if not isinstance(payload, dict):
+            return
+        history = payload.get("history")
+        if isinstance(history, dict):
+            for key, raw in history.items():
+                if not isinstance(key, str) or not isinstance(raw, list):
+                    continue
+                try:
+                    values = [bool(value) for value in raw[-self.long_slots:]]
+                except Exception:
+                    continue
+                self._hist[key] = deque(values, maxlen=self.long_slots)
+        timestamps = payload.get("last_timestamp_ms")
+        if isinstance(timestamps, dict):
+            for key, value in timestamps.items():
+                try:
+                    self._last_timestamp_ms[str(key)] = int(value)
+                except (TypeError, ValueError, OverflowError):
+                    continue
 
     def _params_for(self, series_id: str) -> dict[str, int]:
         ov = self.overrides.get(series_id) if isinstance(self.overrides.get(series_id), dict) else {}
@@ -52,10 +84,25 @@ class MultiWindowGate:
             "min_long": int(ov.get("min_long_breaches") or min(self.min_long, long)),
         }
 
-    def record(self, series_id: str, direction: str, breached: bool) -> None:
+    def record(
+        self,
+        series_id: str,
+        direction: str,
+        breached: bool,
+        *,
+        timestamp_ms: int | None = None,
+    ) -> None:
         if not self.enabled:
             return
         key = self._key(series_id, direction)
+        if timestamp_ms is not None:
+            timestamp = int(timestamp_ms)
+            last_timestamp = self._last_timestamp_ms.get(key)
+            # A bus row can be fetched again if the worker dies before marking
+            # it processed. Do not append the same source slot to the window twice.
+            if last_timestamp is not None and timestamp <= last_timestamp:
+                return
+            self._last_timestamp_ms[key] = timestamp
         params = self._params_for(series_id)
         dq = self._hist.get(key)
         if dq is None or dq.maxlen != params["long_slots"]:
@@ -88,6 +135,7 @@ class MultiWindowGate:
         severity: str,
         *,
         force_record_breach: bool | None = None,
+        timestamp_ms: int | None = None,
     ) -> tuple[str, dict[str, Any]]:
         """Possibly demote critical → warning until multi-window confirms.
 
@@ -108,7 +156,12 @@ class MultiWindowGate:
         )
         # Only treat warning+ as breach signal for window history when recording
         # is done by caller; here we record based on proposed severity.
-        self.record(series_id, direction, breached=sev in (C.SEV_WARNING, C.SEV_CRITICAL))
+        self.record(
+            series_id,
+            direction,
+            breached=sev in (C.SEV_WARNING, C.SEV_CRITICAL),
+            timestamp_ms=timestamp_ms,
+        )
 
         confirmed = self.confirmed(series_id, direction)
         meta["confirmed"] = confirmed
@@ -125,7 +178,12 @@ class MultiWindowGate:
                 return C.SEV_WARNING, meta
         return sev, meta
 
-    def filter_actions(self, actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def filter_actions(
+        self,
+        actions: list[dict[str, Any]],
+        *,
+        timestamp_ms: int | None = None,
+    ) -> list[dict[str, Any]]:
         """Adjust severities on open_or_touch actions in-place copy."""
         if not self.enabled or not actions:
             return actions
@@ -138,6 +196,15 @@ class MultiWindowGate:
                     str(a2.get("series_id") or ""),
                     str(a2.get("direction") or ""),
                     sev,
+                    timestamp_ms=(
+                        timestamp_ms
+                        if timestamp_ms is not None
+                        else (
+                            int(detail.get("timestamp_ms"))
+                            if isinstance(a2.get("detail"), dict) and a2["detail"].get("timestamp_ms") is not None
+                            else None
+                        )
+                    ),
                 )
                 a2["severity"] = new_sev
                 detail = dict(a2.get("detail") or {})
