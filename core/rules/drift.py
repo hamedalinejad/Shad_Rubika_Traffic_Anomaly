@@ -122,12 +122,18 @@ class DriftEngine:
         mad = ref.get("mad")
         try:
             mad_f = float(mad) if mad is not None else 0.0
-        except (TypeError, ValueError):
-            mad_f = 0.0
-        # robust scale; fall back to fraction of median
-        floor = abs(median) * float(params["scale_floor_ratio"])
+            floor_ratio = float(params["scale_floor_ratio"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return math.nan
+        if not math.isfinite(mad_f) or mad_f < 0:
+            return math.nan
+        if not math.isfinite(floor_ratio) or floor_ratio <= 0:
+            return math.nan
+        # Robust scale; fall back to a finite fraction of the median only when
+        # MAD is genuinely absent (None), never when MAD is corrupt.
+        floor = abs(median) * floor_ratio
         scale = max(mad_f * 1.4826, floor, 1e-9)
-        return scale
+        return scale if math.isfinite(scale) and scale > 0 else math.nan
 
     def evaluate_point(
         self,
@@ -161,11 +167,15 @@ class DriftEngine:
             median = float(ref.get("median") or 0.0)
         except (TypeError, ValueError):
             return []
-        if abs(median) < float(params["min_median"]):
+        if not math.isfinite(median) or abs(median) < float(params["min_median"]):
             return []
 
         residual = float(value) - median
+        if not math.isfinite(residual):
+            return []
         scale = self._scale(ref, median, params)
+        if not math.isfinite(scale) or scale <= 0:
+            return []
         st = self._state(series_id)
         current_timestamp = int(timestamp_ms)
         # Bus rows may be retried after a crash. A durable timestamp checkpoint
