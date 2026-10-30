@@ -23,7 +23,7 @@ export default function SimpleLineChart({
   height = 320,
   valueFormatter = (v) => String(v),
   stroke = "#2563eb",
-  fill: _fill = "rgba(37,99,235,0.14)",
+  fill = "rgba(37,99,235,0.14)",
 }: Props) {
   const model = useMemo(() => {
     const pts = (data || []).filter((d) => Number.isFinite(Number(d.value)));
@@ -105,8 +105,8 @@ export default function SimpleLineChart({
     >
       <defs>
         <linearGradient id="simpleFill" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor={stroke} stopOpacity="0.28" />
-          <stop offset="100%" stopColor={stroke} stopOpacity="0.02" />
+          <stop offset="0%" stopColor={fill} stopOpacity="0.28" />
+          <stop offset="100%" stopColor={fill} stopOpacity="0.02" />
         </linearGradient>
       </defs>
 
