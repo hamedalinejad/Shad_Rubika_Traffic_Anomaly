@@ -50,8 +50,8 @@ run_core.py loop
 | 2 Hard rules (zero/clip) | done | `core/rules/hard.py` |
 | 3 Drift EWMA/CUSUM | done | `core/rules/drift.py`, `config.drift` |
 | 4 Multi-window critical | done | `core/rules/multi_window.py`, `config.multi_window` |
-| 5 Consensus / priority | planned | |
-| 6 Alert feedback | planned | `config.feedback` |
-| 7 Ops hardening | planned | |
+| 5 Consensus / priority | done | `core/rules/priority.py` |
+| 6 Alert feedback | done | `core/feedback.py`, CLI `feedback` |
+| 7 Ops hardening (replay/health) | done (foundation) | `core/replay.py`, `core/health.py` |
 
 Config keys: `series_profiles`, `hard_rules`, `drift`, `multi_window`, `shadow_mode`, `feedback`, `alert_taxonomy`.

@@ -429,6 +429,174 @@ def cmd_profiles(args: list[str] | None = None) -> None:
         print(f"  ... {len(rows)-40} more in report file")
 
 
+
+def cmd_feedback(args: list[str] | None = None) -> None:
+    """Record operator feedback on an alert.
+
+    Usage:
+      python run_core.py feedback <series_id> <true_positive|false_positive|expected|unknown> [note...]
+      python run_core.py feedback --list [--series SID]
+      python run_core.py feedback --stats
+    """
+    from core.config import load_core_config
+    from core.feedback import VALID_LABELS, feedback_cfg, open_feedback_store
+
+    args = list(args or [])
+    cfg = load_core_config()
+    fc = feedback_cfg(cfg)
+    if not fc.get("enabled", True):
+        print("Feedback is disabled in config/core.json → feedback.enabled")
+        return
+    store = open_feedback_store(cfg)
+
+    if not args or args[0] in ("--help", "-h", "help"):
+        print("Usage:")
+        print("  python run_core.py feedback <series_id> <label> [note...]")
+        print("  python run_core.py feedback --list [--series SID] [--limit N]")
+        print("  python run_core.py feedback --stats")
+        print(f"  labels: {', '.join(VALID_LABELS)}")
+        return
+
+    if args[0] == "--stats":
+        st = store.stats()
+        print("FEEDBACK STATS")
+        print(f"  total={st.get('total')}  precision(tp/(tp+fp))={st.get('precision_tp_fp')}")
+        print(f"  by_label={st.get('by_label')}")
+        for row in (st.get("top_series") or [])[:15]:
+            print(f"  - {row.get('series_id')}  {row.get('label')}  n={row.get('n')}")
+        return
+
+    if args[0] == "--list":
+        series = None
+        limit = 30
+        i = 1
+        while i < len(args):
+            if args[i] == "--series" and i + 1 < len(args):
+                series = args[i + 1]
+                i += 2
+                continue
+            if args[i] == "--limit" and i + 1 < len(args):
+                limit = int(args[i + 1])
+                i += 2
+                continue
+            i += 1
+        rows = store.list_recent(limit, series_id=series)
+        print(f"FEEDBACK LIST · {len(rows)}")
+        for r in rows:
+            print(
+                f"  [{r.get('label'):14}] {r.get('series_id')}  "
+                f"{r.get('direction') or '-'}  {r.get('created_at_utc')}  "
+                f"{(r.get('note') or '')[:60]}"
+            )
+        return
+
+    # record mode
+    if len(args) < 2:
+        print("Need: feedback <series_id> <label> [note]")
+        raise SystemExit(2)
+    series_id = args[0]
+    label = args[1].lower()
+    note = " ".join(args[2:]).strip() or None
+    if label not in VALID_LABELS:
+        print(f"Invalid label {label!r}. Use one of: {', '.join(VALID_LABELS)}")
+        raise SystemExit(2)
+    if label == "false_positive" and fc.get("require_note_for_fp") and not note:
+        print("false_positive requires a note (set feedback.require_note_for_fp=false to skip).")
+        raise SystemExit(2)
+
+    # Enrich from open alerts if present
+    alert_id = None
+    fingerprint = None
+    direction = None
+    severity = None
+    title = None
+    detail = None
+    try:
+        w = CoreWorker(cfg)
+        opens = w.alerts.open_alerts(200)
+        match = next((r for r in opens if str(r.get("series_id")) == series_id), None)
+        if match:
+            alert_id = match.get("id")
+            fingerprint = match.get("fingerprint") or f"{series_id}:{match.get('direction')}"
+            direction = match.get("direction")
+            severity = match.get("severity")
+            title = match.get("title")
+            detail = match.get("detail_json") or match.get("detail")
+    except Exception:
+        pass
+
+    fid = store.record(
+        series_id=series_id,
+        label=label,
+        direction=direction,
+        severity=severity,
+        alert_id=int(alert_id) if alert_id is not None else None,
+        fingerprint=fingerprint,
+        note=note,
+        source="cli",
+        alert_title=title,
+        alert_detail=detail,
+    )
+    print(f"FEEDBACK RECORDED id={fid}  series={series_id}  label={label}")
+    if note:
+        print(f"  note: {note}")
+
+
+def cmd_replay(args: list[str] | None = None) -> None:
+    """Dry-run replay of recent bus points."""
+    from core.replay import replay_recent, save_replay_report
+
+    args = list(args or [])
+    series_id = None
+    limit = 200
+    i = 0
+    while i < len(args):
+        if args[i] in ("--series", "-s") and i + 1 < len(args):
+            series_id = args[i + 1]
+            i += 2
+            continue
+        if args[i] in ("--limit", "-n") and i + 1 < len(args):
+            limit = int(args[i + 1])
+            i += 2
+            continue
+        i += 1
+
+    report = replay_recent(series_id=series_id, limit=limit)
+    path = save_replay_report(report)
+    print("REPLAY (dry-run)")
+    print(f"  points={report.get('points_scanned')}  series={len(report.get('by_series') or {})}")
+    print(f"  report={path}")
+    for sid, meta in list((report.get("by_series") or {}).items())[:20]:
+        print(
+            f"  - {sid}: points={meta.get('points')}  "
+            f"ops_actions={meta.get('ops_open_actions')}  "
+            f"baseline={meta.get('baseline_labels')}"
+        )
+    samples = report.get("ops_action_samples") or []
+    if samples:
+        print(f"  ops samples ({len(samples)}):")
+        for s in samples[:10]:
+            print(f"    [{s.get('severity')}] {s.get('series_id')} {s.get('direction')} — {s.get('title')}")
+
+
+def cmd_health() -> None:
+    from core.health import build_health_report
+    import json as _json
+
+    report = build_health_report()
+    print("CORE HEALTH")
+    print(f"  open_alerts={report.get('open_alerts')}  critical={report.get('open_critical')}")
+    print(f"  flags={report.get('flags')}")
+    fb = report.get("feedback") or {}
+    if isinstance(fb, dict) and "total" in fb:
+        print(f"  feedback_total={fb.get('total')}  by_label={fb.get('by_label')}  precision={fb.get('precision_tp_fp')}")
+    bus = report.get("bus") or {}
+    print(f"  bus_exists={bus.get('exists')}  size={bus.get('size_bytes')}")
+    for name, st in (report.get("stores") or {}).items():
+        print(f"  store[{name}] exists={st.get('exists')} rows={st.get('row_counts')}")
+
+
+
 def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
     cmd = argv[0].lower() if argv else "status"
@@ -441,10 +609,13 @@ def main(argv: list[str] | None = None) -> None:
         "profiles": cmd_profiles,
         "profile": cmd_profiles,
         "series-profiles": cmd_profiles,
+        "feedback": lambda: cmd_feedback(argv[1:]),
+        "replay": lambda: cmd_replay(argv[1:]),
+        "health": cmd_health,
     }
     action = actions.get(cmd)
     if action is None:
-        print("Usage: python run_core.py [status|once|loop|alerts|history|profiles]")
+        print("Usage: python run_core.py [status|once|loop|alerts|history|profiles|feedback|replay|health]")
         raise SystemExit(2)
     action()
 

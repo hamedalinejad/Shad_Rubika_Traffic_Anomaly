@@ -63,6 +63,53 @@ class BusConsumer:
         out.sort(key=lambda r: int(r.get("id") or 0))
         return out[: int(limit)]
 
+    def fetch_recent(
+        self,
+        limit: int = 200,
+        tables: list[str] | None = None,
+        series_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return newest points (processed or not) for replay/health. Does not mark."""
+        if not self.db_path.is_file():
+            return []
+        use_tables = [self._safe_table(t) for t in (tables or [self.table])]
+        per = max(1, int(limit // max(1, len(use_tables))))
+        out: list[dict[str, Any]] = []
+        with self._connect() as conn:
+            for table in use_tables:
+                if not self._table_exists(conn, table):
+                    continue
+                if series_id:
+                    rows = conn.execute(
+                        f"""
+                        SELECT id, series_id, timestamp_ms, value, source,
+                               collected_at_utc, created_at_utc, processed
+                        FROM {table}
+                        WHERE series_id = ?
+                        ORDER BY timestamp_ms DESC, id DESC
+                        LIMIT ?
+                        """,
+                        (series_id, int(per)),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        f"""
+                        SELECT id, series_id, timestamp_ms, value, source,
+                               collected_at_utc, created_at_utc, processed
+                        FROM {table}
+                        ORDER BY timestamp_ms DESC, id DESC
+                        LIMIT ?
+                        """,
+                        (int(per),),
+                    ).fetchall()
+                for r in rows:
+                    d = dict(r)
+                    d["_table"] = table
+                    out.append(d)
+        out.sort(key=lambda r: (int(r.get("timestamp_ms") or 0), int(r.get("id") or 0)))
+        # chronological for replay
+        return out[-int(limit):] if len(out) > int(limit) else out
+
     def mark_processed(self, ids: list[int], table: str | None = None) -> None:
         if not ids or not self.db_path.is_file():
             return

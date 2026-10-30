@@ -1712,8 +1712,21 @@
     "series_overrides": {}
   },
   "feedback": {
-    "enabled": false,
-    "description": "Phase 6 — operator feedback on alerts (true/false positive).",
-    "store_path": "data/core/alert_feedback.sqlite"
+    "enabled": true,
+    "description": "Phase 6 — operator feedback on alerts (true_positive / false_positive / expected / unknown).",
+    "store_path": "data/core/alert_feedback.sqlite",
+    "require_note_for_fp": true,
+    "labels": [
+      "true_positive",
+      "false_positive",
+      "expected",
+      "unknown"
+    ]
+  },
+  "replay": {
+    "enabled": true,
+    "description": "Phase 7 — dry-run replay of recent bus points through detectors.",
+    "default_limit": 200,
+    "report_dir": "data/reports/core"
   }
 }

@@ -1,0 +1,177 @@
+"""Dry-run / historical replay (Phase 7 foundation).
+
+Replays recent bus points through OpsMonitor without mutating live alerts
+(state is restored after each point). Baseline evaluation is informational
+only (label + dev metrics) when baseline slots exist.
+
+CLI: python run_core.py replay [--series SID] [--limit N]
+"""
+
+from __future__ import annotations
+
+import json
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+
+from core.bus_consumer import BusConsumer
+from core.catalog import build_series_catalog
+from core.config import load_core_config, resolve_path
+from core.features import features_from_timestamp_ms
+from core.ops_monitor import OpsMonitor
+
+
+def _bus_tables(cfg: dict[str, Any], catalog: dict[str, dict[str, Any]]) -> list[str]:
+    tables: list[str] = []
+    seen: set[str] = set()
+    for meta in catalog.values():
+        t = str(meta.get("bus_table") or "points")
+        if t not in seen:
+            seen.add(t)
+            tables.append(t)
+    bus = cfg.get("bus") or {}
+    default = str(bus.get("table") or "points")
+    if default not in seen:
+        tables.insert(0, default)
+    return tables or ["points"]
+
+
+def replay_recent(
+    cfg: dict[str, Any] | None = None,
+    *,
+    series_id: str | None = None,
+    limit: int = 200,
+) -> dict[str, Any]:
+    cfg = cfg or load_core_config()
+    catalog = build_series_catalog(cfg)
+    bus_cfg = cfg.get("bus") or {}
+    bus_path = resolve_path(str(bus_cfg.get("sqlite_path") or "data/bus/points.sqlite"))
+    consumer = BusConsumer(bus_path, table=str(bus_cfg.get("table") or "points"))
+    tables = _bus_tables(cfg, catalog if isinstance(catalog, dict) else {})
+
+    points = consumer.fetch_recent(limit=limit, tables=tables, series_id=series_id)
+
+    # Ops monitor with restored state (read-only for alerts DB)
+    ops = OpsMonitor.from_core_config(cfg)
+    try:
+        from core.stores import AlertStore
+        stores = cfg.get("stores") or {}
+        alerts = AlertStore(resolve_path(stores.get("alerts_sqlite", "data/core/alerts.sqlite")))
+        ops.load_states(alerts.load_ops_states())
+    except Exception:
+        pass
+
+    # Baseline optional
+    baseline = None
+    try:
+        from core.baseline_store import BaselineStore
+        bl = cfg.get("baseline") or {}
+        baseline = BaselineStore(
+            bl.get("path"),
+            bl.get("csv_fallback"),
+            root=str(bl.get("root") or "data/baseline"),
+            auto_discover=bool(bl.get("auto_discover", True)),
+            panel_map=bl.get("panel_map") if isinstance(bl.get("panel_map"), dict) else {},
+        )
+        baseline.load()
+    except Exception:
+        baseline = None
+
+    summary: dict[str, Any] = {
+        "points_scanned": 0,
+        "by_series": {},
+        "ops_action_samples": [],
+        "baseline_samples": [],
+        "series_filter": series_id,
+        "limit": limit,
+        "bus_path": str(bus_path),
+        "tables": tables,
+    }
+    by_series: dict[str, dict[str, Any]] = defaultdict(
+        lambda: {"points": 0, "ops_open_actions": 0, "baseline_labels": defaultdict(int)}
+    )
+
+    for point in points:
+        sid = str(point.get("series_id") or "")
+        if not sid:
+            continue
+        if series_id and sid != series_id:
+            continue
+        summary["points_scanned"] += 1
+        bs = by_series[sid]
+        bs["points"] += 1
+
+        # --- Ops dry ---
+        try:
+            before = ops.state_payload(sid) if hasattr(ops, "state_payload") else None
+            actions = ops.on_point(point) or []
+            if before is not None and hasattr(ops, "restore"):
+                ops.restore(sid, before)
+            openish = [
+                a for a in actions
+                if str(a.get("action") or "") in ("open", "touch", "open_or_touch")
+            ]
+            bs["ops_open_actions"] += len(openish)
+            for a in openish:
+                if len(summary["ops_action_samples"]) < 40:
+                    summary["ops_action_samples"].append({
+                        "series_id": sid,
+                        "direction": a.get("direction"),
+                        "severity": a.get("severity"),
+                        "title": a.get("title"),
+                        "timestamp_ms": point.get("timestamp_ms"),
+                    })
+        except Exception as exc:
+            bs["ops_error"] = f"{type(exc).__name__}: {exc}"
+
+        # --- Baseline informational ---
+        if baseline is not None:
+            try:
+                feat = features_from_timestamp_ms(int(point["timestamp_ms"]))
+                ref = baseline.lookup(sid, int(feat["weekday_index"]), int(feat["slot_index"]))
+                if not ref:
+                    bs["baseline_labels"]["NO_BASELINE"] += 1
+                else:
+                    med = ref.get("median")
+                    val = float(point["value"])
+                    label = "OK"
+                    dev = None
+                    if med is not None and float(med) != 0:
+                        dev = (val - float(med)) / abs(float(med)) * 100.0
+                        if dev >= 20:
+                            label = "HIGH"
+                        elif dev <= -30:
+                            label = "LOW"
+                    bs["baseline_labels"][label] += 1
+                    if label != "OK" and len(summary["baseline_samples"]) < 40:
+                        summary["baseline_samples"].append({
+                            "series_id": sid,
+                            "label": label,
+                            "dev_pct": round(dev, 2) if dev is not None else None,
+                            "value": val,
+                            "median": med,
+                            "timestamp_ms": point.get("timestamp_ms"),
+                        })
+            except Exception as exc:
+                bs["baseline_error"] = f"{type(exc).__name__}: {exc}"
+
+    summary["by_series"] = {
+        k: {
+            **{kk: vv for kk, vv in v.items() if kk != "baseline_labels"},
+            "baseline_labels": dict(v.get("baseline_labels") or {}),
+        }
+        for k, v in by_series.items()
+    }
+    return summary
+
+
+def save_replay_report(report: dict[str, Any], path: str | Path | None = None) -> Path:
+    from datetime import datetime, timezone
+
+    if path is None:
+        ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        path = resolve_path(f"data/reports/core/replay_{ts}.json")
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(report, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
+    return path
