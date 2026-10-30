@@ -21,6 +21,7 @@ def process_point(
     alerts: AlertStore,
     bl_state: dict[str, Any] | None = None,
     multi_window: Any | None = None,
+    core_cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     series_id = str(point["series_id"])
     ts = int(point["timestamp_ms"])
@@ -260,6 +261,33 @@ def process_point(
                     "hits": decision.get("hits"),
                 },
             )
+
+            # Baseline detections bypass apply_ops_actions; deliver the same
+            # post-persistence webhook event as operational/HARD/DRIFT alerts.
+            if core_cfg is not None and alert_action in ("opened", "updated"):
+                try:
+                    from core.notify import notify_alert_event
+                    notify_alert_event(
+                        core_cfg,
+                        event=alert_action,
+                        series_id=series_id,
+                        direction=direction,
+                        severity=severity,
+                        title=title,
+                        detail={
+                            "rule": "baseline_detect",
+                            "source": "baseline",
+                            "multi_window": mw_meta,
+                            "timestamp_ms": ts,
+                            "value": value,
+                            "agree": decision["agree"],
+                            "flags": decision["flags"],
+                            "label": decision["label"],
+                        },
+                    )
+                except Exception:
+                    # Alert persistence is authoritative; notification is best-effort.
+                    pass
     else:
         state["anom_streak"] = 0
         state["direction"] = None
