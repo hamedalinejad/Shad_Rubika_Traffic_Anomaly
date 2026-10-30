@@ -9,6 +9,7 @@ import ipaddress
 import os
 import re
 import sqlite3
+import sys
 from datetime import datetime, timezone, timedelta
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -27,6 +28,12 @@ DIST_DIR = WEB_DIR / "dist"
 CONFIG_PATH = PROJECT_ROOT / "config" / "collector.json"
 CORE_CONFIG_PATH = PROJECT_ROOT / "config" / "core.json"
 
+# Keep the route package importable for both script and importlib-based execution.
+if str(WEB_DIR) not in sys.path:
+    sys.path.insert(0, str(WEB_DIR))
+
+from dashboard_api.security import is_loopback_host as _is_loopback_host
+
 HOST = os.environ.get("DASHBOARD_HOST", "127.0.0.1")
 PORT = int(os.environ.get("DASHBOARD_PORT", "8765"))
 DEFAULT_LIMIT = 100
@@ -40,41 +47,6 @@ ALLOWED_ORIGINS = {
     for item in os.environ.get("DASHBOARD_ALLOWED_ORIGINS", "").split(",")
     if item.strip()
 }
-
-
-def _is_loopback_host(host: str) -> bool:
-    value = str(host or "").strip().strip("[]").split("%", 1)[0].lower()
-    if value == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(value).is_loopback
-    except ValueError:
-        return False
-
-
-def _is_loopback_address(address: str) -> bool:
-    try:
-        return ipaddress.ip_address(str(address).split("%", 1)[0]).is_loopback
-    except ValueError:
-        return False
-
-
-def _origin_is_allowed(origin: str | None, request_host: str, allowed: set[str], *, allow_missing: bool) -> bool:
-    if not origin:
-        return bool(allow_missing)
-    candidate = str(origin).strip().rstrip("/")
-    if candidate in allowed:
-        return True
-    parsed = urlparse(candidate)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        return False
-    if parsed.username or parsed.password:
-        return False
-    return parsed.netloc.casefold() == str(request_host or "").strip().casefold()
-
-
-IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-IRAN = timezone(timedelta(hours=3, minutes=30))
 
 
 def _is_excluded_series(series_id):
@@ -2527,169 +2499,19 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
     def _authorize_api_request(self, path: str, *, write: bool = False) -> bool:
-        if not path.startswith("/api/"):
-            return True
-
-        auth_required = bool(API_TOKEN) or not _is_loopback_host(HOST)
-        if path.startswith("/api/core/") and auth_required:
-            header = str(self.headers.get("Authorization") or "")
-            supplied = header[7:].strip() if header.lower().startswith("bearer ") else ""
-            if not API_TOKEN or not hmac.compare_digest(supplied, API_TOKEN):
-                self.send_json(401, {"ok": False, "error": "Dashboard API token required or invalid."})
-                return False
-
-        if write:
-            content_type = str(self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
-            if content_type != "application/json" and path != "/api/core/notify-log":
-                self.send_json(415, {"ok": False, "error": "POST API requests must use application/json."})
-                return False
-            origin = self.headers.get("Origin")
-            client_ip = self.client_address[0] if self.client_address else ""
-            allow_missing = _is_loopback_host(HOST) and _is_loopback_address(client_ip)
-            if not _origin_is_allowed(
-                origin,
-                self.headers.get("Host", ""),
-                ALLOWED_ORIGINS,
-                allow_missing=allow_missing,
-            ):
-                self.send_json(403, {"ok": False, "error": "Request origin rejected by CSRF protection."})
-                return False
-        return True
+        from dashboard_api.security import authorize_api_request
+        return authorize_api_request(
+            self, path, write=write, host=HOST, api_token=API_TOKEN,
+            allowed_origins=ALLOWED_ORIGINS,
+        )
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         if not self._authorize_api_request(path, write=True):
             return
-        if path == "/api/core/config":
-            try:
-                length = int(self.headers.get("Content-Length") or "0")
-            except ValueError:
-                length = 0
-            raw = self.rfile.read(max(0, min(length, 2_000_000)))
-            try:
-                payload = json.loads(raw.decode("utf-8") or "{}")
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                self.send_json(400, {"ok": False, "error": f"Invalid JSON body: {exc}"})
-                return
-            try:
-                self.send_json(200, save_core_config_api(payload if isinstance(payload, dict) else {}))
-            except ConfigConflictError as exc:
-                self.send_json(409, {"ok": False, "error": str(exc)})
-            except DashboardError as exc:
-                self.send_json(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self.send_json(500, {"ok": False, "error": f"Save failed: {type(exc).__name__}: {exc}"})
-            return
-        if path == "/api/core/notify-log":
-            query = parse_qs(parsed.query)
-            try:
-                requested_limit = int(query.get("limit", ["30"])[0])
-            except ValueError:
-                self.send_json(400, {"error": "limit must be int"})
-                return
-            try:
-                self.send_json(200, notify_log_api(max(1, min(requested_limit, MAX_LIMIT))))
-            except DashboardError as exc:
-                self.send_json(503, {"error": str(exc)})
-            return
-
-        if path == "/api/core/feedback-stats":
-            try:
-                self.send_json(200, feedback_stats_api())
-            except DashboardError as exc:
-                self.send_json(503, {"error": str(exc)})
-            except Exception as exc:
-                self.send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
-            return
-
-        if path == "/api/core/tune-feedback":
-            try:
-                length = int(self.headers.get("Content-Length") or "0")
-            except ValueError:
-                length = 0
-            raw = self.rfile.read(max(0, min(length, 50_000)))
-            try:
-                payload = json.loads(raw.decode("utf-8") or "{}")
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                self.send_json(400, {"ok": False, "error": f"Invalid JSON body: {exc}"})
-                return
-            if not isinstance(payload, dict):
-                payload = {}
-            try:
-                self.send_json(200, apply_tune_api(payload))
-            except DashboardError as exc:
-                self.send_json(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self.send_json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
-            return
-        if path == "/api/core/webhook-test":
-            try:
-                self.send_json(200, webhook_test_api())
-            except DashboardError as exc:
-                self.send_json(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self.send_json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
-            return
-        if path == "/api/core/feedback":
-            try:
-                length = int(self.headers.get("Content-Length") or "0")
-            except ValueError:
-                length = 0
-            raw = self.rfile.read(max(0, min(length, 200_000)))
-            try:
-                payload = json.loads(raw.decode("utf-8") or "{}")
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                self.send_json(400, {"ok": False, "error": f"Invalid JSON body: {exc}"})
-                return
-            if not isinstance(payload, dict):
-                self.send_json(400, {"ok": False, "error": "Body must be a JSON object"})
-                return
-            try:
-                self.send_json(200, post_core_feedback(payload))
-            except DashboardError as exc:
-                self.send_json(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self.send_json(500, {"ok": False, "error": f"Feedback failed: {type(exc).__name__}: {exc}"})
-            return
-        if path == "/api/core/alerts/resolve":
-            try:
-                length = int(self.headers.get("Content-Length") or "0")
-            except ValueError:
-                length = 0
-            raw = self.rfile.read(max(0, min(length, 50_000)))
-            try:
-                payload = json.loads(raw.decode("utf-8") or "{}")
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                self.send_json(400, {"ok": False, "error": f"Invalid JSON: {exc}"})
-                return
-            if not isinstance(payload, dict):
-                payload = {}
-            try:
-                self.send_json(200, resolve_core_alert_api(payload))
-            except DashboardError as exc:
-                self.send_json(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self.send_json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
-            return
-        if path == "/api/core/maintenance":
-            try:
-                length = int(self.headers.get("Content-Length") or "0")
-            except ValueError:
-                length = 0
-            raw = self.rfile.read(max(0, min(length, 20_000)))
-            try:
-                payload = json.loads(raw.decode("utf-8") or "{}")
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                payload = {}
-            if not isinstance(payload, dict):
-                payload = {}
-            try:
-                self.send_json(200, maintenance_api(payload))
-            except DashboardError as exc:
-                self.send_json(400, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self.send_json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+        from dashboard_api.core import handle_core_post
+        if handle_core_post(self, path, parsed, globals()):
             return
         self.send_json(404, {"error": "Not found", "path": path})
 
@@ -2698,193 +2520,26 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         path = parsed.path.rstrip("/") or "/"
         if not self._authorize_api_request(path):
             return
-
-        if path == "/api/core/notify-log":
-            query = parse_qs(parsed.query)
-            try:
-                requested_limit = int(query.get("limit", ["30"])[0])
-                requested_offset = int(query.get("offset", ["0"])[0])
-                raw_ok = str(query.get("ok", [""])[0]).strip().lower()
-                ok_filter = True if raw_ok in ("1", "true", "yes") else False if raw_ok in ("0", "false", "no") else None
-            except (ValueError, TypeError):
-                self.send_json(400, {"error": "limit/offset must be integers"})
-                return
-            try:
-                result = notify_log_api(
-                    max(1, min(requested_limit, MAX_LIMIT)),
-                    max(0, requested_offset),
-                    event=query.get("event", [None])[0] or None,
-                    series_id=query.get("series_id", [None])[0] or None,
-                    ok=ok_filter,
-                )
-                self.send_json(200, result)
-            except DashboardError as exc:
-                self.send_json(503, {"error": str(exc)})
+        from dashboard_api.core import handle_core_get
+        from dashboard_api.collector import handle_collector_get
+        services = globals()
+        if handle_core_get(self, path, parsed, services):
             return
-
-        if path == "/api/health":
-            try:
-                events_db, events_table = load_events_settings()
-                points_db, points_table = load_points_settings()
-                events_health = check_store_health(events_db, events_table)
-                points_health = check_store_health(points_db, points_table)
-                stores_ok = events_health["readable"] and points_health["readable"]
-                payload = {
-                    "ok": stores_ok,
-                    # Keep the original flat fields for older dashboard builds.
-                    "database": events_db.name,
-                    "table": events_table,
-                    "events": events_health,
-                    "points": points_health,
-                    "time_utc": utc_now(),
-                }
-                self.send_json(200 if stores_ok else 503, payload)
-            except DashboardError as exc:
-                self.send_json(503, {"ok": False, "error": str(exc)})
+        if handle_collector_get(self, path, parsed, services):
             return
-
-        if path == "/api/events":
-            query = parse_qs(parsed.query)
-            try:
-                requested_limit = int(query.get("limit", [str(DEFAULT_LIMIT)])[0])
-            except (ValueError, TypeError):
-                self.send_json(400, {"error": "The limit parameter must be an integer."})
-                return
-            limit = max(1, min(requested_limit, MAX_LIMIT))
-            try:
-                self.send_json(200, read_recent_events(limit))
-            except DashboardError as exc:
-                self.send_json(503, {"error": str(exc)})
-            return
-
-        if path == "/api/points":
-            query = parse_qs(parsed.query)
-            try:
-                requested_limit = int(query.get("limit", [str(DEFAULT_POINTS)])[0])
-            except (ValueError, TypeError):
-                self.send_json(400, {"error": "The limit parameter must be an integer."})
-                return
-            limit = max(1, min(requested_limit, MAX_POINTS))
-            try:
-                self.send_json(200, read_recent_points(limit))
-            except DashboardError as exc:
-                self.send_json(503, {"error": str(exc)})
-            return
-
-
-        if path == "/api/shad-rubika/dashboard":
-            query = parse_qs(parsed.query)
-            try:
-                requested_limit = int(query.get("limit", ["120"])[0])
-            except (ValueError, TypeError):
-                self.send_json(400, {"error": "The limit parameter must be an integer."})
-                return
-            limit = max(1, min(requested_limit, MAX_POINTS))
-            try:
-                self.send_json(200, read_shad_rubika_dashboard(limit))
-            except DashboardError as exc:
-                self.send_json(503, {"error": str(exc)})
-            return
-
-        if path == "/api/collector/status":
-            try:
-                self.send_json(200, _collector_status_payload())
-            except DashboardError as exc:
-                self.send_json(503, {"error": str(exc)})
-            except Exception as exc:
-                self.send_json(503, {"error": "Collector telemetry unavailable: " + str(exc)})
-            return
-
-        if path == "/api/core/detections":
-            query = parse_qs(parsed.query)
-            try:
-                requested_limit = int(query.get("limit", [str(DEFAULT_LIMIT)])[0])
-            except (ValueError, TypeError):
-                self.send_json(400, {"error": "The limit parameter must be an integer."})
-                return
-            limit = max(1, min(requested_limit, MAX_LIMIT))
-            try:
-                self.send_json(200, read_core_detections(limit))
-            except DashboardError as exc:
-                self.send_json(503, {"error": str(exc)})
-            return
-
-        if path == "/api/core/monitor-status":
-            try:
-                self.send_json(200, read_core_monitor_status())
-            except DashboardError as exc:
-                self.send_json(503, {"error": str(exc)})
-            except Exception as exc:
-                self.send_json(503, {"error": "Core monitoring status unavailable: " + str(exc)})
-            return
-
-        if path == "/api/core/alert-history":
-            query = parse_qs(parsed.query)
-            try:
-                requested_limit = int(query.get("limit", [str(DEFAULT_LIMIT)])[0])
-            except (ValueError, TypeError):
-                self.send_json(400, {"error": "The limit parameter must be an integer."})
-                return
-            limit = max(1, min(requested_limit, MAX_LIMIT))
-            try:
-                self.send_json(200, read_core_alert_history(limit))
-            except DashboardError as exc:
-                self.send_json(503, {"error": str(exc)})
-            return
-
-        if path == "/api/core/config":
-            try:
-                self.send_json(200, read_core_config_api())
-            except DashboardError as exc:
-                self.send_json(503, {"ok": False, "error": str(exc)})
-            except Exception as exc:
-                self.send_json(503, {"ok": False, "error": "Core config unavailable: " + str(exc)})
-            return
-
-        if path == "/api/core/alerts":
-            query = parse_qs(parsed.query)
-            try:
-                requested_limit = int(query.get("limit", [str(DEFAULT_LIMIT)])[0])
-            except (ValueError, TypeError):
-                self.send_json(400, {"error": "The limit parameter must be an integer."})
-                return
-            open_only = str(query.get("open", ["0"])[0]).lower() in ("1", "true", "yes")
-            limit = max(1, min(requested_limit, MAX_LIMIT))
-            try:
-                self.send_json(200, read_core_alerts(limit, open_only=open_only))
-            except DashboardError as exc:
-                self.send_json(503, {"error": str(exc)})
-            return
-
-
-        if path == "/api/core/feedback":
-            query = parse_qs(parsed.query)
-            try:
-                requested_limit = int(query.get("limit", ["50"])[0])
-            except ValueError:
-                self.send_json(400, {"error": "The limit parameter must be an integer."})
-                return
-            series_id = query.get("series", [None])[0]
-            limit = max(1, min(requested_limit, MAX_LIMIT))
-            try:
-                self.send_json(200, list_core_feedback(limit, series_id=series_id))
-            except DashboardError as exc:
-                self.send_json(503, {"error": str(exc)})
-            except Exception as exc:
-                self.send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
-            return
-
-        # Any other /api/* -> JSON 404 (never HTML)
         if path.startswith("/api/"):
-            self.send_json(
-                404,
-                {
-                    "error": f"Unknown API endpoint: {path}",
-                    "available": ["/api/health", "/api/events", "/api/points", "/api/shad-rubika/dashboard", "/api/collector/status", "/api/core/detections", "/api/core/alerts", "/api/core/monitor-status", "/api/core/alert-history", "/api/core/config", "/api/core/feedback", "/api/core/feedback-stats", "/api/core/tune-feedback", "/api/core/webhook-test", "/api/core/notify-log", "/api/core/alerts/resolve", "/api/core/maintenance"],
-                },
-            )
+            self.send_json(404, {
+                "error": f"Unknown API endpoint: {path}",
+                "available": [
+                    "/api/health", "/api/events", "/api/points", "/api/shad-rubika/dashboard",
+                    "/api/collector/status", "/api/core/detections", "/api/core/alerts",
+                    "/api/core/monitor-status", "/api/core/alert-history", "/api/core/config",
+                    "/api/core/feedback", "/api/core/feedback-stats", "/api/core/tune-feedback",
+                    "/api/core/webhook-test", "/api/core/notify-log", "/api/core/alerts/resolve",
+                    "/api/core/maintenance",
+                ],
+            })
             return
-
         super().do_GET()
 
 

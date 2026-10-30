@@ -362,3 +362,46 @@ def test_notify_log_api_filters_and_paginates(tmp_path, monkeypatch):
     assert first["rows"][0]["id"] == 4
     assert second["has_more"] is False
     assert second["rows"][0]["id"] == 1
+
+
+def test_dashboard_route_modules_dispatch_core_config_and_collector_points(monkeypatch):
+    server = _load_dashboard_server()
+    monkeypatch.setattr(server.DashboardHandler, "_authorize_api_request", lambda *args, **kwargs: True)
+    monkeypatch.setattr(server, "read_core_config_api", lambda: {"ok": True, "route": "core"})
+    monkeypatch.setattr(server, "read_recent_points", lambda limit: {"limit": limit, "route": "collector"})
+
+    def handler_for(path):
+        handler = object.__new__(server.DashboardHandler)
+        handler.path = path
+        handler.headers = {}
+        handler.client_address = ("127.0.0.1", 0)
+        handler.responses = []
+        handler.send_json = lambda status, payload: handler.responses.append((status, payload))
+        return handler
+
+    core_handler = handler_for("/api/core/config")
+    server.DashboardHandler.do_GET(core_handler)
+    assert core_handler.responses == [(200, {"ok": True, "route": "core"})]
+
+    collector_handler = handler_for("/api/points?limit=3")
+    server.DashboardHandler.do_GET(collector_handler)
+    assert collector_handler.responses == [(200, {"limit": 3, "route": "collector"})]
+
+
+def test_dashboard_core_post_route_is_delegated_to_api_module(monkeypatch):
+    import io
+
+    server = _load_dashboard_server()
+    monkeypatch.setattr(server.DashboardHandler, "_authorize_api_request", lambda *args, **kwargs: True)
+    monkeypatch.setattr(server, "save_core_config_api", lambda payload: {"ok": True, "saved": payload})
+    body = b'{"enabled":1}'
+    handler = object.__new__(server.DashboardHandler)
+    handler.path = "/api/core/config"
+    handler.headers = {"Content-Length": str(len(body))}
+    handler.client_address = ("127.0.0.1", 0)
+    handler.rfile = io.BytesIO(body)
+    handler.responses = []
+    handler.send_json = lambda status, payload: handler.responses.append((status, payload))
+
+    server.DashboardHandler.do_POST(handler)
+    assert handler.responses == [(200, {"ok": True, "saved": {"enabled": 1}})]

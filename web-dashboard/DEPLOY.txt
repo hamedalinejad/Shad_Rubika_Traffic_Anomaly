@@ -16,8 +16,9 @@ checks pass.
 
 DEPLOY THE SAME COMMIT'S ARTIFACTS TOGETHER:
   1) web-dashboard/dist/**       (complete built frontend)
-  2) web-dashboard/server.py     (Python API server)
-     npm run build also copies server.py into dist/ for the standalone dist layout.
+  2) web-dashboard/server.py     (Python API entry point; source-layout deployment)
+     npm run build copies server.py plus web-dashboard/dashboard_api/ into dist/.
+     For the standalone dist layout, deploy dist/server.py and dist/dashboard_api/ together.
   3) config/collector.json
   4) config/core.json
   5) Runtime data, preserving production contents:
@@ -34,7 +35,7 @@ START (from project root):
 
 OR after build, from dist:
   python server.py
-  (set PROJECT_ROOT=/path/to/Shad_Rubika_Traffic_Anomaly if needed)
+  (keep dashboard_api/ beside server.py; set PROJECT_ROOT=/path/to/Shad_Rubika_Traffic_Anomaly if needed)
 
 SECURITY — REQUIRED BEFORE EXPOSING THE SERVER:
   - Local-only default: HOST=127.0.0.1 (no token required for local loopback use).
