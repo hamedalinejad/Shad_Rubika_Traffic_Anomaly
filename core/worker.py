@@ -405,7 +405,7 @@ class CoreWorker:
             point_id = int(point["id"])
             try:
                 point_value = float(point["value"])
-            except (TypeError, ValueError, OverflowError):
+            except (KeyError, TypeError, ValueError, OverflowError):
                 point_value = math.nan
             if not math.isfinite(point_value):
                 # A malformed observation is acknowledged after validation, but
