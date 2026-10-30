@@ -39,6 +39,7 @@ def test_baseline_store_preserves_missing_optional_statistics_for_detector_skip(
     ]).to_csv(panel / "baseline_current.csv", index=False)
 
     store = BaselineStore(root=str(root), panel_map={"SERIES_A": "panel_a"}, auto_discover=False)
+    store.load()
     row = store.lookup("SERIES_A", 1, 12)
 
     assert row is not None
