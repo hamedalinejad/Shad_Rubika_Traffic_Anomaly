@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from core.baseline_store import BaselineStore
@@ -25,9 +26,22 @@ def process_point(
 ) -> dict[str, Any]:
     series_id = str(point["series_id"])
     ts = int(point["timestamp_ms"])
-    value = float(point["value"])
+    try:
+        value = float(point["value"])
+    except (TypeError, ValueError, OverflowError):
+        value = math.nan
     feat = features_from_timestamp_ms(ts)
     state: dict[str, Any] = bl_state if bl_state is not None else {}
+
+    if not math.isfinite(value):
+        return {
+            "label": "INVALID_SAMPLE",
+            "severity": "none",
+            "agree": 0,
+            "alert": None,
+            "skip_reason": "non_finite_sample_value",
+            **feat,
+        }
 
     # Duplicate or out-of-order samples must not re-run baseline decisions.
     # A stale NORMAL sample must never resolve an alert opened by newer data.
