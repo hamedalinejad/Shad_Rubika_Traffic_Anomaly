@@ -200,7 +200,7 @@ class MultiWindowGate:
                         timestamp_ms
                         if timestamp_ms is not None
                         else (
-                            int(detail.get("timestamp_ms"))
+                            int(a2["detail"].get("timestamp_ms"))
                             if isinstance(a2.get("detail"), dict) and a2["detail"].get("timestamp_ms") is not None
                             else None
                         )
