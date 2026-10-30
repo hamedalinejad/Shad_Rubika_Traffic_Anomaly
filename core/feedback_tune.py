@@ -2,7 +2,7 @@
 
 Reads the complete alert_feedback SQLite ledger and proposes per-series
 threshold changes. Widening pressure uses FP + expected labels (non-actionable
-noise); the reported FP rate is false_positive / classified labels. Unknown
+noise); the reported FP share is false_positive / classified labels. Unknown
 labels are excluded from the rate denominator and minimum sample count.
 
 Rules (all configurable under feedback_tune in core.json):

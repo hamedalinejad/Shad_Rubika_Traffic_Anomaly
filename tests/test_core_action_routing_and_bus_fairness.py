@@ -1210,3 +1210,42 @@ def test_drift_rejects_non_finite_baseline_statistics():
         )
         assert actions == []
         assert engine.export_state() == {}
+
+def test_regression_fails_when_collector_configuration_changes(tmp_path, monkeypatch):
+    import json
+    import core.regression as regression
+
+    collector_path = tmp_path / "collector.json"
+    monkeypatch.setattr(regression, "COLLECTOR_CONFIG_PATH", collector_path)
+    points = [{"id": 1, "series_id": "S", "timestamp_ms": 1_800_000_000_000, "value": 100.0}]
+
+    def fake_replay(cfg, *, series_id=None, limit=200, points_override=None, state_override=None):
+        return {
+            "points_scanned": 1,
+            "by_series": {"S": {"ops_open_actions": 0, "baseline_labels": {"OK": 1}}},
+            "ops_action_samples": [],
+            "baseline_samples": [],
+            "input_points": list(points_override) if points_override is not None else points,
+            "initial_ops_state": {},
+        }
+
+    monkeypatch.setattr(regression, "replay_recent", fake_replay)
+    cfg = {
+        "baseline": {"root": str(tmp_path / "baseline")},
+        "regression": {
+            "dir": str(tmp_path / "reports"),
+            "default_tag": "collector-env",
+            "default_limit": 5,
+            "fail_on_environment_change": True,
+        },
+    }
+    collector_path.write_text(json.dumps({"series": [{"series_id": "S", "enabled": True}]}), encoding="utf-8")
+    regression.take_snapshot(cfg, tag="collector-env", limit=5)
+
+    collector_path.write_text(json.dumps({"series": [{"series_id": "S", "enabled": False}]}), encoding="utf-8")
+    result = regression.compare_to_snapshot(cfg, tag="collector-env")
+
+    assert result["environment_match"] is False
+    assert "Collector configuration changed since snapshot" in result["environment_changes"]
+    assert result["fail"] is True
+    assert result["pass"] is False
