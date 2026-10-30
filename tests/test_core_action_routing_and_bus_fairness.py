@@ -1185,3 +1185,25 @@ def test_hard_rules_ignore_non_finite_observations():
     assert engine.evaluate_point(
         series_id="S", value=math.inf, weekday_index=0, slot_index=0, timestamp_ms=1_800_000_000_000,
     ) == []
+
+def test_drift_rejects_non_finite_baseline_statistics():
+    import math
+
+    from core.rules.drift import DriftEngine
+
+    class Baseline:
+        def __init__(self, median, mad):
+            self.median = median
+            self.mad = mad
+
+        def lookup(self, *_args, **_kwargs):
+            return {"median": self.median, "mad": self.mad}
+
+    cfg = {"drift": {"enabled": True, "method": "ewma", "alpha": 0.2, "z_threshold": 2.5}}
+    for median, mad in ((math.nan, 2.0), (math.inf, 2.0), (100.0, math.nan), (100.0, math.inf), (100.0, -1.0)):
+        engine = DriftEngine(cfg, baseline=Baseline(median, mad))
+        actions = engine.evaluate_point(
+            series_id="S", value=120.0, weekday_index=0, slot_index=0, timestamp_ms=1_800_000_000_000,
+        )
+        assert actions == []
+        assert engine.export_state() == {}
