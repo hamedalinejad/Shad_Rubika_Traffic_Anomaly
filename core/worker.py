@@ -251,7 +251,7 @@ class CoreWorker:
                     {"last_run_utc": completed_at, "interval_hours": interval_hours, "deleted_rows": deleted},
                     indent=2,
                     ensure_ascii=False,
-                ) + "\\n",
+                ) + "\n",
                 encoding="utf-8",
             )
             temporary.replace(state_path)
