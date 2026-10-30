@@ -2385,7 +2385,14 @@ def webhook_test_api() -> dict:
     return {"ok": bool(result.get("ok")), "result": result, "generated_at_utc": utc_now()}
 
 
-def notify_log_api(limit: int = 30) -> dict:
+def notify_log_api(
+    limit: int = 30,
+    offset: int = 0,
+    *,
+    event: str | None = None,
+    series_id: str | None = None,
+    ok: bool | None = None,
+) -> dict:
     import sys
     if str(PROJECT_ROOT) not in sys.path:
         sys.path.insert(0, str(PROJECT_ROOT))
@@ -2397,20 +2404,48 @@ def notify_log_api(limit: int = 30) -> dict:
     cfg = load_core_config()
     root = cfg.get("notify") if isinstance(cfg.get("notify"), dict) else {}
     path = resolve_path(str(root.get("log_path") or "data/core/notify_log.sqlite"))
+    safe_limit = max(1, min(int(limit), MAX_LIMIT))
+    safe_offset = max(0, int(offset))
     if not path.is_file():
-        return {"ok": True, "rows": [], "count": 0, "exists": False}
+        return {
+            "ok": True, "rows": [], "count": 0, "total": 0,
+            "limit": safe_limit, "offset": safe_offset, "has_more": False,
+            "exists": False,
+        }
+    clauses: list[str] = []
+    args: list[Any] = []
+    if event:
+        clauses.append("event = ?")
+        args.append(str(event).strip())
+    if series_id:
+        clauses.append("series_id = ?")
+        args.append(str(series_id).strip())
+    if ok is not None:
+        clauses.append("ok = ?")
+        args.append(1 if ok else 0)
+    where = " WHERE " + " AND ".join(clauses) if clauses else ""
     try:
-        conn = sqlite3.connect(str(path))
-        conn.row_factory = sqlite3.Row
-        rows = conn.execute(
-            "SELECT * FROM notify_log ORDER BY id DESC LIMIT ?",
-            (int(limit),),
-        ).fetchall()
-        conn.close()
-        out = [dict(r) for r in rows]
+        with sqlite3.connect(str(path), timeout=3.0) as conn:
+            conn.row_factory = sqlite3.Row
+            total = int(conn.execute(f"SELECT COUNT(*) FROM notify_log{where}", args).fetchone()[0])
+            rows = conn.execute(
+                f"SELECT * FROM notify_log{where} ORDER BY id DESC LIMIT ? OFFSET ?",
+                [*args, safe_limit, safe_offset],
+            ).fetchall()
+        out = [dict(row) for row in rows]
     except Exception as exc:
         raise DashboardError(f"Cannot read notify log: {exc}") from exc
-    return {"ok": True, "rows": out, "count": len(out), "exists": True, "generated_at_utc": utc_now()}
+    return {
+        "ok": True,
+        "rows": out,
+        "count": len(out),
+        "total": total,
+        "limit": safe_limit,
+        "offset": safe_offset,
+        "has_more": safe_offset + len(out) < total,
+        "exists": True,
+        "generated_at_utc": utc_now(),
+    }
 
 
 
@@ -2668,11 +2703,24 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             query = parse_qs(parsed.query)
             try:
                 requested_limit = int(query.get("limit", ["30"])[0])
+                requested_offset = int(query.get("offset", ["0"])[0])
+                raw_ok = str(query.get("ok", [""])[0]).strip().lower()
+                ok_filter = True if raw_ok in ("1", "true", "yes") else False if raw_ok in ("0", "false", "no") else None
+                self.send_json(
+                    200,
+                    notify_log_api(
+                        max(1, min(requested_limit, MAX_LIMIT)),
+                        max(0, requested_offset),
+                        event=query.get("event", [None])[0] or None,
+                        series_id=query.get("series_id", [None])[0] or None,
+                        ok=ok_filter,
+                    ),
+                )
             except (ValueError, TypeError):
-                self.send_json(400, {"error": "limit must be int"})
+                self.send_json(400, {"error": "limit/offset must be integers"})
                 return
             try:
-                self.send_json(200, notify_log_api(max(1, min(requested_limit, MAX_LIMIT))))
+                pass
             except DashboardError as exc:
                 self.send_json(503, {"error": str(exc)})
             return
