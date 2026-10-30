@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 import time
+import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from threading import get_ident
+from typing import Any, Iterator
 
 from core.baseline_store import BaselineStore
 from core.bus_consumer import BusConsumer
@@ -51,6 +56,8 @@ class CoreWorker:
         self.batch_size = max(1, int(worker.get("batch_size") or bus.get("batch_size") or 50))
         self.poll_seconds = max(1.0, float(worker.get("poll_seconds") or 30))
         self.max_processing_attempts = max(1, min(int(worker.get("max_processing_attempts") or 5), 100))
+        self._cycle_lock_depth = 0
+        self._cycle_lock_owner_thread: int | None = None
 
         panel_map = bl.get("panel_map") if isinstance(bl.get("panel_map"), dict) else {}
         self.baseline = BaselineStore(
@@ -278,7 +285,91 @@ class CoreWorker:
             log.warning("scheduled maintenance failed: %s: %s", type(exc).__name__, exc)
             return {"ran": False, "error": f"{type(exc).__name__}: {exc}"}
 
+    @staticmethod
+    def _pid_is_alive(pid: int) -> bool:
+        if pid <= 0:
+            return False
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except OSError as exc:
+            return exc.errno != errno.ESRCH
+
+    @contextmanager
+    def _exclusive_cycle_lock(self) -> Iterator[None]:
+        """Enforce one active Core writer per alerts database, including nested calls."""
+        owner_thread = get_ident()
+        depth = int(getattr(self, "_cycle_lock_depth", 0) or 0)
+        if depth:
+            if getattr(self, "_cycle_lock_owner_thread", None) != owner_thread:
+                raise RuntimeError("Concurrent threads may not call CoreWorker on the same instance.")
+            self._cycle_lock_depth = depth + 1
+            try:
+                yield
+            finally:
+                self._cycle_lock_depth -= 1
+            return
+
+        lock_path = self.alerts.db_path.with_name(self.alerts.db_path.name + ".cycle.lock")
+        token = f"{os.getpid()}\\t{uuid.uuid4().hex}\\t{time.time():.6f}\\n"
+        fd: int | None = None
+        for _attempt in range(2):
+            try:
+                fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                break
+            except FileExistsError:
+                try:
+                    existing = lock_path.read_text(encoding="utf-8")
+                    owner_pid = int(existing.split("\\t", 1)[0])
+                except (OSError, ValueError, IndexError) as exc:
+                    raise RuntimeError(
+                        f"Core writer lock is unreadable at {lock_path}; inspect it and remove it only after confirming no Core process is active."
+                    ) from exc
+                if self._pid_is_alive(owner_pid):
+                    raise RuntimeError(
+                        f"Another Core process is already active (PID {owner_pid}; lock {lock_path}). "
+                        "Run only one Core loop against a given alerts database."
+                    )
+                try:
+                    if lock_path.read_text(encoding="utf-8") == existing:
+                        lock_path.unlink()
+                except FileNotFoundError:
+                    pass
+        if fd is None:
+            raise RuntimeError(f"Could not acquire Core writer lock: {lock_path}")
+
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(token)
+                handle.flush()
+                os.fsync(handle.fileno())
+            self._cycle_lock_depth = 1
+            self._cycle_lock_owner_thread = owner_thread
+            yield
+        finally:
+            self._cycle_lock_depth = 0
+            self._cycle_lock_owner_thread = None
+            try:
+                if lock_path.read_text(encoding="utf-8") == token:
+                    lock_path.unlink()
+            except FileNotFoundError:
+                pass
+
+    @contextmanager
+    def exclusive_service_lock(self) -> Iterator[None]:
+        """Hold the writer lock for a long-running loop, not just one cycle."""
+        with self._exclusive_cycle_lock():
+            yield
+
     def run_once(self) -> dict[str, Any]:
+        with self._exclusive_cycle_lock():
+            return self._run_once_unlocked()
+
+    def _run_once_unlocked(self) -> dict[str, Any]:
         reloaded = self.reload_config_if_changed()
         baseline_reloaded = self.reload_baseline_if_changed()
         self._catalog = _monitored_catalog(self.cfg)
@@ -530,15 +621,16 @@ class CoreWorker:
         return stats
 
     def run_loop(self) -> None:
-        """Simple loop without CLI formatting (prefer core.runner.cmd_loop for live UI)."""
-        while True:
-            started = time.monotonic()
-            try:
-                self.run_once()
-            except KeyboardInterrupt:
-                print("\nCore loop stopped.")
-                return
-            except Exception as exc:
-                print(f"CORE CYCLE ERROR: {type(exc).__name__}: {exc}")
-            elapsed = time.monotonic() - started
-            time.sleep(max(0.5, self.poll_seconds - elapsed))
+        """Simple loop that owns the Core writer lock for its lifetime."""
+        with self.exclusive_service_lock():
+            while True:
+                started = time.monotonic()
+                try:
+                    self.run_once()
+                except KeyboardInterrupt:
+                    print("\\nCore loop stopped.")
+                    return
+                except Exception as exc:
+                    print(f"CORE CYCLE ERROR: {type(exc).__name__}: {exc}")
+                elapsed = time.monotonic() - started
+                time.sleep(max(0.5, self.poll_seconds - elapsed))
