@@ -489,20 +489,16 @@ function App() {
     let note: string | undefined;
     let resolveOnFp = true;
     if (label === "false_positive") {
-      const entered = window.prompt(
-        "False positive — short note (required).\nAlert will also be resolved unless you type NORESOLVE at the end.",
-        "",
-      );
+      const entered = window.prompt("False positive — enter a short reason (required).", "");
       if (entered === null) return;
       note = entered.trim();
       if (!note) {
         setFeedbackMsg("False positive requires a note.");
         return;
       }
-      if (/\bnoresolve\b/i.test(note)) {
-        resolveOnFp = false;
-        note = note.replace(/\bnoresolve\b/ig, "").trim();
-      }
+      resolveOnFp = window.confirm(
+        "Resolve this alert after saving the false-positive label?\\n\\nOK: resolve the alert. Cancel: keep it OPEN."
+      );
     }
     setFeedbackBusy(alert.id);
     setFeedbackMsg(null);
