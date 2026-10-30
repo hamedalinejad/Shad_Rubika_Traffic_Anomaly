@@ -305,12 +305,13 @@ def process_point(
                 except Exception:
                     # Alert persistence is authoritative; notification is best-effort.
                     pass
-    else:
+    elif decision["label"] == "NORMAL":
+        # Only positive, sufficiently supported in-band evidence advances
+        # recovery. SKIP/INSUFFICIENT/INCONCLUSIVE must never resolve alerts.
         state["anom_streak"] = 0
         state["direction"] = None
         state["ok_streak"] = int(state.get("ok_streak") or 0) + 1
-        # Only clear *baseline* HIGH/LOW/MIXED — never wipe ops SPIKE/MISSING alerts.
-        if decision["label"] == "NORMAL" and int(state["ok_streak"]) >= resolve_after:
+        if int(state["ok_streak"]) >= resolve_after:
             resolved = 0
             for direction in baseline_directions:
                 try:
@@ -327,10 +328,14 @@ def process_point(
             alert_action = f"resolved:{resolved}" if resolved else "none"
             if resolved:
                 state["ok_streak"] = 0
-        elif decision["label"] == "NORMAL":
-            alert_action = f"ok_pending_resolve:{state.get('ok_streak', 0)}/{resolve_after}"
         else:
-            alert_action = "none"
+            alert_action = f"ok_pending_resolve:{state.get('ok_streak', 0)}/{resolve_after}"
+    elif decision["label"] in ("INSUFFICIENT", "NO_DETECTORS") or decision["label"].startswith("INCONCLUSIVE_"):
+        # Keep hysteresis state intact until enough valid detectors vote.
+        alert_action = f"no_resolve:{decision['label']}"
+    else:
+        # DISABLED and other non-NORMAL outcomes are deliberately inert.
+        alert_action = "none"
 
     return {
         "label": decision["label"],
