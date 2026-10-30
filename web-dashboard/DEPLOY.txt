@@ -39,9 +39,10 @@ OR after build, from dist:
 
 SECURITY — REQUIRED BEFORE EXPOSING THE SERVER:
   - Local-only default: HOST=127.0.0.1 (no token required for local loopback use).
-  - For a reverse proxy / NOC network bind, set a random DASHBOARD_API_TOKEN of at least 32 characters.
+  - For a reverse proxy / NOC deployment (including a loopback-bound server behind a proxy),
+    set a random DASHBOARD_API_TOKEN of at least 32 characters.
   - Set DASHBOARD_ALLOWED_ORIGINS to the exact trusted HTTPS UI origins, comma-separated.
-    Remote binds refuse startup when either requirement is missing or malformed; write
+    Network/reverse-proxy deployments refuse startup when either requirement is missing or malformed; write
     requests must match this allowlist exactly (Host-only Origin matching is not accepted).
     Example: https://noc.example.internal
   - Use HTTPS at the reverse proxy; do not expose a plain HTTP dashboard on an
