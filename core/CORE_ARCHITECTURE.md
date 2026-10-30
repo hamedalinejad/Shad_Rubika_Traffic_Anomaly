@@ -61,3 +61,5 @@ Config keys: `series_profiles`, `hard_rules`, `drift`, `multi_window`, `shadow_m
 
 | 10 Web feedback API + UI | done | `/api/core/feedback`, dashboard TP/FP/Exp |
 | 11 Shadow decision store | done | `core/shadow.py`, used by `regress` |
+
+| 12 Feedback-driven threshold tune | done | `core/feedback_tune.py`, CLI `tune-feedback` |

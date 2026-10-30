@@ -76,9 +76,22 @@ def build_health_report(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     except Exception as exc:
         fb_stats = {"error": f"{type(exc).__name__}: {exc}"}
 
+    # feedback volume for tune readiness
+    tune_ready = None
+    try:
+        from core.feedback_tune import build_tune_plan
+        plan = build_tune_plan(cfg)
+        tune_ready = {
+            "change_count": plan.get("change_count"),
+            "skip_count": plan.get("skip_count"),
+        }
+    except Exception as exc:
+        tune_ready = {"error": f"{type(exc).__name__}: {exc}"}
+
     return {
         "ts_unix": time.time(),
         "flags": flags,
+        "feedback_tune": tune_ready,
         "open_alerts": open_alerts,
         "open_critical": critical,
         "alert_error": alert_err,

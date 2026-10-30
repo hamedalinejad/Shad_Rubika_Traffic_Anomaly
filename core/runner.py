@@ -581,7 +581,6 @@ def cmd_replay(args: list[str] | None = None) -> None:
 
 def cmd_health() -> None:
     from core.health import build_health_report
-    import json as _json
 
     report = build_health_report()
     print("CORE HEALTH")
@@ -590,6 +589,9 @@ def cmd_health() -> None:
     fb = report.get("feedback") or {}
     if isinstance(fb, dict) and "total" in fb:
         print(f"  feedback_total={fb.get('total')}  by_label={fb.get('by_label')}  precision={fb.get('precision_tp_fp')}")
+    ft = report.get("feedback_tune") or {}
+    if isinstance(ft, dict):
+        print(f"  feedback_tune_ready changes={ft.get('change_count')} skipped={ft.get('skip_count')}")
     bus = report.get("bus") or {}
     print(f"  bus_exists={bus.get('exists')}  size={bus.get('size_bytes')}")
     for name, st in (report.get("stores") or {}).items():
@@ -720,6 +722,41 @@ def cmd_apply_profiles(args: list[str] | None = None) -> None:
 
 
 
+
+def cmd_tune_feedback(args: list[str] | None = None) -> None:
+    """Suggest / apply ops threshold changes from FP feedback rates."""
+    from core.feedback_tune import apply_tune_plan, build_tune_plan, save_tune_report
+
+    args = list(args or [])
+    dry_run = True
+    if "--write" in args:
+        dry_run = False
+    if "--dry-run" in args:
+        dry_run = True
+
+    plan = build_tune_plan()
+    plan = apply_tune_plan(plan, dry_run=dry_run)
+    path = save_tune_report(plan)
+    mode = "DRY-RUN" if plan.get("dry_run", True) else "WRITTEN"
+    print(f"FEEDBACK TUNE [{mode}]")
+    print(f"  changes={plan.get('change_count')}  skipped={plan.get('skip_count')}  report={path}")
+    if plan.get("backup_path"):
+        print(f"  backup={plan.get('backup_path')}")
+    for ch in (plan.get("changes") or [])[:30]:
+        print(
+            f"  - {ch['series_id']} [{ch['action']}] "
+            f"fp_rate={ch['fp_rate']} samples={ch['samples']} "
+            f"high {ch['from']['high_pct']}→{ch['to']['high_pct']} "
+            f"low {ch['from']['low_pct']}→{ch['to']['low_pct']} "
+            f"crit {ch['from']['critical_pct']}→{ch['to']['critical_pct']}"
+        )
+    if not (plan.get("changes") or []):
+        print("  (no series met tune thresholds — need more labeled feedback)")
+    if dry_run:
+        print("  Re-run with --write to persist into config/core.json")
+
+
+
 def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
     cmd = argv[0].lower() if argv else "status"
@@ -739,13 +776,16 @@ def main(argv: list[str] | None = None) -> None:
         "regress": lambda: cmd_regress(argv[1:]),
         "apply-profiles": lambda: cmd_apply_profiles(argv[1:]),
         "apply_profiles": lambda: cmd_apply_profiles(argv[1:]),
+        "tune-feedback": lambda: cmd_tune_feedback(argv[1:]),
+        "tune_feedback": lambda: cmd_tune_feedback(argv[1:]),
+        "feedback-tune": lambda: cmd_tune_feedback(argv[1:]),
     }
     action = actions.get(cmd)
     if action is None:
         print(
             "Usage: python run_core.py "
             "[status|once|loop|alerts|history|profiles|feedback|replay|health|"
-            "snapshot|regress|apply-profiles]"
+            "snapshot|regress|apply-profiles|tune-feedback]"
         )
         raise SystemExit(2)
     action()
