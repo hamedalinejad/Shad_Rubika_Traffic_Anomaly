@@ -212,6 +212,8 @@ class AlertStore:
         table_name = str(bus_table)
         point_id = int(bus_id)
         with self._connect() as conn:
+            # Serialize read/increment/write so concurrent workers cannot lose attempts.
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 "SELECT attempts FROM core_processing_failures WHERE bus_table = ? AND bus_id = ?",
                 (table_name, point_id),
