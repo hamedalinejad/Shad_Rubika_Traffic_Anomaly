@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+import math
 
 import pandas as pd
 
@@ -24,6 +25,44 @@ def _row_to_dict(row: Any, columns: list[str]) -> dict[str, Any]:
     if hasattr(row, "_asdict"):
         return row._asdict()
     return dict(zip(columns, row))
+
+
+_BASELINE_NUMERIC_FIELDS = (
+    "median", "mad", "mean", "std", "p10", "p25", "p75", "p90",
+    "iqr", "min", "max", "count",
+)
+_BASELINE_NONNEGATIVE_FIELDS = ("mad", "std", "iqr", "count")
+_BASELINE_ORDERED_FIELDS = ("min", "p10", "p25", "median", "p75", "p90", "max")
+
+
+def _normalize_baseline_row(data: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+    """Normalize optional statistics and reject malformed numeric rows."""
+    normalized = dict(data)
+    values: dict[str, float | None] = {}
+    for field in _BASELINE_NUMERIC_FIELDS:
+        raw = normalized.get(field)
+        if raw is None or pd.isna(raw):
+            values[field] = None
+            normalized[field] = None
+            continue
+        try:
+            number = float(raw)
+        except (TypeError, ValueError, OverflowError):
+            return None, f"{field}_not_numeric"
+        if not math.isfinite(number):
+            return None, f"{field}_not_finite"
+        if field in _BASELINE_NONNEGATIVE_FIELDS and number < 0:
+            return None, f"{field}_negative"
+        if field == "count" and not number.is_integer():
+            return None, "count_not_integer"
+        values[field] = number
+        normalized[field] = int(number) if field == "count" else number
+
+    ordered = [(field, values[field]) for field in _BASELINE_ORDERED_FIELDS if values[field] is not None]
+    for (left_name, left_value), (right_name, right_value) in zip(ordered, ordered[1:]):
+        if left_value > right_value:
+            return None, f"quantile_order:{left_name}>{right_name}"
+    return normalized, None
 
 
 class BaselineStore:
@@ -198,6 +237,7 @@ class BaselineStore:
 
         n = 0
         invalid_keys = 0
+        invalid_values = 0
         duplicates = 0
         for row in df.itertuples(index=False):
             data = _row_to_dict(row, cols)
@@ -217,6 +257,11 @@ class BaselineStore:
             except (KeyError, TypeError, ValueError, OverflowError):
                 invalid_keys += 1
                 continue
+            normalized, invalid_reason = _normalize_baseline_row(data)
+            if invalid_reason:
+                invalid_values += 1
+                continue
+            data = normalized or data
             sid = series_id_override or str(data.get("series_id") or "").strip()
             if not sid:
                 invalid_keys += 1
@@ -252,6 +297,7 @@ class BaselineStore:
                 "series_id_override": series_id_override,
                 "rows_indexed": n,
                 "invalid_keys": invalid_keys,
+                "invalid_values": invalid_values,
                 "duplicates_skipped": duplicates,
             }
         )
