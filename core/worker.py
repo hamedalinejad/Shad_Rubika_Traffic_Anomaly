@@ -23,7 +23,7 @@ from core.ops_monitor import OpsMonitor, apply_ops_actions
 from core.rules.hard import HardRulesEngine
 from core.rules.drift import DriftEngine
 from core.rules.multi_window import MultiWindowGate
-from core.pipeline import process_point
+from core.pipeline import BaselineDecisionError, BaselinePersistenceError, process_point
 from core.stores import AlertStore, DetectionStore
 
 log = get_logger("core.worker")
@@ -429,6 +429,7 @@ class CoreWorker:
                     interval_seconds=float(meta.get("interval_seconds") or 120),
                     context=meta,
                 )
+                multi_window_before = self.multi_window.export_state()
                 try:
                     actions = self.multi_window.filter_actions(
                         actions, timestamp_ms=int(point["timestamp_ms"])
@@ -441,10 +442,12 @@ class CoreWorker:
                     )
                 except Exception:
                     self.ops.restore(sid, state_before)
+                    self.multi_window.load_state(multi_window_before)
                     raise
                 stats["ops_actions"] += sum(counts.values())
 
-                # HARD rules (zero / clip) — independent of percent thresholds
+                # HARD rules (zero / clip) — detector failures are isolated, but
+                # alert-store/action failures must reach the point retry handler.
                 try:
                     from core.features import features_from_timestamp_ms
                     feat_h = features_from_timestamp_ms(int(point["timestamp_ms"]))
@@ -456,15 +459,19 @@ class CoreWorker:
                         timestamp_ms=int(point["timestamp_ms"]),
                         context=meta,
                     )
-                    if hard_actions:
-                        hc = apply_ops_actions(self.alerts, hard_actions, core_cfg=self.cfg)
-                        stats["ops_actions"] += sum(hc.values())
-                        stats["hard_actions"] = stats.get("hard_actions", 0) + sum(hc.values())
                 except Exception as exc:
+                    hard_actions = []
                     stats["hard_errors"] = stats.get("hard_errors", 0) + 1
-                    log.warning(f"hard rules failed for {sid}: {type(exc).__name__}: {exc}")
+                    log.warning(f"hard detector failed for {sid}: {type(exc).__name__}: {exc}")
+                if hard_actions:
+                    hc = apply_ops_actions(self.alerts, hard_actions, core_cfg=self.cfg)
+                    stats["ops_actions"] += sum(hc.values())
+                    stats["hard_actions"] = stats.get("hard_actions", 0) + sum(hc.values())
 
-                # DRIFT (slow trend) — optional, config drift.enabled
+                # DRIFT (slow trend) — stateful detector. Roll back its and the
+                # multi-window checkpoint if evaluation/routing/persistence fails.
+                drift_before = self.drift.export_state()
+                drift_actions = []
                 try:
                     from core.features import features_from_timestamp_ms as _feat_ms
                     feat_d = _feat_ms(int(point["timestamp_ms"]))
@@ -476,15 +483,22 @@ class CoreWorker:
                         timestamp_ms=int(point["timestamp_ms"]),
                         context=meta,
                     )
-                    if drift_actions:
+                except Exception as exc:
+                    self.drift.load_state(drift_before)
+                    stats["drift_errors"] = stats.get("drift_errors", 0) + 1
+                    log.warning(f"drift detector failed for {sid}: {type(exc).__name__}: {exc}")
+                if drift_actions:
+                    drift_multi_before = self.multi_window.export_state()
+                    try:
                         drift_actions = self.multi_window.filter_actions(
                             drift_actions, timestamp_ms=int(point["timestamp_ms"])
                         )
                         dc = apply_ops_actions(self.alerts, drift_actions, core_cfg=self.cfg)
-                        stats["drift_actions"] = stats.get("drift_actions", 0) + sum(dc.values())
-                except Exception as exc:
-                    stats["drift_errors"] = stats.get("drift_errors", 0) + 1
-                    log.warning(f"drift engine failed for {sid}: {type(exc).__name__}: {exc}")
+                    except Exception:
+                        self.drift.load_state(drift_before)
+                        self.multi_window.load_state(drift_multi_before)
+                        raise
+                    stats["drift_actions"] = stats.get("drift_actions", 0) + sum(dc.values())
 
 
                 # Baseline detectors remain optional and isolated. A missing or
@@ -493,8 +507,10 @@ class CoreWorker:
                 sc = series_config(self.cfg, sid) if baseline_detect_enabled(self.cfg) else None
                 if sc is not None and (self.cfg.get("baseline_detect") or {}).get("enabled", True):
                     if sc.get("alert_policy", {}).get("enabled", True):
+                        bl_state = self._bl_states.setdefault(sid, {})
+                        bl_state_before = dict(bl_state)
+                        baseline_multi_before = self.multi_window.export_state()
                         try:
-                            bl_state = self._bl_states.setdefault(sid, {})
                             result = process_point(
                                 point, sc, self.baseline, self.detections, self.alerts,
                                 bl_state=bl_state, multi_window=self.multi_window,
@@ -504,7 +520,15 @@ class CoreWorker:
                                 self._bl_states[sid] = result["bl_state"]
                             if str(result.get("label", "")).startswith("ANOMALY"):
                                 stats["baseline_anomalies"] += 1
+                        except (BaselinePersistenceError, BaselineDecisionError):
+                            bl_state.clear()
+                            bl_state.update(bl_state_before)
+                            self.multi_window.load_state(baseline_multi_before)
+                            raise
                         except Exception as exc:
+                            bl_state.clear()
+                            bl_state.update(bl_state_before)
+                            self.multi_window.load_state(baseline_multi_before)
                             stats["baseline_errors"] += 1
                             log.warning(f"baseline detector failed for {sid}; operational monitor completed: {exc}")
                 else:

@@ -14,6 +14,21 @@ from core.policy import evaluate_policy
 from core.stores import AlertStore, DetectionStore
 
 
+class BaselinePersistenceError(RuntimeError):
+    """A baseline-path write failed and the source bus point must be retried."""
+
+
+class BaselineDecisionError(RuntimeError):
+    """A required baseline decision gate failed; do not acknowledge the point."""
+
+
+def _save_detection(detections: DetectionStore, record: dict[str, Any]) -> None:
+    try:
+        detections.save(record)
+    except Exception as exc:
+        raise BaselinePersistenceError(f"baseline detection persistence failed: {exc}") from exc
+
+
 def process_point(
     point: dict[str, Any],
     series_cfg: dict[str, Any],
@@ -66,7 +81,7 @@ def process_point(
             "series_id": series_id,
             "features": feat,
         }
-        detections.save(
+        _save_detection(detections,
             {
                 "bus_id": point.get("id"),
                 "series_id": series_id,
@@ -243,16 +258,19 @@ def process_point(
                     )
                     if mw_meta.get("demoted_from"):
                         title = f"{title} [mw:waiting short+long]"
-                except Exception:
-                    mw_meta = {}
+                except Exception as exc:
+                    raise BaselineDecisionError(
+                        f"baseline multi-window gate failed for {series_id}: {exc}"
+                    ) from exc
             else:
                 mw_meta = {}
-            alert_action = alerts.open_or_touch(
-                series_id=series_id,
-                direction=direction,
-                severity=severity,
-                title=title,
-                detail={
+            try:
+                alert_action = alerts.open_or_touch(
+                    series_id=series_id,
+                    direction=direction,
+                    severity=severity,
+                    title=title,
+                    detail={
                     "rule": "baseline_detect",
                     "source": "baseline",
                     "multi_window": mw_meta,
@@ -289,9 +307,11 @@ def process_point(
                     "warn_after_hits": warn_after,
                     "critical_after_hits": crit_after,
                     "resolve_after_ok_hits": resolve_after,
-                    "hits": decision.get("hits"),
-                },
-            )
+                        "hits": decision.get("hits"),
+                    },
+                )
+            except Exception as exc:
+                raise BaselinePersistenceError(f"baseline alert persistence failed: {exc}") from exc
 
             # Baseline detections bypass apply_ops_actions; deliver the same
             # post-persistence webhook event as operational/HARD/DRIFT alerts.
@@ -327,18 +347,21 @@ def process_point(
         state["ok_streak"] = int(state.get("ok_streak") or 0) + 1
         if int(state["ok_streak"]) >= resolve_after:
             resolved = 0
-            for direction in baseline_directions:
-                try:
-                    resolved += int(
-                        alerts.resolve_if_open(
-                            series_id,
-                            direction,
-                            detail={"rule": "baseline_detect", "reason": "within_threshold"},
-                            rule="baseline_detect",
-                        ) or 0
-                    )
-                except TypeError:
-                    resolved += int(alerts.resolve_if_open(series_id, direction) or 0)
+            try:
+                for direction in baseline_directions:
+                    try:
+                        resolved += int(
+                            alerts.resolve_if_open(
+                                series_id,
+                                direction,
+                                detail={"rule": "baseline_detect", "reason": "within_threshold"},
+                                rule="baseline_detect",
+                            ) or 0
+                        )
+                    except TypeError:
+                        resolved += int(alerts.resolve_if_open(series_id, direction) or 0)
+            except Exception as exc:
+                raise BaselinePersistenceError(f"baseline alert resolution failed: {exc}") from exc
             alert_action = f"resolved:{resolved}" if resolved else "none"
             if resolved:
                 state["ok_streak"] = 0
