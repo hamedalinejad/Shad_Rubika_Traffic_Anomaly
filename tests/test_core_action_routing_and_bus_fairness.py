@@ -1249,3 +1249,74 @@ def test_regression_fails_when_collector_configuration_changes(tmp_path, monkeyp
     assert "Collector configuration changed since snapshot" in result["environment_changes"]
     assert result["fail"] is True
     assert result["pass"] is False
+
+
+
+def test_baseline_explicit_panel_mapping_has_precedence_over_legacy_root_file(tmp_path):
+    from core.baseline_store import BaselineStore
+
+    root = tmp_path / "baseline"
+    panel = root / "panel_a"
+    panel.mkdir(parents=True)
+    (panel / "baseline_current.csv").write_text(
+        "weekday_index,slot_index,median,status,count\n0,0,100,READY,20\n",
+        encoding="utf-8",
+    )
+    root.mkdir(exist_ok=True)
+    (root / "baseline_current.csv").write_text(
+        "series_id,weekday_index,slot_index,median,status,count\nSERIES_A,0,0,999,READY,99\n",
+        encoding="utf-8",
+    )
+
+    store = BaselineStore(root=str(root), panel_map={"SERIES_A": "panel_a"})
+    store.load()
+
+    # Explicit panel_map is loaded before legacy root fallback and must win.
+    assert store.lookup("SERIES_A", 0, 0)["median"] == 100
+
+
+def test_baseline_store_rejects_invalid_slot_keys_and_keeps_valid_rows(tmp_path):
+    from core.baseline_store import BaselineStore
+
+    root = tmp_path / "baseline"
+    root.mkdir()
+    (root / "baseline_current.csv").write_text(
+        "series_id,weekday_index,slot_index,median,status,count\n"
+        "S,0,0,100,READY,10\n"
+        "S,7,1,200,READY,10\n"
+        "S,1,1440,300,READY,10\n"
+        "S,1,1.5,400,READY,10\n"
+        "S,1.0,2.0,500,READY,10\n",
+        encoding="utf-8",
+    )
+
+    store = BaselineStore(root=str(root), auto_discover=False)
+    store.load()
+
+    assert store.lookup("S", 0, 0)["median"] == 100
+    assert store.lookup("S", 1, 2)["median"] == 500
+    assert store.lookup("S", 7, 1) is None
+    assert store.lookup("S", 1, 1440) is None
+    assert store.lookup("S", 1, 1) is None
+    source = store.sources()[0]
+    assert source["rows_indexed"] == 2
+    assert source["invalid_keys"] == 3
+
+
+def test_baseline_store_duplicate_keys_are_first_write_wins(tmp_path):
+    from core.baseline_store import BaselineStore
+
+    root = tmp_path / "baseline"
+    root.mkdir()
+    (root / "baseline_current.csv").write_text(
+        "series_id,weekday_index,slot_index,median,status,count\n"
+        "S,0,0,100,READY,10\n"
+        "S,0,0,999,READY,99\n",
+        encoding="utf-8",
+    )
+
+    store = BaselineStore(root=str(root), auto_discover=False)
+    store.load()
+
+    assert store.lookup("S", 0, 0)["median"] == 100
+    assert store.sources()[0]["duplicates_skipped"] == 1
