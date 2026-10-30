@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import io
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
-from web_dashboard.dashboard_api.core import handle_core_post
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "web-dashboard"))
+from dashboard_api.core import handle_core_post
 
 
 class _DashboardError(Exception):
