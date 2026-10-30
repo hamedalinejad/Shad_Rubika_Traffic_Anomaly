@@ -1,8 +1,8 @@
-"""Dry-run / historical replay (Phase 7 foundation).
+"""Deterministic dry-run / historical replay.
 
-Replays recent bus points through OpsMonitor without mutating live alerts
-(state is restored after each point). Baseline evaluation is informational
-only (label + dev metrics) when baseline slots exist.
+A private OpsMonitor instance is seeded with a captured state and then advanced
+sequentially across an ordered point window. Live alert stores are read-only.
+Baseline evaluation is informational only (label + deviation metrics).
 
 CLI: python run_core.py replay [--series SID] [--limit N]
 """
@@ -42,6 +42,7 @@ def replay_recent(
     series_id: str | None = None,
     limit: int = 200,
     points_override: list[dict[str, Any]] | None = None,
+    state_override: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     cfg = cfg or load_core_config()
     catalog = build_series_catalog(cfg)
@@ -60,15 +61,38 @@ def replay_recent(
             and (series_id is None or str(point.get("series_id") or "") == series_id)
         ][:max(0, int(limit))]
 
-    # Ops monitor with restored state (read-only for alerts DB)
+    # A stable chronological order is essential: consecutive-hit and hysteresis
+    # state must be evaluated in the same order as the worker consumes points.
+    def _point_order(point: dict[str, Any]) -> tuple[int, str, int]:
+        try:
+            timestamp = int(point.get("timestamp_ms") or 0)
+        except (TypeError, ValueError, OverflowError):
+            timestamp = 0
+        try:
+            row_id = int(point.get("id") or 0)
+        except (TypeError, ValueError, OverflowError):
+            row_id = 0
+        return timestamp, str(point.get("series_id") or ""), row_id
+
+    points.sort(key=_point_order)
+
+    # Each replay gets an isolated in-memory monitor. It advances across all
+    # replay points, but it never writes its state or generated actions to live DB.
     ops = OpsMonitor.from_core_config(cfg)
-    try:
-        from core.stores import AlertStore
-        stores = cfg.get("stores") or {}
-        alerts = AlertStore(resolve_path(stores.get("alerts_sqlite", "data/core/alerts.sqlite")))
-        ops.load_states(alerts.load_ops_states())
-    except Exception:
-        pass
+    initial_ops_state: dict[str, dict[str, Any]] = {}
+    state_source = "explicit_snapshot" if state_override is not None else "alerts_store"
+    if state_override is not None:
+        initial_ops_state = dict(state_override)
+    else:
+        try:
+            from core.stores import AlertStore
+            stores = cfg.get("stores") or {}
+            alerts = AlertStore(resolve_path(stores.get("alerts_sqlite", "data/core/alerts.sqlite")))
+            initial_ops_state = alerts.load_ops_states()
+        except Exception:
+            initial_ops_state = {}
+            state_source = "empty_fallback"
+    ops.load_states(initial_ops_state)
 
     # Baseline optional
     baseline = None
@@ -99,6 +123,10 @@ def replay_recent(
         # these rows so comparisons replay the same input window after bus advances.
         "input_points": points,
         "input_source": "provided_snapshot" if points_override is not None else "live_bus",
+        # Capture the state immediately before the first replay point. Regression
+        # comparisons use this exact checkpoint instead of today's live state.
+        "initial_ops_state": initial_ops_state,
+        "initial_ops_state_source": state_source,
     }
     by_series: dict[str, dict[str, Any]] = defaultdict(
         lambda: {"points": 0, "ops_open_actions": 0, "baseline_labels": defaultdict(int)}
@@ -116,10 +144,17 @@ def replay_recent(
 
         # --- Ops dry ---
         try:
-            before = ops.state_payload(sid) if hasattr(ops, "state_payload") else None
-            actions = ops.on_point(point) or []
-            if before is not None and hasattr(ops, "restore"):
-                ops.restore(sid, before)
+            meta = catalog.get(sid, {}) if isinstance(catalog, dict) else {}
+            interval = meta.get("interval_seconds") or (
+                (cfg.get("time") or {}).get("slot_minutes", 2) * 60
+            )
+            actions = ops.on_point(
+                sid,
+                int(point["timestamp_ms"]),
+                float(point["value"]),
+                interval_seconds=float(interval or 120),
+                context=meta,
+            ) or []
             openish = [
                 a for a in actions
                 if str(a.get("action") or "") in ("open", "touch", "open_or_touch")
