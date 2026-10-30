@@ -854,14 +854,17 @@ export default function CoreConfigPage() {
               <input type="number" value={tuneMinLabels} onChange={(e) => setTuneMinLabels(Number(e.target.value))} />
             </label>
             <label>
-              <span>FP rate to widen</span>
-              <input type="number" step="0.05" value={tuneFpWiden} onChange={(e) => setTuneFpWiden(Number(e.target.value))} />
+              <span>FP + Expected rate to widen</span>
+              <input type="number" step="0.05" min={0} max={1} value={tuneFpWiden} onChange={(e) => setTuneFpWiden(Number(e.target.value))} />
             </label>
             <label>
               <span>Widen factor</span>
               <input type="number" step="0.05" value={tuneWidenFactor} onChange={(e) => setTuneWidenFactor(Number(e.target.value))} />
             </label>
           </div>
+          <p className="cc-muted">
+            Widening treats False Positive + Expected as non-actionable noise. The FP rate shown in the plan is only false_positive labels divided by all labels. Tightening requires a low FP rate and a high True Positive rate.
+          </p>
           <p className="cc-muted">
             Save tune parameters with <strong>Save all tabs</strong>, then run the plan below. CLI also available:
             <code>run_core.py tune-feedback --dry-run</code>
@@ -916,13 +919,14 @@ export default function CoreConfigPage() {
                       <th>Series</th>
                       <th>Action</th>
                       <th>FP rate</th>
+                      <th>Noise rate (FP + Exp)</th>
                       <th>Samples</th>
                     </tr>
                   </thead>
                   <tbody>
                     {(fbStats.tune.changes || []).length === 0 ? (
                       <tr>
-                        <td colSpan={4} className="table-empty">
+                        <td colSpan={5} className="table-empty">
                           No series ready for tune (need more labels).
                         </td>
                       </tr>
@@ -934,6 +938,7 @@ export default function CoreConfigPage() {
                           </td>
                           <td>{String(ch.action)}</td>
                           <td>{String(ch.fp_rate)}</td>
+                          <td>{String(ch.noise_rate ?? "—")}</td>
                           <td>{String(ch.samples)}</td>
                         </tr>
                       ))

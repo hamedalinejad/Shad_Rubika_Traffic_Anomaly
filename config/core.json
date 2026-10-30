@@ -1749,7 +1749,7 @@
   },
   "feedback_tune": {
     "enabled": true,
-    "description": "Phase 12 — propose ops threshold changes from FP/TP feedback rates.",
+    "description": "Phase 12 — widen on FP + expected noise; report true FP and TP rates separately.",
     "min_labels": 5,
     "fp_rate_widen": 0.4,
     "fp_rate_tighten": 0.1,

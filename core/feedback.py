@@ -165,6 +165,21 @@ class FeedbackStore:
             conn.commit()
             return int(cur.lastrowid)
 
+    def counts_by_series_and_label(self) -> list[dict[str, Any]]:
+        """Aggregate the complete append-only feedback ledger without a row cap."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT series_id, label, COUNT(*) AS n
+                FROM alert_feedback
+                GROUP BY series_id, label
+                ORDER BY series_id, label
+                """
+            ).fetchall()
+            return [
+                {"series_id": str(row["series_id"] or ""), "label": str(row["label"] or ""), "n": int(row["n"])}
+                for row in rows
+            ]
     def list_recent(self, limit: int = 50, *, series_id: str | None = None, label: str | None = None) -> list[dict[str, Any]]:
         q = "SELECT * FROM alert_feedback"
         clauses: list[str] = []
