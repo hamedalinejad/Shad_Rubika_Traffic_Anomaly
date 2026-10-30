@@ -6,6 +6,9 @@ call signatures stable while the business logic is extracted into this module.
 from __future__ import annotations
 
 from typing import Any
+import threading
+
+_CONFIG_SAVE_LOCK = threading.RLock()
 
 _NAMES = frozenset(["read_core_alert_history","post_core_feedback","list_core_feedback","feedback_stats_api","apply_tune_api","webhook_test_api","notify_log_api","resolve_core_alert_api","maintenance_api","read_core_config_api","save_core_config_api","core_store_paths","read_core_detections","read_core_alerts","_number_or_none","_int_or_default","_load_baseline_csv","_parse_json_object"])
 
@@ -213,11 +216,12 @@ def apply_tune_api(payload: dict) -> dict:
         from core.feedback_tune import apply_tune_plan, build_tune_plan, save_tune_report
     except Exception as exc:
         raise DashboardError(f"Tune module unavailable: {type(exc).__name__}: {exc}") from exc
-    dry_run = bool(payload.get("dry_run", True))
-    cfg = load_core_config()
-    plan = build_tune_plan(cfg)
-    plan = apply_tune_plan(plan, cfg, dry_run=dry_run)
-    path = save_tune_report(plan, cfg)
+    with _CONFIG_SAVE_LOCK:
+        dry_run = bool(payload.get("dry_run", True))
+        cfg = load_core_config()
+        plan = build_tune_plan(cfg)
+        plan = apply_tune_plan(plan, cfg, dry_run=dry_run)
+        path = save_tune_report(plan, cfg)
     return {
         "ok": True,
         "dry_run": dry_run,
@@ -364,6 +368,12 @@ def maintenance_api(payload: dict | None = None) -> dict:
 
 
 def read_core_config_api() -> dict:
+    """Read config and revision under the same process lock used by writers."""
+    with _CONFIG_SAVE_LOCK:
+        return _read_core_config_api_locked()
+
+
+def _read_core_config_api_locked() -> dict:
     """Return core.json for the configuration UI (read-only projection + full document)."""
     cfg = load_core_config()
     if not cfg:
@@ -430,6 +440,12 @@ def read_core_config_api() -> dict:
     }
 
 def save_core_config_api(payload: dict) -> dict:
+    """Serialize config saves and compare-and-swap under one lock."""
+    with _CONFIG_SAVE_LOCK:
+        return _save_core_config_api_locked(payload)
+
+
+def _save_core_config_api_locked(payload: dict) -> dict:
     """
     Persist selected threshold sections into config/core.json.
     Accepts either:
@@ -517,7 +533,7 @@ def save_core_config_api(payload: dict) -> dict:
     CORE_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
     backup = None
     if CORE_CONFIG_PATH.is_file():
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         backup = CORE_CONFIG_PATH.with_name(f"core.json.bak.{stamp}")
         backup.write_text(CORE_CONFIG_PATH.read_text(encoding="utf-8"), encoding="utf-8")
 
