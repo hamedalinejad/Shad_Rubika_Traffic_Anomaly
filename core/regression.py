@@ -142,6 +142,34 @@ def compare_to_snapshot(
             f"ops_actions increased by {delta_ops} (max allowed {rc['max_new_ops_actions']})"
         )
 
+
+    # Optional: persist current ops samples into shadow DB for audit
+    try:
+        from core.shadow import ShadowStore, shadow_cfg
+        from core.config import resolve_path
+        from datetime import datetime, timezone as _tz
+        sc = shadow_cfg(cfg)
+        if sc.get("enabled"):
+            run_id = f"regress_{tag}_{datetime.now(_tz.utc).strftime('%Y%m%dT%H%M%SZ')}"
+            store = ShadowStore(resolve_path(sc["path"]))
+            rows = []
+            for s in (current.get("ops_action_samples") or []):
+                rows.append({
+                    "series_id": s.get("series_id"),
+                    "timestamp_ms": s.get("timestamp_ms"),
+                    "direction": s.get("direction"),
+                    "severity": s.get("severity"),
+                    "rule": "ops_replay",
+                    "title": s.get("title"),
+                    "detail": s,
+                })
+            n = store.record_many(run_id, rows)
+            result_shadow = {"run_id": run_id, "rows": n, "path": sc["path"]}
+        else:
+            result_shadow = {"enabled": False}
+    except Exception as exc:
+        result_shadow = {"error": f"{type(exc).__name__}: {exc}"}
+
     result = {
         "kind": "core_regression_report",
         "tag": tag,
@@ -161,6 +189,7 @@ def compare_to_snapshot(
         "fail": fail,
         "fail_reasons": fail_reasons,
         "pass": not fail,
+        "shadow": result_shadow,
     }
 
     out_path = _dir(cfg) / f"regress_{tag}_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.json"

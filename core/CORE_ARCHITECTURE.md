@@ -57,3 +57,7 @@ run_core.py loop
 | 9 Apply profile suggestions | done (explicit CLI) | `core/profiles/apply.py`, CLI `apply-profiles` |
 
 Config keys: `series_profiles`, `hard_rules`, `drift`, `multi_window`, `shadow_mode`, `feedback`, `alert_taxonomy`.
+
+
+| 10 Web feedback API + UI | done | `/api/core/feedback`, dashboard TP/FP/Exp |
+| 11 Shadow decision store | done | `core/shadow.py`, used by `regress` |

@@ -1738,5 +1738,11 @@
     "default_limit": 200,
     "fail_on_new_ops_actions": false,
     "max_new_ops_actions": 0
+  },
+  "shadow_store": {
+    "enabled": true,
+    "description": "Phase 11 — separate SQLite for regression/what-if decisions (never touches live alerts).",
+    "path": "data/core/shadow_decisions.sqlite",
+    "retention_days": 30
   }
 }

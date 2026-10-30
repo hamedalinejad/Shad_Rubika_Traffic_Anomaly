@@ -29,7 +29,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { errorMessage, fetchJson, isAbortError } from "./api/client";
+import { errorMessage, fetchJson, isAbortError, postJson } from "./api/client";
 import ShadRubikaDashboard from "./ShadRubikaDashboard";
 import CollectorStatusPage from "./CollectorStatusPage";
 import CoreConfigPage from "./CoreConfigPage";
@@ -478,6 +478,46 @@ function App() {
   const [events, setEvents] = useState<TrafficEvent[]>([]);
   const [coreDetections, setCoreDetections] = useState<CoreDetection[]>([]);
   const [coreAlerts, setCoreAlerts] = useState<CoreAlert[]>([]);
+  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+  const [feedbackBusy, setFeedbackBusy] = useState<number | null>(null);
+
+  const submitAlertFeedback = async (
+    alert: CoreAlert,
+    label: "true_positive" | "false_positive" | "expected" | "unknown",
+  ) => {
+    let note: string | undefined;
+    if (label === "false_positive") {
+      const entered = window.prompt("False positive — short note (required):", "");
+      if (entered === null) return;
+      note = entered.trim();
+      if (!note) {
+        setFeedbackMsg("False positive requires a note.");
+        return;
+      }
+    }
+    setFeedbackBusy(alert.id);
+    setFeedbackMsg(null);
+    try {
+      await postJson<{ ok: boolean; id: number }>("/api/core/feedback", {
+        series_id: alert.series_id,
+        label,
+        note,
+        alert_id: alert.id,
+        direction: alert.direction,
+        severity: alert.severity,
+        title: alert.title,
+        fingerprint: `${alert.series_id}:${alert.direction}`,
+        detail: alert.detail ?? {},
+        source: "web",
+      });
+      setFeedbackMsg(`Saved ${label} on ${alert.series_id}`);
+    } catch (err) {
+      setFeedbackMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setFeedbackBusy(null);
+    }
+  };
+
   const [coreMonitor, setCoreMonitor] = useState<CoreMonitorStatusResponse | null>(null);
   const [coreAlertHistory, setCoreAlertHistory] = useState<CoreAlertHistoryItem[]>([]);
   const [points, setPoints] = useState<TrafficPoint[]>([]);
@@ -1126,6 +1166,9 @@ function App() {
               Active and recent alerts
               <span className="core-subtitle-meta">{coreAlerts.length} records loaded</span>
             </h3>
+            {feedbackMsg && (
+              <div className="core-feedback-banner" role="status">{feedbackMsg}</div>
+            )}
             <div className="table-wrap">
               <table className="data-table core-alert-table">
                 <thead>
@@ -1137,11 +1180,12 @@ function App() {
                     <th>Evidence</th>
                     <th>First seen</th>
                     <th>Last seen</th>
+                    <th>Feedback</th>
                   </tr>
                 </thead>
                 <tbody>
                   {coreAlerts.length === 0 ? (
-                    <tr><td colSpan={7} className="table-empty">{loading ? "Loading…" : "No Core alerts yet. The Core worker must run for operational alerts to be evaluated."}</td></tr>
+                    <tr><td colSpan={8} className="table-empty">{loading ? "Loading…" : "No Core alerts yet. The Core worker must run for operational alerts to be evaluated."}</td></tr>
                   ) : (
                     coreAlerts.map((alert) => {
                       const detail = alert.detail ?? {};
@@ -1193,6 +1237,31 @@ function App() {
                           </td>
                           <td>{formatDateTimeIran(alert.first_seen_utc)}</td>
                           <td>{formatDateTimeIran(alert.last_seen_utc)}</td>
+                          <td className="core-feedback-cell">
+                            <div className="core-feedback-actions">
+                              <button
+                                type="button"
+                                className="fb-btn fb-tp"
+                                disabled={feedbackBusy === alert.id}
+                                title="True positive — real incident"
+                                onClick={() => void submitAlertFeedback(alert, "true_positive")}
+                              >TP</button>
+                              <button
+                                type="button"
+                                className="fb-btn fb-fp"
+                                disabled={feedbackBusy === alert.id}
+                                title="False positive — noise"
+                                onClick={() => void submitAlertFeedback(alert, "false_positive")}
+                              >FP</button>
+                              <button
+                                type="button"
+                                className="fb-btn fb-ex"
+                                disabled={feedbackBusy === alert.id}
+                                title="Expected / known behaviour"
+                                onClick={() => void submitAlertFeedback(alert, "expected")}
+                              >Exp</button>
+                            </div>
+                          </td>
                         </tr>
                       );
                     })

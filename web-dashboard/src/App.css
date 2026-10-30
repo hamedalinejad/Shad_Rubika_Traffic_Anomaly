@@ -2414,3 +2414,32 @@ body { font-family: var(--font); font-size: 14px; }
 .signal-tag.is-spike_up, .signal-tag.is-high { color: #b91c1c; }
 .signal-tag.is-spike_down, .signal-tag.is-low { color: #1d4ed8; }
 .signal-tag.is-missing { color: #c2410c; }
+
+
+/* Alert feedback actions */
+.core-feedback-cell { white-space: nowrap; }
+.core-feedback-actions { display: flex; gap: 0.35rem; flex-wrap: wrap; }
+.fb-btn {
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  background: #f8fafc;
+  color: #0f172a;
+  border-radius: 6px;
+  padding: 0.2rem 0.45rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+}
+.fb-btn:disabled { opacity: 0.5; cursor: wait; }
+.fb-btn.fb-tp { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
+.fb-btn.fb-fp { background: #fef2f2; color: #b91c1c; border-color: #fecaca; }
+.fb-btn.fb-ex { background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe; }
+.core-feedback-banner {
+  margin: 0.4rem 0 0.75rem;
+  padding: 0.55rem 0.75rem;
+  border-radius: 8px;
+  background: #f1f5f9;
+  color: #0f172a;
+  font-size: 0.85rem;
+  border: 1px solid #e2e8f0;
+}

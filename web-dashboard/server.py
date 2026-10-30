@@ -2120,6 +2120,75 @@ def _collector_core_alerts_slice() -> dict:
     }
 
 
+
+
+def post_core_feedback(payload: dict) -> dict:
+    """Record operator feedback (TP/FP) via Core FeedbackStore."""
+    import sys
+    if str(PROJECT_ROOT) not in sys.path:
+        sys.path.insert(0, str(PROJECT_ROOT))
+    try:
+        from core.config import load_core_config
+        from core.feedback import VALID_LABELS, feedback_cfg, open_feedback_store
+    except Exception as exc:
+        raise DashboardError(f"Core feedback module unavailable: {type(exc).__name__}: {exc}") from exc
+
+    cfg = load_core_config()
+    fc = feedback_cfg(cfg)
+    if not fc.get("enabled", True):
+        raise DashboardError("Feedback is disabled in config/core.json")
+
+    series_id = str(payload.get("series_id") or "").strip()
+    label = str(payload.get("label") or "").strip().lower()
+    note = payload.get("note")
+    if note is not None:
+        note = str(note).strip() or None
+    if not series_id:
+        raise DashboardError("series_id is required")
+    if label not in VALID_LABELS:
+        raise DashboardError(f"label must be one of: {', '.join(VALID_LABELS)}")
+    if label == "false_positive" and fc.get("require_note_for_fp") and not note:
+        raise DashboardError("false_positive requires a note")
+
+    alert_id = payload.get("alert_id")
+    try:
+        alert_id_i = int(alert_id) if alert_id is not None else None
+    except (TypeError, ValueError):
+        alert_id_i = None
+
+    store = open_feedback_store(cfg)
+    fid = store.record(
+        series_id=series_id,
+        label=label,
+        direction=str(payload.get("direction") or "") or None,
+        severity=str(payload.get("severity") or "") or None,
+        alert_id=alert_id_i,
+        fingerprint=str(payload.get("fingerprint") or "") or None,
+        note=note,
+        source=str(payload.get("source") or "web"),
+        operator=str(payload.get("operator") or "") or None,
+        alert_title=str(payload.get("title") or "") or None,
+        alert_detail=payload.get("detail"),
+    )
+    return {"ok": True, "id": fid, "series_id": series_id, "label": label, "note": note}
+
+
+def list_core_feedback(limit: int = 50, series_id: str | None = None) -> dict:
+    import sys
+    if str(PROJECT_ROOT) not in sys.path:
+        sys.path.insert(0, str(PROJECT_ROOT))
+    try:
+        from core.config import load_core_config
+        from core.feedback import open_feedback_store
+    except Exception as exc:
+        raise DashboardError(f"Core feedback module unavailable: {type(exc).__name__}: {exc}") from exc
+    cfg = load_core_config()
+    store = open_feedback_store(cfg)
+    rows = store.list_recent(limit, series_id=series_id)
+    stats = store.stats()
+    return {"ok": True, "feedback": rows, "count": len(rows), "stats": stats}
+
+
 class DashboardHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(DIST_DIR), **kwargs)
@@ -2159,6 +2228,27 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 self.send_json(400, {"ok": False, "error": str(exc)})
             except Exception as exc:
                 self.send_json(500, {"ok": False, "error": f"Save failed: {type(exc).__name__}: {exc}"})
+            return
+        if path == "/api/core/feedback":
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                length = 0
+            raw = self.rfile.read(max(0, min(length, 200_000)))
+            try:
+                payload = json.loads(raw.decode("utf-8") or "{}")
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                self.send_json(400, {"ok": False, "error": f"Invalid JSON body: {exc}"})
+                return
+            if not isinstance(payload, dict):
+                self.send_json(400, {"ok": False, "error": "Body must be a JSON object"})
+                return
+            try:
+                self.send_json(200, post_core_feedback(payload))
+            except DashboardError as exc:
+                self.send_json(400, {"ok": False, "error": str(exc)})
+            except Exception as exc:
+                self.send_json(500, {"ok": False, "error": f"Feedback failed: {type(exc).__name__}: {exc}"})
             return
         self.send_json(404, {"error": "Not found", "path": path})
 
@@ -2300,13 +2390,31 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 self.send_json(503, {"error": str(exc)})
             return
 
+
+        if path == "/api/core/feedback":
+            query = parse_qs(parsed.query)
+            try:
+                requested_limit = int(query.get("limit", ["50"])[0])
+            except ValueError:
+                self.send_json(400, {"error": "The limit parameter must be an integer."})
+                return
+            series_id = query.get("series", [None])[0]
+            limit = max(1, min(requested_limit, MAX_LIMIT))
+            try:
+                self.send_json(200, list_core_feedback(limit, series_id=series_id))
+            except DashboardError as exc:
+                self.send_json(503, {"error": str(exc)})
+            except Exception as exc:
+                self.send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
+            return
+
         # Any other /api/* -> JSON 404 (never HTML)
         if path.startswith("/api/"):
             self.send_json(
                 404,
                 {
                     "error": f"Unknown API endpoint: {path}",
-                    "available": ["/api/health", "/api/events", "/api/points", "/api/shad-rubika/dashboard", "/api/collector/status", "/api/core/detections", "/api/core/alerts", "/api/core/monitor-status", "/api/core/alert-history", "/api/core/config"],
+                    "available": ["/api/health", "/api/events", "/api/points", "/api/shad-rubika/dashboard", "/api/collector/status", "/api/core/detections", "/api/core/alerts", "/api/core/monitor-status", "/api/core/alert-history", "/api/core/config", "/api/core/feedback"],
                 },
             )
             return
