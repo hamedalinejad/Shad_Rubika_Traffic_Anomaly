@@ -65,6 +65,8 @@ Core persists per-series monitor state in `data/core/alerts.sqlite` table `ops_s
 - Actual state transitions are kept in `alert_history`: `OPENED`, `ESCALATED`, `DEESCALATED`, and `RESOLVED`. Repeated samples at the same severity do not flood the history.
 - When source data recovers or a point-to-point signal returns inside the configured band, the corresponding alert is resolved.
 - Baseline detectors run only as a supplemental path. A missing/unreadable baseline is counted as a baseline error and must not block primary operational checks for that point. An operator should inspect baseline error counts before relying on baseline detections.
+- A point that raises an unhandled processing error is retried without acknowledging its Collector bus row. The durable `core_processing_failures` ledger counts attempts by `(bus_table, bus_id)`; after `worker.max_processing_attempts` (default 5), the row is quarantined and acknowledged so it cannot block the head of its source table. If writing the failure ledger itself fails, the source row remains pending rather than being silently lost.
+- Inspect these records with `python run_core.py failures`, or filter with `python run_core.py failures --status QUARANTINED`. Fix the cause and review the source row before any manual requeue; quarantine is deliberately not auto-replayed.
 
 ## Web API and dashboard
 
