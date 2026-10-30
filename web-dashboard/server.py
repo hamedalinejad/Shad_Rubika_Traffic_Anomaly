@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import csv
+import hmac
+import ipaddress
 import os
 import re
 import sqlite3
@@ -30,6 +32,45 @@ DEFAULT_LIMIT = 100
 MAX_LIMIT = 500
 DEFAULT_POINTS = 120
 MAX_POINTS = 500
+
+API_TOKEN = os.environ.get("DASHBOARD_API_TOKEN", "").strip()
+ALLOWED_ORIGINS = {
+    item.strip().rstrip("/")
+    for item in os.environ.get("DASHBOARD_ALLOWED_ORIGINS", "").split(",")
+    if item.strip()
+}
+
+
+def _is_loopback_host(host: str) -> bool:
+    value = str(host or "").strip().strip("[]").split("%", 1)[0].lower()
+    if value == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(value).is_loopback
+    except ValueError:
+        return False
+
+
+def _is_loopback_address(address: str) -> bool:
+    try:
+        return ipaddress.ip_address(str(address).split("%", 1)[0]).is_loopback
+    except ValueError:
+        return False
+
+
+def _origin_is_allowed(origin: str | None, request_host: str, allowed: set[str], *, allow_missing: bool) -> bool:
+    if not origin:
+        return bool(allow_missing)
+    candidate = str(origin).strip().rstrip("/")
+    if candidate in allowed:
+        return True
+    parsed = urlparse(candidate)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return False
+    if parsed.username or parsed.password:
+        return False
+    return parsed.netloc.casefold() == str(request_host or "").strip().casefold()
+
 
 IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 IRAN = timezone(timedelta(hours=3, minutes=30))
@@ -2425,9 +2466,41 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _authorize_api_request(self, path: str, *, write: bool = False) -> bool:
+        if not path.startswith("/api/"):
+            return True
+
+        auth_required = bool(API_TOKEN) or not _is_loopback_host(HOST)
+        if path.startswith("/api/core/") and auth_required:
+            header = str(self.headers.get("Authorization") or "")
+            supplied = header[7:].strip() if header.lower().startswith("bearer ") else ""
+            if not API_TOKEN or not hmac.compare_digest(supplied, API_TOKEN):
+                self.send_json(401, {"ok": False, "error": "Dashboard API token required or invalid."})
+                return False
+
+        if write:
+            content_type = str(self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if content_type != "application/json" and path != "/api/core/notify-log":
+                self.send_json(415, {"ok": False, "error": "POST API requests must use application/json."})
+                return False
+            origin = self.headers.get("Origin")
+            client_ip = self.client_address[0] if self.client_address else ""
+            allow_missing = _is_loopback_host(HOST) and _is_loopback_address(client_ip)
+            if not _origin_is_allowed(
+                origin,
+                self.headers.get("Host", ""),
+                ALLOWED_ORIGINS,
+                allow_missing=allow_missing,
+            ):
+                self.send_json(403, {"ok": False, "error": "Request origin rejected by CSRF protection."})
+                return False
+        return True
+
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
+        if not self._authorize_api_request(path, write=True):
+            return
         if path == "/api/core/config":
             try:
                 length = int(self.headers.get("Content-Length") or "0")
@@ -2561,6 +2634,21 @@ class DashboardHandler(SimpleHTTPRequestHandler):
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
+        if not self._authorize_api_request(path):
+            return
+
+        if path == "/api/core/notify-log":
+            query = parse_qs(parsed.query)
+            try:
+                requested_limit = int(query.get("limit", ["30"])[0])
+            except (ValueError, TypeError):
+                self.send_json(400, {"error": "limit must be int"})
+                return
+            try:
+                self.send_json(200, notify_log_api(max(1, min(requested_limit, MAX_LIMIT))))
+            except DashboardError as exc:
+                self.send_json(503, {"error": str(exc)})
+            return
 
         if path == "/api/health":
             try:
@@ -2729,6 +2817,11 @@ class DashboardHandler(SimpleHTTPRequestHandler):
 
 
 def main() -> None:
+    if not _is_loopback_host(HOST) and not API_TOKEN:
+        raise SystemExit(
+            "Refusing non-loopback bind without DASHBOARD_API_TOKEN. "
+            "Set a strong token before exposing the dashboard beyond localhost."
+        )
     if not DIST_DIR.is_dir():
         raise SystemExit(f"React dist directory not found: {DIST_DIR}")
     if not (DIST_DIR / "index.html").is_file():
