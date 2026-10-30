@@ -605,7 +605,7 @@ def read_core_detections(limit: int) -> dict:
                 "series_id": str(row["series_id"] or ""),
                 "timestamp_ms": ts_ms,
                 "time_iran": time_iran,
-                "value": int(row["value"] or 0),
+                "value": (int(number_value) if number_value.is_integer() else number_value) if (number_value := _number_or_none(row["value"])) is not None else None,
                 "label": str(row["label"] or ""),
                 "severity": str(row["severity"] or "none"),
                 "agree": int(row["agree"] or 0),
