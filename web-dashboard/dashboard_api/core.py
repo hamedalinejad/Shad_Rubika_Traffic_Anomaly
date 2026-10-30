@@ -108,8 +108,11 @@ def handle_core_post(handler, path: str, parsed, services: dict) -> bool:
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             handler.send_json(400, {"ok": False, "error": f"Invalid JSON body: {exc}"})
             return True
+        if not isinstance(payload, dict):
+            handler.send_json(400, {"ok": False, "error": "Body must be a JSON object"})
+            return True
         try:
-            handler.send_json(200, services["save_core_config_api"](payload if isinstance(payload, dict) else {}))
+            handler.send_json(200, services["save_core_config_api"](payload))
         except services["ConfigConflictError"] as exc:
             handler.send_json(409, {"ok": False, "error": str(exc)})
         except DashboardError as exc:

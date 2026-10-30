@@ -30,6 +30,7 @@ interface CoreConfigResponse {
     point_change?: JsonMap;
     missing_data?: JsonMap;
     flatline?: JsonMap;
+    series_overrides?: Record<string, JsonMap>;
     note?: string;
   };
   series?: Record<string, JsonMap>;
@@ -186,7 +187,9 @@ export default function CoreConfigPage() {
     setDefZ(num(l2.z_threshold, 2.5));
     setMinAgree(num(pol.min_methods_agree, 2));
     setSeriesDraft(payload.series || {});
-    setOverridesDraft(payload.series_overrides || {});
+    // Per-series operational overrides live under ops_monitor in core.json.
+    // Keep the top-level fallback only for legacy dashboard responses.
+    setOverridesDraft(ops.series_overrides || payload.series_overrides || {});
 
     const hard = payload.hard_rules || {};
     const zero = (hard.zero || {}) as JsonMap;
@@ -366,7 +369,6 @@ export default function CoreConfigPage() {
           series_overrides: overridesDraft,
         },
         series: seriesDraft,
-        series_overrides: overridesDraft,
         hard_rules: {
           ...(data?.hard_rules || {}),
           enabled: hardEnabled,

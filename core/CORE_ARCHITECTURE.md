@@ -81,3 +81,12 @@ and `resolve`. Ops actions pass through multi-window severity filtering before t
 atomic alert-store operation; HARD and DRIFT actions use the same alert-store action
 dispatcher, with rule-aware fingerprints keeping independent rule families separate.
 Webhook delivery occurs only after the corresponding alert transaction commits. The dispatcher rejects unknown or missing action names instead of silently skipping them; this causes the worker to retry/quarantine the source point rather than mark a lost alert as processed.
+
+
+## Core dashboard override persistence
+
+Per-series overrides are stored at `ops_monitor.series_overrides`. The dashboard must
+hydrate its editor from that nested field and save it back only there. A legacy
+top-level `series_overrides` response may be read for compatibility, but must not be
+written as a second source of truth. The config POST route rejects non-object JSON
+bodies rather than silently converting them into an empty configuration update.
