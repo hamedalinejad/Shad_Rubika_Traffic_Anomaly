@@ -302,8 +302,11 @@ class AlertStore:
         rule: str | None = None,
         alert_id: int | None = None,
     ) -> int:
-        where = "series_id = ? AND status = 'OPEN'"
-        params: list[Any] = [series_id]
+        where = "status = 'OPEN'"
+        params: list[Any] = []
+        if series_id:
+            where += " AND series_id = ?"
+            params.append(series_id)
         if direction:
             where += " AND direction = ?"
             params.append(direction)
