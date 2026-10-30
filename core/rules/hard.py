@@ -6,6 +6,7 @@ HARD_CLIP: live value far beyond historical max / p99 envelope.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from core import constants as C
@@ -40,6 +41,13 @@ class HardRulesEngine:
         """Return open/resolve action dicts compatible with apply_ops_actions."""
         if not self.enabled:
             return []
+        try:
+            observed = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return []
+        if not math.isfinite(observed):
+            return []
+        value = observed
         actions: list[dict[str, Any]] = []
         sc = self._series_cfg(series_id)
         ref = None
