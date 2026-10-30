@@ -55,7 +55,8 @@
   },
   "worker": {
     "poll_seconds": 30,
-    "batch_size": 300
+    "batch_size": 300,
+    "max_processing_attempts": 5
   },
   "defaults": {
     "detectors": {
