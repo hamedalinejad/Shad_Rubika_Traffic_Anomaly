@@ -401,6 +401,42 @@ def cmd_history() -> None:
 
 
 
+def cmd_failures(args: list[str] | None = None) -> None:
+    """List durable Core processing retries and quarantined bus rows."""
+    from core.stores import AlertStore
+
+    args = list(args or [])
+    limit = 100
+    status = None
+    index = 0
+    while index < len(args):
+        if args[index] == "--limit" and index + 1 < len(args):
+            limit = int(args[index + 1])
+            index += 2
+        elif args[index] == "--status" and index + 1 < len(args):
+            status = args[index + 1].upper()
+            if status not in {"RETRYING", "RECOVERED", "QUARANTINED"}:
+                raise SystemExit("Status must be RETRYING, RECOVERED or QUARANTINED")
+            index += 2
+        else:
+            raise SystemExit(f"Unknown failures option: {args[index]}")
+    cfg = load_core_config()
+    stores = cfg.get("stores") or {}
+    db_path = resolve_path(str(stores.get("alerts_sqlite") or "data/core/alerts.sqlite"))
+    rows = AlertStore(db_path).processing_failures(limit=limit, status=status)
+    print(f"CORE PROCESSING FAILURES · {len(rows)} record(s)")
+    if not rows:
+        print("  No retry or quarantine records found.")
+        return
+    for row in rows:
+        print(
+            f"  [{row.get('status')}] table={row.get('bus_table')} id={row.get('bus_id')} "
+            f"series={row.get('series_id')} attempts={row.get('attempts')} "
+            f"last={row.get('last_seen_utc')}"
+        )
+        print(f"      {str(row.get('last_error') or '')[:300]}")
+
+
 def cmd_profiles(args: list[str] | None = None) -> None:
     """Build series behaviour profiles + suggested thresholds (Phase 1)."""
     from core.profiles.engine import ProfileEngine
@@ -795,6 +831,7 @@ def main(argv: list[str] | None = None) -> None:
         "loop": cmd_loop,
         "alerts": cmd_alerts,
         "history": cmd_history,
+        "failures": lambda: cmd_failures(argv[1:]),
         "profiles": cmd_profiles,
         "profile": cmd_profiles,
         "series-profiles": cmd_profiles,
@@ -816,7 +853,7 @@ def main(argv: list[str] | None = None) -> None:
     if action is None:
         print(
             "Usage: python run_core.py "
-            "[status|once|loop|alerts|history|profiles|feedback|replay|health|"
+            "[status|once|loop|alerts|history|failures|profiles|feedback|replay|health|"
             "snapshot|regress|apply-profiles|tune-feedback]"
         )
         raise SystemExit(2)
