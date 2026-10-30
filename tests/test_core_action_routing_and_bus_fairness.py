@@ -223,3 +223,54 @@ def test_feedback_store_migrates_weak_unique_and_supports_explicit_idempotency(t
     append_b = store.record(series_id="S", label="true_positive", alert_id=7)
     assert append_a != append_b
     assert store.stats()["total"] == 4  # preserved legacy row + 1 retry-safe + 2 append-only rows
+
+
+def test_worker_reindexes_baseline_when_panel_parquet_or_csv_appears(tmp_path):
+    from core.baseline_store import BaselineStore
+    from core.worker import CoreWorker
+
+    root = tmp_path / "baseline"
+    root.mkdir()
+    worker = object.__new__(CoreWorker)
+    worker.cfg = {
+        "baseline": {
+            "root": str(root),
+            "auto_discover": True,
+            "panel_map": {"SERIES_A": "panel_a"},
+        }
+    }
+    worker.baseline = BaselineStore(root=str(root), panel_map={"SERIES_A": "panel_a"})
+    worker.baseline.load()
+    worker._baseline_signature = worker._baseline_file_signature()
+    assert worker.baseline.lookup("SERIES_A", 0, 0) is None
+
+    panel = root / "panel_a"
+    panel.mkdir()
+    (panel / "baseline_current.csv").write_text(
+        "weekday_index,slot_index,median,status,count\n0,0,100,READY,10\n",
+        encoding="utf-8",
+    )
+
+    assert worker.reload_baseline_if_changed() is True
+    assert worker.baseline.lookup("SERIES_A", 0, 0)["median"] == 100
+    assert worker.reload_baseline_if_changed() is False
+
+
+def test_baseline_reload_keeps_previous_index_if_replacement_is_invalid(tmp_path):
+    from core.baseline_store import BaselineStore
+
+    root = tmp_path / "baseline"
+    panel = root / "panel_a"
+    panel.mkdir(parents=True)
+    path = panel / "baseline_current.csv"
+    path.write_text(
+        "weekday_index,slot_index,median,status,count\n0,0,100,READY,10\n",
+        encoding="utf-8",
+    )
+    store = BaselineStore(root=str(root), panel_map={"SERIES_A": "panel_a"})
+    store.load()
+    assert store.lookup("SERIES_A", 0, 0)["median"] == 100
+
+    path.write_text("bad,columns\n1,2\n", encoding="utf-8")
+    store.reload()
+    assert store.lookup("SERIES_A", 0, 0)["median"] == 100
