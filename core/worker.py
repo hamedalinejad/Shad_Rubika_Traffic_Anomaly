@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -220,6 +221,45 @@ class CoreWorker:
             tables = [self.bus.table]
         return tables
 
+    def run_scheduled_maintenance(self) -> dict[str, Any]:
+        """Run opt-in retention maintenance at most once per configured interval."""
+        cfg = self.cfg.get("maintenance") if isinstance(self.cfg.get("maintenance"), dict) else {}
+        if not bool(cfg.get("enabled", True)) or not bool(cfg.get("auto_run", False)):
+            return {"ran": False, "reason": "automatic maintenance disabled"}
+
+        interval_hours = max(1, int(cfg.get("interval_hours") or 24))
+        state_path = resolve_path(str(cfg.get("state_path") or "data/core/maintenance_state.json"))
+        try:
+            state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.is_file() else {}
+            last_run = state.get("last_run_utc") if isinstance(state, dict) else None
+            now = datetime.now(timezone.utc)
+            from core.maintenance import maintenance_due, run_maintenance
+            if not maintenance_due(last_run, now, interval_hours):
+                return {"ran": False, "reason": "interval not elapsed", "last_run_utc": last_run}
+
+            result = run_maintenance(self.cfg, dry_run=False)
+            if not result.get("ok") or result.get("skipped"):
+                return {"ran": False, "reason": result.get("skipped") or "maintenance did not complete", "result": result}
+
+            actions = result.get("actions") if isinstance(result.get("actions"), list) else []
+            deleted = sum(int(item.get("deleted") or 0) for item in actions if isinstance(item, dict))
+            completed_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = state_path.with_suffix(state_path.suffix + ".tmp")
+            temporary.write_text(
+                json.dumps(
+                    {"last_run_utc": completed_at, "interval_hours": interval_hours, "deleted_rows": deleted},
+                    indent=2,
+                    ensure_ascii=False,
+                ) + "\\n",
+                encoding="utf-8",
+            )
+            temporary.replace(state_path)
+            return {"ran": True, "last_run_utc": completed_at, "deleted_rows": deleted, "result": result}
+        except Exception as exc:
+            log.warning("scheduled maintenance failed: %s: %s", type(exc).__name__, exc)
+            return {"ran": False, "error": f"{type(exc).__name__}: {exc}"}
+
     def run_once(self) -> dict[str, Any]:
         reloaded = self.reload_config_if_changed()
         baseline_reloaded = self.reload_baseline_if_changed()
@@ -342,6 +382,7 @@ class CoreWorker:
                 continue
 
         self.bus.mark_processed_grouped(done)
+        stats["maintenance"] = self.run_scheduled_maintenance()
 
         # 3) Sweep every monitored series, including panels that have never produced a point.
         now_ms = int(time.time() * 1000)
