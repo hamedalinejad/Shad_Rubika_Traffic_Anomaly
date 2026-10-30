@@ -1125,3 +1125,63 @@ def test_report_snapshot_retention_preserves_latest_files(tmp_path):
     assert not old.exists()
     assert latest.exists()
     assert current.exists()
+
+
+def test_baseline_pipeline_rejects_non_finite_observation_before_storage(tmp_path):
+    import math
+
+    from core.pipeline import process_point
+    from core.stores import AlertStore, DetectionStore
+
+    class BaselineMustNotBeRead:
+        def lookup(self, *_args, **_kwargs):
+            raise AssertionError("non-finite observation reached baseline lookup")
+
+    detections = DetectionStore(tmp_path / "detections.sqlite")
+    alerts = AlertStore(tmp_path / "alerts.sqlite")
+    result = process_point(
+        {"id": 1, "series_id": "S", "timestamp_ms": 1_800_000_000_000, "value": math.nan},
+        {"detectors": {}, "alert_policy": {"enabled": True, "min_methods_agree": 1}},
+        BaselineMustNotBeRead(), detections, alerts,
+    )
+
+    assert result["label"] == "INVALID_SAMPLE"
+    assert result["skip_reason"] == "non_finite_sample_value"
+    assert detections.recent(10) == []
+    assert alerts.open_alerts(10) == []
+
+
+def test_drift_engine_does_not_store_non_finite_residuals():
+    import math
+
+    from core.rules.drift import DriftEngine
+
+    class Baseline:
+        def lookup(self, *_args, **_kwargs):
+            return {"median": 100.0, "mad": 2.0}
+
+    engine = DriftEngine(
+        {"drift": {"enabled": True, "method": "ewma", "alpha": 0.2, "z_threshold": 2.5}},
+        baseline=Baseline(),
+    )
+    actions = engine.evaluate_point(
+        series_id="S", value=math.nan, weekday_index=0, slot_index=0, timestamp_ms=1_800_000_000_000,
+    )
+
+    assert actions == []
+    assert engine.export_state() == {}
+
+
+def test_hard_rules_ignore_non_finite_observations():
+    import math
+
+    from core.rules.hard import HardRulesEngine
+
+    class Baseline:
+        def lookup(self, *_args, **_kwargs):
+            return {"median": 1000.0, "max": 2000.0, "p99": 1800.0}
+
+    engine = HardRulesEngine({"hard_rules": {"enabled": True}}, baseline=Baseline())
+    assert engine.evaluate_point(
+        series_id="S", value=math.inf, weekday_index=0, slot_index=0, timestamp_ms=1_800_000_000_000,
+    ) == []
