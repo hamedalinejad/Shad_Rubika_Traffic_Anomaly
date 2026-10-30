@@ -797,3 +797,97 @@ def test_atomic_rule_scoped_resolve_does_not_close_same_direction_other_rule(tmp
     remaining = store.open_alerts(20)
     assert len(remaining) == 1
     assert remaining[0]["title"] == "other detector"
+
+
+
+def test_drift_both_mode_resolves_both_detector_fingerprints_on_recovery(tmp_path):
+    from core import constants as C
+    from core.rules.drift import DriftEngine
+
+    class Baseline:
+        def lookup(self, series_id, weekday_index, slot_index):
+            return {"median": 100.0, "mad": 1.0}
+
+    store = AlertStore(tmp_path / "alerts.sqlite")
+    store.open_or_touch(
+        "S", C.DIR_DRIFT_UP, "warning", "EWMA",
+        detail={"rule": C.RULE_DRIFT_EWMA},
+    )
+    store.open_or_touch(
+        "S", C.DIR_DRIFT_UP, "warning", "CUSUM",
+        detail={"rule": C.RULE_DRIFT_CUSUM},
+    )
+    engine = DriftEngine(
+        {
+            "drift": {
+                "enabled": True,
+                "method": "both",
+                "alpha": 0.5,
+                "z_threshold": 3.0,
+                "cusum_k": 0.5,
+                "cusum_h": 5.0,
+                "warn_after_hits": 1,
+            }
+        },
+        baseline=Baseline(),
+    )
+
+    actions = engine.evaluate_point(
+        series_id="S", value=100, weekday_index=0, slot_index=1, timestamp_ms=120_000
+    )
+    assert {
+        action["detail"]["rule"]
+        for action in actions
+        if action["action"] == "resolve"
+    } == {C.RULE_DRIFT_EWMA, C.RULE_DRIFT_CUSUM}
+
+    counts = apply_ops_actions(store, actions, state_updates={})
+    assert counts["resolved"] == 2
+    assert store.open_alerts(20) == []
+
+
+def test_drift_both_mode_attributes_signal_to_detector_that_triggered(tmp_path):
+    from core import constants as C
+    from core.rules.drift import DriftEngine
+
+    class Baseline:
+        def lookup(self, series_id, weekday_index, slot_index):
+            return {"median": 100.0, "mad": 1.0}
+
+    store = AlertStore(tmp_path / "alerts.sqlite")
+    store.open_or_touch(
+        "S", C.DIR_DRIFT_UP, "warning", "stale CUSUM",
+        detail={"rule": C.RULE_DRIFT_CUSUM},
+    )
+    engine = DriftEngine(
+        {
+            "drift": {
+                "enabled": True,
+                "method": "both",
+                "alpha": 0.5,
+                "z_threshold": 3.0,
+                "cusum_k": 0.5,
+                "cusum_h": 10_000.0,
+                "warn_after_hits": 1,
+            }
+        },
+        baseline=Baseline(),
+    )
+
+    actions = engine.evaluate_point(
+        series_id="S", value=110, weekday_index=0, slot_index=1, timestamp_ms=120_000
+    )
+    opened = next(action for action in actions if action["action"] == "open_or_touch")
+    assert opened["detail"]["rule"] == C.RULE_DRIFT_EWMA
+    assert any(
+        action["action"] == "resolve"
+        and action["direction"] == C.DIR_DRIFT_UP
+        and action["detail"]["rule"] == C.RULE_DRIFT_CUSUM
+        for action in actions
+    )
+
+    counts = apply_ops_actions(store, actions, state_updates={})
+    assert counts["resolved"] == 1
+    current = store.open_alerts(20)
+    assert len(current) == 1
+    assert current[0]["detail_json"].find(C.RULE_DRIFT_EWMA) >= 0

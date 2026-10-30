@@ -169,6 +169,7 @@ class DriftEngine:
         z_thr = float(params["z_threshold"])
         score = 0.0
         direction: str | None = None
+        detected_rule: str | None = None
 
         if method in ("ewma", "both"):
             if st.ewma is None:
@@ -178,8 +179,10 @@ class DriftEngine:
             score = st.ewma / scale
             if score >= z_thr:
                 direction = C.DIR_DRIFT_UP
+                detected_rule = C.RULE_DRIFT_EWMA
             elif score <= -z_thr:
                 direction = C.DIR_DRIFT_DOWN
+                detected_rule = C.RULE_DRIFT_EWMA
 
         if method in ("cusum", "both"):
             k = float(params["cusum_k"]) * scale
@@ -188,9 +191,11 @@ class DriftEngine:
             st.cusum_neg = min(0.0, st.cusum_neg + residual + k)
             if st.cusum_pos > h:
                 direction = C.DIR_DRIFT_UP
+                detected_rule = C.RULE_DRIFT_CUSUM
                 score = st.cusum_pos / scale
             elif abs(st.cusum_neg) > h:
                 direction = C.DIR_DRIFT_DOWN
+                detected_rule = C.RULE_DRIFT_CUSUM
                 score = st.cusum_neg / scale
 
         st.last_score = score
@@ -199,13 +204,40 @@ class DriftEngine:
         crit_after = max(warn_after, int(params["critical_after_hits"]))
         resolve_after = max(1, int(params["resolve_after_ok_hits"]))
 
-        rule = C.RULE_DRIFT_CUSUM if method == "cusum" else C.RULE_DRIFT_EWMA
         if direction:
+            # In "both" mode the detector that actually crossed its threshold
+            # owns the alert fingerprint. CUSUM is evaluated second and therefore
+            # takes precedence only when it independently triggers.
+            rule = detected_rule or (
+                C.RULE_DRIFT_CUSUM if method == "cusum" else C.RULE_DRIFT_EWMA
+            )
             if st.direction and st.direction != direction:
                 st.streak = 1
             else:
                 st.streak = int(st.streak or 0) + 1
             st.direction = direction
+
+            # Clear stale alerts owned by another drift detector and the opposite
+            # direction before the warm-up gate can return. In "both" mode this
+            # prevents the inactive detector's fingerprint from remaining OPEN.
+            for stale_rule in (C.RULE_DRIFT_EWMA, C.RULE_DRIFT_CUSUM):
+                if stale_rule == rule:
+                    continue
+                for stale_direction in (C.DIR_DRIFT_UP, C.DIR_DRIFT_DOWN):
+                    actions.append({
+                        "action": "resolve",
+                        "series_id": series_id,
+                        "direction": stale_direction,
+                        "detail": {"rule": stale_rule, "reason": "drift_detector_not_active"},
+                    })
+            other = C.DIR_DRIFT_DOWN if direction == C.DIR_DRIFT_UP else C.DIR_DRIFT_UP
+            actions.append({
+                "action": "resolve",
+                "series_id": series_id,
+                "direction": other,
+                "detail": {"rule": rule, "reason": "opposite_drift_direction"},
+            })
+
             if st.streak < warn_after:
                 return actions  # warm-up hits, no alert yet
             severity = C.SEV_WARNING
@@ -247,25 +279,18 @@ class DriftEngine:
                     },
                 ),
             })
-            # Resolve only this rule's opposite-direction alert. Rule scoping is
-            # essential because multiple detector families may share a direction.
-            other = C.DIR_DRIFT_DOWN if direction == C.DIR_DRIFT_UP else C.DIR_DRIFT_UP
-            actions.append({
-                "action": "resolve",
-                "series_id": series_id,
-                "direction": other,
-                "detail": {"rule": rule, "reason": "opposite_drift_direction"},
-            })
         else:
             st.streak = 0
             st.direction = None
-            # gentle decay of CUSUM toward zero already handled by max/min clamps
-            for d in (C.DIR_DRIFT_UP, C.DIR_DRIFT_DOWN):
-                actions.append({
-                    "action": "resolve",
-                    "series_id": series_id,
-                    "direction": d,
-                    "detail": {"rule": rule, "reason": "drift_condition_cleared"},
-                })
+            # A neutral observation clears either detector's previous fingerprint.
+            # This matters when method="both" or when the configured method changes.
+            for stale_rule in (C.RULE_DRIFT_EWMA, C.RULE_DRIFT_CUSUM):
+                for d in (C.DIR_DRIFT_UP, C.DIR_DRIFT_DOWN):
+                    actions.append({
+                        "action": "resolve",
+                        "series_id": series_id,
+                        "direction": d,
+                        "detail": {"rule": stale_rule, "reason": "drift_condition_cleared"},
+                    })
 
         return actions
