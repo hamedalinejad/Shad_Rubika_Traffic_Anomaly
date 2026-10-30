@@ -90,3 +90,17 @@ hydrate its editor from that nested field and save it back only there. A legacy
 top-level `series_overrides` response may be read for compatibility, but must not be
 written as a second source of truth. The config POST route rejects non-object JSON
 bodies rather than silently converting them into an empty configuration update.
+
+## Baseline row integrity and retry boundaries
+
+Baseline statistics are normalized before indexing. Null optional metrics remain null
+so detectors can skip only the methods that need them; non-finite values, negative
+dispersion/count values, fractional counts, and inconsistent ordered statistics are
+excluded at row level and counted as `invalid_values` in source metadata.
+
+The worker distinguishes optional detector computation failures from failures that
+make an alert decision or persistence incomplete. HARD/DRIFT/OPS action-dispatch
+failures reach the per-point retry ledger. Stateful OPS, DRIFT, multi-window and
+baseline streak checkpoints are restored before retry, so the same timestamp can be
+reprocessed without double-counting or losing an alert. Baseline multi-window gate
+failures fail closed instead of opening an unconfirmed alert.
