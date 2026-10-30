@@ -93,3 +93,8 @@ def test_feedback_tune_accepts_negative_low_threshold_bounds():
 def test_feedback_tune_rejects_invalid_rate_bounds():
     with pytest.raises(ConfigurationError, match=r"feedback_tune\.fp_rate_widen must be <= 1"):
         validate_core_config({"feedback_tune": {"fp_rate_widen": 1.5}})
+
+
+def test_ops_boolean_flags_must_be_json_booleans():
+    with pytest.raises(ConfigurationError, match=r"ops_monitor\.point_change\.alert_zero_transition must be a boolean"):
+        validate_core_config({"ops_monitor": {"point_change": {"alert_zero_transition": "false"}}})
