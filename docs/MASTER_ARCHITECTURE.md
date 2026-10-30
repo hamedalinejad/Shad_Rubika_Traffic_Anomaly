@@ -18,26 +18,29 @@ The deployment model remains:
 
 This separation allows the UI to be rebuilt independently, keeps business logic testable in Python, and supports future data sources, dashboards, reports, alerts, configuration modules and ticketing without turning `App.tsx` into a monolith.
 
-## 2. Current-state audit (do not confuse existing behavior with the target)
+## 2. Current-state audit (verified implementation)
 
-The repository currently has several useful foundations:
+The live Core and dashboard are no longer at the early read-only prototype stage. The repository currently includes:
 
-- `collector/` queries Grafana data-source endpoints, extracts a timestamp/value pair, normalizes timestamps and writes points to `data/bus/points.sqlite`.
-- `collector/events.py` writes operational Collector events to the separate `data/events/collector_events.sqlite` database.
-- The points table has a `processed` flag and a uniqueness constraint on `(series_id, timestamp_ms)`.
-- `src/prepare_historical.py` and `src/baseline.py` prepare historical data and calculate statistical reference values, including median, MAD, mean, standard deviation, percentiles and IQR.
-- `src/detect.py` is currently a quick/offline comparison against historical points and a saved baseline. It is not yet a production consumer of the live points bus.
-- `web-dashboard/server.py` is a standard-library Python server with read-only endpoints for health, recent events and recent points. The React UI already has an overview, a trend chart, event filtering and placeholder navigation for future modules.
+- A Core worker that consumes pending rows from the Collector bus, routes multiple source tables fairly, validates finite measurements, retries failures and quarantines rows after a bounded number of attempts.
+- Operational monitoring for point changes, missing data and flatlines, with per-series overrides and expected-source-lag handling.
+- A multi-source baseline index with explicit panel mapping, folder discovery, legacy CSV/Parquet support and hot reload. Baseline key integrity and source precedence are enforced by the loader; detector-level statistical validation remains essential.
+- L1–L4 baseline detection, independent HARD zero/clip rules, EWMA/CUSUM drift rules and a multi-window severity gate.
+- Durable detections, rule-aware alert fingerprints, alert transition history, persisted operational/detector state and atomic alert-plus-state writes.
+- Webhook delivery after the SQLite transaction commits. Delivery is best-effort and must never roll back or block the durable alert transition.
+- Feedback capture/tuning, replay/regression/shadow tooling, maintenance scheduling, cycle reports and Core CLI operations.
+- A Python dashboard API and React operator UI for Core configuration, alerts, history, feedback, reports and monitoring.
 
-Important gaps to close before calling this a full monitoring/alerting platform:
+Important implementation boundaries and remaining production checks:
 
-1. A production Core worker does not yet own the live consumption lifecycle for pending bus points end-to-end.
-2. A row's `processed` flag is not a complete work-queue protocol. Claiming, retries, crash recovery and atomic result persistence need explicit semantics.
-3. The current Collector operational event log is not the same thing as a managed alert. Alerts need fingerprints, lifecycle states, acknowledgement, resolution and notification history.
-4. Detection is not yet wired to a durable production result store or the dashboard API.
-5. Reports, configuration editing, Grafana catalog management, user/role controls and ticket integrations are not yet implemented merely because navigation placeholders exist.
-6. The UI must not be allowed to edit arbitrary files or run arbitrary queries. Any future write operation requires server-side validation, authorization, audit logging and safe rollback.
-7. Baseline documentation and code must converge on one versioned grouping key and time-window policy before automated detection is considered production-ready.
+1. The Core worker is the single active writer/consumer for its state databases. Do not run competing worker instances against the same stores.
+2. The bus uses at-least-once processing. Every stateful detector must guard duplicate/out-of-order timestamps, and all state checkpoints must be committed before a bus row is acknowledged.
+3. Alert action names are a shared contract: `open`, `open_or_touch` and `touch` create/update an alert; `resolve` closes only the matching rule-aware fingerprint. Keep the worker adapter, store and detector action vocabulary aligned and covered by regression tests.
+4. Alert persistence is authoritative. Webhook/network failures are logged/best-effort and must not invalidate a committed alert; a durable outbox with retry is a future reliability improvement.
+5. Baseline grouping must remain aligned with the historical builder: `series_id + weekday_index + slot_index`, Tehran weekday/slot semantics and the configured sample cadence. Invalid keys, duplicate keys and source precedence must not silently change the selected reference row.
+6. The multi-window gate is intended to represent recent source slots, not merely the number of alert actions. Any future extension must record both breach and non-breach observations exactly once per source timestamp; do not count repeated worker polls as new samples.
+7. Authentication and network-exposure hardening are deployment concerns and are intentionally outside the current Core correctness scope. Do not weaken existing API protections while working on the processing engine.
+8. Live Grafana behavior, production webhook delivery, Windows service restart, offline artifact deployment and database backup/restore still require environment-specific validation.
 
 ## 3. Architecture principles
 
