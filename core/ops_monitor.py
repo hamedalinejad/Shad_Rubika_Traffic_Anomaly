@@ -591,7 +591,13 @@ def apply_ops_actions(
     """
     atomic = getattr(alerts, "apply_ops_actions_with_state", None)
     if callable(atomic) and state_updates is not None:
-        return atomic(actions, state_updates)
+        # Commit state first; AlertStore delivers notifications after commit.
+        try:
+            return atomic(actions, state_updates, core_cfg=core_cfg)
+        except TypeError as exc:
+            if "core_cfg" not in str(exc):
+                raise
+            return atomic(actions, state_updates)
 
     counts = {"opened": 0, "updated": 0, "resolved": 0}
     for act in actions:
@@ -603,7 +609,7 @@ def apply_ops_actions(
         if action == "resolve":
             n = alerts.resolve_if_open(series_id, direction)
             counts["resolved"] += int(n or 0)
-        elif action == "open":
+        elif action in ("open", "open_or_touch", "touch"):
             result = alerts.open_or_touch(
                 series_id,
                 direction,
