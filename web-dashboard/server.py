@@ -2244,6 +2244,77 @@ def feedback_stats_api() -> dict:
         "generated_at_utc": utc_now(),
     }
 
+
+
+def apply_tune_api(payload: dict) -> dict:
+    """Dry-run or write feedback-driven threshold tune plan."""
+    import sys
+    if str(PROJECT_ROOT) not in sys.path:
+        sys.path.insert(0, str(PROJECT_ROOT))
+    try:
+        from core.config import load_core_config
+        from core.feedback_tune import apply_tune_plan, build_tune_plan, save_tune_report
+    except Exception as exc:
+        raise DashboardError(f"Tune module unavailable: {type(exc).__name__}: {exc}") from exc
+    dry_run = bool(payload.get("dry_run", True))
+    cfg = load_core_config()
+    plan = build_tune_plan(cfg)
+    plan = apply_tune_plan(plan, cfg, dry_run=dry_run)
+    path = save_tune_report(plan, cfg)
+    return {
+        "ok": True,
+        "dry_run": dry_run,
+        "change_count": plan.get("change_count"),
+        "skip_count": plan.get("skip_count"),
+        "changes": plan.get("changes") or [],
+        "backup_path": plan.get("backup_path"),
+        "report_path": str(path),
+        "written": bool(plan.get("written")),
+        "generated_at_utc": utc_now(),
+    }
+
+
+def webhook_test_api() -> dict:
+    import sys
+    if str(PROJECT_ROOT) not in sys.path:
+        sys.path.insert(0, str(PROJECT_ROOT))
+    try:
+        from core.config import load_core_config
+        from core.notify import test_webhook
+    except Exception as exc:
+        raise DashboardError(f"Notify module unavailable: {type(exc).__name__}: {exc}") from exc
+    cfg = load_core_config()
+    result = test_webhook(cfg)
+    return {"ok": bool(result.get("ok")), "result": result, "generated_at_utc": utc_now()}
+
+
+def notify_log_api(limit: int = 30) -> dict:
+    import sys
+    if str(PROJECT_ROOT) not in sys.path:
+        sys.path.insert(0, str(PROJECT_ROOT))
+    try:
+        from core.config import load_core_config, resolve_path
+        import sqlite3
+    except Exception as exc:
+        raise DashboardError(str(exc)) from exc
+    cfg = load_core_config()
+    root = cfg.get("notify") if isinstance(cfg.get("notify"), dict) else {}
+    path = resolve_path(str(root.get("log_path") or "data/core/notify_log.sqlite"))
+    if not path.is_file():
+        return {"ok": True, "rows": [], "count": 0, "exists": False}
+    try:
+        conn = sqlite3.connect(str(path))
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT * FROM notify_log ORDER BY id DESC LIMIT ?",
+            (int(limit),),
+        ).fetchall()
+        conn.close()
+        out = [dict(r) for r in rows]
+    except Exception as exc:
+        raise DashboardError(f"Cannot read notify log: {exc}") from exc
+    return {"ok": True, "rows": out, "count": len(out), "exists": True, "generated_at_utc": utc_now()}
+
 class DashboardHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(DIST_DIR), **kwargs)
@@ -2284,6 +2355,19 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             except Exception as exc:
                 self.send_json(500, {"ok": False, "error": f"Save failed: {type(exc).__name__}: {exc}"})
             return
+        if path == "/api/core/notify-log":
+            query = parse_qs(parsed.query)
+            try:
+                requested_limit = int(query.get("limit", ["30"])[0])
+            except ValueError:
+                self.send_json(400, {"error": "limit must be int"})
+                return
+            try:
+                self.send_json(200, notify_log_api(max(1, min(requested_limit, MAX_LIMIT))))
+            except DashboardError as exc:
+                self.send_json(503, {"error": str(exc)})
+            return
+
         if path == "/api/core/feedback-stats":
             try:
                 self.send_json(200, feedback_stats_api())
@@ -2293,6 +2377,34 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 self.send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
             return
 
+        if path == "/api/core/tune-feedback":
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                length = 0
+            raw = self.rfile.read(max(0, min(length, 50_000)))
+            try:
+                payload = json.loads(raw.decode("utf-8") or "{}")
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                self.send_json(400, {"ok": False, "error": f"Invalid JSON body: {exc}"})
+                return
+            if not isinstance(payload, dict):
+                payload = {}
+            try:
+                self.send_json(200, apply_tune_api(payload))
+            except DashboardError as exc:
+                self.send_json(400, {"ok": False, "error": str(exc)})
+            except Exception as exc:
+                self.send_json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+            return
+        if path == "/api/core/webhook-test":
+            try:
+                self.send_json(200, webhook_test_api())
+            except DashboardError as exc:
+                self.send_json(400, {"ok": False, "error": str(exc)})
+            except Exception as exc:
+                self.send_json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+            return
         if path == "/api/core/feedback":
             try:
                 length = int(self.headers.get("Content-Length") or "0")
@@ -2478,7 +2590,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 404,
                 {
                     "error": f"Unknown API endpoint: {path}",
-                    "available": ["/api/health", "/api/events", "/api/points", "/api/shad-rubika/dashboard", "/api/collector/status", "/api/core/detections", "/api/core/alerts", "/api/core/monitor-status", "/api/core/alert-history", "/api/core/config", "/api/core/feedback", "/api/core/feedback-stats"],
+                    "available": ["/api/health", "/api/events", "/api/points", "/api/shad-rubika/dashboard", "/api/collector/status", "/api/core/detections", "/api/core/alerts", "/api/core/monitor-status", "/api/core/alert-history", "/api/core/config", "/api/core/feedback", "/api/core/feedback-stats", "/api/core/tune-feedback", "/api/core/webhook-test", "/api/core/notify-log"],
                 },
             )
             return

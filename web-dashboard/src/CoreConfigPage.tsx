@@ -11,7 +11,7 @@ import {
   Activity,
   MessageSquare,
 } from "lucide-react";
-import { errorMessage, fetchJson, isAbortError } from "./api/client";
+import { errorMessage, fetchJson, isAbortError, postJson } from "./api/client";
 import "./CoreConfigPage.css";
 
 type JsonMap = Record<string, unknown>;
@@ -389,6 +389,68 @@ export default function CoreConfigPage() {
     }
   };
 
+  
+  const runTunePlan = async (dryRun: boolean) => {
+    setSaving(true);
+    setError(null);
+    setInfo(null);
+    try {
+      if (!dryRun) {
+        const ok = window.confirm(
+          "Apply feedback tune plan to config/core.json? A backup will be created. Core will hot-reload thresholds.",
+        );
+        if (!ok) {
+          setSaving(false);
+          return;
+        }
+      }
+      const res = await postJson<{
+        ok: boolean;
+        change_count?: number;
+        skip_count?: number;
+        written?: boolean;
+        dry_run?: boolean;
+        backup_path?: string;
+        report_path?: string;
+        error?: string;
+      }>("/api/core/tune-feedback", { dry_run: dryRun });
+      if (res.ok === false) throw new Error(res.error || "Tune failed");
+      setInfo(
+        dryRun
+          ? `Tune dry-run: ${res.change_count ?? 0} proposed changes (${res.skip_count ?? 0} skipped). Report: ${res.report_path || "—"}`
+          : `Tune applied: ${res.change_count ?? 0} series updated. Backup: ${res.backup_path || "—"}`,
+      );
+      await load();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const runWebhookTest = async () => {
+    setSaving(true);
+    setError(null);
+    setInfo(null);
+    try {
+      // Save current webhook fields first is caller's responsibility; test uses disk config
+      const res = await postJson<{ ok: boolean; result?: Record<string, unknown>; error?: string }>(
+        "/api/core/webhook-test",
+        {},
+      );
+      if (res.ok) {
+        setInfo(`Webhook test OK — status=${String(res.result?.status ?? "200")}`);
+      } else {
+        const r = res.result || {};
+        throw new Error(String(res.error || r.error || r.skipped || "Webhook test failed"));
+      }
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const tabs: Array<{ id: TabId; label: string; icon: JSX.Element }> = [
     { id: "ops", label: "Ops live", icon: <Activity size={14} /> },
     { id: "baseline", label: "Baseline", icon: <Shield size={14} /> },
@@ -718,9 +780,17 @@ export default function CoreConfigPage() {
             </label>
           </div>
           <p className="cc-muted">
-            CLI: <code>run_core.py tune-feedback --dry-run</code> then <code>--write</code>. Web save only updates tune
-            parameters — it does not apply threshold changes automatically.
+            Save tune parameters with <strong>Save all tabs</strong>, then run the plan below. CLI also available:
+            <code>run_core.py tune-feedback --dry-run</code>
           </p>
+          <div className="cc-actions" style={{ marginBottom: "1rem" }}>
+            <button type="button" className="cc-btn ghost" disabled={saving} onClick={() => void runTunePlan(true)}>
+              Preview tune plan
+            </button>
+            <button type="button" className="cc-btn primary" disabled={saving} onClick={() => void runTunePlan(false)}>
+              Apply tune plan
+            </button>
+          </div>
 
           <h3>Live feedback stats</h3>
           {fbStats?.stats ? (
@@ -859,6 +929,14 @@ export default function CoreConfigPage() {
                 onChange={(e) => setWhIncludeDetail(e.target.checked)}
               />
             </label>
+          </div>
+          <p className="cc-muted">
+            Save webhook settings first, then send a synthetic critical test payload.
+          </p>
+          <div className="cc-actions">
+            <button type="button" className="cc-btn primary" disabled={saving} onClick={() => void runWebhookTest()}>
+              Send test webhook
+            </button>
           </div>
         </div>
       )}

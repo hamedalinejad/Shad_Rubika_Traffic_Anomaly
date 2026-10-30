@@ -757,6 +757,18 @@ def cmd_tune_feedback(args: list[str] | None = None) -> None:
 
 
 
+
+def cmd_webhook_test() -> None:
+    from core.config import load_core_config
+    from core.notify import test_webhook
+    cfg = load_core_config()
+    res = test_webhook(cfg)
+    print("WEBHOOK TEST", "OK" if res.get("ok") else "FAIL")
+    for k, v in res.items():
+        print(f"  {k}={v}")
+
+
+
 def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
     cmd = argv[0].lower() if argv else "status"
@@ -779,6 +791,8 @@ def main(argv: list[str] | None = None) -> None:
         "tune-feedback": lambda: cmd_tune_feedback(argv[1:]),
         "tune_feedback": lambda: cmd_tune_feedback(argv[1:]),
         "feedback-tune": lambda: cmd_tune_feedback(argv[1:]),
+        "webhook-test": cmd_webhook_test,
+        "webhook_test": cmd_webhook_test,
     }
     action = actions.get(cmd)
     if action is None:

@@ -1773,6 +1773,7 @@
       "include_detail": true,
       "headers": {},
       "description": "Phase 13 — POST JSON to URL when alert severity >= min_severity"
-    }
+    },
+    "log_path": "data/core/notify_log.sqlite"
   }
 }
