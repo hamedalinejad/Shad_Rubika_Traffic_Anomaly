@@ -322,6 +322,8 @@ def test_regression_comparison_uses_captured_snapshot_points(tmp_path, monkeypat
     assert calls[0] == (None, None)
     assert calls[1] == (snapshot_rows, replay_report["initial_ops_state"])
     assert result["comparison_input_source"] == "snapshot"
+    assert result["comparison_state_source"] == "snapshot"
+    assert result["environment_match"] is True
     assert result["gold_ops_actions"] == result["current_ops_actions"] == 1
 
 
@@ -633,3 +635,65 @@ def test_feedback_migration_preserves_existing_idempotency_keys_when_rebuilding(
         idempotency_key="persist-this-key",
     )
     assert retry_id == 11
+
+
+
+def test_regression_environment_fingerprint_detects_baseline_content_and_ignores_secrets(tmp_path):
+    import core.regression as regression
+
+    baseline_root = tmp_path / "baseline"
+    baseline_root.mkdir()
+    baseline_file = baseline_root / "baseline_current.csv"
+    baseline_file.write_text("weekday_index,slot_index,median\\n0,0,100\\n", encoding="utf-8")
+    cfg = {
+        "baseline": {"root": str(baseline_root), "auto_discover": True},
+        "notify": {"webhook_token": "never-hash-this-raw-secret"},
+        "regression": {"dir": str(tmp_path / "reports")},
+    }
+
+    first = regression._environment_fingerprint(cfg)
+    same = regression._environment_fingerprint({**cfg, "notify": {"webhook_token": "changed-secret"}})
+    assert first["config_sha256"] == same["config_sha256"]
+    assert first["baseline_manifest_sha256"] == same["baseline_manifest_sha256"]
+
+    baseline_file.write_text("weekday_index,slot_index,median\\n0,0,200\\n", encoding="utf-8")
+    changed = regression._environment_fingerprint(cfg)
+    assert changed["baseline_manifest_sha256"] != first["baseline_manifest_sha256"]
+
+
+def test_regression_can_fail_on_environment_change_when_configured(tmp_path, monkeypatch):
+    import core.regression as regression
+
+    snapshot_rows = [{"id": 1, "series_id": "S", "timestamp_ms": 1000, "value": 100.0}]
+
+    def fake_replay(cfg, *, series_id=None, limit=200, points_override=None, state_override=None):
+        return {
+            "points_scanned": 1,
+            "by_series": {"S": {"ops_open_actions": 0, "baseline_labels": {"OK": 1}}},
+            "ops_action_samples": [],
+            "baseline_samples": [],
+            "input_points": list(points_override) if points_override is not None else snapshot_rows,
+            "initial_ops_state": {},
+        }
+
+    monkeypatch.setattr(regression, "replay_recent", fake_replay)
+    baseline_root = tmp_path / "baseline"
+    baseline_root.mkdir()
+    baseline_file = baseline_root / "baseline_current.csv"
+    baseline_file.write_text("median\\n100\\n", encoding="utf-8")
+    cfg = {
+        "baseline": {"root": str(baseline_root), "auto_discover": True},
+        "regression": {
+            "enabled": True, "dir": str(tmp_path / "reports"),
+            "default_tag": "strict-env", "default_limit": 10,
+            "fail_on_environment_change": True,
+        },
+    }
+    regression.take_snapshot(cfg, tag="strict-env", limit=10)
+    baseline_file.write_text("median\\n200\\n", encoding="utf-8")
+
+    result = regression.compare_to_snapshot(cfg, tag="strict-env")
+    assert result["environment_match"] is False
+    assert any("Baseline files" in item for item in result["environment_changes"])
+    assert result["fail"] is True
+    assert result["pass"] is False
