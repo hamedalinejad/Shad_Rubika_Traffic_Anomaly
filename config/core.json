@@ -1780,10 +1780,10 @@
   },
   "maintenance": {
     "enabled": true,
-    "auto_run": false,
+    "auto_run": true,
     "interval_hours": 24,
     "state_path": "data/core/maintenance_state.json",
-    "description": "Retention for notify_log / shadow / optional feedback & detections. Automatic execution is opt-in.",
+    "description": "Daily automatic retention: notify_log and shadow keep 30 days; feedback and detections are retained unless a non-zero keep period is configured.",
     "notify_log_keep_days": 30,
     "feedback_keep_days": 0,
     "shadow_keep_days": 30,
