@@ -2,9 +2,9 @@
 
 Config: core.json → maintenance
   enabled
-  notify_log_keep_days
+  notify_log_keep_days (0 = keep forever)
   feedback_keep_days (0 = keep forever)
-  shadow_keep_days
+  shadow_keep_days (0 = keep forever)
   detections_keep_days (0 = keep forever)
 
 CLI: python run_core.py maintenance [--dry-run]

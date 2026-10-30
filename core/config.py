@@ -202,8 +202,27 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
                 if not isinstance(series_id, str) or not series_id.strip() or not isinstance(series_cfg, dict):
                     raise ConfigurationError(f"{map_name} entries must be named objects")
                 validate_bool_fields(series_cfg, ("enabled",), f"{map_name}.{series_id}")
-                for child in ("detectors", "alert_policy"):
-                    require_object(series_cfg, child, f"{map_name}.{series_id}.{child}")
+                detectors = require_object(series_cfg, "detectors", f"{map_name}.{series_id}.detectors")
+                if detectors is not None:
+                    for detector_name, detector_cfg in detectors.items():
+                        if not isinstance(detector_cfg, dict):
+                            raise ConfigurationError(f"{map_name}.{series_id}.detectors.{detector_name} must be an object")
+                        validate_bool_fields(detector_cfg, ("enabled",), f"{map_name}.{series_id}.detectors.{detector_name}")
+                        validate_number_fields(
+                            detector_cfg,
+                            tuple(k for k in detector_cfg if k.endswith(("_pct", "_ratio", "_threshold", "_multiplier", "_epsilon", "_floor", "_ceiling"))),
+                            f"{map_name}.{series_id}.detectors.{detector_name}",
+                        )
+                policy = require_object(series_cfg, "alert_policy", f"{map_name}.{series_id}.alert_policy")
+                if policy is not None:
+                    validate_bool_fields(policy, ("enabled",), f"{map_name}.{series_id}.alert_policy")
+                    validate_number_fields(
+                        policy,
+                        tuple(k for k in policy if k.endswith(("_hits", "_slots", "_agree"))),
+                        f"{map_name}.{series_id}.alert_policy",
+                        minimum=0,
+                        integer=True,
+                    )
     for parent_name, parent in (("defaults", cfg.get("defaults")), ("baseline_detect", cfg.get("baseline_detect"))):
         if isinstance(parent, dict):
             for child in ("defaults", "series"):
@@ -225,6 +244,11 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
                 if not isinstance(item, dict):
                     raise ConfigurationError(f"defaults.detectors.{name} must be an object")
                 validate_bool_fields(item, ("enabled",), f"defaults.detectors.{name}")
+                validate_number_fields(
+                    item,
+                    tuple(k for k in item if k.endswith(("_pct", "_ratio", "_threshold", "_multiplier", "_epsilon", "_floor", "_ceiling"))),
+                    f"defaults.detectors.{name}",
+                )
         policy = defaults.get("alert_policy")
         if isinstance(policy, dict):
             validate_bool_fields(policy, ("enabled",), "defaults.alert_policy")
@@ -249,7 +273,21 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
                 if not isinstance(override, dict):
                     raise ConfigurationError(f"ops_monitor.series_overrides.{sid} must be an object")
                 for child in ("point_change", "missing_data", "flatline"):
-                    require_object(override, child, f"ops_monitor.series_overrides.{sid}.{child}")
+                    block = require_object(override, child, f"ops_monitor.series_overrides.{sid}.{child}")
+                    if block is not None:
+                        validate_bool_fields(block, ("enabled",), f"ops_monitor.series_overrides.{sid}.{child}")
+                        validate_number_fields(
+                            block,
+                            tuple(k for k in block if k.endswith(("_pct", "_ratio", "_seconds"))),
+                            f"ops_monitor.series_overrides.{sid}.{child}",
+                        )
+                        validate_number_fields(
+                            block,
+                            tuple(k for k in block if k.endswith(("_hits", "_slots", "_points"))),
+                            f"ops_monitor.series_overrides.{sid}.{child}",
+                            minimum=0,
+                            integer=True,
+                        )
                 validate_number_fields(override, ("expected_lag_seconds",), f"ops_monitor.series_overrides.{sid}", minimum=0)
 
     # HARD rules and drift detectors.
@@ -262,6 +300,19 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
                 validate_bool_fields(block, ("enabled",), f"hard_rules.{child}")
                 validate_number_fields(block, tuple(k for k in block if k.endswith("_multiplier") or k.endswith("_epsilon") or k.endswith("_ratio") or k.endswith("_median")), f"hard_rules.{child}", minimum=0)
         validate_object_map(hard, "series_overrides", "hard_rules.series_overrides")
+        overrides = hard.get("series_overrides")
+        if isinstance(overrides, dict):
+            for sid, override in overrides.items():
+                for child in ("zero", "clip"):
+                    block = require_object(override, child, f"hard_rules.series_overrides.{sid}.{child}")
+                    if block is not None:
+                        validate_bool_fields(block, ("enabled",), f"hard_rules.series_overrides.{sid}.{child}")
+                        validate_number_fields(
+                            block,
+                            tuple(k for k in block if k.endswith(("_multiplier", "_epsilon", "_ratio", "_median"))),
+                            f"hard_rules.series_overrides.{sid}.{child}",
+                            minimum=0,
+                        )
 
     drift = cfg.get("drift")
     if isinstance(drift, dict):

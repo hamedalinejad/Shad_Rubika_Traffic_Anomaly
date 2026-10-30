@@ -40,6 +40,22 @@ def _nonnegative_float(value: Any, default: float) -> float:
     return number if math.isfinite(number) and number >= 0 else default
 
 
+def _as_bool(value: Any, default: bool = True) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"false", "0", "no", "off", "disabled"}:
+            return False
+        if normalized in {"true", "1", "yes", "on", "enabled"}:
+            return True
+    return default
+
+
 def _int_or_default(value: Any, default: int) -> int:
     try:
         if value is None or value == "":
@@ -75,17 +91,19 @@ def build_series_catalog(core_cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
     # Prefer collector.json when present (source of truth for enabled panels).
     coll = load_collector_config_soft()
     coll_series = []
+    if not isinstance(coll, dict):
+        coll = {}
     if coll:
         raw_series = coll.get("series")
         coll_series = [s for s in raw_series if isinstance(s, dict)] if isinstance(raw_series, list) else []
         collector_bus = coll.get("bus")
-        if isinstance(collector_bus, dict):
+        if isinstance(collector_bus, dict) and collector_bus:
             bus_cfg = collector_bus
 
     auto = bool(ops_cfg.get("auto_discover_collector_series", True))
     if auto and coll_series:
         for item in coll_series:
-            if not item.get("enabled", True):
+            if not _as_bool(item.get("enabled", True), True):
                 continue
             sid = str(item.get("series_id") or "").strip()
             if not sid or _is_excluded_series(sid):
@@ -127,7 +145,7 @@ def build_series_catalog(core_cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
             continue
         if _is_excluded_series(str(sid)):
             continue
-        if sc.get("enabled", True) is False and sid not in catalog:
+        if not _as_bool(sc.get("enabled", True), True) and sid not in catalog:
             continue
         if sid in catalog:
             for key in (
@@ -161,7 +179,7 @@ def build_series_catalog(core_cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "dashboard_url": str(sc.get("dashboard_url") or ""),
             "query_file": str(sc.get("query_file") or ""),
             "endpoint": str(sc.get("endpoint") or ""),
-            "enabled": bool(sc.get("enabled", True)),
+            "enabled": _as_bool(sc.get("enabled", True), True),
             "priority": _int_or_default(sc.get("priority"), 100),
         }
 

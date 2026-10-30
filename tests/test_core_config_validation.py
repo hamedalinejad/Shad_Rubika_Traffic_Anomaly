@@ -48,3 +48,10 @@ def test_optional_baseline_paths_may_be_null():
 def test_non_finite_values_are_rejected_even_in_nested_unknown_sections():
     with pytest.raises(ConfigurationError, match=r"defaults\.detectors\.custom\.threshold must be finite"):
         validate_core_config({"defaults": {"detectors": {"custom": {"threshold": float("inf")}}}})
+
+
+def test_nested_detector_and_per_series_override_types_are_checked():
+    with pytest.raises(ConfigurationError, match=r"series\.SERIES_A\.detectors\.l1_pct\.enabled must be a boolean"):
+        validate_core_config({"series": {"SERIES_A": {"detectors": {"l1_pct": {"enabled": "false"}}}}})
+    with pytest.raises(ConfigurationError, match=r"ops_monitor\.series_overrides\.SERIES_A\.point_change\.enabled must be a boolean"):
+        validate_core_config({"ops_monitor": {"series_overrides": {"SERIES_A": {"point_change": {"enabled": "false"}}}}})
