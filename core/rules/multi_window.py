@@ -151,15 +151,17 @@ class MultiWindowGate:
         if self.apply_dirs is not None and direction not in self.apply_dirs:
             return sev, meta
 
-        breached = bool(force_record_breach) if force_record_breach is not None else (
-            sev in (C.SEV_WARNING, C.SEV_CRITICAL, C.SEV_INFO)
+        breached = (
+            bool(force_record_breach)
+            if force_record_breach is not None
+            else sev in (C.SEV_WARNING, C.SEV_CRITICAL)
         )
         # Only treat warning+ as breach signal for window history when recording
         # is done by caller; here we record based on proposed severity.
         self.record(
             series_id,
             direction,
-            breached=sev in (C.SEV_WARNING, C.SEV_CRITICAL),
+            breached=breached,
             timestamp_ms=timestamp_ms,
         )
 
