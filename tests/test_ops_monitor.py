@@ -265,7 +265,11 @@ def test_per_series_rule_overrides_replace_global_thresholds_and_escalation():
 def test_monitored_catalog_discovers_enabled_axes_and_uses_series_lag_metadata(monkeypatch):
     from core import worker
 
-    monkeypatch.setattr(worker, "_load_collector_series", lambda: [
+    from core import catalog as catalog_module
+
+    monkeypatch.setattr(catalog_module, "load_collector_config_soft", lambda: {
+        "bus": {"table": "points"},
+        "series": [
         {
             "series_id": "AXIS_A",
             "enabled": True,
@@ -286,7 +290,8 @@ def test_monitored_catalog_discovers_enabled_axes_and_uses_series_lag_metadata(m
             "axis_name": "TX",
             "schedule": {"slot_seconds": 120},
         },
-    ])
+        ],
+    })
     config = {
         "bus": {"table": "points"},
         "time": {"slot_minutes": 2},
