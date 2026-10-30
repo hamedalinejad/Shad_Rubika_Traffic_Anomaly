@@ -61,14 +61,14 @@ Threshold edits take effect when a new Core process loads `config/core.json`. Th
 Core persists per-series monitor state in `data/core/alerts.sqlite` table `ops_series_state`. Alert updates and the corresponding state snapshot are committed together so a crash does not leave a severity transition without the matching saved streak state.
 
 - Duplicate/out-of-order observations do not escalate or rewind the monitor.
-- Each open alert is deduplicated by series plus direction; repeated observations update the active evidence rather than creating a new alert row each cycle.
+- Each open alert is deduplicated by series, direction and rule fingerprint; different rules on the same series/direction keep separate lifecycles. A guarded migration adopts legacy fingerprints only when the stored alert rule matches.
 - Actual state transitions are kept in `alert_history`: `OPENED`, `ESCALATED`, `DEESCALATED`, and `RESOLVED`. Repeated samples at the same severity do not flood the history.
 - When source data recovers or a point-to-point signal returns inside the configured band, the corresponding alert is resolved.
 - Baseline detectors run only as a supplemental path. A missing/unreadable baseline is counted as a baseline error and must not block primary operational checks for that point. An operator should inspect baseline error counts before relying on baseline detections.
 
 ## Web API and dashboard
 
-The dashboard server exposes read-only Core endpoints:
+The dashboard server exposes read-only monitoring endpoints and authenticated write endpoints for configuration, alert resolution, feedback, feedback tuning, webhook tests and maintenance. When bound beyond loopback, configure a Bearer API token and trusted Origin allow-list before exposing it. Config writes use a revision check and return HTTP 409 when another operator has changed the file since it was loaded. Read endpoints include:
 
 - `GET /api/core/monitor-status` — current status for every enabled Collector series, latest values/timestamps, effective/raw lag, expected lag, missed slots, active alert evidence and source DB health.
 - `GET /api/core/alerts?limit=80` — active/recent alerts including parsed evidence in `detail`.
@@ -93,4 +93,15 @@ Recommended rollout:
 4. In the Core Monitoring page, confirm expected-lag series remain healthy, deliberate missing slots progress from warning to critical, and recovery resolves the alert.
 5. Test deliberate datasource outage and restoration in a non-production environment before treating thresholds as production-validated.
 
-CI validates deterministic logic, persistence, API payloads, TypeScript, and the production web build. It cannot by itself prove the actual Grafana/Zabbix publication lag or alert-noise level in the live NOC environment.
+CI validates deterministic logic, persistence, API payloads, TypeScript and the production web build. It cannot by itself prove actual Grafana/Zabbix publication lag or alert-noise level in the live NOC environment.
+
+## Rule routing and extension boundaries
+
+- HARD zero-transition and configured absolute clip rules are immediate safety conditions and intentionally bypass Multi-window gating. Delaying these conditions would defeat their purpose.
+- DRIFT and baseline statistical anomalies pass through the Multi-window gate when it is enabled. Their sustained-signal behavior is therefore different from HARD rules.
+- `core/processors/base.py` currently defines extension contracts only. The production worker has an explicit pipeline; it does not dynamically discover or execute arbitrary processors.
+- Core is designed as one active worker per shared SQLite state database. Fair per-table fetching prevents starvation when there are many source tables, but it does not make concurrent Core workers safe.
+
+## Replay and regression snapshots
+
+A regression snapshot stores the ordered source points and the Ops state immediately before the first replayed point. Regressions replay those exact inputs and seed state, so a later live bus advance or state change does not silently alter the comparison. The snapshot also stores SHA-256 fingerprints of redacted Core configuration and baseline artifacts; secrets are not included in the config fingerprint. By default an environment mismatch is reported but does not fail the comparison. Set `regression.fail_on_environment_change=true` to make it a hard failure. This is not a fully hermetic replay: Python/runtime versions and external service responses are not embedded.
