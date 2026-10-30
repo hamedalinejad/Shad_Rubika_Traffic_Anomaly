@@ -1,3 +1,5 @@
+> **Local NOC:** Single-host deployment. Ignore multi-tenant, external SSO, and enterprise ticketing sections if present; they are design context only.
+
 # Master Architecture — SHAD + RUBIKA Traffic Anomaly Platform
 
 **Status:** Target architecture and phased implementation contract  

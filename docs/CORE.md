@@ -1,5 +1,8 @@
 # Core — primary all-series operational monitoring
 
+> **Local NOC:** This document describes the running Core on a single internal host. Official alerts are Core-persisted alerts only. Full enterprise audit matrices are out of scope.
+
+
 Core is a separate process from Collector and the web dashboard. Its **primary operational monitor is independent of the SHAD baseline** and automatically discovers every enabled series in `config/collector.json`. It uses the series' configured `bus_table`, interval, panel/axis metadata and schedule publication lag. Baseline detectors are optional supplementary analysis for the explicitly listed series in `config/core.json`.
 
 ## Run

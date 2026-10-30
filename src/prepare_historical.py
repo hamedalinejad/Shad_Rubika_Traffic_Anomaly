@@ -939,6 +939,8 @@ class HistoricalDataPreparer:
         elif status == "READY_WITH_WARNINGS":
             print("  Critical checks passed, but warnings remain (gaps/incomplete days).")
             print("  Prefer option 4 (fill gaps) before baseline when possible.")
+            print("  Note: filled/interpolated points can bias baseline stats;")
+            print("        for production baseline prefer observed-only ranges when feasible.")
         else:
             print("  Not ready. Fix FAIL items (options 3/4) then validate again.")
         print("=" * 65)

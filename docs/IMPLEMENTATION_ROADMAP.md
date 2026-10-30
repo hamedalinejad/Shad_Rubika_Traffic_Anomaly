@@ -1,3 +1,5 @@
+> **Historical reference only.** The live system is operated via [NOC_RUNBOOK.md](NOC_RUNBOOK.md) and [CORE.md](CORE.md). This roadmap is not a checklist for daily NOC work.
+
 # Implementation Roadmap — Task-by-Task Delivery Plan
 
 This roadmap is the implementation contract for engineers working on SHAD + RUBIKA Traffic Anomaly Detection. Complete phases in order unless a dependency is explicitly satisfied. Each task should be delivered in a small reviewable commit with tests and a short change note.
