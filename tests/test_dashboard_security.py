@@ -101,3 +101,26 @@ def test_loopback_development_allows_missing_origin_only_from_loopback_client():
         api_token="", allowed_origins=set(),
     )
     assert remote_client.responses[0][0] == 403
+
+
+
+def test_loopback_reverse_proxy_with_token_also_requires_explicit_origin_allowlist():
+    validate_remote_security("127.0.0.1", "z" * 32, {"https://noc.example.internal"})
+    try:
+        validate_remote_security("127.0.0.1", "z" * 32, set())
+    except ValueError as exc:
+        assert "DASHBOARD_ALLOWED_ORIGINS" in str(exc)
+    else:
+        raise AssertionError("Reverse-proxy token configuration bypassed Origin allowlist")
+
+    handler = FakeHandler({
+        "Authorization": "Bearer " + "z" * 32,
+        "Origin": "http://noc.example.internal",
+        "Host": "noc.example.internal",
+        "Content-Type": "application/json",
+    })
+    assert not authorize_api_request(
+        handler, "/api/core/config", write=True, host="127.0.0.1",
+        api_token="z" * 32, allowed_origins={"https://noc.example.internal"},
+    )
+    assert handler.responses[0][0] == 403
