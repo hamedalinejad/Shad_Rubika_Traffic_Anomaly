@@ -82,6 +82,18 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
         if value is not None and not isinstance(value, dict):
             raise ConfigurationError(f"{section} must be an object")
 
+    def validate_finite_tree(value: Any, path: str = "core") -> None:
+        if isinstance(value, dict):
+            for key, child in value.items():
+                validate_finite_tree(child, f"{path}.{key}")
+        elif isinstance(value, list):
+            for index, child in enumerate(value):
+                validate_finite_tree(child, f"{path}[{index}]")
+        elif isinstance(value, float) and not math.isfinite(value):
+            raise ConfigurationError(f"{path} must be finite")
+
+    validate_finite_tree(cfg)
+
     def require_object(parent: dict[str, Any], key: str, path: str) -> dict[str, Any] | None:
         value = parent.get(key)
         if value is None:
@@ -106,7 +118,11 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
         if key not in parent:
             return
         value = parent[key]
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        try:
+            finite = not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(float(value))
+        except (OverflowError, TypeError, ValueError):
+            finite = False
+        if not finite:
             raise ConfigurationError(f"{path} must be a finite number")
         if integer and int(value) != value:
             raise ConfigurationError(f"{path} must be an integer")
@@ -141,7 +157,7 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
     # Scalar and path-bearing sections.
     for section_name, fields in {
         "bus": ("sqlite_path", "table"),
-        "baseline": ("root", "path", "csv_fallback"),
+        "baseline": ("root",),
         "stores": ("detections_sqlite", "alerts_sqlite", "reports_dir"),
         "time": ("timezone", "weekday_start"),
         "baseline_detect": ("note",),
@@ -169,6 +185,9 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
 
     baseline = cfg.get("baseline")
     if isinstance(baseline, dict):
+        for optional_path in ("path", "csv_fallback"):
+            if baseline.get(optional_path) is not None:
+                require_string(baseline, optional_path, f"baseline.{optional_path}")
         panel_map = require_object(baseline, "panel_map", "baseline.panel_map")
         if panel_map is not None:
             for key, value in panel_map.items():

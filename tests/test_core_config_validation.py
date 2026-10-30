@@ -39,3 +39,12 @@ def test_booleans_are_not_accepted_as_numeric_thresholds():
 def test_non_finite_numeric_values_are_rejected():
     with pytest.raises(ConfigurationError, match=r"ops_monitor\.expected_lag_seconds must be a finite number"):
         validate_core_config({"ops_monitor": {"expected_lag_seconds": float("nan")}})
+
+
+def test_optional_baseline_paths_may_be_null():
+    validate_core_config({"baseline": {"root": "data/baseline", "path": None, "csv_fallback": None}})
+
+
+def test_non_finite_values_are_rejected_even_in_nested_unknown_sections():
+    with pytest.raises(ConfigurationError, match=r"defaults\.detectors\.custom\.threshold must be finite"):
+        validate_core_config({"defaults": {"detectors": {"custom": {"threshold": float("inf")}}}})
