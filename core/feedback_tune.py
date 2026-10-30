@@ -104,18 +104,21 @@ def _get_ops_pc(cfg: dict[str, Any], series_id: str) -> dict[str, Any]:
     pc = (row or {}).get("point_change") if isinstance(row, dict) else None
     global_pc = ((cfg.get("ops_monitor") or {}).get("point_change") or {})
     base = {
-        "high_pct": float(global_pc.get("high_pct") or 20.0),
-        "low_pct": float(global_pc.get("low_pct") or -20.0),
-        "critical_pct": float(global_pc.get("critical_pct") or 30.0),
-        "warn_after_hits": int(global_pc.get("warn_after_hits") or 1),
-        "critical_after_hits": int(global_pc.get("critical_after_hits") or 2),
+        "enabled": bool(global_pc.get("enabled", True)),
+        "high_pct": float(global_pc.get("high_pct", 20.0) if global_pc.get("high_pct") is not None else 20.0),
+        "low_pct": float(global_pc.get("low_pct", -20.0) if global_pc.get("low_pct") is not None else -20.0),
+        "critical_pct": float(global_pc.get("critical_pct", 30.0) if global_pc.get("critical_pct") is not None else 30.0),
+        "warn_after_hits": int(global_pc.get("warn_after_hits", 1) if global_pc.get("warn_after_hits") is not None else 1),
+        "critical_after_hits": int(global_pc.get("critical_after_hits", 2) if global_pc.get("critical_after_hits") is not None else 2),
     }
     if isinstance(pc, dict):
-        for k in base:
-            if pc.get(k) is not None:
+        if "enabled" in pc:
+            base["enabled"] = bool(pc["enabled"])
+        for key in ("high_pct", "low_pct", "critical_pct", "warn_after_hits", "critical_after_hits"):
+            if pc.get(key) is not None:
                 try:
-                    base[k] = type(base[k])(pc[k])
-                except (TypeError, ValueError):
+                    base[key] = type(base[key])(pc[key])
+                except (TypeError, ValueError, OverflowError):
                     pass
     return base
 
@@ -150,6 +153,9 @@ def build_tune_plan(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
         noise_rate = (fp + exp) / total
         tp_rate = tp / total if total else 0.0
         current = _get_ops_pc(cfg, sid)
+        if not current["enabled"]:
+            skipped.append({"series_id": sid, "reason": "point_change_disabled", "labels": labs})
+            continue
         if (
             not all(math.isfinite(float(current[key])) for key in ("high_pct", "low_pct", "critical_pct"))
             or current["high_pct"] <= 0
@@ -234,6 +240,8 @@ def apply_tune_plan(plan: dict[str, Any], cfg: dict[str, Any] | None = None, *, 
     for ch in plan.get("changes") or []:
         sid = ch["series_id"]
         to = ch["to"]
+        if not _get_ops_pc(new_cfg, sid)["enabled"]:
+            raise ValueError(f"Refusing to enable disabled point_change detector for {sid}")
         row = overrides.get(sid)
         if not isinstance(row, dict):
             row = {}
@@ -242,7 +250,7 @@ def apply_tune_plan(plan: dict[str, Any], cfg: dict[str, Any] | None = None, *, 
         if not isinstance(pc, dict):
             pc = {"enabled": True}
             row["point_change"] = pc
-        pc["enabled"] = True
+        pc.setdefault("enabled", True)
         pc["high_pct"] = float(to["high_pct"])
         pc["low_pct"] = float(to["low_pct"])
         pc["critical_pct"] = float(to["critical_pct"])

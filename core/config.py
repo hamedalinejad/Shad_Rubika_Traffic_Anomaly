@@ -298,7 +298,8 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
     validate_bool_fields(cfg.get("feedback_tune"), ("enabled", "also_bump_warn_hits_on_widen"), "feedback_tune")
     validate_number_fields(cfg.get("feedback_tune"), tuple(k for k in (cfg.get("feedback_tune") or {}) if k not in ("enabled", "also_bump_warn_hits_on_widen", "report_path", "description")), "feedback_tune", minimum=0)
     validate_bool_fields(cfg.get("maintenance"), ("enabled", "auto_run"), "maintenance")
-    validate_number_fields(cfg.get("maintenance"), tuple(k for k in (cfg.get("maintenance") or {}) if k.endswith("_days") or k == "interval_hours"), "maintenance", minimum=0)
+    validate_number_fields(cfg.get("maintenance"), ("interval_hours",), "maintenance", minimum=1, integer=True)
+    validate_number_fields(cfg.get("maintenance"), tuple(k for k in (cfg.get("maintenance") or {}) if k.endswith("_days")), "maintenance", minimum=0, integer=True)
     notify = cfg.get("notify")
     if isinstance(notify, dict):
         webhook = require_object(notify, "webhook", "notify.webhook")

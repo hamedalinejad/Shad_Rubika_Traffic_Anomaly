@@ -22,16 +22,24 @@ from core.config import load_core_config, resolve_path
 
 def _m_cfg(cfg: dict[str, Any]) -> dict[str, Any]:
     root = cfg.get("maintenance") if isinstance(cfg.get("maintenance"), dict) else {}
-    interval_hours = int(root.get("interval_hours") or 24)
+    def integer_setting(name: str, default: int, minimum: int = 0) -> int:
+        raw = root.get(name, default)
+        if raw is None:
+            raw = default
+        try:
+            return max(minimum, int(raw))
+        except (TypeError, ValueError, OverflowError):
+            return max(minimum, default)
+
     return {
         "enabled": bool(root.get("enabled", True)),
         "auto_run": bool(root.get("auto_run", False)),
-        "interval_hours": max(1, interval_hours),
+        "interval_hours": integer_setting("interval_hours", 24, minimum=1),
         "state_path": str(root.get("state_path") or "data/core/maintenance_state.json"),
-        "notify_log_keep_days": int(root.get("notify_log_keep_days") or 30),
-        "feedback_keep_days": int(root.get("feedback_keep_days") or 0),
-        "shadow_keep_days": int(root.get("shadow_keep_days") or 30),
-        "detections_keep_days": int(root.get("detections_keep_days") or 0),
+        "notify_log_keep_days": integer_setting("notify_log_keep_days", 30),
+        "feedback_keep_days": integer_setting("feedback_keep_days", 0),
+        "shadow_keep_days": integer_setting("shadow_keep_days", 30),
+        "detections_keep_days": integer_setting("detections_keep_days", 0),
     }
 
 

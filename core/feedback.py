@@ -132,6 +132,8 @@ class FeedbackStore:
             detail_json = json.dumps(alert_detail, ensure_ascii=False, allow_nan=False)
         elif isinstance(alert_detail, str):
             detail_json = alert_detail
+        request_key = str(idempotency_key).strip() if idempotency_key is not None else ""
+        request_key = request_key or None
 
         with self._connect() as conn:
             values = (
@@ -146,7 +148,7 @@ class FeedbackStore:
                 operator,
                 alert_title,
                 detail_json,
-                str(idempotency_key).strip() if idempotency_key else None,
+                request_key,
             )
             sql = """
                 INSERT {ignore} INTO alert_feedback (
@@ -155,11 +157,11 @@ class FeedbackStore:
                     idempotency_key
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """
-            cur = conn.execute(sql.format(ignore="OR IGNORE" if idempotency_key else ""), values)
-            if idempotency_key and cur.rowcount == 0:
+            cur = conn.execute(sql.format(ignore="OR IGNORE" if request_key else ""), values)
+            if request_key and cur.rowcount == 0:
                 existing = conn.execute(
                     "SELECT id FROM alert_feedback WHERE idempotency_key = ?",
-                    (str(idempotency_key).strip(),),
+                    (request_key,),
                 ).fetchone()
                 if existing is None:
                     raise RuntimeError("Feedback idempotency key conflicted but no record was found")

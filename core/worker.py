@@ -253,7 +253,13 @@ class CoreWorker:
         if not bool(cfg.get("enabled", True)) or not bool(cfg.get("auto_run", False)):
             return {"ran": False, "reason": "automatic maintenance disabled"}
 
-        interval_hours = max(1, int(cfg.get("interval_hours") or 24))
+        raw_interval = cfg.get("interval_hours", 24)
+        if raw_interval is None:
+            raw_interval = 24
+        try:
+            interval_hours = max(1, int(raw_interval))
+        except (TypeError, ValueError, OverflowError):
+            interval_hours = 24
         state_path = resolve_path(str(cfg.get("state_path") or "data/core/maintenance_state.json"))
         try:
             state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.is_file() else {}
