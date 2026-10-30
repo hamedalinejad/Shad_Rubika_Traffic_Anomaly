@@ -346,6 +346,7 @@ export default function CoreConfigPage() {
         },
         baseline_detect: { ...(data?.baseline_detect || {}), enabled: blDetectEnabled },
         defaults: {
+          ...(data?.defaults || {}),
           detectors: defaultsDetectors,
           alert_policy: defaultsPolicy,
         },
@@ -413,6 +414,7 @@ export default function CoreConfigPage() {
           widen_factor: tuneWidenFactor,
         },
         notify: {
+          ...(data?.notify || {}),
           webhook: {
             ...((data?.notify?.webhook as JsonMap) || {}),
             enabled: whEnabled,
