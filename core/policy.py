@@ -20,7 +20,16 @@ def evaluate_policy(hits: list[DetectionHit], policy: dict[str, Any]) -> dict[st
             "agree": 0,
             "should_alert": False,
             "flags": [],
-            "hits": [h.__dict__ for h in hits],
+            "hits": [
+            {
+                "detector_id": h.detector_id,
+                "status": h.status,
+                "score": h.score,
+                "reason": h.reason,
+                "detail": h.evidence,
+            }
+            for h in hits
+        ],
         }
 
     active = [h for h in hits if h.status in ("HIGH", "LOW")]
@@ -70,7 +79,7 @@ def evaluate_policy(hits: list[DetectionHit], policy: dict[str, Any]) -> dict[st
                 "status": h.status,
                 "score": h.score,
                 "reason": h.reason,
-                "detail": h.detail,
+                "detail": h.evidence,
             }
             for h in hits
         ],

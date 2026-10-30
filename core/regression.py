@@ -107,7 +107,20 @@ def compare_to_snapshot(
     # Prefer gold limit unless caller overrides
     use_limit = int(limit if limit is not None else gold.get("limit") or rc["default_limit"])
     use_series = series_id if series_id is not None else gold.get("series_filter")
-    current = replay_recent(cfg, series_id=use_series, limit=use_limit)
+    snapshot_points = gold_replay.get("input_points")
+    if isinstance(snapshot_points, list):
+        current = replay_recent(
+            cfg,
+            series_id=use_series,
+            limit=use_limit,
+            points_override=snapshot_points,
+        )
+        comparison_input_source = "snapshot"
+    else:
+        # Backward compatibility for older snapshots created before raw bus rows
+        # were embedded. Their comparison necessarily uses the current bus window.
+        current = replay_recent(cfg, series_id=use_series, limit=use_limit)
+        comparison_input_source = "live_bus_legacy_snapshot"
 
     gold_ops = _count_ops(gold_replay)
     cur_ops = _count_ops(current)
@@ -177,6 +190,7 @@ def compare_to_snapshot(
         "created_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "limit": use_limit,
         "series_filter": use_series,
+        "comparison_input_source": comparison_input_source,
         "gold_points": gold_replay.get("points_scanned"),
         "current_points": current.get("points_scanned"),
         "gold_ops_actions": gold_ops,

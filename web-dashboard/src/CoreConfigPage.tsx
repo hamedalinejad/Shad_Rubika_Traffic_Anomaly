@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
   Bell,
@@ -49,7 +49,9 @@ interface CoreConfigResponse {
   series_profiles?: JsonMap;
   regression?: JsonMap;
   notify?: { webhook?: JsonMap };
+  maintenance?: JsonMap;
   note_reload?: string;
+  config_revision?: string;
 }
 
 interface FeedbackStatsResponse {
@@ -149,6 +151,14 @@ export default function CoreConfigPage() {
   const [whTimeout, setWhTimeout] = useState(5);
   const [whIncludeDetail, setWhIncludeDetail] = useState(true);
   const [notifyLog, setNotifyLog] = useState<Array<Record<string, unknown>>>([]);
+  const [notifyLogEvent, setNotifyLogEvent] = useState("");
+  const [notifyLogSeries, setNotifyLogSeries] = useState("");
+  const [notifyLogOk, setNotifyLogOk] = useState("");
+  const [notifyLogOffset, setNotifyLogOffset] = useState(0);
+  const [notifyLogTotal, setNotifyLogTotal] = useState(0);
+  const [notifyLogHasMore, setNotifyLogHasMore] = useState(false);
+  const [maintenanceAutoRun, setMaintenanceAutoRun] = useState(false);
+  const [maintenanceIntervalHours, setMaintenanceIntervalHours] = useState(24);
 
   const applyConfig = useCallback((payload: CoreConfigResponse) => {
     setData(payload);
@@ -217,6 +227,10 @@ export default function CoreConfigPage() {
     setWhMinSev(str(wh.min_severity, "critical"));
     setWhTimeout(num(wh.timeout_seconds, 5));
     setWhIncludeDetail(bool(wh.include_detail, true));
+
+    const maintenance = payload.maintenance || {};
+    setMaintenanceAutoRun(bool(maintenance.auto_run, false));
+    setMaintenanceIntervalHours(num(maintenance.interval_hours, 24));
   }, []);
 
   const load = useCallback(async () => {
@@ -230,10 +244,6 @@ export default function CoreConfigPage() {
       if (cfg.ok === false) throw new Error(cfg.error || "Config load failed");
       applyConfig(cfg);
       if (stats) setFbStats(stats);
-      try {
-        const nl = await fetchJson<{ rows?: Array<Record<string, unknown>> }>("/api/core/notify-log?limit=30");
-        setNotifyLog(Array.isArray(nl.rows) ? nl.rows : []);
-      } catch { setNotifyLog([]); }
       setInfo(cfg.note_reload || null);
     } catch (err) {
       if (!isAbortError(err)) setError(errorMessage(err));
@@ -243,8 +253,41 @@ export default function CoreConfigPage() {
   }, [applyConfig]);
 
   useEffect(() => {
-    void load();
+    const request = window.setTimeout(() => {
+      void load();
+    }, 0);
+    return () => window.clearTimeout(request);
   }, [load]);
+
+  const loadNotifyLog = useCallback(async (offset = notifyLogOffset) => {
+    const params = new URLSearchParams({ limit: "30", offset: String(Math.max(0, offset)) });
+    if (notifyLogEvent) params.set("event", notifyLogEvent);
+    if (notifyLogSeries.trim()) params.set("series_id", notifyLogSeries.trim());
+    if (notifyLogOk) params.set("ok", notifyLogOk);
+    try {
+      const result = await fetchJson<{
+        rows?: Array<Record<string, unknown>>;
+        total?: number;
+        has_more?: boolean;
+        offset?: number;
+      }>(`/api/core/notify-log?${params.toString()}`);
+      setNotifyLog(Array.isArray(result.rows) ? result.rows : []);
+      setNotifyLogTotal(Number(result.total || 0));
+      setNotifyLogHasMore(Boolean(result.has_more));
+      setNotifyLogOffset(Number(result.offset || 0));
+    } catch {
+      setNotifyLog([]);
+      setNotifyLogTotal(0);
+      setNotifyLogHasMore(false);
+    }
+  }, [notifyLogOffset, notifyLogEvent, notifyLogSeries, notifyLogOk]);
+
+  useEffect(() => {
+    const request = window.setTimeout(() => {
+      void loadNotifyLog(0);
+    }, 0);
+    return () => window.clearTimeout(request);
+  }, [loadNotifyLog]);
 
   const seriesIds = useMemo(() => {
     const ids = new Set<string>([
@@ -291,6 +334,13 @@ export default function CoreConfigPage() {
       };
 
       const body = {
+        expected_revision: data?.config_revision,
+        maintenance: {
+          ...(data?.maintenance || {}),
+          enabled: bool(data?.maintenance?.enabled, true),
+          auto_run: maintenanceAutoRun,
+          interval_hours: maintenanceIntervalHours,
+        },
         baseline_detect: { ...(data?.baseline_detect || {}), enabled: blDetectEnabled },
         defaults: {
           detectors: defaultsDetectors,
@@ -373,14 +423,14 @@ export default function CoreConfigPage() {
         },
       };
 
-      const res = await fetch("/api/core/config", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify(body),
-      });
-      const payload = await res.json();
-      if (!res.ok || payload.ok === false) {
-        throw new Error(payload.error || `Save failed HTTP ${res.status}`);
+      const payload = await postJson<{
+        ok?: boolean;
+        error?: string;
+        note_reload?: string;
+        config_revision?: string;
+      }>("/api/core/config", body);
+      if (payload.ok === false) {
+        throw new Error(payload.error || "Save failed");
       }
       setInfo(
         payload.note_reload ||
@@ -484,7 +534,7 @@ export default function CoreConfigPage() {
     }
   };
 
-  const tabs: Array<{ id: TabId; label: string; icon: JSX.Element }> = [
+  const tabs: Array<{ id: TabId; label: string; icon: ReactNode }> = [
     { id: "ops", label: "Ops live", icon: <Activity size={14} /> },
     { id: "baseline", label: "Baseline", icon: <Shield size={14} /> },
     { id: "series", label: "Per series", icon: <SlidersHorizontal size={14} /> },
@@ -966,6 +1016,38 @@ export default function CoreConfigPage() {
           <p className="cc-muted">
             Save webhook settings first, then send a synthetic critical test payload.
           </p>
+
+          <h3>Scheduled retention maintenance</h3>
+          <p className="cc-muted">
+            Automatic cleanup is disabled by default. Enable it only after reviewing the retention windows in core.json.
+            The worker records the last successful run so restarts do not trigger a purge every cycle.
+          </p>
+          <div className="cc-grid">
+            <label>
+              <span>Run retention automatically</span>
+              <input
+                type="checkbox"
+                checked={maintenanceAutoRun}
+                onChange={(e) => setMaintenanceAutoRun(e.target.checked)}
+              />
+            </label>
+            <label>
+              <span>Interval (hours)</span>
+              <input
+                type="number"
+                min={1}
+                max={8760}
+                value={maintenanceIntervalHours}
+                onChange={(e) => setMaintenanceIntervalHours(Math.max(1, Number(e.target.value) || 1))}
+              />
+            </label>
+          </div>
+          <div className="cc-actions">
+            <button type="button" className="cc-btn primary" disabled={saving} onClick={() => void save()}>
+              Save maintenance schedule
+            </button>
+          </div>
+
           <div className="cc-actions">
             <button type="button" className="cc-btn primary" disabled={saving} onClick={() => void runWebhookTest()}>
               Send test webhook
@@ -979,6 +1061,53 @@ export default function CoreConfigPage() {
           </div>
 
           <h3>Webhook delivery log</h3>
+          <div className="cc-grid">
+            <label>
+              <span>Event</span>
+              <select value={notifyLogEvent} onChange={(e) => setNotifyLogEvent(e.target.value)}>
+                <option value="">All events</option>
+                <option value="opened">opened</option>
+                <option value="updated">updated</option>
+              </select>
+            </label>
+            <label>
+              <span>Series ID</span>
+              <input
+                type="text"
+                value={notifyLogSeries}
+                onChange={(e) => setNotifyLogSeries(e.target.value)}
+                placeholder="Filter by series"
+              />
+            </label>
+            <label>
+              <span>Delivery status</span>
+              <select value={notifyLogOk} onChange={(e) => setNotifyLogOk(e.target.value)}>
+                <option value="">All</option>
+                <option value="1">Success</option>
+                <option value="0">Failed</option>
+              </select>
+            </label>
+          </div>
+          <p className="cc-muted">
+            Showing {notifyLog.length ? notifyLogOffset + 1 : 0}–{notifyLogOffset + notifyLog.length} of {notifyLogTotal} matching deliveries.
+          </p>
+          <div className="cc-actions">
+            <button
+              type="button"
+              className="cc-btn ghost"
+              disabled={notifyLogOffset <= 0}
+              onClick={() => void loadNotifyLog(Math.max(0, notifyLogOffset - 30))}
+            >Newer</button>
+            <button
+              type="button"
+              className="cc-btn ghost"
+              disabled={!notifyLogHasMore}
+              onClick={() => void loadNotifyLog(notifyLogOffset + 30)}
+            >Older</button>
+            <button type="button" className="cc-btn ghost" onClick={() => void loadNotifyLog(notifyLogOffset)}>
+              Refresh log
+            </button>
+          </div>
           <div className="table-wrap">
             <table className="data-table">
               <thead>

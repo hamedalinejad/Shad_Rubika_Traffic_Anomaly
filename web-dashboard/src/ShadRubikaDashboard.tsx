@@ -457,6 +457,19 @@ export default function ShadRubikaDashboard() {
           <button type="button" onClick={() => setRefreshToken((value) => value + 1)}>Retry</button>
         </div>
       )}
+      {data?.baseline && !data.baseline.available && (
+        <div className="sr-error" role="status">
+          <Database size={18} />
+          <div>
+            <strong>No baseline file is loaded.</strong>
+            <span>
+              Live traffic can still be charted, but baseline scoring and weekday-envelope comparisons are unavailable.
+              {data.baseline.path ? ` Expected location: ${data.baseline.path}.` : ""}
+              {data.baseline.error ? ` ${data.baseline.error}` : ""}
+            </span>
+          </div>
+        </div>
+      )}
 
       <div className="sr-intel-hero">
         <div className="sr-intel-orb" aria-hidden="true">

@@ -21,6 +21,7 @@ def process_point(
     alerts: AlertStore,
     bl_state: dict[str, Any] | None = None,
     multi_window: Any | None = None,
+    core_cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     series_id = str(point["series_id"])
     ts = int(point["timestamp_ms"])
@@ -124,8 +125,8 @@ def process_point(
     )
 
     alert_action = None
-    # Baseline alert directions are isolated from ops directions
-    # (SPIKE_UP / SPIKE_DOWN / MISSING) via fingerprint series_id:direction.
+    # Baseline alerts are now independently keyed by series_id:direction:rule
+    # so a baseline recovery cannot resolve unrelated rules using the same direction.
     baseline_directions = ("HIGH", "LOW", "MIXED")
     policy = series_cfg.get("alert_policy") or {}
     warn_after = max(1, int(policy.get("warn_after_hits", 1)))
@@ -208,7 +209,9 @@ def process_point(
                     over_pp = None
             if multi_window is not None:
                 try:
-                    severity, mw_meta = multi_window.adjust_severity(series_id, direction, severity)
+                    severity, mw_meta = multi_window.adjust_severity(
+                        series_id, direction, severity, timestamp_ms=ts
+                    )
                     if mw_meta.get("demoted_from"):
                         title = f"{title} [mw:waiting short+long]"
                 except Exception:
@@ -260,6 +263,33 @@ def process_point(
                     "hits": decision.get("hits"),
                 },
             )
+
+            # Baseline detections bypass apply_ops_actions; deliver the same
+            # post-persistence webhook event as operational/HARD/DRIFT alerts.
+            if core_cfg is not None and alert_action in ("opened", "updated"):
+                try:
+                    from core.notify import notify_alert_event
+                    notify_alert_event(
+                        core_cfg,
+                        event=alert_action,
+                        series_id=series_id,
+                        direction=direction,
+                        severity=severity,
+                        title=title,
+                        detail={
+                            "rule": "baseline_detect",
+                            "source": "baseline",
+                            "multi_window": mw_meta,
+                            "timestamp_ms": ts,
+                            "value": value,
+                            "agree": decision["agree"],
+                            "flags": decision["flags"],
+                            "label": decision["label"],
+                        },
+                    )
+                except Exception:
+                    # Alert persistence is authoritative; notification is best-effort.
+                    pass
     else:
         state["anom_streak"] = 0
         state["direction"] = None
@@ -268,7 +298,17 @@ def process_point(
         if decision["label"] == "NORMAL" and int(state["ok_streak"]) >= resolve_after:
             resolved = 0
             for direction in baseline_directions:
-                resolved += int(alerts.resolve_if_open(series_id, direction) or 0)
+                try:
+                    resolved += int(
+                        alerts.resolve_if_open(
+                            series_id,
+                            direction,
+                            detail={"rule": "baseline_detect", "reason": "within_threshold"},
+                            rule="baseline_detect",
+                        ) or 0
+                    )
+                except TypeError:
+                    resolved += int(alerts.resolve_if_open(series_id, direction) or 0)
             alert_action = f"resolved:{resolved}" if resolved else "none"
             if resolved:
                 state["ok_streak"] = 0

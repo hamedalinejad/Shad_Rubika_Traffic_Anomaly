@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import json
 import csv
+import hashlib
+import hmac
+import ipaddress
 import os
 import re
 import sqlite3
@@ -31,6 +34,45 @@ MAX_LIMIT = 500
 DEFAULT_POINTS = 120
 MAX_POINTS = 500
 
+API_TOKEN = os.environ.get("DASHBOARD_API_TOKEN", "").strip()
+ALLOWED_ORIGINS = {
+    item.strip().rstrip("/")
+    for item in os.environ.get("DASHBOARD_ALLOWED_ORIGINS", "").split(",")
+    if item.strip()
+}
+
+
+def _is_loopback_host(host: str) -> bool:
+    value = str(host or "").strip().strip("[]").split("%", 1)[0].lower()
+    if value == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(value).is_loopback
+    except ValueError:
+        return False
+
+
+def _is_loopback_address(address: str) -> bool:
+    try:
+        return ipaddress.ip_address(str(address).split("%", 1)[0]).is_loopback
+    except ValueError:
+        return False
+
+
+def _origin_is_allowed(origin: str | None, request_host: str, allowed: set[str], *, allow_missing: bool) -> bool:
+    if not origin:
+        return bool(allow_missing)
+    candidate = str(origin).strip().rstrip("/")
+    if candidate in allowed:
+        return True
+    parsed = urlparse(candidate)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return False
+    if parsed.username or parsed.password:
+        return False
+    return parsed.netloc.casefold() == str(request_host or "").strip().casefold()
+
+
 IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 IRAN = timezone(timedelta(hours=3, minutes=30))
 
@@ -42,6 +84,10 @@ def _is_excluded_series(series_id):
 
 class DashboardError(Exception):
     """Expected, user-safe dashboard error."""
+
+
+class ConfigConflictError(DashboardError):
+    """Optimistic concurrency conflict while saving core.json."""
 
 
 def utc_now() -> str:
@@ -263,6 +309,10 @@ def read_core_config_api() -> dict:
             "path": str(CORE_CONFIG_PATH),
             "generated_at_utc": utc_now(),
         }
+    try:
+        config_revision = hashlib.sha256(CORE_CONFIG_PATH.read_bytes()).hexdigest()
+    except OSError as exc:
+        raise DashboardError(f"Cannot fingerprint core config: {exc}") from exc
     ops = cfg.get("ops_monitor") if isinstance(cfg.get("ops_monitor"), dict) else {}
     defaults = cfg.get("defaults") if isinstance(cfg.get("defaults"), dict) else {}
     series = cfg.get("series") if isinstance(cfg.get("series"), dict) else {}
@@ -308,7 +358,9 @@ def read_core_config_api() -> dict:
         "series_profiles": _sec("series_profiles"),
         "regression": _sec("regression"),
         "notify": _sec("notify"),
+        "maintenance": _sec("maintenance"),
         "document": cfg,
+        "config_revision": config_revision,
         "generated_at_utc": utc_now(),
         "note_reload": "Core hot-reloads config/core.json automatically on the next poll cycle.",
     }
@@ -326,6 +378,17 @@ def save_core_config_api(payload: dict) -> dict:
         raise DashboardError("Body must be a JSON object")
 
     current = load_core_config()
+    expected_revision = str(payload.get("expected_revision") or "").strip()
+    if expected_revision:
+        try:
+            actual_revision = hashlib.sha256(CORE_CONFIG_PATH.read_bytes()).hexdigest()
+        except OSError as exc:
+            raise DashboardError(f"Cannot fingerprint core config before save: {exc}") from exc
+        if not hmac.compare_digest(expected_revision, actual_revision):
+            raise ConfigConflictError(
+                "core.json changed after this page was loaded. Reload the configuration before saving "
+                "to avoid overwriting another operator's changes."
+            )
     if not current:
         # allow creating minimal file
         current = {"version": "2.0", "ops_monitor": {}, "defaults": {}, "series": {}}
@@ -365,7 +428,7 @@ def save_core_config_api(payload: dict) -> dict:
             new_cfg["baseline_detect"] = payload["baseline_detect"]
         for key in (
             "hard_rules", "drift", "multi_window", "feedback", "feedback_tune",
-            "shadow_mode", "shadow_store", "series_profiles", "regression", "notify",
+            "shadow_mode", "shadow_store", "series_profiles", "regression", "notify", "maintenance",
         ):
             if key in payload and isinstance(payload.get(key), dict):
                 # deep-ish merge: replace section (UI sends full section)
@@ -400,10 +463,12 @@ def save_core_config_api(payload: dict) -> dict:
     tmp.write_text(text, encoding="utf-8")
     tmp.replace(CORE_CONFIG_PATH)
 
+    revision = hashlib.sha256(CORE_CONFIG_PATH.read_bytes()).hexdigest()
     return {
         "ok": True,
         "path": "config/core.json",
         "backup": str(backup.relative_to(PROJECT_ROOT)) if backup else None,
+        "config_revision": revision,
         "generated_at_utc": utc_now(),
         "note_reload": "Core hot-reloads config/core.json on the next poll cycle — no restart required.",
     }
@@ -2192,6 +2257,7 @@ def post_core_feedback(payload: dict) -> dict:
         operator=str(payload.get("operator") or "") or None,
         alert_title=str(payload.get("title") or "") or None,
         alert_detail=payload.get("detail"),
+        idempotency_key=str(payload.get("idempotency_key") or "").strip() or None,
     )
     resolved = 0
     resolve_flag = bool(payload.get("resolve_alert"))
@@ -2205,7 +2271,14 @@ def post_core_feedback(payload: dict) -> dict:
             resolved = int(alerts.resolve_if_open(
                 series_id,
                 direction,
-                detail={"resolved_via": "feedback", "label": label, "note": note},
+                detail={
+                    "resolved_via": "feedback",
+                    "label": label,
+                    "note": note,
+                    "rule": str(payload.get("rule") or "").strip() or None,
+                },
+                rule=str(payload.get("rule") or "").strip() or None,
+                alert_id=alert_id_i,
             ) or 0)
         except Exception:
             resolved = 0
@@ -2312,7 +2385,14 @@ def webhook_test_api() -> dict:
     return {"ok": bool(result.get("ok")), "result": result, "generated_at_utc": utc_now()}
 
 
-def notify_log_api(limit: int = 30) -> dict:
+def notify_log_api(
+    limit: int = 30,
+    offset: int = 0,
+    *,
+    event: str | None = None,
+    series_id: str | None = None,
+    ok: bool | None = None,
+) -> dict:
     import sys
     if str(PROJECT_ROOT) not in sys.path:
         sys.path.insert(0, str(PROJECT_ROOT))
@@ -2324,20 +2404,48 @@ def notify_log_api(limit: int = 30) -> dict:
     cfg = load_core_config()
     root = cfg.get("notify") if isinstance(cfg.get("notify"), dict) else {}
     path = resolve_path(str(root.get("log_path") or "data/core/notify_log.sqlite"))
+    safe_limit = max(1, min(int(limit), MAX_LIMIT))
+    safe_offset = max(0, int(offset))
     if not path.is_file():
-        return {"ok": True, "rows": [], "count": 0, "exists": False}
+        return {
+            "ok": True, "rows": [], "count": 0, "total": 0,
+            "limit": safe_limit, "offset": safe_offset, "has_more": False,
+            "exists": False,
+        }
+    clauses: list[str] = []
+    args: list[Any] = []
+    if event:
+        clauses.append("event = ?")
+        args.append(str(event).strip())
+    if series_id:
+        clauses.append("series_id = ?")
+        args.append(str(series_id).strip())
+    if ok is not None:
+        clauses.append("ok = ?")
+        args.append(1 if ok else 0)
+    where = " WHERE " + " AND ".join(clauses) if clauses else ""
     try:
-        conn = sqlite3.connect(str(path))
-        conn.row_factory = sqlite3.Row
-        rows = conn.execute(
-            "SELECT * FROM notify_log ORDER BY id DESC LIMIT ?",
-            (int(limit),),
-        ).fetchall()
-        conn.close()
-        out = [dict(r) for r in rows]
+        with sqlite3.connect(str(path), timeout=3.0) as conn:
+            conn.row_factory = sqlite3.Row
+            total = int(conn.execute(f"SELECT COUNT(*) FROM notify_log{where}", args).fetchone()[0])
+            rows = conn.execute(
+                f"SELECT * FROM notify_log{where} ORDER BY id DESC LIMIT ? OFFSET ?",
+                [*args, safe_limit, safe_offset],
+            ).fetchall()
+        out = [dict(row) for row in rows]
     except Exception as exc:
         raise DashboardError(f"Cannot read notify log: {exc}") from exc
-    return {"ok": True, "rows": out, "count": len(out), "exists": True, "generated_at_utc": utc_now()}
+    return {
+        "ok": True,
+        "rows": out,
+        "count": len(out),
+        "total": total,
+        "limit": safe_limit,
+        "offset": safe_offset,
+        "has_more": safe_offset + len(out) < total,
+        "exists": True,
+        "generated_at_utc": utc_now(),
+    }
 
 
 
@@ -2354,8 +2462,13 @@ def resolve_core_alert_api(payload: dict) -> dict:
 
     series_id = str(payload.get("series_id") or "").strip()
     direction = str(payload.get("direction") or "").strip() or None
-    if not series_id:
-        raise DashboardError("series_id is required")
+    rule = str(payload.get("rule") or "").strip() or None
+    try:
+        alert_id = int(payload.get("alert_id")) if payload.get("alert_id") is not None else None
+    except (TypeError, ValueError):
+        raise DashboardError("alert_id must be an integer")
+    if not series_id and alert_id is None:
+        raise DashboardError("series_id or alert_id is required")
     cfg = load_core_config()
     stores = cfg.get("stores") if isinstance(cfg.get("stores"), dict) else {}
     path = resolve_path(str(stores.get("alerts_sqlite") or "data/core/alerts.sqlite"))
@@ -2364,7 +2477,13 @@ def resolve_core_alert_api(payload: dict) -> dict:
         "resolved_via": "web",
         "note": payload.get("note"),
     }
-    n = store.resolve_if_open(series_id, direction, detail=detail)
+    n = store.resolve_if_open(
+        series_id,
+        direction,
+        detail=detail,
+        rule=rule,
+        alert_id=alert_id,
+    )
     return {
         "ok": True,
         "resolved": int(n or 0),
@@ -2407,9 +2526,41 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _authorize_api_request(self, path: str, *, write: bool = False) -> bool:
+        if not path.startswith("/api/"):
+            return True
+
+        auth_required = bool(API_TOKEN) or not _is_loopback_host(HOST)
+        if path.startswith("/api/core/") and auth_required:
+            header = str(self.headers.get("Authorization") or "")
+            supplied = header[7:].strip() if header.lower().startswith("bearer ") else ""
+            if not API_TOKEN or not hmac.compare_digest(supplied, API_TOKEN):
+                self.send_json(401, {"ok": False, "error": "Dashboard API token required or invalid."})
+                return False
+
+        if write:
+            content_type = str(self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if content_type != "application/json" and path != "/api/core/notify-log":
+                self.send_json(415, {"ok": False, "error": "POST API requests must use application/json."})
+                return False
+            origin = self.headers.get("Origin")
+            client_ip = self.client_address[0] if self.client_address else ""
+            allow_missing = _is_loopback_host(HOST) and _is_loopback_address(client_ip)
+            if not _origin_is_allowed(
+                origin,
+                self.headers.get("Host", ""),
+                ALLOWED_ORIGINS,
+                allow_missing=allow_missing,
+            ):
+                self.send_json(403, {"ok": False, "error": "Request origin rejected by CSRF protection."})
+                return False
+        return True
+
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
+        if not self._authorize_api_request(path, write=True):
+            return
         if path == "/api/core/config":
             try:
                 length = int(self.headers.get("Content-Length") or "0")
@@ -2423,6 +2574,8 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 return
             try:
                 self.send_json(200, save_core_config_api(payload if isinstance(payload, dict) else {}))
+            except ConfigConflictError as exc:
+                self.send_json(409, {"ok": False, "error": str(exc)})
             except DashboardError as exc:
                 self.send_json(400, {"ok": False, "error": str(exc)})
             except Exception as exc:
@@ -2543,6 +2696,31 @@ class DashboardHandler(SimpleHTTPRequestHandler):
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
+        if not self._authorize_api_request(path):
+            return
+
+        if path == "/api/core/notify-log":
+            query = parse_qs(parsed.query)
+            try:
+                requested_limit = int(query.get("limit", ["30"])[0])
+                requested_offset = int(query.get("offset", ["0"])[0])
+                raw_ok = str(query.get("ok", [""])[0]).strip().lower()
+                ok_filter = True if raw_ok in ("1", "true", "yes") else False if raw_ok in ("0", "false", "no") else None
+            except (ValueError, TypeError):
+                self.send_json(400, {"error": "limit/offset must be integers"})
+                return
+            try:
+                result = notify_log_api(
+                    max(1, min(requested_limit, MAX_LIMIT)),
+                    max(0, requested_offset),
+                    event=query.get("event", [None])[0] or None,
+                    series_id=query.get("series_id", [None])[0] or None,
+                    ok=ok_filter,
+                )
+                self.send_json(200, result)
+            except DashboardError as exc:
+                self.send_json(503, {"error": str(exc)})
+            return
 
         if path == "/api/health":
             try:
@@ -2711,6 +2889,11 @@ class DashboardHandler(SimpleHTTPRequestHandler):
 
 
 def main() -> None:
+    if not _is_loopback_host(HOST) and not API_TOKEN:
+        raise SystemExit(
+            "Refusing non-loopback bind without DASHBOARD_API_TOKEN. "
+            "Set a strong token before exposing the dashboard beyond localhost."
+        )
     if not DIST_DIR.is_dir():
         raise SystemExit(f"React dist directory not found: {DIST_DIR}")
     if not (DIST_DIR / "index.html").is_file():

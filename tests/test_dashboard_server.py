@@ -142,10 +142,12 @@ def test_core_monitor_status_subtracts_expected_source_lag_and_lists_all_enabled
     }
     monkeypatch.setattr(server, "load_config", lambda: collector_config)
     monkeypatch.setattr(server, "load_core_config", lambda: core_config)
-    monkeypatch.setattr(server, "_resolve", lambda relative: {
+    resolved_paths = {
         "data/bus/points.sqlite": points_db,
         "data/core/alerts.sqlite": alerts_db,
-    }[relative])
+        "data/baseline": tmp_path / "baseline",
+    }
+    monkeypatch.setattr(server, "_resolve", lambda relative: resolved_paths.get(relative, tmp_path / relative))
 
     result = server.read_core_monitor_status()
     by_id = {row["series_id"]: row for row in result["series"]}
@@ -274,3 +276,89 @@ def test_shad_rubika_dashboard_keeps_source_diagnostics_when_points_table_is_emp
     assert result["source"]["rows_raw"] == 0
     assert result["source"]["rows_prepared"] == 0
     assert result["source"]["status"] == "empty"
+
+
+def test_dashboard_core_api_requires_bearer_token_and_post_origin(monkeypatch):
+    server = _load_dashboard_server()
+    server.API_TOKEN = "unit-test-secret"
+    server.HOST = "0.0.0.0"
+    server.ALLOWED_ORIGINS = {"https://noc.example"}
+
+    class FakeHandler:
+        def __init__(self, headers, client=("10.0.0.5", 1234)):
+            self.headers = headers
+            self.client_address = client
+            self.responses = []
+
+        def send_json(self, status, payload):
+            self.responses.append((status, payload))
+
+    unauthorized = FakeHandler({})
+    assert server.DashboardHandler._authorize_api_request(
+        unauthorized, "/api/core/config"
+    ) is False
+    assert unauthorized.responses[0][0] == 401
+
+    wrong_origin = FakeHandler({
+        "Authorization": "Bearer unit-test-secret",
+        "Content-Type": "application/json",
+        "Origin": "https://attacker.example",
+        "Host": "noc.example",
+    })
+    assert server.DashboardHandler._authorize_api_request(
+        wrong_origin, "/api/core/config", write=True
+    ) is False
+    assert wrong_origin.responses[0][0] == 403
+
+    allowed = FakeHandler({
+        "Authorization": "Bearer unit-test-secret",
+        "Content-Type": "application/json",
+        "Origin": "https://noc.example",
+        "Host": "noc.example",
+    })
+    assert server.DashboardHandler._authorize_api_request(
+        allowed, "/api/core/config", write=True
+    ) is True
+    assert allowed.responses == []
+
+
+def test_notify_log_api_filters_and_paginates(tmp_path, monkeypatch):
+    import core.config as core_config
+
+    server = _load_dashboard_server()
+    database = tmp_path / "notify.sqlite"
+    with sqlite3.connect(database) as conn:
+        conn.execute(
+            """
+            CREATE TABLE notify_log (
+                id INTEGER PRIMARY KEY,
+                event TEXT,
+                series_id TEXT,
+                severity TEXT,
+                ok INTEGER,
+                status_code INTEGER,
+                created_at_utc TEXT
+            )
+            """
+        )
+        conn.executemany(
+            "INSERT INTO notify_log(event,series_id,severity,ok,status_code,created_at_utc) VALUES(?,?,?,?,?,?)",
+            [
+                ("opened", "A", "critical", 1, 200, "2026-01-01T00:00:00Z"),
+                ("updated", "A", "warning", 0, 500, "2026-01-01T00:01:00Z"),
+                ("opened", "B", "critical", 1, 202, "2026-01-01T00:02:00Z"),
+                ("opened", "A", "warning", 1, 200, "2026-01-01T00:03:00Z"),
+            ],
+        )
+    monkeypatch.setattr(core_config, "load_core_config", lambda: {"notify": {"log_path": str(database)}})
+    monkeypatch.setattr(core_config, "resolve_path", lambda path: database)
+
+    first = server.notify_log_api(1, 0, event="opened", series_id="A", ok=True)
+    second = server.notify_log_api(1, 1, event="opened", series_id="A", ok=True)
+
+    assert first["total"] == 2
+    assert first["count"] == 1
+    assert first["has_more"] is True
+    assert first["rows"][0]["id"] == 4
+    assert second["has_more"] is False
+    assert second["rows"][0]["id"] == 1

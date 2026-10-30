@@ -41,6 +41,7 @@ def replay_recent(
     *,
     series_id: str | None = None,
     limit: int = 200,
+    points_override: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     cfg = cfg or load_core_config()
     catalog = build_series_catalog(cfg)
@@ -49,7 +50,15 @@ def replay_recent(
     consumer = BusConsumer(bus_path, table=str(bus_cfg.get("table") or "points"))
     tables = _bus_tables(cfg, catalog if isinstance(catalog, dict) else {})
 
-    points = consumer.fetch_recent(limit=limit, tables=tables, series_id=series_id)
+    if points_override is None:
+        points = consumer.fetch_recent(limit=limit, tables=tables, series_id=series_id)
+    else:
+        points = [
+            dict(point)
+            for point in points_override
+            if isinstance(point, dict)
+            and (series_id is None or str(point.get("series_id") or "") == series_id)
+        ][:max(0, int(limit))]
 
     # Ops monitor with restored state (read-only for alerts DB)
     ops = OpsMonitor.from_core_config(cfg)
@@ -86,6 +95,10 @@ def replay_recent(
         "limit": limit,
         "bus_path": str(bus_path),
         "tables": tables,
+        # Immutable source rows used for this replay. Regression snapshots keep
+        # these rows so comparisons replay the same input window after bus advances.
+        "input_points": points,
+        "input_source": "provided_snapshot" if points_override is not None else "live_bus",
     }
     by_series: dict[str, dict[str, Any]] = defaultdict(
         lambda: {"points": 0, "ops_open_actions": 0, "baseline_labels": defaultdict(int)}

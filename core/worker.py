@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -80,11 +81,70 @@ class CoreWorker:
             log.warning(f"operational monitor state could not be restored: {exc}")
         self._catalog = _monitored_catalog(self.cfg)
         self._bl_states: dict[str, dict] = {}
+        self._restore_engine_states()
+        self._baseline_signature = self._baseline_file_signature()
         self._config_path = CONFIG_PATH
         try:
             self._config_mtime = self._config_path.stat().st_mtime if self._config_path.is_file() else 0.0
         except OSError:
             self._config_mtime = 0.0
+
+    def _restore_engine_states(self) -> None:
+        """Restore stateful detector histories after startup/config reload."""
+        try:
+            self.drift.load_state(self.alerts.load_engine_state("drift"))
+            self.multi_window.load_state(self.alerts.load_engine_state("multi_window"))
+            baseline_state = self.alerts.load_engine_state("baseline_detector")
+            if isinstance(baseline_state, dict):
+                self._bl_states = {
+                    str(series_id): dict(state)
+                    for series_id, state in baseline_state.items()
+                    if isinstance(state, dict)
+                }
+        except Exception as exc:
+            log.warning("stateful detector checkpoint could not be restored: %s", exc)
+
+    def _baseline_file_signature(self) -> tuple[tuple[str, int, int], ...]:
+        """Fingerprint all candidate baseline files, including files added after startup."""
+        bl = self.cfg.get("baseline") if isinstance(self.cfg.get("baseline"), dict) else {}
+        root = resolve_path(str(bl.get("root") or "data/baseline"))
+        candidates: set[Path] = {
+            root / "baseline_current.parquet",
+            root / "baseline_current.csv",
+        }
+        for key in ("path", "csv_fallback"):
+            configured = bl.get(key)
+            if configured:
+                candidates.add(resolve_path(str(configured)))
+        if root.is_dir():
+            try:
+                for pattern in ("baseline_current.parquet", "baseline_current.csv"):
+                    candidates.update(root.rglob(pattern))
+            except OSError as exc:
+                log.warning("baseline file scan failed under %s: %s", root, exc)
+
+        signature = []
+        for path in candidates:
+            try:
+                stat = path.stat()
+                signature.append((str(path), int(stat.st_size), int(stat.st_mtime_ns)))
+            except OSError:
+                signature.append((str(path), -1, -1))
+        return tuple(sorted(signature))
+
+    def reload_baseline_if_changed(self) -> bool:
+        """Reload the baseline index when files change, without requiring core.json edits."""
+        current = self._baseline_file_signature()
+        if current == getattr(self, "_baseline_signature", None):
+            return False
+        try:
+            self.baseline.reload()
+        except Exception as exc:
+            log.warning("baseline file refresh failed; keeping previous index: %s", exc)
+            return False
+        self._baseline_signature = current
+        log.info("baseline index refreshed because a configured/discovered baseline file changed")
+        return True
 
     def reload_config_if_changed(self) -> bool:
         """Hot-reload config/core.json when file mtime changes. Keeps bus + alert DB open."""
@@ -160,8 +220,10 @@ class CoreWorker:
         self.hard = HardRulesEngine(self.cfg, baseline=self.baseline)
         self.drift = DriftEngine(self.cfg, baseline=self.baseline)
         self.multi_window = MultiWindowGate(self.cfg)
+        self._restore_engine_states()
 
         self._catalog = _monitored_catalog(self.cfg)
+        self._baseline_signature = self._baseline_file_signature()
         self._config_mtime = mtime
         log.info(
             "config hot-reloaded from %s (ops+baseline+series thresholds active; no process restart)",
@@ -176,8 +238,48 @@ class CoreWorker:
             tables = [self.bus.table]
         return tables
 
+    def run_scheduled_maintenance(self) -> dict[str, Any]:
+        """Run opt-in retention maintenance at most once per configured interval."""
+        cfg = self.cfg.get("maintenance") if isinstance(self.cfg.get("maintenance"), dict) else {}
+        if not bool(cfg.get("enabled", True)) or not bool(cfg.get("auto_run", False)):
+            return {"ran": False, "reason": "automatic maintenance disabled"}
+
+        interval_hours = max(1, int(cfg.get("interval_hours") or 24))
+        state_path = resolve_path(str(cfg.get("state_path") or "data/core/maintenance_state.json"))
+        try:
+            state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.is_file() else {}
+            last_run = state.get("last_run_utc") if isinstance(state, dict) else None
+            now = datetime.now(timezone.utc)
+            from core.maintenance import maintenance_due, run_maintenance
+            if not maintenance_due(last_run, now, interval_hours):
+                return {"ran": False, "reason": "interval not elapsed", "last_run_utc": last_run}
+
+            result = run_maintenance(self.cfg, dry_run=False)
+            if not result.get("ok") or result.get("skipped"):
+                return {"ran": False, "reason": result.get("skipped") or "maintenance did not complete", "result": result}
+
+            actions = result.get("actions") if isinstance(result.get("actions"), list) else []
+            deleted = sum(int(item.get("deleted") or 0) for item in actions if isinstance(item, dict))
+            completed_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = state_path.with_suffix(state_path.suffix + ".tmp")
+            temporary.write_text(
+                json.dumps(
+                    {"last_run_utc": completed_at, "interval_hours": interval_hours, "deleted_rows": deleted},
+                    indent=2,
+                    ensure_ascii=False,
+                ) + "\n",
+                encoding="utf-8",
+            )
+            temporary.replace(state_path)
+            return {"ran": True, "last_run_utc": completed_at, "deleted_rows": deleted, "result": result}
+        except Exception as exc:
+            log.warning("scheduled maintenance failed: %s: %s", type(exc).__name__, exc)
+            return {"ran": False, "error": f"{type(exc).__name__}: {exc}"}
+
     def run_once(self) -> dict[str, Any]:
         reloaded = self.reload_config_if_changed()
+        baseline_reloaded = self.reload_baseline_if_changed()
         self._catalog = _monitored_catalog(self.cfg)
         tables = self._tables()
         pending = self.bus.fetch_pending(self.batch_size, tables=tables)
@@ -193,6 +295,7 @@ class CoreWorker:
             "silence_errors": 0,
             "monitored_series": len(self._catalog),
             "config_reloaded": bool(reloaded),
+            "baseline_reloaded": bool(baseline_reloaded),
         }
         catalog_by_id = {str(item["series_id"]): item for item in self._catalog}
         done: list[tuple[str, int]] = []
@@ -212,7 +315,9 @@ class CoreWorker:
                     context=meta,
                 )
                 try:
-                    actions = self.multi_window.filter_actions(actions)
+                    actions = self.multi_window.filter_actions(
+                        actions, timestamp_ms=int(point["timestamp_ms"])
+                    )
                     counts = apply_ops_actions(
                         self.alerts,
                         actions,
@@ -257,7 +362,9 @@ class CoreWorker:
                         context=meta,
                     )
                     if drift_actions:
-                        drift_actions = self.multi_window.filter_actions(drift_actions)
+                        drift_actions = self.multi_window.filter_actions(
+                            drift_actions, timestamp_ms=int(point["timestamp_ms"])
+                        )
                         dc = apply_ops_actions(self.alerts, drift_actions, core_cfg=self.cfg)
                         stats["drift_actions"] = stats.get("drift_actions", 0) + sum(dc.values())
                 except Exception as exc:
@@ -276,6 +383,7 @@ class CoreWorker:
                             result = process_point(
                                 point, sc, self.baseline, self.detections, self.alerts,
                                 bl_state=bl_state, multi_window=self.multi_window,
+                                core_cfg=self.cfg,
                             )
                             if isinstance(result.get("bl_state"), dict):
                                 self._bl_states[sid] = result["bl_state"]
@@ -287,6 +395,14 @@ class CoreWorker:
                 else:
                     stats["skipped_series"] += 1
 
+                # Persist state checkpoints before acknowledging the bus row. If the
+                # process restarts and receives the same row again, timestamp guards
+                # prevent drift streaks and multi-window histories from counting it twice.
+                self.alerts.save_engine_states({
+                    "drift": self.drift.export_state(),
+                    "multi_window": self.multi_window.export_state(),
+                    "baseline_detector": self._bl_states,
+                })
                 done.append((table, int(point["id"])))
                 stats["processed"] += 1
             except Exception as exc:
@@ -295,6 +411,7 @@ class CoreWorker:
                 continue
 
         self.bus.mark_processed_grouped(done)
+        stats["maintenance"] = self.run_scheduled_maintenance()
 
         # 3) Sweep every monitored series, including panels that have never produced a point.
         now_ms = int(time.time() * 1000)

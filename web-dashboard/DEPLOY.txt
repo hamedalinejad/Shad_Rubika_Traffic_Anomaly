@@ -1,26 +1,75 @@
-Dashboard deploy (no extra installs on server)
-==============================================
+Dashboard deploy (no npm install on production server)
+=====================================================
 
-REQUIRED on server (not only static files):
-  1) Built UI:     web-dashboard/dist/**
-  2) This server:  web-dashboard/server.py
-     (npm run build also copies server.py into dist/)
+RELEASE BUILD (run in CI or on the build machine):
+  cd web-dashboard
+  npm ci
+  npm run lint
+  npm run build
 
-  3) Project files for SQLite paths:
-       config/collector.json
-       data/events/*.sqlite
+The Web dashboard CI workflow runs on every pull request to main, every push
+to main, and every v* version tag. Do not publish a release tag unless the
+matching "Web dashboard checks" run is green. A tag-triggered workflow verifies
+the exact tagged source; repository administrators should additionally protect
+the v* tag pattern with a ruleset if tag creation itself must be blocked until
+checks pass.
+
+DEPLOY THE SAME COMMIT'S ARTIFACTS TOGETHER:
+  1) web-dashboard/dist/**       (complete built frontend)
+  2) web-dashboard/server.py     (Python API server)
+     npm run build also copies server.py into dist/ for the standalone dist layout.
+  3) config/collector.json
+  4) config/core.json
+  5) Runtime data, preserving production contents:
        data/bus/*.sqlite
+       data/core/*.sqlite
+       data/baseline/**            (panel parquet/CSV baselines)
+       data/history/**             (historical chart data, when configured)
+
+Never replace production SQLite databases with empty build-machine copies.
+Take a backup before deploying config/core.json or migrating runtime stores.
 
 START (from project root):
   python web-dashboard/server.py
 
-OR after build, from dist folder:
+OR after build, from dist:
   python server.py
-  (set PROJECT_ROOT=D:\path\to\Shad_Rubika_Traffic_Anomaly if needed)
+  (set PROJECT_ROOT=/path/to/Shad_Rubika_Traffic_Anomaly if needed)
 
-VERIFY in browser:
-  http://HOST:8765/api/health
-  must be JSON, not HTML
+SECURITY — REQUIRED BEFORE EXPOSING THE SERVER:
+  - Local-only default: HOST=127.0.0.1 (no token required for local loopback use).
+  - For a reverse proxy / NOC network bind, set a long random DASHBOARD_API_TOKEN.
+  - Set DASHBOARD_ALLOWED_ORIGINS to the exact trusted UI origins, comma-separated.
+    Example: https://noc.example.internal
+  - Use HTTPS at the reverse proxy; do not expose a plain HTTP dashboard on an
+    untrusted network.
+  - Keep DASHBOARD_API_TOKEN in the service manager's secret/environment store,
+    never in config/core.json, source control, a query string, or localStorage.
+  - Core API calls require Authorization: Bearer <token>; write APIs additionally
+    enforce same-origin / explicit Origin validation and JSON Content-Type.
+  - If the server is configured with a non-loopback HOST and no token, startup
+    is refused.
+  - Rotate the token by updating the service secret and restarting the process.
 
-If /api/* is HTML or 404 page from IIS/nginx:
-  you are serving dist statically — stop that and use server.py only.
+OPTIONAL STRUCTURED LOGGING:
+  CORE_LOG_FORMAT=json
+  CORE_LOG_LEVEL=INFO
+  Emits one JSON record per line to stdout for a log collector / SIEM forwarder.
+
+VERIFY AFTER DEPLOY:
+  1) Open https://HOST/api/health through the reverse proxy; expect JSON, not HTML.
+  2) Confirm Core API requests authenticate successfully from the trusted UI origin.
+  3) Open the Core monitor and Shad/Rubika dashboard; verify baseline status and
+     per-series source-lag metadata are populated.
+  4) Confirm notify log, alert resolve/feedback, maintenance preview, and config
+     save all work with the authenticated session.
+  5) Confirm the worker has loaded data/baseline and reports baseline file status.
+
+If /api/* is HTML or 404 from IIS/nginx:
+  The frontend is being served statically instead of through server.py. Fix the
+  reverse-proxy upstream; do not expose dist as a static-only application.
+
+ROLLBACK:
+  - Keep the previous dist/, server.py, and config/core.json from the same release.
+  - Restore application files together; restore SQLite backups only when required
+    and after stopping the worker to avoid WAL/transaction inconsistency.

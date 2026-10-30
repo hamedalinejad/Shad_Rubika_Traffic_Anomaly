@@ -34,29 +34,64 @@ class FeedbackStore:
         return conn
 
     def _init(self) -> None:
-        with self._connect() as conn:
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS alert_feedback (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    alert_id INTEGER,
-                    fingerprint TEXT,
-                    series_id TEXT NOT NULL,
-                    direction TEXT,
-                    severity TEXT,
-                    label TEXT NOT NULL,
-                    note TEXT,
-                    source TEXT DEFAULT 'cli',
-                    operator TEXT,
-                    alert_title TEXT,
-                    alert_detail_json TEXT,
-                    created_at_utc TEXT NOT NULL
-                        DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
-                    UNIQUE(alert_id, label, created_at_utc)
-                )
-                """
+        create_sql = """
+            CREATE TABLE alert_feedback (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                alert_id INTEGER,
+                fingerprint TEXT,
+                series_id TEXT NOT NULL,
+                direction TEXT,
+                severity TEXT,
+                label TEXT NOT NULL,
+                note TEXT,
+                source TEXT DEFAULT 'cli',
+                operator TEXT,
+                alert_title TEXT,
+                alert_detail_json TEXT,
+                created_at_utc TEXT NOT NULL
+                    DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+                idempotency_key TEXT
             )
-            # UNIQUE with created_at is weak; add practical indexes
+        """
+        columns = [
+            "id", "alert_id", "fingerprint", "series_id", "direction", "severity",
+            "label", "note", "source", "operator", "alert_title",
+            "alert_detail_json", "created_at_utc",
+        ]
+        with self._connect() as conn:
+            table = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='alert_feedback'"
+            ).fetchone()
+            if table is None:
+                conn.execute(create_sql)
+            else:
+                existing = {
+                    str(row["name"])
+                    for row in conn.execute("PRAGMA table_info(alert_feedback)").fetchall()
+                }
+                definition = str(table["sql"] or "").lower().replace(" ", "").replace("\n", "")
+                needs_rebuild = (
+                    "idempotency_key" not in existing
+                    or "unique(alert_id,label,created_at_utc)" in definition
+                )
+                if needs_rebuild:
+                    conn.execute("DROP TABLE IF EXISTS alert_feedback_new")
+                    conn.execute(create_sql.replace("CREATE TABLE alert_feedback", "CREATE TABLE alert_feedback_new", 1))
+                    common = [name for name in columns if name in existing]
+                    names = ", ".join(f'"{name}"' for name in common)
+                    conn.execute(
+                        f"INSERT INTO alert_feedback_new ({names}) SELECT {names} FROM alert_feedback"
+                    )
+                    conn.execute("DROP TABLE alert_feedback")
+                    conn.execute("ALTER TABLE alert_feedback_new RENAME TO alert_feedback")
+
+            # Feedback is an append-only operator audit log. Repeated labels at
+            # different times are valid; only a supplied request key deduplicates
+            # a retried POST safely.
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_fb_idempotency "
+                "ON alert_feedback(idempotency_key) WHERE idempotency_key IS NOT NULL"
+            )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_fb_series ON alert_feedback(series_id, created_at_utc)"
             )
@@ -82,6 +117,7 @@ class FeedbackStore:
         operator: str | None = None,
         alert_title: str | None = None,
         alert_detail: dict[str, Any] | str | None = None,
+        idempotency_key: str | None = None,
     ) -> int:
         lab = str(label or "").strip().lower()
         if lab not in VALID_LABELS:
@@ -95,27 +131,37 @@ class FeedbackStore:
             detail_json = alert_detail
 
         with self._connect() as conn:
-            cur = conn.execute(
-                """
-                INSERT INTO alert_feedback (
-                    alert_id, fingerprint, series_id, direction, severity,
-                    label, note, source, operator, alert_title, alert_detail_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    alert_id,
-                    fingerprint,
-                    series_id,
-                    direction,
-                    severity,
-                    lab,
-                    note,
-                    source,
-                    operator,
-                    alert_title,
-                    detail_json,
-                ),
+            values = (
+                alert_id,
+                fingerprint,
+                series_id,
+                direction,
+                severity,
+                lab,
+                note,
+                source,
+                operator,
+                alert_title,
+                detail_json,
+                str(idempotency_key).strip() if idempotency_key else None,
             )
+            sql = """
+                INSERT {ignore} INTO alert_feedback (
+                    alert_id, fingerprint, series_id, direction, severity,
+                    label, note, source, operator, alert_title, alert_detail_json,
+                    idempotency_key
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """
+            cur = conn.execute(sql.format(ignore="OR IGNORE" if idempotency_key else ""), values)
+            if idempotency_key and cur.rowcount == 0:
+                existing = conn.execute(
+                    "SELECT id FROM alert_feedback WHERE idempotency_key = ?",
+                    (str(idempotency_key).strip(),),
+                ).fetchone()
+                if existing is None:
+                    raise RuntimeError("Feedback idempotency key conflicted but no record was found")
+                conn.commit()
+                return int(existing["id"])
             conn.commit()
             return int(cur.lastrowid)
 

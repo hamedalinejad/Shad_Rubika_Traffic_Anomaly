@@ -32,6 +32,7 @@ class DriftState:
     direction: str | None = None
     last_residual: float | None = None
     last_score: float | None = None
+    last_timestamp_ms: int | None = None
 
 
 class DriftEngine:
@@ -72,6 +73,46 @@ class DriftEngine:
             st = DriftState()
             self.states[series_id] = st
         return st
+
+    def export_state(self) -> dict[str, Any]:
+        """Return a JSON-safe checkpoint for durable restart recovery."""
+        return {
+            sid: {
+                "ewma": state.ewma,
+                "cusum_pos": state.cusum_pos,
+                "cusum_neg": state.cusum_neg,
+                "streak": state.streak,
+                "direction": state.direction,
+                "last_residual": state.last_residual,
+                "last_score": state.last_score,
+                "last_timestamp_ms": state.last_timestamp_ms,
+            }
+            for sid, state in self.states.items()
+        }
+
+    def load_state(self, payload: dict[str, Any] | None) -> None:
+        """Restore valid series checkpoints; skip malformed entries independently."""
+        restored: dict[str, DriftState] = {}
+        if not isinstance(payload, dict):
+            self.states = restored
+            return
+        for sid, raw in payload.items():
+            if not isinstance(raw, dict):
+                continue
+            try:
+                restored[str(sid)] = DriftState(
+                    ewma=float(raw["ewma"]) if raw.get("ewma") is not None else None,
+                    cusum_pos=float(raw.get("cusum_pos") or 0.0),
+                    cusum_neg=float(raw.get("cusum_neg") or 0.0),
+                    streak=max(0, int(raw.get("streak") or 0)),
+                    direction=str(raw["direction"]) if raw.get("direction") else None,
+                    last_residual=float(raw["last_residual"]) if raw.get("last_residual") is not None else None,
+                    last_score=float(raw["last_score"]) if raw.get("last_score") is not None else None,
+                    last_timestamp_ms=int(raw["last_timestamp_ms"]) if raw.get("last_timestamp_ms") is not None else None,
+                )
+            except (TypeError, ValueError, OverflowError):
+                continue
+        self.states = restored
 
     def _scale(self, ref: dict[str, Any], median: float, params: dict[str, Any]) -> float:
         mad = ref.get("mad")
@@ -115,6 +156,12 @@ class DriftEngine:
         residual = float(value) - median
         scale = self._scale(ref, median, params)
         st = self._state(series_id)
+        current_timestamp = int(timestamp_ms)
+        # Bus rows may be retried after a crash. A durable timestamp checkpoint
+        # prevents EWMA/CUSUM streaks from counting the same source point twice.
+        if st.last_timestamp_ms is not None and current_timestamp <= st.last_timestamp_ms:
+            return []
+        st.last_timestamp_ms = current_timestamp
         st.last_residual = residual
 
         method = str(params["method"])

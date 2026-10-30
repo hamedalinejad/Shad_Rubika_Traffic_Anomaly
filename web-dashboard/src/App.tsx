@@ -89,6 +89,7 @@ interface CoreAlert {
   id: number;
   series_id: string;
   direction: string;
+  fingerprint?: string;
   severity: string;
   status: string;
   title: string;
@@ -514,8 +515,12 @@ function App() {
         direction: alert.direction,
         severity: alert.severity,
         title: alert.title,
-        fingerprint: `${alert.series_id}:${alert.direction}`,
+        fingerprint: alert.fingerprint || `${alert.series_id}:${alert.direction}:${String(alert.detail?.rule || "legacy")}`,
+        rule: typeof alert.detail?.rule === "string" ? alert.detail.rule : undefined,
         detail: alert.detail ?? {},
+        idempotency_key: typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? crypto.randomUUID()
+          : undefined,
         source: "web",
         resolve_on_fp: resolveOnFp,
         resolve_alert: label === "false_positive" ? resolveOnFp : false,
@@ -546,6 +551,8 @@ function App() {
     try {
       const res = await postJson<{ ok: boolean; resolved?: number }>("/api/core/alerts/resolve", {
         series_id: alert.series_id,
+        alert_id: alert.id,
+        rule: typeof alert.detail?.rule === "string" ? alert.detail.rule : undefined,
         direction: alert.direction,
         note: "Resolved from dashboard",
       });
@@ -765,10 +772,6 @@ function App() {
     waiting: 0,
     unknown: 0,
     open_alerts: 0,
-    baseline_active: 0,
-    baseline_configured_missing_file: 0,
-    baseline_not_active: 0,
-    baseline_detect_global: false,
   };
 
   const openCoreSorted = [...coreAlerts].sort((a, b) => {
@@ -1071,13 +1074,13 @@ function App() {
               </article>
               <article className="core-monitor-kpi is-baseline">
                 <span>BASELINE ACTIVE</span>
-                <strong>{coreSummary.baseline_active ?? 0}</strong>
-                <small>Series with file + detect on</small>
+                <strong>{coreMonitor?.summary?.baseline_active == null ? "—" : coreMonitor.summary.baseline_active}</strong>
+                <small>{coreMonitor?.summary?.baseline_active == null ? "Not reported by API" : "Series with file + detect on"}</small>
               </article>
               <article className={"core-monitor-kpi " + ((coreSummary.baseline_configured_missing_file ?? 0) > 0 ? "is-warning" : "")}>
                 <span>BASELINE MISSING FILE</span>
-                <strong>{coreSummary.baseline_configured_missing_file ?? 0}</strong>
-                <small>Enabled in config, no parquet yet</small>
+                <strong>{coreMonitor?.summary?.baseline_configured_missing_file == null ? "—" : coreMonitor.summary.baseline_configured_missing_file}</strong>
+                <small>{coreMonitor?.summary?.baseline_configured_missing_file == null ? "Not reported by API" : "Enabled in config, no parquet yet"}</small>
               </article>
 
             </div>
@@ -1088,7 +1091,7 @@ function App() {
                 <p>
                   Ops: point-to-point change (±20% default) and data silence after expected lag.
                   Baseline: L1/L2/L3 against per-panel parquet under data/baseline/&#123;folder&#125; when coverage is BL ON.
-                  Panel map count: {coreMonitor?.baseline?.panel_map_count ?? "—"} · active {coreSummary.baseline_active ?? 0}.
+                  Panel map count: {coreMonitor?.baseline?.panel_map_count ?? "—"} · active {coreMonitor?.summary?.baseline_active ?? "—"}.
                 </p>
               </div>
               <div className="core-policy-values">
@@ -1122,7 +1125,7 @@ function App() {
                     <th>Baseline</th>
                     <th>Latest value</th>
                     <th>Last source point (Iran)</th>
-                    <th>Effective lag</th>
+                    <th>Effective lag (after source lag)</th>
                     <th>Open</th>
                     <th>Investigation</th>
                   </tr>
@@ -1170,7 +1173,7 @@ function App() {
                         </td>
                         <td>
                           <strong>{formatSeconds(series.effective_age_seconds)}</strong>
-                          <small>raw {formatSeconds(series.raw_age_seconds)} · expected {formatSeconds(series.expected_lag_seconds)}</small>
+                          <small>raw age {formatSeconds(series.raw_age_seconds)} · per-series Grafana lag allowance {formatSeconds(series.expected_lag_seconds)}</small>
                           {typeof series.missed_slots === "number" && series.missed_slots > 0 && <small>{series.missed_slots} missed slot(s)</small>}
                         </td>
                         <td>
@@ -1211,6 +1214,10 @@ function App() {
               Active and recent alerts
               <span className="core-subtitle-meta">{coreAlerts.length} records loaded</span>
             </h3>
+            <p className="core-subtitle-meta">
+              FP feedback is recorded with a note and resolves only this selected alert by default.
+              Enter NORESOLVE in the note to record the label without closing the alert.
+            </p>
             {feedbackMsg && (
               <div className="core-feedback-banner" role="status">{feedbackMsg}</div>
             )}

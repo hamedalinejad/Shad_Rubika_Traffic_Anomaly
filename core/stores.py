@@ -162,6 +162,16 @@ class AlertStore:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS core_engine_state (
+                    engine_name TEXT PRIMARY KEY,
+                    state_json TEXT NOT NULL,
+                    updated_at_utc TEXT NOT NULL
+                        DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+                )
+                """
+            )
             conn.commit()
 
     def _history(
@@ -201,16 +211,53 @@ class AlertStore:
         title: str,
         detail: dict[str, Any] | None,
     ) -> str:
-        fp = f"{series_id}:{direction}"
+        rule = str((detail or {}).get("rule") or "").strip()
+        legacy_fp = f"{series_id}:{direction}"
+        fp = f"{legacy_fp}:{rule}" if rule else legacy_fp
         detail_json = json.dumps(detail or {}, ensure_ascii=False, allow_nan=False)
-        row = conn.execute(
-            """
-            SELECT id, severity, title, detail_json FROM alerts
-            WHERE fingerprint = ? AND status = 'OPEN'
-            ORDER BY id DESC LIMIT 1
-            """,
-            (fp,),
-        ).fetchone()
+
+        row = None
+        if rule:
+            # Prefer the rule-aware key. A legacy key is adopted only when its
+            # stored detail proves it belongs to this rule; never merge two
+            # different rule lifecycles merely because their direction matches.
+            candidates = conn.execute(
+                """
+                SELECT id, fingerprint, severity, title, detail_json
+                FROM alerts
+                WHERE fingerprint IN (?, ?) AND status = 'OPEN'
+                ORDER BY CASE WHEN fingerprint = ? THEN 0 ELSE 1 END, id DESC
+                """,
+                (fp, legacy_fp, fp),
+            ).fetchall()
+            for candidate in candidates:
+                if str(candidate["fingerprint"]) == fp:
+                    row = candidate
+                    break
+                try:
+                    existing_detail = json.loads(candidate["detail_json"] or "{}")
+                except (TypeError, json.JSONDecodeError):
+                    existing_detail = {}
+                if isinstance(existing_detail, dict) and str(existing_detail.get("rule") or "").strip() == rule:
+                    row = candidate
+                    conn.execute(
+                        "UPDATE alerts SET fingerprint = ? WHERE id = ?",
+                        (fp, int(candidate["id"])),
+                    )
+                    conn.execute(
+                        "UPDATE alert_history SET fingerprint = ? WHERE alert_id = ?",
+                        (fp, int(candidate["id"])),
+                    )
+                    break
+        else:
+            row = conn.execute(
+                """
+                SELECT id, fingerprint, severity, title, detail_json FROM alerts
+                WHERE fingerprint = ? AND status = 'OPEN'
+                ORDER BY id DESC LIMIT 1
+                """,
+                (fp,),
+            ).fetchone()
         if row:
             alert_id = int(row["id"])
             old_severity = str(row["severity"] or "none").lower()
@@ -262,29 +309,48 @@ class AlertStore:
         direction: str | None = None,
         *,
         detail: dict[str, Any] | None = None,
+        rule: str | None = None,
+        alert_id: int | None = None,
     ) -> int:
+        where = "status = 'OPEN'"
+        params: list[Any] = []
+        if series_id:
+            where += " AND series_id = ?"
+            params.append(series_id)
         if direction:
-            rows = conn.execute(
-                "SELECT id, fingerprint, direction, severity, title, detail_json FROM alerts "
-                "WHERE series_id = ? AND direction = ? AND status = 'OPEN'",
-                (series_id, direction),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT id, fingerprint, direction, severity, title, detail_json FROM alerts "
-                "WHERE series_id = ? AND status = 'OPEN'",
-                (series_id,),
-            ).fetchall()
+            where += " AND direction = ?"
+            params.append(direction)
+        if alert_id is not None:
+            where += " AND id = ?"
+            params.append(int(alert_id))
+        rows = conn.execute(
+            "SELECT id, fingerprint, direction, severity, title, detail_json FROM alerts "
+            f"WHERE {where} ORDER BY id DESC",
+            tuple(params),
+        ).fetchall()
+        if rule:
+            selected = []
+            for row in rows:
+                try:
+                    stored_detail = json.loads(row["detail_json"] or "{}")
+                except (TypeError, json.JSONDecodeError):
+                    stored_detail = {}
+                stored_rule = str(stored_detail.get("rule") or "").strip() if isinstance(stored_detail, dict) else ""
+                if stored_rule == str(rule).strip():
+                    selected.append(row)
+            rows = selected
         if not rows:
             return 0
+
+        ids = [int(row["id"]) for row in rows]
+        placeholders = ",".join("?" for _ in ids)
         conn.execute(
             """
             UPDATE alerts
             SET status = 'RESOLVED',
                 resolved_at_utc = strftime('%Y-%m-%dT%H:%M:%SZ','now')
-            WHERE series_id = ? AND status = 'OPEN'
-            """ + (" AND direction = ?" if direction else ""),
-            (series_id, direction) if direction else (series_id,),
+            WHERE id IN (""" + placeholders + ")",
+            tuple(ids),
         )
         for row in rows:
             raw_detail = detail if detail is not None else row["detail_json"]
@@ -316,10 +382,14 @@ class AlertStore:
         direction: str | None = None,
         *,
         detail: dict[str, Any] | None = None,
+        rule: str | None = None,
+        alert_id: int | None = None,
     ) -> int:
-        """Resolve OPEN alerts for a series/direction and log the transition."""
+        """Resolve selected OPEN alerts, optionally scoped to rule or alert id."""
         with self._connect() as conn:
-            count = self._resolve_on_connection(conn, series_id, direction, detail=detail)
+            count = self._resolve_on_connection(
+                conn, series_id, direction, detail=detail, rule=rule, alert_id=alert_id
+            )
             conn.commit()
             return count
 
@@ -327,9 +397,12 @@ class AlertStore:
         self,
         actions: list[dict[str, Any]],
         state_updates: dict[str, dict[str, Any]],
+        *,
+        core_cfg: dict[str, Any] | None = None,
     ) -> dict[str, int]:
-        """Commit operational alert transitions and monitor state atomically."""
+        """Commit alert transitions and state atomically, then notify externally."""
         counts = {"opened": 0, "updated": 0, "resolved": 0}
+        notifications: list[dict[str, Any]] = []
         with self._connect() as conn:
             for action in actions:
                 series_id = str(action.get("series_id") or "")
@@ -337,10 +410,15 @@ class AlertStore:
                 if not series_id or not direction:
                     continue
                 if action.get("action") == "resolve":
+                    detail = action.get("detail") if isinstance(action.get("detail"), dict) else None
                     counts["resolved"] += self._resolve_on_connection(
-                        conn, series_id, direction, detail=action.get("detail")
+                        conn,
+                        series_id,
+                        direction,
+                        detail=detail,
+                        rule=str(detail.get("rule") or "").strip() or None if detail else None,
                     )
-                elif action.get("action") == "open":
+                elif action.get("action") in ("open", "open_or_touch", "touch"):
                     result = self._open_or_touch_on_connection(
                         conn,
                         series_id,
@@ -350,6 +428,15 @@ class AlertStore:
                         action.get("detail") if isinstance(action.get("detail"), dict) else {},
                     )
                     counts["opened" if result == "opened" else "updated"] += 1
+                    if core_cfg is not None:
+                        notifications.append({
+                            "event": result,
+                            "series_id": series_id,
+                            "direction": direction,
+                            "severity": str(action.get("severity") or "warning"),
+                            "title": str(action.get("title") or ""),
+                            "detail": action.get("detail") if isinstance(action.get("detail"), dict) else None,
+                        })
 
             for series_id, state in state_updates.items():
                 conn.execute(
@@ -363,6 +450,18 @@ class AlertStore:
                     (str(series_id), json.dumps(state, ensure_ascii=False, allow_nan=False)),
                 )
             conn.commit()
+
+        # Never hold a SQLite transaction open during network I/O.
+        if core_cfg is not None and notifications:
+            try:
+                from core.notify import notify_alert_event
+                for event in notifications:
+                    try:
+                        notify_alert_event(core_cfg, **event)
+                    except Exception:
+                        continue
+            except Exception:
+                pass
         return counts
 
     def load_ops_states(self) -> dict[str, dict[str, Any]]:
@@ -378,6 +477,67 @@ class AlertStore:
             if isinstance(payload, dict):
                 states[str(row["series_id"])] = payload
         return states
+
+    def load_engine_state(self, engine_name: str) -> dict[str, Any]:
+        """Load persisted state for a stateful detector/gate."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT state_json FROM core_engine_state WHERE engine_name = ?",
+                (str(engine_name),),
+            ).fetchone()
+        if row is None:
+            return {}
+        try:
+            state = json.loads(row["state_json"])
+        except (TypeError, json.JSONDecodeError):
+            return {}
+        return state if isinstance(state, dict) else {}
+
+    def save_engine_state(self, engine_name: str, state: dict[str, Any]) -> None:
+        """Durably upsert one JSON-safe detector/gate checkpoint."""
+        self.save_engine_states({str(engine_name): state})
+
+    def save_engine_states(self, states: dict[str, dict[str, Any]]) -> None:
+        """Atomically checkpoint several engines in one SQLite transaction."""
+        rows = [
+            (
+                str(name),
+                json.dumps(state or {}, ensure_ascii=False, allow_nan=False, separators=(",", ":")),
+            )
+            for name, state in (states or {}).items()
+        ]
+        if not rows:
+            return
+        with self._connect() as conn:
+            conn.executemany(
+                """
+                INSERT INTO core_engine_state (engine_name, state_json)
+                VALUES (?, ?)
+                ON CONFLICT(engine_name) DO UPDATE SET
+                    state_json = excluded.state_json,
+                    updated_at_utc = strftime('%Y-%m-%dT%H:%M:%SZ','now')
+                """,
+                rows,
+            )
+            conn.commit()
+
+    def get_engine_states(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT engine_name, state_json, updated_at_utc FROM core_engine_state ORDER BY engine_name"
+            ).fetchall()
+        result = []
+        for row in rows:
+            try:
+                state = json.loads(row["state_json"])
+            except (TypeError, json.JSONDecodeError):
+                state = {}
+            result.append({
+                "engine_name": str(row["engine_name"]),
+                "state": state if isinstance(state, dict) else {},
+                "updated_at_utc": str(row["updated_at_utc"] or ""),
+            })
+        return result
 
     def get_ops_states(self) -> list[dict[str, Any]]:
         with self._connect() as conn:

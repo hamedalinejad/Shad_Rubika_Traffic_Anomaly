@@ -52,12 +52,14 @@ class BaselineStore:
         self._index: dict[tuple[str, int, int], dict[str, Any]] = {}
         self._sources: list[dict[str, Any]] = []
         self._loaded = False
+        self._load_errors = 0
 
     def load(self) -> None:
         if self._loaded:
             return
         self._index.clear()
         self._sources.clear()
+        self._load_errors = 0
 
         loaded_any = False
 
@@ -130,10 +132,41 @@ class BaselineStore:
             log.warning("no baseline files loaded — baseline detectors will return NO_BASELINE")
 
     def reload(self) -> None:
-        self._loaded = False
-        self._index.clear()
-        self._sources.clear()
-        self.load()
+        """Build a replacement index and swap it in only when parsing is usable.
+
+        Removing all baseline files is a valid state transition to an empty index.
+        A present but unreadable/invalid replacement must not destroy a previously
+        working index.
+        """
+        candidate = BaselineStore(
+            str(self.parquet_path) if self.parquet_path else None,
+            str(self.csv_fallback) if self.csv_fallback else None,
+            root=str(self.root),
+            auto_discover=self.auto_discover,
+            panel_map=self.panel_map,
+        )
+        candidate.load()
+        any_candidate_file = any(
+            path.is_file()
+            for path in (
+                [self.parquet_path] if self.parquet_path else []
+            ) + (
+                [self.csv_fallback] if self.csv_fallback else []
+            ) + [self.root / "baseline_current.parquet", self.root / "baseline_current.csv"]
+        )
+        if self.root.is_dir() and not any_candidate_file:
+            any_candidate_file = any(
+                path.is_file()
+                for pattern in ("baseline_current.parquet", "baseline_current.csv")
+                for path in self.root.rglob(pattern)
+            )
+        if candidate._load_errors and any_candidate_file and not candidate._index and self._index:
+            log.warning("baseline refresh rejected: replacement files are invalid; retaining previous index")
+            return
+        self._index = candidate._index
+        self._sources = candidate._sources
+        self._loaded = candidate._loaded
+        self._load_errors = candidate._load_errors
 
     def _ingest_file(
         self,
@@ -148,15 +181,18 @@ class BaselineStore:
             else:
                 df = pd.read_csv(path)
         except Exception as exc:
+            self._load_errors += 1
             log.warning("failed to read baseline %s: %s", path, exc)
             return False
         if df is None or df.empty:
+            self._load_errors += 1
             log.warning("empty baseline file %s", path)
             return False
 
         cols = list(df.columns)
         need = {"weekday_index", "slot_index"}
         if not need.issubset(set(cols)):
+            self._load_errors += 1
             log.warning("baseline %s missing columns %s — skipped", path.name, need - set(cols))
             return False
 

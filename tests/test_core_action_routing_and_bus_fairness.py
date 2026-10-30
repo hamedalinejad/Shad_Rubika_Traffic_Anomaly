@@ -1,0 +1,540 @@
+from __future__ import annotations
+
+import sqlite3
+
+from core.bus_consumer import BusConsumer
+from core.ops_monitor import apply_ops_actions
+from core.stores import AlertStore
+
+
+def test_atomic_store_accepts_all_open_action_aliases_and_notifies_after_commit(tmp_path, monkeypatch):
+    store = AlertStore(tmp_path / "alerts.sqlite")
+    delivered = []
+
+    def fake_notify(cfg, **event):
+        # All three state transitions must be durable before delivery starts.
+        assert len(store.open_alerts(20)) == 3
+        delivered.append((cfg, event))
+        return {"ok": True}
+
+    import core.notify
+    monkeypatch.setattr(core.notify, "notify_alert_event", fake_notify)
+
+    actions = [
+        {
+            "action": action,
+            "series_id": f"SERIES_{index}",
+            "direction": "HARD_ZERO" if index == 0 else "DRIFT_UP",
+            "severity": "critical",
+            "title": f"alert {index}",
+            "detail": {"source": action},
+        }
+        for index, action in enumerate(("open", "open_or_touch", "touch"))
+    ]
+    counts = apply_ops_actions(
+        store,
+        actions,
+        state_updates={"SERIES_0": {"last_timestamp_ms": 100}},
+        core_cfg={"notify": {"webhook": {"enabled": True}}},
+    )
+
+    assert counts == {"opened": 3, "updated": 0, "resolved": 0}
+    assert len(store.open_alerts(20)) == 3
+    assert len(delivered) == 3
+    assert [item[1]["event"] for item in delivered] == ["opened"] * 3
+    assert store.load_ops_states()["SERIES_0"]["last_timestamp_ms"] == 100
+
+
+def test_atomic_resolve_does_not_send_webhook(tmp_path, monkeypatch):
+    store = AlertStore(tmp_path / "alerts.sqlite")
+    store.open_or_touch("S", "DRIFT_UP", "warning", "drift")
+    delivered = []
+
+    import core.notify
+    monkeypatch.setattr(core.notify, "notify_alert_event", lambda *a, **k: delivered.append(k))
+
+    result = apply_ops_actions(
+        store,
+        [{"action": "resolve", "series_id": "S", "direction": "DRIFT_UP"}],
+        state_updates={},
+        core_cfg={"notify": {"webhook": {"enabled": True}}},
+    )
+    assert result["resolved"] == 1
+    assert delivered == []
+
+
+def test_bus_fetch_pending_rotates_fairly_when_tables_exceed_batch_size(tmp_path):
+    db = tmp_path / "points.sqlite"
+    conn = sqlite3.connect(db)
+    tables = ("points_a", "points_b", "points_c", "points_d")
+    for index, table in enumerate(tables):
+        conn.execute(
+            f"""CREATE TABLE {table} (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                series_id TEXT NOT NULL,
+                timestamp_ms INTEGER NOT NULL,
+                value REAL NOT NULL,
+                source TEXT,
+                collected_at_utc TEXT,
+                created_at_utc TEXT,
+                processed INTEGER NOT NULL DEFAULT 0
+            )"""
+        )
+        conn.execute(
+            f"INSERT INTO {table} (series_id, timestamp_ms, value) VALUES (?, ?, ?)",
+            (f"S{index}", 1000 + index, 1.0),
+        )
+    conn.commit()
+    conn.close()
+
+    consumer = BusConsumer(db, table="points")
+    first = consumer.fetch_pending(2, tables=list(tables))
+    second = consumer.fetch_pending(2, tables=list(tables))
+
+    assert {row["_table"] for row in first} == {"points_a", "points_b"}
+    assert {row["_table"] for row in second} == {"points_c", "points_d"}
+    assert len(first) == len(second) == 2
+
+
+def test_rule_aware_fingerprints_keep_same_direction_alerts_independent(tmp_path):
+    store = AlertStore(tmp_path / "alerts.sqlite")
+    first = store.open_or_touch(
+        "SERIES", "SPIKE_UP", "warning", "point change",
+        detail={"rule": "point_change"},
+    )
+    second = store.open_or_touch(
+        "SERIES", "SPIKE_UP", "critical", "hard clip",
+        detail={"rule": "hard_clip"},
+    )
+
+    assert first == second == "opened"
+    open_rows = store.open_alerts(20)
+    assert len(open_rows) == 2
+    assert {row["fingerprint"] for row in open_rows} == {
+        "SERIES:SPIKE_UP:point_change",
+        "SERIES:SPIKE_UP:hard_clip",
+    }
+
+    assert store.resolve_if_open(
+        "SERIES", "SPIKE_UP", rule="point_change",
+        detail={"rule": "point_change", "reason": "recovered"},
+    ) == 1
+    remaining = store.open_alerts(20)
+    assert len(remaining) == 1
+    assert remaining[0]["detail_json"].find("hard_clip") >= 0
+
+
+def test_legacy_rule_alert_migrates_only_when_rule_matches(tmp_path):
+    store = AlertStore(tmp_path / "alerts.sqlite")
+    alert_id = None
+    with store._connect() as conn:
+        cursor = conn.execute(
+            """INSERT INTO alerts
+               (fingerprint, series_id, direction, severity, status, title, detail_json)
+               VALUES (?, ?, ?, ?, 'OPEN', ?, ?)""",
+            (
+                "SERIES:SPIKE_UP", "SERIES", "SPIKE_UP", "warning",
+                "legacy point alert", '{"rule":"point_change"}',
+            ),
+        )
+        alert_id = int(cursor.lastrowid)
+        conn.commit()
+
+    assert store.open_or_touch(
+        "SERIES", "SPIKE_UP", "warning", "point alert",
+        detail={"rule": "point_change"},
+    ) == "updated"
+    with store._connect() as conn:
+        migrated = conn.execute(
+            "SELECT fingerprint FROM alerts WHERE id = ?", (alert_id,)
+        ).fetchone()
+    assert migrated["fingerprint"] == "SERIES:SPIKE_UP:point_change"
+
+    assert store.open_or_touch(
+        "SERIES", "SPIKE_UP", "critical", "hard alert",
+        detail={"rule": "hard_clip"},
+    ) == "opened"
+    assert len(store.open_alerts(20)) == 2
+
+
+def test_resolve_by_alert_id_closes_only_selected_alert(tmp_path):
+    store = AlertStore(tmp_path / "alerts.sqlite")
+    store.open_or_touch("SERIES", "SPIKE_UP", "warning", "first", detail={"rule": "point_change"})
+    store.open_or_touch("SERIES", "SPIKE_UP", "warning", "second", detail={"rule": "hard_clip"})
+    rows = store.open_alerts(20)
+    target = next(row for row in rows if row["title"] == "first")
+
+    assert store.resolve_if_open("", alert_id=int(target["id"])) == 1
+    remaining = store.open_alerts(20)
+    assert len(remaining) == 1
+    assert remaining[0]["title"] == "second"
+
+
+def test_feedback_store_migrates_weak_unique_and_supports_explicit_idempotency(tmp_path):
+    from core.feedback import FeedbackStore
+
+    db = tmp_path / "feedback.sqlite"
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            """
+            CREATE TABLE alert_feedback (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                alert_id INTEGER,
+                fingerprint TEXT,
+                series_id TEXT NOT NULL,
+                direction TEXT,
+                severity TEXT,
+                label TEXT NOT NULL,
+                note TEXT,
+                source TEXT DEFAULT 'cli',
+                operator TEXT,
+                alert_title TEXT,
+                alert_detail_json TEXT,
+                created_at_utc TEXT NOT NULL
+                    DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+                UNIQUE(alert_id, label, created_at_utc)
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO alert_feedback(alert_id, series_id, label) VALUES (7, 'S', 'false_positive')"
+        )
+
+    store = FeedbackStore(db)
+    with store._connect() as conn:
+        old = conn.execute(
+            "SELECT series_id, label FROM alert_feedback WHERE alert_id = 7"
+        ).fetchone()
+        table_sql = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='alert_feedback'"
+        ).fetchone()["sql"]
+    assert old["series_id"] == "S"
+    assert "UNIQUE(alert_id, label, created_at_utc)" not in table_sql
+
+    first = store.record(
+        series_id="S", label="false_positive", alert_id=7, idempotency_key="request-1"
+    )
+    retry = store.record(
+        series_id="S", label="false_positive", alert_id=7, idempotency_key="request-1"
+    )
+    assert first == retry
+
+    append_a = store.record(series_id="S", label="true_positive", alert_id=7)
+    append_b = store.record(series_id="S", label="true_positive", alert_id=7)
+    assert append_a != append_b
+    assert store.stats()["total"] == 4  # preserved legacy row + 1 retry-safe + 2 append-only rows
+
+
+def test_worker_reindexes_baseline_when_panel_parquet_or_csv_appears(tmp_path):
+    from core.baseline_store import BaselineStore
+    from core.worker import CoreWorker
+
+    root = tmp_path / "baseline"
+    root.mkdir()
+    worker = object.__new__(CoreWorker)
+    worker.cfg = {
+        "baseline": {
+            "root": str(root),
+            "auto_discover": True,
+            "panel_map": {"SERIES_A": "panel_a"},
+        }
+    }
+    worker.baseline = BaselineStore(root=str(root), panel_map={"SERIES_A": "panel_a"})
+    worker.baseline.load()
+    worker._baseline_signature = worker._baseline_file_signature()
+    assert worker.baseline.lookup("SERIES_A", 0, 0) is None
+
+    panel = root / "panel_a"
+    panel.mkdir()
+    (panel / "baseline_current.csv").write_text(
+        "weekday_index,slot_index,median,status,count\n0,0,100,READY,10\n",
+        encoding="utf-8",
+    )
+
+    assert worker.reload_baseline_if_changed() is True
+    assert worker.baseline.lookup("SERIES_A", 0, 0)["median"] == 100
+    assert worker.reload_baseline_if_changed() is False
+
+
+def test_baseline_reload_keeps_previous_index_if_replacement_is_invalid(tmp_path):
+    from core.baseline_store import BaselineStore
+
+    root = tmp_path / "baseline"
+    panel = root / "panel_a"
+    panel.mkdir(parents=True)
+    path = panel / "baseline_current.csv"
+    path.write_text(
+        "weekday_index,slot_index,median,status,count\n0,0,100,READY,10\n",
+        encoding="utf-8",
+    )
+    store = BaselineStore(root=str(root), panel_map={"SERIES_A": "panel_a"})
+    store.load()
+    assert store.lookup("SERIES_A", 0, 0)["median"] == 100
+
+    path.write_text("bad,columns\n1,2\n", encoding="utf-8")
+    store.reload()
+    assert store.lookup("SERIES_A", 0, 0)["median"] == 100
+
+
+def test_regression_comparison_uses_captured_snapshot_points(tmp_path, monkeypatch):
+    import core.regression as regression
+
+    snapshot_rows = [{"id": 1, "series_id": "SERIES_A", "timestamp_ms": 1000, "value": 123.0, "_table": "points"}]
+    replay_report = {
+        "points_scanned": 1,
+        "by_series": {
+            "SERIES_A": {
+                "ops_open_actions": 1,
+                "baseline_labels": {"OK": 1},
+            }
+        },
+        "ops_action_samples": [
+            {"series_id": "SERIES_A", "direction": "SPIKE_UP", "title": "captured"}
+        ],
+        "baseline_samples": [],
+        "input_points": snapshot_rows,
+        "input_source": "live_bus",
+        "tables": ["points"],
+    }
+    calls = []
+
+    def fake_replay(cfg, *, series_id=None, limit=200, points_override=None):
+        calls.append(points_override)
+        return {
+            **replay_report,
+            "input_points": list(points_override) if points_override is not None else snapshot_rows,
+            "input_source": "provided_snapshot" if points_override is not None else "live_bus",
+        }
+
+    monkeypatch.setattr(regression, "replay_recent", fake_replay)
+    cfg = {
+        "regression": {
+            "enabled": True,
+            "dir": str(tmp_path),
+            "default_tag": "immutable",
+            "default_limit": 10,
+        }
+    }
+    regression.take_snapshot(cfg, tag="immutable", limit=10)
+    result = regression.compare_to_snapshot(cfg, tag="immutable")
+
+    assert calls[0] is None
+    assert calls[1] == snapshot_rows
+    assert result["comparison_input_source"] == "snapshot"
+    assert result["gold_ops_actions"] == result["current_ops_actions"] == 1
+
+
+def test_json_log_formatter_emits_utc_json_and_extra_context():
+    import json
+    import logging
+    from core.logging_util import JsonLogFormatter
+
+    record = logging.LogRecord(
+        "core.worker", logging.WARNING, "worker.py", 12,
+        "processing failed for %s", ("SERIES_A",), None,
+    )
+    record.series_id = "SERIES_A"
+    record.batch_id = "batch-42"
+    payload = json.loads(JsonLogFormatter().format(record))
+
+    assert payload["level"] == "WARNING"
+    assert payload["logger"] == "core.worker"
+    assert payload["message"] == "processing failed for SERIES_A"
+    assert payload["series_id"] == "SERIES_A"
+    assert payload["batch_id"] == "batch-42"
+    assert payload["timestamp_utc"].endswith("Z")
+
+
+def test_scheduled_maintenance_runs_once_and_persists_last_success(tmp_path, monkeypatch):
+    import json
+    from core import maintenance
+    from core.worker import CoreWorker
+
+    state_path = tmp_path / "maintenance_state.json"
+    worker = object.__new__(CoreWorker)
+    worker.cfg = {
+        "maintenance": {
+            "enabled": True,
+            "auto_run": True,
+            "interval_hours": 12,
+            "state_path": str(state_path),
+        }
+    }
+    calls = []
+
+    def fake_run(cfg, *, dry_run):
+        calls.append(dry_run)
+        return {"ok": True, "dry_run": dry_run, "actions": [{"deleted": 3}, {"deleted": 2}]}
+
+    monkeypatch.setattr(maintenance, "run_maintenance", fake_run)
+    first = worker.run_scheduled_maintenance()
+    second = worker.run_scheduled_maintenance()
+
+    assert first["ran"] is True
+    assert first["deleted_rows"] == 5
+    assert second["ran"] is False
+    assert second["reason"] == "interval not elapsed"
+    assert calls == [False]
+    saved = json.loads(state_path.read_text(encoding="utf-8"))
+    assert saved["deleted_rows"] == 5
+    assert saved["interval_hours"] == 12
+
+
+def test_scheduled_maintenance_is_opt_in_by_default(tmp_path, monkeypatch):
+    from core import maintenance
+    from core.worker import CoreWorker
+
+    worker = object.__new__(CoreWorker)
+    worker.cfg = {"maintenance": {"enabled": True, "auto_run": False}}
+    monkeypatch.setattr(
+        maintenance, "run_maintenance",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("must not run")),
+    )
+
+    result = worker.run_scheduled_maintenance()
+    assert result == {"ran": False, "reason": "automatic maintenance disabled"}
+
+
+def test_feedback_tune_widens_and_tightens_negative_low_threshold_correctly(monkeypatch):
+    import core.feedback_tune as tune
+
+    class FakeFeedback:
+        def __init__(self, labels):
+            self.labels = labels
+
+        def list_recent(self, limit):
+            return [
+                {"series_id": "S", "label": label}
+                for label in self.labels
+            ]
+
+    common = {
+        "feedback_tune": {
+            "enabled": True,
+            "min_labels": 5,
+            "fp_rate_widen": 0.4,
+            "fp_rate_tighten": 0.1,
+            "tp_rate_tighten_min": 0.7,
+            "widen_factor": 1.25,
+            "tighten_factor": 0.9,
+            "min_low_pct": -80,
+            "max_low_pct": -10,
+        },
+        "ops_monitor": {
+            "point_change": {
+                "high_pct": 20,
+                "low_pct": -20,
+                "critical_pct": 30,
+                "warn_after_hits": 1,
+                "critical_after_hits": 2,
+            }
+        },
+    }
+
+    monkeypatch.setattr(tune, "open_feedback_store", lambda cfg: FakeFeedback(
+        ["false_positive", "false_positive", "false_positive", "true_positive", "expected"]
+    ))
+    widened = tune.build_tune_plan(common)
+    assert widened["changes"][0]["action"] == "widen"
+    assert widened["changes"][0]["from"]["low_pct"] == -20.0
+    assert widened["changes"][0]["to"]["low_pct"] == -25.0
+
+    monkeypatch.setattr(tune, "open_feedback_store", lambda cfg: FakeFeedback(
+        ["true_positive"] * 5
+    ))
+    tightened = tune.build_tune_plan(common)
+    assert tightened["changes"][0]["action"] == "tighten"
+    assert tightened["changes"][0]["from"]["low_pct"] == -20.0
+    assert tightened["changes"][0]["to"]["low_pct"] == -18.0
+
+
+def test_drift_checkpoint_restores_and_ignores_duplicate_source_timestamp():
+    from core.rules.drift import DriftEngine
+
+    class Baseline:
+        def lookup(self, series_id, weekday_index, slot_index):
+            return {"median": 100.0, "mad": 1.0, "status": "READY"}
+
+    cfg = {
+        "drift": {
+            "enabled": True,
+            "method": "ewma",
+            "alpha": 0.2,
+            "z_threshold": 1.0,
+            "warn_after_hits": 1,
+            "critical_after_hits": 2,
+            "min_median": 1.0,
+            "scale_floor_ratio": 0.02,
+        }
+    }
+    engine = DriftEngine(cfg, baseline=Baseline())
+    first = engine.evaluate_point(
+        series_id="S", value=200.0, weekday_index=0, slot_index=0,
+        timestamp_ms=1000,
+    )
+    assert first[0]["severity"] == "warning"
+    snapshot = engine.export_state()
+
+    restarted = DriftEngine(cfg, baseline=Baseline())
+    restarted.load_state(snapshot)
+    assert restarted.evaluate_point(
+        series_id="S", value=200.0, weekday_index=0, slot_index=0,
+        timestamp_ms=1000,
+    ) == []
+    second = restarted.evaluate_point(
+        series_id="S", value=200.0, weekday_index=0, slot_index=0,
+        timestamp_ms=1120,
+    )
+    assert second[0]["severity"] == "critical"
+    assert restarted.export_state()["S"]["streak"] == 2
+
+
+def test_multi_window_checkpoint_restores_and_deduplicates_timestamps():
+    from core.rules.multi_window import MultiWindowGate
+
+    cfg = {
+        "multi_window": {
+            "enabled": True,
+            "short_slots": 2,
+            "long_slots": 3,
+            "min_short_breaches": 2,
+            "min_long_breaches": 3,
+        }
+    }
+    gate = MultiWindowGate(cfg)
+
+    def action():
+        return [{
+            "action": "open_or_touch",
+            "series_id": "S",
+            "direction": "SPIKE_UP",
+            "severity": "critical",
+            "title": "test",
+            "detail": {"rule": "test"},
+        }]
+
+    first = gate.filter_actions(action(), timestamp_ms=1000)
+    assert first[0]["severity"] == "warning"
+    restarted = MultiWindowGate(cfg)
+    restarted.load_state(gate.export_state())
+
+    duplicate = restarted.filter_actions(action(), timestamp_ms=1000)
+    assert duplicate[0]["severity"] == "warning"
+    assert len(restarted.export_state()["history"]["S|SPIKE_UP"]) == 1
+
+    restarted.filter_actions(action(), timestamp_ms=1120)
+    third = restarted.filter_actions(action(), timestamp_ms=1240)
+    assert third[0]["severity"] == "critical"
+    assert len(restarted.export_state()["history"]["S|SPIKE_UP"]) == 3
+
+
+def test_alert_store_persists_engine_state_checkpoints_atomically(tmp_path):
+    store = AlertStore(tmp_path / "alerts.sqlite")
+    store.save_engine_states({
+        "drift": {"S": {"streak": 4, "last_timestamp_ms": 123}},
+        "multi_window": {"history": {"S|SPIKE_UP": [True, False]}},
+    })
+
+    assert store.load_engine_state("drift")["S"]["streak"] == 4
+    assert store.load_engine_state("drift")["S"]["last_timestamp_ms"] == 123
+    assert store.load_engine_state("multi_window")["history"]["S|SPIKE_UP"] == [True, False]
