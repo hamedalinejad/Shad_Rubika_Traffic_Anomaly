@@ -209,7 +209,9 @@ def process_point(
                     over_pp = None
             if multi_window is not None:
                 try:
-                    severity, mw_meta = multi_window.adjust_severity(series_id, direction, severity)
+                    severity, mw_meta = multi_window.adjust_severity(
+                        series_id, direction, severity, timestamp_ms=ts
+                    )
                     if mw_meta.get("demoted_from"):
                         title = f"{title} [mw:waiting short+long]"
                 except Exception:
