@@ -244,14 +244,13 @@ export default function CoreConfigPage() {
       if (cfg.ok === false) throw new Error(cfg.error || "Config load failed");
       applyConfig(cfg);
       if (stats) setFbStats(stats);
-      void loadNotifyLog(0);
       setInfo(cfg.note_reload || null);
     } catch (err) {
       if (!isAbortError(err)) setError(errorMessage(err));
     } finally {
       setLoading(false);
     }
-  }, [applyConfig, loadNotifyLog]);
+  }, [applyConfig]);
 
   useEffect(() => {
     const request = window.setTimeout(() => {
