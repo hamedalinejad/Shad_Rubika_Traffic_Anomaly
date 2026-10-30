@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
   Bell,
@@ -534,7 +534,7 @@ export default function CoreConfigPage() {
     }
   };
 
-  const tabs: Array<{ id: TabId; label: string; icon: JSX.Element }> = [
+  const tabs: Array<{ id: TabId; label: string; icon: ReactNode }> = [
     { id: "ops", label: "Ops live", icon: <Activity size={14} /> },
     { id: "baseline", label: "Baseline", icon: <Shield size={14} /> },
     { id: "series", label: "Per series", icon: <SlidersHorizontal size={14} /> },
