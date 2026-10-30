@@ -80,4 +80,4 @@ Detector actions use the canonical action names `open`, `open_or_touch`, `touch`
 and `resolve`. Ops actions pass through multi-window severity filtering before the
 atomic alert-store operation; HARD and DRIFT actions use the same alert-store action
 dispatcher, with rule-aware fingerprints keeping independent rule families separate.
-Webhook delivery occurs only after the corresponding alert transaction commits.
+Webhook delivery occurs only after the corresponding alert transaction commits. The dispatcher rejects unknown or missing action names instead of silently skipping them; this causes the worker to retry/quarantine the source point rather than mark a lost alert as processed.

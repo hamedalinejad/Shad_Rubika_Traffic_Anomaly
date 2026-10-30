@@ -541,12 +541,18 @@ class AlertStore:
         counts = {"opened": 0, "updated": 0, "resolved": 0}
         notifications: list[dict[str, Any]] = []
         with self._connect() as conn:
+            supported_actions = {"open", "open_or_touch", "touch", "resolve"}
             for action in actions:
+                if not isinstance(action, dict):
+                    raise ValueError("Core alert action must be an object")
+                action_name = str(action.get("action") or "").strip().lower()
+                if action_name not in supported_actions:
+                    raise ValueError(f"Unsupported Core alert action: {action_name or '<missing>'}")
                 series_id = str(action.get("series_id") or "")
                 direction = str(action.get("direction") or "")
                 if not series_id or not direction:
                     continue
-                if action.get("action") == "resolve":
+                if action_name == "resolve":
                     detail = action.get("detail") if isinstance(action.get("detail"), dict) else None
                     counts["resolved"] += self._resolve_on_connection(
                         conn,
@@ -555,7 +561,7 @@ class AlertStore:
                         detail=detail,
                         rule=str(detail.get("rule") or "").strip() or None if detail else None,
                     )
-                elif action.get("action") in ("open", "open_or_touch", "touch"):
+                elif action_name in ("open", "open_or_touch", "touch"):
                     result = self._open_or_touch_on_connection(
                         conn,
                         series_id,

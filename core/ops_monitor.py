@@ -617,8 +617,15 @@ def apply_ops_actions(
             return atomic(actions, state_updates)
 
     counts = {"opened": 0, "updated": 0, "resolved": 0}
+    supported_actions = {"open", "open_or_touch", "touch", "resolve"}
     for act in actions:
-        action = act.get("action")
+        if not isinstance(act, dict):
+            raise ValueError("Core alert action must be an object")
+        action = str(act.get("action") or "").strip().lower()
+        if action not in supported_actions:
+            # Never silently acknowledge a bus point after dropping a detector
+            # action whose name drifted across the worker/store boundary.
+            raise ValueError(f"Unsupported Core alert action: {action or '<missing>'}")
         series_id = str(act.get("series_id") or "")
         direction = str(act.get("direction") or "")
         if not series_id or not direction:

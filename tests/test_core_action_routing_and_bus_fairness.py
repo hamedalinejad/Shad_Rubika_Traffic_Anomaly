@@ -1378,3 +1378,39 @@ def test_dashboard_core_detections_preserve_fractional_measurement_values(tmp_pa
 
     assert result["count"] == 1
     assert result["detections"][0]["value"] == 12.75
+
+
+def test_unknown_downstream_action_is_rejected_instead_of_silently_dropped(tmp_path):
+    import pytest
+
+    store = AlertStore(tmp_path / "alerts.sqlite")
+    action = {
+        "action": "open_alert_v2",
+        "series_id": "SERIES_A",
+        "direction": "SPIKE_UP",
+        "severity": "critical",
+        "title": "must not disappear",
+    }
+
+    with pytest.raises(ValueError, match="Unsupported Core alert action"):
+        apply_ops_actions(store, [action], state_updates={"SERIES_A": {"last_timestamp_ms": 1000}})
+
+    assert store.open_alerts(20) == []
+    assert store.load_ops_states() == {}
+
+
+def test_fallback_action_dispatcher_rejects_unknown_action(tmp_path):
+    import pytest
+
+    class LegacyStore:
+        def open_or_touch(self, *args, **kwargs):
+            raise AssertionError("unknown action must not reach the store")
+
+        def resolve_if_open(self, *args, **kwargs):
+            raise AssertionError("unknown action must not reach the store")
+
+    with pytest.raises(ValueError, match="Unsupported Core alert action"):
+        apply_ops_actions(
+            LegacyStore(),
+            [{"action": "notify_only", "series_id": "S", "direction": "SPIKE_UP"}],
+        )
