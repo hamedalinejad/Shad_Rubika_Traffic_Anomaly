@@ -154,6 +154,29 @@ class AlertStore:
             )
             conn.execute(
                 """
+                CREATE TABLE IF NOT EXISTS core_processing_failures (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    bus_table TEXT NOT NULL,
+                    bus_id INTEGER NOT NULL,
+                    series_id TEXT NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 1,
+                    status TEXT NOT NULL DEFAULT 'RETRYING',
+                    first_seen_utc TEXT NOT NULL
+                        DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+                    last_seen_utc TEXT NOT NULL
+                        DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+                    recovered_at_utc TEXT,
+                    last_error TEXT NOT NULL,
+                    UNIQUE(bus_table, bus_id)
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_processing_failures_status_time "
+                "ON core_processing_failures(status, last_seen_utc DESC)"
+            )
+            conn.execute(
+                """
                 CREATE TABLE IF NOT EXISTS ops_series_state (
                     series_id TEXT PRIMARY KEY,
                     state_json TEXT NOT NULL,
@@ -173,6 +196,98 @@ class AlertStore:
                 """
             )
             conn.commit()
+
+    def record_processing_failure(
+        self,
+        bus_table: str,
+        bus_id: int,
+        series_id: str,
+        error: str,
+        *,
+        max_attempts: int = 5,
+    ) -> dict[str, Any]:
+        """Durably count failures and quarantine a repeatedly failing bus row."""
+        max_attempts = max(1, min(int(max_attempts), 100))
+        safe_error = str(error or "unknown processing error")[:4000]
+        table_name = str(bus_table)
+        point_id = int(bus_id)
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT attempts FROM core_processing_failures WHERE bus_table = ? AND bus_id = ?",
+                (table_name, point_id),
+            ).fetchone()
+            attempts = (int(row["attempts"]) if row else 0) + 1
+            quarantined = attempts >= max_attempts
+            status = "QUARANTINED" if quarantined else "RETRYING"
+            conn.execute(
+                """
+                INSERT INTO core_processing_failures (
+                    bus_table, bus_id, series_id, attempts, status, last_error,
+                    first_seen_utc, last_seen_utc, recovered_at_utc
+                ) VALUES (?, ?, ?, ?, ?, ?,
+                    strftime('%Y-%m-%dT%H:%M:%SZ','now'),
+                    strftime('%Y-%m-%dT%H:%M:%SZ','now'), NULL)
+                ON CONFLICT(bus_table, bus_id) DO UPDATE SET
+                    series_id = excluded.series_id,
+                    attempts = excluded.attempts,
+                    status = excluded.status,
+                    last_error = excluded.last_error,
+                    last_seen_utc = strftime('%Y-%m-%dT%H:%M:%SZ','now'),
+                    recovered_at_utc = NULL
+                """,
+                (table_name, point_id, str(series_id), attempts, status, safe_error),
+            )
+            conn.commit()
+        return {
+            "attempts": attempts,
+            "max_attempts": max_attempts,
+            "quarantined": quarantined,
+            "status": status,
+        }
+
+    def mark_processing_recovered(self, items: list[tuple[str, int]]) -> int:
+        """Mark retried rows recovered after the source point processes successfully."""
+        if not items:
+            return 0
+        rows = [(str(table), int(bus_id)) for table, bus_id in items]
+        changed = 0
+        with self._connect() as conn:
+            for table, bus_id in rows:
+                cursor = conn.execute(
+                    """
+                    UPDATE core_processing_failures
+                    SET status = 'RECOVERED',
+                        recovered_at_utc = strftime('%Y-%m-%dT%H:%M:%SZ','now')
+                    WHERE bus_table = ? AND bus_id = ? AND status = 'RETRYING'
+                    """,
+                    (table, bus_id),
+                )
+                changed += max(0, int(cursor.rowcount or 0))
+            conn.commit()
+        return changed
+
+    def processing_failures(
+        self,
+        limit: int = 100,
+        *,
+        status: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """List retry, recovered and quarantined bus points for operator diagnosis."""
+        limit = max(1, min(int(limit), 10000))
+        with self._connect() as conn:
+            if status:
+                rows = conn.execute(
+                    """SELECT * FROM core_processing_failures
+                       WHERE status = ? ORDER BY last_seen_utc DESC, id DESC LIMIT ?""",
+                    (str(status).upper(), limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """SELECT * FROM core_processing_failures
+                       ORDER BY last_seen_utc DESC, id DESC LIMIT ?""",
+                    (limit,),
+                ).fetchall()
+        return [dict(row) for row in rows]
 
     def _history(
         self,
