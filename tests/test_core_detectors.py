@@ -46,3 +46,102 @@ def test_features_slot():
     # 1792251300000 -> 19:05 Iran from earlier conversation
     feat = features_from_timestamp_ms(1792251300000)
     assert feat["slot_index"] == (19 * 60 + 5) // 2
+
+
+def test_non_finite_inputs_are_skipped_not_normal():
+    import math
+
+    assert l1_pct.detect(math.nan, {"median": 100.0}, {}).status == "SKIP"
+    assert l1_pct.detect(110.0, {"median": math.inf}, {}).status == "SKIP"
+    assert l2_robust_z.detect(110.0, {"median": 100.0, "mad": math.nan}, {}).status == "SKIP"
+    assert l2_robust_z.detect(110.0, {"median": 100.0, "mad": 2.0}, {"z_threshold": math.inf}).status == "SKIP"
+    assert l3_quantile.detect(110.0, {"p10": math.nan, "p90": 120.0}, {}).status == "SKIP"
+
+
+def test_l3_rejects_inverted_quantile_range_instead_of_swapping_it():
+    hit = l3_quantile.detect(110.0, {"p10": 120.0, "p90": 80.0}, {})
+    assert hit.status == "SKIP"
+    assert hit.reason == "invalid_quantile_range"
+
+
+def test_policy_reports_insufficient_when_every_detector_skips():
+    from core.detectors.base import DetectionHit
+
+    hits = [
+        DetectionHit("l1_pct", "SKIP", 0.0, "non_finite_numeric_input", {}),
+        DetectionHit("l2_robust_z", "SKIP", 0.0, "mad_zero", {}),
+    ]
+    decision = evaluate_policy(hits, {"enabled": True, "min_methods_agree": 2})
+    assert decision["label"] == "INSUFFICIENT"
+    assert decision["should_alert"] is False
+
+
+def test_policy_requires_enough_valid_normal_votes():
+    from core.detectors.base import DetectionHit
+
+    hits = [
+        DetectionHit("l1_pct", "OK", 0.0, "within_band", {}),
+        DetectionHit("l2_robust_z", "SKIP", 0.0, "mad_zero", {}),
+        DetectionHit("l3_quantile", "SKIP", 0.0, "missing_quantiles", {}),
+    ]
+    decision = evaluate_policy(hits, {"enabled": True, "min_methods_agree": 2})
+    assert decision["label"] == "INSUFFICIENT"
+    assert decision["should_alert"] is False
+
+
+def test_policy_preserves_below_consensus_anomaly_as_inconclusive():
+    from core.detectors.base import DetectionHit
+
+    hits = [
+        DetectionHit("l1_pct", "HIGH", 24.0, "high", {"dev_pct": 24}),
+        DetectionHit("l2_robust_z", "OK", 0.5, "normal", {}),
+        DetectionHit("l3_quantile", "SKIP", 0.0, "missing_quantiles", {}),
+    ]
+    decision = evaluate_policy(hits, {"enabled": True, "min_methods_agree": 2})
+    assert decision["label"] == "INCONCLUSIVE_HIGH"
+    assert decision["should_alert"] is False
+
+
+def test_pipeline_does_not_resolve_or_reset_on_insufficient_evidence(tmp_path, monkeypatch):
+    from core import pipeline as pipeline_module
+    from core.detectors.base import DetectionHit
+    from core.pipeline import process_point
+    from core.stores import AlertStore, DetectionStore
+
+    class Baseline:
+        def lookup(self, *_args, **_kwargs):
+            return {"median": 100.0, "mad": 2.0, "p10": 80.0, "p90": 120.0, "status": "READY"}
+
+    alerts = AlertStore(tmp_path / "alerts.sqlite")
+    alerts.open_or_touch(
+        "S", "HIGH", "warning", "existing baseline alert",
+        detail={"rule": "baseline_detect"},
+    )
+    detections = DetectionStore(tmp_path / "detections.sqlite")
+    state = {"anom_streak": 3, "direction": "HIGH", "ok_streak": 0}
+    monkeypatch.setattr(
+        pipeline_module,
+        "run_detectors",
+        lambda *_args, **_kwargs: [
+            DetectionHit("l1_pct", "HIGH", 24.0, "high", {"dev_pct": 24}),
+            DetectionHit("l2_robust_z", "OK", 0.5, "normal", {}),
+            DetectionHit("l3_quantile", "SKIP", 0.0, "missing_quantiles", {}),
+        ],
+    )
+
+    result = process_point(
+        {"id": 1, "series_id": "S", "timestamp_ms": 1_800_000_000_000, "value": 124.0},
+        {
+            "detectors": {},
+            "alert_policy": {"enabled": True, "min_methods_agree": 2, "resolve_after_ok_hits": 2},
+        },
+        Baseline(),
+        detections,
+        alerts,
+        bl_state=state,
+    )
+
+    assert result["label"] == "INCONCLUSIVE_HIGH"
+    assert result["alert"] == "no_resolve:INCONCLUSIVE_HIGH"
+    assert state == {"anom_streak": 3, "direction": "HIGH", "ok_streak": 0}
+    assert len(alerts.open_alerts(10)) == 1
