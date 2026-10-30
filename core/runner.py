@@ -396,6 +396,35 @@ def cmd_history() -> None:
             )
 
 
+
+def cmd_profiles(args: list[str] | None = None) -> None:
+    """Build series behaviour profiles + suggested thresholds (Phase 1)."""
+    from core.profiles.engine import ProfileEngine
+
+    cfg = load_core_config()
+    engine = ProfileEngine(cfg)
+    report = engine.build_all()
+    path = engine.save_report(report)
+    rows = report.get("series") or []
+    counts: dict[str, int] = {}
+    for r in rows:
+        counts[str(r.get("profile") or "?")] = counts.get(str(r.get("profile") or "?"), 0) + 1
+    print("SERIES PROFILES")
+    print(f"  series={report.get('series_count')}  report={path}")
+    print("  distribution:", ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+    print("  auto_apply_suggestions=", bool((cfg.get("series_profiles") or {}).get("auto_apply_suggestions")))
+    print("  (Review report, then set overrides / apply thresholds in core.json or Core Config UI)")
+    # compact table
+    for r in rows[:40]:
+        sid = r.get("series_id")
+        prof = r.get("profile")
+        cv = r.get("cv_mad")
+        p95 = r.get("pct_change_p95")
+        print(f"  - {sid}: {prof}  cv_mad={cv}  pct_p95={p95}")
+    if len(rows) > 40:
+        print(f"  ... {len(rows)-40} more in report file")
+
+
 def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
     cmd = argv[0].lower() if argv else "status"
@@ -405,10 +434,13 @@ def main(argv: list[str] | None = None) -> None:
         "loop": cmd_loop,
         "alerts": cmd_alerts,
         "history": cmd_history,
+        "profiles": cmd_profiles,
+        "profile": cmd_profiles,
+        "series-profiles": cmd_profiles,
     }
     action = actions.get(cmd)
     if action is None:
-        print("Usage: python run_core.py [status|once|loop|alerts|history]")
+        print("Usage: python run_core.py [status|once|loop|alerts|history|profiles]")
         raise SystemExit(2)
     action()
 

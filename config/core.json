@@ -1,5 +1,5 @@
 {
-  "version": "2.0",
+  "version": "3.0",
   "description": "Core primary path monitors every enabled Collector series independent of baseline; baseline detectors remain optional for explicitly configured series.",
   "bus": {
     "sqlite_path": "data/bus/points.sqlite",
@@ -1560,5 +1560,149 @@
       }
     },
     "note": "Global rules under point_change/missing_data/flatline are defaults. Per-panel thresholds live in series_overrides.<SERIES_ID>. SPIKE alerts clear after resolve_after_ok_hits consecutive in-band points. MISSING clears on the next accepted fresh point (or when age returns inside lag budget)."
+  },
+  "core_engine_version": "2.0.0",
+  "alert_taxonomy": {
+    "description": "Formal rule families and directions. Fingerprint = series_id:direction.",
+    "severity_ladder": [
+      "none",
+      "info",
+      "warning",
+      "critical"
+    ],
+    "families": {
+      "ops": [
+        "SPIKE_UP",
+        "SPIKE_DOWN",
+        "MISSING",
+        "FLATLINE"
+      ],
+      "baseline": [
+        "HIGH",
+        "LOW",
+        "MIXED"
+      ],
+      "hard": [
+        "HARD_ZERO",
+        "HARD_CLIP"
+      ],
+      "drift": [
+        "DRIFT_UP",
+        "DRIFT_DOWN"
+      ]
+    },
+    "note": "Resolve never crosses families. See core/taxonomy.py."
+  },
+  "shadow_mode": {
+    "enabled": false,
+    "description": "When true, new experimental rules log decisions but do not open page-level alerts (reserved for drift calibration).",
+    "apply_to_rules": [
+      "drift_ewma",
+      "drift_cusum"
+    ]
+  },
+  "series_profiles": {
+    "enabled": true,
+    "report_path": "data/reports/core/series_profiles.json",
+    "auto_apply_suggestions": false,
+    "description": "Behaviour profiles stable|volatile|counter|unknown. Build via: python run_core.py profiles",
+    "classification": {
+      "stable_cv_mad_max": 0.12,
+      "volatile_cv_mad_min": 0.28,
+      "volatile_pct_p95_min": 60.0,
+      "counter_median_max": 1000000.0,
+      "min_baseline_slots": 24,
+      "min_bus_points": 30,
+      "bus_lookback_points": 2000
+    },
+    "overrides": {},
+    "suggestion_policy": {
+      "stable": {
+        "ops_high_pct": 20.0,
+        "ops_low_pct": -20.0,
+        "ops_critical_pct": 40.0,
+        "ops_warn_after_hits": 1,
+        "ops_critical_after_hits": 2,
+        "l1_high_pct": 15.0,
+        "l1_low_pct": -20.0,
+        "z_threshold": 2.5,
+        "l1_enabled": true,
+        "l2_enabled": true,
+        "l3_enabled": true,
+        "min_methods_agree": 2,
+        "baseline_warn_after_hits": 1,
+        "baseline_critical_after_hits": 2
+      },
+      "volatile": {
+        "ops_high_pct": 80.0,
+        "ops_low_pct": -60.0,
+        "ops_critical_pct": 150.0,
+        "ops_warn_after_hits": 2,
+        "ops_critical_after_hits": 3,
+        "l1_high_pct": 40.0,
+        "l1_low_pct": -40.0,
+        "z_threshold": 3.5,
+        "l1_enabled": false,
+        "l2_enabled": true,
+        "l3_enabled": true,
+        "min_methods_agree": 2,
+        "baseline_warn_after_hits": 2,
+        "baseline_critical_after_hits": 3
+      },
+      "counter": {
+        "ops_high_pct": 50.0,
+        "ops_low_pct": -40.0,
+        "ops_critical_pct": 100.0,
+        "ops_warn_after_hits": 2,
+        "ops_critical_after_hits": 3,
+        "l1_high_pct": 25.0,
+        "l1_low_pct": -25.0,
+        "z_threshold": 3.0,
+        "l1_enabled": true,
+        "l2_enabled": true,
+        "l3_enabled": true,
+        "min_methods_agree": 2,
+        "baseline_warn_after_hits": 2,
+        "baseline_critical_after_hits": 3
+      }
+    }
+  },
+  "hard_rules": {
+    "enabled": true,
+    "description": "Absolute conditions independent of percent thresholds.",
+    "zero": {
+      "enabled": true,
+      "abs_epsilon": 1.0,
+      "relative_to_median": 0.01,
+      "min_median": 100.0,
+      "severity": "critical"
+    },
+    "clip": {
+      "enabled": true,
+      "max_multiplier": 3.0,
+      "severity": "critical"
+    },
+    "series_overrides": {}
+  },
+  "drift": {
+    "enabled": false,
+    "description": "Phase 3 — slow trend detection (EWMA/CUSUM). Disabled until implemented.",
+    "method": "ewma",
+    "alpha": 0.2,
+    "z_threshold": 3.0,
+    "warn_after_hits": 3,
+    "critical_after_hits": 6
+  },
+  "multi_window": {
+    "enabled": false,
+    "description": "Phase 4 — critical only when short AND long windows both breach.",
+    "short_slots": 2,
+    "long_slots": 6,
+    "apply_to_severity": "critical"
+  },
+  "feedback": {
+    "enabled": false,
+    "description": "Phase 6 — operator feedback on alerts (true/false positive).",
+    "store_path": "data/core/alert_feedback.sqlite"
   }
 }

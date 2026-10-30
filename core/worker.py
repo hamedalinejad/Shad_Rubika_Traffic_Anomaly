@@ -13,6 +13,7 @@ from core.catalog import build_series_catalog
 from core.config import CONFIG_PATH, baseline_detect_enabled, load_core_config, resolve_path, series_config
 from core.logging_util import get_logger
 from core.ops_monitor import OpsMonitor, apply_ops_actions
+from core.rules.hard import HardRulesEngine
 from core.pipeline import process_point
 from core.stores import AlertStore, DetectionStore
 
@@ -67,6 +68,7 @@ class CoreWorker:
             resolve_path(str(stores.get("alerts_sqlite") or "data/core/alerts.sqlite"))
         )
         self.ops = OpsMonitor.from_core_config(self.cfg)
+        self.hard = HardRulesEngine(self.cfg, baseline=self.baseline)
         try:
             self.ops.load_states(self.alerts.load_ops_states())
         except Exception as exc:
@@ -151,6 +153,8 @@ class CoreWorker:
         except Exception as exc:
             log.warning("baseline reload after config change: %s", exc)
 
+        self.hard = HardRulesEngine(self.cfg, baseline=self.baseline)
+
         self._catalog = _monitored_catalog(self.cfg)
         self._config_mtime = mtime
         log.info(
@@ -211,6 +215,27 @@ class CoreWorker:
                     self.ops.restore(sid, state_before)
                     raise
                 stats["ops_actions"] += sum(counts.values())
+
+                # HARD rules (zero / clip) — independent of percent thresholds
+                try:
+                    from core.features import features_from_timestamp_ms
+                    feat_h = features_from_timestamp_ms(int(point["timestamp_ms"]))
+                    hard_actions = self.hard.evaluate_point(
+                        series_id=sid,
+                        value=float(point["value"]),
+                        weekday_index=int(feat_h["weekday_index"]),
+                        slot_index=int(feat_h["slot_index"]),
+                        timestamp_ms=int(point["timestamp_ms"]),
+                        context=meta,
+                    )
+                    if hard_actions:
+                        hc = apply_ops_actions(self.alerts, hard_actions)
+                        stats["ops_actions"] += sum(hc.values())
+                        stats["hard_actions"] = stats.get("hard_actions", 0) + sum(hc.values())
+                except Exception as exc:
+                    stats["hard_errors"] = stats.get("hard_errors", 0) + 1
+                    log.warning(f"hard rules failed for {sid}: {type(exc).__name__}: {exc}")
+
 
                 # Baseline detectors remain optional and isolated. A missing or
                 # temporarily unreadable baseline must not block primary ops checks

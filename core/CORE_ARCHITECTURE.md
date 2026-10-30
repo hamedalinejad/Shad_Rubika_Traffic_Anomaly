@@ -39,3 +39,19 @@ run_core.py loop
 - Ops monitor runs even if baseline file is missing
 - Corrupt ops state does not block startup
 - One series failure does not abort the cycle
+
+
+## Phase roadmap (monitoring maturity)
+
+| Phase | Status | Module |
+|------|--------|--------|
+| 0 Taxonomy | done | `core/taxonomy.py`, `constants.py` |
+| 1 Profiles + suggested thresholds | done | `core/profiles/`, `run_core.py profiles` |
+| 2 Hard rules (zero/clip) | done | `core/rules/hard.py` |
+| 3 Drift EWMA/CUSUM | planned | `config.drift` (disabled) |
+| 4 Multi-window critical | planned | `config.multi_window` (disabled) |
+| 5 Consensus / priority | planned | |
+| 6 Alert feedback | planned | `config.feedback` |
+| 7 Ops hardening | planned | |
+
+Config keys: `series_profiles`, `hard_rules`, `drift`, `multi_window`, `shadow_mode`, `feedback`, `alert_taxonomy`.
