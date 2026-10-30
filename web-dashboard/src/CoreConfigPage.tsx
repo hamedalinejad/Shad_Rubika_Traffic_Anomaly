@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  Bell,
   CheckCircle2,
   RefreshCw,
   Save,
   Settings2,
   Shield,
   SlidersHorizontal,
+  Activity,
+  MessageSquare,
 } from "lucide-react";
 import { errorMessage, fetchJson, isAbortError } from "./api/client";
 import "./CoreConfigPage.css";
@@ -36,7 +39,35 @@ interface CoreConfigResponse {
     panel_map?: Record<string, string>;
     path?: string;
   };
+  hard_rules?: JsonMap;
+  drift?: JsonMap;
+  multi_window?: JsonMap;
+  feedback?: JsonMap;
+  feedback_tune?: JsonMap;
+  shadow_mode?: JsonMap;
+  shadow_store?: JsonMap;
+  series_profiles?: JsonMap;
+  regression?: JsonMap;
+  notify?: { webhook?: JsonMap };
   note_reload?: string;
+}
+
+interface FeedbackStatsResponse {
+  ok?: boolean;
+  error?: string;
+  stats?: {
+    total?: number;
+    by_label?: Record<string, number>;
+    precision_tp_fp?: number | null;
+    top_series?: Array<{ series_id: string; label: string; n: number }>;
+  };
+  recent?: Array<Record<string, unknown>>;
+  tune?: {
+    change_count?: number;
+    skip_count?: number;
+    changes?: Array<Record<string, unknown>>;
+    error?: string;
+  };
 }
 
 function num(v: unknown, fb = 0): number {
@@ -48,15 +79,23 @@ function bool(v: unknown, fb = false): boolean {
   return typeof v === "boolean" ? v : fb;
 }
 
+function str(v: unknown, fb = ""): string {
+  return typeof v === "string" ? v : fb;
+}
+
+type TabId = "ops" | "baseline" | "series" | "advanced" | "feedback" | "notify";
+
 export default function CoreConfigPage() {
   const [data, setData] = useState<CoreConfigResponse | null>(null);
+  const [fbStats, setFbStats] = useState<FeedbackStatsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
-  const [tab, setTab] = useState<"ops" | "baseline" | "series">("ops");
+  const [tab, setTab] = useState<TabId>("ops");
 
+  // Ops globals
   const [opsEnabled, setOpsEnabled] = useState(true);
   const [expectedLag, setExpectedLag] = useState(360);
   const [pcHigh, setPcHigh] = useState(20);
@@ -66,7 +105,9 @@ export default function CoreConfigPage() {
   const [pcCritHits, setPcCritHits] = useState(2);
   const [pcResolveOk, setPcResolveOk] = useState(1);
   const [missWarn, setMissWarn] = useState(2);
-  const [missCrit, setMissCrit] = useState(2);
+  const [missCrit, setMissCrit] = useState(3);
+
+  // Baseline defaults
   const [blDetectEnabled, setBlDetectEnabled] = useState(true);
   const [defHigh, setDefHigh] = useState(15);
   const [defLow, setDefLow] = useState(-20);
@@ -75,21 +116,55 @@ export default function CoreConfigPage() {
   const [seriesDraft, setSeriesDraft] = useState<Record<string, JsonMap>>({});
   const [overridesDraft, setOverridesDraft] = useState<Record<string, JsonMap>>({});
 
-  const applyResponse = useCallback((payload: CoreConfigResponse) => {
+  // Advanced engines
+  const [hardEnabled, setHardEnabled] = useState(true);
+  const [hardZeroEnabled, setHardZeroEnabled] = useState(true);
+  const [hardZeroRel, setHardZeroRel] = useState(0.01);
+  const [hardClipEnabled, setHardClipEnabled] = useState(true);
+  const [hardClipMult, setHardClipMult] = useState(3);
+  const [driftEnabled, setDriftEnabled] = useState(true);
+  const [driftMethod, setDriftMethod] = useState("ewma");
+  const [driftAlpha, setDriftAlpha] = useState(0.2);
+  const [driftZ, setDriftZ] = useState(3);
+  const [driftWarnHits, setDriftWarnHits] = useState(3);
+  const [driftCritHits, setDriftCritHits] = useState(6);
+  const [mwEnabled, setMwEnabled] = useState(true);
+  const [mwShort, setMwShort] = useState(2);
+  const [mwLong, setMwLong] = useState(6);
+  const [mwMinShort, setMwMinShort] = useState(2);
+  const [mwMinLong, setMwMinLong] = useState(3);
+
+  // Feedback / tune
+  const [fbEnabled, setFbEnabled] = useState(true);
+  const [fbRequireNote, setFbRequireNote] = useState(true);
+  const [tuneEnabled, setTuneEnabled] = useState(true);
+  const [tuneMinLabels, setTuneMinLabels] = useState(5);
+  const [tuneFpWiden, setTuneFpWiden] = useState(0.4);
+  const [tuneWidenFactor, setTuneWidenFactor] = useState(1.25);
+
+  // Notify
+  const [whEnabled, setWhEnabled] = useState(false);
+  const [whUrl, setWhUrl] = useState("");
+  const [whMinSev, setWhMinSev] = useState("critical");
+  const [whTimeout, setWhTimeout] = useState(5);
+  const [whIncludeDetail, setWhIncludeDetail] = useState(true);
+
+  const applyConfig = useCallback((payload: CoreConfigResponse) => {
     setData(payload);
     const ops = payload.ops_monitor || {};
     const pc = (ops.point_change || {}) as JsonMap;
-    const md = (ops.missing_data || {}) as JsonMap;
+    const miss = (ops.missing_data || {}) as JsonMap;
     setOpsEnabled(bool(ops.enabled, true));
     setExpectedLag(num(ops.expected_lag_seconds, 360));
     setPcHigh(num(pc.high_pct, 20));
     setPcLow(num(pc.low_pct, -20));
-    setPcCrit(num(pc.critical_pct, num(pc.high_pct, 20)));
+    setPcCrit(num(pc.critical_pct, 30));
     setPcWarnHits(num(pc.warn_after_hits, 1));
     setPcCritHits(num(pc.critical_after_hits, 2));
     setPcResolveOk(num(pc.resolve_after_ok_hits, 1));
-    setMissWarn(num(md.warn_after_missed_slots, 2));
-    setMissCrit(num(md.critical_after_missed_slots, 2));
+    setMissWarn(num(miss.warn_after_missed_slots, 2));
+    setMissCrit(num(miss.critical_after_missed_slots, 3));
+
     setBlDetectEnabled(bool(payload.baseline_detect?.enabled, true));
     const det = (payload.defaults?.detectors || {}) as JsonMap;
     const l1 = (det.l1_pct || {}) as JsonMap;
@@ -101,25 +176,66 @@ export default function CoreConfigPage() {
     setMinAgree(num(pol.min_methods_agree, 2));
     setSeriesDraft(payload.series || {});
     setOverridesDraft(payload.series_overrides || {});
+
+    const hard = payload.hard_rules || {};
+    const zero = (hard.zero || {}) as JsonMap;
+    const clip = (hard.clip || {}) as JsonMap;
+    setHardEnabled(bool(hard.enabled, true));
+    setHardZeroEnabled(bool(zero.enabled, true));
+    setHardZeroRel(num(zero.relative_to_median, 0.01));
+    setHardClipEnabled(bool(clip.enabled, true));
+    setHardClipMult(num(clip.max_multiplier, 3));
+
+    const drift = payload.drift || {};
+    setDriftEnabled(bool(drift.enabled, true));
+    setDriftMethod(str(drift.method, "ewma"));
+    setDriftAlpha(num(drift.alpha, 0.2));
+    setDriftZ(num(drift.z_threshold, 3));
+    setDriftWarnHits(num(drift.warn_after_hits, 3));
+    setDriftCritHits(num(drift.critical_after_hits, 6));
+
+    const mw = payload.multi_window || {};
+    setMwEnabled(bool(mw.enabled, true));
+    setMwShort(num(mw.short_slots, 2));
+    setMwLong(num(mw.long_slots, 6));
+    setMwMinShort(num(mw.min_short_breaches, 2));
+    setMwMinLong(num(mw.min_long_breaches, 3));
+
+    const fb = payload.feedback || {};
+    setFbEnabled(bool(fb.enabled, true));
+    setFbRequireNote(bool(fb.require_note_for_fp, true));
+    const ft = payload.feedback_tune || {};
+    setTuneEnabled(bool(ft.enabled, true));
+    setTuneMinLabels(num(ft.min_labels, 5));
+    setTuneFpWiden(num(ft.fp_rate_widen, 0.4));
+    setTuneWidenFactor(num(ft.widen_factor, 1.25));
+
+    const wh = (payload.notify?.webhook || {}) as JsonMap;
+    setWhEnabled(bool(wh.enabled, false));
+    setWhUrl(str(wh.url, ""));
+    setWhMinSev(str(wh.min_severity, "critical"));
+    setWhTimeout(num(wh.timeout_seconds, 5));
+    setWhIncludeDetail(bool(wh.include_detail, true));
   }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const payload = await fetchJson<CoreConfigResponse>("/api/core/config");
-      if (payload.ok === false) {
-        setError(payload.error || "Failed to load core config");
-        setData(payload);
-      } else {
-        applyResponse(payload);
-      }
-    } catch (exc) {
-      if (!isAbortError(exc)) setError(errorMessage(exc));
+      const [cfg, stats] = await Promise.all([
+        fetchJson<CoreConfigResponse>("/api/core/config"),
+        fetchJson<FeedbackStatsResponse>("/api/core/feedback-stats").catch(() => null),
+      ]);
+      if (cfg.ok === false) throw new Error(cfg.error || "Config load failed");
+      applyConfig(cfg);
+      if (stats) setFbStats(stats);
+      setInfo(cfg.note_reload || null);
+    } catch (err) {
+      if (!isAbortError(err)) setError(errorMessage(err));
     } finally {
       setLoading(false);
     }
-  }, [applyResponse]);
+  }, [applyConfig]);
 
   useEffect(() => {
     void load();
@@ -131,433 +247,313 @@ export default function CoreConfigPage() {
       ...Object.keys(overridesDraft || {}),
       ...Object.keys(data?.baseline?.panel_map || {}),
     ]);
-    return Array.from(ids).sort((a, b) => a.localeCompare(b));
-  }, [seriesDraft, overridesDraft, data?.baseline?.panel_map]);
-
-  const filteredIds = useMemo(() => {
     const q = filter.trim().toLowerCase();
-    if (!q) return seriesIds;
-    return seriesIds.filter((id) => id.toLowerCase().includes(q));
-  }, [filter, seriesIds]);
+    return Array.from(ids)
+      .filter((id) => !q || id.toLowerCase().includes(q))
+      .sort();
+  }, [seriesDraft, overridesDraft, data?.baseline?.panel_map, filter]);
+
+  const updateOverridePct = (sid: string, key: string, value: number) => {
+    setOverridesDraft((prev) => {
+      const row = { ...(prev[sid] || {}) };
+      const pc = { ...((row.point_change as JsonMap) || {}) };
+      pc[key] = value;
+      row.point_change = pc;
+      return { ...prev, [sid]: row };
+    });
+  };
 
   const save = async () => {
     setSaving(true);
     setError(null);
     setInfo(null);
     try {
-      const defaults = {
-        detectors: {
-          l1_pct: { enabled: true, high_pct: defHigh, low_pct: defLow },
-          l2_robust_z: { enabled: true, z_threshold: defZ, mad_scale: 1.4826 },
-          l3_quantile: { enabled: true },
+      const defaultsDetectors = {
+        ...((data?.defaults?.detectors as JsonMap) || {}),
+        l1_pct: {
+          ...(((data?.defaults?.detectors as JsonMap)?.l1_pct as JsonMap) || {}),
+          high_pct: defHigh,
+          low_pct: defLow,
         },
-        alert_policy: {
-          enabled: true,
-          min_methods_agree: minAgree,
-          cooldown_slots: 0,
-          severities: { critical_when: "all_agree", warning_when: "min_agree" },
+        l2_robust_z: {
+          ...(((data?.defaults?.detectors as JsonMap)?.l2_robust_z as JsonMap) || {}),
+          z_threshold: defZ,
         },
       };
-      const ops_monitor = {
-        ...(data?.ops_monitor || {}),
-        enabled: opsEnabled,
-        expected_lag_seconds: expectedLag,
-        point_change: {
-          ...((data?.ops_monitor?.point_change as JsonMap) || {}),
-          enabled: true,
-          high_pct: pcHigh,
-          low_pct: pcLow,
-          critical_pct: pcCrit,
-          warn_after_hits: pcWarnHits,
-          critical_after_hits: pcCritHits,
-          resolve_after_ok_hits: pcResolveOk,
+      const defaultsPolicy = {
+        ...((data?.defaults?.alert_policy as JsonMap) || {}),
+        min_methods_agree: minAgree,
+      };
+
+      const body = {
+        baseline_detect: { ...(data?.baseline_detect || {}), enabled: blDetectEnabled },
+        defaults: {
+          detectors: defaultsDetectors,
+          alert_policy: defaultsPolicy,
         },
-        missing_data: {
-          ...((data?.ops_monitor?.missing_data as JsonMap) || {}),
-          enabled: true,
-          warn_after_missed_slots: missWarn,
-          critical_after_missed_slots: missCrit,
+        ops_monitor: {
+          enabled: opsEnabled,
+          expected_lag_seconds: expectedLag,
+          point_change: {
+            ...((data?.ops_monitor?.point_change as JsonMap) || {}),
+            high_pct: pcHigh,
+            low_pct: pcLow,
+            critical_pct: pcCrit,
+            warn_after_hits: pcWarnHits,
+            critical_after_hits: pcCritHits,
+            resolve_after_ok_hits: pcResolveOk,
+          },
+          missing_data: {
+            ...((data?.ops_monitor?.missing_data as JsonMap) || {}),
+            warn_after_missed_slots: missWarn,
+            critical_after_missed_slots: missCrit,
+          },
+          series_overrides: overridesDraft,
         },
+        series: seriesDraft,
         series_overrides: overridesDraft,
+        hard_rules: {
+          ...(data?.hard_rules || {}),
+          enabled: hardEnabled,
+          zero: {
+            ...(((data?.hard_rules || {}).zero as JsonMap) || {}),
+            enabled: hardZeroEnabled,
+            relative_to_median: hardZeroRel,
+          },
+          clip: {
+            ...(((data?.hard_rules || {}).clip as JsonMap) || {}),
+            enabled: hardClipEnabled,
+            max_multiplier: hardClipMult,
+          },
+        },
+        drift: {
+          ...(data?.drift || {}),
+          enabled: driftEnabled,
+          method: driftMethod,
+          alpha: driftAlpha,
+          z_threshold: driftZ,
+          warn_after_hits: driftWarnHits,
+          critical_after_hits: driftCritHits,
+        },
+        multi_window: {
+          ...(data?.multi_window || {}),
+          enabled: mwEnabled,
+          short_slots: mwShort,
+          long_slots: mwLong,
+          min_short_breaches: mwMinShort,
+          min_long_breaches: mwMinLong,
+        },
+        feedback: {
+          ...(data?.feedback || {}),
+          enabled: fbEnabled,
+          require_note_for_fp: fbRequireNote,
+        },
+        feedback_tune: {
+          ...(data?.feedback_tune || {}),
+          enabled: tuneEnabled,
+          min_labels: tuneMinLabels,
+          fp_rate_widen: tuneFpWiden,
+          widen_factor: tuneWidenFactor,
+        },
+        notify: {
+          webhook: {
+            ...((data?.notify?.webhook as JsonMap) || {}),
+            enabled: whEnabled,
+            url: whUrl,
+            min_severity: whMinSev,
+            timeout_seconds: whTimeout,
+            include_detail: whIncludeDetail,
+            method: "POST",
+          },
+        },
       };
+
       const res = await fetch("/api/core/config", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ops_monitor,
-          series_overrides: overridesDraft,
-          defaults,
-          series: seriesDraft,
-          baseline_detect: { ...(data?.baseline_detect || {}), enabled: blDetectEnabled },
-        }),
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify(body),
       });
-      const json = (await res.json()) as {
-        ok?: boolean;
-        error?: string;
-        backup?: string;
-        note_reload?: string;
-      };
-      if (!res.ok || json.ok === false) {
-        throw new Error(json.error || "HTTP " + String(res.status));
+      const payload = await res.json();
+      if (!res.ok || payload.ok === false) {
+        throw new Error(payload.error || `Save failed HTTP ${res.status}`);
       }
-      const backupNote = json.backup ? " · backup " + json.backup : "";
-      const reloadNote = "If Core is running, thresholds apply on the next poll cycle (hot-reload).";
-      setInfo("Saved config/core.json" + backupNote + ". " + reloadNote);
+      setInfo(
+        payload.note_reload ||
+          "Saved. Core hot-reloads on next cycle — no process restart needed.",
+      );
       await load();
-    } catch (exc) {
-      setError(errorMessage(exc));
+    } catch (err) {
+      setError(errorMessage(err));
     } finally {
       setSaving(false);
     }
   };
 
-  const updateSeriesDetector = (
-    sid: string,
-    path: "high_pct" | "low_pct" | "z_threshold" | "enabled",
-    value: number | boolean,
-  ) => {
-    setSeriesDraft((prev) => {
-      const row = { ...(prev[sid] || { enabled: true }) };
-      const detectors = { ...((row.detectors as JsonMap) || {}) };
-      if (path === "enabled") {
-        row.enabled = value as boolean;
-      } else if (path === "z_threshold") {
-        detectors.l2_robust_z = {
-          ...((detectors.l2_robust_z as JsonMap) || { enabled: true }),
-          z_threshold: value as number,
-        };
-        row.detectors = detectors;
-      } else {
-        detectors.l1_pct = {
-          ...((detectors.l1_pct as JsonMap) || { enabled: true }),
-          [path]: value as number,
-        };
-        row.detectors = detectors;
-      }
-      return { ...prev, [sid]: row };
-    });
-  };
-
-  const updateSeriesPolicy = (
-    sid: string,
-    field: "warn_after_hits" | "critical_after_hits" | "resolve_after_ok_hits",
-    value: number,
-  ) => {
-    setSeriesDraft((prev) => {
-      const row = { ...(prev[sid] || { enabled: true }) };
-      const ap = { ...((row.alert_policy as JsonMap) || {}) };
-      ap[field] = value;
-      row.alert_policy = ap;
-      return { ...prev, [sid]: row };
-    });
-  };
-
-  const updateDetectorEnabled = (
-    sid: string,
-    detector: "l3_quantile" | "l4_iqr",
-    enabled: boolean,
-  ) => {
-    setSeriesDraft((prev) => {
-      const row = { ...(prev[sid] || { enabled: true }) };
-      const detectors = { ...((row.detectors as JsonMap) || {}) };
-      const d = { ...((detectors[detector] as JsonMap) || {}) };
-      d.enabled = enabled;
-      detectors[detector] = d;
-      row.detectors = detectors;
-      return { ...prev, [sid]: row };
-    });
-  };
-
-  const updateOverridePct = (
-
-    sid: string,
-    field: "high_pct" | "low_pct" | "critical_pct",
-    value: number,
-  ) => {
-    setOverridesDraft((prev) => {
-      const row = { ...(prev[sid] || {}) };
-      row.point_change = { ...((row.point_change as JsonMap) || {}), [field]: value };
-      return { ...prev, [sid]: row };
-    });
-  };
+  const tabs: Array<{ id: TabId; label: string; icon: JSX.Element }> = [
+    { id: "ops", label: "Ops live", icon: <Activity size={14} /> },
+    { id: "baseline", label: "Baseline", icon: <Shield size={14} /> },
+    { id: "series", label: "Per series", icon: <SlidersHorizontal size={14} /> },
+    { id: "advanced", label: "Hard / Drift / MW", icon: <Settings2 size={14} /> },
+    { id: "feedback", label: "Feedback", icon: <MessageSquare size={14} /> },
+    { id: "notify", label: "Webhook", icon: <Bell size={14} /> },
+  ];
 
   return (
     <section className="core-config-page">
-      <header className="cc-hero">
+      <header className="cc-header">
         <div>
-          <div className="cc-kicker">
-            <Settings2 size={16} /> CORE CONFIGURATION
-          </div>
-          <h2>Alert & detection thresholds</h2>
+          <h2>
+            <Settings2 size={18} /> Core detection configuration
+          </h2>
           <p>
-            Edit <code>config/core.json</code> — ops spike/missing and multi-panel baseline L1/L2/L3.
-            Save writes a disk backup. Running Core hot-reloads thresholds automatically within one poll cycle — no restart needed.
+            All engines (Ops, Baseline, Hard, Drift, Multi-window, Feedback, Webhook) are editable here.
+            Changes write to <code>config/core.json</code> and hot-reload in the Core loop.
           </p>
         </div>
-        <div className="cc-hero-actions">
+        <div className="cc-actions">
           <button type="button" className="cc-btn ghost" onClick={() => void load()} disabled={loading || saving}>
-            <RefreshCw size={15} /> Reload
+            <RefreshCw size={14} /> Reload
           </button>
           <button type="button" className="cc-btn primary" onClick={() => void save()} disabled={loading || saving}>
-            <Save size={15} /> {saving ? "Saving…" : "Save config"}
+            <Save size={14} /> {saving ? "Saving…" : "Save all tabs"}
           </button>
         </div>
       </header>
 
       {error && (
-        <div className="cc-banner is-error">
-          <AlertTriangle size={16} /> {error}
+        <div className="cc-banner error">
+          <AlertTriangle size={14} /> {error}
         </div>
       )}
       {info && (
-        <div className="cc-banner is-ok">
-          <CheckCircle2 size={16} /> {info}
+        <div className="cc-banner ok">
+          <CheckCircle2 size={14} /> {info}
         </div>
       )}
 
-      <div className="cc-meta">
-        <span>File: {data?.path || "config/core.json"}</span>
-        <span>Version: {data?.version || "—"}</span>
-        <span>Series: {Object.keys(seriesDraft || {}).length}</span>
-        <span>Panel map: {Object.keys(data?.baseline?.panel_map || {}).length}</span>
-      </div>
+      <nav className="cc-tabs" aria-label="Config sections">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            className={tab === t.id ? "active" : ""}
+            onClick={() => setTab(t.id)}
+          >
+            {t.icon} {t.label}
+          </button>
+        ))}
+      </nav>
 
-      <div className="cc-tabs">
-        <button type="button" className={tab === "ops" ? "active" : ""} onClick={() => setTab("ops")}>
-          <SlidersHorizontal size={14} /> Ops monitor
-        </button>
-        <button type="button" className={tab === "baseline" ? "active" : ""} onClick={() => setTab("baseline")}>
-          <Shield size={14} /> Baseline defaults
-        </button>
-        <button type="button" className={tab === "series" ? "active" : ""} onClick={() => setTab("series")}>
-          Per-series
-        </button>
-      </div>
+      {loading && <p className="cc-muted">Loading configuration…</p>}
 
-      {loading && !data ? (
-        <div className="cc-empty">Loading core configuration…</div>
-      ) : tab === "ops" ? (
-        <div className="cc-grid">
-          <article className="cc-card">
-            <h3>Global ops</h3>
-            <label className="cc-check">
+      {!loading && tab === "ops" && (
+        <div className="cc-panel">
+          <h3>Operational (point-to-point) thresholds</h3>
+          <div className="cc-grid">
+            <label>
+              <span>Enabled</span>
               <input type="checkbox" checked={opsEnabled} onChange={(e) => setOpsEnabled(e.target.checked)} />
-              Ops monitor enabled
             </label>
-            <label className="cc-field">
-              <span>Expected source lag (seconds)</span>
+            <label>
+              <span>Expected lag (s)</span>
               <input type="number" value={expectedLag} onChange={(e) => setExpectedLag(Number(e.target.value))} />
             </label>
-            <p className="cc-hint">Subtracted from raw age before missed-slot counting (Grafana lag budget).</p>
-          </article>
-          <article className="cc-card">
-            <h3>Point-change (spike)</h3>
-            <div className="cc-row2">
-              <label className="cc-field">
-                <span>High % (+)</span>
-                <input type="number" value={pcHigh} onChange={(e) => setPcHigh(Number(e.target.value))} />
-              </label>
-              <label className="cc-field">
-                <span>Low % (−)</span>
-                <input type="number" value={pcLow} onChange={(e) => setPcLow(Number(e.target.value))} />
-              </label>
-              <label className="cc-field">
-                <span>Critical magnitude %</span>
-                <input type="number" value={pcCrit} onChange={(e) => setPcCrit(Number(e.target.value))} />
-              </label>
-              <label className="cc-field">
-                <span>Warn after hits</span>
-                <input type="number" value={pcWarnHits} onChange={(e) => setPcWarnHits(Number(e.target.value))} />
-              </label>
-              <label className="cc-field">
-                <span>Critical after hits</span>
-                <input type="number" value={pcCritHits} onChange={(e) => setPcCritHits(Number(e.target.value))} />
-              </label>
-              <label className="cc-field">
-                <span>Resolve after OK hits</span>
-                <input type="number" value={pcResolveOk} onChange={(e) => setPcResolveOk(Number(e.target.value))} />
-              </label>
-            </div>
-          </article>
-          <article className="cc-card">
-            <h3>Missing data</h3>
-            <div className="cc-row2">
-              <label className="cc-field">
-                <span>Warn after missed slots</span>
-                <input type="number" value={missWarn} onChange={(e) => setMissWarn(Number(e.target.value))} />
-              </label>
-              <label className="cc-field">
-                <span>Critical after missed slots</span>
-                <input type="number" value={missCrit} onChange={(e) => setMissCrit(Number(e.target.value))} />
-              </label>
-            </div>
-          </article>
-        </div>
-      ) : tab === "baseline" ? (
-        <div className="cc-grid">
-          <article className="cc-card">
-            <h3>Baseline detection</h3>
-            <label className="cc-check">
-              <input
-                type="checkbox"
-                checked={blDetectEnabled}
-                onChange={(e) => setBlDetectEnabled(e.target.checked)}
-              />
-              baseline_detect.enabled
+            <label>
+              <span>Ops high %</span>
+              <input type="number" value={pcHigh} onChange={(e) => setPcHigh(Number(e.target.value))} />
             </label>
-            <p className="cc-hint">
-              {data?.baseline_detect?.note ||
-                "L1/L2/L3 for series with enabled flag and a loaded baseline file."}
-            </p>
-          </article>
-          <article className="cc-card">
-            <h3>Default detectors</h3>
-            <div className="cc-row2">
-              <label className="cc-field">
-                <span>L1 high %</span>
-                <input type="number" value={defHigh} onChange={(e) => setDefHigh(Number(e.target.value))} />
-              </label>
-              <label className="cc-field">
-                <span>L1 low %</span>
-                <input type="number" value={defLow} onChange={(e) => setDefLow(Number(e.target.value))} />
-              </label>
-              <label className="cc-field">
-                <span>L2 z threshold</span>
-                <input type="number" step="0.1" value={defZ} onChange={(e) => setDefZ(Number(e.target.value))} />
-              </label>
-              <label className="cc-field">
-                <span>Min methods agree</span>
-                <input type="number" value={minAgree} onChange={(e) => setMinAgree(Number(e.target.value))} />
-              </label>
-              <p className="cc-hint">Per-series baseline warn/critical/resolve hits are edited in the Per-series tab. L3 uses p10–p90; L4 IQR is optional.</p>
-            </div>
-          </article>
-          <article className="cc-card wide">
-            <h3>Baseline panel map</h3>
-            <div className="cc-map-table">
-              <div className="cc-map-head">
-                <span>Series ID</span>
-                <span>Folder under data/baseline/</span>
-              </div>
-              {Object.entries(data?.baseline?.panel_map || {}).map(([sid, folder]) => (
-                <div key={sid} className="cc-map-row">
-                  <code>{sid}</code>
-                  <span>{folder}</span>
-                </div>
-              ))}
-            </div>
-          </article>
+            <label>
+              <span>Ops low %</span>
+              <input type="number" value={pcLow} onChange={(e) => setPcLow(Number(e.target.value))} />
+            </label>
+            <label>
+              <span>Ops critical %</span>
+              <input type="number" value={pcCrit} onChange={(e) => setPcCrit(Number(e.target.value))} />
+            </label>
+            <label>
+              <span>Warn after hits</span>
+              <input type="number" value={pcWarnHits} onChange={(e) => setPcWarnHits(Number(e.target.value))} />
+            </label>
+            <label>
+              <span>Critical after hits</span>
+              <input type="number" value={pcCritHits} onChange={(e) => setPcCritHits(Number(e.target.value))} />
+            </label>
+            <label>
+              <span>Resolve after OK hits</span>
+              <input type="number" value={pcResolveOk} onChange={(e) => setPcResolveOk(Number(e.target.value))} />
+            </label>
+            <label>
+              <span>Missing warn slots</span>
+              <input type="number" value={missWarn} onChange={(e) => setMissWarn(Number(e.target.value))} />
+            </label>
+            <label>
+              <span>Missing critical slots</span>
+              <input type="number" value={missCrit} onChange={(e) => setMissCrit(Number(e.target.value))} />
+            </label>
+          </div>
         </div>
-      ) : (
-        <div>
-          <div className="cc-series-toolbar">
+      )}
+
+      {!loading && tab === "baseline" && (
+        <div className="cc-panel">
+          <h3>Baseline detectors (defaults)</h3>
+          <div className="cc-grid">
+            <label>
+              <span>Baseline detect enabled</span>
+              <input type="checkbox" checked={blDetectEnabled} onChange={(e) => setBlDetectEnabled(e.target.checked)} />
+            </label>
+            <label>
+              <span>L1 high %</span>
+              <input type="number" value={defHigh} onChange={(e) => setDefHigh(Number(e.target.value))} />
+            </label>
+            <label>
+              <span>L1 low %</span>
+              <input type="number" value={defLow} onChange={(e) => setDefLow(Number(e.target.value))} />
+            </label>
+            <label>
+              <span>L2 z threshold</span>
+              <input type="number" step="0.1" value={defZ} onChange={(e) => setDefZ(Number(e.target.value))} />
+            </label>
+            <label>
+              <span>Min methods agree</span>
+              <input type="number" value={minAgree} onChange={(e) => setMinAgree(Number(e.target.value))} />
+            </label>
+          </div>
+        </div>
+      )}
+
+      {!loading && tab === "series" && (
+        <div className="cc-panel">
+          <div className="cc-toolbar">
+            <h3>Per-series Ops overrides</h3>
             <input
-              type="search"
+              className="cc-filter"
               placeholder="Filter series…"
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
             />
-            <span>{filteredIds.length} series</span>
           </div>
-          <div className="cc-series-table-wrap">
-            <table className="cc-series-table">
+          <div className="table-wrap">
+            <table className="data-table">
               <thead>
                 <tr>
                   <th>Series</th>
-                  <th>BL on</th>
-                  <th>L1 high%</th>
-                  <th>L1 low%</th>
-                  <th>z≥</th>
-                  <th>L3</th>
-                  <th>L4</th>
-                  <th>BL warn hits</th>
-                  <th>BL crit hits</th>
-                  <th>BL resolve</th>
-                  <th>Ops high%</th>
-                  <th>Ops low%</th>
-                  <th>Ops crit%</th>
-                  <th>Ops warn hits</th>
-                  <th>Ops crit hits</th>
-                  <th>Folder</th>
+                  <th>High%</th>
+                  <th>Low%</th>
+                  <th>Crit%</th>
+                  <th>Warn hits</th>
+                  <th>Crit hits</th>
+                  <th>Panel map</th>
                 </tr>
               </thead>
               <tbody>
-                {filteredIds.map((sid) => {
-                  const row = seriesDraft[sid] || {};
-                  const det = (row.detectors as JsonMap) || {};
-                  const l1 = (det.l1_pct as JsonMap) || {};
-                  const l2 = (det.l2_robust_z as JsonMap) || {};
-                  const opc = ((overridesDraft[sid] || {}).point_change as JsonMap) || {};
+                {seriesIds.map((sid) => {
+                  const row = overridesDraft[sid] || {};
+                  const opc = (row.point_change as JsonMap) || {};
                   return (
                     <tr key={sid}>
                       <td>
                         <code>{sid}</code>
-                      </td>
-                      <td>
-                        <input
-                          type="checkbox"
-                          checked={bool(row.enabled, true)}
-                          onChange={(e) => updateSeriesDetector(sid, "enabled", e.target.checked)}
-                        />
-                      </td>
-                      <td>
-                        <input
-                          type="number"
-                          value={num(l1.high_pct, defHigh)}
-                          onChange={(e) => updateSeriesDetector(sid, "high_pct", Number(e.target.value))}
-                        />
-                      </td>
-                      <td>
-                        <input
-                          type="number"
-                          value={num(l1.low_pct, defLow)}
-                          onChange={(e) => updateSeriesDetector(sid, "low_pct", Number(e.target.value))}
-                        />
-                      </td>
-                      <td>
-                        <input
-                          type="number"
-                          step="0.1"
-                          value={num(l2.z_threshold, defZ)}
-                          onChange={(e) => updateSeriesDetector(sid, "z_threshold", Number(e.target.value))}
-                        />
-                      </td>
-                      <td>
-                        <input
-                          type="checkbox"
-                          checked={bool((det.l3_quantile as JsonMap | undefined)?.enabled, true)}
-                          onChange={(e) => updateDetectorEnabled(sid, "l3_quantile", e.target.checked)}
-                          title="L3 quantile band"
-                        />
-                      </td>
-                      <td>
-                        <input
-                          type="checkbox"
-                          checked={bool((det.l4_iqr as JsonMap | undefined)?.enabled, false)}
-                          onChange={(e) => updateDetectorEnabled(sid, "l4_iqr", e.target.checked)}
-                          title="L4 IQR fence"
-                        />
-                      </td>
-                      <td>
-                        <input
-                          type="number"
-                          value={num(((row.alert_policy as JsonMap | undefined)?.warn_after_hits), 1)}
-                          onChange={(e) => updateSeriesPolicy(sid, "warn_after_hits", Number(e.target.value))}
-                        />
-                      </td>
-                      <td>
-                        <input
-                          type="number"
-                          value={num(((row.alert_policy as JsonMap | undefined)?.critical_after_hits), 2)}
-                          onChange={(e) => updateSeriesPolicy(sid, "critical_after_hits", Number(e.target.value))}
-                        />
-                      </td>
-                      <td>
-                        <input
-                          type="number"
-                          value={num(((row.alert_policy as JsonMap | undefined)?.resolve_after_ok_hits), 2)}
-                          onChange={(e) => updateSeriesPolicy(sid, "resolve_after_ok_hits", Number(e.target.value))}
-                        />
                       </td>
                       <td>
                         <input
@@ -584,37 +580,18 @@ export default function CoreConfigPage() {
                         <input
                           type="number"
                           value={num(opc.warn_after_hits, pcWarnHits)}
-                          onChange={(e) => {
-                            const v = Number(e.target.value);
-                            setOverridesDraft((prev) => {
-                              const row2 = { ...(prev[sid] || {}) };
-                              const pc = { ...((row2.point_change as JsonMap) || {}) };
-                              pc.warn_after_hits = v;
-                              row2.point_change = pc;
-                              return { ...prev, [sid]: row2 };
-                            });
-                          }}
+                          onChange={(e) => updateOverridePct(sid, "warn_after_hits", Number(e.target.value))}
                         />
                       </td>
                       <td>
                         <input
                           type="number"
                           value={num(opc.critical_after_hits, pcCritHits)}
-                          onChange={(e) => {
-                            const v = Number(e.target.value);
-                            setOverridesDraft((prev) => {
-                              const row2 = { ...(prev[sid] || {}) };
-                              const pc = { ...((row2.point_change as JsonMap) || {}) };
-                              pc.critical_after_hits = v;
-                              row2.point_change = pc;
-                              return { ...prev, [sid]: row2 };
-                            });
-                          }}
+                          onChange={(e) => updateOverridePct(sid, "critical_after_hits", Number(e.target.value))}
                         />
                       </td>
                       <td className="muted">{data?.baseline?.panel_map?.[sid] || "—"}</td>
                     </tr>
-
                   );
                 })}
               </tbody>
@@ -623,9 +600,272 @@ export default function CoreConfigPage() {
         </div>
       )}
 
+      {!loading && tab === "advanced" && (
+        <div className="cc-panel">
+          <h3>Hard rules</h3>
+          <div className="cc-grid">
+            <label>
+              <span>Hard rules enabled</span>
+              <input type="checkbox" checked={hardEnabled} onChange={(e) => setHardEnabled(e.target.checked)} />
+            </label>
+            <label>
+              <span>ZERO rule</span>
+              <input type="checkbox" checked={hardZeroEnabled} onChange={(e) => setHardZeroEnabled(e.target.checked)} />
+            </label>
+            <label>
+              <span>ZERO relative to median</span>
+              <input type="number" step="0.001" value={hardZeroRel} onChange={(e) => setHardZeroRel(Number(e.target.value))} />
+            </label>
+            <label>
+              <span>CLIP rule</span>
+              <input type="checkbox" checked={hardClipEnabled} onChange={(e) => setHardClipEnabled(e.target.checked)} />
+            </label>
+            <label>
+              <span>CLIP max × median/max</span>
+              <input type="number" step="0.1" value={hardClipMult} onChange={(e) => setHardClipMult(Number(e.target.value))} />
+            </label>
+          </div>
+
+          <h3>Drift (slow trend)</h3>
+          <div className="cc-grid">
+            <label>
+              <span>Enabled</span>
+              <input type="checkbox" checked={driftEnabled} onChange={(e) => setDriftEnabled(e.target.checked)} />
+            </label>
+            <label>
+              <span>Method</span>
+              <select value={driftMethod} onChange={(e) => setDriftMethod(e.target.value)}>
+                <option value="ewma">ewma</option>
+                <option value="cusum">cusum</option>
+                <option value="both">both</option>
+              </select>
+            </label>
+            <label>
+              <span>Alpha</span>
+              <input type="number" step="0.05" value={driftAlpha} onChange={(e) => setDriftAlpha(Number(e.target.value))} />
+            </label>
+            <label>
+              <span>Z threshold</span>
+              <input type="number" step="0.1" value={driftZ} onChange={(e) => setDriftZ(Number(e.target.value))} />
+            </label>
+            <label>
+              <span>Warn after hits</span>
+              <input type="number" value={driftWarnHits} onChange={(e) => setDriftWarnHits(Number(e.target.value))} />
+            </label>
+            <label>
+              <span>Critical after hits</span>
+              <input type="number" value={driftCritHits} onChange={(e) => setDriftCritHits(Number(e.target.value))} />
+            </label>
+          </div>
+
+          <h3>Multi-window (critical confirmation)</h3>
+          <div className="cc-grid">
+            <label>
+              <span>Enabled</span>
+              <input type="checkbox" checked={mwEnabled} onChange={(e) => setMwEnabled(e.target.checked)} />
+            </label>
+            <label>
+              <span>Short slots</span>
+              <input type="number" value={mwShort} onChange={(e) => setMwShort(Number(e.target.value))} />
+            </label>
+            <label>
+              <span>Long slots</span>
+              <input type="number" value={mwLong} onChange={(e) => setMwLong(Number(e.target.value))} />
+            </label>
+            <label>
+              <span>Min short breaches</span>
+              <input type="number" value={mwMinShort} onChange={(e) => setMwMinShort(Number(e.target.value))} />
+            </label>
+            <label>
+              <span>Min long breaches</span>
+              <input type="number" value={mwMinLong} onChange={(e) => setMwMinLong(Number(e.target.value))} />
+            </label>
+          </div>
+        </div>
+      )}
+
+      {!loading && tab === "feedback" && (
+        <div className="cc-panel">
+          <h3>Feedback store</h3>
+          <div className="cc-grid">
+            <label>
+              <span>Enabled</span>
+              <input type="checkbox" checked={fbEnabled} onChange={(e) => setFbEnabled(e.target.checked)} />
+            </label>
+            <label>
+              <span>Require note for FP</span>
+              <input type="checkbox" checked={fbRequireNote} onChange={(e) => setFbRequireNote(e.target.checked)} />
+            </label>
+          </div>
+
+          <h3>Auto-tune from feedback rates</h3>
+          <div className="cc-grid">
+            <label>
+              <span>Tune enabled</span>
+              <input type="checkbox" checked={tuneEnabled} onChange={(e) => setTuneEnabled(e.target.checked)} />
+            </label>
+            <label>
+              <span>Min labels / series</span>
+              <input type="number" value={tuneMinLabels} onChange={(e) => setTuneMinLabels(Number(e.target.value))} />
+            </label>
+            <label>
+              <span>FP rate to widen</span>
+              <input type="number" step="0.05" value={tuneFpWiden} onChange={(e) => setTuneFpWiden(Number(e.target.value))} />
+            </label>
+            <label>
+              <span>Widen factor</span>
+              <input type="number" step="0.05" value={tuneWidenFactor} onChange={(e) => setTuneWidenFactor(Number(e.target.value))} />
+            </label>
+          </div>
+          <p className="cc-muted">
+            CLI: <code>run_core.py tune-feedback --dry-run</code> then <code>--write</code>. Web save only updates tune
+            parameters — it does not apply threshold changes automatically.
+          </p>
+
+          <h3>Live feedback stats</h3>
+          {fbStats?.stats ? (
+            <div className="cc-stats">
+              <div className="cc-stat">
+                <strong>{fbStats.stats.total ?? 0}</strong>
+                <span>Total labels</span>
+              </div>
+              <div className="cc-stat">
+                <strong>
+                  {fbStats.stats.precision_tp_fp != null
+                    ? `${(Number(fbStats.stats.precision_tp_fp) * 100).toFixed(1)}%`
+                    : "—"}
+                </strong>
+                <span>Precision TP/(TP+FP)</span>
+              </div>
+              {Object.entries(fbStats.stats.by_label || {}).map(([k, v]) => (
+                <div className="cc-stat" key={k}>
+                  <strong>{v}</strong>
+                  <span>{k}</span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="cc-muted">No feedback stats yet — label alerts from Core monitor (TP/FP/Exp).</p>
+          )}
+
+          {fbStats?.tune && !fbStats.tune.error && (
+            <>
+              <h3>
+                Suggested tune plan{" "}
+                <span className="cc-muted">
+                  ({fbStats.tune.change_count ?? 0} changes / {fbStats.tune.skip_count ?? 0} skipped)
+                </span>
+              </h3>
+              <div className="table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Series</th>
+                      <th>Action</th>
+                      <th>FP rate</th>
+                      <th>Samples</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(fbStats.tune.changes || []).length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="table-empty">
+                          No series ready for tune (need more labels).
+                        </td>
+                      </tr>
+                    ) : (
+                      (fbStats.tune.changes || []).map((ch) => (
+                        <tr key={String(ch.series_id)}>
+                          <td>
+                            <code>{String(ch.series_id)}</code>
+                          </td>
+                          <td>{String(ch.action)}</td>
+                          <td>{String(ch.fp_rate)}</td>
+                          <td>{String(ch.samples)}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+
+          {Array.isArray(fbStats?.recent) && fbStats!.recent!.length > 0 && (
+            <>
+              <h3>Recent feedback</h3>
+              <div className="table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>When</th>
+                      <th>Series</th>
+                      <th>Label</th>
+                      <th>Note</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {fbStats!.recent!.slice(0, 20).map((r, i) => (
+                      <tr key={i}>
+                        <td>{String(r.created_at_utc || "")}</td>
+                        <td>
+                          <code>{String(r.series_id || "")}</code>
+                        </td>
+                        <td>{String(r.label || "")}</td>
+                        <td>{String(r.note || "")}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {!loading && tab === "notify" && (
+        <div className="cc-panel">
+          <h3>Webhook notifications</h3>
+          <p className="cc-muted">
+            When an alert is opened/updated at or above min severity, Core POSTs JSON to the URL (best-effort; never
+            blocks detection).
+          </p>
+          <div className="cc-grid">
+            <label>
+              <span>Enabled</span>
+              <input type="checkbox" checked={whEnabled} onChange={(e) => setWhEnabled(e.target.checked)} />
+            </label>
+            <label className="cc-wide">
+              <span>URL</span>
+              <input type="text" value={whUrl} onChange={(e) => setWhUrl(e.target.value)} placeholder="https://…" />
+            </label>
+            <label>
+              <span>Min severity</span>
+              <select value={whMinSev} onChange={(e) => setWhMinSev(e.target.value)}>
+                <option value="critical">critical</option>
+                <option value="warning">warning</option>
+                <option value="info">info</option>
+              </select>
+            </label>
+            <label>
+              <span>Timeout (s)</span>
+              <input type="number" value={whTimeout} onChange={(e) => setWhTimeout(Number(e.target.value))} />
+            </label>
+            <label>
+              <span>Include detail JSON</span>
+              <input
+                type="checkbox"
+                checked={whIncludeDetail}
+                onChange={(e) => setWhIncludeDetail(e.target.checked)}
+              />
+            </label>
+          </div>
+        </div>
+      )}
+
       <footer className="cc-foot">
         <AlertTriangle size={14} />
-        Saving updates disk. If Core loop is running, thresholds apply automatically on the next cycle (hot-reload).
+        Saving updates disk for every tab at once. Running Core loop picks up thresholds on the next poll (hot-reload).
       </footer>
     </section>
   );

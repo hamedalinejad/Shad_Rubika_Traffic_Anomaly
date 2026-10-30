@@ -581,6 +581,7 @@ def apply_ops_actions(
     actions: list[dict[str, Any]],
     *,
     state_updates: dict[str, dict[str, Any]] | None = None,
+    core_cfg: dict[str, Any] | None = None,
 ) -> dict[str, int]:
     """Apply alert transitions and optional monitor state updates.
 
@@ -614,4 +615,18 @@ def apply_ops_actions(
                 counts["opened"] += 1
             else:
                 counts["updated"] += 1
+            if core_cfg is not None:
+                try:
+                    from core.notify import notify_alert_event
+                    notify_alert_event(
+                        core_cfg,
+                        event="opened" if result == "opened" else "updated",
+                        series_id=series_id,
+                        direction=direction,
+                        severity=str(act.get("severity") or "warning"),
+                        title=str(act.get("title") or ""),
+                        detail=act.get("detail") if isinstance(act.get("detail"), dict) else None,
+                    )
+                except Exception:
+                    pass
     return counts

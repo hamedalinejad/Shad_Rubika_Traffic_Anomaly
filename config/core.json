@@ -1762,5 +1762,17 @@
     "max_critical_pct": 300.0,
     "also_bump_warn_hits_on_widen": true,
     "report_path": "data/reports/core/feedback_tune_report.json"
+  },
+  "notify": {
+    "webhook": {
+      "enabled": false,
+      "url": "",
+      "method": "POST",
+      "timeout_seconds": 5,
+      "min_severity": "critical",
+      "include_detail": true,
+      "headers": {},
+      "description": "Phase 13 — POST JSON to URL when alert severity >= min_severity"
+    }
   }
 }

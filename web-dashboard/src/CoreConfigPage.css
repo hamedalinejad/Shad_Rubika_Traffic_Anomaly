@@ -39,3 +39,67 @@
 .cc-series-table .muted { color:#94a3b8; }
 .cc-empty { padding:24px; color:#94a3b8; font-size:13px; }
 .cc-foot { display:flex; align-items:center; gap:8px; font-size:12px; color:#64748b; padding:8px 2px 4px; }
+
+
+.cc-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin: 0.75rem 0 1.25rem;
+}
+.cc-stat {
+  min-width: 7rem;
+  padding: 0.65rem 0.85rem;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+.cc-stat strong {
+  display: block;
+  font-size: 1.15rem;
+  color: #0f172a;
+}
+.cc-stat span {
+  font-size: 0.75rem;
+  color: #64748b;
+}
+.cc-grid label.cc-wide {
+  grid-column: 1 / -1;
+}
+.cc-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  margin-bottom: 0.75rem;
+}
+.cc-filter {
+  min-width: 14rem;
+  padding: 0.4rem 0.6rem;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+}
+.cc-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin: 0.75rem 0 1rem;
+}
+.cc-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  border: 1px solid #e2e8f0;
+  background: #fff;
+  border-radius: 999px;
+  padding: 0.35rem 0.75rem;
+  font-size: 0.8rem;
+  cursor: pointer;
+  color: #334155;
+}
+.cc-tabs button.active {
+  background: #0f172a;
+  color: #fff;
+  border-color: #0f172a;
+}
+.cc-muted { color: #64748b; font-size: 0.85rem; }

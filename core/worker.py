@@ -217,6 +217,7 @@ class CoreWorker:
                         self.alerts,
                         actions,
                         state_updates={sid: self.ops.state_payload(sid)},
+                        core_cfg=self.cfg,
                     )
                 except Exception:
                     self.ops.restore(sid, state_before)
@@ -236,7 +237,7 @@ class CoreWorker:
                         context=meta,
                     )
                     if hard_actions:
-                        hc = apply_ops_actions(self.alerts, hard_actions)
+                        hc = apply_ops_actions(self.alerts, hard_actions, core_cfg=self.cfg)
                         stats["ops_actions"] += sum(hc.values())
                         stats["hard_actions"] = stats.get("hard_actions", 0) + sum(hc.values())
                 except Exception as exc:
@@ -257,7 +258,7 @@ class CoreWorker:
                     )
                     if drift_actions:
                         drift_actions = self.multi_window.filter_actions(drift_actions)
-                        dc = apply_ops_actions(self.alerts, drift_actions)
+                        dc = apply_ops_actions(self.alerts, drift_actions, core_cfg=self.cfg)
                         stats["drift_actions"] = stats.get("drift_actions", 0) + sum(dc.values())
                 except Exception as exc:
                     stats["drift_errors"] = stats.get("drift_errors", 0) + 1
@@ -317,6 +318,7 @@ class CoreWorker:
                     self.alerts,
                     actions,
                     state_updates={sid: self.ops.state_payload(sid)},
+                    core_cfg=self.cfg,
                 )
                 stats["ops_actions"] += sum(counts.values())
                 stats["silence_checks"] += 1

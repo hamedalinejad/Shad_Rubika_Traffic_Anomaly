@@ -268,6 +268,10 @@ def read_core_config_api() -> dict:
     series = cfg.get("series") if isinstance(cfg.get("series"), dict) else {}
     baseline = cfg.get("baseline") if isinstance(cfg.get("baseline"), dict) else {}
     series_overrides = ops.get("series_overrides") if isinstance(ops.get("series_overrides"), dict) else {}
+    def _sec(name: str) -> dict:
+        v = cfg.get(name)
+        return v if isinstance(v, dict) else {}
+
     return {
         "ok": True,
         "path": "config/core.json",
@@ -294,6 +298,16 @@ def read_core_config_api() -> dict:
         },
         "worker": cfg.get("worker") or {},
         "time": cfg.get("time") or {},
+        "hard_rules": _sec("hard_rules"),
+        "drift": _sec("drift"),
+        "multi_window": _sec("multi_window"),
+        "feedback": _sec("feedback"),
+        "feedback_tune": _sec("feedback_tune"),
+        "shadow_mode": _sec("shadow_mode"),
+        "shadow_store": _sec("shadow_store"),
+        "series_profiles": _sec("series_profiles"),
+        "regression": _sec("regression"),
+        "notify": _sec("notify"),
         "document": cfg,
         "generated_at_utc": utc_now(),
         "note_reload": "Core hot-reloads config/core.json automatically on the next poll cycle.",
@@ -349,6 +363,14 @@ def save_core_config_api(payload: dict) -> dict:
             new_cfg["series"] = payload["series"]
         if "baseline_detect" in payload and isinstance(payload["baseline_detect"], dict):
             new_cfg["baseline_detect"] = payload["baseline_detect"]
+        for key in (
+            "hard_rules", "drift", "multi_window", "feedback", "feedback_tune",
+            "shadow_mode", "shadow_store", "series_profiles", "regression", "notify",
+        ):
+            if key in payload and isinstance(payload.get(key), dict):
+                # deep-ish merge: replace section (UI sends full section)
+                new_cfg[key] = payload[key]
+
         if "baseline" in payload and isinstance(payload["baseline"], dict):
             bl = dict(new_cfg.get("baseline") or {})
             for key in ("root", "path", "csv_fallback", "auto_discover", "panel_map", "note"):
@@ -2189,6 +2211,39 @@ def list_core_feedback(limit: int = 50, series_id: str | None = None) -> dict:
     return {"ok": True, "feedback": rows, "count": len(rows), "stats": stats}
 
 
+
+
+def feedback_stats_api() -> dict:
+    import sys
+    if str(PROJECT_ROOT) not in sys.path:
+        sys.path.insert(0, str(PROJECT_ROOT))
+    try:
+        from core.config import load_core_config
+        from core.feedback import open_feedback_store
+        from core.feedback_tune import build_tune_plan
+    except Exception as exc:
+        raise DashboardError(f"Feedback modules unavailable: {type(exc).__name__}: {exc}") from exc
+    cfg = load_core_config()
+    store = open_feedback_store(cfg)
+    stats = store.stats()
+    recent = store.list_recent(40)
+    try:
+        plan = build_tune_plan(cfg)
+        tune = {
+            "change_count": plan.get("change_count"),
+            "skip_count": plan.get("skip_count"),
+            "changes": (plan.get("changes") or [])[:30],
+        }
+    except Exception as exc:
+        tune = {"error": f"{type(exc).__name__}: {exc}"}
+    return {
+        "ok": True,
+        "stats": stats,
+        "recent": recent,
+        "tune": tune,
+        "generated_at_utc": utc_now(),
+    }
+
 class DashboardHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(DIST_DIR), **kwargs)
@@ -2229,6 +2284,15 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             except Exception as exc:
                 self.send_json(500, {"ok": False, "error": f"Save failed: {type(exc).__name__}: {exc}"})
             return
+        if path == "/api/core/feedback-stats":
+            try:
+                self.send_json(200, feedback_stats_api())
+            except DashboardError as exc:
+                self.send_json(503, {"error": str(exc)})
+            except Exception as exc:
+                self.send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
+            return
+
         if path == "/api/core/feedback":
             try:
                 length = int(self.headers.get("Content-Length") or "0")
@@ -2414,7 +2478,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 404,
                 {
                     "error": f"Unknown API endpoint: {path}",
-                    "available": ["/api/health", "/api/events", "/api/points", "/api/shad-rubika/dashboard", "/api/collector/status", "/api/core/detections", "/api/core/alerts", "/api/core/monitor-status", "/api/core/alert-history", "/api/core/config", "/api/core/feedback"],
+                    "available": ["/api/health", "/api/events", "/api/points", "/api/shad-rubika/dashboard", "/api/collector/status", "/api/core/detections", "/api/core/alerts", "/api/core/monitor-status", "/api/core/alert-history", "/api/core/config", "/api/core/feedback", "/api/core/feedback-stats"],
                 },
             )
             return
