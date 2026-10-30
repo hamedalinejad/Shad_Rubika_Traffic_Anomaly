@@ -56,14 +56,18 @@ def _severity_rank(sev: str) -> int:
 
 
 def _sort_alerts(rows: list[dict]) -> list[dict]:
-    return sorted(
-        rows,
-        key=lambda r: (
-            _severity_rank(str(r.get("severity") or "")),
-            str(r.get("direction") or ""),
-            str(r.get("series_id") or ""),
-        ),
-    )
+    try:
+        from core.rules.priority import sort_open_alerts
+        return sort_open_alerts(rows)
+    except Exception:
+        return sorted(
+            rows,
+            key=lambda r: (
+                _severity_rank(str(r.get("severity") or "")),
+                str(r.get("direction") or ""),
+                str(r.get("series_id") or ""),
+            ),
+        )
 
 
 def _fingerprint_open(rows: list[dict]) -> tuple:

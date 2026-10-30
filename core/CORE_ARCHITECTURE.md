@@ -48,8 +48,8 @@ run_core.py loop
 | 0 Taxonomy | done | `core/taxonomy.py`, `constants.py` |
 | 1 Profiles + suggested thresholds | done | `core/profiles/`, `run_core.py profiles` |
 | 2 Hard rules (zero/clip) | done | `core/rules/hard.py` |
-| 3 Drift EWMA/CUSUM | planned | `config.drift` (disabled) |
-| 4 Multi-window critical | planned | `config.multi_window` (disabled) |
+| 3 Drift EWMA/CUSUM | done | `core/rules/drift.py`, `config.drift` |
+| 4 Multi-window critical | done | `core/rules/multi_window.py`, `config.multi_window` |
 | 5 Consensus / priority | planned | |
 | 6 Alert feedback | planned | `config.feedback` |
 | 7 Ops hardening | planned | |

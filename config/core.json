@@ -1682,23 +1682,34 @@
       "max_multiplier": 3.0,
       "severity": "critical"
     },
-    "series_overrides": {}
+    "series_overrides": {},
+    "note": "HARD alerts bypass multi_window demotion by design (absolute conditions)."
   },
   "drift": {
-    "enabled": false,
-    "description": "Phase 3 — slow trend detection (EWMA/CUSUM). Disabled until implemented.",
+    "enabled": true,
+    "description": "Phase 3 — slow trend vs baseline slot median (EWMA residual / optional CUSUM).",
     "method": "ewma",
     "alpha": 0.2,
     "z_threshold": 3.0,
+    "cusum_k": 0.5,
+    "cusum_h": 5.0,
     "warn_after_hits": 3,
-    "critical_after_hits": 6
+    "critical_after_hits": 6,
+    "resolve_after_ok_hits": 3,
+    "min_median": 100.0,
+    "scale_floor_ratio": 0.02,
+    "series_overrides": {}
   },
   "multi_window": {
-    "enabled": false,
-    "description": "Phase 4 — critical only when short AND long windows both breach.",
+    "enabled": true,
+    "description": "Phase 4 — demote critical→warning until short AND long windows both show breach.",
     "short_slots": 2,
     "long_slots": 6,
-    "apply_to_severity": "critical"
+    "min_short_breaches": 2,
+    "min_long_breaches": 3,
+    "apply_to_severity": "critical",
+    "apply_to_directions": null,
+    "series_overrides": {}
   },
   "feedback": {
     "enabled": false,

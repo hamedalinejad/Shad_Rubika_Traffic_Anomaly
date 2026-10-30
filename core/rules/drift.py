@@ -1,0 +1,213 @@
+"""Slow-drift detection (Phase 3) — EWMA residual and optional CUSUM.
+
+Compares live value to the baseline slot expectation (median) and tracks
+smoothed residual over time. Designed for gradual degradation that never
+trips point-to-point Ops thresholds.
+
+Config root: core.json → drift
+  enabled, method (ewma|cusum|both), alpha, z_threshold, cusum_k, cusum_h,
+  warn_after_hits, critical_after_hits, min_median, scale_floor,
+  series_overrides: { SERIES: { enabled, alpha, ... } }
+
+Shadow: when shadow_mode applies to drift rules, actions are emitted with
+severity "info" and detail.shadow=true so they do not page.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+from core import constants as C
+from core.baseline_store import BaselineStore
+from core.taxonomy import enrich_detail
+
+
+@dataclass
+class DriftState:
+    ewma: float | None = None
+    cusum_pos: float = 0.0
+    cusum_neg: float = 0.0
+    streak: int = 0
+    direction: str | None = None
+    last_residual: float | None = None
+    last_score: float | None = None
+
+
+class DriftEngine:
+    def __init__(self, cfg: dict[str, Any], baseline: BaselineStore | None = None):
+        root = cfg.get("drift") if isinstance(cfg.get("drift"), dict) else {}
+        self.root = root
+        self.cfg = cfg
+        self.baseline = baseline
+        self.enabled = bool(root.get("enabled", False))
+        self.states: dict[str, DriftState] = {}
+        shadow = cfg.get("shadow_mode") if isinstance(cfg.get("shadow_mode"), dict) else {}
+        self.shadow_global = bool(shadow.get("enabled", False))
+        apply_to = shadow.get("apply_to_rules") or []
+        self.shadow_rules = {str(x) for x in apply_to}
+
+    def _series_params(self, series_id: str) -> dict[str, Any]:
+        base = {
+            "enabled": self.enabled,
+            "method": str(self.root.get("method") or "ewma").lower(),
+            "alpha": float(self.root.get("alpha") or 0.2),
+            "z_threshold": float(self.root.get("z_threshold") or 3.0),
+            "cusum_k": float(self.root.get("cusum_k") or 0.5),
+            "cusum_h": float(self.root.get("cusum_h") or 5.0),
+            "warn_after_hits": int(self.root.get("warn_after_hits") or 3),
+            "critical_after_hits": int(self.root.get("critical_after_hits") or 6),
+            "min_median": float(self.root.get("min_median") or 1.0),
+            "scale_floor_ratio": float(self.root.get("scale_floor_ratio") or 0.02),
+            "resolve_after_ok_hits": int(self.root.get("resolve_after_ok_hits") or 3),
+        }
+        overrides = self.root.get("series_overrides") if isinstance(self.root.get("series_overrides"), dict) else {}
+        ov = overrides.get(series_id) if isinstance(overrides.get(series_id), dict) else {}
+        base.update({k: ov[k] for k in ov})
+        return base
+
+    def _state(self, series_id: str) -> DriftState:
+        st = self.states.get(series_id)
+        if st is None:
+            st = DriftState()
+            self.states[series_id] = st
+        return st
+
+    def _scale(self, ref: dict[str, Any], median: float, params: dict[str, Any]) -> float:
+        mad = ref.get("mad")
+        try:
+            mad_f = float(mad) if mad is not None else 0.0
+        except (TypeError, ValueError):
+            mad_f = 0.0
+        # robust scale; fall back to fraction of median
+        floor = abs(median) * float(params["scale_floor_ratio"])
+        scale = max(mad_f * 1.4826, floor, 1e-9)
+        return scale
+
+    def evaluate_point(
+        self,
+        *,
+        series_id: str,
+        value: float,
+        weekday_index: int,
+        slot_index: int,
+        timestamp_ms: int,
+        context: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        params = self._series_params(series_id)
+        if not params.get("enabled", False):
+            return []
+        if self.baseline is None:
+            return []
+        try:
+            ref = self.baseline.lookup(series_id, weekday_index, slot_index)
+        except Exception:
+            ref = None
+        if not ref:
+            return []
+        try:
+            median = float(ref.get("median") or 0.0)
+        except (TypeError, ValueError):
+            return []
+        if abs(median) < float(params["min_median"]):
+            return []
+
+        residual = float(value) - median
+        scale = self._scale(ref, median, params)
+        st = self._state(series_id)
+        st.last_residual = residual
+
+        method = str(params["method"])
+        alpha = float(params["alpha"])
+        z_thr = float(params["z_threshold"])
+        score = 0.0
+        direction: str | None = None
+
+        if method in ("ewma", "both"):
+            if st.ewma is None:
+                st.ewma = residual
+            else:
+                st.ewma = alpha * residual + (1.0 - alpha) * st.ewma
+            score = st.ewma / scale
+            if score >= z_thr:
+                direction = C.DIR_DRIFT_UP
+            elif score <= -z_thr:
+                direction = C.DIR_DRIFT_DOWN
+
+        if method in ("cusum", "both"):
+            k = float(params["cusum_k"]) * scale
+            h = float(params["cusum_h"]) * scale
+            st.cusum_pos = max(0.0, st.cusum_pos + residual - k)
+            st.cusum_neg = min(0.0, st.cusum_neg + residual + k)
+            if st.cusum_pos > h:
+                direction = C.DIR_DRIFT_UP
+                score = st.cusum_pos / scale
+            elif abs(st.cusum_neg) > h:
+                direction = C.DIR_DRIFT_DOWN
+                score = st.cusum_neg / scale
+
+        st.last_score = score
+        actions: list[dict[str, Any]] = []
+        warn_after = max(1, int(params["warn_after_hits"]))
+        crit_after = max(warn_after, int(params["critical_after_hits"]))
+        resolve_after = max(1, int(params["resolve_after_ok_hits"]))
+
+        if direction:
+            if st.direction and st.direction != direction:
+                st.streak = 1
+            else:
+                st.streak = int(st.streak or 0) + 1
+            st.direction = direction
+            if st.streak < warn_after:
+                return actions  # warm-up hits, no alert yet
+            severity = C.SEV_WARNING
+            if st.streak >= crit_after:
+                severity = C.SEV_CRITICAL
+            rule = C.RULE_DRIFT_CUSUM if method == "cusum" else C.RULE_DRIFT_EWMA
+            # shadow mode → info only
+            if self.shadow_global and (rule in self.shadow_rules or "drift_ewma" in self.shadow_rules):
+                severity = C.SEV_INFO
+            title = (
+                f"{series_id}: DRIFT {direction} — residual_ewma/scale={score:+.2f} "
+                f"(z_thr={z_thr}, hits={st.streak}, value={value:,.0f}, median={median:,.0f})"
+            )
+            actions.append({
+                "action": "open_or_touch",
+                "series_id": series_id,
+                "direction": direction,
+                "severity": severity,
+                "title": title,
+                "detail": enrich_detail(
+                    rule=rule,
+                    series_id=series_id,
+                    direction=direction,
+                    explanation=title,
+                    extra={
+                        "value": value,
+                        "median": median,
+                        "residual": residual,
+                        "ewma": st.ewma,
+                        "score": score,
+                        "z_threshold": z_thr,
+                        "scale": scale,
+                        "streak": st.streak,
+                        "method": method,
+                        "shadow": severity == C.SEV_INFO,
+                        "timestamp_ms": timestamp_ms,
+                        "weekday_index": weekday_index,
+                        "slot_index": slot_index,
+                        "context": context or {},
+                    },
+                ),
+            })
+            # resolve opposite drift direction
+            other = C.DIR_DRIFT_DOWN if direction == C.DIR_DRIFT_UP else C.DIR_DRIFT_UP
+            actions.append({"action": "resolve", "series_id": series_id, "direction": other})
+        else:
+            st.streak = 0
+            st.direction = None
+            # gentle decay of CUSUM toward zero already handled by max/min clamps
+            for d in (C.DIR_DRIFT_UP, C.DIR_DRIFT_DOWN):
+                actions.append({"action": "resolve", "series_id": series_id, "direction": d})
+
+        return actions

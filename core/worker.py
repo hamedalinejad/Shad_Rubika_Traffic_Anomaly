@@ -14,6 +14,8 @@ from core.config import CONFIG_PATH, baseline_detect_enabled, load_core_config, 
 from core.logging_util import get_logger
 from core.ops_monitor import OpsMonitor, apply_ops_actions
 from core.rules.hard import HardRulesEngine
+from core.rules.drift import DriftEngine
+from core.rules.multi_window import MultiWindowGate
 from core.pipeline import process_point
 from core.stores import AlertStore, DetectionStore
 
@@ -69,6 +71,8 @@ class CoreWorker:
         )
         self.ops = OpsMonitor.from_core_config(self.cfg)
         self.hard = HardRulesEngine(self.cfg, baseline=self.baseline)
+        self.drift = DriftEngine(self.cfg, baseline=self.baseline)
+        self.multi_window = MultiWindowGate(self.cfg)
         try:
             self.ops.load_states(self.alerts.load_ops_states())
         except Exception as exc:
@@ -154,6 +158,8 @@ class CoreWorker:
             log.warning("baseline reload after config change: %s", exc)
 
         self.hard = HardRulesEngine(self.cfg, baseline=self.baseline)
+        self.drift = DriftEngine(self.cfg, baseline=self.baseline)
+        self.multi_window = MultiWindowGate(self.cfg)
 
         self._catalog = _monitored_catalog(self.cfg)
         self._config_mtime = mtime
@@ -206,6 +212,7 @@ class CoreWorker:
                     context=meta,
                 )
                 try:
+                    actions = self.multi_window.filter_actions(actions)
                     counts = apply_ops_actions(
                         self.alerts,
                         actions,
@@ -236,6 +243,26 @@ class CoreWorker:
                     stats["hard_errors"] = stats.get("hard_errors", 0) + 1
                     log.warning(f"hard rules failed for {sid}: {type(exc).__name__}: {exc}")
 
+                # DRIFT (slow trend) — optional, config drift.enabled
+                try:
+                    from core.features import features_from_timestamp_ms as _feat_ms
+                    feat_d = _feat_ms(int(point["timestamp_ms"]))
+                    drift_actions = self.drift.evaluate_point(
+                        series_id=sid,
+                        value=float(point["value"]),
+                        weekday_index=int(feat_d["weekday_index"]),
+                        slot_index=int(feat_d["slot_index"]),
+                        timestamp_ms=int(point["timestamp_ms"]),
+                        context=meta,
+                    )
+                    if drift_actions:
+                        drift_actions = self.multi_window.filter_actions(drift_actions)
+                        dc = apply_ops_actions(self.alerts, drift_actions)
+                        stats["drift_actions"] = stats.get("drift_actions", 0) + sum(dc.values())
+                except Exception as exc:
+                    stats["drift_errors"] = stats.get("drift_errors", 0) + 1
+                    log.warning(f"drift engine failed for {sid}: {type(exc).__name__}: {exc}")
+
 
                 # Baseline detectors remain optional and isolated. A missing or
                 # temporarily unreadable baseline must not block primary ops checks
@@ -246,7 +273,8 @@ class CoreWorker:
                         try:
                             bl_state = self._bl_states.setdefault(sid, {})
                             result = process_point(
-                                point, sc, self.baseline, self.detections, self.alerts, bl_state=bl_state
+                                point, sc, self.baseline, self.detections, self.alerts,
+                                bl_state=bl_state, multi_window=self.multi_window,
                             )
                             if isinstance(result.get("bl_state"), dict):
                                 self._bl_states[sid] = result["bl_state"]

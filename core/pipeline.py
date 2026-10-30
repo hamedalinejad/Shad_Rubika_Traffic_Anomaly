@@ -20,6 +20,7 @@ def process_point(
     detections: DetectionStore,
     alerts: AlertStore,
     bl_state: dict[str, Any] | None = None,
+    multi_window: Any | None = None,
 ) -> dict[str, Any]:
     series_id = str(point["series_id"])
     ts = int(point["timestamp_ms"])
@@ -205,6 +206,15 @@ def process_point(
                     over_pp = float(low_pct) - float(dev_pct)
                 except (TypeError, ValueError):
                     over_pp = None
+            if multi_window is not None:
+                try:
+                    severity, mw_meta = multi_window.adjust_severity(series_id, direction, severity)
+                    if mw_meta.get("demoted_from"):
+                        title = f"{title} [mw:waiting short+long]"
+                except Exception:
+                    mw_meta = {}
+            else:
+                mw_meta = {}
             alert_action = alerts.open_or_touch(
                 series_id=series_id,
                 direction=direction,
@@ -213,6 +223,7 @@ def process_point(
                 detail={
                     "rule": "baseline_detect",
                     "source": "baseline",
+                    "multi_window": mw_meta,
                     "series_id": series_id,
                     "timestamp_ms": ts,
                     "value": value,
