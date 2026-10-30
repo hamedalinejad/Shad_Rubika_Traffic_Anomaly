@@ -81,12 +81,28 @@ class CoreWorker:
             log.warning(f"operational monitor state could not be restored: {exc}")
         self._catalog = _monitored_catalog(self.cfg)
         self._bl_states: dict[str, dict] = {}
+        self._restore_engine_states()
         self._baseline_signature = self._baseline_file_signature()
         self._config_path = CONFIG_PATH
         try:
             self._config_mtime = self._config_path.stat().st_mtime if self._config_path.is_file() else 0.0
         except OSError:
             self._config_mtime = 0.0
+
+    def _restore_engine_states(self) -> None:
+        """Restore stateful detector histories after startup/config reload."""
+        try:
+            self.drift.load_state(self.alerts.load_engine_state("drift"))
+            self.multi_window.load_state(self.alerts.load_engine_state("multi_window"))
+            baseline_state = self.alerts.load_engine_state("baseline_detector")
+            if isinstance(baseline_state, dict):
+                self._bl_states = {
+                    str(series_id): dict(state)
+                    for series_id, state in baseline_state.items()
+                    if isinstance(state, dict)
+                }
+        except Exception as exc:
+            log.warning("stateful detector checkpoint could not be restored: %s", exc)
 
     def _baseline_file_signature(self) -> tuple[tuple[str, int, int], ...]:
         """Fingerprint all candidate baseline files, including files added after startup."""
@@ -204,6 +220,7 @@ class CoreWorker:
         self.hard = HardRulesEngine(self.cfg, baseline=self.baseline)
         self.drift = DriftEngine(self.cfg, baseline=self.baseline)
         self.multi_window = MultiWindowGate(self.cfg)
+        self._restore_engine_states()
 
         self._catalog = _monitored_catalog(self.cfg)
         self._baseline_signature = self._baseline_file_signature()
@@ -298,7 +315,9 @@ class CoreWorker:
                     context=meta,
                 )
                 try:
-                    actions = self.multi_window.filter_actions(actions)
+                    actions = self.multi_window.filter_actions(
+                        actions, timestamp_ms=int(point["timestamp_ms"])
+                    )
                     counts = apply_ops_actions(
                         self.alerts,
                         actions,
@@ -343,7 +362,9 @@ class CoreWorker:
                         context=meta,
                     )
                     if drift_actions:
-                        drift_actions = self.multi_window.filter_actions(drift_actions)
+                        drift_actions = self.multi_window.filter_actions(
+                            drift_actions, timestamp_ms=int(point["timestamp_ms"])
+                        )
                         dc = apply_ops_actions(self.alerts, drift_actions, core_cfg=self.cfg)
                         stats["drift_actions"] = stats.get("drift_actions", 0) + sum(dc.values())
                 except Exception as exc:
@@ -374,6 +395,14 @@ class CoreWorker:
                 else:
                     stats["skipped_series"] += 1
 
+                # Persist state checkpoints before acknowledging the bus row. If the
+                # process restarts and receives the same row again, timestamp guards
+                # prevent drift streaks and multi-window histories from counting it twice.
+                self.alerts.save_engine_states({
+                    "drift": self.drift.export_state(),
+                    "multi_window": self.multi_window.export_state(),
+                    "baseline_detector": self._bl_states,
+                })
                 done.append((table, int(point["id"])))
                 stats["processed"] += 1
             except Exception as exc:
