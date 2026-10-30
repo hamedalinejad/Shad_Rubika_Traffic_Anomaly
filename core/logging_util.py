@@ -1,11 +1,37 @@
-"""Lightweight Core logging — no dependency on Rich; safe for service use."""
+"""Lightweight Core logging with optional structured JSON for SIEM ingestion."""
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import sys
+from datetime import datetime, timezone
 
 _CONFIGURED = False
+
+
+class JsonLogFormatter(logging.Formatter):
+    """Emit one UTC JSON object per record and retain explicit extra fields."""
+
+    _standard = set(logging.makeLogRecord({}).__dict__)
+
+    def format(self, record: logging.LogRecord) -> str:
+        timestamp = datetime.fromtimestamp(record.created, timezone.utc).isoformat(timespec="milliseconds")
+        if timestamp.endswith("+00:00"):
+            timestamp = timestamp[:-6] + "Z"
+        payload = {
+            "timestamp_utc": timestamp,
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+        }
+        if record.exc_info:
+            payload["exception"] = self.formatException(record.exc_info)
+        for key, value in record.__dict__.items():
+            if key not in self._standard and not key.startswith("_"):
+                payload[key] = value
+        return json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
 
 
 def get_logger(name: str = "core") -> logging.Logger:
@@ -13,13 +39,18 @@ def get_logger(name: str = "core") -> logging.Logger:
     logger = logging.getLogger(name)
     if not _CONFIGURED:
         handler = logging.StreamHandler(sys.stdout)
-        handler.setFormatter(
-            logging.Formatter("%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
-                              datefmt="%Y-%m-%d %H:%M:%S")
-        )
+        if os.environ.get("CORE_LOG_FORMAT", "plain").strip().lower() == "json":
+            handler.setFormatter(JsonLogFormatter())
+        else:
+            handler.setFormatter(
+                logging.Formatter(
+                    "%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
+                    datefmt="%Y-%m-%d %H:%M:%S",
+                )
+            )
         root = logging.getLogger("core")
         if not root.handlers:
             root.addHandler(handler)
-            root.setLevel(logging.INFO)
+            root.setLevel(os.environ.get("CORE_LOG_LEVEL", "INFO").upper())
         _CONFIGURED = True
     return logger
