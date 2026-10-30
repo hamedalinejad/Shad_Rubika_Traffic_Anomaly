@@ -132,3 +132,26 @@ def test_apply_tune_plan_writes_config_atomically_and_keeps_unique_backup(tmp_pa
     assert json.loads(Path(result["backup_path"]).read_text(encoding="utf-8")) == original
     assert saved["ops_monitor"]["series_overrides"]["SERIES_A"]["point_change"]["low_pct"] == -25.0
     assert list(tmp_path.glob(".core.json.*.tmp")) == []
+
+
+def test_feedback_tune_excludes_unknown_labels_from_reviewed_rates(monkeypatch):
+    import core.feedback_tune as tune_module
+
+    class FakeStore:
+        def counts_by_series_and_label(self):
+            return [
+                {"series_id": "S", "label": "false_positive", "n": 2},
+                {"series_id": "S", "label": "true_positive", "n": 3},
+                {"series_id": "S", "label": "unknown", "n": 100},
+            ]
+
+    monkeypatch.setattr(tune_module, "open_feedback_store", lambda cfg: FakeStore())
+    cfg = {
+        "feedback_tune": {"min_labels": 5, "fp_rate_widen": 0.4},
+        "ops_monitor": {"point_change": {"high_pct": 20, "low_pct": -20, "critical_pct": 30}},
+    }
+    plan = build_tune_plan(cfg)
+    assert plan["change_count"] == 1
+    assert plan["changes"][0]["samples"] == 5
+    assert plan["changes"][0]["fp_rate"] == 0.4
+    assert plan["changes"][0]["noise_rate"] == 0.4

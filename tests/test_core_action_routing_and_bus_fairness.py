@@ -405,10 +405,13 @@ def test_feedback_tune_widens_and_tightens_negative_low_threshold_correctly(monk
         def __init__(self, labels):
             self.labels = labels
 
-        def list_recent(self, limit):
+        def counts_by_series_and_label(self):
+            counts = {}
+            for label in self.labels:
+                counts[label] = counts.get(label, 0) + 1
             return [
-                {"series_id": "S", "label": label}
-                for label in self.labels
+                {"series_id": "S", "label": label, "n": count}
+                for label, count in sorted(counts.items())
             ]
 
     common = {

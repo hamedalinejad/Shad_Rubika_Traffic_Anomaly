@@ -1,12 +1,14 @@
 """Tune thresholds from operator feedback (Phase 12).
 
-Reads alert_feedback SQLite, computes per-series FP rate, and proposes
-widening (or tightening) of ops point_change thresholds.
+Reads the complete alert_feedback SQLite ledger and proposes per-series
+threshold changes. Widening pressure uses FP + expected labels (non-actionable
+noise); the reported FP rate is false_positive / classified labels. Unknown
+labels are excluded from the rate denominator and minimum sample count.
 
 Rules (all configurable under feedback_tune in core.json):
   - Need min_labels samples for a series
-  - If fp_rate >= fp_rate_widen  → multiply high/low/critical pct by widen_factor
-  - If fp_rate <= fp_rate_tighten and tp_rate high → multiply by tighten_factor
+  - If noise_rate (FP + expected) >= fp_rate_widen → widen thresholds
+  - If FP share <= fp_rate_tighten and TP share is high → tighten thresholds
   - Caps: min/max absolute thresholds
   - Never writes unless apply=True (CLI --write)
 
@@ -17,14 +19,14 @@ profiles/apply style ops overrides.
 from __future__ import annotations
 
 import json
-from copy import deepcopy
-from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any
 import math
 import os
 import stat
 import tempfile
+from copy import deepcopy
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
 
 from core.config import CONFIG_PATH, load_core_config, resolve_path
 from core.feedback import open_feedback_store
@@ -130,13 +132,19 @@ def build_tune_plan(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     skipped: list[dict[str, Any]] = []
 
     for sid, labs in sorted(counts.items()):
-        total = sum(int(v) for v in labs.values())
-        if total < tc["min_labels"]:
-            skipped.append({"series_id": sid, "reason": f"samples={total}<min_labels={tc['min_labels']}", "labels": labs})
-            continue
         fp = int(labs.get("false_positive") or 0)
         tp = int(labs.get("true_positive") or 0)
         exp = int(labs.get("expected") or 0)
+        unknown = int(labs.get("unknown") or 0)
+        # Unknown is an unclassified response, not evidence for or against an alert.
+        total = fp + tp + exp
+        if total < tc["min_labels"]:
+            skipped.append({
+                "series_id": sid,
+                "reason": f"classified_samples={total}<min_labels={tc['min_labels']} (unknown={unknown} excluded)",
+                "labels": labs,
+            })
+            continue
         # Expected is non-actionable noise for widening, but is not a false positive.
         fp_rate = fp / total
         noise_rate = (fp + exp) / total

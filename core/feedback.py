@@ -96,6 +96,9 @@ class FeedbackStore:
                 "CREATE INDEX IF NOT EXISTS idx_fb_series ON alert_feedback(series_id, created_at_utc)"
             )
             conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_fb_series_label ON alert_feedback(series_id, label)"
+            )
+            conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_fb_label ON alert_feedback(label, created_at_utc)"
             )
             conn.execute(

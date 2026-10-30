@@ -863,7 +863,7 @@ export default function CoreConfigPage() {
             </label>
           </div>
           <p className="cc-muted">
-            Widening treats False Positive + Expected as non-actionable noise. The FP rate shown in the plan is only false_positive labels divided by all labels. Tightening requires a low FP rate and a high True Positive rate.
+            Widening treats False Positive + Expected as non-actionable noise. The FP rate shown in the plan is false_positive / classified labels (false_positive + true_positive + expected); unknown labels are excluded. Tightening requires a low FP rate and a high True Positive rate.
           </p>
           <p className="cc-muted">
             Save tune parameters with <strong>Save all tabs</strong>, then run the plan below. CLI also available:

@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from core.config import load_core_config, resolve_path
+from core.config import COLLECTOR_CONFIG_PATH, load_core_config, resolve_path
 from core.replay import replay_recent
 
 
@@ -111,8 +111,33 @@ def _environment_fingerprint(cfg: dict[str, Any]) -> dict[str, Any]:
     manifest_payload = json.dumps(
         manifest, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str
     )
+    collector_path = Path(COLLECTOR_CONFIG_PATH)
+    collector_manifest: dict[str, Any] = {
+        "path": str(collector_path),
+        "exists": collector_path.is_file(),
+    }
+    if collector_path.is_file():
+        try:
+            collector_data = json.loads(collector_path.read_text(encoding="utf-8"))
+            collector_payload = json.dumps(
+                _redact_config(collector_data),
+                sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str,
+            )
+            collector_sha256 = _sha256_text(collector_payload)
+        except (OSError, json.JSONDecodeError) as exc:
+            # Hash malformed bytes for change detection without storing the file contents.
+            try:
+                collector_sha256 = hashlib.sha256(collector_path.read_bytes()).hexdigest()
+            except OSError:
+                collector_sha256 = _sha256_text("collector-unreadable")
+            collector_manifest["read_error"] = type(exc).__name__
+    else:
+        collector_sha256 = _sha256_text("collector-config-missing")
+
     return {
         "config_sha256": _sha256_text(config_payload),
+        "collector_config_sha256": collector_sha256,
+        "collector_config_manifest": collector_manifest,
         "baseline_manifest_sha256": _sha256_text(manifest_payload),
         "baseline_manifest": manifest,
     }
@@ -218,6 +243,8 @@ def compare_to_snapshot(
             environment_changes.append("Core configuration changed since snapshot")
         if gold_environment.get("baseline_manifest_sha256") != current_environment.get("baseline_manifest_sha256"):
             environment_changes.append("Baseline files or baseline paths changed since snapshot")
+        if gold_environment.get("collector_config_sha256") != current_environment.get("collector_config_sha256"):
+            environment_changes.append("Collector configuration changed since snapshot")
     else:
         environment_changes.append("Snapshot predates environment fingerprinting")
 
