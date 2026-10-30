@@ -266,7 +266,7 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
             if isinstance(block, dict):
                 validate_bool_fields(block, ("enabled",), f"ops_monitor.{name}")
                 validate_number_fields(block, tuple(k for k in block if k.endswith("_seconds") or k.endswith("_pct") or k.endswith("_ratio")), f"ops_monitor.{name}")
-                validate_number_fields(block, tuple(k for k in block if k.endswith("_hits") or k.endswith("_slots") or k.endswith("_points")), f"ops_monitor.{name}", minimum=0, integer=True)
+                validate_number_fields(block, tuple(k for k in block if (k.endswith("_hits") or k.endswith("_slots") or k.endswith("_points")) and k != "max_comparison_gap_slots"), f"ops_monitor.{name}", minimum=0, integer=True)
         overrides = ops.get("series_overrides")
         if isinstance(overrides, dict):
             for sid, override in overrides.items():
@@ -278,12 +278,12 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
                         validate_bool_fields(block, ("enabled",), f"ops_monitor.series_overrides.{sid}.{child}")
                         validate_number_fields(
                             block,
-                            tuple(k for k in block if k.endswith(("_pct", "_ratio", "_seconds"))),
+                            tuple(k for k in block if k.endswith(("_pct", "_ratio", "_seconds", "_slots"))),
                             f"ops_monitor.series_overrides.{sid}.{child}",
                         )
                         validate_number_fields(
                             block,
-                            tuple(k for k in block if k.endswith(("_hits", "_slots", "_points"))),
+                            tuple(k for k in block if (k.endswith(("_hits", "_slots", "_points")) and k != "max_comparison_gap_slots")),
                             f"ops_monitor.series_overrides.{sid}.{child}",
                             minimum=0,
                             integer=True,

@@ -55,3 +55,14 @@ def test_nested_detector_and_per_series_override_types_are_checked():
         validate_core_config({"series": {"SERIES_A": {"detectors": {"l1_pct": {"enabled": "false"}}}}})
     with pytest.raises(ConfigurationError, match=r"ops_monitor\.series_overrides\.SERIES_A\.point_change\.enabled must be a boolean"):
         validate_core_config({"ops_monitor": {"series_overrides": {"SERIES_A": {"point_change": {"enabled": "false"}}}}})
+
+
+def test_fractional_max_comparison_gap_slots_is_valid():
+    validate_core_config({
+        "ops_monitor": {
+            "point_change": {"max_comparison_gap_slots": 1.5},
+            "series_overrides": {
+                "SERIES_A": {"point_change": {"max_comparison_gap_slots": 1.5}}
+            },
+        }
+    })
