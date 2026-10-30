@@ -529,7 +529,7 @@ function App() {
       );
       // refresh alerts shortly
       try {
-        const latest = await fetchJson<{ alerts?: CoreAlert[] }>("/api/core/alerts?limit=80&open=0");
+        const latest = await fetchJson<{ alerts?: CoreAlert[] }>("/api/core/alerts?limit=80&open=1");
         if (Array.isArray(latest.alerts)) setCoreAlerts(latest.alerts);
       } catch {
         /* ignore */
@@ -620,7 +620,7 @@ function App() {
             allowUnhealthy: true,
           }),
           fetchJson<CoreDetectionsResponse>(`/api/core/detections?limit=80`, controller.signal),
-          fetchJson<CoreAlertsResponse>(`/api/core/alerts?limit=80`, controller.signal),
+          fetchJson<CoreAlertsResponse>(`/api/core/alerts?limit=80&open=1`, controller.signal),
           fetchJson<CoreMonitorStatusResponse>("/api/core/monitor-status", controller.signal),
           fetchJson<CoreAlertHistoryResponse>("/api/core/alert-history?limit=40", controller.signal),
         ]);
@@ -749,13 +749,16 @@ function App() {
 
   const eventCritical = events.filter((e) => e.status === "Critical").length;
   const eventWarning = events.filter((e) => e.status === "Warning").length;
+  const isOpenCoreAlert = (alert: CoreAlert) =>
+    String(alert.status || "").trim().toUpperCase() === "OPEN";
   const coreCriticalAlerts = coreAlerts.filter(
-    (a) =>
+    (a) => isOpenCoreAlert(a) && (
       String(a.severity || "").toLowerCase() === "critical" ||
-      ["SPIKE_UP", "SPIKE_DOWN", "MISSING"].includes(String(a.direction || "")),
+      ["SPIKE_UP", "SPIKE_DOWN", "MISSING"].includes(String(a.direction || ""))
+    ),
   );
   const coreWarningAlerts = coreAlerts.filter(
-    (a) => String(a.severity || "").toLowerCase() === "warning",
+    (a) => isOpenCoreAlert(a) && String(a.severity || "").toLowerCase() === "warning",
   );
   const criticalCount = Math.max(eventCritical, coreCriticalAlerts.length);
   const warningCount = Math.max(eventWarning, coreWarningAlerts.length);
@@ -770,7 +773,7 @@ function App() {
     open_alerts: 0,
   };
 
-  const openCoreSorted = [...coreAlerts].sort((a, b) => {
+  const openCoreSorted = coreAlerts.filter(isOpenCoreAlert).sort((a, b) => {
     const sa = String(a.severity || "").toLowerCase() === "critical" ? 0 : 1;
     const sb = String(b.severity || "").toLowerCase() === "critical" ? 0 : 1;
     return sa - sb || String(b.last_seen_utc || "").localeCompare(String(a.last_seen_utc || ""));
@@ -1207,7 +1210,7 @@ function App() {
             </div>
 
             <h3 className="core-subtitle">
-              Active and recent alerts
+              Active alerts
               <span className="core-subtitle-meta">{coreAlerts.length} records loaded</span>
             </h3>
             <p className="core-subtitle-meta">
