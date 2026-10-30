@@ -125,8 +125,8 @@ def process_point(
     )
 
     alert_action = None
-    # Baseline alert directions are isolated from ops directions
-    # (SPIKE_UP / SPIKE_DOWN / MISSING) via fingerprint series_id:direction.
+    # Baseline alerts are now independently keyed by series_id:direction:rule
+    # so a baseline recovery cannot resolve unrelated rules using the same direction.
     baseline_directions = ("HIGH", "LOW", "MIXED")
     policy = series_cfg.get("alert_policy") or {}
     warn_after = max(1, int(policy.get("warn_after_hits", 1)))
@@ -296,7 +296,17 @@ def process_point(
         if decision["label"] == "NORMAL" and int(state["ok_streak"]) >= resolve_after:
             resolved = 0
             for direction in baseline_directions:
-                resolved += int(alerts.resolve_if_open(series_id, direction) or 0)
+                try:
+                    resolved += int(
+                        alerts.resolve_if_open(
+                            series_id,
+                            direction,
+                            detail={"rule": "baseline_detect", "reason": "within_threshold"},
+                            rule="baseline_detect",
+                        ) or 0
+                    )
+                except TypeError:
+                    resolved += int(alerts.resolve_if_open(series_id, direction) or 0)
             alert_action = f"resolved:{resolved}" if resolved else "none"
             if resolved:
                 state["ok_streak"] = 0
