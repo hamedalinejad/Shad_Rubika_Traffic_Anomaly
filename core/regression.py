@@ -12,6 +12,7 @@ Config: core.json → regression
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -30,8 +31,91 @@ def _reg_cfg(cfg: dict[str, Any]) -> dict[str, Any]:
         "default_limit": int(root.get("default_limit") or 200),
         "fail_on_new_ops_actions": bool(root.get("fail_on_new_ops_actions", False)),
         "max_new_ops_actions": int(root.get("max_new_ops_actions") or 0),
+        "fail_on_environment_change": bool(root.get("fail_on_environment_change", False)),
     }
 
+
+
+_SECRET_CONFIG_KEY_PARTS = (
+    "token", "secret", "password", "credential", "authorization",
+    "api_key", "webhook_url", "webhook_secret",
+)
+
+
+def _redact_config(value: Any, key: str = "") -> Any:
+    """Remove secrets before hashing config for reproducible regression metadata."""
+    lowered = str(key).lower()
+    if any(part in lowered for part in _SECRET_CONFIG_KEY_PARTS):
+        return "[redacted]"
+    if isinstance(value, dict):
+        return {
+            str(child_key): _redact_config(child_value, str(child_key))
+            for child_key, child_value in sorted(value.items(), key=lambda item: str(item[0]))
+        }
+    if isinstance(value, (list, tuple)):
+        return [_redact_config(item) for item in value]
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    return str(value)
+
+
+def _sha256_text(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _environment_fingerprint(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Capture safe config and baseline identity without storing config secrets/data."""
+    safe_config = _redact_config(cfg)
+    config_payload = json.dumps(
+        safe_config, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str
+    )
+    baseline_cfg = cfg.get("baseline") if isinstance(cfg.get("baseline"), dict) else {}
+    configured = [
+        str(baseline_cfg.get("path") or ""),
+        str(baseline_cfg.get("csv_fallback") or ""),
+        str(baseline_cfg.get("root") or "data/baseline"),
+    ]
+    candidates: dict[str, Path] = {}
+    for raw in configured[:2]:
+        if raw:
+            path = resolve_path(raw)
+            candidates[str(path)] = path
+    root = resolve_path(configured[2])
+    if root.is_file():
+        candidates[str(root)] = root
+    elif root.is_dir():
+        for path in sorted(root.rglob("*")):
+            if path.is_file() and path.suffix.lower() in {".parquet", ".csv"}:
+                candidates[str(path)] = path
+
+    files: list[dict[str, Any]] = []
+    for label, path in sorted(candidates.items()):
+        try:
+            if not path.is_file():
+                files.append({"path": label, "exists": False})
+                continue
+            digest = hashlib.sha256()
+            with path.open("rb") as handle:
+                for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            files.append({
+                "path": label, "exists": True, "size_bytes": path.stat().st_size,
+                "sha256": digest.hexdigest(),
+            })
+        except OSError as exc:
+            files.append({"path": label, "exists": None, "error": type(exc).__name__})
+
+    manifest = {"configured": configured, "files": files}
+    manifest_payload = json.dumps(
+        manifest, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str
+    )
+    return {
+        "config_sha256": _sha256_text(config_payload),
+        "baseline_manifest_sha256": _sha256_text(manifest_payload),
+        "baseline_manifest": manifest,
+    }
 
 def _dir(cfg: dict[str, Any]) -> Path:
     d = resolve_path(_reg_cfg(cfg)["dir"])
@@ -64,6 +148,7 @@ def take_snapshot(
         "created_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "limit": limit,
         "series_filter": series_id,
+        "environment": _environment_fingerprint(cfg),
         "replay": report,
     }
     path = snapshot_path(cfg, tag)
@@ -108,12 +193,15 @@ def compare_to_snapshot(
     use_limit = int(limit if limit is not None else gold.get("limit") or rc["default_limit"])
     use_series = series_id if series_id is not None else gold.get("series_filter")
     snapshot_points = gold_replay.get("input_points")
+    snapshot_ops_state = gold_replay.get("initial_ops_state")
+    comparison_state_source = "snapshot" if isinstance(snapshot_ops_state, dict) else "current_live_state"
     if isinstance(snapshot_points, list):
         current = replay_recent(
             cfg,
             series_id=use_series,
             limit=use_limit,
             points_override=snapshot_points,
+            state_override=snapshot_ops_state if isinstance(snapshot_ops_state, dict) else None,
         )
         comparison_input_source = "snapshot"
     else:
@@ -121,6 +209,17 @@ def compare_to_snapshot(
         # were embedded. Their comparison necessarily uses the current bus window.
         current = replay_recent(cfg, series_id=use_series, limit=use_limit)
         comparison_input_source = "live_bus_legacy_snapshot"
+
+    gold_environment = gold.get("environment")
+    current_environment = _environment_fingerprint(cfg)
+    environment_changes: list[str] = []
+    if isinstance(gold_environment, dict):
+        if gold_environment.get("config_sha256") != current_environment.get("config_sha256"):
+            environment_changes.append("Core configuration changed since snapshot")
+        if gold_environment.get("baseline_manifest_sha256") != current_environment.get("baseline_manifest_sha256"):
+            environment_changes.append("Baseline files or baseline paths changed since snapshot")
+    else:
+        environment_changes.append("Snapshot predates environment fingerprinting")
 
     gold_ops = _count_ops(gold_replay)
     cur_ops = _count_ops(current)
@@ -154,7 +253,9 @@ def compare_to_snapshot(
         fail_reasons.append(
             f"ops_actions increased by {delta_ops} (max allowed {rc['max_new_ops_actions']})"
         )
-
+    if rc["fail_on_environment_change"] and environment_changes:
+        fail = True
+        fail_reasons.extend(environment_changes)
 
     # Optional: persist current ops samples into shadow DB for audit
     try:
@@ -191,6 +292,11 @@ def compare_to_snapshot(
         "limit": use_limit,
         "series_filter": use_series,
         "comparison_input_source": comparison_input_source,
+        "comparison_state_source": comparison_state_source,
+        "environment_match": not environment_changes,
+        "environment_changes": environment_changes,
+        "gold_environment": gold_environment,
+        "current_environment": current_environment,
         "gold_points": gold_replay.get("points_scanned"),
         "current_points": current.get("points_scanned"),
         "gold_ops_actions": gold_ops,
