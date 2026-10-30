@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import json
+import math
 import os
 import time
 import uuid
@@ -370,11 +371,13 @@ class CoreWorker:
             return self._run_once_unlocked()
 
     def _run_once_unlocked(self) -> dict[str, Any]:
+        cycle_started = time.monotonic()
         reloaded = self.reload_config_if_changed()
         baseline_reloaded = self.reload_baseline_if_changed()
         self._catalog = _monitored_catalog(self.cfg)
         tables = self._tables()
         pending = self.bus.fetch_pending(self.batch_size, tables=tables)
+        processing_started = time.monotonic()
         stats = {
             "fetched": len(pending),
             "processed": 0,
@@ -384,6 +387,7 @@ class CoreWorker:
             "errors": 0,
             "retrying_points": 0,
             "quarantined_points": 0,
+            "invalid_samples": 0,
             "baseline_errors": 0,
             "silence_checks": 0,
             "silence_errors": 0,
@@ -400,13 +404,28 @@ class CoreWorker:
             table = str(point.get("_table") or self.bus.table)
             point_id = int(point["id"])
             try:
+                point_value = float(point["value"])
+            except (TypeError, ValueError, OverflowError):
+                point_value = math.nan
+            if not math.isfinite(point_value):
+                # A malformed observation is acknowledged after validation, but
+                # never allowed to mutate Ops/HARD/DRIFT/baseline state.
+                stats["invalid_samples"] += 1
+                log.warning(
+                    "Core invalid sample skipped table=%s id=%s series=%s value=%r",
+                    table, point_id, sid, point.get("value"),
+                )
+                done.append((table, point_id))
+                stats["processed"] += 1
+                continue
+            try:
                 # Operational monitoring is primary and baseline-independent.
                 meta = catalog_by_id.get(sid, {"series_id": sid, "panel_title": sid})
                 state_before = self.ops.snapshot(sid)
                 actions = self.ops.on_point(
                     sid,
                     int(point["timestamp_ms"]),
-                    float(point["value"]),
+                    point_value,
                     interval_seconds=float(meta.get("interval_seconds") or 120),
                     context=meta,
                 )
@@ -431,7 +450,7 @@ class CoreWorker:
                     feat_h = features_from_timestamp_ms(int(point["timestamp_ms"]))
                     hard_actions = self.hard.evaluate_point(
                         series_id=sid,
-                        value=float(point["value"]),
+                        value=point_value,
                         weekday_index=int(feat_h["weekday_index"]),
                         slot_index=int(feat_h["slot_index"]),
                         timestamp_ms=int(point["timestamp_ms"]),
@@ -451,7 +470,7 @@ class CoreWorker:
                     feat_d = _feat_ms(int(point["timestamp_ms"]))
                     drift_actions = self.drift.evaluate_point(
                         series_id=sid,
-                        value=float(point["value"]),
+                        value=point_value,
                         weekday_index=int(feat_d["weekday_index"]),
                         slot_index=int(feat_d["slot_index"]),
                         timestamp_ms=int(point["timestamp_ms"]),
@@ -539,6 +558,16 @@ class CoreWorker:
                     )
                 continue
 
+        processing_seconds = max(0.0, time.monotonic() - processing_started)
+        stats["processing_seconds"] = round(processing_seconds, 6)
+        stats["throughput_points_per_second"] = round(
+            stats["processed"] / processing_seconds, 3
+        ) if processing_seconds > 0 else 0.0
+        stats["batch_capacity_utilization"] = round(
+            min(1.0, stats["fetched"] / max(1, self.batch_size)), 4
+        )
+        stats["batch_full"] = stats["fetched"] >= self.batch_size
+
         self.bus.mark_processed_grouped(done)
         if recovered_points:
             try:
@@ -605,10 +634,25 @@ class CoreWorker:
             stats["bus"] = {"pending": -1, "total": -1, "processed": -1}
             stats["errors"] += 1
             log.warning(f"Core bus statistics unavailable: {exc}")
-        open_rows = self.alerts.open_alerts(5000)
-        stats["open_alerts"] = len(open_rows)
-        stats["open_critical"] = sum(1 for row in open_rows if str(row.get("severity") or "").lower() == "critical")
-        stats["open_warning"] = sum(1 for row in open_rows if str(row.get("severity") or "").lower() == "warning")
+        try:
+            counts = self.alerts.alert_counts()
+            stats["open_alerts"] = counts["open"]
+            stats["open_critical"] = counts["critical"]
+            stats["open_warning"] = counts["warning"]
+            stats["critical_signals"] = counts["critical_signals"]
+        except Exception as exc:
+            # Compatibility fallback for custom AlertStore adapters.
+            open_rows = self.alerts.open_alerts(5000)
+            stats["open_alerts"] = len(open_rows)
+            stats["open_critical"] = sum(1 for row in open_rows if str(row.get("severity") or "").lower() == "critical")
+            stats["open_warning"] = sum(1 for row in open_rows if str(row.get("severity") or "").lower() == "warning")
+            stats["critical_signals"] = sum(
+                1 for row in open_rows
+                if str(row.get("severity") or "").lower() == "critical"
+                or str(row.get("direction") or "").upper() in {"SPIKE_UP", "SPIKE_DOWN", "MISSING"}
+            )
+            log.warning("aggregate alert counts unavailable; using bounded fallback: %s", exc)
+        stats["cycle_seconds"] = round(max(0.0, time.monotonic() - cycle_started), 6)
         # Back-compat key used by older CLI printers
         stats["anomalies"] = int(stats.get("baseline_anomalies") or 0) + int(stats.get("ops_actions") or 0)
         try:
