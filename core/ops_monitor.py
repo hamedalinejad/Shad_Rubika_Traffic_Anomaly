@@ -261,14 +261,26 @@ class OpsMonitor:
 
             warn_hits = max(1, int(change_cfg.get("warn_after_hits", 1)))
             critical_hits = max(warn_hits, int(change_cfg.get("critical_after_hits", 1)))
-            # Immediate critical when magnitude reaches critical_pct (default = high_pct),
-            # otherwise escalate by consecutive hits.
-            critical_pct = abs(_finite_float(
-                change_cfg.get("critical_pct", change_cfg.get("high_pct", 20.0)),
-                20.0,
-            ))
-            magnitude = abs(pct) if pct is not None else (critical_pct if zero_transition else 0.0)
-            if st.change_streak >= critical_hits or magnitude >= critical_pct:
+            # A magnitude-based immediate critical threshold is opt-in. When it is
+            # absent, critical severity follows the configured consecutive-hit
+            # contract; using high_pct as an implicit critical threshold made every
+            # first warning immediately critical.
+            critical_pct_raw = change_cfg.get("critical_pct")
+            critical_pct = (
+                abs(_finite_float(critical_pct_raw, math.inf))
+                if critical_pct_raw is not None
+                else None
+            )
+            magnitude = abs(pct) if pct is not None else None
+            immediate_critical = (
+                (zero_transition and bool(change_cfg.get("zero_transition_critical", True)))
+                or (
+                    critical_pct is not None
+                    and magnitude is not None
+                    and magnitude >= critical_pct
+                )
+            )
+            if st.change_streak >= critical_hits or immediate_critical:
                 severity = "critical"
             elif st.change_streak >= warn_hits:
                 severity = "warning"
@@ -476,6 +488,7 @@ class OpsMonitor:
 
         effective_age_ms = max(0, raw_age_ms - expected_lag_ms)
         missed = effective_age_ms // interval_ms
+        previous_missing_streak = int(st.missing_streak or 0)
         st.missing_streak = int(missed)
 
         if never_seen:
@@ -525,7 +538,11 @@ class OpsMonitor:
                 "series_id": series_id,
                 "detail": {
                     "rule": "missing_data",
-                    "reason": "within_lag_budget",
+                    "reason": (
+                        "recovered_within_threshold"
+                        if previous_missing_streak > 0
+                        else "within_lag_budget"
+                    ),
                     "missed_slots": int(missed),
                     "raw_age_seconds": round(raw_age_ms / 1000.0, 1),
                     "effective_age_seconds": round(effective_age_ms / 1000.0, 1),
