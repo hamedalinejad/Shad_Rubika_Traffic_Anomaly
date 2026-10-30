@@ -265,7 +265,7 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
             block = ops.get(name)
             if isinstance(block, dict):
                 validate_bool_fields(block, ("enabled",), f"ops_monitor.{name}")
-                validate_number_fields(block, tuple(k for k in block if k.endswith("_seconds") or k.endswith("_pct") or k.endswith("_ratio")), f"ops_monitor.{name}")
+                validate_number_fields(block, tuple(k for k in block if k.endswith("_seconds") or k.endswith("_pct") or k.endswith("_ratio") or k.endswith("_slots")), f"ops_monitor.{name}")
                 validate_number_fields(block, tuple(k for k in block if (k.endswith("_hits") or k.endswith("_slots") or k.endswith("_points")) and k != "max_comparison_gap_slots"), f"ops_monitor.{name}", minimum=0, integer=True)
         overrides = ops.get("series_overrides")
         if isinstance(overrides, dict):
