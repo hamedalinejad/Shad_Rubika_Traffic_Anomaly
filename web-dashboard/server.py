@@ -33,6 +33,7 @@ if str(WEB_DIR) not in sys.path:
     sys.path.insert(0, str(WEB_DIR))
 
 from dashboard_api.security import is_loopback_host as _is_loopback_host
+from dashboard_api.validation import IDENTIFIER_RE
 
 HOST = os.environ.get("DASHBOARD_HOST", "127.0.0.1")
 PORT = int(os.environ.get("DASHBOARD_PORT", "8765"))

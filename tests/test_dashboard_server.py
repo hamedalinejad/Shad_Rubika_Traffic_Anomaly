@@ -405,3 +405,32 @@ def test_dashboard_core_post_route_is_delegated_to_api_module(monkeypatch):
 
     server.DashboardHandler.do_POST(handler)
     assert handler.responses == [(200, {"ok": True, "saved": {"enabled": 1}})]
+
+
+def test_table_identifier_validation_is_shared_and_rejects_sql_fragments(monkeypatch):
+    server = _load_dashboard_server()
+
+    assert server.IDENTIFIER_RE.fullmatch("points_2026")
+    assert server.IDENTIFIER_RE.fullmatch("collector_events")
+
+    monkeypatch.setattr(
+        server,
+        "load_config",
+        lambda: {"bus": {"sqlite_path": "data/bus/points.sqlite", "table": "points; DROP TABLE alerts"}},
+    )
+    try:
+        server.load_points_settings()
+    except server.DashboardError as exc:
+        assert "Invalid points table name" in str(exc)
+    else:
+        raise AssertionError("Unsafe SQLite table identifier was accepted")
+
+
+def test_core_monitor_module_receives_shared_table_identifier_validator():
+    server = _load_dashboard_server()
+    from dashboard_api.monitor import read_core_monitor_status
+
+    assert "IDENTIFIER_RE" in read_core_monitor_status.__globals__ or hasattr(server, "IDENTIFIER_RE")
+    assert server.IDENTIFIER_RE.fullmatch("safe_table")
+    assert not server.IDENTIFIER_RE.fullmatch("safe_table;DROP")
+

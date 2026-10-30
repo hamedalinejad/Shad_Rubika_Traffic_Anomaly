@@ -23,6 +23,7 @@ def read_core_monitor_status(services: dict[str, Any]) -> dict:
         "load_config",
         "load_core_config",
         "utc_now",
+        "IDENTIFIER_RE",
     )
     missing = [name for name in required if name not in services]
     if missing:
