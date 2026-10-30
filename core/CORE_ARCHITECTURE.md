@@ -104,3 +104,20 @@ failures reach the per-point retry ledger. Stateful OPS, DRIFT, multi-window and
 baseline streak checkpoints are restored before retry, so the same timestamp can be
 reprocessed without double-counting or losing an alert. Baseline multi-window gate
 failures fail closed instead of opening an unconfirmed alert.
+
+## Bus replay and collector metadata edge cases
+
+Recent-point replay is bounded by the requested limit (including a zero limit), distributes
+per-table quotas so the requested window is not unnecessarily under-filled, and resolves
+equal timestamps deterministically by the highest row ID. Collector metadata is treated as
+untrusted configuration: malformed bus blocks are ignored, table identifiers are restricted
+to the bus-safe identifier format, explicit zero lag and priority values are preserved, and
+string boolean values are normalized rather than treated as truthy by accident.
+
+## Feedback tuning and retention safeguards
+
+Feedback tuning skips series whose effective point-change detector is disabled and refuses
+to apply a stale plan if the detector was disabled after planning. Empty idempotency keys
+are treated as absent rather than as one shared unique key. Retention periods of zero mean
+that the corresponding store is not pruned; maintenance scheduling itself requires a
+positive interval.

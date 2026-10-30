@@ -74,3 +74,21 @@ def test_catalog_preserves_explicit_zero_lag_and_sanitizes_collector_metadata(mo
     assert result["SERIES_A"]["expected_lag_seconds"] == 0.0
     assert result["SERIES_A"]["bus_table"] == "points"
     assert result["SERIES_A"]["priority"] == 0
+
+
+def test_collector_string_false_is_not_treated_as_enabled(monkeypatch):
+    monkeypatch.setattr(
+        catalog,
+        "load_collector_config_soft",
+        lambda: {
+            "bus": {},
+            "series": [{"series_id": "SERIES_DISABLED", "enabled": "false"}],
+        },
+    )
+    result = catalog.build_series_catalog({
+        "bus": {"table": "points"},
+        "time": {"slot_minutes": 2},
+        "ops_monitor": {"enabled": True, "auto_discover_collector_series": True},
+        "series": {},
+    })
+    assert "SERIES_DISABLED" not in result
