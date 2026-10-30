@@ -30,6 +30,28 @@ def origin_is_allowed(origin: str | None, request_host: str, allowed: set[str], 
         return False
     return parsed.netloc.casefold() == str(request_host or "").strip().casefold()
 
+def validate_remote_security(host: str, api_token: str, allowed_origins: set[str]) -> None:
+    """Fail closed for non-loopback binds without a strong token and exact HTTPS origins."""
+    if is_loopback_host(host):
+        return
+    if len(str(api_token or "")) < 32:
+        raise ValueError("Non-loopback dashboard binds require DASHBOARD_API_TOKEN with at least 32 characters.")
+    if not allowed_origins:
+        raise ValueError("Non-loopback dashboard binds require explicit DASHBOARD_ALLOWED_ORIGINS.")
+    for origin in allowed_origins:
+        parsed = urlparse(str(origin))
+        if (
+            parsed.scheme != "https"
+            or not parsed.netloc
+            or parsed.username
+            or parsed.password
+            or parsed.path not in ("", "/")
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError(f"Invalid trusted dashboard origin {origin!r}; use an exact HTTPS origin without a path.")
+
+
 def authorize_api_request(handler, path: str, *, write: bool, host: str, api_token: str, allowed_origins: set[str]) -> bool:
     """Authorize Core API routes and protect browser write requests."""
     if not path.startswith("/api/"):
@@ -43,13 +65,23 @@ def authorize_api_request(handler, path: str, *, write: bool, host: str, api_tok
             return False
     if write:
         content_type = str(handler.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
-        if content_type != "application/json" and path != "/api/core/notify-log":
+        if content_type != "application/json":
             handler.send_json(415, {"ok": False, "error": "POST API requests must use application/json."})
             return False
         origin = handler.headers.get("Origin")
         client_ip = handler.client_address[0] if handler.client_address else ""
         allow_missing = is_loopback_host(host) and is_loopback_address(client_ip)
-        if not origin_is_allowed(origin, handler.headers.get("Host", ""), allowed_origins, allow_missing=allow_missing):
+        if not is_loopback_host(host):
+            # A remote bind must use an exact configured HTTPS Origin. Matching
+            # Host alone is not sufficient: it can accidentally trust an HTTP
+            # sibling origin behind a TLS reverse proxy.
+            origin_ok = bool(origin and str(origin).strip().rstrip("/") in allowed_origins)
+        else:
+            origin_ok = origin_is_allowed(
+                origin, handler.headers.get("Host", ""), allowed_origins,
+                allow_missing=allow_missing,
+            )
+        if not origin_ok:
             handler.send_json(403, {"ok": False, "error": "Request origin rejected by CSRF protection."})
             return False
     return True
