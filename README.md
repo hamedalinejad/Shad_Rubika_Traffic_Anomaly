@@ -2,7 +2,7 @@
 
 A Python-based platform for collecting SHAD/RUBIKA traffic measurements, preparing historical data, building statistical baselines and progressively adding live detection, alert management and an offline-capable operations dashboard.
 
-**Important current-state note:** the repository has a working Collector and an offline/historical quick-detection workflow. The full live Core consumer, managed alert lifecycle and ticketing engine are planned components; they must not be assumed to exist just because points and operational events are visible in the dashboard.
+**Current-state note:** Collector ingestion and the live Core consumer are implemented. Core owns point-to-point monitoring, supplemental baseline/Hard/Drift/Multi-window detection, persisted alert lifecycle, operator feedback, webhook notifications and scheduled retention maintenance. A full external ticketing workflow is not implied by the presence of these alert features.
 
 ## Architecture and delivery plan
 
@@ -19,12 +19,12 @@ Python owns collection, processing, anomaly detection, alert state and ticket li
 | Component | Current role | Important boundary |
 |---|---|---|
 | `collector/` | Grafana query, timestamp/value extraction, normalization, point persistence and operational events | Does not own managed anomaly alerts or tickets |
-| `data/bus/points.sqlite` | SQLite point store/queue | A production Core consumer and crash-safe processing lifecycle are still roadmap work |
+| `data/bus/points.sqlite` | SQLite point store and at-least-once processing queue | Core is a single active consumer/writer; do not run competing worker instances against the same state DB |
 | `data/events/collector_events.sqlite` | Collector operational events | Not the same as managed alerts or audit history |
 | `src/prepare_historical.py` | Historical CSV cleaning, time features, gap analysis/filling | Historical preparation workflow |
 | `src/baseline.py` | Statistical baseline generation | Baseline grouping/window policy must stay aligned with config and tests |
 | `src/detect.py` | Quick comparison of historical points against a saved baseline | Not yet the live bus consumer |
-| `web-dashboard/server.py` | Standard-library Python HTTP server, static files and read-only SQLite API | Localhost-only by default; no Node.js runtime needed |
+| `web-dashboard/server.py` + `web-dashboard/dashboard_api/` | Standard-library HTTP entry point, route dispatch, API security and static files | Domain/data service functions remain in the compatibility entry point; see the modularization boundary below |
 | `web-dashboard/src/` | React + TypeScript dashboard | Build-time Node.js/npm only |
 
 ## Requirements
@@ -125,13 +125,13 @@ npm run lint
 npm run build
 ```
 
-Transfer the resulting `web-dashboard/dist/` directory and `web-dashboard/server.py` to the offline server. From the project root on the server:
+Transfer the complete `web-dashboard/dist/` output from the same build (including `dist/server.py` and `dist/dashboard_api/`), plus the matching `config/collector.json`, `config/core.json` and preserved runtime SQLite/baseline data. Alternatively, deploy the source-layout pair `web-dashboard/server.py` + `web-dashboard/dashboard_api/`. Follow [DEPLOY.txt](web-dashboard/DEPLOY.txt); do not mix artifacts from different commits. From the project root on the server:
 
 ```powershell
 python .\web-dashboard\server.py
 ```
 
-Open `http://127.0.0.1:8765/` on that same server. The server defaults to loopback for safety and serves `/api/health`, `/api/events` and `/api/points`. To access from another machine, design and approve the network/authentication boundary first; do not simply bind to all interfaces.
+Open `http://127.0.0.1:8765/` on that same server. The server defaults to loopback for safety. Core APIs require a Bearer token when configured or when the server binds beyond loopback; write APIs also validate Origin and JSON Content-Type. Set `DASHBOARD_API_TOKEN` and `DASHBOARD_ALLOWED_ORIGINS` before a NOC-network deployment, and put HTTPS in front of the service.
 
 ## Tests
 
@@ -142,7 +142,7 @@ python -m pip install pytest
 python -m pytest -q
 ```
 
-The CI workflow runs the Python tests on pushes and pull requests. Live Grafana behavior, Windows Task Scheduler restart behavior, offline artifact deployment and database restore still require environment-specific validation.
+The CI workflows run the Python suite and dashboard lint/TypeScript/production build on pushes and pull requests. The modular HTTP routing boundary is under `web-dashboard/dashboard_api/`; service functions and compatibility helpers are still in `server.py`, so full service-layer extraction remains a controlled follow-up. Live Grafana behavior, production webhook delivery, Windows service restart, offline artifact deployment and database restore still require environment-specific validation.
 
 ## Baseline and detection caveats
 
