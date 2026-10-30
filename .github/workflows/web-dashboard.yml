@@ -4,15 +4,12 @@ on:
   push:
     branches:
       - main
-    paths:
-      - "web-dashboard/**"
-      - ".github/workflows/web-dashboard.yml"
+    tags:
+      - "v*"
   pull_request:
     branches:
       - main
-    paths:
-      - "web-dashboard/**"
-      - ".github/workflows/web-dashboard.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read
