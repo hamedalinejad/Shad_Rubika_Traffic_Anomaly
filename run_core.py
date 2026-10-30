@@ -38,6 +38,7 @@ SHAD + RUBIKA  |  Core worker
   status            Snapshot of open alerts + bus
   alerts            Open alerts panel
   history           Alert transition history
+  failures          Retry / recovered / quarantined bus-point history
   health            Stores / flags / feedback precision
   profiles          Build series behaviour profiles
   apply-profiles    Apply suggested thresholds (--dry-run|--write)
