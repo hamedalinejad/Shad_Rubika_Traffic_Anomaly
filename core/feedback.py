@@ -56,7 +56,7 @@ class FeedbackStore:
         columns = [
             "id", "alert_id", "fingerprint", "series_id", "direction", "severity",
             "label", "note", "source", "operator", "alert_title",
-            "alert_detail_json", "created_at_utc",
+            "alert_detail_json", "created_at_utc", "idempotency_key",
         ]
         with self._connect() as conn:
             table = conn.execute(
