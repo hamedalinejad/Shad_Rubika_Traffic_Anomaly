@@ -199,6 +199,7 @@ class DriftEngine:
         crit_after = max(warn_after, int(params["critical_after_hits"]))
         resolve_after = max(1, int(params["resolve_after_ok_hits"]))
 
+        rule = C.RULE_DRIFT_CUSUM if method == "cusum" else C.RULE_DRIFT_EWMA
         if direction:
             if st.direction and st.direction != direction:
                 st.streak = 1
@@ -210,7 +211,6 @@ class DriftEngine:
             severity = C.SEV_WARNING
             if st.streak >= crit_after:
                 severity = C.SEV_CRITICAL
-            rule = C.RULE_DRIFT_CUSUM if method == "cusum" else C.RULE_DRIFT_EWMA
             # shadow mode → info only
             if self.shadow_global and (rule in self.shadow_rules or "drift_ewma" in self.shadow_rules):
                 severity = C.SEV_INFO
@@ -247,14 +247,25 @@ class DriftEngine:
                     },
                 ),
             })
-            # resolve opposite drift direction
+            # Resolve only this rule's opposite-direction alert. Rule scoping is
+            # essential because multiple detector families may share a direction.
             other = C.DIR_DRIFT_DOWN if direction == C.DIR_DRIFT_UP else C.DIR_DRIFT_UP
-            actions.append({"action": "resolve", "series_id": series_id, "direction": other})
+            actions.append({
+                "action": "resolve",
+                "series_id": series_id,
+                "direction": other,
+                "detail": {"rule": rule, "reason": "opposite_drift_direction"},
+            })
         else:
             st.streak = 0
             st.direction = None
             # gentle decay of CUSUM toward zero already handled by max/min clamps
             for d in (C.DIR_DRIFT_UP, C.DIR_DRIFT_DOWN):
-                actions.append({"action": "resolve", "series_id": series_id, "direction": d})
+                actions.append({
+                    "action": "resolve",
+                    "series_id": series_id,
+                    "direction": d,
+                    "detail": {"rule": rule, "reason": "drift_condition_cleared"},
+                })
 
         return actions

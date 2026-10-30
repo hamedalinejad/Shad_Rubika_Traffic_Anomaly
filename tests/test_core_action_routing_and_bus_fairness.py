@@ -697,3 +697,103 @@ def test_regression_can_fail_on_environment_change_when_configured(tmp_path, mon
     assert any("Baseline files" in item for item in result["environment_changes"])
     assert result["fail"] is True
     assert result["pass"] is False
+
+
+
+def test_hard_rule_resolve_actions_include_rule_scope():
+    from core import constants as C
+    from core.rules.hard import HardRulesEngine
+
+    class Baseline:
+        def lookup(self, series_id, weekday_index, slot_index):
+            return {"median": 100.0, "max": 1000.0, "p90": 900.0}
+
+    engine = HardRulesEngine(
+        {
+            "hard_rules": {
+                "enabled": True,
+                "zero": {"enabled": True, "min_median": 50, "abs_epsilon": 1},
+                "clip": {"enabled": True, "max_multiplier": 3},
+            }
+        },
+        baseline=Baseline(),
+    )
+
+    zero_actions = engine.evaluate_point(
+        series_id="S", value=0, weekday_index=0, slot_index=1, timestamp_ms=120_000
+    )
+    clip_resolve = next(
+        action for action in zero_actions
+        if action["action"] == "resolve" and action["direction"] == C.DIR_HARD_CLIP
+    )
+    assert clip_resolve["detail"]["rule"] == C.RULE_HARD_CLIP
+
+    clip_actions = engine.evaluate_point(
+        series_id="S", value=5000, weekday_index=0, slot_index=2, timestamp_ms=240_000
+    )
+    zero_resolve = next(
+        action for action in clip_actions
+        if action["action"] == "resolve" and action["direction"] == C.DIR_HARD_ZERO
+    )
+    assert zero_resolve["detail"]["rule"] == C.RULE_HARD_ZERO
+
+
+def test_drift_resolve_actions_include_rule_scope():
+    from core import constants as C
+    from core.rules.drift import DriftEngine
+
+    class Baseline:
+        def lookup(self, series_id, weekday_index, slot_index):
+            return {"median": 100.0, "mad": 1.0}
+
+    engine = DriftEngine(
+        {
+            "drift": {
+                "enabled": True,
+                "method": "ewma",
+                "alpha": 0.5,
+                "z_threshold": 3.0,
+                "warn_after_hits": 1,
+            }
+        },
+        baseline=Baseline(),
+    )
+    actions = engine.evaluate_point(
+        series_id="S", value=100, weekday_index=0, slot_index=1, timestamp_ms=120_000
+    )
+    resolves = [
+        action for action in actions
+        if action["action"] == "resolve"
+    ]
+    assert {action["direction"] for action in resolves} == {
+        C.DIR_DRIFT_UP, C.DIR_DRIFT_DOWN
+    }
+    assert all(action["detail"]["rule"] == C.RULE_DRIFT_EWMA for action in resolves)
+
+
+def test_atomic_rule_scoped_resolve_does_not_close_same_direction_other_rule(tmp_path):
+    store = AlertStore(tmp_path / "alerts.sqlite")
+    store.open_or_touch(
+        "S", "DRIFT_UP", "warning", "EWMA",
+        detail={"rule": "drift_ewma"},
+    )
+    store.open_or_touch(
+        "S", "DRIFT_UP", "warning", "other detector",
+        detail={"rule": "other_detector"},
+    )
+
+    counts = apply_ops_actions(
+        store,
+        [{
+            "action": "resolve",
+            "series_id": "S",
+            "direction": "DRIFT_UP",
+            "detail": {"rule": "drift_ewma", "reason": "recovered"},
+        }],
+        state_updates={},
+    )
+
+    assert counts["resolved"] == 1
+    remaining = store.open_alerts(20)
+    assert len(remaining) == 1
+    assert remaining[0]["title"] == "other detector"

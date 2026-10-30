@@ -95,6 +95,7 @@ class HardRulesEngine:
                     "action": "resolve",
                     "series_id": series_id,
                     "direction": C.DIR_HARD_ZERO,
+                    "detail": {"rule": C.RULE_HARD_ZERO, "reason": "hard_zero_condition_cleared"},
                 })
 
         # ----- CLIP -----
@@ -152,6 +153,7 @@ class HardRulesEngine:
                     "action": "resolve",
                     "series_id": series_id,
                     "direction": C.DIR_HARD_CLIP,
+                    "detail": {"rule": C.RULE_HARD_CLIP, "reason": "hard_clip_condition_cleared"},
                 })
 
         return actions

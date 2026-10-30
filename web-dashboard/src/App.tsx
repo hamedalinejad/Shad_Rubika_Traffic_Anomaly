@@ -1211,8 +1211,8 @@ function App() {
               <span className="core-subtitle-meta">{coreAlerts.length} records loaded</span>
             </h3>
             <p className="core-subtitle-meta">
-              FP feedback is recorded with a note and resolves only this selected alert by default.
-              Enter NORESOLVE in the note to record the label without closing the alert.
+              FP feedback requires a reason. After saving, confirm whether to resolve this exact alert;
+              cancelling the confirmation records the label and keeps the alert OPEN.
             </p>
             {feedbackMsg && (
               <div className="core-feedback-banner" role="status">{feedbackMsg}</div>
