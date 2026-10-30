@@ -422,15 +422,15 @@ class CoreWorker:
                 # Operational monitoring is primary and baseline-independent.
                 meta = catalog_by_id.get(sid, {"series_id": sid, "panel_title": sid})
                 state_before = self.ops.snapshot(sid)
-                actions = self.ops.on_point(
-                    sid,
-                    int(point["timestamp_ms"]),
-                    point_value,
-                    interval_seconds=float(meta.get("interval_seconds") or 120),
-                    context=meta,
-                )
                 multi_window_before = self.multi_window.export_state()
                 try:
+                    actions = self.ops.on_point(
+                        sid,
+                        int(point["timestamp_ms"]),
+                        point_value,
+                        interval_seconds=float(meta.get("interval_seconds") or 120),
+                        context=meta,
+                    )
                     actions = self.multi_window.filter_actions(
                         actions, timestamp_ms=int(point["timestamp_ms"])
                     )
