@@ -456,6 +456,23 @@ def _save_core_config_api_locked(payload: dict) -> dict:
     if not isinstance(payload, dict):
         raise DashboardError("Body must be a JSON object")
 
+    if "document" in payload and not isinstance(payload["document"], dict):
+        raise DashboardError("document must be an object")
+    object_fields = (
+        "ops_monitor", "defaults", "series", "baseline_detect", "series_overrides",
+        "hard_rules", "drift", "multi_window", "feedback", "feedback_tune",
+        "shadow_mode", "shadow_store", "series_profiles", "regression", "notify",
+        "maintenance", "baseline",
+    )
+    for field in object_fields:
+        if field in payload and not isinstance(payload[field], dict):
+            raise DashboardError(f"{field} must be an object")
+    incoming_ops = payload.get("ops_monitor")
+    if isinstance(incoming_ops, dict):
+        for field in ("point_change", "missing_data", "flatline", "series_overrides"):
+            if field in incoming_ops and not isinstance(incoming_ops[field], dict):
+                raise DashboardError(f"ops_monitor.{field} must be an object")
+
     current = load_core_config()
     expected_revision = str(payload.get("expected_revision") or "").strip()
     if expected_revision:
