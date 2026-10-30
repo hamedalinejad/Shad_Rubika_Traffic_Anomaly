@@ -166,6 +166,7 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
         "regression": ("dir", "default_tag"),
         "shadow_store": ("path",),
         "series_profiles": ("report_path",),
+        "feedback_tune": ("report_path",),
         "notify": ("log_path",),
         "maintenance": ("state_path",),
     }.items():
@@ -346,8 +347,37 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
     validate_bool_fields(cfg.get("shadow_store"), ("enabled",), "shadow_store")
     validate_number_fields(cfg.get("shadow_store"), ("retention_days",), "shadow_store", minimum=0)
     validate_bool_fields(cfg.get("series_profiles"), ("enabled", "auto_apply_suggestions"), "series_profiles")
-    validate_bool_fields(cfg.get("feedback_tune"), ("enabled", "also_bump_warn_hits_on_widen"), "feedback_tune")
-    validate_number_fields(cfg.get("feedback_tune"), tuple(k for k in (cfg.get("feedback_tune") or {}) if k not in ("enabled", "also_bump_warn_hits_on_widen", "report_path", "description")), "feedback_tune", minimum=0)
+    feedback_tune = cfg.get("feedback_tune")
+    validate_bool_fields(feedback_tune, ("enabled", "also_bump_warn_hits_on_widen"), "feedback_tune")
+    if isinstance(feedback_tune, dict):
+        numeric_fields = tuple(
+            key for key in feedback_tune
+            if key not in ("enabled", "also_bump_warn_hits_on_widen", "report_path", "description")
+        )
+        validate_number_fields(feedback_tune, numeric_fields, "feedback_tune")
+        validate_number_fields(feedback_tune, ("min_labels",), "feedback_tune", minimum=1, integer=True)
+        validate_number_fields(
+            feedback_tune,
+            ("fp_rate_widen", "fp_rate_tighten", "tp_rate_tighten_min"),
+            "feedback_tune",
+            minimum=0,
+            maximum=1,
+        )
+        validate_number_fields(
+            feedback_tune,
+            ("widen_factor", "tighten_factor", "min_high_pct", "max_high_pct", "min_critical_pct", "max_critical_pct"),
+            "feedback_tune",
+            minimum=0,
+        )
+        for field in ("min_low_pct", "max_low_pct"):
+            if field in feedback_tune and feedback_tune[field] >= 0:
+                raise ConfigurationError(f"feedback_tune.{field} must be negative")
+        if feedback_tune.get("min_high_pct", 0) > feedback_tune.get("max_high_pct", float("inf")):
+            raise ConfigurationError("feedback_tune.min_high_pct must be <= max_high_pct")
+        if feedback_tune.get("min_low_pct", float("-inf")) > feedback_tune.get("max_low_pct", 0):
+            raise ConfigurationError("feedback_tune.min_low_pct must be <= max_low_pct")
+        if feedback_tune.get("min_critical_pct", 0) > feedback_tune.get("max_critical_pct", float("inf")):
+            raise ConfigurationError("feedback_tune.min_critical_pct must be <= max_critical_pct")
     validate_bool_fields(cfg.get("maintenance"), ("enabled", "auto_run"), "maintenance")
     validate_number_fields(cfg.get("maintenance"), ("interval_hours",), "maintenance", minimum=1, integer=True)
     validate_number_fields(cfg.get("maintenance"), tuple(k for k in (cfg.get("maintenance") or {}) if k.endswith("_days")), "maintenance", minimum=0, integer=True)

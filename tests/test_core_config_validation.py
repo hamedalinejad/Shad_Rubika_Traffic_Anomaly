@@ -66,3 +66,30 @@ def test_fractional_max_comparison_gap_slots_is_valid():
             },
         }
     })
+
+
+def test_feedback_tune_accepts_negative_low_threshold_bounds():
+    validate_core_config({
+        "feedback_tune": {
+            "enabled": True,
+            "min_labels": 5,
+            "fp_rate_widen": 0.4,
+            "fp_rate_tighten": 0.1,
+            "tp_rate_tighten_min": 0.7,
+            "widen_factor": 1.25,
+            "tighten_factor": 0.9,
+            "min_high_pct": 10,
+            "max_high_pct": 200,
+            "min_low_pct": -80,
+            "max_low_pct": -10,
+            "min_critical_pct": 15,
+            "max_critical_pct": 300,
+            "also_bump_warn_hits_on_widen": True,
+            "report_path": "data/reports/core/feedback_tune_report.json",
+        }
+    })
+
+
+def test_feedback_tune_rejects_invalid_rate_bounds():
+    with pytest.raises(ConfigurationError, match=r"feedback_tune\.fp_rate_widen must be <= 1"):
+        validate_core_config({"feedback_tune": {"fp_rate_widen": 1.5}})
