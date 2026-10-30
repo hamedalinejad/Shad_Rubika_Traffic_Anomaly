@@ -49,6 +49,7 @@ interface CoreConfigResponse {
   series_profiles?: JsonMap;
   regression?: JsonMap;
   notify?: { webhook?: JsonMap };
+  maintenance?: JsonMap;
   note_reload?: string;
   config_revision?: string;
 }
@@ -150,6 +151,14 @@ export default function CoreConfigPage() {
   const [whTimeout, setWhTimeout] = useState(5);
   const [whIncludeDetail, setWhIncludeDetail] = useState(true);
   const [notifyLog, setNotifyLog] = useState<Array<Record<string, unknown>>>([]);
+  const [notifyLogEvent, setNotifyLogEvent] = useState("");
+  const [notifyLogSeries, setNotifyLogSeries] = useState("");
+  const [notifyLogOk, setNotifyLogOk] = useState("");
+  const [notifyLogOffset, setNotifyLogOffset] = useState(0);
+  const [notifyLogTotal, setNotifyLogTotal] = useState(0);
+  const [notifyLogHasMore, setNotifyLogHasMore] = useState(false);
+  const [maintenanceAutoRun, setMaintenanceAutoRun] = useState(false);
+  const [maintenanceIntervalHours, setMaintenanceIntervalHours] = useState(24);
 
   const applyConfig = useCallback((payload: CoreConfigResponse) => {
     setData(payload);
@@ -218,6 +227,10 @@ export default function CoreConfigPage() {
     setWhMinSev(str(wh.min_severity, "critical"));
     setWhTimeout(num(wh.timeout_seconds, 5));
     setWhIncludeDetail(bool(wh.include_detail, true));
+
+    const maintenance = payload.maintenance || {};
+    setMaintenanceAutoRun(bool(maintenance.auto_run, false));
+    setMaintenanceIntervalHours(num(maintenance.interval_hours, 24));
   }, []);
 
   const load = useCallback(async () => {
@@ -231,17 +244,14 @@ export default function CoreConfigPage() {
       if (cfg.ok === false) throw new Error(cfg.error || "Config load failed");
       applyConfig(cfg);
       if (stats) setFbStats(stats);
-      try {
-        const nl = await fetchJson<{ rows?: Array<Record<string, unknown>> }>("/api/core/notify-log?limit=30");
-        setNotifyLog(Array.isArray(nl.rows) ? nl.rows : []);
-      } catch { setNotifyLog([]); }
+      void loadNotifyLog(0);
       setInfo(cfg.note_reload || null);
     } catch (err) {
       if (!isAbortError(err)) setError(errorMessage(err));
     } finally {
       setLoading(false);
     }
-  }, [applyConfig]);
+  }, [applyConfig, loadNotifyLog]);
 
   useEffect(() => {
     const request = window.setTimeout(() => {
@@ -249,6 +259,36 @@ export default function CoreConfigPage() {
     }, 0);
     return () => window.clearTimeout(request);
   }, [load]);
+
+  const loadNotifyLog = useCallback(async (offset = notifyLogOffset) => {
+    const params = new URLSearchParams({ limit: "30", offset: String(Math.max(0, offset)) });
+    if (notifyLogEvent) params.set("event", notifyLogEvent);
+    if (notifyLogSeries.trim()) params.set("series_id", notifyLogSeries.trim());
+    if (notifyLogOk) params.set("ok", notifyLogOk);
+    try {
+      const result = await fetchJson<{
+        rows?: Array<Record<string, unknown>>;
+        total?: number;
+        has_more?: boolean;
+        offset?: number;
+      }>(`/api/core/notify-log?${params.toString()}`);
+      setNotifyLog(Array.isArray(result.rows) ? result.rows : []);
+      setNotifyLogTotal(Number(result.total || 0));
+      setNotifyLogHasMore(Boolean(result.has_more));
+      setNotifyLogOffset(Number(result.offset || 0));
+    } catch {
+      setNotifyLog([]);
+      setNotifyLogTotal(0);
+      setNotifyLogHasMore(false);
+    }
+  }, [notifyLogOffset, notifyLogEvent, notifyLogSeries, notifyLogOk]);
+
+  useEffect(() => {
+    const request = window.setTimeout(() => {
+      void loadNotifyLog(0);
+    }, 0);
+    return () => window.clearTimeout(request);
+  }, [loadNotifyLog]);
 
   const seriesIds = useMemo(() => {
     const ids = new Set<string>([
@@ -296,6 +336,12 @@ export default function CoreConfigPage() {
 
       const body = {
         expected_revision: data?.config_revision,
+        maintenance: {
+          ...(data?.maintenance || {}),
+          enabled: bool(data?.maintenance?.enabled, true),
+          auto_run: maintenanceAutoRun,
+          interval_hours: maintenanceIntervalHours,
+        },
         baseline_detect: { ...(data?.baseline_detect || {}), enabled: blDetectEnabled },
         defaults: {
           detectors: defaultsDetectors,
