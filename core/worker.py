@@ -50,6 +50,7 @@ class CoreWorker:
         )
         self.batch_size = max(1, int(worker.get("batch_size") or bus.get("batch_size") or 50))
         self.poll_seconds = max(1.0, float(worker.get("poll_seconds") or 30))
+        self.max_processing_attempts = max(1, min(int(worker.get("max_processing_attempts") or 5), 100))
 
         panel_map = bl.get("panel_map") if isinstance(bl.get("panel_map"), dict) else {}
         self.baseline = BaselineStore(
@@ -290,6 +291,8 @@ class CoreWorker:
             "baseline_anomalies": 0,
             "skipped_series": 0,
             "errors": 0,
+            "retrying_points": 0,
+            "quarantined_points": 0,
             "baseline_errors": 0,
             "silence_checks": 0,
             "silence_errors": 0,
@@ -299,10 +302,12 @@ class CoreWorker:
         }
         catalog_by_id = {str(item["series_id"]): item for item in self._catalog}
         done: list[tuple[str, int]] = []
+        recovered_points: list[tuple[str, int]] = []
 
         for point in pending:
-            sid = str(point["series_id"])
+            sid = str(point.get("series_id") or "<missing-series>")
             table = str(point.get("_table") or self.bus.table)
+            point_id = int(point["id"])
             try:
                 # Operational monitoring is primary and baseline-independent.
                 meta = catalog_by_id.get(sid, {"series_id": sid, "panel_title": sid})
@@ -403,14 +408,55 @@ class CoreWorker:
                     "multi_window": self.multi_window.export_state(),
                     "baseline_detector": self._bl_states,
                 })
-                done.append((table, int(point["id"])))
+                done.append((table, point_id))
+                recovered_points.append((table, point_id))
                 stats["processed"] += 1
             except Exception as exc:
                 stats["errors"] += 1
-                log.warning(f"Core point processing failed for {sid}: {type(exc).__name__}: {exc}")
+                error_text = f"{type(exc).__name__}: {exc}"
+                try:
+                    failure = self.alerts.record_processing_failure(
+                        table,
+                        point_id,
+                        sid,
+                        error_text,
+                        max_attempts=self.max_processing_attempts,
+                    )
+                    if failure["quarantined"]:
+                        # A permanently bad row must not hold the head of a source
+                        # table forever. Its complete error history remains durable.
+                        done.append((table, point_id))
+                        stats["quarantined_points"] += 1
+                        log.error(
+                            "Core point quarantined table=%s id=%s series=%s attempts=%s: %s",
+                            table, point_id, sid, failure["attempts"], error_text,
+                        )
+                    else:
+                        stats["retrying_points"] += 1
+                        log.warning(
+                            "Core point retry table=%s id=%s series=%s attempt=%s/%s: %s",
+                            table, point_id, sid, failure["attempts"],
+                            failure["max_attempts"], error_text,
+                        )
+                except Exception as ledger_exc:
+                    # Never acknowledge a failed point if its retry ledger cannot
+                    # be written; otherwise the failure would disappear silently.
+                    log.error(
+                        "Core point failure ledger unavailable; leaving row pending "
+                        "table=%s id=%s series=%s: %s (ledger: %s)",
+                        table, point_id, sid, error_text, ledger_exc,
+                    )
                 continue
 
         self.bus.mark_processed_grouped(done)
+        if recovered_points:
+            try:
+                self.alerts.mark_processing_recovered(recovered_points)
+            except Exception as exc:
+                log.warning(
+                    "Core points processed but retry recovery history could not be updated: %s: %s",
+                    type(exc).__name__, exc,
+                )
         stats["maintenance"] = self.run_scheduled_maintenance()
 
         # 3) Sweep every monitored series, including panels that have never produced a point.
