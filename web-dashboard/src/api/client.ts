@@ -1,9 +1,32 @@
+let dashboardApiToken: string | null = null;
+
+async function apiFetch(url: string, init: RequestInit): Promise<Response> {
+  const send = () => {
+    const headers = new Headers(init.headers || {});
+    if (dashboardApiToken && url.startsWith("/api/core/")) {
+      headers.set("Authorization", `Bearer ${dashboardApiToken}`);
+    }
+    return fetch(url, { ...init, headers });
+  };
+
+  let response = await send();
+  if (response.status === 401 && url.startsWith("/api/core/") && typeof window !== "undefined") {
+    dashboardApiToken = null;
+    const supplied = window.prompt("This Core API requires a dashboard access token. Enter DASHBOARD_API_TOKEN:");
+    if (supplied && supplied.trim()) {
+      dashboardApiToken = supplied.trim();
+      response = await send();
+    }
+  }
+  return response;
+}
+
 export async function fetchJson<T>(
   url: string,
   signal?: AbortSignal,
   options: { allowUnhealthy?: boolean } = {},
 ): Promise<T> {
-  const response = await fetch(url, {
+  const response = await apiFetch(url, {
     cache: "no-store",
     headers: { Accept: "application/json" },
     signal,
@@ -58,7 +81,7 @@ export async function postJson<T>(
   body: unknown,
   signal?: AbortSignal,
 ): Promise<T> {
-  const response = await fetch(url, {
+  const response = await apiFetch(url, {
     method: "POST",
     cache: "no-store",
     headers: {
