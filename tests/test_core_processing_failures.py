@@ -118,3 +118,44 @@ def test_worker_retries_poison_point_then_quarantines_without_blocking_queue(tmp
     fourth = worker.run_once()
     assert fourth["fetched"] == 0
     assert fourth["quarantined_points"] == 0
+
+
+def test_core_writer_lock_blocks_a_second_worker_and_allows_nested_same_thread(tmp_path):
+    from types import SimpleNamespace
+
+    import pytest
+    from core.worker import CoreWorker
+
+    db_path = tmp_path / "alerts.sqlite"
+    first = CoreWorker.__new__(CoreWorker)
+    second = CoreWorker.__new__(CoreWorker)
+    first.alerts = SimpleNamespace(db_path=db_path)
+    second.alerts = SimpleNamespace(db_path=db_path)
+
+    with first.exclusive_service_lock():
+        # run_once/exclusive_service_lock may safely nest on the owning thread.
+        with first._exclusive_cycle_lock():
+            assert first._cycle_lock_depth == 2
+        with pytest.raises(RuntimeError, match="Another Core process is already active"):
+            with second.exclusive_service_lock():
+                pass
+
+    assert first._cycle_lock_depth == 0
+    assert not db_path.with_name(db_path.name + ".cycle.lock").exists()
+
+
+def test_core_writer_lock_recovers_a_stale_pid_lock(tmp_path):
+    from types import SimpleNamespace
+
+    from core.worker import CoreWorker
+
+    db_path = tmp_path / "alerts.sqlite"
+    lock_path = db_path.with_name(db_path.name + ".cycle.lock")
+    lock_path.write_text("2147483647\\tdead-owner\\t0\\n", encoding="utf-8")
+    worker = CoreWorker.__new__(CoreWorker)
+    worker.alerts = SimpleNamespace(db_path=db_path)
+
+    with worker.exclusive_service_lock():
+        assert lock_path.exists()
+
+    assert not lock_path.exists()
