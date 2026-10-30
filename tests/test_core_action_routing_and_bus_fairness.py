@@ -1325,7 +1325,13 @@ def test_baseline_store_duplicate_keys_are_first_write_wins(tmp_path):
 
 def test_dashboard_core_detections_preserve_fractional_measurement_values(tmp_path, monkeypatch):
     import sqlite3
-    from web_dashboard.dashboard_api import core_services
+    import sys
+    from pathlib import Path
+
+    dashboard_root = Path(__file__).resolve().parents[1] / "web-dashboard"
+    if str(dashboard_root) not in sys.path:
+        sys.path.insert(0, str(dashboard_root))
+    from dashboard_api import core_services
 
     db = tmp_path / "detections.sqlite"
     with sqlite3.connect(db) as conn:
