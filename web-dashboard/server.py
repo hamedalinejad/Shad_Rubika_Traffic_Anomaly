@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import csv
+import hashlib
 import hmac
 import ipaddress
 import os
@@ -83,6 +84,10 @@ def _is_excluded_series(series_id):
 
 class DashboardError(Exception):
     """Expected, user-safe dashboard error."""
+
+
+class ConfigConflictError(DashboardError):
+    """Optimistic concurrency conflict while saving core.json."""
 
 
 def utc_now() -> str:
@@ -304,6 +309,10 @@ def read_core_config_api() -> dict:
             "path": str(CORE_CONFIG_PATH),
             "generated_at_utc": utc_now(),
         }
+    try:
+        config_revision = hashlib.sha256(CORE_CONFIG_PATH.read_bytes()).hexdigest()
+    except OSError as exc:
+        raise DashboardError(f"Cannot fingerprint core config: {exc}") from exc
     ops = cfg.get("ops_monitor") if isinstance(cfg.get("ops_monitor"), dict) else {}
     defaults = cfg.get("defaults") if isinstance(cfg.get("defaults"), dict) else {}
     series = cfg.get("series") if isinstance(cfg.get("series"), dict) else {}
@@ -350,6 +359,7 @@ def read_core_config_api() -> dict:
         "regression": _sec("regression"),
         "notify": _sec("notify"),
         "document": cfg,
+        "config_revision": config_revision,
         "generated_at_utc": utc_now(),
         "note_reload": "Core hot-reloads config/core.json automatically on the next poll cycle.",
     }
@@ -367,6 +377,17 @@ def save_core_config_api(payload: dict) -> dict:
         raise DashboardError("Body must be a JSON object")
 
     current = load_core_config()
+    expected_revision = str(payload.get("expected_revision") or "").strip()
+    if expected_revision:
+        try:
+            actual_revision = hashlib.sha256(CORE_CONFIG_PATH.read_bytes()).hexdigest()
+        except OSError as exc:
+            raise DashboardError(f"Cannot fingerprint core config before save: {exc}") from exc
+        if not hmac.compare_digest(expected_revision, actual_revision):
+            raise ConfigConflictError(
+                "core.json changed after this page was loaded. Reload the configuration before saving "
+                "to avoid overwriting another operator's changes."
+            )
     if not current:
         # allow creating minimal file
         current = {"version": "2.0", "ops_monitor": {}, "defaults": {}, "series": {}}
@@ -441,10 +462,12 @@ def save_core_config_api(payload: dict) -> dict:
     tmp.write_text(text, encoding="utf-8")
     tmp.replace(CORE_CONFIG_PATH)
 
+    revision = hashlib.sha256(CORE_CONFIG_PATH.read_bytes()).hexdigest()
     return {
         "ok": True,
         "path": "config/core.json",
         "backup": str(backup.relative_to(PROJECT_ROOT)) if backup else None,
+        "config_revision": revision,
         "generated_at_utc": utc_now(),
         "note_reload": "Core hot-reloads config/core.json on the next poll cycle — no restart required.",
     }
@@ -2514,6 +2537,8 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 return
             try:
                 self.send_json(200, save_core_config_api(payload if isinstance(payload, dict) else {}))
+            except ConfigConflictError as exc:
+                self.send_json(409, {"ok": False, "error": str(exc)})
             except DashboardError as exc:
                 self.send_json(400, {"ok": False, "error": str(exc)})
             except Exception as exc:
