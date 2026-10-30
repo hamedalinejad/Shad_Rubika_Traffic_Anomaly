@@ -274,3 +274,51 @@ def test_baseline_reload_keeps_previous_index_if_replacement_is_invalid(tmp_path
     path.write_text("bad,columns\n1,2\n", encoding="utf-8")
     store.reload()
     assert store.lookup("SERIES_A", 0, 0)["median"] == 100
+
+
+def test_regression_comparison_uses_captured_snapshot_points(tmp_path, monkeypatch):
+    import core.regression as regression
+
+    snapshot_rows = [{"id": 1, "series_id": "SERIES_A", "timestamp_ms": 1000, "value": 123.0, "_table": "points"}]
+    replay_report = {
+        "points_scanned": 1,
+        "by_series": {
+            "SERIES_A": {
+                "ops_open_actions": 1,
+                "baseline_labels": {"OK": 1},
+            }
+        },
+        "ops_action_samples": [
+            {"series_id": "SERIES_A", "direction": "SPIKE_UP", "title": "captured"}
+        ],
+        "baseline_samples": [],
+        "input_points": snapshot_rows,
+        "input_source": "live_bus",
+        "tables": ["points"],
+    }
+    calls = []
+
+    def fake_replay(cfg, *, series_id=None, limit=200, points_override=None):
+        calls.append(points_override)
+        return {
+            **replay_report,
+            "input_points": list(points_override) if points_override is not None else snapshot_rows,
+            "input_source": "provided_snapshot" if points_override is not None else "live_bus",
+        }
+
+    monkeypatch.setattr(regression, "replay_recent", fake_replay)
+    cfg = {
+        "regression": {
+            "enabled": True,
+            "dir": str(tmp_path),
+            "default_tag": "immutable",
+            "default_limit": 10,
+        }
+    }
+    regression.take_snapshot(cfg, tag="immutable", limit=10)
+    result = regression.compare_to_snapshot(cfg, tag="immutable")
+
+    assert calls[0] is None
+    assert calls[1] == snapshot_rows
+    assert result["comparison_input_source"] == "snapshot"
+    assert result["gold_ops_actions"] == result["current_ops_actions"] == 1
