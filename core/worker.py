@@ -459,7 +459,21 @@ class CoreWorker:
                 )
         stats["maintenance"] = self.run_scheduled_maintenance()
 
-        # 3) Sweep every monitored series, including panels that have never produced a point.
+        # 3) Sweep every monitored series. Resolve latest values in bounded
+        # per-table queries instead of opening one SQLite connection per series.
+        series_by_table: dict[str, list[str]] = {}
+        for item in self._catalog:
+            series_by_table.setdefault(
+                str(item.get("bus_table") or "points"), []
+            ).append(str(item["series_id"]))
+        batch_latest_ok = True
+        try:
+            latest_by_key = self.bus.latest_points_by_table(series_by_table)
+        except Exception as exc:
+            batch_latest_ok = False
+            latest_by_key = {}
+            log.warning("batched latest-point lookup failed; using per-series fallback: %s", exc)
+
         now_ms = int(time.time() * 1000)
         for item in self._catalog:
             sid = str(item["series_id"])
@@ -467,7 +481,9 @@ class CoreWorker:
             interval = float(item.get("interval_seconds") or 120)
             state_before = self.ops.snapshot(sid)
             try:
-                latest = self.bus.latest_point(table, sid)
+                latest = latest_by_key.get((table, sid))
+                if not batch_latest_ok:
+                    latest = self.bus.latest_point(table, sid)
                 last_ts = int(latest["timestamp_ms"]) if latest else None
                 actions = self.ops.evaluate_silence(
                     sid,
@@ -493,7 +509,7 @@ class CoreWorker:
                 continue
 
         try:
-            stats["bus"] = self.bus.stats()
+            stats["bus"] = self.bus.stats_many(tables, exact_total=False)
         except Exception as exc:
             stats["bus"] = {"pending": -1, "total": -1, "processed": -1}
             stats["errors"] += 1
