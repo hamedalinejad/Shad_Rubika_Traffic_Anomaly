@@ -50,6 +50,7 @@ interface CoreConfigResponse {
   regression?: JsonMap;
   notify?: { webhook?: JsonMap };
   note_reload?: string;
+  config_revision?: string;
 }
 
 interface FeedbackStatsResponse {
@@ -291,6 +292,7 @@ export default function CoreConfigPage() {
       };
 
       const body = {
+        expected_revision: data?.config_revision,
         baseline_detect: { ...(data?.baseline_detect || {}), enabled: blDetectEnabled },
         defaults: {
           detectors: defaultsDetectors,
@@ -373,14 +375,14 @@ export default function CoreConfigPage() {
         },
       };
 
-      const res = await fetch("/api/core/config", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify(body),
-      });
-      const payload = await res.json();
-      if (!res.ok || payload.ok === false) {
-        throw new Error(payload.error || `Save failed HTTP ${res.status}`);
+      const payload = await postJson<{
+        ok?: boolean;
+        error?: string;
+        note_reload?: string;
+        config_revision?: string;
+      }>("/api/core/config", body);
+      if (payload.ok === false) {
+        throw new Error(payload.error || "Save failed");
       }
       setInfo(
         payload.note_reload ||
