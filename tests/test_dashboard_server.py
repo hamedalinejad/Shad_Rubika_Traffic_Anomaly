@@ -150,6 +150,8 @@ def test_core_monitor_status_subtracts_expected_source_lag_and_lists_all_enabled
     monkeypatch.setattr(server, "_resolve", lambda relative: resolved_paths.get(relative, tmp_path / relative))
 
     result = server.read_core_monitor_status()
+    from dashboard_api import monitor as monitor_module
+    assert monitor_module.IDENTIFIER_RE is server.IDENTIFIER_RE
     by_id = {row["series_id"]: row for row in result["series"]}
 
     assert result["summary"]["total"] == 2
@@ -426,11 +428,4 @@ def test_table_identifier_validation_is_shared_and_rejects_sql_fragments(monkeyp
         raise AssertionError("Unsafe SQLite table identifier was accepted")
 
 
-def test_core_monitor_module_receives_shared_table_identifier_validator():
-    server = _load_dashboard_server()
-    from dashboard_api.monitor import read_core_monitor_status
-
-    assert "IDENTIFIER_RE" in read_core_monitor_status.__globals__ or hasattr(server, "IDENTIFIER_RE")
-    assert server.IDENTIFIER_RE.fullmatch("safe_table")
-    assert not server.IDENTIFIER_RE.fullmatch("safe_table;DROP")
 
