@@ -520,15 +520,15 @@ def _save_core_config_api_locked(payload: dict) -> dict:
                     bl[key] = payload["baseline"][key]
             new_cfg["baseline"] = bl
 
-    # light validation
+    # Validate the complete merged document before creating a backup or
+    # replacing the live config. Invalid dashboard saves must be side-effect free.
     if not isinstance(new_cfg, dict):
         raise DashboardError("Invalid config document")
-    ops = new_cfg.get("ops_monitor")
-    if ops is not None and not isinstance(ops, dict):
-        raise DashboardError("ops_monitor must be an object")
-    series = new_cfg.get("series")
-    if series is not None and not isinstance(series, dict):
-        raise DashboardError("series must be an object map")
+    from core.config import ConfigurationError, validate_core_config
+    try:
+        validate_core_config(new_cfg)
+    except ConfigurationError as exc:
+        raise DashboardError(f"Invalid Core configuration: {exc}") from exc
 
     CORE_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
     backup = None

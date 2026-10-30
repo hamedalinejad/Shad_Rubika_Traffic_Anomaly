@@ -1,0 +1,41 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from core.config import ConfigurationError, validate_core_config
+
+
+def test_repository_core_config_passes_deep_validation():
+    config_path = Path(__file__).resolve().parents[1] / "config" / "core.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    validate_core_config(config)
+
+
+@pytest.mark.parametrize(
+    ("config", "message"),
+    [
+        ({"worker": []}, "worker must be an object"),
+        ({"ops_monitor": {"point_change": []}}, "ops_monitor.point_change must be an object"),
+        ({"hard_rules": {"clip": "enabled"}}, "hard_rules.clip must be an object"),
+        ({"drift": {"alpha": 1.5}}, "drift.alpha must be <= 1"),
+        ({"multi_window": {"short_slots": 0}}, "multi_window.short_slots must be >= 1"),
+        ({"series": {"SERIES_A": {"detectors": []}}}, "series.SERIES_A.detectors must be an object"),
+        ({"notify": {"webhook": []}}, "notify.webhook must be an object"),
+    ],
+)
+def test_invalid_core_config_shapes_and_ranges_are_rejected(config, message):
+    with pytest.raises(ConfigurationError, match=message.replace(".", r"\.")):
+        validate_core_config(config)
+
+
+def test_booleans_are_not_accepted_as_numeric_thresholds():
+    with pytest.raises(ConfigurationError, match=r"drift\.alpha must be a finite number"):
+        validate_core_config({"drift": {"alpha": True}})
+
+
+def test_non_finite_numeric_values_are_rejected():
+    with pytest.raises(ConfigurationError, match=r"ops_monitor\.expected_lag_seconds must be a finite number"):
+        validate_core_config({"ops_monitor": {"expected_lag_seconds": float("nan")}})

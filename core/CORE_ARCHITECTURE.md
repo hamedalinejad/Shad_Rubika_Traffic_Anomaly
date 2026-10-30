@@ -63,3 +63,21 @@ Config keys: `series_profiles`, `hard_rules`, `drift`, `multi_window`, `shadow_m
 | 11 Shadow decision store | done | `core/shadow.py`, used by `regress` |
 
 | 12 Feedback-driven threshold tune | done | `core/feedback_tune.py`, CLI `tune-feedback` |
+
+## Configuration validation and dashboard writes
+
+The Core config is validated at two boundaries: when the worker loads or hot-reloads
+`config/core.json`, and when the dashboard saves a merged configuration document.
+Known sections must retain their object/list/scalar shapes; numeric thresholds must be
+finite, and bounded controls such as EWMA alpha must remain in range. Unknown keys
+remain permitted for forward compatibility. A rejected dashboard save must happen
+before backup creation or replacement, so the previous valid configuration stays
+untouched.
+
+## Action routing contract
+
+Detector actions use the canonical action names `open`, `open_or_touch`, `touch`,
+and `resolve`. Ops actions pass through multi-window severity filtering before the
+atomic alert-store operation; HARD and DRIFT actions use the same alert-store action
+dispatcher, with rule-aware fingerprints keeping independent rule families separate.
+Webhook delivery occurs only after the corresponding alert transaction commits.

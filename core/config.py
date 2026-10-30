@@ -59,18 +59,238 @@ def resolve_path(rel: str) -> Path:
 
 
 def validate_core_config(cfg: dict[str, Any]) -> None:
-    """Soft structural checks — raise only on clearly broken shapes."""
-    if "ops_monitor" in cfg and cfg["ops_monitor"] is not None and not isinstance(cfg["ops_monitor"], dict):
-        raise ConfigurationError("ops_monitor must be an object")
-    if "series" in cfg and cfg["series"] is not None and not isinstance(cfg["series"], dict):
-        raise ConfigurationError("series must be an object map")
-    if "defaults" in cfg and cfg["defaults"] is not None and not isinstance(cfg["defaults"], dict):
-        raise ConfigurationError("defaults must be an object")
-    if "baseline_detect" in cfg and cfg["baseline_detect"] is not None and not isinstance(cfg["baseline_detect"], dict):
-        raise ConfigurationError("baseline_detect must be an object")
-    stores = cfg.get("stores")
-    if stores is not None and not isinstance(stores, dict):
-        raise ConfigurationError("stores must be an object")
+    """Validate known Core configuration shapes and safety-critical values.
+
+    Unknown keys remain allowed for forward compatibility, but known sections
+    are validated recursively enough to prevent malformed dashboard saves from
+    reaching the worker and failing later in a hot-reload cycle.
+    """
+    import math
+
+    if not isinstance(cfg, dict):
+        raise ConfigurationError("core config must be an object")
+
+    object_sections = (
+        "bus", "baseline", "stores", "time", "worker", "defaults",
+        "baseline_detect", "ops_monitor", "series", "hard_rules", "drift",
+        "multi_window", "feedback", "replay", "regression", "shadow_mode",
+        "shadow_store", "series_profiles", "feedback_tune", "notify",
+        "maintenance", "alert_taxonomy",
+    )
+    for section in object_sections:
+        value = cfg.get(section)
+        if value is not None and not isinstance(value, dict):
+            raise ConfigurationError(f"{section} must be an object")
+
+    def require_object(parent: dict[str, Any], key: str, path: str) -> dict[str, Any] | None:
+        value = parent.get(key)
+        if value is None:
+            return None
+        if not isinstance(value, dict):
+            raise ConfigurationError(f"{path} must be an object")
+        return value
+
+    def require_bool(parent: dict[str, Any], key: str, path: str) -> None:
+        if key in parent and not isinstance(parent[key], bool):
+            raise ConfigurationError(f"{path} must be a boolean")
+
+    def require_string(parent: dict[str, Any], key: str, path: str) -> None:
+        if key in parent and (not isinstance(parent[key], str) or not parent[key].strip()):
+            raise ConfigurationError(f"{path} must be a non-empty string")
+
+    def require_number(
+        parent: dict[str, Any], key: str, path: str, *,
+        minimum: float | None = None, maximum: float | None = None,
+        integer: bool = False,
+    ) -> None:
+        if key not in parent:
+            return
+        value = parent[key]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            raise ConfigurationError(f"{path} must be a finite number")
+        if integer and int(value) != value:
+            raise ConfigurationError(f"{path} must be an integer")
+        if minimum is not None and value < minimum:
+            raise ConfigurationError(f"{path} must be >= {minimum}")
+        if maximum is not None and value > maximum:
+            raise ConfigurationError(f"{path} must be <= {maximum}")
+
+    def validate_object_map(parent: dict[str, Any], key: str, path: str) -> None:
+        mapping = require_object(parent, key, path)
+        if mapping is None:
+            return
+        for name, item in mapping.items():
+            if not isinstance(name, str) or not name.strip():
+                raise ConfigurationError(f"{path} keys must be non-empty strings")
+            if not isinstance(item, dict):
+                raise ConfigurationError(f"{path}.{name} must be an object")
+
+    def validate_bool_fields(section: dict[str, Any] | None, fields: tuple[str, ...], path: str) -> None:
+        if section is not None:
+            for field in fields:
+                require_bool(section, field, f"{path}.{field}")
+
+    def validate_number_fields(
+        section: dict[str, Any] | None, fields: tuple[str, ...], path: str, *,
+        minimum: float | None = None, integer: bool = False,
+    ) -> None:
+        if section is not None:
+            for field in fields:
+                require_number(section, field, f"{path}.{field}", minimum=minimum, integer=integer)
+
+    # Scalar and path-bearing sections.
+    for section_name, fields in {
+        "bus": ("sqlite_path", "table"),
+        "baseline": ("root", "path", "csv_fallback"),
+        "stores": ("detections_sqlite", "alerts_sqlite", "reports_dir"),
+        "time": ("timezone", "weekday_start"),
+        "baseline_detect": ("note",),
+        "feedback": ("store_path",),
+        "replay": ("report_dir",),
+        "regression": ("dir", "default_tag"),
+        "shadow_store": ("path",),
+        "series_profiles": ("report_path",),
+        "notify": ("log_path",),
+        "maintenance": ("state_path",),
+    }.items():
+        section = cfg.get(section_name)
+        if isinstance(section, dict):
+            for field in fields:
+                require_string(section, field, f"{section_name}.{field}")
+
+    validate_number_fields(cfg.get("bus"), ("batch_size",), "bus", minimum=1, integer=True)
+    validate_number_fields(cfg.get("time"), ("slot_minutes",), "time", minimum=1, integer=True)
+    validate_number_fields(cfg.get("worker"), ("poll_seconds", "batch_size", "max_processing_attempts"), "worker", minimum=1)
+    validate_number_fields(cfg.get("worker"), ("batch_size", "max_processing_attempts"), "worker", minimum=1, integer=True)
+    validate_bool_fields(cfg.get("baseline"), ("auto_discover",), "baseline")
+    validate_bool_fields(cfg.get("baseline_detect"), ("enabled",), "baseline_detect")
+    validate_bool_fields(cfg.get("ops_monitor"), ("enabled", "auto_discover_collector_series"), "ops_monitor")
+    validate_number_fields(cfg.get("ops_monitor"), ("expected_lag_seconds",), "ops_monitor", minimum=0)
+
+    baseline = cfg.get("baseline")
+    if isinstance(baseline, dict):
+        panel_map = require_object(baseline, "panel_map", "baseline.panel_map")
+        if panel_map is not None:
+            for key, value in panel_map.items():
+                if not isinstance(key, str) or not key.strip() or not isinstance(value, str) or not value.strip():
+                    raise ConfigurationError("baseline.panel_map must map non-empty strings to non-empty strings")
+
+    # Per-series maps and nested detector / policy blocks.
+    for map_name in ("series",):
+        series_map = cfg.get(map_name)
+        if isinstance(series_map, dict):
+            for series_id, series_cfg in series_map.items():
+                if not isinstance(series_id, str) or not series_id.strip() or not isinstance(series_cfg, dict):
+                    raise ConfigurationError(f"{map_name} entries must be named objects")
+                validate_bool_fields(series_cfg, ("enabled",), f"{map_name}.{series_id}")
+                for child in ("detectors", "alert_policy"):
+                    require_object(series_cfg, child, f"{map_name}.{series_id}.{child}")
+    for parent_name, parent in (("defaults", cfg.get("defaults")), ("baseline_detect", cfg.get("baseline_detect"))):
+        if isinstance(parent, dict):
+            for child in ("defaults", "series"):
+                if child == "series":
+                    validate_object_map(parent, child, f"{parent_name}.{child}")
+                else:
+                    require_object(parent, child, f"{parent_name}.{child}")
+            defaults = parent.get("defaults")
+            if isinstance(defaults, dict):
+                require_object(defaults, "detectors", f"{parent_name}.defaults.detectors")
+                require_object(defaults, "alert_policy", f"{parent_name}.defaults.alert_policy")
+    defaults = cfg.get("defaults")
+    if isinstance(defaults, dict):
+        require_object(defaults, "detectors", "defaults.detectors")
+        require_object(defaults, "alert_policy", "defaults.alert_policy")
+        detectors = defaults.get("detectors")
+        if isinstance(detectors, dict):
+            for name, item in detectors.items():
+                if not isinstance(item, dict):
+                    raise ConfigurationError(f"defaults.detectors.{name} must be an object")
+                validate_bool_fields(item, ("enabled",), f"defaults.detectors.{name}")
+        policy = defaults.get("alert_policy")
+        if isinstance(policy, dict):
+            validate_bool_fields(policy, ("enabled",), "defaults.alert_policy")
+            validate_number_fields(policy, ("min_methods_agree", "cooldown_slots", "warn_after_hits", "critical_after_hits", "resolve_after_ok_hits"), "defaults.alert_policy", minimum=0, integer=True)
+            require_object(policy, "severities", "defaults.alert_policy.severities")
+
+    # Ops detector blocks, including per-series overrides.
+    ops = cfg.get("ops_monitor")
+    if isinstance(ops, dict):
+        for child in ("point_change", "missing_data", "flatline"):
+            require_object(ops, child, f"ops_monitor.{child}")
+        validate_object_map(ops, "series_overrides", "ops_monitor.series_overrides")
+        for name in ("point_change", "missing_data", "flatline"):
+            block = ops.get(name)
+            if isinstance(block, dict):
+                validate_bool_fields(block, ("enabled",), f"ops_monitor.{name}")
+                validate_number_fields(block, tuple(k for k in block if k.endswith("_seconds") or k.endswith("_pct") or k.endswith("_ratio")), f"ops_monitor.{name}")
+                validate_number_fields(block, tuple(k for k in block if k.endswith("_hits") or k.endswith("_slots") or k.endswith("_points")), f"ops_monitor.{name}", minimum=0, integer=True)
+        overrides = ops.get("series_overrides")
+        if isinstance(overrides, dict):
+            for sid, override in overrides.items():
+                if not isinstance(override, dict):
+                    raise ConfigurationError(f"ops_monitor.series_overrides.{sid} must be an object")
+                for child in ("point_change", "missing_data", "flatline"):
+                    require_object(override, child, f"ops_monitor.series_overrides.{sid}.{child}")
+                validate_number_fields(override, ("expected_lag_seconds",), f"ops_monitor.series_overrides.{sid}", minimum=0)
+
+    # HARD rules and drift detectors.
+    hard = cfg.get("hard_rules")
+    if isinstance(hard, dict):
+        validate_bool_fields(hard, ("enabled",), "hard_rules")
+        for child in ("zero", "clip"):
+            block = require_object(hard, child, f"hard_rules.{child}")
+            if block is not None:
+                validate_bool_fields(block, ("enabled",), f"hard_rules.{child}")
+                validate_number_fields(block, tuple(k for k in block if k.endswith("_multiplier") or k.endswith("_epsilon") or k.endswith("_ratio") or k.endswith("_median")), f"hard_rules.{child}", minimum=0)
+        validate_object_map(hard, "series_overrides", "hard_rules.series_overrides")
+
+    drift = cfg.get("drift")
+    if isinstance(drift, dict):
+        validate_bool_fields(drift, ("enabled",), "drift")
+        require_string(drift, "method", "drift.method")
+        validate_number_fields(drift, ("alpha",), "drift", minimum=0, maximum=1)
+        validate_number_fields(drift, ("z_threshold", "cusum_k", "cusum_h", "min_median", "scale_floor_ratio"), "drift", minimum=0)
+        validate_number_fields(drift, ("warn_after_hits", "critical_after_hits", "resolve_after_ok_hits"), "drift", minimum=1, integer=True)
+        validate_object_map(drift, "series_overrides", "drift.series_overrides")
+
+    multi = cfg.get("multi_window")
+    if isinstance(multi, dict):
+        validate_bool_fields(multi, ("enabled",), "multi_window")
+        validate_number_fields(multi, ("short_slots", "long_slots", "min_short_breaches", "min_long_breaches"), "multi_window", minimum=1, integer=True)
+        directions = multi.get("apply_to_directions")
+        if directions is not None and (not isinstance(directions, list) or any(not isinstance(x, str) for x in directions)):
+            raise ConfigurationError("multi_window.apply_to_directions must be an array of strings or null")
+        validate_object_map(multi, "series_overrides", "multi_window.series_overrides")
+
+    # Remaining feature toggles and their nested objects.
+    validate_bool_fields(cfg.get("feedback"), ("enabled", "require_note_for_fp", "resolve_on_fp_default"), "feedback")
+    validate_bool_fields(cfg.get("replay"), ("enabled",), "replay")
+    validate_number_fields(cfg.get("replay"), ("default_limit",), "replay", minimum=1, integer=True)
+    validate_bool_fields(cfg.get("regression"), ("enabled", "fail_on_new_ops_actions"), "regression")
+    validate_number_fields(cfg.get("regression"), ("default_limit", "max_new_ops_actions"), "regression", minimum=0, integer=True)
+    validate_bool_fields(cfg.get("shadow_mode"), ("enabled",), "shadow_mode")
+    shadow_mode = cfg.get("shadow_mode")
+    if isinstance(shadow_mode, dict) and "apply_to_rules" in shadow_mode:
+        if not isinstance(shadow_mode["apply_to_rules"], list) or any(not isinstance(x, str) for x in shadow_mode["apply_to_rules"]):
+            raise ConfigurationError("shadow_mode.apply_to_rules must be an array of strings")
+    validate_bool_fields(cfg.get("shadow_store"), ("enabled",), "shadow_store")
+    validate_number_fields(cfg.get("shadow_store"), ("retention_days",), "shadow_store", minimum=0)
+    validate_bool_fields(cfg.get("series_profiles"), ("enabled", "auto_apply_suggestions"), "series_profiles")
+    validate_bool_fields(cfg.get("feedback_tune"), ("enabled", "also_bump_warn_hits_on_widen"), "feedback_tune")
+    validate_number_fields(cfg.get("feedback_tune"), tuple(k for k in (cfg.get("feedback_tune") or {}) if k not in ("enabled", "also_bump_warn_hits_on_widen", "report_path", "description")), "feedback_tune", minimum=0)
+    validate_bool_fields(cfg.get("maintenance"), ("enabled", "auto_run"), "maintenance")
+    validate_number_fields(cfg.get("maintenance"), tuple(k for k in (cfg.get("maintenance") or {}) if k.endswith("_days") or k == "interval_hours"), "maintenance", minimum=0)
+    notify = cfg.get("notify")
+    if isinstance(notify, dict):
+        webhook = require_object(notify, "webhook", "notify.webhook")
+        if webhook is not None:
+            validate_bool_fields(webhook, ("enabled",), "notify.webhook")
+    taxonomy = cfg.get("alert_taxonomy")
+    if isinstance(taxonomy, dict):
+        require_object(taxonomy, "families", "alert_taxonomy.families")
+        ladder = taxonomy.get("severity_ladder")
+        if ladder is not None and not isinstance(ladder, list):
+            raise ConfigurationError("alert_taxonomy.severity_ladder must be an array")
 
 
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
