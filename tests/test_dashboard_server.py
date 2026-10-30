@@ -142,10 +142,12 @@ def test_core_monitor_status_subtracts_expected_source_lag_and_lists_all_enabled
     }
     monkeypatch.setattr(server, "load_config", lambda: collector_config)
     monkeypatch.setattr(server, "load_core_config", lambda: core_config)
-    monkeypatch.setattr(server, "_resolve", lambda relative: {
+    resolved_paths = {
         "data/bus/points.sqlite": points_db,
         "data/core/alerts.sqlite": alerts_db,
-    }[relative])
+        "data/baseline": tmp_path / "baseline",
+    }
+    monkeypatch.setattr(server, "_resolve", lambda relative: resolved_paths.get(relative, tmp_path / relative))
 
     result = server.read_core_monitor_status()
     by_id = {row["series_id"]: row for row in result["series"]}
