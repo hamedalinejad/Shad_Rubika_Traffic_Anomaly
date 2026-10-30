@@ -168,3 +168,58 @@ def test_resolve_by_alert_id_closes_only_selected_alert(tmp_path):
     remaining = store.open_alerts(20)
     assert len(remaining) == 1
     assert remaining[0]["title"] == "second"
+
+
+def test_feedback_store_migrates_weak_unique_and_supports_explicit_idempotency(tmp_path):
+    from core.feedback import FeedbackStore
+
+    db = tmp_path / "feedback.sqlite"
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            """
+            CREATE TABLE alert_feedback (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                alert_id INTEGER,
+                fingerprint TEXT,
+                series_id TEXT NOT NULL,
+                direction TEXT,
+                severity TEXT,
+                label TEXT NOT NULL,
+                note TEXT,
+                source TEXT DEFAULT 'cli',
+                operator TEXT,
+                alert_title TEXT,
+                alert_detail_json TEXT,
+                created_at_utc TEXT NOT NULL
+                    DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+                UNIQUE(alert_id, label, created_at_utc)
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO alert_feedback(alert_id, series_id, label) VALUES (7, 'S', 'false_positive')"
+        )
+
+    store = FeedbackStore(db)
+    with store._connect() as conn:
+        old = conn.execute(
+            "SELECT series_id, label FROM alert_feedback WHERE alert_id = 7"
+        ).fetchone()
+        table_sql = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='alert_feedback'"
+        ).fetchone()["sql"]
+    assert old["series_id"] == "S"
+    assert "UNIQUE(alert_id, label, created_at_utc)" not in table_sql
+
+    first = store.record(
+        series_id="S", label="false_positive", alert_id=7, idempotency_key="request-1"
+    )
+    retry = store.record(
+        series_id="S", label="false_positive", alert_id=7, idempotency_key="request-1"
+    )
+    assert first == retry
+
+    append_a = store.record(series_id="S", label="true_positive", alert_id=7)
+    append_b = store.record(series_id="S", label="true_positive", alert_id=7)
+    assert append_a != append_b
+    assert store.stats()["total"] == 4  # preserved legacy row + 1 retry-safe + 2 append-only rows
