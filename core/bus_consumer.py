@@ -83,6 +83,38 @@ class BusConsumer:
                     d = dict(r)
                     d["_table"] = table
                     out.append(d)
+        # When there are fewer source tables than batch slots, reclaim quota
+        # left unused by idle/sparse tables. Round-robin one row per table so one
+        # busy series cannot monopolize the reclaimed capacity.
+        if count <= limit and len(out) < limit:
+            last_id_by_table = {
+                table: max((int(row["id"]) for row in out if row.get("_table") == table), default=0)
+                for table in ordered
+            }
+            while len(out) < limit:
+                progressed = False
+                for table in ordered:
+                    if len(out) >= limit:
+                        break
+                    if not self._table_exists(conn, table):
+                        continue
+                    row = conn.execute(
+                        f"""SELECT id, series_id, timestamp_ms, value, source,
+                                   collected_at_utc, created_at_utc
+                            FROM {table}
+                            WHERE processed = 0 AND id > ?
+                            ORDER BY id ASC LIMIT 1""",
+                        (last_id_by_table.get(table, 0),),
+                    ).fetchone()
+                    if row is None:
+                        continue
+                    item = dict(row)
+                    item["_table"] = table
+                    out.append(item)
+                    last_id_by_table[table] = int(item["id"])
+                    progressed = True
+                if not progressed:
+                    break
         out.sort(key=lambda r: (int(r.get("timestamp_ms") or 0), int(r.get("id") or 0), str(r.get("_table") or "")))
         return out
 
@@ -163,6 +195,41 @@ class BusConsumer:
                 )
             conn.commit()
 
+    def latest_points_by_table(
+        self,
+        series_by_table: dict[str, list[str]],
+    ) -> dict[tuple[str, str], dict[str, Any]]:
+        """Read latest points for monitored series with indexed, bounded SQL seeks."""
+        if not self.db_path.is_file() or not series_by_table:
+            return {}
+        out: dict[tuple[str, str], dict[str, Any]] = {}
+        chunk_size = 500  # Below SQLite's traditional 999 bind-variable limit.
+        with self._connect() as conn:
+            for raw_table, raw_series_ids in series_by_table.items():
+                table = self._safe_table(raw_table)
+                series_ids = list(dict.fromkeys(str(s) for s in raw_series_ids if str(s)))
+                if not series_ids or not self._table_exists(conn, table):
+                    continue
+                for offset in range(0, len(series_ids), chunk_size):
+                    chunk = series_ids[offset:offset + chunk_size]
+                    values_sql = ", ".join("(?)" for _ in chunk)
+                    rows = conn.execute(
+                        f"""
+                        WITH wanted(series_id) AS (VALUES {values_sql})
+                        SELECT p.id, p.series_id, p.timestamp_ms, p.value, p.collected_at_utc
+                        FROM wanted
+                        JOIN {table} AS p ON p.id = (
+                            SELECT q.id FROM {table} AS q
+                            WHERE q.series_id = wanted.series_id
+                            ORDER BY q.timestamp_ms DESC, q.id DESC LIMIT 1
+                        )
+                        """,
+                        chunk,
+                    ).fetchall()
+                    for row in rows:
+                        out[(table, str(row["series_id"]))] = dict(row)
+        return out
+
     def latest_point(self, table: str, series_id: str | None = None) -> dict[str, Any] | None:
         if not self.db_path.is_file():
             return None
@@ -191,6 +258,60 @@ class BusConsumer:
                     """,
                 ).fetchone()
         return dict(row) if row else None
+
+    def stats_many(
+        self,
+        tables: list[str] | None = None,
+        *,
+        exact_total: bool = True,
+    ) -> dict[str, Any]:
+        """Aggregate multi-table counts; fast mode avoids full historical table scans."""
+        if not self.db_path.is_file():
+            result: dict[str, Any] = {"pending": 0, "total": 0, "processed": 0}
+            if not exact_total:
+                result["total_exact"] = False
+            return result
+        use_tables = list(dict.fromkeys(self._safe_table(t) for t in (tables or [self.table])))
+        total = pending = 0
+        with self._connect() as conn:
+            sequence_table = self._table_exists(conn, "sqlite_sequence")
+            for table in use_tables:
+                if not self._table_exists(conn, table):
+                    continue
+                if exact_total:
+                    row = conn.execute(
+                        f"SELECT COUNT(*) AS total, "
+                        f"COALESCE(SUM(CASE WHEN processed = 0 THEN 1 ELSE 0 END), 0) AS pending "
+                        f"FROM {table}"
+                    ).fetchone()
+                    table_total = int(row["total"] or 0)
+                    table_pending = int(row["pending"] or 0)
+                else:
+                    sequence = None
+                    if sequence_table:
+                        sequence = conn.execute(
+                            "SELECT seq FROM sqlite_sequence WHERE name = ?", (table,)
+                        ).fetchone()
+                    if sequence is not None:
+                        table_total = int(sequence["seq"] or 0)
+                    else:
+                        # Compatibility for pre-AUTOINCREMENT/imported test tables.
+                        table_total = int(conn.execute(
+                            f"SELECT COUNT(*) AS total FROM {table}"
+                        ).fetchone()["total"] or 0)
+                    table_pending = int(conn.execute(
+                        f"SELECT COUNT(*) AS pending FROM {table} WHERE processed = 0"
+                    ).fetchone()["pending"] or 0)
+                total += table_total
+                pending += table_pending
+        result = {
+            "pending": pending,
+            "total": total,
+            "processed": max(0, total - pending),
+        }
+        if not exact_total:
+            result["total_exact"] = False
+        return result
 
     def stats(self, table: str | None = None) -> dict[str, int]:
         table = self._safe_table(table or self.table)
