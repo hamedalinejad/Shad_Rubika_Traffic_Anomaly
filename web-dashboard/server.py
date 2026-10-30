@@ -89,57 +89,16 @@ def _resolve(rel: str) -> Path:
 
 
 def load_events_settings() -> tuple[Path, str]:
-    config = load_config()
-    store = config.get("events_store") or {}
-    relative_path = store.get(
-        "sqlite_path",
-        "data/events/collector_events.sqlite",
-    )
-    table = str(store.get("table") or "collector_events")
-    if not isinstance(relative_path, str) or not relative_path.strip():
-        raise DashboardError("Invalid events_store.sqlite_path in config.")
-    if not IDENTIFIER_RE.fullmatch(table):
-        raise DashboardError("Invalid SQLite table name in collector config.")
-    return _resolve(relative_path), table
-
+    from dashboard_api.collector_services import invoke
+    return invoke(globals(), "load_events_settings")
 
 def load_points_settings() -> tuple[Path, str]:
-    """Optional bus DB — chart data. Failures must not break /api/events."""
-    config = load_config()
-    bus = config.get("bus") or {}
-    relative_path = bus.get("sqlite_path", "data/bus/points.sqlite")
-    table = str(bus.get("table") or "points")
-    if not isinstance(relative_path, str) or not relative_path.strip():
-        raise DashboardError("Invalid bus.sqlite_path in config.")
-    if not IDENTIFIER_RE.fullmatch(table):
-        raise DashboardError("Invalid points table name in collector config.")
-    return _resolve(relative_path), table
-
+    from dashboard_api.collector_services import invoke
+    return invoke(globals(), "load_points_settings")
 
 def check_store_health(db_path: Path, table: str) -> dict:
-    """Check one configured SQLite store without modifying it."""
-    result = {
-        "exists": db_path.is_file(),
-        "readable": False,
-        "database": db_path.name,
-        "table": table,
-        "error": None,
-    }
-    if not result["exists"]:
-        result["error"] = "Database file not found."
-        return result
-
-    db_uri = db_path.as_uri() + "?mode=ro"
-    quoted_table = '"' + table.replace('"', '""') + '"'
-    try:
-        with sqlite3.connect(db_uri, uri=True, timeout=1.5) as connection:
-            connection.execute("PRAGMA query_only = ON")
-            connection.execute(f"SELECT 1 FROM {quoted_table} LIMIT 1").fetchone()
-        result["readable"] = True
-    except sqlite3.Error as exc:
-        result["error"] = str(exc)
-    return result
-
+    from dashboard_api.collector_services import invoke
+    return invoke(globals(), "check_store_health", db_path, table)
 
 def read_recent_events(limit: int = DEFAULT_LIMIT) -> dict:
     from dashboard_api.collector_services import invoke
@@ -236,92 +195,8 @@ def _historical_weekday_comparison(live_points: list[dict]) -> dict:
     return invoke(globals(), "_historical_weekday_comparison", live_points)
 
 def _read_process_heartbeat(config: dict, interval_seconds: int) -> dict:
-    """Read process heartbeat without claiming liveness from traffic freshness alone."""
-    runtime = config.get("runtime") or {}
-    raw_path = runtime.get("heartbeat_path") or "data/runtime/collector_heartbeat.json"
-    if not isinstance(raw_path, str) or not raw_path.strip():
-        raw_path = "data/runtime/collector_heartbeat.json"
-    path = _resolve(raw_path)
-    display_path = raw_path
-    interval = max(1, _int_or_default(runtime.get("heartbeat_interval_seconds"), 10))
-    try:
-        configured_stale = float(runtime.get("heartbeat_stale_after_seconds") or 35)
-        if not (configured_stale > 0):
-            configured_stale = 35
-    except (TypeError, ValueError):
-        configured_stale = 35
-    stale_after = max(configured_stale, interval * 2.5)
-
-    if not path.is_file():
-        return {
-            "available": False, "status": "missing", "path": display_path,
-            "age_seconds": None, "pid": None, "hostname": None,
-            "phase": None, "cycle_count": 0, "consecutive_failures": 0,
-            "last_heartbeat_utc": None, "started_at_utc": None,
-            "last_cycle_started_utc": None, "last_cycle_finished_utc": None,
-            "last_cycle_result": None, "last_error": None,
-            "heartbeat_interval_seconds": interval, "stale_after_seconds": stale_after,
-            "error": "No heartbeat file exists yet. Start the collector loop to enable process-level live status.",
-        }
-    try:
-        with path.open("r", encoding="utf-8") as handle:
-            payload = json.load(handle)
-        if not isinstance(payload, dict):
-            raise ValueError("heartbeat JSON must be an object")
-        stamp = str(payload.get("last_heartbeat_utc") or "").strip()
-        if not stamp:
-            raise ValueError("last_heartbeat_utc is missing")
-        normalized = stamp[:-1] + "+00:00" if stamp.endswith("Z") else stamp
-        parsed = datetime.fromisoformat(normalized)
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        age_seconds = round(max(
-            0.0,
-            (datetime.now(timezone.utc) - parsed.astimezone(timezone.utc)).total_seconds(),
-        ), 1)
-        recorded_status = str(payload.get("status") or "unknown").strip().lower()
-        if recorded_status not in {"starting", "running", "degraded", "stopped"}:
-            recorded_status = "unknown"
-        status = recorded_status
-        if status in {"starting", "running", "degraded"} and age_seconds > stale_after:
-            status = "stale"
-        return {
-            "available": True,
-            "status": status,
-            "recorded_status": recorded_status,
-            "path": display_path,
-            "age_seconds": age_seconds,
-            "pid": _int_or_default(payload.get("pid"), 0) or None,
-            "hostname": str(payload.get("hostname") or "") or None,
-            "phase": str(payload.get("phase") or "unknown"),
-            "cycle_count": max(0, _int_or_default(payload.get("cycle_count"), 0)),
-            "enabled_series_count": max(0, _int_or_default(payload.get("enabled_series_count"), 0)),
-            "schedule_interval_seconds": max(1, _int_or_default(payload.get("schedule_interval_seconds"), interval_seconds)),
-            "consecutive_failures": max(0, _int_or_default(payload.get("consecutive_failures"), 0)),
-            "last_heartbeat_utc": stamp,
-            "started_at_utc": payload.get("started_at_utc"),
-            "stopped_at_utc": payload.get("stopped_at_utc"),
-            "last_cycle_started_utc": payload.get("last_cycle_started_utc"),
-            "last_cycle_finished_utc": payload.get("last_cycle_finished_utc"),
-            "last_cycle_result": payload.get("last_cycle_result"),
-            "last_cycle_counts": payload.get("last_cycle_counts") if isinstance(payload.get("last_cycle_counts"), dict) else None,
-            "last_error": str(payload.get("last_error") or "") or None,
-            "heartbeat_interval_seconds": interval,
-            "stale_after_seconds": stale_after,
-            "error": None,
-        }
-    except (OSError, json.JSONDecodeError, TypeError, ValueError, OverflowError) as exc:
-        return {
-            "available": False, "status": "invalid", "path": display_path,
-            "age_seconds": None, "pid": None, "hostname": None,
-            "phase": None, "cycle_count": 0, "consecutive_failures": 0,
-            "last_heartbeat_utc": None, "started_at_utc": None,
-            "last_cycle_started_utc": None, "last_cycle_finished_utc": None,
-            "last_cycle_result": None, "last_error": None,
-            "heartbeat_interval_seconds": interval, "stale_after_seconds": stale_after,
-            "error": f"Cannot read collector heartbeat: {exc}",
-        }
-
+    from dashboard_api.collector_services import invoke
+    return invoke(globals(), "_read_process_heartbeat", config, interval_seconds)
 
 def _collector_status_payload() -> dict:
     from dashboard_api.collector_services import invoke
