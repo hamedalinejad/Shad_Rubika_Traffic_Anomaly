@@ -446,3 +446,95 @@ def test_feedback_tune_widens_and_tightens_negative_low_threshold_correctly(monk
     assert tightened["changes"][0]["action"] == "tighten"
     assert tightened["changes"][0]["from"]["low_pct"] == -20.0
     assert tightened["changes"][0]["to"]["low_pct"] == -18.0
+
+
+def test_drift_checkpoint_restores_and_ignores_duplicate_source_timestamp():
+    from core.rules.drift import DriftEngine
+
+    class Baseline:
+        def lookup(self, series_id, weekday_index, slot_index):
+            return {"median": 100.0, "mad": 1.0, "status": "READY"}
+
+    cfg = {
+        "drift": {
+            "enabled": True,
+            "method": "ewma",
+            "alpha": 0.2,
+            "z_threshold": 1.0,
+            "warn_after_hits": 1,
+            "critical_after_hits": 2,
+            "min_median": 1.0,
+            "scale_floor_ratio": 0.02,
+        }
+    }
+    engine = DriftEngine(cfg, baseline=Baseline())
+    first = engine.evaluate_point(
+        series_id="S", value=200.0, weekday_index=0, slot_index=0,
+        timestamp_ms=1000,
+    )
+    assert first[0]["severity"] == "warning"
+    snapshot = engine.export_state()
+
+    restarted = DriftEngine(cfg, baseline=Baseline())
+    restarted.load_state(snapshot)
+    assert restarted.evaluate_point(
+        series_id="S", value=200.0, weekday_index=0, slot_index=0,
+        timestamp_ms=1000,
+    ) == []
+    second = restarted.evaluate_point(
+        series_id="S", value=200.0, weekday_index=0, slot_index=0,
+        timestamp_ms=1120,
+    )
+    assert second[0]["severity"] == "critical"
+    assert restarted.export_state()["S"]["streak"] == 2
+
+
+def test_multi_window_checkpoint_restores_and_deduplicates_timestamps():
+    from core.rules.multi_window import MultiWindowGate
+
+    cfg = {
+        "multi_window": {
+            "enabled": True,
+            "short_slots": 2,
+            "long_slots": 3,
+            "min_short_breaches": 2,
+            "min_long_breaches": 3,
+        }
+    }
+    gate = MultiWindowGate(cfg)
+
+    def action():
+        return [{
+            "action": "open_or_touch",
+            "series_id": "S",
+            "direction": "SPIKE_UP",
+            "severity": "critical",
+            "title": "test",
+            "detail": {"rule": "test"},
+        }]
+
+    first = gate.filter_actions(action(), timestamp_ms=1000)
+    assert first[0]["severity"] == "warning"
+    restarted = MultiWindowGate(cfg)
+    restarted.load_state(gate.export_state())
+
+    duplicate = restarted.filter_actions(action(), timestamp_ms=1000)
+    assert duplicate[0]["severity"] == "warning"
+    assert len(restarted.export_state()["history"]["S|SPIKE_UP"]) == 1
+
+    restarted.filter_actions(action(), timestamp_ms=1120)
+    third = restarted.filter_actions(action(), timestamp_ms=1240)
+    assert third[0]["severity"] == "critical"
+    assert len(restarted.export_state()["history"]["S|SPIKE_UP"]) == 3
+
+
+def test_alert_store_persists_engine_state_checkpoints_atomically(tmp_path):
+    store = AlertStore(tmp_path / "alerts.sqlite")
+    store.save_engine_states({
+        "drift": {"S": {"streak": 4, "last_timestamp_ms": 123}},
+        "multi_window": {"history": {"S|SPIKE_UP": [True, False]}},
+    })
+
+    assert store.load_engine_state("drift")["S"]["streak"] == 4
+    assert store.load_engine_state("drift")["S"]["last_timestamp_ms"] == 123
+    assert store.load_engine_state("multi_window")["history"]["S|SPIKE_UP"] == [True, False]
