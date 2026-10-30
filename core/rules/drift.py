@@ -16,6 +16,7 @@ severity "info" and detail.shadow=true so they do not page.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 from typing import Any
 
 from core import constants as C
@@ -141,6 +142,13 @@ class DriftEngine:
         params = self._series_params(series_id)
         if not params.get("enabled", False):
             return []
+        try:
+            observed = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return []
+        if not math.isfinite(observed) or int(timestamp_ms) <= 0:
+            return []
+        value = observed
         if self.baseline is None:
             return []
         try:
