@@ -2205,7 +2205,14 @@ def post_core_feedback(payload: dict) -> dict:
             resolved = int(alerts.resolve_if_open(
                 series_id,
                 direction,
-                detail={"resolved_via": "feedback", "label": label, "note": note},
+                detail={
+                    "resolved_via": "feedback",
+                    "label": label,
+                    "note": note,
+                    "rule": str(payload.get("rule") or "").strip() or None,
+                },
+                rule=str(payload.get("rule") or "").strip() or None,
+                alert_id=alert_id_i,
             ) or 0)
         except Exception:
             resolved = 0
@@ -2354,8 +2361,13 @@ def resolve_core_alert_api(payload: dict) -> dict:
 
     series_id = str(payload.get("series_id") or "").strip()
     direction = str(payload.get("direction") or "").strip() or None
-    if not series_id:
-        raise DashboardError("series_id is required")
+    rule = str(payload.get("rule") or "").strip() or None
+    try:
+        alert_id = int(payload.get("alert_id")) if payload.get("alert_id") is not None else None
+    except (TypeError, ValueError):
+        raise DashboardError("alert_id must be an integer")
+    if not series_id and alert_id is None:
+        raise DashboardError("series_id or alert_id is required")
     cfg = load_core_config()
     stores = cfg.get("stores") if isinstance(cfg.get("stores"), dict) else {}
     path = resolve_path(str(stores.get("alerts_sqlite") or "data/core/alerts.sqlite"))
@@ -2364,7 +2376,13 @@ def resolve_core_alert_api(payload: dict) -> dict:
         "resolved_via": "web",
         "note": payload.get("note"),
     }
-    n = store.resolve_if_open(series_id, direction, detail=detail)
+    n = store.resolve_if_open(
+        series_id,
+        direction,
+        detail=detail,
+        rule=rule,
+        alert_id=alert_id,
+    )
     return {
         "ok": True,
         "resolved": int(n or 0),
