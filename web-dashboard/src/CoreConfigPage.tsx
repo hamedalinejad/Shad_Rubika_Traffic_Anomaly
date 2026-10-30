@@ -1016,6 +1016,38 @@ export default function CoreConfigPage() {
           <p className="cc-muted">
             Save webhook settings first, then send a synthetic critical test payload.
           </p>
+
+          <h3>Scheduled retention maintenance</h3>
+          <p className="cc-muted">
+            Automatic cleanup is disabled by default. Enable it only after reviewing the retention windows in core.json.
+            The worker records the last successful run so restarts do not trigger a purge every cycle.
+          </p>
+          <div className="cc-grid">
+            <label>
+              <span>Run retention automatically</span>
+              <input
+                type="checkbox"
+                checked={maintenanceAutoRun}
+                onChange={(e) => setMaintenanceAutoRun(e.target.checked)}
+              />
+            </label>
+            <label>
+              <span>Interval (hours)</span>
+              <input
+                type="number"
+                min={1}
+                max={8760}
+                value={maintenanceIntervalHours}
+                onChange={(e) => setMaintenanceIntervalHours(Math.max(1, Number(e.target.value) || 1))}
+              />
+            </label>
+          </div>
+          <div className="cc-actions">
+            <button type="button" className="cc-btn primary" disabled={saving} onClick={() => void save()}>
+              Save maintenance schedule
+            </button>
+          </div>
+
           <div className="cc-actions">
             <button type="button" className="cc-btn primary" disabled={saving} onClick={() => void runWebhookTest()}>
               Send test webhook
@@ -1029,6 +1061,53 @@ export default function CoreConfigPage() {
           </div>
 
           <h3>Webhook delivery log</h3>
+          <div className="cc-grid">
+            <label>
+              <span>Event</span>
+              <select value={notifyLogEvent} onChange={(e) => setNotifyLogEvent(e.target.value)}>
+                <option value="">All events</option>
+                <option value="opened">opened</option>
+                <option value="updated">updated</option>
+              </select>
+            </label>
+            <label>
+              <span>Series ID</span>
+              <input
+                type="text"
+                value={notifyLogSeries}
+                onChange={(e) => setNotifyLogSeries(e.target.value)}
+                placeholder="Filter by series"
+              />
+            </label>
+            <label>
+              <span>Delivery status</span>
+              <select value={notifyLogOk} onChange={(e) => setNotifyLogOk(e.target.value)}>
+                <option value="">All</option>
+                <option value="1">Success</option>
+                <option value="0">Failed</option>
+              </select>
+            </label>
+          </div>
+          <p className="cc-muted">
+            Showing {notifyLog.length ? notifyLogOffset + 1 : 0}–{notifyLogOffset + notifyLog.length} of {notifyLogTotal} matching deliveries.
+          </p>
+          <div className="cc-actions">
+            <button
+              type="button"
+              className="cc-btn ghost"
+              disabled={notifyLogOffset <= 0}
+              onClick={() => void loadNotifyLog(Math.max(0, notifyLogOffset - 30))}
+            >Newer</button>
+            <button
+              type="button"
+              className="cc-btn ghost"
+              disabled={!notifyLogHasMore}
+              onClick={() => void loadNotifyLog(notifyLogOffset + 30)}
+            >Older</button>
+            <button type="button" className="cc-btn ghost" onClick={() => void loadNotifyLog(notifyLogOffset)}>
+              Refresh log
+            </button>
+          </div>
           <div className="table-wrap">
             <table className="data-table">
               <thead>
