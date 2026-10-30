@@ -162,6 +162,16 @@ class AlertStore:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS core_engine_state (
+                    engine_name TEXT PRIMARY KEY,
+                    state_json TEXT NOT NULL,
+                    updated_at_utc TEXT NOT NULL
+                        DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+                )
+                """
+            )
             conn.commit()
 
     def _history(
@@ -467,6 +477,55 @@ class AlertStore:
             if isinstance(payload, dict):
                 states[str(row["series_id"])] = payload
         return states
+
+    def load_engine_state(self, engine_name: str) -> dict[str, Any]:
+        """Load persisted state for a stateful detector/gate."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT state_json FROM core_engine_state WHERE engine_name = ?",
+                (str(engine_name),),
+            ).fetchone()
+        if row is None:
+            return {}
+        try:
+            state = json.loads(row["state_json"])
+        except (TypeError, json.JSONDecodeError):
+            return {}
+        return state if isinstance(state, dict) else {}
+
+    def save_engine_state(self, engine_name: str, state: dict[str, Any]) -> None:
+        """Durably upsert JSON-safe detector/gate state."""
+        payload = json.dumps(state or {}, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO core_engine_state (engine_name, state_json)
+                VALUES (?, ?)
+                ON CONFLICT(engine_name) DO UPDATE SET
+                    state_json = excluded.state_json,
+                    updated_at_utc = strftime('%Y-%m-%dT%H:%M:%SZ','now')
+                """,
+                (str(engine_name), payload),
+            )
+            conn.commit()
+
+    def get_engine_states(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT engine_name, state_json, updated_at_utc FROM core_engine_state ORDER BY engine_name"
+            ).fetchall()
+        result = []
+        for row in rows:
+            try:
+                state = json.loads(row["state_json"])
+            except (TypeError, json.JSONDecodeError):
+                state = {}
+            result.append({
+                "engine_name": str(row["engine_name"]),
+                "state": state if isinstance(state, dict) else {},
+                "updated_at_utc": str(row["updated_at_utc"] or ""),
+            })
+        return result
 
     def get_ops_states(self) -> list[dict[str, Any]]:
         with self._connect() as conn:
