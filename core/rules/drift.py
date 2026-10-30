@@ -29,6 +29,7 @@ class DriftState:
     cusum_pos: float = 0.0
     cusum_neg: float = 0.0
     streak: int = 0
+    ok_streak: int = 0
     direction: str | None = None
     last_residual: float | None = None
     last_score: float | None = None
@@ -82,6 +83,7 @@ class DriftEngine:
                 "cusum_pos": state.cusum_pos,
                 "cusum_neg": state.cusum_neg,
                 "streak": state.streak,
+                "ok_streak": state.ok_streak,
                 "direction": state.direction,
                 "last_residual": state.last_residual,
                 "last_score": state.last_score,
@@ -105,6 +107,7 @@ class DriftEngine:
                     cusum_pos=float(raw.get("cusum_pos") or 0.0),
                     cusum_neg=float(raw.get("cusum_neg") or 0.0),
                     streak=max(0, int(raw.get("streak") or 0)),
+                    ok_streak=max(0, int(raw.get("ok_streak") or 0)),
                     direction=str(raw["direction"]) if raw.get("direction") else None,
                     last_residual=float(raw["last_residual"]) if raw.get("last_residual") is not None else None,
                     last_score=float(raw["last_score"]) if raw.get("last_score") is not None else None,
@@ -216,6 +219,7 @@ class DriftEngine:
             else:
                 st.streak = int(st.streak or 0) + 1
             st.direction = direction
+            st.ok_streak = 0
 
             # Clear stale alerts owned by another drift detector and the opposite
             # direction before the warm-up gate can return. In "both" mode this
@@ -244,7 +248,7 @@ class DriftEngine:
             if st.streak >= crit_after:
                 severity = C.SEV_CRITICAL
             # shadow mode → info only
-            if self.shadow_global and (rule in self.shadow_rules or "drift_ewma" in self.shadow_rules):
+            if self.shadow_global and rule in self.shadow_rules:
                 severity = C.SEV_INFO
             title = (
                 f"{series_id}: DRIFT {direction} — residual_ewma/scale={score:+.2f} "
@@ -280,10 +284,16 @@ class DriftEngine:
                 ),
             })
         else:
+            st.ok_streak = int(st.ok_streak or 0) + 1
+            # A neutral point breaks the signal streak immediately, but keep the
+            # prior direction/fingerprint alive until the configured recovery
+            # confirmation has been observed.
             st.streak = 0
+            if st.ok_streak < resolve_after:
+                return actions
             st.direction = None
-            # A neutral observation clears either detector's previous fingerprint.
-            # This matters when method="both" or when the configured method changes.
+            # A confirmed recovery clears either detector's previous fingerprint.
+            # This also handles a prior configuration change from EWMA to CUSUM.
             for stale_rule in (C.RULE_DRIFT_EWMA, C.RULE_DRIFT_CUSUM):
                 for d in (C.DIR_DRIFT_UP, C.DIR_DRIFT_DOWN):
                     actions.append({

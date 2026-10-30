@@ -754,6 +754,7 @@ def test_drift_resolve_actions_include_rule_scope():
                 "alpha": 0.5,
                 "z_threshold": 3.0,
                 "warn_after_hits": 1,
+                "resolve_after_ok_hits": 1,
             }
         },
         baseline=Baseline(),
@@ -827,13 +828,22 @@ def test_drift_both_mode_resolves_both_detector_fingerprints_on_recovery(tmp_pat
                 "cusum_k": 0.5,
                 "cusum_h": 5.0,
                 "warn_after_hits": 1,
+                "resolve_after_ok_hits": 3,
             }
         },
         baseline=Baseline(),
     )
 
+    for index in range(1, 3):
+        interim = engine.evaluate_point(
+            series_id="S", value=100, weekday_index=0, slot_index=index,
+            timestamp_ms=index * 120_000,
+        )
+        assert not any(action["action"] == "resolve" for action in interim)
+        assert len(store.open_alerts(20)) == 2
+
     actions = engine.evaluate_point(
-        series_id="S", value=100, weekday_index=0, slot_index=1, timestamp_ms=120_000
+        series_id="S", value=100, weekday_index=0, slot_index=3, timestamp_ms=360_000
     )
     assert {
         action["detail"]["rule"]
@@ -891,3 +901,83 @@ def test_drift_both_mode_attributes_signal_to_detector_that_triggered(tmp_path):
     current = store.open_alerts(20)
     assert len(current) == 1
     assert current[0]["detail_json"].find(C.RULE_DRIFT_EWMA) >= 0
+
+
+
+def test_drift_recovery_streak_survives_restart(tmp_path):
+    from core.rules.drift import DriftEngine
+
+    class Baseline:
+        def lookup(self, series_id, weekday_index, slot_index):
+            return {"median": 100.0, "mad": 1.0}
+
+    cfg = {
+        "drift": {
+            "enabled": True,
+            "method": "ewma",
+            "alpha": 0.5,
+            "z_threshold": 3.0,
+            "warn_after_hits": 1,
+            "resolve_after_ok_hits": 3,
+        }
+    }
+    engine = DriftEngine(cfg, baseline=Baseline())
+    signal = engine.evaluate_point(
+        series_id="S", value=110, weekday_index=0, slot_index=0, timestamp_ms=1000
+    )
+    assert any(action["action"] == "open_or_touch" for action in signal)
+
+    neutral = engine.evaluate_point(
+        series_id="S", value=100, weekday_index=0, slot_index=1, timestamp_ms=1120
+    )
+    assert neutral == []
+    assert engine.export_state()["S"]["ok_streak"] == 1
+
+    restarted = DriftEngine(cfg, baseline=Baseline())
+    restarted.load_state(engine.export_state())
+    neutral = restarted.evaluate_point(
+        series_id="S", value=100, weekday_index=0, slot_index=2, timestamp_ms=1240
+    )
+    assert neutral == []
+    assert restarted.export_state()["S"]["ok_streak"] == 2
+
+    recovered = restarted.evaluate_point(
+        series_id="S", value=100, weekday_index=0, slot_index=3, timestamp_ms=1360
+    )
+    resolves = [action for action in recovered if action["action"] == "resolve"]
+    assert len(resolves) == 4
+    assert restarted.export_state()["S"]["ok_streak"] == 3
+
+
+def test_drift_shadow_mode_applies_only_to_selected_rule():
+    from core import constants as C
+    from core.rules.drift import DriftEngine
+
+    class Baseline:
+        def lookup(self, series_id, weekday_index, slot_index):
+            return {"median": 100.0, "mad": 1.0}
+
+    engine = DriftEngine(
+        {
+            "drift": {
+                "enabled": True,
+                "method": "both",
+                "alpha": 0.5,
+                "z_threshold": 3.0,
+                "cusum_k": 0.5,
+                "cusum_h": 10_000.0,
+                "warn_after_hits": 1,
+            },
+            "shadow_mode": {
+                "enabled": True,
+                "apply_to_rules": [C.RULE_DRIFT_EWMA],
+            },
+        },
+        baseline=Baseline(),
+    )
+    actions = engine.evaluate_point(
+        series_id="S", value=110, weekday_index=0, slot_index=1, timestamp_ms=120_000
+    )
+    opened = next(action for action in actions if action["action"] == "open_or_touch")
+    assert opened["detail"]["rule"] == C.RULE_DRIFT_EWMA
+    assert opened["severity"] == C.SEV_INFO
