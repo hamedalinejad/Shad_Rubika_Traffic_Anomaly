@@ -32,12 +32,13 @@ def origin_is_allowed(origin: str | None, request_host: str, allowed: set[str], 
 
 def validate_remote_security(host: str, api_token: str, allowed_origins: set[str]) -> None:
     """Fail closed for non-loopback binds without a strong token and exact HTTPS origins."""
-    if is_loopback_host(host):
+    protected_access = not is_loopback_host(host) or bool(api_token)
+    if not protected_access:
         return
     if len(str(api_token or "")) < 32:
-        raise ValueError("Non-loopback dashboard binds require DASHBOARD_API_TOKEN with at least 32 characters.")
+        raise ValueError("Network/reverse-proxy dashboard access requires DASHBOARD_API_TOKEN with at least 32 characters.")
     if not allowed_origins:
-        raise ValueError("Non-loopback dashboard binds require explicit DASHBOARD_ALLOWED_ORIGINS.")
+        raise ValueError("Network/reverse-proxy dashboard access requires explicit DASHBOARD_ALLOWED_ORIGINS.")
     for origin in allowed_origins:
         parsed = urlparse(str(origin))
         if (
@@ -71,10 +72,11 @@ def authorize_api_request(handler, path: str, *, write: bool, host: str, api_tok
         origin = handler.headers.get("Origin")
         client_ip = handler.client_address[0] if handler.client_address else ""
         allow_missing = is_loopback_host(host) and is_loopback_address(client_ip)
-        if not is_loopback_host(host):
-            # A remote bind must use an exact configured HTTPS Origin. Matching
-            # Host alone is not sufficient: it can accidentally trust an HTTP
-            # sibling origin behind a TLS reverse proxy.
+        strict_origin = not is_loopback_host(host) or bool(api_token)
+        if strict_origin:
+            # A remote/reverse-proxy deployment must use an exact configured
+            # HTTPS Origin. Matching Host alone is not sufficient: it can
+            # accidentally trust an HTTP sibling origin behind a TLS proxy.
             origin_ok = bool(origin and str(origin).strip().rstrip("/") in allowed_origins)
         else:
             origin_ok = origin_is_allowed(
