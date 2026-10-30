@@ -327,9 +327,12 @@ class AlertStore:
         self,
         actions: list[dict[str, Any]],
         state_updates: dict[str, dict[str, Any]],
+        *,
+        core_cfg: dict[str, Any] | None = None,
     ) -> dict[str, int]:
-        """Commit operational alert transitions and monitor state atomically."""
+        """Commit alert transitions and state atomically, then notify externally."""
         counts = {"opened": 0, "updated": 0, "resolved": 0}
+        notifications: list[dict[str, Any]] = []
         with self._connect() as conn:
             for action in actions:
                 series_id = str(action.get("series_id") or "")
@@ -340,7 +343,7 @@ class AlertStore:
                     counts["resolved"] += self._resolve_on_connection(
                         conn, series_id, direction, detail=action.get("detail")
                     )
-                elif action.get("action") == "open":
+                elif action.get("action") in ("open", "open_or_touch", "touch"):
                     result = self._open_or_touch_on_connection(
                         conn,
                         series_id,
@@ -350,6 +353,15 @@ class AlertStore:
                         action.get("detail") if isinstance(action.get("detail"), dict) else {},
                     )
                     counts["opened" if result == "opened" else "updated"] += 1
+                    if core_cfg is not None:
+                        notifications.append({
+                            "event": result,
+                            "series_id": series_id,
+                            "direction": direction,
+                            "severity": str(action.get("severity") or "warning"),
+                            "title": str(action.get("title") or ""),
+                            "detail": action.get("detail") if isinstance(action.get("detail"), dict) else None,
+                        })
 
             for series_id, state in state_updates.items():
                 conn.execute(
@@ -363,6 +375,18 @@ class AlertStore:
                     (str(series_id), json.dumps(state, ensure_ascii=False, allow_nan=False)),
                 )
             conn.commit()
+
+        # Never hold a SQLite transaction open during network I/O.
+        if core_cfg is not None and notifications:
+            try:
+                from core.notify import notify_alert_event
+                for event in notifications:
+                    try:
+                        notify_alert_event(core_cfg, **event)
+                    except Exception:
+                        continue
+            except Exception:
+                pass
         return counts
 
     def load_ops_states(self) -> dict[str, dict[str, Any]]:
