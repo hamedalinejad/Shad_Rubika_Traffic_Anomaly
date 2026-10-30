@@ -2256,6 +2256,7 @@ def post_core_feedback(payload: dict) -> dict:
         operator=str(payload.get("operator") or "") or None,
         alert_title=str(payload.get("title") or "") or None,
         alert_detail=payload.get("detail"),
+        idempotency_key=str(payload.get("idempotency_key") or "").strip() or None,
     )
     resolved = 0
     resolve_flag = bool(payload.get("resolve_alert"))
