@@ -1320,3 +1320,46 @@ def test_baseline_store_duplicate_keys_are_first_write_wins(tmp_path):
 
     assert store.lookup("S", 0, 0)["median"] == 100
     assert store.sources()[0]["duplicates_skipped"] == 1
+
+
+
+def test_dashboard_core_detections_preserve_fractional_measurement_values(tmp_path, monkeypatch):
+    import sqlite3
+    from web_dashboard.dashboard_api import core_services
+
+    db = tmp_path / "detections.sqlite"
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            """
+            CREATE TABLE detections (
+                id INTEGER PRIMARY KEY,
+                bus_id INTEGER,
+                series_id TEXT NOT NULL,
+                timestamp_ms INTEGER NOT NULL,
+                value REAL NOT NULL,
+                weekday_index INTEGER,
+                slot_index INTEGER,
+                label TEXT NOT NULL,
+                severity TEXT NOT NULL,
+                agree INTEGER NOT NULL,
+                baseline_status TEXT,
+                detail_json TEXT,
+                created_at_utc TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO detections (
+                id, series_id, timestamp_ms, value, label, severity,
+                agree, created_at_utc
+            ) VALUES (1, 'S', 1800000000000, 12.75, 'ANOMALY_HIGH',
+                      'warning', 2, '2026-10-30T00:00:00Z')
+            """
+        )
+    monkeypatch.setattr(core_services, "core_store_paths", lambda: (db, db))
+
+    result = core_services.read_core_detections(10)
+
+    assert result["count"] == 1
+    assert result["detections"][0]["value"] == 12.75
