@@ -358,6 +358,7 @@ def read_core_config_api() -> dict:
         "series_profiles": _sec("series_profiles"),
         "regression": _sec("regression"),
         "notify": _sec("notify"),
+        "maintenance": _sec("maintenance"),
         "document": cfg,
         "config_revision": config_revision,
         "generated_at_utc": utc_now(),
@@ -427,7 +428,7 @@ def save_core_config_api(payload: dict) -> dict:
             new_cfg["baseline_detect"] = payload["baseline_detect"]
         for key in (
             "hard_rules", "drift", "multi_window", "feedback", "feedback_tune",
-            "shadow_mode", "shadow_store", "series_profiles", "regression", "notify",
+            "shadow_mode", "shadow_store", "series_profiles", "regression", "notify", "maintenance",
         ):
             if key in payload and isinstance(payload.get(key), dict):
                 # deep-ish merge: replace section (UI sends full section)
