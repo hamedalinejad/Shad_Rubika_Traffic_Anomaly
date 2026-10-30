@@ -6,6 +6,8 @@ WAF top-policy series stay excluded (disabled in collector / name filter).
 from __future__ import annotations
 
 import json
+import math
+import re
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +17,36 @@ from core.logging_util import get_logger
 log = get_logger("core.catalog")
 
 _WAF_MARKERS = ("WAF_POLICY", "WAF_TOP")
+_SAFE_TABLE = re.compile(r"^[A-Za-z0-9_]+$")
+
+
+def _safe_bus_table(value: Any, fallback: Any = "points") -> str:
+    name = str(value or fallback or "points")
+    if _SAFE_TABLE.fullmatch(name):
+        return name
+    fallback_name = str(fallback or "points")
+    if _SAFE_TABLE.fullmatch(fallback_name):
+        log.warning("invalid collector bus table %r; falling back to %s", name, fallback_name)
+        return fallback_name
+    log.warning("invalid collector bus table %r and fallback %r; using points", name, fallback_name)
+    return "points"
+
+
+def _nonnegative_float(value: Any, default: float) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return number if math.isfinite(number) and number >= 0 else default
+
+
+def _int_or_default(value: Any, default: int) -> int:
+    try:
+        if value is None or value == "":
+            return default
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
 
 
 def _is_excluded_series(series_id: str) -> bool:
@@ -35,7 +67,8 @@ def build_series_catalog(core_cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
         default_interval = max(30, int((core_cfg.get("time") or {}).get("slot_minutes", 2) * 60))
     except (TypeError, ValueError):
         default_interval = 120
-    default_lag = float(ops_cfg.get("expected_lag_seconds") or 360)
+    raw_default_lag = ops_cfg.get("expected_lag_seconds")
+    default_lag = 360.0 if raw_default_lag is None else _nonnegative_float(raw_default_lag, 360.0)
 
     catalog: dict[str, dict[str, Any]] = {}
 
@@ -43,8 +76,11 @@ def build_series_catalog(core_cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
     coll = load_collector_config_soft()
     coll_series = []
     if coll:
-        coll_series = [s for s in (coll.get("series") or []) if isinstance(s, dict)]
-        bus_cfg = coll.get("bus") or bus_cfg
+        raw_series = coll.get("series")
+        coll_series = [s for s in raw_series if isinstance(s, dict)] if isinstance(raw_series, list) else []
+        collector_bus = coll.get("bus")
+        if isinstance(collector_bus, dict):
+            bus_cfg = collector_bus
 
     auto = bool(ops_cfg.get("auto_discover_collector_series", True))
     if auto and coll_series:
@@ -65,12 +101,12 @@ def build_series_catalog(core_cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
             except (TypeError, ValueError):
                 interval_i = default_interval
             try:
-                lag_f = max(0.0, float(expected_lag or 0))
+                lag_f = _nonnegative_float(expected_lag, default_lag)
             except (TypeError, ValueError):
                 lag_f = default_lag
             catalog[sid] = {
                 "series_id": sid,
-                "bus_table": str(item.get("bus_table") or bus_cfg.get("table") or "points"),
+                "bus_table": _safe_bus_table(item.get("bus_table"), bus_cfg.get("table") or "points"),
                 "interval_seconds": interval_i,
                 "expected_lag_seconds": lag_f,
                 "panel_title": str(item.get("panel_title") or item.get("axis_name") or sid),
@@ -82,7 +118,7 @@ def build_series_catalog(core_cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 "query_file": str(item.get("query_file") or ""),
                 "endpoint": str(item.get("endpoint") or ""),
                 "enabled": True,
-                "priority": int(item.get("priority") or 100),
+                "priority": _int_or_default(item.get("priority"), 100),
             }
 
     # Explicit Core series entries (metadata merge / non-collector series).
@@ -109,12 +145,12 @@ def build_series_catalog(core_cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
         except (TypeError, ValueError):
             interval_i = default_interval
         try:
-            lag_f = max(0.0, float(expected_lag or 0))
+            lag_f = _nonnegative_float(expected_lag, default_lag)
         except (TypeError, ValueError):
             lag_f = default_lag
         catalog[sid] = {
             "series_id": sid,
-            "bus_table": str(sc.get("bus_table") or bus_cfg.get("table") or "points"),
+            "bus_table": _safe_bus_table(sc.get("bus_table"), bus_cfg.get("table") or "points"),
             "interval_seconds": interval_i,
             "expected_lag_seconds": lag_f,
             "panel_title": str(sc.get("panel_title") or sc.get("axis_name") or sid),
@@ -126,7 +162,7 @@ def build_series_catalog(core_cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "query_file": str(sc.get("query_file") or ""),
             "endpoint": str(sc.get("endpoint") or ""),
             "enabled": bool(sc.get("enabled", True)),
-            "priority": int(sc.get("priority") or 100),
+            "priority": _int_or_default(sc.get("priority"), 100),
         }
 
     log.debug("catalog size=%s", len(catalog))

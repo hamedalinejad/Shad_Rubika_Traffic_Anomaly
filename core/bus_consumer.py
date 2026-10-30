@@ -125,15 +125,23 @@ class BusConsumer:
         series_id: str | None = None,
     ) -> list[dict[str, Any]]:
         """Return newest points (processed or not) for replay/health. Does not mark."""
-        if not self.db_path.is_file():
+        limit = max(0, int(limit))
+        if limit == 0 or not self.db_path.is_file():
             return []
-        use_tables = [self._safe_table(t) for t in (tables or [self.table])]
-        per = max(1, int(limit // max(1, len(use_tables))))
+        use_tables = list(dict.fromkeys(self._safe_table(t) for t in (tables or [self.table])))
+        if not use_tables:
+            return []
+        base, remainder = divmod(limit, len(use_tables))
+        quotas = {
+            table: (1 if base == 0 else base + (1 if index < remainder else 0))
+            for index, table in enumerate(use_tables)
+        }
         out: list[dict[str, Any]] = []
         with self._connect() as conn:
             for table in use_tables:
                 if not self._table_exists(conn, table):
                     continue
+                per = quotas[table]
                 if series_id:
                     rows = conn.execute(
                         f"""
@@ -243,7 +251,7 @@ class BusConsumer:
                     SELECT id, series_id, timestamp_ms, value, collected_at_utc
                     FROM {table}
                     WHERE series_id = ?
-                    ORDER BY timestamp_ms DESC
+                    ORDER BY timestamp_ms DESC, id DESC
                     LIMIT 1
                     """,
                     (series_id,),
@@ -253,7 +261,7 @@ class BusConsumer:
                     f"""
                     SELECT id, series_id, timestamp_ms, value, collected_at_utc
                     FROM {table}
-                    ORDER BY timestamp_ms DESC
+                    ORDER BY timestamp_ms DESC, id DESC
                     LIMIT 1
                     """,
                 ).fetchone()
