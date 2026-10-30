@@ -494,10 +494,22 @@ class AlertStore:
         return state if isinstance(state, dict) else {}
 
     def save_engine_state(self, engine_name: str, state: dict[str, Any]) -> None:
-        """Durably upsert JSON-safe detector/gate state."""
-        payload = json.dumps(state or {}, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        """Durably upsert one JSON-safe detector/gate checkpoint."""
+        self.save_engine_states({str(engine_name): state})
+
+    def save_engine_states(self, states: dict[str, dict[str, Any]]) -> None:
+        """Atomically checkpoint several engines in one SQLite transaction."""
+        rows = [
+            (
+                str(name),
+                json.dumps(state or {}, ensure_ascii=False, allow_nan=False, separators=(",", ":")),
+            )
+            for name, state in (states or {}).items()
+        ]
+        if not rows:
+            return
         with self._connect() as conn:
-            conn.execute(
+            conn.executemany(
                 """
                 INSERT INTO core_engine_state (engine_name, state_json)
                 VALUES (?, ?)
@@ -505,7 +517,7 @@ class AlertStore:
                     state_json = excluded.state_json,
                     updated_at_utc = strftime('%Y-%m-%dT%H:%M:%SZ','now')
                 """,
-                (str(engine_name), payload),
+                rows,
             )
             conn.commit()
 
