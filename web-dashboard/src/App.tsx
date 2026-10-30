@@ -520,7 +520,7 @@ function App() {
         detail: alert.detail ?? {},
         idempotency_key: typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
           ? crypto.randomUUID()
-          : `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+          : undefined,
         source: "web",
         resolve_on_fp: resolveOnFp,
         resolve_alert: label === "false_positive" ? resolveOnFp : false,
