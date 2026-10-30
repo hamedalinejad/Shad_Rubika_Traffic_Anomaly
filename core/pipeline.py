@@ -29,6 +29,21 @@ def process_point(
     feat = features_from_timestamp_ms(ts)
     state: dict[str, Any] = bl_state if bl_state is not None else {}
 
+    # Duplicate or out-of-order samples must not re-run baseline decisions.
+    # A stale NORMAL sample must never resolve an alert opened by newer data.
+    latest_timestamp = getattr(detections, "latest_timestamp", None)
+    if callable(latest_timestamp):
+        latest = latest_timestamp(series_id)
+        if latest is not None and ts <= int(latest):
+            return {
+                "label": "STALE_SAMPLE",
+                "severity": "none",
+                "agree": 0,
+                "alert": None,
+                "skip_reason": "duplicate_or_out_of_order_timestamp",
+                **feat,
+            }
+
     ref = baseline.lookup(series_id, feat["weekday_index"], feat["slot_index"])
     if ref is None:
         detail = {
