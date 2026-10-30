@@ -343,3 +343,53 @@ def test_json_log_formatter_emits_utc_json_and_extra_context():
     assert payload["series_id"] == "SERIES_A"
     assert payload["batch_id"] == "batch-42"
     assert payload["timestamp_utc"].endswith("Z")
+
+
+def test_scheduled_maintenance_runs_once_and_persists_last_success(tmp_path, monkeypatch):
+    import json
+    from core import maintenance
+    from core.worker import CoreWorker
+
+    state_path = tmp_path / "maintenance_state.json"
+    worker = object.__new__(CoreWorker)
+    worker.cfg = {
+        "maintenance": {
+            "enabled": True,
+            "auto_run": True,
+            "interval_hours": 12,
+            "state_path": str(state_path),
+        }
+    }
+    calls = []
+
+    def fake_run(cfg, *, dry_run):
+        calls.append(dry_run)
+        return {"ok": True, "dry_run": dry_run, "actions": [{"deleted": 3}, {"deleted": 2}]}
+
+    monkeypatch.setattr(maintenance, "run_maintenance", fake_run)
+    first = worker.run_scheduled_maintenance()
+    second = worker.run_scheduled_maintenance()
+
+    assert first["ran"] is True
+    assert first["deleted_rows"] == 5
+    assert second["ran"] is False
+    assert second["reason"] == "interval not elapsed"
+    assert calls == [False]
+    saved = json.loads(state_path.read_text(encoding="utf-8"))
+    assert saved["deleted_rows"] == 5
+    assert saved["interval_hours"] == 12
+
+
+def test_scheduled_maintenance_is_opt_in_by_default(tmp_path, monkeypatch):
+    from core import maintenance
+    from core.worker import CoreWorker
+
+    worker = object.__new__(CoreWorker)
+    worker.cfg = {"maintenance": {"enabled": True, "auto_run": False}}
+    monkeypatch.setattr(
+        maintenance, "run_maintenance",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("must not run")),
+    )
+
+    result = worker.run_scheduled_maintenance()
+    assert result == {"ran": False, "reason": "automatic maintenance disabled"}
