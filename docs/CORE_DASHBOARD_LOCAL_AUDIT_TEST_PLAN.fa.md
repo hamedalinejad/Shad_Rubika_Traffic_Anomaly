@@ -96,7 +96,6 @@
 - `tests/test_dashboard_core_config_route.py`
 - `tests/test_dashboard_server.py`
 - `tests/test_shad_rubika_dashboard.py`
-- `tests/test_ops_monitor.py`
 - `tests/test_detection.py`
 
 این فهرست، نقطه شروع است؛ وجود تست به‌تنهایی اثبات نمی‌کند که تمام حالت‌های یک قابلیت پوشش داده شده‌اند.
