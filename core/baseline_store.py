@@ -154,6 +154,12 @@ class BaselineStore:
                 [self.csv_fallback] if self.csv_fallback else []
             ) + [self.root / "baseline_current.parquet", self.root / "baseline_current.csv"]
         )
+        if self.root.is_dir() and not any_candidate_file:
+            any_candidate_file = any(
+                path.is_file()
+                for pattern in ("baseline_current.parquet", "baseline_current.csv")
+                for path in self.root.rglob(pattern)
+            )
         if candidate._load_errors and any_candidate_file and not candidate._index and self._index:
             log.warning("baseline refresh rejected: replacement files are invalid; retaining previous index")
             return
