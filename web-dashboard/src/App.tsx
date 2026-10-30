@@ -1422,19 +1422,19 @@ function App() {
               <article className="module-card">
                 <ShieldAlert size={21} />
                 <h3>Configuration management</h3>
-                <strong>Read-only</strong>
+                <strong>Managed via Core config</strong>
                 <p>
-                  Configuration editing is intentionally disabled until a validated,
-                  audited and access-controlled API is implemented.
+                  Use the Core config page to edit settings. Saves are validated, revision-checked,
+                  backed up, and hot-reloaded by the Core worker on its next poll.
                 </p>
-                <span className="diagnostic-neutral">No configuration was changed</span>
+                <span className="diagnostic-neutral">Configuration changes are available</span>
               </article>
             </div>
 
             <div className="module-notice">
               <InfoIcon />
               <p>
-                The Collector Live page shows actual point freshness and persisted event telemetry. The current collector does not publish an OS-process heartbeat, so the dashboard does not claim PID-level process liveness.
+                The Collector Live page reports process heartbeat and source-point freshness separately. A healthy process heartbeat confirms the loop is alive; it does not guarantee that Grafana data is current.
               </p>
             </div>
           </section>
