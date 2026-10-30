@@ -981,3 +981,147 @@ def test_drift_shadow_mode_applies_only_to_selected_rule():
     opened = next(action for action in actions if action["action"] == "open_or_touch")
     assert opened["detail"]["rule"] == C.RULE_DRIFT_EWMA
     assert opened["severity"] == C.SEV_INFO
+
+
+def test_detection_store_latest_timestamp_cache_tracks_successful_inserts(tmp_path, monkeypatch):
+    from core.stores import DetectionStore
+
+    store = DetectionStore(tmp_path / "detections.sqlite")
+    assert store.latest_timestamp("S") is None
+    monkeypatch.setattr(
+        store,
+        "_connect",
+        lambda: (_ for _ in ()).throw(AssertionError("cached lookup opened SQLite")),
+    )
+    assert store.latest_timestamp("S") is None
+
+    # Use a fresh instance to verify successful inserts advance the cache.
+    store = DetectionStore(tmp_path / "other-detections.sqlite")
+    row = {
+        "bus_id": 1,
+        "series_id": "S",
+        "timestamp_ms": 1_800_000_000_000,
+        "value": 100.0,
+        "label": "NORMAL",
+        "severity": "none",
+        "agree": 0,
+        "detail": {},
+    }
+    assert store.save(row) is True
+    assert store.latest_timestamp("S") == 1_800_000_000_000
+    assert store.save({**row, "bus_id": 2, "timestamp_ms": 1_800_000_120_000}) is True
+    assert store.latest_timestamp("S") == 1_800_000_120_000
+    assert store.save({**row, "bus_id": 3, "timestamp_ms": 1_800_000_060_000}) is True
+    assert store.latest_timestamp("S") == 1_800_000_120_000
+
+
+def test_baseline_pipeline_rejects_out_of_order_samples_before_lookup(tmp_path):
+    from core.pipeline import process_point
+    from core.stores import AlertStore, DetectionStore
+
+    class BaselineMustNotBeRead:
+        def lookup(self, *_args, **_kwargs):
+            raise AssertionError("stale sample should be rejected before baseline lookup")
+
+    detections = DetectionStore(tmp_path / "detections.sqlite")
+    alerts = AlertStore(tmp_path / "alerts.sqlite")
+    latest = 1_800_000_120_000
+    assert detections.save({
+        "bus_id": 2,
+        "series_id": "S",
+        "timestamp_ms": latest,
+        "value": 140.0,
+        "label": "ANOMALY_HIGH",
+        "severity": "warning",
+        "agree": 2,
+        "detail": {},
+    })
+
+    result = process_point(
+        {"id": 1, "series_id": "S", "timestamp_ms": latest - 120_000, "value": 100.0},
+        {"detectors": {}, "alert_policy": {"enabled": True, "min_methods_agree": 1}},
+        BaselineMustNotBeRead(),
+        detections,
+        alerts,
+    )
+
+    assert result["label"] == "STALE_SAMPLE"
+    assert result["skip_reason"] == "duplicate_or_out_of_order_timestamp"
+    assert alerts.open_alerts(20) == []
+
+
+def test_report_streams_all_open_alerts_and_caps_json_payload(tmp_path):
+    import csv
+    import json
+    import sqlite3
+
+    from core.reports import write_core_cycle_report
+    from core.stores import AlertStore
+
+    alerts_db = tmp_path / "alerts.sqlite"
+    reports_dir = tmp_path / "reports"
+    store = AlertStore(alerts_db)
+    rows = []
+    for index in range(1205):
+        critical = index % 100 == 0
+        rows.append((
+            f"fp-{index}",
+            f"S{index}",
+            "SPIKE_UP" if critical else "OTHER",
+            "critical" if critical else "warning",
+            "OPEN",
+            f"Alert {index}",
+        ))
+    with sqlite3.connect(alerts_db) as conn:
+        conn.executemany(
+            """
+            INSERT INTO alerts (fingerprint, series_id, direction, severity, status, title)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+
+    write_core_cycle_report(
+        {
+            "stores": {
+                "alerts_sqlite": str(alerts_db),
+                "reports_dir": str(reports_dir),
+                "ledger_batch_size": 5000,
+                "snapshot_retention_days": 7,
+            }
+        },
+        store,
+        {"fetched": 0, "processed": 0, "errors": 0, "ops_actions": 0},
+    )
+
+    latest = json.loads((reports_dir / "alerts_latest.json").read_text(encoding="utf-8"))
+    with (reports_dir / "alerts_open.csv").open(encoding="utf-8", newline="") as handle:
+        open_rows = list(csv.DictReader(handle))
+    with (reports_dir / "alerts_critical.csv").open(encoding="utf-8", newline="") as handle:
+        critical_rows = list(csv.DictReader(handle))
+
+    assert latest["open_count"] == 1205
+    assert latest["critical_count"] == 13
+    assert latest["warning_count"] == 1192
+    assert latest["truncated"] is True
+    assert len(latest["alerts"]) == 500
+    assert len(open_rows) == 1205
+    assert len(critical_rows) == 13
+
+
+def test_report_snapshot_retention_preserves_latest_files(tmp_path):
+    from core.reports import _prune_snapshots, _stamp
+
+    old = tmp_path / "alerts_20000101T00.json"
+    latest = tmp_path / "alerts_latest.json"
+    current = tmp_path / f"summary_{_stamp()}.json"
+    old.write_text("{}", encoding="utf-8")
+    latest.write_text("{}", encoding="utf-8")
+    current.write_text("{}", encoding="utf-8")
+
+    removed = _prune_snapshots(tmp_path, retention_days=7)
+
+    assert removed == 1
+    assert not old.exists()
+    assert latest.exists()
+    assert current.exists()
