@@ -429,3 +429,42 @@ def test_table_identifier_validation_is_shared_and_rejects_sql_fragments(monkeyp
 
 
 
+
+
+def test_config_save_serializes_concurrent_writes_with_revision_check(tmp_path, monkeypatch):
+    import hashlib
+    from concurrent.futures import ThreadPoolExecutor
+
+    server = _load_dashboard_server()
+    config_path = tmp_path / "core.json"
+    original = {"version": "3.0", "ops_monitor": {}, "defaults": {}, "series": {}}
+    config_path.write_text(json.dumps(original), encoding="utf-8")
+    monkeypatch.setattr(server, "CORE_CONFIG_PATH", config_path)
+    monkeypatch.setattr(server, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(
+        server,
+        "load_core_config",
+        lambda: json.loads(config_path.read_text(encoding="utf-8")),
+    )
+    revision = hashlib.sha256(config_path.read_bytes()).hexdigest()
+
+    def save(description):
+        document = {**original, "description": description}
+        try:
+            return server.save_core_config_api({
+                "expected_revision": revision,
+                "document": document,
+            })
+        except server.ConfigConflictError:
+            return "conflict"
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(save, ("operator-A", "operator-B")))
+
+    assert sum(isinstance(result, dict) and result.get("ok") is True for result in results) == 1
+    assert results.count("conflict") == 1
+    final = json.loads(config_path.read_text(encoding="utf-8"))
+    assert final["description"] in {"operator-A", "operator-B"}
+    backups = list(tmp_path.glob("core.json.bak.*"))
+    assert len(backups) == 1
+    assert json.loads(backups[0].read_text(encoding="utf-8")) == original
