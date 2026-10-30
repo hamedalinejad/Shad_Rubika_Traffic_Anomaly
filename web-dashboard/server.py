@@ -2706,21 +2706,18 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 requested_offset = int(query.get("offset", ["0"])[0])
                 raw_ok = str(query.get("ok", [""])[0]).strip().lower()
                 ok_filter = True if raw_ok in ("1", "true", "yes") else False if raw_ok in ("0", "false", "no") else None
-                self.send_json(
-                    200,
-                    notify_log_api(
-                        max(1, min(requested_limit, MAX_LIMIT)),
-                        max(0, requested_offset),
-                        event=query.get("event", [None])[0] or None,
-                        series_id=query.get("series_id", [None])[0] or None,
-                        ok=ok_filter,
-                    ),
-                )
             except (ValueError, TypeError):
                 self.send_json(400, {"error": "limit/offset must be integers"})
                 return
             try:
-                pass
+                result = notify_log_api(
+                    max(1, min(requested_limit, MAX_LIMIT)),
+                    max(0, requested_offset),
+                    event=query.get("event", [None])[0] or None,
+                    series_id=query.get("series_id", [None])[0] or None,
+                    ok=ok_filter,
+                )
+                self.send_json(200, result)
             except DashboardError as exc:
                 self.send_json(503, {"error": str(exc)})
             return
