@@ -624,7 +624,15 @@ def apply_ops_actions(
         if not series_id or not direction:
             continue
         if action == "resolve":
-            n = alerts.resolve_if_open(series_id, direction)
+            detail = act.get("detail") if isinstance(act.get("detail"), dict) else None
+            rule = str(detail.get("rule") or "").strip() if detail else ""
+            try:
+                n = alerts.resolve_if_open(
+                    series_id, direction, detail=detail, rule=rule or None
+                )
+            except TypeError:
+                # Retain support for minimal legacy adapters used by integrations.
+                n = alerts.resolve_if_open(series_id, direction)
             counts["resolved"] += int(n or 0)
         elif action in ("open", "open_or_touch", "touch"):
             result = alerts.open_or_touch(
