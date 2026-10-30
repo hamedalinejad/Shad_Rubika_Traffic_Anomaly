@@ -197,28 +197,62 @@ class BaselineStore:
             return False
 
         n = 0
+        invalid_keys = 0
+        duplicates = 0
         for row in df.itertuples(index=False):
             data = _row_to_dict(row, cols)
             try:
-                wd = int(data["weekday_index"])
-                slot = int(data["slot_index"])
-            except (KeyError, TypeError, ValueError):
+                wd_raw = float(data["weekday_index"])
+                slot_raw = float(data["slot_index"])
+                if (
+                    not wd_raw.is_integer()
+                    or not slot_raw.is_integer()
+                    or not 0 <= wd_raw <= 6
+                    or not 0 <= slot_raw < 1440
+                ):
+                    invalid_keys += 1
+                    continue
+                wd = int(wd_raw)
+                slot = int(slot_raw)
+            except (KeyError, TypeError, ValueError, OverflowError):
+                invalid_keys += 1
                 continue
             sid = series_id_override or str(data.get("series_id") or "").strip()
             if not sid:
+                invalid_keys += 1
                 continue
-            # Force collector series_id into the row for downstream detectors
+            # Sources are loaded from highest to lowest precedence:
+            # explicit panel_map, alphabetically discovered panels, then legacy
+            # root files. First-write-wins prevents a lower-priority source (or a
+            # duplicate row later in one file) from silently replacing a trusted key.
             data = dict(data)
             data["series_id"] = sid
             key = (sid, wd, slot)
+            if key in self._index:
+                duplicates += 1
+                continue
             self._index[key] = data
             n += 1
+
+        if n == 0:
+            self._load_errors += 1
+            log.warning(
+                "baseline %s contains no usable rows (invalid_keys=%s duplicates=%s)",
+                path, invalid_keys, duplicates,
+            )
+        elif invalid_keys:
+            log.warning(
+                "baseline %s skipped invalid rows=%s (indexed=%s)",
+                path, invalid_keys, n,
+            )
 
         self._sources.append(
             {
                 "path": str(path),
                 "series_id_override": series_id_override,
                 "rows_indexed": n,
+                "invalid_keys": invalid_keys,
+                "duplicates_skipped": duplicates,
             }
         )
         log.info(
