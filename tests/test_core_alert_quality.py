@@ -219,3 +219,105 @@ def test_config_validation_rejects_zero_robust_z_threshold_and_bad_critical_poli
                 }
             }
         )
+
+
+def test_inconclusive_observation_breaks_baseline_critical_streak_without_resolving(tmp_path, monkeypatch):
+    from core import pipeline as pipeline_module
+    from core.pipeline import process_point
+    from core.stores import AlertStore, DetectionStore
+
+    class Baseline:
+        def lookup(self, *_args, **_kwargs):
+            return {
+                "status": "READY",
+                "count": 30,
+                "median": 100.0,
+                "mad": 3.0,
+                "mean": 100.0,
+                "std": 5.0,
+                "p10": 80.0,
+                "p25": 90.0,
+                "p75": 110.0,
+                "p90": 120.0,
+                "iqr": 20.0,
+                "min": 70.0,
+                "max": 130.0,
+            }
+
+    decisions = [
+        [_hit("l1_pct", "HIGH"), _hit("l2_robust_z", "HIGH")],
+        [_hit("l1_pct", "HIGH"), _hit("l2_robust_z", "LOW")],
+        [_hit("l1_pct", "HIGH"), _hit("l2_robust_z", "HIGH")],
+    ]
+    monkeypatch.setattr(
+        pipeline_module,
+        "run_detectors",
+        lambda *_args, **_kwargs: decisions.pop(0),
+    )
+
+    alerts = AlertStore(tmp_path / "alerts.sqlite")
+    detections = DetectionStore(tmp_path / "detections.sqlite")
+    state = {}
+    config = {
+        "detectors": {},
+        "alert_policy": {
+            "enabled": True,
+            "min_methods_agree": 2,
+            "warn_after_hits": 1,
+            "critical_after_hits": 2,
+            "resolve_after_ok_hits": 2,
+            "severities": {"warning_when": "min_agree", "critical_when": "all_agree"},
+        },
+    }
+    start = 1_800_000_000_000
+    results = []
+    for index in range(3):
+        results.append(
+            process_point(
+                {
+                    "id": index + 1,
+                    "series_id": "SERIES_A",
+                    "timestamp_ms": start + index * 120_000,
+                    "value": 125.0,
+                },
+                config,
+                Baseline(),
+                detections,
+                alerts,
+                bl_state=state,
+            )
+        )
+
+    opened = alerts.open_alerts(10)
+    assert len(opened) == 1
+    assert opened[0]["severity"] == "warning"
+    assert results[1]["label"] == "INCONCLUSIVE_MIXED"
+    assert results[1]["alert"] == "no_resolve:INCONCLUSIVE_MIXED"
+    assert results[2]["severity"] == "warning"
+    assert state["anom_streak"] == 1
+    assert state["direction"] == "HIGH"
+
+
+def test_repository_core_config_passes_operational_and_detector_validation():
+    import json
+    from pathlib import Path
+
+    config_path = Path(__file__).resolve().parents[1] / "config" / "core.json"
+    validate_core_config(json.loads(config_path.read_text(encoding="utf-8")))
+
+
+def test_operational_critical_threshold_cannot_be_below_warning_thresholds():
+    import pytest
+
+    with pytest.raises(ConfigurationError, match=r"critical_pct must be >= both warning magnitude thresholds"):
+        validate_core_config(
+            {
+                "ops_monitor": {
+                    "point_change": {
+                        "high_pct": 20,
+                        "low_pct": -30,
+                        "critical_pct": 25,
+                    }
+                }
+            }
+        )
