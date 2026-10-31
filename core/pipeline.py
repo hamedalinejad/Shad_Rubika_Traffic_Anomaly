@@ -194,6 +194,7 @@ def process_point(
     alert_action = None
     final_severity = "none"
     alert_detail: dict[str, Any] | None = None
+    alert_title: str | None = None
     pending_notification: str | None = None
     # Baseline alerts are independently keyed by series_id:direction:rule
     # so a baseline recovery cannot resolve unrelated rules using the same direction.
@@ -348,6 +349,7 @@ def process_point(
             else:
                 mw_meta = {}
             final_severity = severity
+            alert_title = title
             alert_detail = {
                 "rule": "baseline_detect",
                 "source": "baseline",
@@ -466,6 +468,8 @@ def process_point(
         detection_detail = {}
     detection_detail["final_severity"] = final_severity
     detection_detail["alert_action"] = alert_action
+    if alert_title is not None:
+        detection_detail["alert_title"] = alert_title
     if alert_detail is not None:
         detection_detail["alert_detail"] = alert_detail
     detection_record["detail"] = detection_detail
@@ -481,7 +485,7 @@ def process_point(
                 series_id=series_id,
                 direction=str(alert_detail.get("direction") or ""),
                 severity=final_severity,
-                title=str(alert_detail.get("explanation") or ""),
+                title=alert_title or str(alert_detail.get("explanation") or ""),
                 detail=alert_detail,
             )
         except Exception:
