@@ -1093,6 +1093,8 @@ export default function CoreConfigPage() {
 
               const ops = overridesDraft[sid] || {};
               const opsPoint = (ops.point_change as JsonMap) || {};
+              const opsMissing = (ops.missing_data as JsonMap) || {};
+              const opsFlatline = (ops.flatline as JsonMap) || {};
               const hard = hardOverridesDraft[sid] || {};
               const hardZero = (hard.zero as JsonMap) || {};
               const hardClip = (hard.clip as JsonMap) || {};
@@ -1237,19 +1239,43 @@ export default function CoreConfigPage() {
                     </section>
 
                     <section className="cc-series-section">
-                      <header><span>OPS OVERRIDE</span><small>Operational spike detection is independent of the historical Baseline engine.</small></header>
+                      <header><span>OPS OVERRIDE</span><small>Each rule is independently merged over the global Operational defaults.</small></header>
                       <div className="cc-field-grid">
-                        <label><span>Ops high %</span><input type="number" value={String(num(opsPoint.high_pct, pcHigh))}
-                          onChange={(e) => updateOverridePct(sid, "high_pct", Number(e.target.value))} /></label>
-                        <label><span>Ops low %</span><input type="number" value={String(num(opsPoint.low_pct, pcLow))}
-                          onChange={(e) => updateOverridePct(sid, "low_pct", Number(e.target.value))} /></label>
-                        <label><span>Ops critical %</span><input type="number" value={String(num(opsPoint.critical_pct, pcCrit))}
-                          onChange={(e) => updateOverridePct(sid, "critical_pct", Number(e.target.value))} /></label>
-                        <label><span>Warn hits</span><input type="number" value={String(num(opsPoint.warn_after_hits, pcWarnHits))}
-                          onChange={(e) => updateOverridePct(sid, "warn_after_hits", Number(e.target.value))} /></label>
-                        <label><span>Critical hits</span><input type="number" value={String(num(opsPoint.critical_after_hits, pcCritHits))}
-                          onChange={(e) => updateOverridePct(sid, "critical_after_hits", Number(e.target.value))} /></label>
-                        <button type="button" className="cc-btn ghost tiny" onClick={() => clearOpsOverride(sid)}>Clear Ops override</button>
+                        <label><span>Expected source lag (s)</span><input type="number" min="0" value={String(num(ops.expected_lag_seconds, expectedLag))}
+                          onChange={(e) => updateOpsOverride(sid, "root", "expected_lag_seconds", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>Series interval (s)</span><input type="number" min="30" value={String(num(ops.interval_seconds, 120))}
+                          onChange={(e) => updateOpsOverride(sid, "root", "interval_seconds", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                      </div>
+                      <h5 className="cc-mini-heading">Point-to-point change / SPIKE</h5>
+                      <div className="cc-field-grid">
+                        <label className="cc-toggle-row"><span>Rule enabled</span><input type="checkbox" checked={bool(opsPoint.enabled, true)} onChange={(e) => updateOpsOverride(sid, "point_change", "enabled", e.target.checked)} /></label>
+                        <label><span>High %</span><input type="number" value={String(num(opsPoint.high_pct, pcHigh))} onChange={(e) => updateOpsOverride(sid, "point_change", "high_pct", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>Low %</span><input type="number" value={String(num(opsPoint.low_pct, pcLow))} onChange={(e) => updateOpsOverride(sid, "point_change", "low_pct", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>Critical %</span><input type="number" value={String(num(opsPoint.critical_pct, pcCrit))} onChange={(e) => updateOpsOverride(sid, "point_change", "critical_pct", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>Warn after hits</span><input type="number" min="1" value={String(num(opsPoint.warn_after_hits, pcWarnHits))} onChange={(e) => updateOpsOverride(sid, "point_change", "warn_after_hits", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>Critical after hits</span><input type="number" min="1" value={String(num(opsPoint.critical_after_hits, pcCritHits))} onChange={(e) => updateOpsOverride(sid, "point_change", "critical_after_hits", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>Resolve after OK hits</span><input type="number" min="1" value={String(num(opsPoint.resolve_after_ok_hits, pcResolveOk))} onChange={(e) => updateOpsOverride(sid, "point_change", "resolve_after_ok_hits", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>Max comparison gap (slots)</span><input type="number" min="1" step="0.1" value={String(num(opsPoint.max_comparison_gap_slots, pcMaxGapSlots))} onChange={(e) => updateOpsOverride(sid, "point_change", "max_comparison_gap_slots", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>Zero epsilon</span><input type="number" step="any" value={String(num(opsPoint.zero_epsilon, pcZeroEpsilon))} onChange={(e) => updateOpsOverride(sid, "point_change", "zero_epsilon", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label className="cc-toggle-row"><span>Alert on zero transition</span><input type="checkbox" checked={bool(opsPoint.alert_zero_transition, pcAlertZeroTransition)} onChange={(e) => updateOpsOverride(sid, "point_change", "alert_zero_transition", e.target.checked)} /></label>
+                      </div>
+
+                      <h5 className="cc-mini-heading">Missing data / silence</h5>
+                      <div className="cc-field-grid">
+                        <label className="cc-toggle-row"><span>Rule enabled</span><input type="checkbox" checked={bool(opsMissing.enabled, true)} onChange={(e) => updateOpsOverride(sid, "missing_data", "enabled", e.target.checked)} /></label>
+                        <label><span>Warn after missed slots</span><input type="number" min="1" value={String(num(opsMissing.warn_after_missed_slots, missWarn))} onChange={(e) => updateOpsOverride(sid, "missing_data", "warn_after_missed_slots", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>Critical after missed slots</span><input type="number" min="1" value={String(num(opsMissing.critical_after_missed_slots, missCrit))} onChange={(e) => updateOpsOverride(sid, "missing_data", "critical_after_missed_slots", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>Lag slack (s)</span><input type="number" min="0" value={String(num(opsMissing.lag_slack_seconds, missLagSlack))} onChange={(e) => updateOpsOverride(sid, "missing_data", "lag_slack_seconds", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>Never-seen warning (s)</span><input type="number" min="0" value={String(num(opsMissing.never_seen_warn_after_seconds, neverSeenWarn))} onChange={(e) => updateOpsOverride(sid, "missing_data", "never_seen_warn_after_seconds", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>Never-seen critical (s)</span><input type="number" min="0" value={String(num(opsMissing.never_seen_critical_after_seconds, neverSeenCritical))} onChange={(e) => updateOpsOverride(sid, "missing_data", "never_seen_critical_after_seconds", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                      </div>
+
+                      <h5 className="cc-mini-heading">Flatline / unchanged values</h5>
+                      <div className="cc-field-grid">
+                        <label className="cc-toggle-row"><span>Rule enabled</span><input type="checkbox" checked={bool(opsFlatline.enabled, flatlineEnabled)} onChange={(e) => updateOpsOverride(sid, "flatline", "enabled", e.target.checked)} /></label>
+                        <label><span>Warn after unchanged intervals</span><input type="number" min="1" value={String(num(opsFlatline.warn_after_hits, flatlineWarnHits))} onChange={(e) => updateOpsOverride(sid, "flatline", "warn_after_hits", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>Critical after unchanged intervals</span><input type="number" min="1" value={String(num(opsFlatline.critical_after_hits, flatlineCriticalHits))} onChange={(e) => updateOpsOverride(sid, "flatline", "critical_after_hits", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <button type="button" className="cc-btn ghost tiny" onClick={() => clearOpsOverride(sid)}>Clear all Ops overrides for this series</button>
                       </div>
                     </section>
 
