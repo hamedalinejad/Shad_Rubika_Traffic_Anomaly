@@ -56,8 +56,19 @@ class MultiWindowGate:
             for key, raw in history.items():
                 if not isinstance(key, str) or not isinstance(raw, list):
                     continue
-                values = [bool(value) for value in raw[-self.long_slots:]]
-                self._hist[key] = deque(values, maxlen=self.long_slots)
+                # Window length is resolved per series, not from the global
+                # default. A per-series long_slots override may be larger than
+                # the global window and must survive restart/hot-reload.
+                series_id, separator, direction = key.rpartition("|")
+                if not separator or not series_id or not direction:
+                    continue
+                long_slots = self._params_for(series_id)["long_slots"]
+                # Exported states are booleans. Reject malformed legacy values
+                # instead of treating strings such as "false" as True.
+                if any(not isinstance(value, (bool, int)) or value not in (False, True, 0, 1) for value in raw):
+                    continue
+                values = [bool(value) for value in raw[-long_slots:]]
+                self._hist[key] = deque(values, maxlen=long_slots)
         timestamps = payload.get("last_timestamp_ms")
         if isinstance(timestamps, dict):
             for key, value in timestamps.items():
