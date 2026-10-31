@@ -1426,6 +1426,106 @@ export default function CoreConfigPage() {
         </div>
       )}
 
+      {!loading && tab === "system" && (
+        <div className="cc-panel cc-system-panel">
+          <div className="cc-section-head">
+            <div>
+              <h3>System and Baseline storage</h3>
+              <p className="cc-muted">These values are read by Core or its series catalog. Worker settings are hot-reloaded on the next Core poll; Baseline path and panel-map changes rebuild the BaselineStore.</p>
+            </div>
+            <span className="cc-pill">Runtime configuration</span>
+          </div>
+
+          <section className="cc-system-section">
+            <header><span className="cc-engine-kicker">WORKER RUNTIME</span><h4>Processing and polling</h4></header>
+            <div className="cc-field-grid">
+              <label><span>Poll interval (seconds)</span><input type="number" min="1" step="1"
+                value={String(num(workerDraft.poll_seconds, 30))}
+                onChange={(e) => setWorkerDraft((prev) => ({ ...prev, poll_seconds: Number(e.target.value) }))} /></label>
+              <label><span>Batch size (points per cycle)</span><input type="number" min="1" step="1"
+                value={String(num(workerDraft.batch_size, 300))}
+                onChange={(e) => setWorkerDraft((prev) => ({ ...prev, batch_size: Number(e.target.value) }))} /></label>
+              <label><span>Maximum processing attempts</span><input type="number" min="1" max="100" step="1"
+                value={String(num(workerDraft.max_processing_attempts, 5))}
+                onChange={(e) => setWorkerDraft((prev) => ({ ...prev, max_processing_attempts: Number(e.target.value) }))} /></label>
+            </div>
+            <p className="cc-muted">The Worker applies poll interval, batch size and maximum processing attempts when it hot-reloads core.json. The running Core heartbeat above shows when the new revision is active.</p>
+          </section>
+
+          <section className="cc-system-section">
+            <header><span className="cc-engine-kicker">TIME GRID</span><h4>Monitoring interval</h4></header>
+            <div className="cc-field-grid">
+              <label><span>Slot duration (minutes)</span><input type="number" min="1" step="1"
+                value={String(num(timeDraft.slot_minutes, 2))}
+                onChange={(e) => setTimeDraft((prev) => ({ ...prev, slot_minutes: Number(e.target.value) }))} /></label>
+              <label><span>Configured timezone</span><input type="text" value={str(timeDraft.timezone, "Asia/Tehran")} readOnly /></label>
+              <label><span>Configured weekday start</span><input type="text" value={str(timeDraft.weekday_start, "saturday")} readOnly /></label>
+            </div>
+            <div className="cc-inline-warning">Core's live catalog uses <code>slot_minutes</code> to determine the default interval. Timezone and weekday-start are displayed for configuration visibility but are not editable here because they are not direct Core detector controls.</div>
+          </section>
+
+          <section className="cc-system-section">
+            <header><span className="cc-engine-kicker">BASELINE STORAGE</span><h4>Paths and discovery</h4></header>
+            <div className="cc-field-grid">
+              <label><span>Baseline root directory</span><input type="text" value={str(baselineDraft.root, "data/baseline")}
+                onChange={(e) => setBaselineDraft((prev) => ({ ...prev, root: e.target.value }))} /></label>
+              <label><span>Legacy single-file Parquet path</span><input type="text" value={str(baselineDraft.path, "data/baseline/baseline_current.parquet")}
+                onChange={(e) => setBaselineDraft((prev) => ({ ...prev, path: e.target.value }))} /></label>
+              <label><span>Legacy CSV fallback path</span><input type="text" value={str(baselineDraft.csv_fallback, "data/baseline/baseline_current.csv")}
+                onChange={(e) => setBaselineDraft((prev) => ({ ...prev, csv_fallback: e.target.value }))} /></label>
+              <label className="cc-toggle-row"><span>Auto-discover baseline folders</span><input type="checkbox" checked={bool(baselineDraft.auto_discover, true)}
+                onChange={(e) => setBaselineDraft((prev) => ({ ...prev, auto_discover: e.target.checked }))} /></label>
+            </div>
+            <div className="cc-readonly-path"><span>Core runtime status file</span><code>{str(baselineDraft.runtime_status_path, "data/reports/core/baseline_runtime_status.json")}</code></div>
+            <p className="cc-muted">The per-series panel map below takes precedence over automatic folder-name discovery. Change a folder only when the matching baseline files are stored in that destination.</p>
+          </section>
+
+          <section className="cc-system-section">
+            <header><span className="cc-engine-kicker">SERIES → BASELINE FOLDER</span><h4>Panel map</h4></header>
+            <div className="cc-map-add-row">
+              <select value={mappingCandidate} onChange={(e) => setMappingCandidate(e.target.value)}>
+                <option value="">Select an unmapped series…</option>
+                {seriesIds.filter((sid) => !(((baselineDraft.panel_map as Record<string, string>) || {})[sid])).map((sid) => <option key={sid} value={sid}>{sid}</option>)}
+              </select>
+              <button type="button" className="cc-btn ghost" disabled={!mappingCandidate}
+                onClick={() => {
+                  const sid = mappingCandidate;
+                  setBaselineDraft((prev) => {
+                    const map = { ...(((prev.panel_map as Record<string, string>) || {})) };
+                    map[sid] = sid.toLowerCase();
+                    return { ...prev, panel_map: map };
+                  });
+                  setMappingCandidate("");
+                }}>Add series mapping</button>
+            </div>
+            <div className="table-wrap cc-map-table-wrap">
+              <table className="data-table cc-map-table">
+                <thead><tr><th>Collector series ID</th><th>Baseline folder under root</th><th>Action</th></tr></thead>
+                <tbody>
+                  {Object.entries((baselineDraft.panel_map as Record<string, string>) || {}).sort(([a], [b]) => a.localeCompare(b)).map(([sid, folder]) => (
+                    <tr key={sid}>
+                      <td><code>{sid}</code></td>
+                      <td><input type="text" value={String(folder)} onChange={(e) => setBaselineDraft((prev) => {
+                        const map = { ...(((prev.panel_map as Record<string, string>) || {})) };
+                        map[sid] = e.target.value;
+                        return { ...prev, panel_map: map };
+                      })} /></td>
+                      <td><button type="button" className="cc-btn ghost tiny" onClick={() => setBaselineDraft((prev) => {
+                        const map = { ...(((prev.panel_map as Record<string, string>) || {})) };
+                        delete map[sid];
+                        return { ...prev, panel_map: map };
+                      })}>Remove mapping</button></td>
+                    </tr>
+                  ))}
+                  {Object.keys((baselineDraft.panel_map as Record<string, string>) || {}).length === 0 && <tr><td colSpan={3} className="table-empty">No Baseline panel mappings configured.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+            <div className="cc-inline-warning">Folder-map changes do not move or rename historical files. After saving, verify that <code>data/baseline/[folder]/baseline_current.parquet</code> already exists in the new location or run Baseline Creator again for that series.</div>
+          </section>
+        </div>
+      )}
+
       {!loading && tab === "feedback" && (
         <div className="cc-panel">
           <h3>Feedback store</h3>
