@@ -173,8 +173,14 @@ def process_point(
             "min": ref.get("min"),
             "max": ref.get("max"),
             "baseline_count": ref.get("count"),
+            "min_samples_ready": MIN_BASELINE_READY_SAMPLES,
+            "status_inferred": bool(ref.get("status_inferred", False)),
+            "status_downgrade_reason": ref.get("status_downgrade_reason"),
             "baseline": {
                 "count": ref.get("count"),
+                "min_samples_ready": MIN_BASELINE_READY_SAMPLES,
+                "status_inferred": bool(ref.get("status_inferred", False)),
+                "status_downgrade_reason": ref.get("status_downgrade_reason"),
                 "median": ref.get("median"),
                 "mad": ref.get("mad"),
                 "mean": ref.get("mean"),
@@ -290,6 +296,9 @@ def process_point(
                 f"{title}. The sample is compared with the READY historical baseline for "
                 f"weekday index {feat['weekday_index']} and two-minute slot {feat['slot_index']} "
                 f"({feat['datetime_iran']}, Iran time). "
+                f"Baseline readiness: {status_bl or 'READY'} with {ref.get('count', 'unknown')} samples "
+                f"(minimum {MIN_BASELINE_READY_SAMPLES} required); readiness was "
+                f"{'inferred from sample count' if ref.get('status_inferred') else 'explicitly reported by the baseline file'}. "
                 f"Same-direction votes supporting {direction}: {decision['agree']}; "
                 f"evaluable methods: {method_count}; enabled methods: {decision.get('configured_methods', method_count)}. "
                 f"Detector results: {vote_summary}. "
@@ -398,6 +407,8 @@ def process_point(
                 "baseline_status": status_bl or "READY",
                 "baseline_count": ref.get("count"),
                 "min_samples_ready": MIN_BASELINE_READY_SAMPLES,
+                "status_inferred": bool(ref.get("status_inferred", False)),
+                "status_downgrade_reason": ref.get("status_downgrade_reason"),
                 "anom_streak": streak,
                 "multi_window": mw_meta,
                 "hits": detector_votes,
