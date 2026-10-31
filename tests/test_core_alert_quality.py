@@ -464,7 +464,11 @@ def test_baseline_multiwindow_records_anomaly_during_warning_warmup(tmp_path, mo
     current = alerts.open_alerts(10)
     assert len(current) == 1
     assert current[0]["severity"] == "critical"
-    assert current[0]["detail"]["multi_window"]["confirmed"] is True
+    import json
+    detail = json.loads(current[0]["detail_json"])
+    assert detail["multi_window"]["confirmed"] is True
+    assert detail["multi_window"]["short_hits"] == 2
+    assert detail["multi_window"]["long_hits"] == 3
 
 
 def test_drift_exposes_raw_breaches_before_warning_warmup():
