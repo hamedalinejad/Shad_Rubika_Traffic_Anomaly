@@ -145,3 +145,59 @@ def test_pipeline_keeps_alert_open_but_breaks_streak_on_inconclusive_evidence(tm
     assert result["alert"] == "no_resolve:INCONCLUSIVE_HIGH"
     assert state == {"anom_streak": 0, "direction": None, "ok_streak": 0}
     assert len(alerts.open_alerts(10)) == 1
+
+
+
+def test_all_baseline_detection_save_failures_are_retryable(tmp_path):
+    import pytest
+
+    from core.pipeline import BaselinePersistenceError, process_point
+    from core.stores import AlertStore
+
+    class BrokenDetections:
+        def latest_timestamp(self, _series_id):
+            return None
+
+        def save(self, _record):
+            raise OSError("simulated detections database write failure")
+
+    class Baseline:
+        def __init__(self, status, count):
+            self.status = status
+            self.count = count
+
+        def lookup(self, *_args, **_kwargs):
+            return {
+                "status": self.status,
+                "count": self.count,
+                "median": 100.0,
+                "mad": 2.0,
+                "mean": 100.0,
+                "std": 3.0,
+                "p10": 80.0,
+                "p25": 90.0,
+                "p75": 110.0,
+                "p90": 120.0,
+                "iqr": 20.0,
+                "min": 70.0,
+                "max": 130.0,
+            }
+
+    for status, count in (("READY", 40), ("INSUFFICIENT", 3)):
+        with pytest.raises(BaselinePersistenceError, match="baseline detection persistence failed"):
+            process_point(
+                {
+                    "id": 1,
+                    "series_id": "SERIES_A",
+                    "timestamp_ms": 1_800_000_000_000,
+                    "value": 100.0,
+                },
+                {
+                    "detectors": {},
+                    "alert_policy": {"enabled": True, "min_methods_agree": 2},
+                },
+                Baseline(status, count),
+                BrokenDetections(),
+                AlertStore(tmp_path / f"{status}.sqlite"),
+                bl_state={},
+            )
