@@ -182,9 +182,24 @@ def _read_core_monitor_status_impl() -> dict:
         csv = baseline_root / folder / "baseline_current.csv"
         legacy_pq = baseline_root / "baseline_current.parquet"
         legacy_csv = baseline_root / "baseline_current.csv"
+        source_diagnostics = []
+        for source in baseline_diagnostics.get("sources") or []:
+            source_path = str(source.get("path") or "")
+            source_sid = str(source.get("series_id_override") or "")
+            if source_sid == series_id or (not source_sid and folder and Path(source_path).parent.name.casefold() == folder.casefold()):
+                source_diagnostics.append(source)
         file_path = pq if pq.is_file() else csv if csv.is_file() else None
         if file_path is None and series_id in {"SHAD_RUBIKA_TRAFFIC", "SHAD_TRAFFIC"}:
             file_path = legacy_pq if legacy_pq.is_file() else legacy_csv if legacy_csv.is_file() else None
+        # Core auto-discovery can load an unmapped folder if its normalized
+        # name resolves to this series_id. Reflect that actual source instead
+        # of incorrectly reporting the mapped directory as missing.
+        if file_path is None:
+            for source in source_diagnostics:
+                candidate_path = Path(str(source.get("path") or ""))
+                if candidate_path.is_file():
+                    file_path = candidate_path
+                    break
         file_stat = None
         if file_path is not None:
             try:
@@ -218,6 +233,8 @@ def _read_core_monitor_status_impl() -> dict:
             runtime_state = "stale"
         elif not runtime_signature_matches:
             runtime_state = "out_of_sync"
+        elif not file_exists and slots_total <= 0 and int(runtime_entry.get("slots_total") or 0) <= 0:
+            runtime_state = "no_file"
         elif int(runtime_entry.get("slots_total") or 0) <= 0:
             runtime_state = "not_loaded"
         elif int(runtime_entry.get("slots_total") or 0) != slots_total:
@@ -225,12 +242,6 @@ def _read_core_monitor_status_impl() -> dict:
         else:
             runtime_state = "synced"
 
-        source_diagnostics = []
-        for source in baseline_diagnostics.get("sources") or []:
-            source_path = str(source.get("path") or "")
-            source_sid = str(source.get("series_id_override") or "")
-            if source_sid == series_id or (not source_sid and folder and Path(source_path).parent.name.casefold() == folder.casefold()):
-                source_diagnostics.append(source)
         source_invalid_rows = sum(
             int(source.get("invalid_keys") or 0) + int(source.get("invalid_values") or 0)
             for source in source_diagnostics
@@ -254,6 +265,8 @@ def _read_core_monitor_status_impl() -> dict:
             "file_format": file_path.suffix.lower().lstrip(".") if file_exists and file_path is not None else None,
             "file_size_bytes": file_size,
             "file_modified_at_utc": file_mtime,
+            "actual_file_folder": file_path.parent.name if file_exists and file_path is not None else None,
+            "source_invalid_rows": source_invalid_rows,
             "report_path": report_path,
             "report_meta": report_meta,
             "expected_slots": int(indexed.get("expected_slots") or _BASELINE_EXPECTED_SLOTS),
