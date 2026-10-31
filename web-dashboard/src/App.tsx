@@ -1349,6 +1349,8 @@ function App() {
                               <div><span>Report file</span><code>{d?.report_path || "—"}</code></div>
                               <div><span>Loader errors</span><strong>{d?.loader?.load_errors ?? 0}</strong></div>
                             </div>
+                            <h4>Complete saved baseline report metadata</h4>
+                            <pre className="baseline-meta-json">{JSON.stringify(meta, null, 2)}</pre>
                             <h4>Validated per-slot statistics (min / median / mean / max)</h4>
                             <div className="table-wrap"><table className="data-table baseline-stat-table">
                               <thead><tr><th>Field</th><th>Min</th><th>Median</th><th>Mean</th><th>Max</th></tr></thead>
