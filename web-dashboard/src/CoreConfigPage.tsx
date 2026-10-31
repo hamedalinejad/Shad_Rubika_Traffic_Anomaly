@@ -1071,7 +1071,7 @@ export default function CoreConfigPage() {
             <section className="cc-engine-card">
               <header><span className="cc-engine-kicker">LAYER 1</span><h4>Percentage deviation</h4></header>
               <label className="cc-toggle-row"><span>Detector enabled</span>
-                <input type="checkbox" checked={bool(((defaultsDraft.detectors as JsonMap)?.l1_pct as JsonMap)?.enabled, true)}
+                <input type="checkbox" checked={bool(globalL1.enabled, true)}
                   onChange={(e) => updateDefaultDetector("l1_pct", "enabled", e.target.checked)} />
               </label>
               <div className="cc-field-grid">
@@ -1086,14 +1086,14 @@ export default function CoreConfigPage() {
             <section className="cc-engine-card">
               <header><span className="cc-engine-kicker">LAYER 2</span><h4>Robust Z-score</h4></header>
               <label className="cc-toggle-row"><span>Detector enabled</span>
-                <input type="checkbox" checked={bool(((defaultsDraft.detectors as JsonMap)?.l2_robust_z as JsonMap)?.enabled, true)}
+                <input type="checkbox" checked={bool(globalL2.enabled, true)}
                   onChange={(e) => updateDefaultDetector("l2_robust_z", "enabled", e.target.checked)} />
               </label>
               <div className="cc-field-grid">
                 <label><span>Z threshold</span><input type="number" step="0.1" value={defZ}
                   onChange={(e) => { const v = Number(e.target.value); setDefZ(v); updateDefaultDetector("l2_robust_z", "z_threshold", v); }} /></label>
                 <label><span>MAD scale</span><input type="number" step="0.01"
-                  value={num(((defaultsDraft.detectors as JsonMap)?.l2_robust_z as JsonMap)?.mad_scale, 1.4826)}
+                  value={num(globalL2.mad_scale, 1.4826)}
                   onChange={(e) => updateDefaultDetector("l2_robust_z", "mad_scale", Number(e.target.value))} /></label>
               </div>
               <p>Uses median absolute deviation (MAD), not standard deviation.</p>
@@ -1102,15 +1102,15 @@ export default function CoreConfigPage() {
             <section className="cc-engine-card">
               <header><span className="cc-engine-kicker">LAYER 3</span><h4>Quantile bounds</h4></header>
               <label className="cc-toggle-row"><span>Detector enabled</span>
-                <input type="checkbox" checked={bool(((defaultsDraft.detectors as JsonMap)?.l3_quantile as JsonMap)?.enabled, true)}
+                <input type="checkbox" checked={bool(globalL3.enabled, true)}
                   onChange={(e) => updateDefaultDetector("l3_quantile", "enabled", e.target.checked)} />
               </label>
               <div className="cc-field-grid">
-                <label><span>Lower field</span><select value={str(((defaultsDraft.detectors as JsonMap)?.l3_quantile as JsonMap)?.low_field, "p10")}
+                <label><span>Lower field</span><select value={str(globalL3.low_field, "p10")}
                   onChange={(e) => updateDefaultDetector("l3_quantile", "low_field", e.target.value)}>
                   {["min", "p10", "p25", "median"].map((v) => <option key={v} value={v}>{v}</option>)}
                 </select></label>
-                <label><span>Upper field</span><select value={str(((defaultsDraft.detectors as JsonMap)?.l3_quantile as JsonMap)?.high_field, "p90")}
+                <label><span>Upper field</span><select value={str(globalL3.high_field, "p90")}
                   onChange={(e) => updateDefaultDetector("l3_quantile", "high_field", e.target.value)}>
                   {["median", "p75", "p90", "max"].map((v) => <option key={v} value={v}>{v}</option>)}
                 </select></label>
@@ -1121,11 +1121,11 @@ export default function CoreConfigPage() {
             <section className="cc-engine-card">
               <header><span className="cc-engine-kicker">LAYER 4</span><h4>IQR fence</h4></header>
               <label className="cc-toggle-row"><span>Detector enabled</span>
-                <input type="checkbox" checked={bool(((defaultsDraft.detectors as JsonMap)?.l4_iqr as JsonMap)?.enabled, false)}
+                <input type="checkbox" checked={bool(globalL4.enabled, false)}
                   onChange={(e) => updateDefaultDetector("l4_iqr", "enabled", e.target.checked)} />
               </label>
               <label><span>IQR multiplier (k)</span><input type="number" min={0.1} step={0.1}
-                value={num(((defaultsDraft.detectors as JsonMap)?.l4_iqr as JsonMap)?.k, 1.5)}
+                value={num(globalL4.k, 1.5)}
                 onChange={(e) => updateDefaultDetector("l4_iqr", "k", Number(e.target.value))} /></label>
               <p>Flags values outside the configured interquartile range fence.</p>
             </section>
@@ -1133,31 +1133,31 @@ export default function CoreConfigPage() {
             <section className="cc-engine-card cc-engine-card-wide">
               <header><span className="cc-engine-kicker">DECISION POLICY</span><h4>Agreement and alert persistence</h4></header>
               <label className="cc-toggle-row"><span>Baseline alert policy enabled</span>
-                <input type="checkbox" checked={bool(((defaultsDraft.alert_policy as JsonMap) || {}).enabled, true)}
+                <input type="checkbox" checked={bool(effectiveGlobalBaselinePolicy.enabled, true)}
                   onChange={(e) => updateDefaultPolicy("enabled", e.target.checked)} />
               </label>
               <div className="cc-field-grid cc-policy-grid">
                 <label><span>Minimum methods agreeing</span><input type="number" min={1} max={4} value={minAgree}
                   onChange={(e) => { const v = Number(e.target.value); setMinAgree(v); updateDefaultPolicy("min_methods_agree", v); }} /></label>
                 <label><span>Cooldown slots</span><input type="number" min={0}
-                  value={num((defaultsDraft.alert_policy as JsonMap)?.cooldown_slots, 0)}
+                  value={num(effectiveGlobalBaselinePolicy.cooldown_slots, 0)}
                   onChange={(e) => updateDefaultPolicy("cooldown_slots", Number(e.target.value))} /></label>
                 <label><span>Warn after hits</span><input type="number" min={1}
-                  value={num((defaultsDraft.alert_policy as JsonMap)?.warn_after_hits, 1)}
+                  value={num(effectiveGlobalBaselinePolicy.warn_after_hits, 1)}
                   onChange={(e) => updateDefaultPolicy("warn_after_hits", Number(e.target.value))} /></label>
                 <label><span>Critical after hits</span><input type="number" min={1}
-                  value={num((defaultsDraft.alert_policy as JsonMap)?.critical_after_hits, 2)}
+                  value={num(effectiveGlobalBaselinePolicy.critical_after_hits, 2)}
                   onChange={(e) => updateDefaultPolicy("critical_after_hits", Number(e.target.value))} /></label>
                 <label><span>Resolve after OK hits</span><input type="number" min={1}
-                  value={num((defaultsDraft.alert_policy as JsonMap)?.resolve_after_ok_hits, 2)}
+                  value={num(effectiveGlobalBaselinePolicy.resolve_after_ok_hits, 2)}
                   onChange={(e) => updateDefaultPolicy("resolve_after_ok_hits", Number(e.target.value))} /></label>
                 <label><span>Critical when</span><select
-                  value={str(((defaultsDraft.alert_policy as JsonMap)?.severities as JsonMap)?.critical_when, "all_agree")}
+                  value={str(globalSeverities.critical_when, "all_agree")}
                   onChange={(e) => updateDefaultPolicy("severities.critical_when", e.target.value)}>
                   <option value="all_agree">All methods agree</option><option value="min_agree">Minimum methods agree</option>
                 </select></label>
                 <label><span>Warning when</span><select
-                  value={str(((defaultsDraft.alert_policy as JsonMap)?.severities as JsonMap)?.warning_when, "min_agree")}
+                  value={str(globalSeverities.warning_when, "min_agree")}
                   onChange={(e) => updateDefaultPolicy("severities.warning_when", e.target.value)}>
                   <option value="min_agree">Minimum methods agree</option><option value="any_agree">Any method agrees</option>
                 </select></label>
