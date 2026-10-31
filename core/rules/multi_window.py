@@ -42,6 +42,7 @@ class MultiWindowGate:
 
     def export_state(self) -> dict[str, Any]:
         return {
+            "history_schema_version": 2,
             "history": {key: list(values) for key, values in self._hist.items()},
             "last_timestamp_ms": dict(self._last_timestamp_ms),
         }
@@ -50,6 +51,16 @@ class MultiWindowGate:
         self._hist = defaultdict(lambda: deque(maxlen=self.long_slots))
         self._last_timestamp_ms = {}
         if not isinstance(payload, dict):
+            return
+        # Legacy versions recorded only alert events, not every accepted source
+        # observation. Treating those sparse events as a complete time window
+        # could falsely satisfy short/long confirmation immediately after upgrade.
+        # Start with empty windows until fresh schema-v2 observations arrive.
+        try:
+            schema_version = int(payload.get("history_schema_version") or 1)
+        except (TypeError, ValueError, OverflowError):
+            schema_version = 1
+        if schema_version != 2:
             return
         history = payload.get("history")
         if isinstance(history, dict):
