@@ -35,7 +35,7 @@ def test_baseline_store_preserves_missing_optional_statistics_for_detector_skip(
     panel = root / "panel_a"
     panel.mkdir(parents=True)
     pd.DataFrame([
-        {"weekday_index": 1, "slot_index": 12, "median": 100, "p10": 80, "p90": 120, "status": "READY"}
+        {"weekday_index": 1, "slot_index": 12, "median": 100, "p10": 80, "p90": 120, "count": 7, "status": "READY"}
     ]).to_csv(panel / "baseline_current.csv", index=False)
 
     store = BaselineStore(root=str(root), panel_map={"SERIES_A": "panel_a"}, auto_discover=False)
@@ -46,3 +46,36 @@ def test_baseline_store_preserves_missing_optional_statistics_for_detector_skip(
     assert row["mad"] is None
     assert row["p10"] == 80.0
     assert row["p90"] == 120.0
+
+
+
+def test_baseline_store_infers_legacy_status_but_downgrades_unproven_ready_rows(tmp_path):
+    root = tmp_path / "baseline"
+    panel = root / "panel_a"
+    panel.mkdir(parents=True)
+    pd.DataFrame([
+        # A legacy row without status is READY only when its count proves it.
+        {"weekday_index": 0, "slot_index": 1, "median": 100, "mad": 3, "p10": 80, "p90": 120, "count": 7},
+        {"weekday_index": 0, "slot_index": 2, "median": 100, "mad": 3, "p10": 80, "p90": 120, "count": 3},
+        # A falsely-labelled READY row is downgraded when it lacks enough samples.
+        {"weekday_index": 0, "slot_index": 3, "median": 100, "mad": 3, "p10": 80, "p90": 120, "count": 6, "status": "READY"},
+    ]).to_csv(panel / "baseline_current.csv", index=False)
+
+    store = BaselineStore(root=str(root), panel_map={"SERIES_A": "panel_a"}, auto_discover=False)
+    store.load()
+
+    ready = store.lookup("SERIES_A", 0, 1)
+    insufficient_legacy = store.lookup("SERIES_A", 0, 2)
+    insufficient_labelled = store.lookup("SERIES_A", 0, 3)
+
+    assert ready["status"] == "READY"
+    assert ready["status_inferred"] is True
+    assert insufficient_legacy["status"] == "INSUFFICIENT"
+    assert insufficient_legacy["status_inferred"] is True
+    assert insufficient_labelled["status"] == "INSUFFICIENT"
+    assert insufficient_labelled["status_downgrade_reason"] == "ready_below_min_samples"
+    source = store.sources()[0]
+    assert source["status_inferred_rows"] == 2
+    assert source["status_downgraded_rows"] == 1
+    assert source["insufficient_rows"] == 2
+    assert source["min_samples_ready"] == 7
