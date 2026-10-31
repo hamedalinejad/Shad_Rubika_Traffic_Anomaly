@@ -1414,3 +1414,40 @@ def test_fallback_action_dispatcher_rejects_unknown_action(tmp_path):
             LegacyStore(),
             [{"action": "notify_only", "series_id": "S", "direction": "SPIKE_UP"}],
         )
+
+
+def test_multi_window_seeds_missed_data_on_unique_wall_clock_buckets_only():
+    from core.rules.multi_window import MultiWindowGate
+
+    gate = MultiWindowGate({
+        "multi_window": {
+            "enabled": True,
+            "short_slots": 2,
+            "long_slots": 3,
+            "min_short_breaches": 2,
+            "min_long_breaches": 3,
+        }
+    })
+
+    # Source observations deliberately do not seed MISSING; that engine uses
+    # a wall-clock cadence because there may be no source timestamps to ingest.
+    gate.begin_observation("S", 10_000)
+    assert "S|MISSING" not in gate.export_state()["history"]
+
+    # Multiple polling cycles in the same source-cadence bucket count once.
+    gate.record_missing_observation("S", 120_000, breached=True)
+    gate.record_missing_observation("S", 120_000, breached=True)
+    history = gate.export_state()["history"]["S|MISSING"]
+    assert history == [True]
+
+    # A recovery / healthy observation in a later bucket contributes False.
+    gate.record_missing_observation("S", 240_000, breached=False)
+    gate.record_missing_observation("S", 360_000, breached=True)
+    assert gate.export_state()["history"]["S|MISSING"] == [True, False, True]
+    assert gate.confirmed("S", "MISSING") is False
+    gate.record_missing_observation("S", 480_000, breached=True)
+    assert gate.confirmed("S", "MISSING") is True
+
+    # Replayed wall-clock buckets cannot append a second observation.
+    gate.record_missing_observation("S", 480_000, breached=True)
+    assert gate.export_state()["history"]["S|MISSING"] == [False, True, True]
