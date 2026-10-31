@@ -102,7 +102,7 @@ def test_policy_preserves_below_consensus_anomaly_as_inconclusive():
     assert decision["should_alert"] is False
 
 
-def test_pipeline_does_not_resolve_or_reset_on_insufficient_evidence(tmp_path, monkeypatch):
+def test_pipeline_keeps_alert_open_but_breaks_streak_on_inconclusive_evidence(tmp_path, monkeypatch):
     from core import pipeline as pipeline_module
     from core.detectors.base import DetectionHit
     from core.pipeline import process_point
@@ -143,5 +143,5 @@ def test_pipeline_does_not_resolve_or_reset_on_insufficient_evidence(tmp_path, m
 
     assert result["label"] == "INCONCLUSIVE_HIGH"
     assert result["alert"] == "no_resolve:INCONCLUSIVE_HIGH"
-    assert state == {"anom_streak": 3, "direction": "HIGH", "ok_streak": 0}
+    assert state == {"anom_streak": 0, "direction": None, "ok_streak": 0}
     assert len(alerts.open_alerts(10)) == 1
