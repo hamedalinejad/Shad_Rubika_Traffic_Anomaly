@@ -501,13 +501,18 @@ def _run_automatic_baseline_creator_locked() -> dict[str, Any]:
                     f"{spec['series_id']}"
                 )
                 window_days = int(settings["baseline_window_days"])
+                # Default min_samples from config (usually 7). Short Grafana
+                # history cannot reach 7 weeks of the same weekday+slot, so we
+                # adapt downward instead of failing the whole panel.
+                from src.config import MIN_SAMPLES_READY
+                configured_min = int(MIN_SAMPLES_READY)
+
                 builder = BaselineBuilder(
                     panel=context,
                     window_days=window_days,
+                    min_samples=configured_min,
                 )
-                # Preflight the table before replacing the active production
-                # baseline. An empty or all-INSUFFICIENT table must not displace
-                # an existing usable baseline.
+                # Preflight: empty / all-INSUFFICIENT must not replace a good file.
                 # load_historical excludes point_source=interpolated by default.
                 builder.load_historical()
                 builder.apply_window()
@@ -518,15 +523,44 @@ def _run_automatic_baseline_creator_locked() -> dict[str, Any]:
                 panel_result["point_source_counts"] = builder.meta.get(
                     "point_source_counts_raw"
                 )
+                panel_result["min_samples_configured"] = configured_min
+                panel_result["min_samples_used"] = configured_min
+
                 if baseline_frame.empty:
                     raise RuntimeError(
                         f"The {window_days}-day window produced an empty baseline; "
                         "existing baseline was preserved."
                     )
-                if int(builder.meta.get("ready_slots") or 0) <= 0:
+
+                ready = int(builder.meta.get("ready_slots") or 0)
+                if ready <= 0 and builder.df is not None and not builder.df.empty:
+                    n_days = int(builder.df["date"].nunique()) if "date" in builder.df.columns else 0
+                    # Rough weeks of coverage from calendar span
+                    est_weeks = max(1, n_days // 7)
+                    # With < ~3 weeks of data, require fewer repeats per slot
+                    if n_days < 21:
+                        adaptive = max(1, min(configured_min, est_weeks))
+                    else:
+                        adaptive = max(2, min(configured_min, est_weeks))
+                    if adaptive < configured_min:
+                        print(
+                            f"  [{index}/{len(specs)}] Short history "
+                            f"({n_days} distinct days) — retry baseline with "
+                            f"min_samples={adaptive} (configured {configured_min})"
+                        )
+                        builder.min_samples = adaptive
+                        baseline_frame = builder.compute_baseline()
+                        ready = int(builder.meta.get("ready_slots") or 0)
+                        panel_result["min_samples_used"] = adaptive
+                        panel_result["adaptive_min_samples"] = adaptive
+                        panel_result["history_distinct_days"] = n_days
+
+                if ready <= 0:
                     raise RuntimeError(
-                        f"The {window_days}-day window has no READY weekday/slot groups; "
-                        "existing baseline was preserved."
+                        f"Not enough history for READY slots "
+                        f"(window={window_days}d, min_samples="
+                        f"{panel_result.get('min_samples_used', configured_min)}). "
+                        "Need more weeks of the same weekday+slot; existing baseline preserved."
                     )
                 baseline_path = builder.save()
                 builder.print_report()
@@ -545,10 +579,17 @@ def _run_automatic_baseline_creator_locked() -> dict[str, Any]:
             except Exception as exc:
                 panel_result["stage"] = panel_result.get("stage") or "prepare_or_baseline"
                 panel_result["error"] = f"{type(exc).__name__}: {exc}"
-                logger.exception(
-                    "Automatic baseline failed for series=%s folder=%s",
-                    spec["series_id"], spec["panel_folder"],
-                )
+                msg = str(exc)
+                if "Not enough history for READY" in msg or "no READY" in msg:
+                    logger.warning(
+                        "Baseline skipped (short history) series=%s: %s",
+                        spec["series_id"], msg,
+                    )
+                else:
+                    logger.exception(
+                        "Automatic baseline failed for series=%s folder=%s",
+                        spec["series_id"], spec["panel_folder"],
+                    )
                 print(f"  [{index}/{len(specs)}] FAILED: {spec['series_id']} — {exc}")
 
             report["panels"].append(panel_result)
