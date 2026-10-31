@@ -16,14 +16,41 @@ import "./CoreConfigPage.css";
 
 type JsonMap = Record<string, unknown>;
 
+interface EffectiveSeriesConfig {
+  enabled?: boolean;
+  master_enabled?: boolean;
+  configured?: boolean;
+  policy_enabled?: boolean;
+  config?: JsonMap | null;
+  sources?: JsonMap;
+  core_effective?: EffectiveSeriesConfig | null;
+  runtime_state?: string;
+  matches_core?: boolean | null;
+}
+
 interface CoreConfigResponse {
   ok?: boolean;
   error?: string;
   path?: string;
   version?: string;
   description?: string;
-  baseline_detect?: { enabled?: boolean; note?: string };
-  defaults?: { detectors?: JsonMap; alert_policy?: JsonMap };
+  baseline_detect?: { enabled?: boolean; note?: string; defaults?: JsonMap; series?: Record<string, JsonMap> };
+  defaults?: { detectors?: JsonMap; alert_policy?: JsonMap; [key: string]: unknown };
+  effective_series?: Record<string, EffectiveSeriesConfig>;
+  config_runtime?: {
+    state?: string;
+    runtime_status_path?: string;
+    core_pid?: number;
+    phase?: string;
+    worker_started_at_utc?: string;
+    config_loaded_at_utc?: string;
+    last_heartbeat_utc?: string;
+    age_seconds?: number | null;
+    stale_after_seconds?: number;
+    disk_revision?: string;
+    core_loaded_revision?: string | null;
+    revision_matches?: boolean | null;
+  };
   ops_monitor?: {
     enabled?: boolean;
     expected_lag_seconds?: number;
@@ -116,8 +143,13 @@ export default function CoreConfigPage() {
   const [defLow, setDefLow] = useState(-20);
   const [defZ, setDefZ] = useState(2.5);
   const [minAgree, setMinAgree] = useState(2);
+  const [defaultsDraft, setDefaultsDraft] = useState<JsonMap>({});
+  const [legacySeriesDraft, setLegacySeriesDraft] = useState<Record<string, JsonMap>>({});
   const [seriesDraft, setSeriesDraft] = useState<Record<string, JsonMap>>({});
   const [overridesDraft, setOverridesDraft] = useState<Record<string, JsonMap>>({});
+  const [hardOverridesDraft, setHardOverridesDraft] = useState<Record<string, JsonMap>>({});
+  const [driftOverridesDraft, setDriftOverridesDraft] = useState<Record<string, JsonMap>>({});
+  const [mwOverridesDraft, setMwOverridesDraft] = useState<Record<string, JsonMap>>({});
 
   // Advanced engines
   const [hardEnabled, setHardEnabled] = useState(true);
@@ -178,6 +210,8 @@ export default function CoreConfigPage() {
     setMissCrit(num(miss.critical_after_missed_slots, 3));
 
     setBlDetectEnabled(bool(payload.baseline_detect?.enabled, true));
+    setDefaultsDraft((payload.defaults || {}) as JsonMap);
+    setLegacySeriesDraft((payload.baseline_detect?.series || {}) as Record<string, JsonMap>);
     const det = (payload.defaults?.detectors || {}) as JsonMap;
     const l1 = (det.l1_pct || {}) as JsonMap;
     const l2 = (det.l2_robust_z || {}) as JsonMap;
@@ -194,6 +228,7 @@ export default function CoreConfigPage() {
     const hard = payload.hard_rules || {};
     const zero = (hard.zero || {}) as JsonMap;
     const clip = (hard.clip || {}) as JsonMap;
+    setHardOverridesDraft((hard.series_overrides || {}) as Record<string, JsonMap>);
     setHardEnabled(bool(hard.enabled, true));
     setHardZeroEnabled(bool(zero.enabled, true));
     setHardZeroRel(num(zero.relative_to_median, 0.01));
@@ -201,6 +236,7 @@ export default function CoreConfigPage() {
     setHardClipMult(num(clip.max_multiplier, 3));
 
     const drift = payload.drift || {};
+    setDriftOverridesDraft((drift.series_overrides || {}) as Record<string, JsonMap>);
     setDriftEnabled(bool(drift.enabled, true));
     setDriftMethod(str(drift.method, "ewma"));
     setDriftAlpha(num(drift.alpha, 0.2));
@@ -209,6 +245,7 @@ export default function CoreConfigPage() {
     setDriftCritHits(num(drift.critical_after_hits, 6));
 
     const mw = payload.multi_window || {};
+    setMwOverridesDraft((mw.series_overrides || {}) as Record<string, JsonMap>);
     setMwEnabled(bool(mw.enabled, true));
     setMwShort(num(mw.short_slots, 2));
     setMwLong(num(mw.long_slots, 6));
@@ -296,13 +333,14 @@ export default function CoreConfigPage() {
     const ids = new Set<string>([
       ...Object.keys(seriesDraft || {}),
       ...Object.keys(overridesDraft || {}),
+      ...Object.keys(legacySeriesDraft || {}),
       ...Object.keys(data?.baseline?.panel_map || {}),
     ]);
     const q = filter.trim().toLowerCase();
     return Array.from(ids)
       .filter((id) => !q || id.toLowerCase().includes(q))
       .sort();
-  }, [seriesDraft, overridesDraft, data?.baseline?.panel_map, filter]);
+  }, [seriesDraft, overridesDraft, legacySeriesDraft, data?.baseline?.panel_map, filter]);
 
   const updateOverridePct = (sid: string, key: string, value: number) => {
     setOverridesDraft((prev) => {
@@ -314,30 +352,55 @@ export default function CoreConfigPage() {
     });
   };
 
+  const updateDefaultDetector = (detector: string, field: string, value: unknown) => {
+    setDefaultsDraft((prev) => {
+      const detectors = { ...((prev.detectors as JsonMap) || {}) };
+      const block = { ...((detectors[detector] as JsonMap) || {}) };
+      if (value === null || value === undefined) delete block[field];
+      else block[field] = value;
+      detectors[detector] = block;
+      return { ...prev, detectors };
+    });
+  };
+
+  const updateDefaultPolicy = (field: string, value: unknown) => {
+    setDefaultsDraft((prev) => {
+      const policy = { ...((prev.alert_policy as JsonMap) || {}) };
+      if (value === null || value === undefined) delete policy[field];
+      else policy[field] = value;
+      return { ...prev, alert_policy: policy };
+    });
+  };
+
   const updateSeriesDetector = (
     sid: string,
     detector: string,
     field: string,
-    value: number | boolean,
+    value: unknown,
   ) => {
     setSeriesDraft((prev) => {
       const current = { ...(prev[sid] || {}) } as JsonMap;
       const detectors = { ...((current.detectors as JsonMap) || {}) } as JsonMap;
       const block = { ...((detectors[detector] as JsonMap) || {}) } as JsonMap;
-      block[field] = value;
-      detectors[detector] = block;
-      current.detectors = detectors;
+      if (value === null || value === undefined) delete block[field];
+      else block[field] = value;
+      if (Object.keys(block).length) detectors[detector] = block;
+      else delete detectors[detector];
+      if (Object.keys(detectors).length) current.detectors = detectors;
+      else delete current.detectors;
       current.enabled = bool(current.enabled, true);
       return { ...prev, [sid]: current };
     });
   };
 
-  const updateSeriesPolicy = (sid: string, field: string, value: number | boolean) => {
+  const updateSeriesPolicy = (sid: string, field: string, value: unknown) => {
     setSeriesDraft((prev) => {
       const current = { ...(prev[sid] || {}) } as JsonMap;
       const policy = { ...((current.alert_policy as JsonMap) || {}) } as JsonMap;
-      policy[field] = value;
-      current.alert_policy = policy;
+      if (value === null || value === undefined) delete policy[field];
+      else policy[field] = value;
+      if (Object.keys(policy).length) current.alert_policy = policy;
+      else delete current.alert_policy;
       current.enabled = bool(current.enabled, true);
       return { ...prev, [sid]: current };
     });
@@ -354,27 +417,16 @@ export default function CoreConfigPage() {
   const inheritSeriesFromDefaults = (sid: string) => {
     setSeriesDraft((prev) => {
       const current = { ...(prev[sid] || {}) } as JsonMap;
-      // Remove explicit detector thresholds so global defaults apply after merge.
-      const detectors = { ...((current.detectors as JsonMap) || {}) } as JsonMap;
-      for (const name of ["l1_pct", "l2_robust_z", "l3_quantile", "l4_iqr"]) {
-        const block = { ...((detectors[name] as JsonMap) || {}) } as JsonMap;
-        if (name === "l1_pct") {
-          delete block.high_pct;
-          delete block.low_pct;
-        }
-        if (name === "l2_robust_z") {
-          delete block.z_threshold;
-        }
-        detectors[name] = block;
-      }
-      current.detectors = detectors;
-      const policy = { ...((current.alert_policy as JsonMap) || {}) } as JsonMap;
-      delete policy.min_methods_agree;
-      delete policy.warn_after_hits;
-      delete policy.critical_after_hits;
-      delete policy.resolve_after_ok_hits;
-      current.alert_policy = policy;
+      // Removing the complete detector/policy blocks is the only unambiguous
+      // way to inherit every current global setting, including future fields.
+      delete current.detectors;
+      delete current.alert_policy;
       return { ...prev, [sid]: current };
+    });
+    setLegacySeriesDraft((prev) => {
+      const next = { ...prev };
+      delete next[sid];
+      return next;
     });
   };
 
@@ -385,19 +437,19 @@ export default function CoreConfigPage() {
     setInfo(null);
     try {
       const defaultsDetectors = {
-        ...((data?.defaults?.detectors as JsonMap) || {}),
+        ...((defaultsDraft.detectors as JsonMap) || {}),
         l1_pct: {
-          ...(((data?.defaults?.detectors as JsonMap)?.l1_pct as JsonMap) || {}),
+          ...(((defaultsDraft.detectors as JsonMap)?.l1_pct as JsonMap) || {}),
           high_pct: defHigh,
           low_pct: defLow,
         },
         l2_robust_z: {
-          ...(((data?.defaults?.detectors as JsonMap)?.l2_robust_z as JsonMap) || {}),
+          ...(((defaultsDraft.detectors as JsonMap)?.l2_robust_z as JsonMap) || {}),
           z_threshold: defZ,
         },
       };
       const defaultsPolicy = {
-        ...((data?.defaults?.alert_policy as JsonMap) || {}),
+        ...((defaultsDraft.alert_policy as JsonMap) || {}),
         min_methods_agree: minAgree,
       };
 
@@ -409,7 +461,11 @@ export default function CoreConfigPage() {
           auto_run: maintenanceAutoRun,
           interval_hours: maintenanceIntervalHours,
         },
-        baseline_detect: { ...(data?.baseline_detect || {}), enabled: blDetectEnabled },
+        baseline_detect: {
+          ...(data?.baseline_detect || {}),
+          enabled: blDetectEnabled,
+          series: legacySeriesDraft,
+        },
         defaults: {
           ...(data?.defaults || {}),
           detectors: defaultsDetectors,
@@ -438,6 +494,7 @@ export default function CoreConfigPage() {
         hard_rules: {
           ...(data?.hard_rules || {}),
           enabled: hardEnabled,
+          series_overrides: hardOverridesDraft,
           zero: {
             ...(((data?.hard_rules || {}).zero as JsonMap) || {}),
             enabled: hardZeroEnabled,
@@ -452,6 +509,7 @@ export default function CoreConfigPage() {
         drift: {
           ...(data?.drift || {}),
           enabled: driftEnabled,
+          series_overrides: driftOverridesDraft,
           method: driftMethod,
           alpha: driftAlpha,
           z_threshold: driftZ,
@@ -461,6 +519,7 @@ export default function CoreConfigPage() {
         multi_window: {
           ...(data?.multi_window || {}),
           enabled: mwEnabled,
+          series_overrides: mwOverridesDraft,
           short_slots: mwShort,
           long_slots: mwLong,
           min_short_breaches: mwMinShort,
