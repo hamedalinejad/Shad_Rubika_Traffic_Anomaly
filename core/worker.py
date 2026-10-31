@@ -114,6 +114,60 @@ class CoreWorker:
         try:
             diagnostics = self.baseline.runtime_status()
             series = diagnostics.get("series") or {}
+            series_ids = sorted(
+                set((self.cfg.get("series") or {}).keys())
+                | set((self.cfg.get("baseline_detect") or {}).get("series", {}).keys())
+                | set((self.cfg.get("baseline") or {}).get("panel_map", {}).keys())
+                | {
+                    str(item.get("series_id"))
+                    for item in getattr(self, "_catalog", [])
+                    if item.get("series_id")
+                }
+            )
+            catalog_by_id = {
+                str(item.get("series_id")): item
+                for item in getattr(self, "_catalog", [])
+                if item.get("series_id")
+            }
+            effective_engines: dict[str, Any] = {}
+            for sid in series_ids:
+                catalog_item = catalog_by_id.get(sid) or {}
+                try:
+                    ops_rules = {
+                        name: self.ops._rule_config(sid, name)
+                        for name in ("point_change", "missing_data", "flatline")
+                    }
+                    ops_snapshot = {
+                        "enabled": self.ops.enabled(),
+                        "expected_lag_seconds": catalog_item.get("expected_lag_seconds"),
+                        "interval_seconds": catalog_item.get("interval_seconds"),
+                        **ops_rules,
+                    }
+                    hard_snapshot = {
+                        "enabled": bool(self.hard.enabled),
+                        **self.hard._series_cfg(sid),
+                    }
+                    drift_snapshot = {
+                        "enabled": bool(self.drift.enabled),
+                        "params": self.drift._series_params(sid),
+                    }
+                    mw_severity, mw_directions = self.multi_window._policy_for(sid)
+                    multi_window_snapshot = {
+                        "enabled": bool(self.multi_window.enabled),
+                        "params": self.multi_window._params_for(sid),
+                        "apply_to_severity": mw_severity,
+                        "apply_to_directions": sorted(mw_directions) if mw_directions is not None else None,
+                    }
+                    effective_engines[sid] = {
+                        "ops": ops_snapshot,
+                        "hard": hard_snapshot,
+                        "drift": drift_snapshot,
+                        "multi_window": multi_window_snapshot,
+                    }
+                except Exception as exc:
+                    log.warning("could not snapshot effective engine config for %s: %s", sid, exc)
+                    effective_engines[sid] = {"snapshot_error": f"{type(exc).__name__}: {exc}"}
+
             payload = {
                 "schema_version": 1,
                 "pid": os.getpid(),
@@ -141,17 +195,9 @@ class CoreWorker:
                 },
                 "effective_series": {
                     sid: effective_series_config(self.cfg, sid)
-                    for sid in sorted(
-                        set((self.cfg.get("series") or {}).keys())
-                        | set((self.cfg.get("baseline_detect") or {}).get("series", {}).keys())
-                        | set((self.cfg.get("baseline") or {}).get("panel_map", {}).keys())
-                        | {
-                            str(item.get("series_id"))
-                            for item in getattr(self, "_catalog", [])
-                            if item.get("series_id")
-                        }
-                    )
+                    for sid in series_ids
                 },
+                "effective_engines": effective_engines,
             }
             path = self._baseline_runtime_status_path
             path.parent.mkdir(parents=True, exist_ok=True)

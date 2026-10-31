@@ -458,6 +458,10 @@ def _read_core_config_api_locked() -> dict:
         runtime_manifest.get("effective_series")
         if isinstance(runtime_manifest.get("effective_series"), dict) else {}
     )
+    runtime_effective_engines = (
+        runtime_manifest.get("effective_engines")
+        if isinstance(runtime_manifest.get("effective_engines"), dict) else {}
+    )
     effective_series = {
         sid: {
             **disk_effective[sid],
@@ -530,6 +534,7 @@ def _read_core_config_api_locked() -> dict:
             "revision_matches": loaded_revision == config_revision if loaded_revision else None,
         },
         "effective_series": effective_series,
+        "effective_engines": runtime_effective_engines,
         "document": cfg,
         "config_revision": config_revision,
         "generated_at_utc": utc_now(),
