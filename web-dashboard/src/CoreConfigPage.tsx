@@ -1299,9 +1299,7 @@ export default function CoreConfigPage() {
                 Object.keys(explicitDetectors).length > 0 ||
                 Object.keys(explicitPolicy).length > 0 ||
                 Object.keys(legacyDetectors).length > 0 ||
-                Object.keys(legacyPolicy).length > 0 ||
-                Object.prototype.hasOwnProperty.call(row, "enabled") ||
-                Object.prototype.hasOwnProperty.call(legacyRow, "enabled");
+                Object.keys(legacyPolicy).length > 0;
               const hasSeriesConfig = applied?.configured === true || Object.keys(row).length > 0 || Object.keys(legacyRow).length > 0;
               const isSeriesEnabled = bool(row.enabled, bool(legacyRow.enabled, true));
               const policyEnabled = bool(effectivePolicy.enabled, true);
@@ -1373,7 +1371,7 @@ export default function CoreConfigPage() {
                       </span>
                       <span className={`cc-status-chip ${runtimeClass}`}>{runtimeLabel}</span>
                       <span className={hasBaselineOverride ? "cc-source-chip is-override" : "cc-source-chip is-inherit"}>
-                        {hasBaselineOverride ? "Custom Baseline values" : "Inherits global Baseline"}
+                        {hasBaselineOverride ? "Custom detector / policy fields" : "Inherits global detector / policy values"}
                       </span>
                       <span className="cc-series-effective-preview">
                         L1 +{num(l1.high_pct, defHigh)}% / {num(l1.low_pct, defLow)}% · Z {num(l2.z_threshold, defZ)}
