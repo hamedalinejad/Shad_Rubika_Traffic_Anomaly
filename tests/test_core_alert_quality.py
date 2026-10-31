@@ -912,3 +912,123 @@ def test_detection_store_upgrades_legacy_incomplete_row_to_completed_v4(tmp_path
     assert record["detail"]["pipeline_completed"] is True
     assert store.upgrade_incomplete_timestamp(completed) is False
     assert json.loads(store.recent(1)[0]["detail_json"])["final_severity"] == "critical"
+
+
+def test_drift_both_mode_does_not_alert_when_ewma_and_cusum_disagree():
+    from core.rules.drift import DriftEngine
+
+    class Baseline:
+        def lookup(self, *_args, **_kwargs):
+            return {"status": "READY", "count": 40, "median": 100.0, "mad": 1.0}
+
+    engine = DriftEngine(
+        {
+            "drift": {
+                "enabled": True,
+                "method": "both",
+                "alpha": 0.5,
+                "z_threshold": 3.0,
+                "cusum_k": 0.5,
+                "cusum_h": 5.0,
+                "warn_after_hits": 1,
+            }
+        },
+        baseline=Baseline(),
+    )
+    # A large negative CUSUM memory conflicts with the current positive
+    # EWMA residual. Neither detector should be allowed to win by order.
+    engine.load_state({"S": {"cusum_neg": -1000.0, "last_timestamp_ms": 100}})
+    actions = engine.evaluate_point(
+        series_id="S", value=110.0, weekday_index=0, slot_index=0, timestamp_ms=200,
+    )
+
+    assert actions == []
+    state = engine.export_state()["S"]
+    assert state["last_timestamp_ms"] == 200
+    assert state["streak"] == 0
+    assert state["ok_streak"] == 0
+
+
+def test_drift_both_mode_explains_real_trigger_and_all_supporting_engines():
+    from core.rules.drift import DriftEngine
+
+    class Baseline:
+        def lookup(self, *_args, **_kwargs):
+            return {"status": "READY", "count": 40, "median": 100.0, "mad": 1.0}
+
+    engine = DriftEngine(
+        {
+            "drift": {
+                "enabled": True,
+                "method": "both",
+                "alpha": 0.5,
+                "z_threshold": 3.0,
+                "cusum_k": 0.5,
+                "cusum_h": 2.0,
+                "warn_after_hits": 1,
+            }
+        },
+        baseline=Baseline(),
+    )
+    actions = engine.evaluate_point(
+        series_id="S", value=110.0, weekday_index=0, slot_index=0, timestamp_ms=200,
+    )
+    alert = next(action for action in actions if action["action"] == "open_or_touch")
+    detail = alert["detail"]
+
+    assert detail["triggered_by"] == "CUSUM"
+    assert detail["threshold_parameter"] == "cusum_h"
+    assert detail["threshold_applied"] == 2.0
+    assert detail["supporting_engines"] == ["EWMA", "CUSUM"]
+    assert detail["ewma_direction"] == "DRIFT_UP"
+    assert detail["cusum_direction"] == "DRIFT_UP"
+    assert "CUSUM normalized score" in detail["explanation"]
+    assert "cusum_h=2" in detail["explanation"]
+
+
+def test_hard_rules_explain_exact_zero_and_clip_formulae():
+    from core.rules.hard import HardRulesEngine
+
+    class Baseline:
+        def lookup(self, *_args, **_kwargs):
+            return {
+                "status": "READY",
+                "count": 42,
+                "median": 1000.0,
+                "max": 2000.0,
+                "p90": 1800.0,
+            }
+
+    engine = HardRulesEngine(
+        {
+            "hard_rules": {
+                "enabled": True,
+                "zero": {
+                    "enabled": True,
+                    "abs_epsilon": 1.0,
+                    "relative_to_median": 0.01,
+                    "min_median": 100.0,
+                },
+                "clip": {"enabled": True, "max_multiplier": 3.0},
+            }
+        },
+        baseline=Baseline(),
+    )
+    zero = engine.evaluate_point(
+        series_id="S", value=1.0, weekday_index=0, slot_index=0, timestamp_ms=1000,
+    )
+    zero_alert = next(action for action in zero if action.get("direction") == "HARD_ZERO")
+    assert zero_alert["detail"]["near_zero_threshold"] == 10.0
+    assert "max(abs_epsilon" in zero_alert["detail"]["explanation"]
+    assert "historical slot samples=42" in zero_alert["detail"]["explanation"]
+
+    clip = engine.evaluate_point(
+        series_id="S", value=7000.0, weekday_index=0, slot_index=0, timestamp_ms=1120,
+    )
+    clip_alert = next(action for action in clip if action.get("direction") == "HARD_CLIP")
+    assert clip_alert["detail"]["reference_value"] == 2000.0
+    assert clip_alert["detail"]["ceiling"] == 6000.0
+    assert clip_alert["detail"]["ceiling_formula"] == "max × max_multiplier"
+    assert clip_alert["detail"]["excess_absolute"] == 1000.0
+    assert round(clip_alert["detail"]["excess_pct"], 3) == 16.667
+    assert "max × max_multiplier=6,000" in clip_alert["detail"]["explanation"]
