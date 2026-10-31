@@ -74,7 +74,7 @@ def test_multi_window_counts_normal_observations_and_needs_full_windows():
         }
     )
 
-    gate.begin_observation("S", 1_000)
+    gate.begin_baseline_observation("S", 1_000)
     first, first_meta = gate.adjust_severity(
         "S", "HIGH", "critical", timestamp_ms=1_000, force_record_breach=True
     )
@@ -82,9 +82,9 @@ def test_multi_window_counts_normal_observations_and_needs_full_windows():
     assert first_meta["short_hits"] == 1
 
     # This is a real normal observation and must occupy the middle window slot.
-    gate.begin_observation("S", 121_000)
+    gate.begin_baseline_observation("S", 121_000)
 
-    gate.begin_observation("S", 241_000)
+    gate.begin_baseline_observation("S", 241_000)
     third, third_meta = gate.adjust_severity(
         "S", "HIGH", "critical", timestamp_ms=241_000, force_record_breach=True
     )
@@ -93,7 +93,7 @@ def test_multi_window_counts_normal_observations_and_needs_full_windows():
     assert third_meta["long_hits"] == 2
     assert third_meta["confirmed"] is False
 
-    gate.begin_observation("S", 361_000)
+    gate.begin_baseline_observation("S", 361_000)
     fourth, fourth_meta = gate.adjust_severity(
         "S", "HIGH", "critical", timestamp_ms=361_000, force_record_breach=True
     )
@@ -116,7 +116,7 @@ def test_multi_window_same_timestamp_breach_promotes_seeded_non_breach():
             }
         }
     )
-    gate.begin_observation("S", 5_000)
+    gate.begin_baseline_observation("S", 5_000)
     gate.record("S", "HIGH", True, timestamp_ms=5_000)
     history = gate.export_state()["history"]["S|HIGH"]
     assert history == [True]
@@ -1032,3 +1032,106 @@ def test_hard_rules_explain_exact_zero_and_clip_formulae():
     assert clip_alert["detail"]["excess_absolute"] == 1000.0
     assert round(clip_alert["detail"]["excess_pct"], 3) == 16.667
     assert "max × max_multiplier=6,000" in clip_alert["detail"]["explanation"]
+
+
+def test_inconclusive_baseline_does_not_fill_multi_window_as_normal(tmp_path, monkeypatch):
+    from core import pipeline as pipeline_module
+    from core.pipeline import process_point
+    from core.rules.multi_window import MultiWindowGate
+    from core.stores import AlertStore, DetectionStore
+
+    class Baseline:
+        def lookup(self, *_args, **_kwargs):
+            return {
+                "status": "READY", "count": 30, "median": 100.0, "mad": 3.0,
+                "p10": 80.0, "p90": 120.0,
+            }
+
+    # One HIGH vote, one NORMAL vote and one unavailable method: the point
+    # is INCONCLUSIVE, not a valid normal vote and not a Critical breach.
+    monkeypatch.setattr(
+        pipeline_module,
+        "run_detectors",
+        lambda *_args, **_kwargs: [
+            _hit("l1_pct", "HIGH"),
+            _hit("l2_robust_z", "OK"),
+            _hit("l3_quantile", "SKIP"),
+        ],
+    )
+    gate = MultiWindowGate({
+        "multi_window": {
+            "enabled": True,
+            "short_slots": 2,
+            "long_slots": 3,
+            "min_short_breaches": 1,
+            "min_long_breaches": 1,
+        }
+    })
+    # The Worker seeds only non-Baseline rule families before routing.
+    gate.begin_observation("SERIES_A", 1_800_000_000_000)
+    result = process_point(
+        {
+            "id": 1, "series_id": "SERIES_A",
+            "timestamp_ms": 1_800_000_000_000, "value": 130.0,
+        },
+        {
+            "detectors": {},
+            "alert_policy": {
+                "enabled": True, "min_methods_agree": 2,
+                "warn_after_hits": 1, "critical_after_hits": 2,
+                "resolve_after_ok_hits": 2,
+                "severities": {"warning_when": "min_agree", "critical_when": "all_agree"},
+            },
+        },
+        Baseline(),
+        DetectionStore(tmp_path / "detections.sqlite"),
+        AlertStore(tmp_path / "alerts.sqlite"),
+        multi_window=gate,
+    )
+
+    assert result["label"] == "INSUFFICIENT"
+    assert gate.export_state()["history"].get("SERIES_A|HIGH") is None
+    assert gate.export_state()["history"].get("SERIES_A|LOW") is None
+    assert gate.export_state()["history"].get("SERIES_A|MIXED") is None
+
+
+def test_normal_baseline_observation_fills_every_direction_window_as_false(tmp_path):
+    from core.pipeline import process_point
+    from core.rules.multi_window import MultiWindowGate
+
+    class Baseline:
+        def lookup(self, *_args, **_kwargs):
+            return {
+                "status": "READY", "count": 30, "median": 100.0, "mad": 3.0,
+                "p10": 80.0, "p90": 120.0,
+            }
+
+    gate = MultiWindowGate({
+        "multi_window": {
+            "enabled": True, "short_slots": 2, "long_slots": 3,
+            "min_short_breaches": 1, "min_long_breaches": 1,
+        }
+    })
+    result = process_point(
+        {
+            "id": 1, "series_id": "SERIES_A",
+            "timestamp_ms": 1_800_000_000_000, "value": 100.0,
+        },
+        {
+            "detectors": {},
+            "alert_policy": {
+                "enabled": True, "min_methods_agree": 2,
+                "warn_after_hits": 1, "critical_after_hits": 2,
+                "resolve_after_ok_hits": 2,
+            },
+        },
+        Baseline(),
+        DetectionStore(tmp_path / "detections.sqlite"),
+        AlertStore(tmp_path / "alerts.sqlite"),
+        multi_window=gate,
+    )
+    assert result["label"] == "NORMAL"
+    history = gate.export_state()["history"]
+    assert history["SERIES_A|HIGH"] == [False]
+    assert history["SERIES_A|LOW"] == [False]
+    assert history["SERIES_A|MIXED"] == [False]
