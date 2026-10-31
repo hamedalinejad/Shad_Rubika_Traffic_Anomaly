@@ -936,53 +936,51 @@ export default function CoreConfigPage() {
       {loading && <p className="cc-muted">Loading configuration…</p>}
 
       {!loading && tab === "ops" && (
-        <div className="cc-panel">
-          <h3>Operational (point-to-point) thresholds</h3>
-          <div className="cc-grid">
-            <label>
-              <span>Enabled</span>
-              <input type="checkbox" checked={opsEnabled} onChange={(e) => setOpsEnabled(e.target.checked)} />
-            </label>
-            <label>
-              <span>Expected lag (s)</span>
-              <input type="number" value={expectedLag} onChange={(e) => setExpectedLag(Number(e.target.value))} />
-            </label>
-            <label>
-              <span>Ops high %</span>
-              <input type="number" value={pcHigh} onChange={(e) => setPcHigh(Number(e.target.value))} />
-            </label>
-            <label>
-              <span>Ops low %</span>
-              <input type="number" value={pcLow} onChange={(e) => setPcLow(Number(e.target.value))} />
-            </label>
-            <label>
-              <span>Ops critical %</span>
-              <input type="number" value={pcCrit} onChange={(e) => setPcCrit(Number(e.target.value))} />
-            </label>
-            <label>
-              <span>Warn after hits</span>
-              <input type="number" value={pcWarnHits} onChange={(e) => setPcWarnHits(Number(e.target.value))} />
-            </label>
-            <label>
-              <span>Critical after hits</span>
-              <input type="number" value={pcCritHits} onChange={(e) => setPcCritHits(Number(e.target.value))} />
-            </label>
-            <label>
-              <span>Resolve after OK hits</span>
-              <input type="number" value={pcResolveOk} onChange={(e) => setPcResolveOk(Number(e.target.value))} />
-            </label>
-            <label>
-              <span>Missing warn slots</span>
-              <input type="number" value={missWarn} onChange={(e) => setMissWarn(Number(e.target.value))} />
-            </label>
-            <label>
-              <span>Missing critical slots</span>
-              <input type="number" value={missCrit} onChange={(e) => setMissCrit(Number(e.target.value))} />
-            </label>
+        <div className="cc-panel cc-baseline-global">
+          <div className="cc-section-head">
+            <div><h3>Operational monitoring defaults</h3><p className="cc-muted">SPIKE compares consecutive samples; MISSING compensates for source lag; FLATLINE detects repeated unchanged values. Per-series overrides are editable under Series.</p></div>
+            <span className="cc-pill">Independent from Baseline</span>
+          </div>
+          <label className="cc-toggle-card"><span><strong>Operational monitoring master</strong><small>Enables or disables all operational rules for monitored series.</small></span>
+            <input type="checkbox" checked={opsEnabled} onChange={(e) => setOpsEnabled(e.target.checked)} /></label>
+          <div className="cc-global-engine-grid">
+            <section className="cc-engine-card">
+              <header><span className="cc-engine-kicker">POINT CHANGE</span><h4>SPIKE up / down</h4></header>
+              <div className="cc-field-grid">
+                <label><span>Expected source lag (seconds)</span><input type="number" min="0" value={expectedLag} onChange={(e) => setExpectedLag(Number(e.target.value))} /></label>
+                <label><span>High deviation (%)</span><input type="number" value={pcHigh} onChange={(e) => setPcHigh(Number(e.target.value))} /></label>
+                <label><span>Low deviation (%)</span><input type="number" value={pcLow} onChange={(e) => setPcLow(Number(e.target.value))} /></label>
+                <label><span>Critical deviation (%)</span><input type="number" value={pcCrit} onChange={(e) => setPcCrit(Number(e.target.value))} /></label>
+                <label><span>Warn after hits</span><input type="number" min="1" value={pcWarnHits} onChange={(e) => setPcWarnHits(Number(e.target.value))} /></label>
+                <label><span>Critical after hits</span><input type="number" min="1" value={pcCritHits} onChange={(e) => setPcCritHits(Number(e.target.value))} /></label>
+                <label><span>Resolve after OK hits</span><input type="number" min="1" value={pcResolveOk} onChange={(e) => setPcResolveOk(Number(e.target.value))} /></label>
+                <label><span>Maximum comparison gap (slots)</span><input type="number" min="1" step="0.1" value={pcMaxGapSlots} onChange={(e) => setPcMaxGapSlots(Number(e.target.value))} /></label>
+                <label><span>Zero epsilon</span><input type="number" min="0" step="any" value={pcZeroEpsilon} onChange={(e) => setPcZeroEpsilon(Number(e.target.value))} /></label>
+                <label className="cc-toggle-row"><span>Alert on zero transition</span><input type="checkbox" checked={pcAlertZeroTransition} onChange={(e) => setPcAlertZeroTransition(e.target.checked)} /></label>
+              </div>
+            </section>
+            <section className="cc-engine-card">
+              <header><span className="cc-engine-kicker">MISSING DATA</span><h4>Silence / collector lag</h4></header>
+              <div className="cc-field-grid">
+                <label><span>Warn after missed slots</span><input type="number" min="1" value={missWarn} onChange={(e) => setMissWarn(Number(e.target.value))} /></label>
+                <label><span>Critical after missed slots</span><input type="number" min="1" value={missCrit} onChange={(e) => setMissCrit(Number(e.target.value))} /></label>
+                <label><span>Lag slack (seconds)</span><input type="number" min="0" value={missLagSlack} onChange={(e) => setMissLagSlack(Number(e.target.value))} /></label>
+                <label><span>Never-seen warning (seconds)</span><input type="number" min="0" value={neverSeenWarn} onChange={(e) => setNeverSeenWarn(Number(e.target.value))} /></label>
+                <label><span>Never-seen critical (seconds)</span><input type="number" min="0" value={neverSeenCritical} onChange={(e) => setNeverSeenCritical(Number(e.target.value))} /></label>
+              </div>
+            </section>
+            <section className="cc-engine-card">
+              <header><span className="cc-engine-kicker">FLATLINE</span><h4>Unchanged values</h4></header>
+              <label className="cc-toggle-row"><span>Flatline detector enabled</span><input type="checkbox" checked={flatlineEnabled} onChange={(e) => setFlatlineEnabled(e.target.checked)} /></label>
+              <div className="cc-field-grid">
+                <label><span>Warn after unchanged intervals</span><input type="number" min="1" value={flatlineWarnHits} onChange={(e) => setFlatlineWarnHits(Number(e.target.value))} /></label>
+                <label><span>Critical after unchanged intervals</span><input type="number" min="1" value={flatlineCriticalHits} onChange={(e) => setFlatlineCriticalHits(Number(e.target.value))} /></label>
+              </div>
+              <p>Flatline is disabled by default. Enable selectively for counters or traffic series where constant values are abnormal.</p>
+            </section>
           </div>
         </div>
       )}
-
       {!loading && tab === "baseline" && (
         <div className="cc-panel cc-baseline-global">
           <div className="cc-section-head">
@@ -1435,89 +1433,65 @@ export default function CoreConfigPage() {
         </div>
       )}
       {!loading && tab === "advanced" && (
-        <div className="cc-panel">
-          <h3>Hard rules</h3>
-          <div className="cc-grid">
-            <label>
-              <span>Hard rules enabled</span>
-              <input type="checkbox" checked={hardEnabled} onChange={(e) => setHardEnabled(e.target.checked)} />
-            </label>
-            <label>
-              <span>ZERO rule</span>
-              <input type="checkbox" checked={hardZeroEnabled} onChange={(e) => setHardZeroEnabled(e.target.checked)} />
-            </label>
-            <label>
-              <span>ZERO relative to median</span>
-              <input type="number" step="0.001" value={hardZeroRel} onChange={(e) => setHardZeroRel(Number(e.target.value))} />
-            </label>
-            <label>
-              <span>CLIP rule</span>
-              <input type="checkbox" checked={hardClipEnabled} onChange={(e) => setHardClipEnabled(e.target.checked)} />
-            </label>
-            <label>
-              <span>CLIP max × median/max</span>
-              <input type="number" step="0.1" value={hardClipMult} onChange={(e) => setHardClipMult(Number(e.target.value))} />
-            </label>
-          </div>
-
-          <h3>Drift (slow trend)</h3>
-          <div className="cc-grid">
-            <label>
-              <span>Enabled</span>
-              <input type="checkbox" checked={driftEnabled} onChange={(e) => setDriftEnabled(e.target.checked)} />
-            </label>
-            <label>
-              <span>Method</span>
-              <select value={driftMethod} onChange={(e) => setDriftMethod(e.target.value)}>
-                <option value="ewma">ewma</option>
-                <option value="cusum">cusum</option>
-                <option value="both">both</option>
-              </select>
-            </label>
-            <label>
-              <span>Alpha</span>
-              <input type="number" step="0.05" value={driftAlpha} onChange={(e) => setDriftAlpha(Number(e.target.value))} />
-            </label>
-            <label>
-              <span>Z threshold</span>
-              <input type="number" step="0.1" value={driftZ} onChange={(e) => setDriftZ(Number(e.target.value))} />
-            </label>
-            <label>
-              <span>Warn after hits</span>
-              <input type="number" value={driftWarnHits} onChange={(e) => setDriftWarnHits(Number(e.target.value))} />
-            </label>
-            <label>
-              <span>Critical after hits</span>
-              <input type="number" value={driftCritHits} onChange={(e) => setDriftCritHits(Number(e.target.value))} />
-            </label>
-          </div>
-
-          <h3>Multi-window (critical confirmation)</h3>
-          <div className="cc-grid">
-            <label>
-              <span>Enabled</span>
-              <input type="checkbox" checked={mwEnabled} onChange={(e) => setMwEnabled(e.target.checked)} />
-            </label>
-            <label>
-              <span>Short slots</span>
-              <input type="number" value={mwShort} onChange={(e) => setMwShort(Number(e.target.value))} />
-            </label>
-            <label>
-              <span>Long slots</span>
-              <input type="number" value={mwLong} onChange={(e) => setMwLong(Number(e.target.value))} />
-            </label>
-            <label>
-              <span>Min short breaches</span>
-              <input type="number" value={mwMinShort} onChange={(e) => setMwMinShort(Number(e.target.value))} />
-            </label>
-            <label>
-              <span>Min long breaches</span>
-              <input type="number" value={mwMinLong} onChange={(e) => setMwMinLong(Number(e.target.value))} />
-            </label>
+        <div className="cc-panel cc-baseline-global">
+          <div className="cc-section-head"><div><h3>Advanced detector engines</h3><p className="cc-muted">Hard absolute guards, slow trend detection and multi-window confirmation. Per-series overrides remain in the Series tab.</p></div><span className="cc-pill">Engine configuration</span></div>
+          <div className="cc-global-engine-grid">
+            <section className="cc-engine-card">
+              <header><span className="cc-engine-kicker">ABSOLUTE GUARDS</span><h4>Hard rules</h4></header>
+              <label className="cc-toggle-row"><span>Hard engine enabled</span><input type="checkbox" checked={hardEnabled} onChange={(e) => setHardEnabled(e.target.checked)} /></label>
+              <div className="cc-subengine">
+                <label className="cc-toggle-row"><span>HARD ZERO enabled</span><input type="checkbox" checked={hardZeroEnabled} onChange={(e) => setHardZeroEnabled(e.target.checked)} /></label>
+                <div className="cc-field-grid">
+                  <label><span>Absolute epsilon</span><input type="number" min="0" step="any" value={hardZeroAbsEpsilon} onChange={(e) => setHardZeroAbsEpsilon(Number(e.target.value))} /></label>
+                  <label><span>Relative to historical median</span><input type="number" min="0" step="0.001" value={hardZeroRel} onChange={(e) => setHardZeroRel(Number(e.target.value))} /></label>
+                  <label><span>Minimum historical median</span><input type="number" min="0" value={hardZeroMinMedian} onChange={(e) => setHardZeroMinMedian(Number(e.target.value))} /></label>
+                  <label><span>Severity</span><select value={hardZeroSeverity} onChange={(e) => setHardZeroSeverity(e.target.value)}><option value="critical">Critical</option><option value="warning">Warning</option></select></label>
+                </div>
+              </div>
+              <div className="cc-subengine">
+                <label className="cc-toggle-row"><span>HARD CLIP enabled</span><input type="checkbox" checked={hardClipEnabled} onChange={(e) => setHardClipEnabled(e.target.checked)} /></label>
+                <div className="cc-field-grid">
+                  <label><span>Maximum multiplier</span><input type="number" min="0.1" step="0.1" value={hardClipMult} onChange={(e) => setHardClipMult(Number(e.target.value))} /></label>
+                  <label><span>Severity</span><select value={hardClipSeverity} onChange={(e) => setHardClipSeverity(e.target.value)}><option value="critical">Critical</option><option value="warning">Warning</option></select></label>
+                </div>
+              </div>
+            </section>
+            <section className="cc-engine-card">
+              <header><span className="cc-engine-kicker">SLOW TREND</span><h4>Drift / EWMA + CUSUM</h4></header>
+              <label className="cc-toggle-row"><span>Drift engine enabled</span><input type="checkbox" checked={driftEnabled} onChange={(e) => setDriftEnabled(e.target.checked)} /></label>
+              <div className="cc-field-grid">
+                <label><span>Method</span><select value={driftMethod} onChange={(e) => setDriftMethod(e.target.value)}><option value="ewma">EWMA</option><option value="cusum">CUSUM</option><option value="both">Both</option></select></label>
+                <label><span>EWMA alpha</span><input type="number" min="0" max="1" step="0.05" value={driftAlpha} onChange={(e) => setDriftAlpha(Number(e.target.value))} /></label>
+                <label><span>Robust Z threshold</span><input type="number" min="0" step="0.1" value={driftZ} onChange={(e) => setDriftZ(Number(e.target.value))} /></label>
+                <label><span>CUSUM k</span><input type="number" min="0" step="0.1" value={driftCusumK} onChange={(e) => setDriftCusumK(Number(e.target.value))} /></label>
+                <label><span>CUSUM h</span><input type="number" min="0" step="0.1" value={driftCusumH} onChange={(e) => setDriftCusumH(Number(e.target.value))} /></label>
+                <label><span>Minimum historical median</span><input type="number" min="0" value={driftMinMedian} onChange={(e) => setDriftMinMedian(Number(e.target.value))} /></label>
+                <label><span>Scale floor ratio</span><input type="number" min="0.000001" step="0.001" value={driftScaleFloorRatio} onChange={(e) => setDriftScaleFloorRatio(Number(e.target.value))} /></label>
+                <label><span>Warn after hits</span><input type="number" min="1" value={driftWarnHits} onChange={(e) => setDriftWarnHits(Number(e.target.value))} /></label>
+                <label><span>Critical after hits</span><input type="number" min="1" value={driftCritHits} onChange={(e) => setDriftCritHits(Number(e.target.value))} /></label>
+                <label><span>Resolve after OK hits</span><input type="number" min="1" value={driftResolveOkHits} onChange={(e) => setDriftResolveOkHits(Number(e.target.value))} /></label>
+              </div>
+            </section>
+            <section className="cc-engine-card cc-engine-card-wide">
+              <header><span className="cc-engine-kicker">CONFIRMATION GATE</span><h4>Multi-window</h4></header>
+              <label className="cc-toggle-row"><span>Multi-window enabled</span><input type="checkbox" checked={mwEnabled} onChange={(e) => setMwEnabled(e.target.checked)} /></label>
+              <div className="cc-field-grid">
+                <label><span>Apply to severity</span><select value={mwApplySeverity} onChange={(e) => setMwApplySeverity(e.target.value)}><option value="critical">Critical only</option><option value="warning">Warning and above</option></select></label>
+                <label><span>Short window (slots)</span><input type="number" min="1" value={mwShort} onChange={(e) => setMwShort(Number(e.target.value))} /></label>
+                <label><span>Long window (slots)</span><input type="number" min="1" value={mwLong} onChange={(e) => setMwLong(Number(e.target.value))} /></label>
+                <label><span>Minimum short breaches</span><input type="number" min="1" value={mwMinShort} onChange={(e) => setMwMinShort(Number(e.target.value))} /></label>
+                <label><span>Minimum long breaches</span><input type="number" min="1" value={mwMinLong} onChange={(e) => setMwMinLong(Number(e.target.value))} /></label>
+              </div>
+              <label className="cc-multi-select-label"><span>Directions (empty = all)</span>
+                <select multiple value={mwApplyDirections} onChange={(e) => setMwApplyDirections(Array.from(e.currentTarget.selectedOptions).map((option) => option.value))}>
+                  {["SPIKE_UP", "SPIKE_DOWN", "MISSING", "FLATLINE", "HARD_ZERO", "HARD_CLIP", "DRIFT_UP", "DRIFT_DOWN"].map((direction) => <option key={direction} value={direction}>{direction}</option>)}
+                </select>
+              </label>
+              <p>HARD ZERO and HARD CLIP remain absolute guards and are not demoted by the current Multi-window pipeline.</p>
+            </section>
           </div>
         </div>
       )}
-
       {!loading && tab === "system" && (
         <div className="cc-panel cc-system-panel">
           <div className="cc-section-head">
