@@ -495,6 +495,23 @@ def test_completed_detection_marker_prevents_duplicate_hit_after_core_restart(tm
     duplicate = process_point(point, config, Baseline(), detections, alerts, bl_state=restarted_state)
     assert duplicate["label"] == "STALE_SAMPLE"
     assert duplicate["skip_reason"] == "completed_detection_record"
-    assert restarted_state == {}
+    assert duplicate["bl_state"] is restarted_state
+    assert restarted_state["direction"] == "HIGH"
+    assert restarted_state["anom_streak"] == 1
+    assert restarted_state["last_timestamp_ms"] == point["timestamp_ms"]
     assert len(detections.recent(10)) == 1
     assert len(alerts.open_alerts(10)) == 1
+
+    # The next accepted point continues the restored streak and reaches
+    # Critical at the configured second hit, rather than being downgraded.
+    next_point = {
+        **point,
+        "id": 10,
+        "timestamp_ms": point["timestamp_ms"] + 120_000,
+        "value": 132.0,
+    }
+    following = process_point(
+        next_point, config, Baseline(), detections, alerts, bl_state=restarted_state
+    )
+    assert following["severity"] == "critical"
+    assert alerts.open_alerts(10)[0]["severity"] == "critical"
