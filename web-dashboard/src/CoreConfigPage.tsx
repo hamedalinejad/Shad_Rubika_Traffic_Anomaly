@@ -88,6 +88,10 @@ interface CoreConfigResponse {
     disk_revision?: string;
     core_loaded_revision?: string | null;
     revision_matches?: boolean | null;
+    resource_state?: "matched" | "mismatch" | "unreported";
+    configured_resources?: Record<string, string>;
+    opened_resources?: Record<string, string>;
+    resource_mismatches?: Record<string, { configured?: string; opened?: string }>;
   };
   ops_monitor?: {
     enabled?: boolean;
@@ -992,12 +996,26 @@ export default function CoreConfigPage() {
             <span className="cc-runtime-label">LIVE CORE CONFIGURATION</span>
             <strong>
               {data.config_runtime.state === "synced" ? "Applied in Core"
-                : data.config_runtime.state === "out_of_sync" ? "Saved on disk · Core is still on an older revision"
-                  : data.config_runtime.state === "stale" ? "Core heartbeat is stale"
-                    : data.config_runtime.state === "revision_unavailable" ? "Core runtime revision unavailable"
-                      : "Core has not reported its loaded configuration"}
+                : data.config_runtime.state === "restart_required" ? "Thresholds loaded · Core restart required for database/table changes"
+                  : data.config_runtime.state === "out_of_sync" ? "Saved on disk · Core is still on an older revision"
+                    : data.config_runtime.state === "stale" ? "Core heartbeat is stale"
+                      : data.config_runtime.state === "revision_unavailable" ? "Core runtime revision unavailable"
+                        : "Core has not reported its loaded configuration"}
             </strong>
             <small>Worker PID {data.config_runtime.core_pid ?? "—"} · Last heartbeat {data.config_runtime.last_heartbeat_utc || "—"} · Last config load {data.config_runtime.config_loaded_at_utc || "—"}</small>
+            {Object.keys(data.config_runtime.resource_mismatches || {}).length > 0 && (
+              <div className="cc-runtime-resource-warning">
+                <strong>Restart required to re-open these live resources:</strong>
+                {Object.entries(data.config_runtime.resource_mismatches || {}).map(([key, values]) => (
+                  <span key={key}>
+                    <code>{key}</code> · configured <code>{values.configured || "—"}</code> · currently open <code>{values.opened || "—"}</code>
+                  </span>
+                ))}
+              </div>
+            )}
+            {data.config_runtime.resource_state === "unreported" && (
+              <small className="cc-runtime-resource-note">This Worker version does not yet report its opened database/table handles. Restart Core after deploying the upgraded Worker to enable full resource-level verification.</small>
+            )}
           </div>
           <div className="cc-runtime-revisions">
             <div><span>DISK REVISION</span><code>{(data.config_runtime.disk_revision || data.config_revision || "—").slice(0, 12)}</code></div>
