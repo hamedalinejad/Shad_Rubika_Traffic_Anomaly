@@ -1416,7 +1416,7 @@ def test_fallback_action_dispatcher_rejects_unknown_action(tmp_path):
         )
 
 
-def test_multi_window_seeds_missed_data_on_unique_wall_clock_buckets_only():
+def test_multi_window_explicitly_bypasses_age_based_missing_alerts():
     from core.rules.multi_window import MultiWindowGate
 
     gate = MultiWindowGate({
@@ -1428,26 +1428,11 @@ def test_multi_window_seeds_missed_data_on_unique_wall_clock_buckets_only():
             "min_long_breaches": 3,
         }
     })
+    severity, meta = gate.adjust_severity(
+        "S", "MISSING", "critical", timestamp_ms=120_000,
+    )
 
-    # Source observations deliberately do not seed MISSING; that engine uses
-    # a wall-clock cadence because there may be no source timestamps to ingest.
-    gate.begin_observation("S", 10_000)
+    assert severity == "critical"
+    assert meta["applies"] is False
+    assert meta["bypass_reason"] == "age_based_missing_data_rule"
     assert "S|MISSING" not in gate.export_state()["history"]
-
-    # Multiple polling cycles in the same source-cadence bucket count once.
-    gate.record_missing_observation("S", 120_000, breached=True)
-    gate.record_missing_observation("S", 120_000, breached=True)
-    history = gate.export_state()["history"]["S|MISSING"]
-    assert history == [True]
-
-    # A recovery / healthy observation in a later bucket contributes False.
-    gate.record_missing_observation("S", 240_000, breached=False)
-    gate.record_missing_observation("S", 360_000, breached=True)
-    assert gate.export_state()["history"]["S|MISSING"] == [True, False, True]
-    assert gate.confirmed("S", "MISSING") is False
-    gate.record_missing_observation("S", 480_000, breached=True)
-    assert gate.confirmed("S", "MISSING") is True
-
-    # Replayed wall-clock buckets cannot append a second observation.
-    gate.record_missing_observation("S", 480_000, breached=True)
-    assert gate.export_state()["history"]["S|MISSING"] == [False, True, True]
