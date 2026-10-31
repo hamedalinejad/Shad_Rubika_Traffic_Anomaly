@@ -553,9 +553,11 @@ function evidenceText(value: unknown): string {
 function alertEvidenceRows(alert: CoreAlert): Array<{ label: string; value: string }> {
   const d = alert.detail ?? {};
   const keys: Array<[string, string]> = [
-    ["rule", "Rule family"], ["reason", "Trigger reason"], ["value", "Observed value"],
-    ["previous_value", "Previous value"], ["previous_timestamp_ms", "Previous observation timestamp"],
-    ["percent_change", "Change vs previous (%)"], ["threshold_applied_pct", "Applied change threshold (%)"],
+    ["rule", "Rule family"], ["reason", "Trigger reason"], ["decision_reason", "Decision outcome"],
+    ["value", "Observed value"], ["previous_value", "Previous value"],
+    ["previous_timestamp_ms", "Previous observation timestamp"],
+    ["percent_change", "Change vs previous (%)"], ["percent_vs_median", "Deviation from slot median (%)"],
+    ["threshold_applied_pct", "Applied change threshold (%)"],
     ["threshold_high_pct", "Configured upper change threshold (%)"], ["threshold_low_pct", "Configured lower change threshold (%)"],
     ["critical_pct", "Immediate critical threshold (%)"], ["over_threshold_pp", "Distance beyond threshold (pp)"],
     ["gap_seconds", "Comparison gap (seconds)"], ["max_comparison_gap_seconds", "Maximum allowed comparison gap (seconds)"],
@@ -572,7 +574,12 @@ function alertEvidenceRows(alert: CoreAlert): Array<{ label: string; value: stri
     ["critical_after_hits", "Critical hit requirement"], ["critical_trigger", "Why Critical fired"],
     ["immediate_critical", "Immediate Critical condition met"], ["magnitude_critical", "Magnitude trigger met"],
     ["zero_transition_critical", "Zero transition override enabled"], ["agree", "Same-direction detector votes"],
-    ["evaluated_methods", "Methods evaluated"], ["critical_eligible", "Critical consensus eligible"],
+    ["configured_methods", "Enabled detectors in the decision"], ["active_methods", "Detectors voting anomaly"],
+    ["evaluated_methods", "Detectors with usable votes"], ["critical_when", "Critical consensus rule"],
+    ["critical_eligible", "Critical consensus eligible"], ["critical_blockers", "Why Critical consensus was blocked"],
+    ["ok_detectors", "Detectors voting NORMAL"], ["opposing_detectors", "Detectors voting in the opposite direction"],
+    ["skipped_detectors", "Detectors unable to evaluate this sample"], ["flags", "Detectors supporting this direction"],
+    ["current_consecutive_hits", "Current consecutive anomaly observations"],
     ["score_type", "Drift engine that triggered"], ["triggered_by", "Triggering engine"],
     ["threshold_parameter", "Applied threshold parameter"], ["threshold_applied", "Applied drift threshold"],
     ["score", "Normalized detector score"], ["z_threshold", "EWMA Z threshold"], ["cusum_h", "CUSUM decision threshold"],
@@ -1534,20 +1541,43 @@ function App() {
                               </div>
                             )}
                             <details className="core-row-details">
-                              <summary>Technical detail</summary>
+                              <summary>Full investigation · {alertEvidenceRows(alert).length + alertDetectorHits(alert).length} evidence items</summary>
+                              {typeof detail.explanation === "string" && detail.explanation.trim() && (
+                                <p className="core-alert-explanation">{detail.explanation}</p>
+                              )}
                               <dl>
-                                {typeof detail.expected_lag_seconds === "number" && <div><dt>Expected lag</dt><dd>{formatSeconds(detail.expected_lag_seconds)}</dd></div>}
-                                {typeof detail.previous_value === "number" && <div><dt>Previous value</dt><dd>{formatValue(detail.previous_value)}</dd></div>}
-                                {typeof detail.value === "number" && <div><dt>Current value</dt><dd>{formatValue(detail.value)}</dd></div>}
-                                {typeof detail.median === "number" && <div><dt>Baseline median</dt><dd>{formatValue(detail.median)}</dd></div>}
-                                {typeof detail.threshold_high_pct === "number" && <div><dt>L1 high%</dt><dd>{detail.threshold_high_pct}</dd></div>}
-                                {typeof detail.threshold_low_pct === "number" && <div><dt>L1 low%</dt><dd>{detail.threshold_low_pct}</dd></div>}
-                                {typeof detail.over_threshold_pp === "number" && <div><dt>Over threshold (pp)</dt><dd>{detail.over_threshold_pp}</dd></div>}
-                                {typeof detail.previous_timestamp_ms === "number" && <div><dt>Previous point</dt><dd>{formatEpochIran(detail.previous_timestamp_ms)}</dd></div>}
-                                {typeof detail.timestamp_ms === "number" && <div><dt>Triggered at</dt><dd>{formatEpochIran(detail.timestamp_ms)}</dd></div>}
+                                {alertEvidenceRows(alert).map((item) => (
+                                  <div key={item.label}><dt>{item.label}</dt><dd>{item.value}</dd></div>
+                                ))}
+                                {typeof detail.timestamp_ms === "number" && <div><dt>Triggered at (Iran time)</dt><dd>{formatEpochIran(detail.timestamp_ms)}</dd></div>}
                                 {typeof detail.itemid === "string" && detail.itemid && <div><dt>Zabbix item</dt><dd>{detail.itemid}</dd></div>}
                                 {typeof detail.query_file === "string" && detail.query_file && <div><dt>Query JSON</dt><dd>{detail.query_file}</dd></div>}
                               </dl>
+                              {alertDetectorHits(alert).length > 0 && (
+                                <div className="core-alert-votes">
+                                  <strong>Detector-by-detector decision</strong>
+                                  <div className="core-alert-votes-scroll">
+                                    <table>
+                                      <thead><tr><th>Detector</th><th>Vote</th><th>Score</th><th>Reason</th><th>Evidence</th></tr></thead>
+                                      <tbody>
+                                        {alertDetectorHits(alert).map((hit, index) => (
+                                          <tr key={String(hit.detector_id || index)}>
+                                            <td>{evidenceText(hit.detector_id)}</td>
+                                            <td>{evidenceText(hit.status)}</td>
+                                            <td>{evidenceText(hit.score)}</td>
+                                            <td>{evidenceText(hit.reason)}</td>
+                                            <td>{evidenceText(hit.detail)}</td>
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                  </div>
+                                </div>
+                              )}
+                              <details className="noc-alert-raw">
+                                <summary>Raw structured alert payload</summary>
+                                <pre>{JSON.stringify(detail, null, 2)}</pre>
+                              </details>
                             </details>
                           </td>
                           <td>{formatDateTimeIran(alert.first_seen_utc)}</td>
