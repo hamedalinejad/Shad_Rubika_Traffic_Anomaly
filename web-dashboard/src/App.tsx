@@ -99,6 +99,38 @@ interface CoreAlert {
   resolved_at_utc: string;
 }
 
+interface BaselineAggregate {
+  min: number | null;
+  median: number | null;
+  mean: number | null;
+  max: number | null;
+}
+
+interface BaselineDetails {
+  file_exists?: boolean;
+  file_format?: string | null;
+  file_size_bytes?: number | null;
+  file_modified_at_utc?: string | null;
+  report_path?: string;
+  report_meta?: Record<string, unknown>;
+  expected_slots?: number;
+  slots_total?: number;
+  ready_slots?: number;
+  insufficient_slots?: number;
+  missing_slots?: number;
+  slot_coverage_pct?: number;
+  ready_coverage_pct?: number;
+  total_samples?: number;
+  sample_count_min?: number | null;
+  sample_count_median?: number | null;
+  sample_count_max?: number | null;
+  status_counts?: Record<string, number>;
+  weekday_counts?: Record<string, number>;
+  field_aggregates?: Record<string, BaselineAggregate>;
+  loader?: { load_errors?: number; sources?: Array<Record<string, unknown>> };
+  core_runtime?: { state?: string; phase?: string; pid?: number; updated_at_utc?: string; age_seconds?: number | null; slots_total?: number; ready_slots?: number; total_samples?: number; signature_matches?: boolean };
+}
+
 interface CoreMonitorSeries {
   series_id: string;
   panel_title: string;
@@ -124,6 +156,7 @@ interface CoreMonitorSeries {
   baseline_loaded?: boolean;
   baseline_detect_enabled?: boolean;
   baseline_coverage?: string;
+  baseline_details?: BaselineDetails;
   baseline_thresholds?: {
     high_pct?: number | null;
     low_pct?: number | null;
@@ -153,6 +186,16 @@ interface CoreMonitorStatusResponse {
     baseline_active?: number;
     baseline_configured_missing_file?: number;
     baseline_not_active?: number;
+    baseline_configured_invalid_file?: number;
+    baseline_configured_no_ready_slots?: number;
+    baseline_core_synced?: number;
+    baseline_core_out_of_sync?: number;
+    baseline_expected_slots?: number;
+    baseline_total_slots?: number;
+    baseline_ready_slots?: number;
+    baseline_insufficient_slots?: number;
+    baseline_missing_slots?: number;
+    baseline_total_samples?: number;
     baseline_detect_global?: boolean;
   };
   baseline?: {
@@ -161,6 +204,12 @@ interface CoreMonitorStatusResponse {
     panel_map_count?: number;
     active_series?: number;
     missing_file_series?: number;
+    invalid_file_series?: number;
+    no_ready_slots_series?: number;
+    core_synced_series?: number;
+    core_runtime_status_path?: string;
+    core_runtime_updated_at_utc?: string;
+    core_runtime_state?: string;
   };
   thresholds?: Record<string, number>;
   source?: {
@@ -333,6 +382,13 @@ function formatValue(value: number): string {
   if (value >= 1e9) return `${(value / 1e9).toFixed(2)}B`;
   if (value >= 1e6) return `${(value / 1e6).toFixed(2)}M`;
   return value.toLocaleString();
+}
+
+function formatBytes(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return "—";
+  if (value < 1024) return `${Math.round(value)} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+  return `${(value / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 function formatSeconds(value: number | null | undefined): string {
