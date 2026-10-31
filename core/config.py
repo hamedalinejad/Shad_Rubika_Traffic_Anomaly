@@ -625,7 +625,7 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
         directions = multi.get("apply_to_directions")
         allowed_directions = {
             "SPIKE_UP", "SPIKE_DOWN", "FLATLINE", "HIGH", "LOW",
-            "MIXED", "HARD_ZERO", "HARD_CLIP", "DRIFT_UP", "DRIFT_DOWN",
+            "MIXED", "DRIFT_UP", "DRIFT_DOWN",
         }
         if directions is not None and (
             not isinstance(directions, list)
