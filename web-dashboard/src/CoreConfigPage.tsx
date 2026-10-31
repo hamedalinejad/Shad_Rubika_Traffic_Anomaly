@@ -33,6 +33,22 @@ function mergeJsonMaps(base: JsonMap, override: JsonMap): JsonMap {
   return result;
 }
 
+const BUILTIN_BASELINE_DETECTORS: JsonMap = {
+  l1_pct: { enabled: true, high_pct: 15, low_pct: -20 },
+  l2_robust_z: { enabled: true, z_threshold: 2.5, mad_scale: 1.4826 },
+  l3_quantile: { enabled: true, low_field: "p10", high_field: "p90" },
+  l4_iqr: { enabled: false, k: 1.5 },
+};
+
+const BUILTIN_BASELINE_POLICY: JsonMap = {
+  enabled: true,
+  min_methods_agree: 2,
+  warn_after_hits: 1,
+  critical_after_hits: 2,
+  resolve_after_ok_hits: 2,
+  severities: { warning_when: "min_agree", critical_when: "all_agree" },
+};
+
 interface EffectiveSeriesConfig {
   enabled?: boolean;
   master_enabled?: boolean;
@@ -274,16 +290,29 @@ export default function CoreConfigPage() {
     setFlatlineCriticalHits(num(flatline.critical_after_hits, 10));
 
     setBlDetectEnabled(bool(payload.baseline_detect?.enabled, true));
+    // Keep the editable canonical draft separate, but initialize the visible
+    // global controls from the exact effective global fallback: built-in →
+    // legacy defaults → current defaults. This prevents a legacy value from
+    // being displayed as a built-in value and then silently shadowed on Save.
     setDefaultsDraft((payload.defaults || {}) as JsonMap);
     setLegacySeriesDraft((payload.baseline_detect?.series || {}) as Record<string, JsonMap>);
-    const det = (payload.defaults?.detectors || {}) as JsonMap;
-    const l1 = (det.l1_pct || {}) as JsonMap;
-    const l2 = (det.l2_robust_z || {}) as JsonMap;
-    const pol = (payload.defaults?.alert_policy || {}) as JsonMap;
+    const legacyDefaults = (payload.baseline_detect?.defaults || {}) as JsonMap;
+    const legacyDetectors = (legacyDefaults.detectors || {}) as JsonMap;
+    const legacyPolicy = (legacyDefaults.alert_policy || {}) as JsonMap;
+    const canonicalDetectors = (payload.defaults?.detectors || {}) as JsonMap;
+    const canonicalPolicy = (payload.defaults?.alert_policy || {}) as JsonMap;
+    const effectiveDefaultDetectors = mergeJsonMaps(
+      mergeJsonMaps(BUILTIN_BASELINE_DETECTORS, legacyDetectors), canonicalDetectors,
+    );
+    const effectiveDefaultPolicy = mergeJsonMaps(
+      mergeJsonMaps(BUILTIN_BASELINE_POLICY, legacyPolicy), canonicalPolicy,
+    );
+    const l1 = (effectiveDefaultDetectors.l1_pct || {}) as JsonMap;
+    const l2 = (effectiveDefaultDetectors.l2_robust_z || {}) as JsonMap;
     setDefHigh(num(l1.high_pct, 15));
     setDefLow(num(l1.low_pct, -20));
     setDefZ(num(l2.z_threshold, 2.5));
-    setMinAgree(num(pol.min_methods_agree, 2));
+    setMinAgree(num(effectiveDefaultPolicy.min_methods_agree, 2));
     setSeriesDraft(payload.series || {});
     // Per-series operational overrides live under ops_monitor in core.json.
     // Keep the top-level fallback only for legacy dashboard responses.
