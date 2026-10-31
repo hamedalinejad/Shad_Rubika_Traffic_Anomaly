@@ -227,6 +227,37 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
                         minimum=0,
                         integer=True,
                     )
+    # The legacy nested Baseline series map remains supported for backwards
+    # compatibility. Validate it as deeply as the canonical `series` map.
+    legacy_series_map = (
+        (cfg.get("baseline_detect") or {}).get("series")
+        if isinstance(cfg.get("baseline_detect"), dict) else None
+    )
+    if isinstance(legacy_series_map, dict):
+        for series_id, item in legacy_series_map.items():
+            path = f"baseline_detect.series.{series_id}"
+            if not isinstance(series_id, str) or not series_id.strip() or not isinstance(item, dict):
+                raise ConfigurationError("baseline_detect.series entries must be named objects")
+            validate_bool_fields(item, ("enabled",), path)
+            detectors = require_object(item, "detectors", f"{path}.detectors")
+            if detectors is not None:
+                for detector_name, detector in detectors.items():
+                    if not isinstance(detector, dict):
+                        raise ConfigurationError(f"{path}.detectors.{detector_name} must be an object")
+                    validate_bool_fields(detector, ("enabled",), f"{path}.detectors.{detector_name}")
+                    validate_number_fields(
+                        detector,
+                        tuple(k for k in detector if k.endswith(("_pct", "_ratio", "_threshold", "_multiplier", "_epsilon", "_floor", "_ceiling"))),
+                        f"{path}.detectors.{detector_name}",
+                    )
+            policy = require_object(item, "alert_policy", f"{path}.alert_policy")
+            if policy is not None:
+                validate_bool_fields(policy, ("enabled",), f"{path}.alert_policy")
+                validate_number_fields(
+                    policy,
+                    tuple(k for k in policy if k.endswith(("_hits", "_slots", "_agree"))),
+                    f"{path}.alert_policy", minimum=0, integer=True,
+                )
     for parent_name, parent in (("defaults", cfg.get("defaults")), ("baseline_detect", cfg.get("baseline_detect"))):
         if isinstance(parent, dict):
             for child in ("defaults", "series"):
@@ -484,6 +515,62 @@ def series_config(cfg: dict[str, Any], series_id: str) -> dict[str, Any] | None:
     }
 
 
+def series_config_sources(cfg: dict[str, Any], series_id: str) -> dict[str, Any]:
+    """Explain the winning config layer for every effective detector/policy field."""
+    series_map = cfg.get("series") if isinstance(cfg.get("series"), dict) else {}
+    bd = cfg.get("baseline_detect") if isinstance(cfg.get("baseline_detect"), dict) else {}
+    legacy_series = bd.get("series") if isinstance(bd.get("series"), dict) else {}
+    defaults = cfg.get("defaults") if isinstance(cfg.get("defaults"), dict) else {}
+    legacy_defaults = bd.get("defaults") if isinstance(bd.get("defaults"), dict) else {}
+    canonical = series_map.get(series_id) if isinstance(series_map.get(series_id), dict) else {}
+    legacy = legacy_series.get(series_id) if isinstance(legacy_series.get(series_id), dict) else {}
+    resolved = series_config(cfg, series_id) or {}
+    sources: dict[str, Any] = {}
+    for section in ("detectors", "alert_policy"):
+        sources[section] = {}
+        layers = (
+            ("built-in", {}),
+            ("baseline_detect.defaults (legacy)", legacy_defaults.get(section)),
+            ("defaults", defaults.get(section)),
+            ("baseline_detect.series (legacy)", legacy.get(section)),
+            ("series", canonical.get(section)),
+        )
+        effective = resolved.get(section) if isinstance(resolved.get(section), dict) else {}
+        for name, values in effective.items():
+            if not isinstance(values, dict):
+                continue
+            sources[section][name] = {}
+            for field in values:
+                origin = "built-in"
+                for label, layer in layers[1:]:
+                    block = layer.get(name) if isinstance(layer, dict) else None
+                    if isinstance(block, dict) and field in block:
+                        origin = label
+                sources[section][name][field] = origin
+    sources["enabled"] = (
+        "series" if "enabled" in canonical
+        else "baseline_detect.series (legacy)" if "enabled" in legacy
+        else "built-in"
+    )
+    return sources
+
+
+def effective_series_config(cfg: dict[str, Any], series_id: str) -> dict[str, Any]:
+    """Return the effective Baseline policy and all execution gates for a series."""
+    resolved = series_config(cfg, series_id)
+    master_enabled = baseline_detect_enabled(cfg)
+    configured = resolved is not None
+    policy = (resolved or {}).get("alert_policy") or {}
+    policy_enabled = bool(policy.get("enabled", True)) if configured else False
+    return {
+        "series_id": series_id,
+        "master_enabled": master_enabled,
+        "configured": configured,
+        "policy_enabled": policy_enabled,
+        "enabled": bool(master_enabled and configured and policy_enabled),
+        "config": resolved,
+        "sources": series_config_sources(cfg, series_id),
+    }
 def ops_series_override(cfg: dict[str, Any], series_id: str) -> dict[str, Any]:
     """Return merged ops_monitor defaults + series_overrides[series_id]."""
     ops = cfg.get("ops_monitor") if isinstance(cfg.get("ops_monitor"), dict) else {}
