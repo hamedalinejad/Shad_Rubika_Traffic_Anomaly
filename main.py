@@ -1,8 +1,8 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """
-SHAD + RUBIKA | Traffic Anomaly Detection
-Main entry — production menu (Core)
+SHAD + RUBIKA | BASELINE CREATOR
+Main entry — manual and semi-automatic baseline workflows
 """
 
 from __future__ import annotations
@@ -22,14 +22,18 @@ from src.panel_context import prompt_panel_context
 from src.config import DEFAULT_WINDOW_DAYS
 from src import cli_ui as ui
 from src.colors import C
+from src.baseline_creator import run_automatic_baseline_creator
 
 logger = setup_logger("main")
 C.enable_windows()
 
 
 def menu() -> str:
-    ui.header("SHAD + RUBIKA  |  Traffic Anomaly Detection")
+    ui.header("SHAD + RUBIKA  |  BASELINE CREATOR")
     ui.dim(f"UI: {'rich' if ui.has_rich() else 'plain'}")
+    ui.section("Baseline Creator")
+    ui.item("11", "Automatic Baseline Creator (all active panels · 120 days)")
+    ui.section("Manual workflow")
     ui.section("Data")
     ui.item("1", "Prepare Historical Data")
     ui.item("2", "Detect Time Issues & Gaps")
@@ -141,6 +145,33 @@ def run_build_baseline() -> None:
         ui.err(str(e))
 
 
+
+def run_automatic_baseline() -> None:
+    ui.header("[11] Automatic Baseline Creator")
+    ui.warn(
+        "Downloads all active Core-mapped panels from 2026-01-01 to the latest "
+        "available Grafana data, then builds each baseline from its last 120 days."
+    )
+    answer = input("  Start the full automatic workflow? [y/N]: ").strip().lower()
+    if answer not in {"y", "yes"}:
+        ui.dim("Cancelled — no data was downloaded or changed.")
+        return
+    try:
+        result = run_automatic_baseline_creator()
+        if result.get("status") == "COMPLETED":
+            ui.ok("Automatic Baseline Creator completed for all active panels.")
+        else:
+            ui.warn(
+                f"Automatic Baseline Creator finished with status={result.get('status')}; "
+                f"completed={result.get('completed_panels')}/{result.get('expected_panels')}."
+            )
+        ui.dim("Run report: data/reports/baseline_creator/latest.json")
+    except Exception as exc:
+        logger.exception("Automatic Baseline Creator failed")
+        ui.err(str(exc))
+
+
+
 def run_quick_test_raw() -> None:
     ui.header("[7] Quick Test — point methods (L1/L2/L3)")
     try:
@@ -212,6 +243,7 @@ def main() -> None:
         "8": run_quick_test_neighbors,
         "9": run_lab_smooth_build,
         "10": run_lab_smooth_test,
+        "11": run_automatic_baseline,
     }
     while True:
         choice = menu()

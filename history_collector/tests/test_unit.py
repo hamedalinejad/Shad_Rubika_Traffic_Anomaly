@@ -18,6 +18,51 @@ from history_collector.query_loader import (
     discover_panel_files,
 )
 from history_collector.storage import write_csv
+from history_collector.runner import _panel_output_directory
+
+
+
+class PanelOutputDirectoryTests(unittest.TestCase):
+    def test_panel_output_mapping_routes_into_named_subfolder(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            root = Path(temporary_dir) / "raw"
+            definition = {"queries": [{
+                "refId": "A",
+                "datasource": {"uid": "demo"},
+                "rawSql": "SELECT clock*1000, value FROM t",
+            }]}
+            panel = PanelQueryFile(
+                Path(temporary_dir) / "shad_traffic_query.json",
+                definition,
+                "test",
+            )
+            cfg = type("Config", (), {
+                "output_dir": root,
+                "raw": {"output": {"panel_subdirectories": {
+                    "shad_traffic_query.json": "shad_traffic"
+                }}},
+            })()
+            self.assertEqual(
+                _panel_output_directory(panel, cfg),
+                root / "shad_traffic",
+            )
+
+    def test_panel_output_mapping_rejects_path_traversal(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            panel = PanelQueryFile(
+                Path(temporary_dir) / "demo.json",
+                {"queries": []},
+                "test",
+            )
+            cfg = type("Config", (), {
+                "output_dir": Path(temporary_dir) / "raw",
+                "raw": {"output": {"panel_subdirectories": {
+                    "demo.json": "../escape"
+                }}},
+            })()
+            with self.assertRaises(Exception):
+                _panel_output_directory(panel, cfg)
+
 
 
 class HistoricalSqlTests(unittest.TestCase):

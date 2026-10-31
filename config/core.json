@@ -11,6 +11,7 @@
     "path": "data/baseline/baseline_current.parquet",
     "csv_fallback": "data/baseline/baseline_current.csv",
     "auto_discover": true,
+    "runtime_status_path": "data/reports/core/baseline_runtime_status.json",
     "panel_map": {
       "SHAD_RUBIKA_TRAFFIC": "shad_traffic",
       "SHAD_RUBIKA_SESSIONS": "shad_sessions",

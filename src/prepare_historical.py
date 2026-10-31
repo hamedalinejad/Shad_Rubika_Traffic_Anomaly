@@ -194,52 +194,84 @@ class HistoricalDataPreparer:
     # ------------------------------------------------------------------
     # Stage 4: Filter by Date Range
     # ------------------------------------------------------------------
-    def stage4_filter_range(self) -> pd.DataFrame:
-        logger.info("Stage 4 | Filtering date range...")
+    def stage4_filter_range(
+        self,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        *,
+        interactive: bool = True,
+    ) -> pd.DataFrame:
+        """Filter by an inclusive Iran-local date range.
 
+        Interactive mode preserves the original manual workflow. Automation can
+        supply a start date and let end_date=None resolve to the latest date
+        actually present in this panel's downloaded data.
+        """
+        logger.info("Stage 4 | Filtering date range...")
         if self.df is None or self.df.empty:
             raise RuntimeError("DataFrame is empty.")
 
         df = self.df
         min_dt = df["datetime_iran"].min()
         max_dt = df["datetime_iran"].max()
-        min_date = df["date"].min()
-        max_date = df["date"].max()
+        min_date = str(df["date"].min())
+        max_date = str(df["date"].max())
 
-        min_weekday = WEEKDAY_NAMES[WEEKDAY_MAP[min_dt.weekday()]]
-        max_weekday = WEEKDAY_NAMES[WEEKDAY_MAP[max_dt.weekday()]]
-
-        print("\n" + "=" * 65)
-        print("Available data range in historical file:")
-        print(f"  From : {min_dt.strftime('%Y-%m-%d %H:%M:%S')}  ({min_weekday})")
-        print(f"  To   : {max_dt.strftime('%Y-%m-%d %H:%M:%S')}  ({max_weekday})")
-        print("=" * 65)
-
-        while True:
-            start_input = input("Enter START date (YYYY-MM-DD) or press Enter for earliest: ").strip()
-            end_input   = input("Enter END   date (YYYY-MM-DD) or press Enter for latest  : ").strip()
-
-            start_date = start_input if start_input else min_date
-            end_date   = end_input   if end_input   else max_date
-
+        if interactive:
+            min_weekday = WEEKDAY_NAMES[WEEKDAY_MAP[min_dt.weekday()]]
+            max_weekday = WEEKDAY_NAMES[WEEKDAY_MAP[max_dt.weekday()]]
+            print("\n" + "=" * 65)
+            print("Available data range in historical file:")
+            print(f"  From : {min_dt.strftime('%Y-%m-%d %H:%M:%S')}  ({min_weekday})")
+            print(f"  To   : {max_dt.strftime('%Y-%m-%d %H:%M:%S')}  ({max_weekday})")
+            print("=" * 65)
+            while True:
+                start_input = input(
+                    "Enter START date (YYYY-MM-DD) or press Enter for earliest: "
+                ).strip()
+                end_input = input(
+                    "Enter END   date (YYYY-MM-DD) or press Enter for latest  : "
+                ).strip()
+                selected_start = start_input or min_date
+                selected_end = end_input or max_date
+                try:
+                    start_parsed = pd.Timestamp(selected_start).date()
+                    end_parsed = pd.Timestamp(selected_end).date()
+                    if start_parsed > end_parsed:
+                        print("START date cannot be after END date. Please try again.")
+                        continue
+                    break
+                except Exception:
+                    print("Invalid date format. Please use YYYY-MM-DD.")
+        else:
+            selected_start = str(start_date or min_date)
+            selected_end = str(end_date or max_date)
             try:
-                pd.to_datetime(start_date)
-                pd.to_datetime(end_date)
-                if start_date > end_date:
-                    print("START date cannot be after END date. Please try again.")
-                    continue
-                break
-            except Exception:
-                print("Invalid date format. Please use YYYY-MM-DD.")
+                start_parsed = pd.Timestamp(selected_start).date()
+                end_parsed = pd.Timestamp(selected_end).date()
+            except Exception as exc:
+                raise ValueError("Date range must use valid YYYY-MM-DD dates.") from exc
+            if start_parsed > end_parsed:
+                raise ValueError(
+                    f"START date {selected_start} cannot be after END date {selected_end}."
+                )
 
-        mask = (df["date"] >= start_date) & (df["date"] <= end_date)
+        selected_start = start_parsed.isoformat()
+        selected_end = end_parsed.isoformat()
+        mask = (df["date"] >= selected_start) & (df["date"] <= selected_end)
         df_filtered = df.loc[mask].copy().reset_index(drop=True)
+        if df_filtered.empty:
+            raise ValueError(
+                f"No historical rows exist inside {selected_start} → {selected_end}."
+            )
 
-        logger.info(f"  Filtered rows: {len(df_filtered):,}  (from {start_date} to {end_date})")
-
+        logger.info(
+            "  Filtered rows: %s (from %s to %s)",
+            f"{len(df_filtered):,}", selected_start, selected_end,
+        )
         self.df = df_filtered
-        self.quality_report["filter_start"] = start_date
-        self.quality_report["filter_end"] = end_date
+        self.quality_report["filter_start"] = selected_start
+        self.quality_report["filter_end"] = selected_end
         return df_filtered
 
     # ------------------------------------------------------------------
@@ -671,12 +703,29 @@ class HistoricalDataPreparer:
     # ------------------------------------------------------------------
     # Gap Filling (best practical method)
     # ------------------------------------------------------------------
-    def fill_gaps(self, method: str = "linear") -> pd.DataFrame:
+    def fill_gaps(
+        self,
+        method: str = "linear",
+        max_missing_points: int = 2,
+    ) -> pd.DataFrame:
+        """Fill only short, fully bounded gaps on the 2-minute grid.
+
+        A gap is filled only when it contains between 1 and max_missing_points
+        absent samples (2 by default). Longer outages and edge gaps remain
+        untouched; interpolation never bridges a long outage.
         """
-        Fill missing timestamps using the selected method.
-        Best default for traffic: linear interpolation.
-        """
-        logger.info(f"Gap Filling | method={method}")
+        logger.info(
+            "Gap Filling | method=%s | max_missing_points=%s",
+            method, max_missing_points,
+        )
+        if method not in {"linear", "ffill"}:
+            raise ValueError(f"Unknown method: {method}")
+        if (
+            not isinstance(max_missing_points, int)
+            or isinstance(max_missing_points, bool)
+            or max_missing_points < 0
+        ):
+            raise ValueError("max_missing_points must be a non-negative integer")
 
         hist_path = self.historical_dir / f"{self.series_id.lower()}_historical.parquet"
         if not hist_path.exists():
@@ -686,119 +735,149 @@ class HistoricalDataPreparer:
             )
 
         df = pd.read_parquet(hist_path)
-        df = df.sort_values("timestamp_ms").reset_index(drop=True)
-
         if df.empty:
             raise RuntimeError("Historical file is empty.")
+        df["timestamp_ms"] = pd.to_numeric(df["timestamp_ms"], errors="coerce")
+        df["value"] = pd.to_numeric(df["value"], errors="coerce")
+        df = df.dropna(subset=["timestamp_ms", "value"]).copy()
+        df["timestamp_ms"] = df["timestamp_ms"].astype("int64")
+        df = (
+            df.drop_duplicates(subset=["timestamp_ms"], keep="last")
+            .sort_values("timestamp_ms")
+            .reset_index(drop=True)
+        )
+        if df.empty:
+            raise RuntimeError("No valid rows remain in the historical file.")
 
         original_count = len(df)
+        inserted_rows: list[dict] = []
+        gap_segments_detected = 0
+        gap_segments_filled = 0
+        gap_segments_left_untouched = 0
+        unfilled_missing_points = 0
+        irregular_intervals = 0
+        large_gap_samples: list[dict] = []
 
-        # Build complete expected timeline
-        min_ts = int(df["timestamp_ms"].min())
-        max_ts = int(df["timestamp_ms"].max())
-        full_range = np.arange(min_ts, max_ts + EXPECTED_DELTA_MS, EXPECTED_DELTA_MS)
+        timestamps = df["timestamp_ms"].to_numpy(dtype=np.int64, copy=False)
+        values = df["value"].to_numpy(dtype=np.float64, copy=False)
 
-        full_df = pd.DataFrame({"timestamp_ms": full_range})
-        merged = full_df.merge(df, on="timestamp_ms", how="left")
+        for index in range(len(df) - 1):
+            left_ts = int(timestamps[index])
+            right_ts = int(timestamps[index + 1])
+            delta = right_ts - left_ts
+            if delta <= EXPECTED_DELTA_MS:
+                continue
+            # Option 3 should have aligned samples to a stable grid. Do not
+            # manufacture data across intervals that are not exact grid multiples.
+            if delta % EXPECTED_DELTA_MS != 0:
+                irregular_intervals += 1
+                continue
 
-        missing_before = int(merged["value"].isna().sum())
-        logger.info(f"  Points before fill : {original_count:,}")
-        logger.info(f"  Missing points     : {missing_before:,}")
+            missing = int(delta // EXPECTED_DELTA_MS) - 1
+            if missing <= 0:
+                continue
+            gap_segments_detected += 1
 
-        if missing_before == 0:
-            report = {
-                "report_type": "fill_gaps",
-                "series_id": self.series_id,
-                "method": method,
-                "rows_before": int(original_count),
-                "rows_after": int(original_count),
-                "points_filled": 0,
-                "missing_before": 0,
-                "message": "No missing points found",
-            }
-            report_path = _save_json_report("fill_gaps_report", report, reports_dir=self.reports_dir)
-            print()
-            print("  No missing points found. Nothing to fill.")
-            print(f"  Report: {short_path(report_path)}")
-            logger.info(f"Gap fill: nothing to fill, report={short_path(report_path)}")
-            return df
+            if missing > max_missing_points:
+                gap_segments_left_untouched += 1
+                unfilled_missing_points += missing
+                if len(large_gap_samples) < 50:
+                    large_gap_samples.append({
+                        "from_timestamp_ms": left_ts,
+                        "to_timestamp_ms": right_ts,
+                        "missing_points": missing,
+                    })
+                continue
 
-        # Interpolate value
-        if method == "linear":
-            merged["value"] = merged["value"].interpolate(method="linear", limit_direction="both")
-        elif method == "ffill":
-            merged["value"] = merged["value"].ffill().bfill()
+            left_value = float(values[index])
+            right_value = float(values[index + 1])
+            for step in range(1, missing + 1):
+                fraction = step / (missing + 1)
+                value = (
+                    left_value + (right_value - left_value) * fraction
+                    if method == "linear" else left_value
+                )
+                inserted_rows.append({
+                    "timestamp_ms": left_ts + step * EXPECTED_DELTA_MS,
+                    "value": value,
+                    "series_id": self.series_id,
+                })
+            gap_segments_filled += 1
+
+        if inserted_rows:
+            combined = pd.concat(
+                [df, pd.DataFrame.from_records(inserted_rows)],
+                ignore_index=True,
+                sort=False,
+            )
         else:
-            raise ValueError(f"Unknown method: {method}")
+            combined = df.copy()
 
-        # Rebuild time features for newly created rows
-        merged["datetime_iran"] = (
-            pd.to_datetime(merged["timestamp_ms"], unit="ms", utc=True)
-            .dt.tz_convert(TIMEZONE_IRAN)
+        combined = (
+            combined.drop_duplicates(subset=["timestamp_ms"], keep="last")
+            .sort_values("timestamp_ms")
+            .reset_index(drop=True)
         )
-        merged["series_id"] = self.series_id
-        merged["year"] = merged["datetime_iran"].dt.year
-        merged["month"] = merged["datetime_iran"].dt.month
-        merged["date"] = merged["datetime_iran"].dt.strftime("%Y-%m-%d")
-        merged["time"] = merged["datetime_iran"].dt.strftime("%H:%M")
-        merged["hour"] = merged["datetime_iran"].dt.hour
-        merged["minute"] = merged["datetime_iran"].dt.minute
+        rebuilt = self._rebuild_time_columns(combined)
 
-        py_weekday = merged["datetime_iran"].dt.weekday
-        merged["weekday_index"] = py_weekday.map(WEEKDAY_MAP)
-        merged["weekday"] = merged["weekday_index"].map(WEEKDAY_NAMES)
-        merged["slot_index"] = (merged["hour"] * 60 + merged["minute"]) // 2
-        merged["is_valid"] = True
-
-        # Keep only required columns
         columns = [
             "series_id", "timestamp_ms", "value",
             "date", "time", "year", "month",
             "weekday", "weekday_index", "hour", "minute",
             "slot_index", "is_valid",
         ]
-        result = merged[columns].copy()
+        result = rebuilt[columns].copy()
+        result["timestamp_ms"] = result["timestamp_ms"].astype("int64")
         result = result.sort_values("timestamp_ms").reset_index(drop=True)
 
-        # Save
+        self.historical_dir.mkdir(parents=True, exist_ok=True)
         result.to_parquet(hist_path, index=False)
         csv_path = self.historical_dir / f"{self.series_id.lower()}_historical.csv"
         result.to_csv(csv_path, index=False)
 
-        filled = len(result) - original_count
-
+        points_filled = len(result) - original_count
         report = {
             "report_type": "fill_gaps",
             "series_id": self.series_id,
             "method": method,
+            "max_missing_points": max_missing_points,
             "rows_before": int(original_count),
             "rows_after": int(len(result)),
-            "points_filled": int(filled),
-            "missing_before": int(missing_before),
+            "points_filled": int(points_filled),
+            "gap_segments_detected": int(gap_segments_detected),
+            "gap_segments_filled": int(gap_segments_filled),
+            "gap_segments_left_untouched": int(gap_segments_left_untouched),
+            "unfilled_missing_points": int(unfilled_missing_points),
+            "irregular_intervals_not_filled": int(irregular_intervals),
+            "large_gap_samples": large_gap_samples,
             "files": {
                 "parquet": short_path(hist_path),
                 "csv": short_path(csv_path),
             },
         }
-        report_path = _save_json_report("fill_gaps_report", report, reports_dir=self.reports_dir)
+        report_path = _save_json_report(
+            "fill_gaps_report", report, reports_dir=self.reports_dir
+        )
 
         print()
         print("=" * 65)
-        print("  GAP FILLING COMPLETED")
+        print("  BOUNDED GAP FILLING COMPLETED")
         print("=" * 65)
-        print(f"  Method used        : {method}")
-        print(f"  Rows before        : {original_count:,}")
-        print(f"  Rows after         : {len(result):,}")
-        print(f"  Points filled      : {filled:,}")
-        print(f"  Saved              : {short_path(hist_path)}")
-        print(f"  Report             : {short_path(report_path)}")
+        print(f"  Method used              : {method}")
+        print(f"  Maximum missing points   : {max_missing_points}")
+        print(f"  Rows before              : {original_count:,}")
+        print(f"  Rows after               : {len(result):,}")
+        print(f"  Points filled            : {points_filled:,}")
+        print(f"  Gap segments left intact : {gap_segments_left_untouched:,}")
+        print(f"  Missing points untouched : {unfilled_missing_points:,}")
+        print(f"  Irregular intervals      : {irregular_intervals:,}")
+        print(f"  Saved                    : {short_path(hist_path)}")
+        print(f"  Report                   : {short_path(report_path)}")
         print("=" * 65)
-        print("  Next: option 5 = validate historical before baseline")
-        print("=" * 65)
-
         logger.info(
-            f"Gap fill method={method} before={original_count} after={len(result)} "
-            f"filled={filled} report={short_path(report_path)}"
+            "Gap fill before=%s after=%s filled=%s long_gaps=%s untouched_points=%s",
+            original_count, len(result), points_filled,
+            gap_segments_left_untouched, unfilled_missing_points,
         )
         self.df = result
         return result
@@ -964,11 +1043,23 @@ class HistoricalDataPreparer:
         logger.info(f"Validate historical status={status} report={short_path(report_path)}")
         return report
 
-    def run_full_pipeline(self, input_files: list[Path] | None = None) -> Path:
+    def run_full_pipeline(
+        self,
+        input_files: list[Path] | None = None,
+        *,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        interactive_range: bool = True,
+    ) -> Path:
+        """Run stages 1–6 with optional non-interactive date bounds."""
         self.stage1_load_and_clean(input_files)
         self.stage2_convert_time()
         self.stage3_build_time_features()
-        self.stage4_filter_range()
+        self.stage4_filter_range(
+            start_date=start_date,
+            end_date=end_date,
+            interactive=interactive_range,
+        )
         self.stage5_data_quality()
         output_path = self.stage6_save()
         logger.info("Historical data preparation finished successfully.")

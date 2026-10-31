@@ -2445,3 +2445,43 @@ body { font-family: var(--font); font-size: 14px; }
 }
 
 .fb-btn.fb-resolve { background: #f8fafc; color: #475569; border-color: #cbd5e1; }
+
+
+.core-bl-pill.is-configured_partial_file {
+  background: #fffbeb;
+  color: #92400e;
+  border-color: #fde68a;
+}
+
+.baseline-runtime-pill.is-no_file {
+  border-color: #e2e8f0;
+  background: #f8fafc;
+  color: #64748b;
+}
+
+
+.core-bl-pill.is-configured_invalid_file {
+  background: #fef2f2;
+  color: #b91c1c;
+  border-color: #fecaca;
+}
+.core-bl-pill.is-configured_no_ready_slots {
+  background: #fff7ed;
+  color: #b45309;
+  border-color: #fed7aa;
+}
+.baseline-meta-json {
+  max-width: 100%;
+  max-height: 360px;
+  overflow: auto;
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px solid #e5ebf3;
+  border-radius: 9px;
+  background: #f8fafc;
+  color: #34445b;
+  font-size: 10px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

@@ -49,6 +49,10 @@ class CoreWorker:
         stores = self.cfg.get("stores") or {}
         worker = self.cfg.get("worker") or {}
         bl = self.cfg.get("baseline") or {}
+        self._worker_started_at_utc = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self._baseline_runtime_status_path = resolve_path(str(
+            bl.get("runtime_status_path") or "data/reports/core/baseline_runtime_status.json"
+        ))
 
         self.bus = BusConsumer(
             resolve_path(str(bus.get("sqlite_path") or "data/bus/points.sqlite")),
@@ -92,11 +96,53 @@ class CoreWorker:
         self._bl_states: dict[str, dict] = {}
         self._restore_engine_states()
         self._baseline_signature = self._baseline_file_signature()
+        self._write_baseline_runtime_status("startup")
         self._config_path = CONFIG_PATH
         try:
             self._config_mtime = self._config_path.stat().st_mtime if self._config_path.is_file() else 0.0
         except OSError:
             self._config_mtime = 0.0
+
+    def _write_baseline_runtime_status(self, phase: str) -> None:
+        """Atomically publish the baseline rows currently indexed in memory."""
+        try:
+            diagnostics = self.baseline.runtime_status()
+            series = diagnostics.get("series") or {}
+            payload = {
+                "schema_version": 1,
+                "pid": os.getpid(),
+                "phase": str(phase),
+                "worker_started_at_utc": self._worker_started_at_utc,
+                "updated_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "baseline_root": str(self.baseline.root),
+                "loaded_file_signature": [
+                    [path, size, mtime_ns]
+                    for path, size, mtime_ns in getattr(self, "_baseline_signature", ())
+                ],
+                "load_errors": int(diagnostics.get("load_errors") or 0),
+                "indexed_series_count": int(diagnostics.get("indexed_series_count") or 0),
+                "indexed_slots_total": int(diagnostics.get("indexed_slots_total") or 0),
+                "series": {
+                    str(series_id): {
+                        "slots_total": int(stats.get("slots_total") or 0),
+                        "ready_slots": int(stats.get("ready_slots") or 0),
+                        "insufficient_slots": int(stats.get("insufficient_slots") or 0),
+                        "total_samples": int(stats.get("total_samples") or 0),
+                    }
+                    for series_id, stats in series.items()
+                },
+            }
+            path = self._baseline_runtime_status_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            with temporary.open("w", encoding="utf-8") as handle:
+                json.dump(payload, handle, ensure_ascii=False, separators=(",", ":"))
+                handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, path)
+        except Exception as exc:
+            log.warning("baseline runtime status could not be published: %s", exc)
 
     def _restore_engine_states(self) -> None:
         """Restore stateful detector histories after startup/config reload."""
@@ -147,9 +193,12 @@ class CoreWorker:
         if current == getattr(self, "_baseline_signature", None):
             return False
         try:
-            self.baseline.reload()
+            accepted = self.baseline.reload()
         except Exception as exc:
             log.warning("baseline file refresh failed; keeping previous index: %s", exc)
+            return False
+        if accepted is False:
+            # Keep the old signature so the invalid replacement is retried next cycle.
             return False
         self._baseline_signature = current
         log.info("baseline index refreshed because a configured/discovered baseline file changed")
@@ -213,6 +262,9 @@ class CoreWorker:
 
         # Reload baseline index (panel_map / new files)
         bl = self.cfg.get("baseline") or {}
+        self._baseline_runtime_status_path = resolve_path(str(
+            bl.get("runtime_status_path") or "data/reports/core/baseline_runtime_status.json"
+        ))
         panel_map = bl.get("panel_map") if isinstance(bl.get("panel_map"), dict) else {}
         self.baseline = BaselineStore(
             bl.get("path"),
@@ -374,7 +426,10 @@ class CoreWorker:
 
     def run_once(self) -> dict[str, Any]:
         with self._exclusive_cycle_lock():
-            return self._run_once_unlocked()
+            try:
+                return self._run_once_unlocked()
+            finally:
+                self._write_baseline_runtime_status("cycle")
 
     def _run_once_unlocked(self) -> dict[str, Any]:
         cycle_started = time.monotonic()
