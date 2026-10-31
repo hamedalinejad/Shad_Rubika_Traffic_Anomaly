@@ -563,6 +563,12 @@ class CoreWorker:
                 state_before = self.ops.snapshot(sid)
                 multi_window_before = self.multi_window.export_state()
                 try:
+                    # Seed one real observation for every configured direction.
+                    # Specific detectors may promote their same-timestamp False
+                    # entry to True; normal samples must remain in the window.
+                    self.multi_window.begin_observation(
+                        sid, int(point["timestamp_ms"])
+                    )
                     actions = self.ops.on_point(
                         sid,
                         int(point["timestamp_ms"]),
