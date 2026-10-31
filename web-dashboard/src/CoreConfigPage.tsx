@@ -1228,6 +1228,14 @@ export default function CoreConfigPage() {
               const l3 = (effectiveDetectors.l3_quantile as JsonMap) || {};
               const l4 = (effectiveDetectors.l4_iqr as JsonMap) || {};
               const severities = (effectivePolicy.severities as JsonMap) || {};
+              const enabledBaselineDetectorCount = [
+                bool(l1.enabled, true),
+                bool(l2.enabled, true),
+                bool(l3.enabled, true),
+                bool(l4.enabled, false),
+              ].filter(Boolean).length;
+              const requiredBaselineVotes = Math.max(1, Math.trunc(num(effectivePolicy.min_methods_agree, minAgree)));
+              const baselineAgreementImpossible = requiredBaselineVotes > enabledBaselineDetectorCount;
               const applied = data?.effective_series?.[sid];
               const hasBaselineOverride =
                 Object.keys(explicitDetectors).length > 0 ||
@@ -1254,6 +1262,10 @@ export default function CoreConfigPage() {
               const sourceDetectors = (sourceMap.detectors || {}) as JsonMap;
               const sourceL1 = (sourceDetectors.l1_pct || {}) as JsonMap;
               const sourceL2 = (sourceDetectors.l2_robust_z || {}) as JsonMap;
+              const sourceL3 = (sourceDetectors.l3_quantile || {}) as JsonMap;
+              const sourceL4 = (sourceDetectors.l4_iqr || {}) as JsonMap;
+              const sourcePolicy = (sourceMap.alert_policy || {}) as JsonMap;
+              const sourcePolicySeverities = (sourcePolicy.severities || {}) as JsonMap;
               const sourceLabel = (source: unknown) => {
                 const value = str(source, "built-in");
                 if (value === "series") return "This series";
@@ -1423,6 +1435,7 @@ export default function CoreConfigPage() {
                               {["median", "p75", "p90", "max"].map((v) => <option key={v} value={v}>{v}</option>)}
                             </select></label>
                           </div>
+                          <small>Saved source: lower {sourceLabel(sourceL3.low_field)} · upper {sourceLabel(sourceL3.high_field)}</small>
                         </article>
 
                         <article className="cc-series-engine">
@@ -1432,6 +1445,7 @@ export default function CoreConfigPage() {
                           </div>
                           <label><span>IQR multiplier (k)</span><input type="number" step="0.1" min="0.1" value={String(num(l4.k, 1.5))}
                             onChange={(e) => updateSeriesDetector(sid, "l4_iqr", "k", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                          <small>Saved source: k {sourceLabel(sourceL4.k)}</small>
                         </article>
                       </div>
                     </section>
@@ -1459,6 +1473,17 @@ export default function CoreConfigPage() {
                           onChange={(e) => updateSeriesPolicy(sid, "severities.warning_when", e.target.value)}>
                           <option value="min_agree">Minimum methods agree</option><option value="any_agree">Any method agrees</option>
                         </select></label>
+                      </div>
+                      <small className="cc-field-provenance">
+                        Saved sources: minimum votes {sourceLabel(sourcePolicy.min_methods_agree)} · warning hits {sourceLabel(sourcePolicy.warn_after_hits)} · critical hits {sourceLabel(sourcePolicy.critical_after_hits)} · critical rule {sourceLabel(sourcePolicySeverities.critical_when)}
+                      </small>
+                      {baselineAgreementImpossible && (
+                        <div className="cc-inline-warning" role="alert">
+                          Baseline alerts are currently impossible for this series: the policy requires {requiredBaselineVotes} same-direction detector votes, but only {enabledBaselineDetectorCount} detector(s) are enabled. Enable additional detectors or lower the minimum agreement count. This setting can be saved, but no Baseline anomaly will pass its vote gate until the mismatch is corrected.
+                        </div>
+                      )}
+                      <div className="cc-policy-explainer">
+                        WARNING uses the configured warning rule and consecutive-hit threshold. CRITICAL additionally requires {str(severities.critical_when, "all_agree") === "all_agree" ? "every enabled detector to return the same anomaly direction (a skipped or normal vote blocks unanimity)" : "the configured minimum number of same-direction votes"}, the Critical hit count, and any enabled short/long Multi-window confirmation.
                       </div>
                     </section>
 
