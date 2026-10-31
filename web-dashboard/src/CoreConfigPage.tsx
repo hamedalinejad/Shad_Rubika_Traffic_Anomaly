@@ -43,6 +43,10 @@ interface EffectiveSeriesConfig {
   core_effective?: EffectiveSeriesConfig | null;
   runtime_state?: string;
   matches_core?: boolean | null;
+  disk_engines?: JsonMap;
+  engine_matches?: Record<string, boolean | null>;
+  engines_match_core?: boolean | null;
+  engine_snapshot_error?: string | null;
 }
 
 interface CoreConfigResponse {
@@ -1215,11 +1219,20 @@ export default function CoreConfigPage() {
                 if (value === "baseline_detect.defaults (legacy)") return "Legacy global";
                 return "Built-in fallback";
               };
-              const runtimeLabel = applied?.matches_core === true ? "APPLIED IN CORE"
-                : applied?.matches_core === false ? "PENDING / DIFFERENT"
-                  : "CORE NOT REPORTED";
-              const runtimeClass = applied?.matches_core === true ? "is-good"
-                : applied?.matches_core === false ? "is-pending" : "is-unknown";
+              const engineMatches = (applied?.engine_matches || {}) as Record<string, boolean | null>;
+              const anyEngineMismatch = Object.values(engineMatches).some((value) => value === false);
+              const allEnginesMatch = applied?.engines_match_core === true;
+              const runtimeState = str(applied?.runtime_state, str(data?.config_runtime?.state, "not_reported"));
+              const runtimeLabel = runtimeState !== "synced"
+                ? runtimeState === "stale" ? "CORE HEARTBEAT STALE"
+                  : runtimeState === "out_of_sync" ? "CORE REVISION OUT OF SYNC"
+                    : "CORE NOT CONFIRMED"
+                : applied?.matches_core === false || anyEngineMismatch ? "PENDING / DIFFERENT"
+                  : applied?.matches_core === true && allEnginesMatch ? "ALL ENGINES APPLIED"
+                    : "ENGINE STATE NOT REPORTED";
+              const runtimeClass = runtimeLabel === "ALL ENGINES APPLIED" ? "is-good"
+                : runtimeLabel === "PENDING / DIFFERENT" || runtimeLabel.includes("STALE") || runtimeLabel.includes("OUT OF SYNC")
+                  ? "is-pending" : "is-unknown";
 
               const ops = overridesDraft[sid] || {};
               const opsPoint = (ops.point_change as JsonMap) || {};
@@ -1294,15 +1307,30 @@ export default function CoreConfigPage() {
                       <div className="cc-engine-runtime-grid">
                         {(["ops", "hard", "drift", "multi_window"] as const).map((engine) => {
                           const value = (loadedEngines[engine] || {}) as JsonMap;
+                          const expected = ((applied?.disk_engines || {}) as JsonMap)[engine] as JsonMap | undefined;
+                          const sync = engineMatches[engine];
                           return (
                             <section key={engine}>
-                              <strong>{engine.replace("_", " ").toUpperCase()}</strong>
+                              <div className="cc-engine-runtime-title">
+                                <strong>{engine.replace("_", " ").toUpperCase()}</strong>
+                                <span className={"cc-runtime-engine-chip " + (sync === true ? "is-good" : sync === false ? "is-pending" : "is-unknown")}>
+                                  {sync === true ? "SYNCED" : sync === false ? "DIFFERENT" : "NOT REPORTED"}
+                                </span>
+                              </div>
+                              <small>Loaded in running Core</small>
                               <pre>{JSON.stringify(value, null, 2)}</pre>
+                              {sync === false && expected && (
+                                <>
+                                  <small>Expected from current core.json</small>
+                                  <pre>{JSON.stringify(expected, null, 2)}</pre>
+                                </>
+                              )}
                             </section>
                           );
                         })}
                       </div>
-                      <small>Values above are serialized from the live Engine objects in CoreWorker after configuration merge; they are not recomputed by the browser.</small>
+                      {applied?.engine_snapshot_error && <div className="cc-inline-warning">Engine comparison unavailable: {applied.engine_snapshot_error}</div>}
+                      <small>Each badge compares this engine live settings with the configuration resolved by the same Core engine classes from the current core.json.</small>
                     </details>
 
                     <section className="cc-series-section">
