@@ -8,6 +8,7 @@
 |---|---|---|
 | Phase 0 — ممیزی وضعیت موجود و تثبیت قراردادها | [PHASE_0_CURRENT_STATE_AUDIT.md](PHASE_0_CURRENT_STATE_AUDIT.md) | <badge color="success">تکمیل</badge> |
 | Phase 1 — پاک‌سازی Scope و ساده‌سازی | [PHASE_1_SCOPE_CLEANUP.md](PHASE_1_SCOPE_CLEANUP.md) | سند دامنه و تصمیم‌ها؛ اجرای Runtime جداگانه |
+| Sign-off Phase 0 — شروط شروع Phase 1 | [PHASE_0_SIGN_OFF.md](PHASE_0_SIGN_OFF.md) | تأیید مالک و اثبات‌های باز |
 | Phase 2 — باگ‌ها و نیازمندی‌های نهایی | [PHASE_2_BUGS_AND_FINAL_REQUIREMENTS.md](PHASE_2_BUGS_AND_FINAL_REQUIREMENTS.md) | مرجع نیازمندی پیاده‌سازی |
 
 ## قرارداد قطعی داده Grafana
