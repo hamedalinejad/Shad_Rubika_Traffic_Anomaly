@@ -26,7 +26,7 @@ def _save_detection(detections: DetectionStore, record: dict[str, Any]) -> None:
     detail = record.get("detail")
     if not isinstance(detail, dict):
         detail = {}
-    detail["pipeline_completion_version"] = 2
+    detail["pipeline_completion_version"] = 3
     detail["pipeline_completed"] = True
     record["detail"] = detail
     try:
@@ -106,14 +106,33 @@ def process_point(
                 **feat,
             }
         if latest is not None and ts == int(latest):
+            completed_getter = getattr(detections, "completed_record", None)
+            completed_record = (
+                completed_getter(series_id, ts) if callable(completed_getter) else None
+            )
             is_completed = getattr(detections, "is_completed_timestamp", None)
-            if callable(is_completed) and is_completed(series_id, ts):
+            completed = completed_record is not None or (
+                callable(is_completed) and is_completed(series_id, ts)
+            )
+            if completed:
+                # Recover the exact Baseline state associated with the committed
+                # point when the process crashed after Detection persistence but
+                # before the Worker checkpoint reached SQLite.
+                stored_detail = completed_record.get("detail") if isinstance(completed_record, dict) else {}
+                state_snapshot = (
+                    stored_detail.get("baseline_state_after")
+                    if isinstance(stored_detail, dict) else None
+                )
+                if isinstance(state_snapshot, dict):
+                    state.clear()
+                    state.update(state_snapshot)
                 return {
                     "label": "STALE_SAMPLE",
                     "severity": "none",
                     "agree": 0,
                     "alert": None,
                     "skip_reason": "completed_detection_record",
+                    "bl_state": state,
                     **feat,
                 }
 
@@ -620,8 +639,13 @@ def process_point(
         detection_detail["alert_title"] = alert_title
     if alert_detail is not None:
         detection_detail["alert_detail"] = alert_detail
+    state_after = dict(state)
+    state_after["last_timestamp_ms"] = ts
+    detection_detail["baseline_state_after"] = state_after
     detection_record["detail"] = detection_detail
     _save_detection(detections, detection_record)
+    state.clear()
+    state.update(state_after)
 
     # Webhook delivery is best-effort, but only starts after both durable writes.
     if core_cfg is not None and pending_notification and alert_detail is not None:
@@ -639,9 +663,8 @@ def process_point(
         except Exception:
             pass
 
-    # Advance the completion cursor only after the alert transition and its
-    # matching final-severity detection record have both been persisted.
-    state["last_timestamp_ms"] = ts
+    # The completion cursor was committed as part of baseline_state_after
+    # and is now reflected in the in-memory state.
     return {
         "label": decision["label"],
         "severity": final_severity,
