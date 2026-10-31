@@ -195,6 +195,9 @@ Each Core alert card has an expandable Investigation evidence section. It displa
 
 The detailed evidence is persisted with the alert. It is not reconstructed from the dashboard current config.
 
+Baseline retry/idempotency uses a completion cursor in the per-series detector state. A Detection row alone does not mean the point finished: if Detection persistence succeeds but the subsequent AlertStore transition fails, the same source timestamp is replayed so the missing alert can still be created. The cursor advances only after all required persistence succeeds. A later replay of an already-completed timestamp is ignored. Detection write errors and alert/decision persistence errors are retryable, not silently acknowledged.
+
+
 ## 8. Saving, hot reload and restart boundaries
 
 The dashboard editor reads the current config and submits the revision it loaded. The API validates the complete merged document, rejects stale revisions (HTTP 409), writes a backup and atomically replaces config/core.json. The API parses and hashes the same open-file snapshot, so the revision shown by the page identifies the exact document that was validated. The API also resolves the expected Ops/HARD/DRIFT/Multi-window values by instantiating the same Core engine classes; the page compares each expected snapshot with the live Worker snapshot separately. The aggregate “all engines applied” badge is green only when the Core heartbeat/revision and every reported engine snapshot agree.
