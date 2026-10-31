@@ -26,7 +26,7 @@ def _save_detection(detections: DetectionStore, record: dict[str, Any]) -> None:
     detail = record.get("detail")
     if not isinstance(detail, dict):
         detail = {}
-    detail["pipeline_completion_version"] = 3
+    detail["pipeline_completion_version"] = 4
     detail["pipeline_completed"] = True
     record["detail"] = detail
     try:
@@ -126,6 +126,13 @@ def process_point(
                 if isinstance(state_snapshot, dict):
                     state.clear()
                     state.update(state_snapshot)
+                window_snapshot = (
+                    stored_detail.get("multi_window_state_after")
+                    if isinstance(stored_detail, dict) else None
+                )
+                restore_window = getattr(multi_window, "restore_series_state", None)
+                if isinstance(window_snapshot, dict) and callable(restore_window):
+                    restore_window(series_id, window_snapshot)
                 return {
                     "label": "STALE_SAMPLE",
                     "severity": "none",
@@ -147,6 +154,10 @@ def process_point(
         state_after = dict(state)
         state_after["last_timestamp_ms"] = ts
         detail["baseline_state_after"] = state_after
+        export_window = getattr(multi_window, "export_series_state", None)
+        detail["multi_window_state_after"] = (
+            export_window(series_id) if callable(export_window) else None
+        )
         _save_detection(detections,
             {
                 "bus_id": point.get("id"),
@@ -182,6 +193,10 @@ def process_point(
         state_after = dict(state)
         state_after["last_timestamp_ms"] = ts
         detail["baseline_state_after"] = state_after
+        export_window = getattr(multi_window, "export_series_state", None)
+        detail["multi_window_state_after"] = (
+            export_window(series_id) if callable(export_window) else None
+        )
         _save_detection(
             detections,
             {
@@ -659,6 +674,10 @@ def process_point(
     state_after = dict(state)
     state_after["last_timestamp_ms"] = ts
     detection_detail["baseline_state_after"] = state_after
+    export_window = getattr(multi_window, "export_series_state", None)
+    detection_detail["multi_window_state_after"] = (
+        export_window(series_id) if callable(export_window) else None
+    )
     detection_record["detail"] = detection_detail
     _save_detection(detections, detection_record)
     state.clear()
