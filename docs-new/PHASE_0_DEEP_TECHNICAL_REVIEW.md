@@ -67,6 +67,8 @@ The Core slot calculation maps :01:00 and :01:10 to the same slot. It also maps 
 
 Repository comments and config describe :01:10/:03:10. The project conversation/history also contains an operational expectation of :01/:03 with seconds zero. Do not resolve this conflict by choosing either prose statement. Required evidence is a raw export of source timestamps, before any snap/transform, with timezone and precision retained.
 
+**Update:** The owner has since confirmed the production labels are `:01:00, :03:00, :05:00, ...` (see `PHASE_0_FINDINGS_AND_GAPS.md` §6 and F-025). The raw export remains the operational verification step for the final contract, but the 70-second assumption is no longer an open question.
+
 **Proposed TimeGrid contract fields:** `timezone`, `interval_ms`, `anchor_kind`, `phase_ms`, `snap_tolerance_ms`, `off_grid_policy`, `weekday_origin`, `slot_index_formula_version`, `tzdata_version`. The Core must either reject/offline-mark points outside tolerance or preserve them without assigning them to a Baseline slot.
 
 ## C. Core evaluation and acknowledgement
@@ -199,7 +201,7 @@ Historical helper searches flat filenames under root directories; Creator uses p
 
 ## H. Phase 0 close decision
 
-Phase 0 remains **OPEN**. The static review now has substantially deeper evidence, but runtime facts are still missing:
+The architecture review is **closed** (see `PHASE_0_ARCHITECTURE_CONTRACTS_TO_FREEZE.md` §10). The following runtime evidence items remain **open** and gate any change to time phase, readiness, Baseline files or queue retention:
 - raw Grafana timestamp export with seconds and timezone;
 - read-only inventory of actual Baseline files and their report metadata;
 - read-only DB schema/count/lag inspection on the operational copy;

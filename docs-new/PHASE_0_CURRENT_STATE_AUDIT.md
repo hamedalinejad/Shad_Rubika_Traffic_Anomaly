@@ -197,4 +197,4 @@ CSV، Parquet و Report به‌صورت فایل‌های جداگانه جای�
 - `PHASE_0_CONFIG_AND_DATABASE_MAP.md`
 - `PHASE_0_DATA_FLOW.md`
 
-Phase 0 از نظر کشف معماری و تثبیت قراردادها بسته است. Phase 1 باید Scope را مطابق این سند پاک‌سازی کند؛ Phase 2 نیازمندی‌های دقیق اصلاح Core، Baseline و Dashboard را اجراپذیر می‌کند.
+Phase 0 از نظر کشف معماری و تثبیت قراردادها بسته است؛ اثبات‌های عملیاتی (خروجی خام Grafana، بازرسی read-only از SQLite و Baselineهای واقعی) هنوز باز است. Phase 1 باید Scope را مطابق این سند پاک‌سازی کند؛ Phase 2 نیازمندی‌های دقیق اصلاح Core، Baseline و Dashboard را اجراپذیر می‌کند.

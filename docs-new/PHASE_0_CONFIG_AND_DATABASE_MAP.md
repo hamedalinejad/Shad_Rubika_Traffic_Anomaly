@@ -10,7 +10,7 @@
 | `config/baseline_creator.json` | Automatic creator range/window/gap fill overrides | Separate creator-only controls |
 | `config/detection.json` | Legacy/standalone detection thresholds | Must clarify whether still used in active production path |
 | `history_collector/config.json` | History range, query file selection, series catalog, output directory | Duplicates series/query metadata |
-| `config/queries/*.json` | Grafana datasource and SQL/query definitions | 40 query files; no canonical registry linkage enforced globally |
+| `config/queries/*.json` | Grafana datasource and SQL/query definitions | 43 query files; no canonical registry linkage enforced globally |
 | `config/secrets.example.json` | Example credential structure | Do not store actual credentials in Git |
 
 ## 2. Registry reconciliation — verified snapshot
@@ -45,6 +45,8 @@ All 28 enabled Collector series IDs are present in History Collector catalog, Co
 - `core.features` ignores seconds when calculating slot index.
 
 The exact source timestamp phase must be verified against raw Grafana output and the existing historical archive before any change.
+
+Note: `config/collector.json:time_grid.note` still documents the old `:01:10` grid. It must be corrected together with `phase_sec` (see Findings F-025).
 
 ## 4. Baseline settings and readiness
 

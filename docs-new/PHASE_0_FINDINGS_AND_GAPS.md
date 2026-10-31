@@ -195,7 +195,7 @@ Explicit typed service context passed to functions. Refactor after behavior test
 The repository has no verified green CI baseline for the current snapshot. A later implementation cannot safely use “CI passed before changes” as its regression reference.
 
 **Required direction**
-Before Phase 2, retrieve logs through GitHub Actions UI or rerun both workflows in an authorized environment and record exact failing step/error. Do not disable workflows or weaken tests to obtain green status.
+Deferred by owner: when CI is picked up, retrieve logs through GitHub Actions UI or rerun both workflows in an authorized environment and record exact failing step/error. Do not disable workflows or weaken tests to obtain green status.
 
 ### F-015 — Broad Baseline exceptions can be acknowledged without a Baseline result
 **P0 · confirmed behavior; intended policy needs decision**
@@ -361,12 +361,12 @@ No ML, prediction, feedback/TP/FP, ACK, ticketing, replay, shadow, regression or
 - [x] Known time-contract conflict documented.
 - [ ] All remaining critical modules reviewed line-by-line.
 - [x] Deep review of queue acknowledgement, retry/quarantine, Baseline publication, readiness and Dashboard parity completed (see PHASE_0_DEEP_TECHNICAL_REVIEW.md).
-- [ ] CI failures root-caused.
+- [ ] CI failures root-caused — deferred by owner; not a Phase 0 gate.
 - [ ] Raw Grafana timestamps inspected from an authorized live/source export.
 - [ ] Production SQLite and Baseline artifact layout inspected read-only.
 - [ ] TimeGrid, storage and Baseline publication contracts approved.
 
-**Phase 0 is not fully closed until the unchecked operational verification items are completed.** This document is the current audit result, not a claim that the implementation is ready to be changed blindly.
+**The architecture review is closed. The unchecked operational items (raw Grafana export, read-only SQLite/Baseline inspection, owner approval of the six contracts) remain open and gate implementation of time, readiness, Baseline and queue changes. CI is excluded by owner decision.** This document is the current audit result, not a claim that the implementation is ready to be changed blindly.
 
 
 ---

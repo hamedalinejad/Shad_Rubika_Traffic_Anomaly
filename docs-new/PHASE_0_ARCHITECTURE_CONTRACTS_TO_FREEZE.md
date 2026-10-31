@@ -172,4 +172,6 @@ Phase 0 is closed for architecture discovery and target-contract definition. The
 - [x] Existing project had previously collected data and been tested operationally, as confirmed by owner; the current task is scope correction and architecture simplification, not a greenfield collector.
 - [x] No production code, config, database, Baseline or test files changed in Phase 0.
 
+Operational evidence items (raw Grafana export, read-only SQLite and Baseline inspection, and owner approval of the six architecture contracts) remain open and are listed in `PHASE_0_FINDINGS_AND_GAPS.md` §5. They gate implementation of time, readiness, Baseline and queue changes.
+
 Before implementation begins, Phase 1 must translate this contract into a migration plan and deterministic tests. In particular, it must update the 70-second assumptions and the collector poll cadence together. Do not change production timestamps, queue data or existing Baseline artifacts in this documentation-only phase.

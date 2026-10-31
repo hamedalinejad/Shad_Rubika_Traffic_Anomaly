@@ -93,11 +93,11 @@
 | مسیر | وضعیت |
 |---|---|
 | `config/collector.json`, `config/core.json`, `config/baseline.json`, `config/baseline_creator.json`, `config/detection.json` | Config-inspected؛ مقایسه کلیدهای Registry و storage انجام شد |
-| `config/queries/*.json` | Inventory؛ 40 فایل query در Tree ثبت شده‌اند؛ اجرای SQL یا اتصال به Grafana انجام نشده |
+| `config/queries/*.json` | Inventory؛ 43 فایل query در Tree ثبت شده‌اند؛ اجرای SQL یا اتصال به Grafana انجام نشده |
 | `Other-Data/*` | Inventory-only؛ snapshotهای بزرگ Grafana و اسکریپت قدیمی خارج از مسیر اصلی بررسی شده‌اند |
 | `tests/*.py` | Inventory-only؛ تست‌ها اجرا نشده‌اند |
 | `launch_all.bat`, `run_*.py/cmd/bat/ps1`, `scripts/*` | launcherهای اصلی در حد dispatch بررسی؛ همه مسیرهای عملیاتی روی Windows اجرا نشده‌اند |
-| `README.md`, `docs/*`, `web-dashboard/README.md`, `DEPLOY.txt` | اسناد موجود به عنوان مرجع تاریخی/عملیاتی ثبت شده‌اند؛ در این مأموریت بازنویسی نشده‌اند |
+| `README.md`, `docs/*`, `web-dashboard/README.md` | اسناد موجود به عنوان مرجع تاریخی/عملیاتی ثبت شده‌اند؛ در این مأموریت بازنویسی نشده‌اند |
 | `logs/app.log` | وجود فایل ثبت شد؛ log فعلی جایگزین مشاهده اجرای زنده نیست |
 | `src/__pycache__/*.pyc` | فایل‌های bytecode tracked؛ آلودگی/نگهداری repository، نه منبع حقیقت |
 
