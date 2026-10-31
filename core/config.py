@@ -493,8 +493,16 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
                             minimum=0,
                             integer=True,
                         )
+                        inherited_block = ops.get(child)
+                        effective_block = (
+                            dict(inherited_block)
+                            if isinstance(inherited_block, dict) else {}
+                        )
+                        effective_block.update(block)
                         validate_ops_rule(
-                            block, f"ops_monitor.series_overrides.{sid}.{child}", child
+                            effective_block,
+                            f"ops_monitor.series_overrides.{sid}.{child}",
+                            child,
                         )
                 validate_number_fields(override, ("expected_lag_seconds",), f"ops_monitor.series_overrides.{sid}", minimum=0)
                 validate_number_fields(override, ("interval_seconds",), f"ops_monitor.series_overrides.{sid}", minimum=30)
