@@ -1017,218 +1017,305 @@ export default function CoreConfigPage() {
         </div>
       )}
 
+
       {!loading && tab === "series" && (
-        <div className="cc-panel cc-series-panel">
+        <div className="cc-panel cc-series-panel cc-series-v3">
           <div className="cc-section-head">
             <div>
-              <h3>Per-series configuration</h3>
+              <h3>Per-series effective configuration</h3>
               <p className="cc-muted">
-                Two independent worlds per series:
-                <strong> Baseline</strong> (vs historical weekday/slot median) and
-                <strong> Ops</strong> (point-to-point change / missing data).
-                Saving writes both into <code>config/core.json</code>; Core hot-reloads on the next poll.
+                Every series has its own Baseline policy. Values shown as inherited come from the global Defaults tab;
+                explicit values under <code>series.[SERIES_ID]</code> take precedence.
               </p>
             </div>
             <input
               className="cc-filter"
-              placeholder="Filter series…"
+              placeholder="Search series ID…"
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
             />
           </div>
 
-          <div className="cc-callout">
-            <strong>Why it felt like Baseline defaults always win</strong>
-            <span>
-              The old Series tab only edited Ops spike %. Baseline thresholds live under
-              <code>series.&lt;ID&gt;.detectors</code>. If a series has explicit high/low %, changing the
-              Baseline tab defaults does nothing for that series — edit the Baseline columns here instead.
-            </span>
+          <div className="cc-precedence-guide">
+            <div><strong>1</strong><span>Built-in fallback</span></div>
+            <div><strong>2</strong><span>Global defaults</span></div>
+            <div><strong>3</strong><span>Per-series override</span></div>
+            <div><strong>4</strong><span>Core loaded revision</span></div>
           </div>
 
-          <h4 className="cc-subhead">Baseline detectors (per series)</h4>
-          <div className="table-wrap">
-            <table className="data-table cc-dense">
-              <thead>
-                <tr>
-                  <th>Series</th>
-                  <th>On</th>
-                  <th>L1 high%</th>
-                  <th>L1 low%</th>
-                  <th>L2 z≥</th>
-                  <th>Min agree</th>
-                  <th>Warn hits</th>
-                  <th>Crit hits</th>
-                  <th>Effective</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {seriesIds.map((sid) => {
-                  const row = (seriesDraft[sid] || {}) as JsonMap;
-                  const det = (row.detectors as JsonMap) || {};
-                  const l1 = (det.l1_pct as JsonMap) || {};
-                  const l2 = (det.l2_robust_z as JsonMap) || {};
-                  const pol = (row.alert_policy as JsonMap) || {};
-                  const effHigh = num(l1.high_pct, defHigh);
-                  const effLow = num(l1.low_pct, defLow);
-                  const effZ = num(l2.z_threshold, defZ);
-                  const hasOverride =
-                    l1.high_pct != null || l1.low_pct != null || l2.z_threshold != null ||
-                    pol.min_methods_agree != null;
-                  return (
-                    <tr key={"bl-" + sid}>
-                      <td><code>{sid}</code></td>
-                      <td>
-                        <input
-                          type="checkbox"
-                          checked={bool(row.enabled, true)}
-                          onChange={(e) => setSeriesEnabled(sid, e.target.checked)}
-                        />
-                      </td>
-                      <td>
-                        <input
-                          type="number"
-                          value={effHigh}
-                          onChange={(e) => updateSeriesDetector(sid, "l1_pct", "high_pct", Number(e.target.value))}
-                        />
-                      </td>
-                      <td>
-                        <input
-                          type="number"
-                          value={effLow}
-                          onChange={(e) => updateSeriesDetector(sid, "l1_pct", "low_pct", Number(e.target.value))}
-                        />
-                      </td>
-                      <td>
-                        <input
-                          type="number"
-                          step="0.1"
-                          value={effZ}
-                          onChange={(e) => updateSeriesDetector(sid, "l2_robust_z", "z_threshold", Number(e.target.value))}
-                        />
-                      </td>
-                      <td>
-                        <input
-                          type="number"
-                          value={num(pol.min_methods_agree, minAgree)}
-                          onChange={(e) => updateSeriesPolicy(sid, "min_methods_agree", Number(e.target.value))}
-                        />
-                      </td>
-                      <td>
-                        <input
-                          type="number"
-                          value={num(pol.warn_after_hits, 1)}
-                          onChange={(e) => updateSeriesPolicy(sid, "warn_after_hits", Number(e.target.value))}
-                        />
-                      </td>
-                      <td>
-                        <input
-                          type="number"
-                          value={num(pol.critical_after_hits, 2)}
-                          onChange={(e) => updateSeriesPolicy(sid, "critical_after_hits", Number(e.target.value))}
-                        />
-                      </td>
-                      <td className="muted">
-                        {hasOverride ? (
-                          <span className="cc-tag override">override</span>
-                        ) : (
-                          <span className="cc-tag inherit">inherit</span>
-                        )}
-                        <div className="cc-eff">{effHigh}% / {effLow}% / z{effZ}</div>
-                      </td>
-                      <td>
-                        <button
-                          type="button"
-                          className="cc-btn ghost tiny"
-                          title="Remove explicit baseline thresholds so global defaults apply"
-                          onClick={() => inheritSeriesFromDefaults(sid)}
-                        >
-                          Use defaults
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          {!blDetectEnabled && (
+            <div className="cc-inline-warning">
+              Baseline detection master is OFF. All per-series Baseline settings are saved but no Baseline detector is executed.
+              Enable it in the Baseline defaults tab to activate the per-series policies.
+            </div>
+          )}
 
-          <h4 className="cc-subhead">Ops overrides (point-to-point, per series)</h4>
-          <p className="cc-muted">Empty cells inherit the global Ops thresholds from the Ops tab.</p>
-          <div className="table-wrap">
-            <table className="data-table cc-dense">
-              <thead>
-                <tr>
-                  <th>Series</th>
-                  <th>Ops high%</th>
-                  <th>Ops low%</th>
-                  <th>Ops crit%</th>
-                  <th>Warn hits</th>
-                  <th>Crit hits</th>
-                  <th>Source</th>
-                </tr>
-              </thead>
-              <tbody>
-                {seriesIds.map((sid) => {
-                  const row = overridesDraft[sid] || {};
-                  const opc = (row.point_change as JsonMap) || {};
-                  const inherited =
-                    opc.high_pct == null && opc.low_pct == null && opc.critical_pct == null;
-                  return (
-                    <tr key={"ops-" + sid}>
-                      <td><code>{sid}</code></td>
-                      <td>
-                        <input
-                          type="number"
-                          value={num(opc.high_pct, pcHigh)}
-                          onChange={(e) => updateOverridePct(sid, "high_pct", Number(e.target.value))}
-                        />
-                      </td>
-                      <td>
-                        <input
-                          type="number"
-                          value={num(opc.low_pct, pcLow)}
-                          onChange={(e) => updateOverridePct(sid, "low_pct", Number(e.target.value))}
-                        />
-                      </td>
-                      <td>
-                        <input
-                          type="number"
-                          value={num(opc.critical_pct, pcCrit)}
-                          onChange={(e) => updateOverridePct(sid, "critical_pct", Number(e.target.value))}
-                        />
-                      </td>
-                      <td>
-                        <input
-                          type="number"
-                          value={num(opc.warn_after_hits, pcWarnHits)}
-                          onChange={(e) => updateOverridePct(sid, "warn_after_hits", Number(e.target.value))}
-                        />
-                      </td>
-                      <td>
-                        <input
-                          type="number"
-                          value={num(opc.critical_after_hits, pcCritHits)}
-                          onChange={(e) => updateOverridePct(sid, "critical_after_hits", Number(e.target.value))}
-                        />
-                      </td>
-                      <td className="muted">
-                        {inherited ? (
-                          <span className="cc-tag inherit">global ops</span>
-                        ) : (
-                          <span className="cc-tag override">override</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+          <div className="cc-series-cards">
+            {seriesIds.map((sid) => {
+              const row = (seriesDraft[sid] || {}) as JsonMap;
+              const explicitDetectors = (row.detectors as JsonMap) || {};
+              const explicitPolicy = (row.alert_policy as JsonMap) || {};
+              const globalDetectors = (defaultsDraft.detectors as JsonMap) || {};
+              const globalPolicy = (defaultsDraft.alert_policy as JsonMap) || {};
+              const effectiveDetectors = mergeJsonMaps(globalDetectors, explicitDetectors);
+              const effectivePolicy = mergeJsonMaps(globalPolicy, explicitPolicy);
+              const l1 = (effectiveDetectors.l1_pct as JsonMap) || {};
+              const l2 = (effectiveDetectors.l2_robust_z as JsonMap) || {};
+              const l3 = (effectiveDetectors.l3_quantile as JsonMap) || {};
+              const l4 = (effectiveDetectors.l4_iqr as JsonMap) || {};
+              const severities = (effectivePolicy.severities as JsonMap) || {};
+              const hasBaselineOverride =
+                Object.keys(explicitDetectors).length > 0 ||
+                Object.keys(explicitPolicy).length > 0 ||
+                Boolean(legacySeriesDraft[sid] && Object.keys(legacySeriesDraft[sid]).length);
+              const isSeriesEnabled = bool(row.enabled, true);
+              const policyEnabled = bool(effectivePolicy.enabled, true);
+              const effectiveEnabled = blDetectEnabled && isSeriesEnabled && policyEnabled;
+
+              const applied = data?.effective_series?.[sid];
+              const savedConfig = (applied?.config || {}) as JsonMap;
+              const savedDetectors = (savedConfig.detectors || {}) as JsonMap;
+              const savedL1 = (savedDetectors.l1_pct || {}) as JsonMap;
+              const savedL2 = (savedDetectors.l2_robust_z || {}) as JsonMap;
+              const coreConfig = (applied?.core_effective?.config || {}) as JsonMap;
+              const coreDetectors = (coreConfig.detectors || {}) as JsonMap;
+              const coreL1 = (coreDetectors.l1_pct || {}) as JsonMap;
+              const coreL2 = (coreDetectors.l2_robust_z || {}) as JsonMap;
+              const sourceMap = (applied?.sources || {}) as JsonMap;
+              const sourceDetectors = (sourceMap.detectors || {}) as JsonMap;
+              const sourceL1 = (sourceDetectors.l1_pct || {}) as JsonMap;
+              const sourceL2 = (sourceDetectors.l2_robust_z || {}) as JsonMap;
+              const runtimeLabel = applied?.matches_core === true ? "APPLIED IN CORE"
+                : applied?.matches_core === false ? "PENDING / DIFFERENT"
+                  : "CORE NOT REPORTED";
+              const runtimeClass = applied?.matches_core === true ? "is-good"
+                : applied?.matches_core === false ? "is-pending" : "is-unknown";
+
+              const ops = overridesDraft[sid] || {};
+              const opsPoint = (ops.point_change as JsonMap) || {};
+              const hard = hardOverridesDraft[sid] || {};
+              const hardZero = (hard.zero as JsonMap) || {};
+              const hardClip = (hard.clip as JsonMap) || {};
+              const drift = driftOverridesDraft[sid] || {};
+              const mw = mwOverridesDraft[sid] || {};
+
+              return (
+                <details className="cc-series-card" key={sid}>
+                  <summary className="cc-series-summary">
+                    <div className="cc-series-identity">
+                      <strong>{sid}</strong>
+                      <small>{data?.baseline?.panel_map?.[sid] || "No mapped Baseline folder"}</small>
+                    </div>
+                    <div className="cc-series-summary-values">
+                      <span className={effectiveEnabled ? "cc-status-chip is-good" : "cc-status-chip is-muted"}>
+                        {effectiveEnabled ? "BASELINE ENABLED" : !blDetectEnabled ? "GLOBAL OFF" : !isSeriesEnabled ? "SERIES OFF" : "POLICY OFF"}
+                      </span>
+                      <span className={`cc-status-chip ${runtimeClass}`}>{runtimeLabel}</span>
+                      <span className={hasBaselineOverride ? "cc-source-chip is-override" : "cc-source-chip is-inherit"}>
+                        {hasBaselineOverride ? "Custom Baseline values" : "Inherits global Baseline"}
+                      </span>
+                      <span className="cc-series-effective-preview">
+                        L1 +{num(l1.high_pct, defHigh)}% / {num(l1.low_pct, defLow)}% · Z {num(l2.z_threshold, defZ)}
+                      </span>
+                    </div>
+                    <span className="cc-expand-label">Edit series <ChevronDown size={15} /></span>
+                  </summary>
+
+                  <div className="cc-series-card-body">
+                    <div className="cc-series-toolbar">
+                      <label className="cc-toggle-card">
+                        <span><strong>Series enabled</strong><small>Disabling this series excludes it from Baseline evaluation.</small></span>
+                        <input type="checkbox" checked={isSeriesEnabled} onChange={(e) => setSeriesEnabled(sid, e.target.checked)} />
+                      </label>
+                      <button type="button" className="cc-btn ghost tiny" onClick={() => inheritSeriesFromDefaults(sid)}>
+                        Use all global Baseline defaults
+                      </button>
+                    </div>
+
+                    <div className="cc-effective-comparison">
+                      <div>
+                        <span>SAVED EFFECTIVE VALUES</span>
+                        <strong>
+                          {savedConfig.enabled === false ? "Disabled"
+                            : savedConfig.series_id ? `L1 +${num(savedL1.high_pct, defHigh)}% / ${num(savedL1.low_pct, defLow)}% · Z ${num(savedL2.z_threshold, defZ)}`
+                              : "No saved Baseline policy"}
+                        </strong>
+                        <small>Calculated from the current core.json on disk.</small>
+                      </div>
+                      <div>
+                        <span>VALUES ACTUALLY LOADED IN CORE</span>
+                        <strong>
+                          {coreConfig.series_id
+                            ? `L1 +${num(coreL1.high_pct, defHigh)}% / ${num(coreL1.low_pct, defLow)}% · Z ${num(coreL2.z_threshold, defZ)}`
+                            : "Awaiting Core runtime report"}
+                        </strong>
+                        <small>{applied?.core_effective?.enabled === true ? "Baseline execution gate is ON" : applied?.core_effective ? "Baseline execution gate is OFF" : "Core has not published effective settings yet"}</small>
+                      </div>
+                    </div>
+
+                    <section className="cc-series-section">
+                      <header><span>BASELINE DETECTORS</span><small>Blanking a value removes the override and restores inheritance.</small></header>
+                      <div className="cc-series-detector-grid">
+                        <article className="cc-series-engine">
+                          <div className="cc-series-engine-title">
+                            <strong>L1 · Percentage deviation</strong>
+                            <label><input type="checkbox" checked={bool(l1.enabled, true)} onChange={(e) => updateSeriesDetector(sid, "l1_pct", "enabled", e.target.checked)} /> On</label>
+                          </div>
+                          <div className="cc-field-grid">
+                            <label><span>High %</span><input type="number" value={String(num(l1.high_pct, defHigh))}
+                              onChange={(e) => updateSeriesDetector(sid, "l1_pct", "high_pct", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                            <label><span>Low %</span><input type="number" value={String(num(l1.low_pct, defLow))}
+                              onChange={(e) => updateSeriesDetector(sid, "l1_pct", "low_pct", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                          </div>
+                          <small>Source: high {String(sourceL1.high_pct || "global/default")} · low {String(sourceL1.low_pct || "global/default")}</small>
+                        </article>
+
+                        <article className="cc-series-engine">
+                          <div className="cc-series-engine-title">
+                            <strong>L2 · Robust Z-score</strong>
+                            <label><input type="checkbox" checked={bool(l2.enabled, true)} onChange={(e) => updateSeriesDetector(sid, "l2_robust_z", "enabled", e.target.checked)} /> On</label>
+                          </div>
+                          <div className="cc-field-grid">
+                            <label><span>Z threshold</span><input type="number" step="0.1" value={String(num(l2.z_threshold, defZ))}
+                              onChange={(e) => updateSeriesDetector(sid, "l2_robust_z", "z_threshold", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                            <label><span>MAD scale</span><input type="number" step="0.01" value={String(num(l2.mad_scale, 1.4826))}
+                              onChange={(e) => updateSeriesDetector(sid, "l2_robust_z", "mad_scale", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                          </div>
+                          <small>Source: Z {String(sourceL2.z_threshold || "global/default")}</small>
+                        </article>
+
+                        <article className="cc-series-engine">
+                          <div className="cc-series-engine-title">
+                            <strong>L3 · Quantile bounds</strong>
+                            <label><input type="checkbox" checked={bool(l3.enabled, true)} onChange={(e) => updateSeriesDetector(sid, "l3_quantile", "enabled", e.target.checked)} /> On</label>
+                          </div>
+                          <div className="cc-field-grid">
+                            <label><span>Lower field</span><select value={str(l3.low_field, "p10")} onChange={(e) => updateSeriesDetector(sid, "l3_quantile", "low_field", e.target.value)}>
+                              {["min", "p10", "p25", "median"].map((v) => <option key={v} value={v}>{v}</option>)}
+                            </select></label>
+                            <label><span>Upper field</span><select value={str(l3.high_field, "p90")} onChange={(e) => updateSeriesDetector(sid, "l3_quantile", "high_field", e.target.value)}>
+                              {["median", "p75", "p90", "max"].map((v) => <option key={v} value={v}>{v}</option>)}
+                            </select></label>
+                          </div>
+                        </article>
+
+                        <article className="cc-series-engine">
+                          <div className="cc-series-engine-title">
+                            <strong>L4 · IQR fence</strong>
+                            <label><input type="checkbox" checked={bool(l4.enabled, false)} onChange={(e) => updateSeriesDetector(sid, "l4_iqr", "enabled", e.target.checked)} /> On</label>
+                          </div>
+                          <label><span>IQR multiplier (k)</span><input type="number" step="0.1" min="0.1" value={String(num(l4.k, 1.5))}
+                            onChange={(e) => updateSeriesDetector(sid, "l4_iqr", "k", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        </article>
+                      </div>
+                    </section>
+
+                    <section className="cc-series-section">
+                      <header><span>BASELINE ALERT POLICY</span><small>These values control agreement, escalation and recovery for this series.</small></header>
+                      <div className="cc-field-grid cc-policy-grid">
+                        <label className="cc-toggle-row"><span>Policy enabled</span><input type="checkbox" checked={bool(effectivePolicy.enabled, true)}
+                          onChange={(e) => updateSeriesPolicy(sid, "enabled", e.target.checked)} /></label>
+                        <label><span>Minimum methods agreeing</span><input type="number" min="1" value={String(num(effectivePolicy.min_methods_agree, minAgree))}
+                          onChange={(e) => updateSeriesPolicy(sid, "min_methods_agree", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>Cooldown slots</span><input type="number" min="0" value={String(num(effectivePolicy.cooldown_slots, 0))}
+                          onChange={(e) => updateSeriesPolicy(sid, "cooldown_slots", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>Warn after hits</span><input type="number" min="1" value={String(num(effectivePolicy.warn_after_hits, 1))}
+                          onChange={(e) => updateSeriesPolicy(sid, "warn_after_hits", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>Critical after hits</span><input type="number" min="1" value={String(num(effectivePolicy.critical_after_hits, 2))}
+                          onChange={(e) => updateSeriesPolicy(sid, "critical_after_hits", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>Resolve after OK hits</span><input type="number" min="1" value={String(num(effectivePolicy.resolve_after_ok_hits, 2))}
+                          onChange={(e) => updateSeriesPolicy(sid, "resolve_after_ok_hits", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>Critical when</span><select value={str(severities.critical_when, "all_agree")}
+                          onChange={(e) => updateSeriesPolicy(sid, "severities.critical_when", e.target.value)}>
+                          <option value="all_agree">All methods agree</option><option value="min_agree">Minimum methods agree</option>
+                        </select></label>
+                        <label><span>Warning when</span><select value={str(severities.warning_when, "min_agree")}
+                          onChange={(e) => updateSeriesPolicy(sid, "severities.warning_when", e.target.value)}>
+                          <option value="min_agree">Minimum methods agree</option><option value="any_agree">Any method agrees</option>
+                        </select></label>
+                      </div>
+                    </section>
+
+                    <section className="cc-series-section">
+                      <header><span>OPS OVERRIDE</span><small>Operational spike detection is independent of the historical Baseline engine.</small></header>
+                      <div className="cc-field-grid">
+                        <label><span>Ops high %</span><input type="number" value={String(num(opsPoint.high_pct, pcHigh))}
+                          onChange={(e) => updateOverridePct(sid, "high_pct", Number(e.target.value))} /></label>
+                        <label><span>Ops low %</span><input type="number" value={String(num(opsPoint.low_pct, pcLow))}
+                          onChange={(e) => updateOverridePct(sid, "low_pct", Number(e.target.value))} /></label>
+                        <label><span>Ops critical %</span><input type="number" value={String(num(opsPoint.critical_pct, pcCrit))}
+                          onChange={(e) => updateOverridePct(sid, "critical_pct", Number(e.target.value))} /></label>
+                        <label><span>Warn hits</span><input type="number" value={String(num(opsPoint.warn_after_hits, pcWarnHits))}
+                          onChange={(e) => updateOverridePct(sid, "warn_after_hits", Number(e.target.value))} /></label>
+                        <label><span>Critical hits</span><input type="number" value={String(num(opsPoint.critical_after_hits, pcCritHits))}
+                          onChange={(e) => updateOverridePct(sid, "critical_after_hits", Number(e.target.value))} /></label>
+                        <button type="button" className="cc-btn ghost tiny" onClick={() => clearOpsOverride(sid)}>Clear Ops override</button>
+                      </div>
+                    </section>
+
+                    <section className="cc-series-section">
+                      <header><span>HARD RULES OVERRIDE</span><small>ZERO and CLIP parameters are read by the HardRulesEngine for this series.</small></header>
+                      <div className="cc-field-grid">
+                        <label className="cc-toggle-row"><span>ZERO enabled</span><input type="checkbox" checked={bool(hardZero.enabled, hardZeroEnabled)}
+                          onChange={(e) => updateHardOverride(sid, "zero", "enabled", e.target.checked)} /></label>
+                        <label><span>ZERO relative to median</span><input type="number" step="0.001" value={String(num(hardZero.relative_to_median, hardZeroRel))}
+                          onChange={(e) => updateHardOverride(sid, "zero", "relative_to_median", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>ZERO absolute epsilon</span><input type="number" step="0.1" value={String(num(hardZero.abs_epsilon, 1))}
+                          onChange={(e) => updateHardOverride(sid, "zero", "abs_epsilon", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label className="cc-toggle-row"><span>CLIP enabled</span><input type="checkbox" checked={bool(hardClip.enabled, hardClipEnabled)}
+                          onChange={(e) => updateHardOverride(sid, "clip", "enabled", e.target.checked)} /></label>
+                        <label><span>CLIP multiplier</span><input type="number" step="0.1" value={String(num(hardClip.max_multiplier, hardClipMult))}
+                          onChange={(e) => updateHardOverride(sid, "clip", "max_multiplier", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <button type="button" className="cc-btn ghost tiny" onClick={() => setHardOverridesDraft((prev) => { const next = { ...prev }; delete next[sid]; return next; })}>Clear Hard override</button>
+                      </div>
+                    </section>
+
+                    <section className="cc-series-section">
+                      <header><span>DRIFT OVERRIDE</span><small>EWMA/CUSUM slow-shift detection parameters for this series.</small></header>
+                      <div className="cc-field-grid">
+                        <label className="cc-toggle-row"><span>Drift enabled</span><input type="checkbox" checked={bool(drift.enabled, driftEnabled)}
+                          onChange={(e) => updateDriftOverride(sid, "enabled", e.target.checked)} /></label>
+                        <label><span>Method</span><select value={str(drift.method, driftMethod)} onChange={(e) => updateDriftOverride(sid, "method", e.target.value)}>
+                          <option value="ewma">EWMA</option><option value="cusum">CUSUM</option><option value="both">Both</option>
+                        </select></label>
+                        <label><span>Alpha</span><input type="number" step="0.05" value={String(num(drift.alpha, driftAlpha))}
+                          onChange={(e) => updateDriftOverride(sid, "alpha", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>Z threshold</span><input type="number" step="0.1" value={String(num(drift.z_threshold, driftZ))}
+                          onChange={(e) => updateDriftOverride(sid, "z_threshold", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>CUSUM k</span><input type="number" step="0.1" value={String(num(drift.cusum_k, 0.5))}
+                          onChange={(e) => updateDriftOverride(sid, "cusum_k", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>CUSUM h</span><input type="number" step="0.1" value={String(num(drift.cusum_h, 5))}
+                          onChange={(e) => updateDriftOverride(sid, "cusum_h", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>Warn hits</span><input type="number" value={String(num(drift.warn_after_hits, driftWarnHits))}
+                          onChange={(e) => updateDriftOverride(sid, "warn_after_hits", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>Critical hits</span><input type="number" value={String(num(drift.critical_after_hits, driftCritHits))}
+                          onChange={(e) => updateDriftOverride(sid, "critical_after_hits", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <button type="button" className="cc-btn ghost tiny" onClick={() => setDriftOverridesDraft((prev) => { const next = { ...prev }; delete next[sid]; return next; })}>Clear Drift override</button>
+                      </div>
+                    </section>
+
+                    <section className="cc-series-section">
+                      <header><span>MULTI-WINDOW OVERRIDE</span><small>Overrides the confirmation window applied before critical escalation.</small></header>
+                      <div className="cc-field-grid">
+                        <label><span>Short slots</span><input type="number" min="1" value={String(num(mw.short_slots, mwShort))}
+                          onChange={(e) => updateMultiWindowOverride(sid, "short_slots", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>Long slots</span><input type="number" min="1" value={String(num(mw.long_slots, mwLong))}
+                          onChange={(e) => updateMultiWindowOverride(sid, "long_slots", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>Minimum short breaches</span><input type="number" min="1" value={String(num(mw.min_short_breaches, mwMinShort))}
+                          onChange={(e) => updateMultiWindowOverride(sid, "min_short_breaches", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>Minimum long breaches</span><input type="number" min="1" value={String(num(mw.min_long_breaches, mwMinLong))}
+                          onChange={(e) => updateMultiWindowOverride(sid, "min_long_breaches", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <button type="button" className="cc-btn ghost tiny" onClick={() => setMwOverridesDraft((prev) => { const next = { ...prev }; delete next[sid]; return next; })}>Clear Multi-window override</button>
+                      </div>
+                    </section>
+                  </div>
+                </details>
+              );
+            })}
+            {seriesIds.length === 0 && <div className="cc-empty">No series match this search.</div>}
           </div>
         </div>
       )}
-
       {!loading && tab === "advanced" && (
         <div className="cc-panel">
           <h3>Hard rules</h3>
