@@ -7,6 +7,9 @@ from __future__ import annotations
 
 from typing import Any
 import threading
+import json
+from datetime import datetime, timezone
+from pathlib import Path
 
 _CONFIG_SAVE_LOCK = threading.RLock()
 
@@ -392,6 +395,82 @@ def _read_core_config_api_locked() -> dict:
     series = cfg.get("series") if isinstance(cfg.get("series"), dict) else {}
     baseline = cfg.get("baseline") if isinstance(cfg.get("baseline"), dict) else {}
     series_overrides = ops.get("series_overrides") if isinstance(ops.get("series_overrides"), dict) else {}
+
+    # Read the Core worker's own heartbeat. The saved file revision alone
+    # cannot prove that the running detector has hot-reloaded the new values.
+    baseline_cfg = cfg.get("baseline") if isinstance(cfg.get("baseline"), dict) else {}
+    configured_runtime_path = str(
+        baseline_cfg.get("runtime_status_path") or "data/reports/core/baseline_runtime_status.json"
+    )
+    runtime_path = Path(configured_runtime_path)
+    if not runtime_path.is_absolute():
+        runtime_path = (PROJECT_ROOT / runtime_path).resolve()
+    runtime_manifest: dict[str, Any] = {}
+    if runtime_path.is_file():
+        try:
+            candidate = json.loads(runtime_path.read_text(encoding="utf-8"))
+            if isinstance(candidate, dict):
+                runtime_manifest = candidate
+        except (OSError, json.JSONDecodeError):
+            runtime_manifest = {}
+
+    runtime_age_seconds = None
+    try:
+        updated = str(runtime_manifest.get("updated_at_utc") or "")
+        if updated:
+            updated_dt = datetime.fromisoformat(updated.replace("Z", "+00:00"))
+            if updated_dt.tzinfo is None:
+                updated_dt = updated_dt.replace(tzinfo=timezone.utc)
+            runtime_age_seconds = max(0.0, (datetime.now(timezone.utc) - updated_dt).total_seconds())
+    except (TypeError, ValueError, OverflowError):
+        runtime_age_seconds = None
+    stale_after_seconds = max(180.0, float((cfg.get("worker") or {}).get("poll_seconds", 30) or 30) * 4)
+    runtime_is_fresh = runtime_age_seconds is not None and runtime_age_seconds <= stale_after_seconds
+    loaded_revision = runtime_manifest.get("config_revision")
+    if not runtime_manifest:
+        config_runtime_state = "not_reported"
+    elif not runtime_is_fresh:
+        config_runtime_state = "stale"
+    elif not loaded_revision:
+        config_runtime_state = "revision_unavailable"
+    elif loaded_revision != config_revision:
+        config_runtime_state = "out_of_sync"
+    else:
+        config_runtime_state = "synced"
+
+    legacy_series = (
+        (cfg.get("baseline_detect") or {}).get("series")
+        if isinstance(cfg.get("baseline_detect"), dict) else {}
+    )
+    panel_map = baseline_cfg.get("panel_map") if isinstance(baseline_cfg.get("panel_map"), dict) else {}
+    effective_ids = sorted(
+        set(series.keys())
+        | set(series_overrides.keys())
+        | set((legacy_series or {}).keys())
+        | set(panel_map.keys())
+    )
+    from core.config import effective_series_config
+    disk_effective = {
+        sid: effective_series_config(cfg, sid)
+        for sid in effective_ids
+    }
+    runtime_effective = (
+        runtime_manifest.get("effective_series")
+        if isinstance(runtime_manifest.get("effective_series"), dict) else {}
+    )
+    effective_series = {
+        sid: {
+            **disk_effective[sid],
+            "core_effective": runtime_effective.get(sid),
+            "runtime_state": config_runtime_state,
+            "matches_core": (
+                runtime_effective.get(sid) == disk_effective[sid]
+                if isinstance(runtime_effective.get(sid), dict) else None
+            ),
+        }
+        for sid in effective_ids
+    }
+
     def _sec(name: str) -> dict:
         v = cfg.get(name)
         return v if isinstance(v, dict) else {}
@@ -433,6 +512,21 @@ def _read_core_config_api_locked() -> dict:
         "regression": _sec("regression"),
         "notify": _sec("notify"),
         "maintenance": _sec("maintenance"),
+        "config_runtime": {
+            "state": config_runtime_state,
+            "runtime_status_path": str(runtime_path.relative_to(PROJECT_ROOT)) if runtime_path.is_relative_to(PROJECT_ROOT) else str(runtime_path),
+            "core_pid": runtime_manifest.get("pid"),
+            "phase": runtime_manifest.get("phase"),
+            "worker_started_at_utc": runtime_manifest.get("worker_started_at_utc"),
+            "config_loaded_at_utc": runtime_manifest.get("config_loaded_at_utc"),
+            "last_heartbeat_utc": runtime_manifest.get("updated_at_utc"),
+            "age_seconds": round(runtime_age_seconds, 1) if runtime_age_seconds is not None else None,
+            "stale_after_seconds": stale_after_seconds,
+            "disk_revision": config_revision,
+            "core_loaded_revision": loaded_revision,
+            "revision_matches": loaded_revision == config_revision if loaded_revision else None,
+        },
+        "effective_series": effective_series,
         "document": cfg,
         "config_revision": config_revision,
         "generated_at_utc": utc_now(),
