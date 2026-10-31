@@ -20,20 +20,26 @@ def _hit_payload(hit: DetectionHit) -> dict[str, Any]:
 def evaluate_policy(hits: list[DetectionHit], policy: dict[str, Any]) -> dict[str, Any]:
     """Require same-direction consensus; skipped methods never vote NORMAL.
 
-    The severity field is the initial alert level (WARNING). Critical eligibility
-    is separate and must still pass consecutive-hit hysteresis and MultiWindowGate.
+    WARNING consensus and CRITICAL eligibility are separate decisions.
+    Under all_agree, every enabled detector must return a usable vote in the
+    same direction. A SKIP cannot be silently removed from the denominator.
+    Consecutive-hit hysteresis and MultiWindowGate remain additional gates.
     """
     payload = [_hit_payload(hit) for hit in hits]
     if not policy.get("enabled", True):
         return {
             "label": "DISABLED",
+            "decision_reason": "alert_policy_disabled",
             "severity": "none",
             "critical_eligible": False,
+            "critical_blockers": ["alert_policy_disabled"],
             "agree": 0,
+            "configured_methods": len(hits),
             "evaluated_methods": 0,
             "should_alert": False,
             "flags": [],
             "ok_detectors": [],
+            "opposing_detectors": [],
             "skipped_detectors": [h.detector_id for h in hits if h.status == "SKIP"],
             "hits": payload,
         }
@@ -53,47 +59,79 @@ def evaluate_policy(hits: list[DetectionHit], policy: dict[str, Any]) -> dict[st
 
     direction: str | None = None
     directional_hits: list[DetectionHit] = []
+    decision_reason = "no_detector_signal"
     if not hits:
         label = "NO_DETECTORS"
         should_alert = False
+        decision_reason = "no_enabled_detectors"
     elif len(evaluated) < min_agree:
         label = "INSUFFICIENT"
         should_alert = False
+        decision_reason = "usable_detector_votes_below_minimum"
     elif not active:
         label = "NORMAL"
         should_alert = False
+        decision_reason = "all_evaluable_detectors_within_limits"
     else:
         high_count, low_count = len(highs), len(lows)
         if high_count == low_count and high_count > 0:
-            # Opposing votes must never be added together to manufacture consensus.
             label = "INCONCLUSIVE_MIXED"
             should_alert = False
+            decision_reason = "equal_opposing_detector_votes"
         else:
             direction = "HIGH" if high_count > low_count else "LOW"
             directional_hits = highs if direction == "HIGH" else lows
-            directional_agree = len(directional_hits)
-            if directional_agree < warning_required:
+            if len(directional_hits) < warning_required:
                 label = f"INCONCLUSIVE_{direction}"
                 should_alert = False
+                decision_reason = "same_direction_warning_consensus_not_met"
             else:
                 label = f"ANOMALY_{direction}"
                 should_alert = True
+                decision_reason = "same_direction_warning_consensus_met"
 
     agree = len(directional_hits)
     critical_eligible = False
+    critical_blockers: list[str] = []
     if should_alert:
         if critical_when == "min_agree":
             critical_eligible = agree >= min_agree
+            if not critical_eligible:
+                critical_blockers.append(
+                    f"same_direction_votes_below_minimum:{agree}/{min_agree}"
+                )
         else:
-            # All evaluated detectors must agree on the same direction.
-            # SKIP results are not votes and cannot manufacture unanimity.
-            critical_eligible = bool(evaluated) and agree == len(evaluated)
+            # all_agree means every enabled detector (each item in hits)
+            # must be HIGH/LOW in the selected direction. OK, SKIP, opposing,
+            # or invalid/unknown detector states prevent a unanimous decision.
+            critical_eligible = bool(hits) and agree == len(hits) and not skipped
+            if skipped:
+                critical_blockers.extend(f"skipped:{hit.detector_id}" for hit in skipped)
+            if ok_hits:
+                critical_blockers.extend(f"normal_vote:{hit.detector_id}" for hit in ok_hits)
+            if direction is not None:
+                critical_blockers.extend(
+                    f"opposing_vote:{hit.detector_id}:{hit.status}"
+                    for hit in active if hit.status != direction
+                )
+            unknown = [
+                hit for hit in hits
+                if hit.status not in ("HIGH", "LOW", "OK", "SKIP")
+            ]
+            critical_blockers.extend(f"unrecognized_vote:{hit.detector_id}" for hit in unknown)
+            if agree < len(hits) and not critical_blockers:
+                critical_blockers.append(
+                    f"not_all_enabled_detectors_agree:{agree}/{len(hits)}"
+                )
 
     return {
         "label": label,
+        "decision_reason": decision_reason,
         "severity": "warning" if should_alert else "none",
         "critical_eligible": critical_eligible,
+        "critical_blockers": critical_blockers,
         "agree": agree,
+        "configured_methods": len(hits),
         "active_methods": len(active),
         "evaluated_methods": len(evaluated),
         "direction": direction,
