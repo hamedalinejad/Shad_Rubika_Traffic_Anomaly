@@ -545,3 +545,40 @@ def test_hard_zero_respects_explicit_zero_epsilon_and_ratio(tmp_path):
         for action in actions
     )
 
+def test_missing_data_critical_bypasses_sample_confirmation_gate():
+    from core import constants as C
+    from core.rules.multi_window import MultiWindowGate
+
+    gate = MultiWindowGate({
+        "multi_window": {
+            "enabled": True,
+            "short_slots": 2,
+            "long_slots": 6,
+            "min_short_breaches": 2,
+            "min_long_breaches": 3,
+            "apply_to_severity": "critical",
+        }
+    })
+    gate.begin_observation("S", 1_000)
+    gate.record("S", C.DIR_MISSING, True, timestamp_ms=1_000)
+    severity, meta = gate.adjust_severity(
+        "S", C.DIR_MISSING, "critical", timestamp_ms=1_000,
+    )
+    assert severity == "critical"
+    assert meta["applies"] is False
+    assert meta["bypass_reason"] == "age_based_missing_data_rule"
+    assert "S|MISSING" not in gate.export_state()["history"]
+
+
+def test_multiwindow_configuration_rejects_missing_direction():
+    import pytest
+    from core.config import ConfigurationError, validate_core_config
+
+    with pytest.raises(ConfigurationError, match=r"multi_window.apply_to_directions"):
+        validate_core_config({
+            "multi_window": {
+                "enabled": True,
+                "apply_to_directions": ["MISSING"],
+            }
+        })
+
