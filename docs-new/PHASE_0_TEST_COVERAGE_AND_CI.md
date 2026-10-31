@@ -20,6 +20,8 @@
 | `tests/test_shad_rubika_dashboard.py` | Dashboard's local L1-L3 mirror | Tests the duplicate implementation itself; no parity test against Core policy, L4, stateful gates or persisted Evaluation records |
 | `tests/test_dashboard_history_collector.py` | Historical comparison and collector status | No test proving per-panel Creator output is selected instead of stale root-level legacy files |
 | `tests/test_core_config_validation.py` | Config types, ranges, inherited detector and multi-window settings | Does not validate Collector schedule phase against normalizer phase and observed source phase |
+| `tests/test_collector_freshness.py` | Collector freshness and normalization with the 70-second phase | Asserts the incorrect `:01:10` sample contract (see the final TimeGrid correction below); replace in Phase 1 with the `:01:00` contract tests T-001 |
+| `tests/test_parallel_collector.py` | Parallel collector job execution and failure isolation | Uses `phase_sec: 70` fixtures; must follow the corrected grid contract when Phase 1 is implemented |
 | `history_collector/tests/test_unit.py` | Historical query/config unit behavior | Must be reviewed and run with full project test suite |
 
 ## 2. Critical missing tests before implementation
