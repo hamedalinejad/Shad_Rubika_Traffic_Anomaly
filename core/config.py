@@ -608,7 +608,7 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
             raise ConfigurationError("multi_window.min_long_breaches must be <= long_slots")
         directions = multi.get("apply_to_directions")
         allowed_directions = {
-            "SPIKE_UP", "SPIKE_DOWN", "MISSING", "FLATLINE", "HIGH", "LOW",
+            "SPIKE_UP", "SPIKE_DOWN", "FLATLINE", "HIGH", "LOW",
             "MIXED", "HARD_ZERO", "HARD_CLIP", "DRIFT_UP", "DRIFT_DOWN",
         }
         if directions is not None and (
