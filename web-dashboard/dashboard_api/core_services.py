@@ -646,7 +646,7 @@ def _save_core_config_api_locked(payload: dict) -> dict:
         "ops_monitor", "defaults", "series", "baseline_detect", "series_overrides",
         "hard_rules", "drift", "multi_window", "feedback", "feedback_tune",
         "shadow_mode", "shadow_store", "series_profiles", "regression", "notify",
-        "maintenance", "baseline", "worker", "time",
+        "maintenance", "baseline", "worker", "time", "bus", "stores",
     )
     for field in object_fields:
         if field in payload and not isinstance(payload[field], dict):
@@ -724,7 +724,7 @@ def _save_core_config_api_locked(payload: dict) -> dict:
         # System-level controls are first-class config sections, not ignored
         # UI-only values. Keep unrelated keys in each section intact by
         # merging the submitted section over the current document.
-        for key in ("worker", "time"):
+        for key in ("worker", "time", "bus", "stores"):
             if key in payload and isinstance(payload.get(key), dict):
                 section = dict(new_cfg.get(key) or {})
                 section.update(payload[key])
@@ -739,6 +739,20 @@ def _save_core_config_api_locked(payload: dict) -> dict:
         validate_core_config(new_cfg)
     except ConfigurationError as exc:
         raise DashboardError(f"Invalid Core configuration: {exc}") from exc
+
+    # These resources are opened once in CoreWorker.__init__. The hot-reload
+    # path deliberately keeps those handles alive, so changing their locations
+    # or active bus table needs a process restart.
+    restart_paths: list[str] = []
+    for section, keys in {
+        "bus": ("sqlite_path", "table"),
+        "stores": ("detections_sqlite", "alerts_sqlite"),
+    }.items():
+        old_section = current.get(section) if isinstance(current.get(section), dict) else {}
+        new_section = new_cfg.get(section) if isinstance(new_cfg.get(section), dict) else {}
+        for key in keys:
+            if old_section.get(key) != new_section.get(key):
+                restart_paths.append(f"{section}.{key}")
 
     CORE_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
     backup = None
@@ -759,7 +773,14 @@ def _save_core_config_api_locked(payload: dict) -> dict:
         "backup": str(backup.relative_to(PROJECT_ROOT)) if backup else None,
         "config_revision": revision,
         "generated_at_utc": utc_now(),
-        "note_reload": "Core hot-reloads config/core.json on the next poll cycle — no restart required.",
+        "restart_required": bool(restart_paths),
+        "restart_paths": restart_paths,
+        "note_reload": (
+            "Saved. Rule thresholds and Baseline settings hot-reload on the next Core poll cycle. "
+            "Restart Core to apply construction-time resources: " + ", ".join(restart_paths)
+            if restart_paths else
+            "Saved. Core hot-reloads the changed settings on the next poll cycle — no process restart required."
+        ),
     }
 
 def core_store_paths() -> tuple[Path, Path]:
