@@ -47,6 +47,70 @@ class MultiWindowGate:
             "last_timestamp_ms": dict(self._last_timestamp_ms),
         }
 
+    def export_series_state(self, series_id: str) -> dict[str, Any]:
+        """Export only one series' confirmation windows for point-level recovery."""
+        prefix = f"{series_id}|"
+        return {
+            "history_schema_version": 2,
+            "history": {
+                key: list(values)
+                for key, values in self._hist.items()
+                if key.startswith(prefix)
+            },
+            "last_timestamp_ms": {
+                key: value
+                for key, value in self._last_timestamp_ms.items()
+                if key.startswith(prefix)
+            },
+        }
+
+    def restore_series_state(self, series_id: str, payload: dict[str, Any] | None) -> None:
+        """Replace one series' window state from a completed Detection snapshot."""
+        prefix = f"{series_id}|"
+        for key in [key for key in self._hist if key.startswith(prefix)]:
+            self._hist.pop(key, None)
+        for key in [key for key in self._last_timestamp_ms if key.startswith(prefix)]:
+            self._last_timestamp_ms.pop(key, None)
+        if not isinstance(payload, dict):
+            return
+        try:
+            schema_version = int(payload.get("history_schema_version") or 0)
+        except (TypeError, ValueError, OverflowError):
+            return
+        if schema_version != 2:
+            return
+
+        history = payload.get("history")
+        if isinstance(history, dict):
+            long_slots = self._params_for(series_id)["long_slots"]
+            for key, raw in history.items():
+                if (
+                    not isinstance(key, str)
+                    or not key.startswith(prefix)
+                    or not isinstance(raw, list)
+                ):
+                    continue
+                if any(
+                    not isinstance(value, (bool, int))
+                    or value not in (False, True, 0, 1)
+                    for value in raw
+                ):
+                    continue
+                self._hist[key] = deque(
+                    [bool(value) for value in raw[-long_slots:]],
+                    maxlen=long_slots,
+                )
+
+        timestamps = payload.get("last_timestamp_ms")
+        if isinstance(timestamps, dict):
+            for key, value in timestamps.items():
+                if not isinstance(key, str) or not key.startswith(prefix):
+                    continue
+                try:
+                    self._last_timestamp_ms[key] = int(value)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+
     def load_state(self, payload: dict[str, Any] | None) -> None:
         self._hist = defaultdict(lambda: deque(maxlen=self.long_slots))
         self._last_timestamp_ms = {}
