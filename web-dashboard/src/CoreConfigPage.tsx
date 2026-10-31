@@ -1569,7 +1569,7 @@ export default function CoreConfigPage() {
                         <label><span>Apply to severity</span><select value={str(mw.apply_to_severity, mwApplySeverity)} onChange={(e) => updateMultiWindowOverride(sid, "apply_to_severity", e.target.value)}><option value="critical">Critical only</option><option value="warning">Warning and above</option></select></label>
                         <label className="cc-multi-select-label"><span>Directions (empty = all)</span>
                           <select multiple value={Array.isArray(mw.apply_to_directions) ? mw.apply_to_directions.map(String) : []} onChange={(e) => updateMultiWindowOverride(sid, "apply_to_directions", Array.from(e.currentTarget.selectedOptions).map((option) => option.value))}>
-                            {["SPIKE_UP", "SPIKE_DOWN", "MISSING", "FLATLINE", "HARD_ZERO", "HARD_CLIP", "DRIFT_UP", "DRIFT_DOWN"].map((direction) => <option key={direction} value={direction}>{direction}</option>)}
+                            {["SPIKE_UP", "SPIKE_DOWN", "FLATLINE", "HARD_ZERO", "HARD_CLIP", "DRIFT_UP", "DRIFT_DOWN"].map((direction) => <option key={direction} value={direction}>{direction}</option>)}
                           </select>
                         </label>
                         <button type="button" className="cc-btn ghost tiny" onClick={() => setMwOverridesDraft((prev) => { const next = { ...prev }; delete next[sid]; return next; })}>Clear Multi-window override</button>
@@ -1635,7 +1635,7 @@ export default function CoreConfigPage() {
               </div>
               <label className="cc-multi-select-label"><span>Directions (empty = all)</span>
                 <select multiple value={mwApplyDirections} onChange={(e) => setMwApplyDirections(Array.from(e.currentTarget.selectedOptions).map((option) => option.value))}>
-                  {["SPIKE_UP", "SPIKE_DOWN", "MISSING", "FLATLINE", "HARD_ZERO", "HARD_CLIP", "DRIFT_UP", "DRIFT_DOWN"].map((direction) => <option key={direction} value={direction}>{direction}</option>)}
+                  {["SPIKE_UP", "SPIKE_DOWN", "FLATLINE", "HARD_ZERO", "HARD_CLIP", "DRIFT_UP", "DRIFT_DOWN"].map((direction) => <option key={direction} value={direction}>{direction}</option>)}
                 </select>
               </label>
               <p>HARD ZERO and HARD CLIP remain absolute guards and are not demoted by the current Multi-window pipeline.</p>
