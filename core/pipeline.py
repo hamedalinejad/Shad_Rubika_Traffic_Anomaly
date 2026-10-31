@@ -408,6 +408,7 @@ def process_point(
                     title=title,
                     detail=alert_detail,
                 )
+            except Exception as exc:
                 raise BaselinePersistenceError(f"baseline alert persistence failed: {exc}") from exc
 
             # Baseline detections bypass apply_ops_actions; deliver the same
