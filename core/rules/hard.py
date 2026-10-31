@@ -57,6 +57,11 @@ class HardRulesEngine:
             except Exception:
                 ref = None
 
+        # An explicitly non-READY slot is not trusted by absolute detectors.
+        # Missing status remains compatible with older baseline files.
+        if ref is not None and str(ref.get("status") or "READY").upper() != "READY":
+            return []
+
         # ----- ZERO -----
         zcfg = sc["zero"]
         if zcfg.get("enabled", True) and ref is not None:
@@ -64,10 +69,11 @@ class HardRulesEngine:
                 median = float(ref.get("median") or 0)
             except (TypeError, ValueError):
                 median = 0.0
-            abs_eps = float(zcfg.get("abs_epsilon") or 1.0)
-            rel = float(zcfg.get("relative_to_median") or 0.01)
-            min_median = float(zcfg.get("min_median") or 100.0)
-            near_zero = abs(value) <= max(abs_eps, rel * abs(median) if median else abs_eps)
+            abs_eps = float(zcfg.get("abs_epsilon") if zcfg.get("abs_epsilon") is not None else 1.0)
+            rel = float(zcfg.get("relative_to_median") if zcfg.get("relative_to_median") is not None else 0.01)
+            min_median = float(zcfg.get("min_median") if zcfg.get("min_median") is not None else 100.0)
+            near_zero_threshold = max(abs_eps, rel * abs(median) if median else abs_eps)
+            near_zero = abs(value) <= near_zero_threshold
             if median >= min_median and near_zero:
                 sev = str(zcfg.get("severity") or C.SEV_CRITICAL)
                 title = (
@@ -93,7 +99,10 @@ class HardRulesEngine:
                             "slot_index": slot_index,
                             "abs_epsilon": abs_eps,
                             "relative_to_median": rel,
+                            "near_zero_threshold": near_zero_threshold,
                             "min_median": min_median,
+                            "baseline_status": str(ref.get("status") or "READY"),
+                            "baseline_count": ref.get("count"),
                             "context": context or {},
                         },
                     ),
@@ -115,7 +124,7 @@ class HardRulesEngine:
                 hist_median = float(ref.get("median") or 0)
             except (TypeError, ValueError):
                 hist_max, hist_p90, hist_median = None, None, 0.0
-            mult = float(ccfg.get("max_multiplier") or 3.0)
+            mult = float(ccfg.get("max_multiplier") if ccfg.get("max_multiplier") is not None else 3.0)
             ceiling = None
             source = None
             for label, candidate in (("max", hist_max), ("p90", hist_p90), ("median", hist_median)):
@@ -129,9 +138,11 @@ class HardRulesEngine:
                     break
             if ceiling is not None and value > ceiling:
                 sev = str(ccfg.get("severity") or C.SEV_CRITICAL)
+                excess_pct = (value / ceiling - 1.0) * 100.0 if ceiling > 0 else None
                 title = (
-                    f"{series_id}: HARD CLIP — value={value:,.0f} > "
-                    f"{mult:.1f}× historical {source} ceiling={ceiling:,.0f}"
+                    f"{series_id}: HARD CLIP — value={value:,.0f} exceeds "
+                    f"the {source} reference ceiling {ceiling:,.0f} by "
+                    f"{excess_pct:.1f}%"
                 )
                 actions.append({
                     "action": "open_or_touch",
@@ -149,6 +160,9 @@ class HardRulesEngine:
                             "ceiling": ceiling,
                             "source_field": source,
                             "max_multiplier": mult,
+                            "excess_pct": excess_pct,
+                            "baseline_status": str(ref.get("status") or "READY"),
+                            "baseline_count": ref.get("count"),
                             "timestamp_ms": timestamp_ms,
                             "weekday_index": weekday_index,
                             "slot_index": slot_index,
