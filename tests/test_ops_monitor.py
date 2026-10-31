@@ -370,3 +370,48 @@ def test_zero_transition_can_be_explicitly_configured_as_immediate_critical():
     assert len(opened) == 1
     assert opened[0]["severity"] == "critical"
     assert opened[0]["detail"]["critical_trigger"] == "configured_zero_transition_override"
+
+
+
+def test_immediate_magnitude_threshold_is_explicit_and_can_escalate_first_hit():
+    monitor = _monitor(
+        point_change={
+            "enabled": True,
+            "high_pct": 20,
+            "low_pct": -20,
+            "critical_pct": 30,
+            "warn_after_hits": 1,
+            "critical_after_hits": 2,
+        }
+    )
+    monitor.on_point("SERIES_A", 1_800_000_000_000, 100.0, interval_seconds=120)
+    actions = monitor.on_point("SERIES_A", 1_800_000_120_000, 131.0, interval_seconds=120)
+    opened = [action for action in actions if action.get("action") == "open"]
+    assert len(opened) == 1
+    assert opened[0]["severity"] == "critical"
+    assert opened[0]["detail"]["magnitude_critical"] is True
+    assert opened[0]["detail"]["streak_critical"] is False
+    assert opened[0]["detail"]["critical_trigger"] == "configured_magnitude_threshold"
+
+
+def test_per_series_critical_magnitude_is_checked_against_inherited_warning_thresholds():
+    import pytest
+    from core.config import ConfigurationError, validate_core_config
+
+    with pytest.raises(ConfigurationError, match=r"critical_pct must be >= both warning magnitude thresholds"):
+        validate_core_config(
+            {
+                "ops_monitor": {
+                    "point_change": {
+                        "high_pct": 20,
+                        "low_pct": -20,
+                        "critical_pct": 30,
+                    },
+                    "series_overrides": {
+                        "SERIES_A": {
+                            "point_change": {"critical_pct": 15},
+                        }
+                    },
+                }
+            }
+        )
