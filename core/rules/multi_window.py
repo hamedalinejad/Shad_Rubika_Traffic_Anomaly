@@ -235,20 +235,6 @@ class MultiWindowGate:
                 continue
             self.record(series_id, direction, False, timestamp_ms=timestamp_ms)
 
-    def record_missing_observation(
-        self,
-        series_id: str,
-        timestamp_ms: int,
-        breached: bool,
-    ) -> None:
-        """Record one silence-state observation per source-cadence wall-clock bucket."""
-        self.record(
-            series_id,
-            C.DIR_MISSING,
-            breached=breached,
-            timestamp_ms=timestamp_ms,
-        )
-
     def _window_counts(self, series_id: str, direction: str) -> dict[str, Any]:
         params = self._params_for(series_id)
         data = list(self._hist.get(self._key(series_id, direction), []))
