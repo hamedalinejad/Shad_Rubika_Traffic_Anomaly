@@ -1,0 +1,7 @@
+{
+  "start_date": "2026-01-01",
+  "start_datetime": "2026-01-01T00:00:00",
+  "baseline_window_days": 120,
+  "max_fill_missing_points": 2,
+  "description": "Overrides for menu option 11 (Automatic Baseline Creator). Interpolated gap fills are always excluded from baseline statistics."
+}

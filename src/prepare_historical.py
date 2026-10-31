@@ -678,6 +678,9 @@ class HistoricalDataPreparer:
         df_final = self.df[columns].copy()
 
         parquet_path = self.historical_dir / f"{self.series_id.lower()}_historical.parquet"
+        if "point_source" not in df_final.columns:
+            df_final = df_final.copy()
+            df_final["point_source"] = "observed"
         df_final.to_parquet(parquet_path, index=False)
 
         csv_path = self.historical_dir / f"{self.series_id.lower()}_historical.csv"
@@ -801,8 +804,17 @@ class HistoricalDataPreparer:
                     "timestamp_ms": left_ts + step * EXPECTED_DELTA_MS,
                     "value": value,
                     "series_id": self.series_id,
+                    "point_source": "interpolated",
                 })
             gap_segments_filled += 1
+
+        if "point_source" not in df.columns:
+            df = df.copy()
+            df["point_source"] = "observed"
+        else:
+            df = df.copy()
+            df["point_source"] = df["point_source"].fillna("observed").astype(str)
+            df.loc[df["point_source"].str.strip() == "", "point_source"] = "observed"
 
         if inserted_rows:
             combined = pd.concat(
@@ -820,11 +832,22 @@ class HistoricalDataPreparer:
         )
         rebuilt = self._rebuild_time_columns(combined)
 
+        if "point_source" not in rebuilt.columns:
+            rebuilt = rebuilt.copy()
+            rebuilt["point_source"] = "observed"
+        rebuilt["point_source"] = (
+            rebuilt["point_source"].fillna("observed").astype(str)
+        )
+        rebuilt.loc[
+            ~rebuilt["point_source"].isin(["observed", "interpolated", "repaired", "unknown"]),
+            "point_source",
+        ] = "unknown"
+
         columns = [
             "series_id", "timestamp_ms", "value",
             "date", "time", "year", "month",
             "weekday", "weekday_index", "hour", "minute",
-            "slot_index", "is_valid",
+            "slot_index", "is_valid", "point_source",
         ]
         result = rebuilt[columns].copy()
         result["timestamp_ms"] = result["timestamp_ms"].astype("int64")
@@ -1018,8 +1041,8 @@ class HistoricalDataPreparer:
         elif status == "READY_WITH_WARNINGS":
             print("  Critical checks passed, but warnings remain (gaps/incomplete days).")
             print("  Prefer option 4 (fill gaps) before baseline when possible.")
-            print("  Note: filled/interpolated points can bias baseline stats;")
-            print("        for production baseline prefer observed-only ranges when feasible.")
+            print("  Note: filled/interpolated points can bias baseline stats.")
+            print("        Automatic baseline excludes point_source=interpolated by default.")
         else:
             print("  Not ready. Fix FAIL items (options 3/4) then validate again.")
         print("=" * 65)

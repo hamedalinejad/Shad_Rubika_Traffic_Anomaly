@@ -191,6 +191,35 @@ class BaselineBuilder:
         )
         vals = df["value"].to_numpy(dtype=np.float64, copy=False)
         df = df.loc[np.isfinite(vals)].copy()
+
+        # Provenance: default unknown if column missing (legacy files).
+        # Production baseline uses observed-only; interpolated points are excluded.
+        if "point_source" not in df.columns:
+            df["point_source"] = "unknown"
+            self.meta["point_source_policy"] = "legacy_missing_column_treated_as_unknown"
+        else:
+            df["point_source"] = (
+                df["point_source"].fillna("unknown").astype(str).str.strip().str.lower()
+            )
+            df.loc[~df["point_source"].isin(
+                ["observed", "interpolated", "repaired", "unknown"]
+            ), "point_source"] = "unknown"
+            self.meta["point_source_policy"] = "column_present"
+
+        rows_before_source = len(df)
+        counts = df["point_source"].value_counts().to_dict()
+        self.meta["point_source_counts_raw"] = {str(k): int(v) for k, v in counts.items()}
+
+        # Exclude interpolated from baseline stats (fill bias).
+        # unknown/repaired kept: unknown is legacy observed-or-not; repaired is intentional.
+        exclude_mask = df["point_source"].eq("interpolated")
+        excluded = int(exclude_mask.sum())
+        if excluded:
+            df = df.loc[~exclude_mask].copy()
+        self.meta["rows_excluded_interpolated"] = excluded
+        self.meta["rows_after_source_filter"] = len(df)
+        self.meta["rows_before_source_filter"] = rows_before_source
+
         df = df.sort_values("timestamp_ms").reset_index(drop=True)
 
         df["timestamp_ms"] = df["timestamp_ms"].astype("int64")
@@ -421,6 +450,10 @@ class BaselineBuilder:
         print(f"  Window        : {m.get('window_days')} days  ('all' = full historical range)")
         print(f"  Range         : {m.get('window_start')}  →  {m.get('window_end')}")
         print(f"  Rows in window: {m.get('rows_in_window', 0):,}")
+        if m.get("rows_excluded_interpolated"):
+            print(f"  Excluded interpolated: {m.get('rows_excluded_interpolated', 0):,}")
+        if m.get("point_source_counts_raw"):
+            print(f"  Source mix (pre-filter): {m.get('point_source_counts_raw')}")
         years = m.get("window_years") or []
         months = m.get("window_months") or []
         print(f"  Years in window : {years}")

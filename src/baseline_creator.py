@@ -45,6 +45,7 @@ logger = setup_logger("baseline_creator")
 START_DATE = "2026-01-01"
 START_DATETIME = "2026-01-01T00:00:00"
 AUTO_BASELINE_WINDOW_DAYS = 120
+MAX_FILL_MISSING_POINTS = 2
 _PANEL_FOLDER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,120}$")
 
 
@@ -74,6 +75,44 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     temporary.write_text(body, encoding="utf-8")
     temporary.replace(path)
 
+
+
+def _load_creator_settings() -> dict[str, Any]:
+    """Optional operator overrides from config/baseline_creator.json."""
+    settings = {
+        "start_date": START_DATE,
+        "start_datetime": START_DATETIME,
+        "baseline_window_days": AUTO_BASELINE_WINDOW_DAYS,
+        "max_fill_missing_points": MAX_FILL_MISSING_POINTS,
+    }
+    path = CONFIG_DIR / "baseline_creator.json"
+    if not path.is_file():
+        return settings
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.warning("baseline_creator.json ignored: %s", exc)
+        return settings
+    if not isinstance(payload, dict):
+        return settings
+    if payload.get("start_date"):
+        settings["start_date"] = str(payload["start_date"]).strip()[:10]
+        settings["start_datetime"] = str(
+            payload.get("start_datetime") or (settings["start_date"] + "T00:00:00")
+        )
+    try:
+        days = int(payload.get("baseline_window_days") or settings["baseline_window_days"])
+        if days > 0:
+            settings["baseline_window_days"] = days
+    except (TypeError, ValueError):
+        pass
+    try:
+        n = int(payload.get("max_fill_missing_points") or settings["max_fill_missing_points"])
+        if n >= 0:
+            settings["max_fill_missing_points"] = n
+    except (TypeError, ValueError):
+        pass
+    return settings
 
 def _build_panel_specs(
     history_config: dict[str, Any],
@@ -185,6 +224,24 @@ def _exclusive_creator_lock():
         "token": token,
         "started_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
+    def _pid_alive(pid: Any) -> bool:
+        try:
+            pid_i = int(pid)
+        except (TypeError, ValueError):
+            return False
+        if pid_i <= 0:
+            return False
+        try:
+            os.kill(pid_i, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            # Process exists but we cannot signal it — treat as alive.
+            return True
+        except OSError:
+            return False
+        return True
+
     try:
         descriptor = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     except FileExistsError as exc:
@@ -192,11 +249,33 @@ def _exclusive_creator_lock():
             existing = json.loads(lock_path.read_text(encoding="utf-8"))
         except Exception:
             existing = {}
-        raise RuntimeError(
-            "Another automatic Baseline Creator run is active, or a stale lock remains. "
-            f"Lock: {lock_path}; PID: {existing.get('pid', 'unknown')}. "
-            "Verify that this process is no longer running before removing the lock file manually."
-        ) from exc
+        existing_pid = existing.get("pid")
+        if existing_pid is not None and not _pid_alive(existing_pid):
+            logger.warning(
+                "Removing stale Baseline Creator lock (dead pid=%s): %s",
+                existing_pid, lock_path,
+            )
+            try:
+                lock_path.unlink(missing_ok=True)
+            except OSError as unlink_exc:
+                raise RuntimeError(
+                    f"Stale lock could not be removed: {lock_path}"
+                ) from unlink_exc
+            try:
+                descriptor = os.open(
+                    str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600
+                )
+            except FileExistsError as exc2:
+                raise RuntimeError(
+                    "Another automatic Baseline Creator run started while clearing a stale lock. "
+                    f"Lock: {lock_path}"
+                ) from exc2
+        else:
+            raise RuntimeError(
+                "Another automatic Baseline Creator run is active, or a stale lock remains. "
+                f"Lock: {lock_path}; PID: {existing.get('pid', 'unknown')}. "
+                "If you are sure no run is active, delete the lock file and retry."
+            ) from exc
 
     try:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -231,6 +310,7 @@ def _run_automatic_baseline_creator_locked() -> dict[str, Any]:
 
     history_raw = _read_json(HISTORY_CONFIG_PATH)
     core_raw = _read_json(CONFIG_DIR / "core.json")
+    settings = _load_creator_settings()
     specs = _build_panel_specs(history_raw, core_raw)
 
     timezone_name = str(history_raw.get("timezone") or "Asia/Tehran")
@@ -242,7 +322,7 @@ def _run_automatic_baseline_creator_locked() -> dict[str, Any]:
     automatic_config = json.loads(json.dumps(history_raw))
     automatic_config.setdefault("range", {})
     automatic_config["range"].update({
-        "start": START_DATETIME,
+        "start": settings["start_datetime"],
         "end": requested_end,
         "end_inclusive": True,
     })
@@ -264,13 +344,22 @@ def _run_automatic_baseline_creator_locked() -> dict[str, Any]:
         "started_at_utc": started_utc.isoformat(timespec="seconds"),
         "timezone": timezone_name,
         "download_range": {
-            "start": START_DATETIME,
+            "start": settings["start_datetime"],
             "requested_end": requested_end,
             "end_semantics": "inclusive; actual coverage ends at the latest timestamp returned by Grafana",
         },
         "baseline_window": {
-            "days": AUTO_BASELINE_WINDOW_DAYS,
-            "semantics": "last 120 x 24 hours ending at each panel's latest valid historical timestamp",
+            "days": settings["baseline_window_days"],
+            "semantics": (
+                f"last {settings['baseline_window_days']} x 24 hours ending at each "
+                "panel's latest valid historical timestamp"
+            ),
+        },
+        "creator_settings": settings,
+        "gap_fill": {
+            "max_missing_points": settings["max_fill_missing_points"],
+            "method": "linear",
+            "interpolated_excluded_from_baseline": True,
         },
         "expected_panels": len(specs),
         "collector_exit_code": None,
@@ -314,9 +403,11 @@ def _run_automatic_baseline_creator_locked() -> dict[str, Any]:
         print("AUTOMATIC BASELINE CREATOR")
         print("=" * 78)
         print(f"Panels             : {len(specs)}")
-        print(f"Raw history start  : {START_DATETIME} ({timezone_name})")
+        print(f"Raw history start  : {settings['start_datetime']} ({timezone_name})")
         print(f"Requested end      : {requested_end}")
-        print(f"Baseline window    : last {AUTO_BASELINE_WINDOW_DAYS} days per panel")
+        print(f"Baseline window    : last {settings['baseline_window_days']} days per panel")
+        print(f"Max fill gap       : {settings['max_fill_missing_points']} point(s)")
+        print("Interpolated pts   : excluded from baseline stats")
         print("Output folders     : data/raw/{Core panel_map folder}")
         print("=" * 78)
         print("[1/4] Downloading all active panels from Grafana...")
@@ -372,7 +463,7 @@ def _run_automatic_baseline_creator_locked() -> dict[str, Any]:
                 # own latest timestamp, without asking for dates.
                 historical_path = preparer.run_full_pipeline(
                     input_files=[csv_path],
-                    start_date=START_DATE,
+                    start_date=str(settings["start_date"]),
                     end_date=None,
                     interactive_range=False,
                 )
@@ -390,7 +481,10 @@ def _run_automatic_baseline_creator_locked() -> dict[str, Any]:
                 # Option 3 — fix each panel's own dominant 2-minute grid.
                 preparer.fix_time_anomalies()
                 # Option 4 — only 1 or 2 missing points are eligible for fill.
-                preparer.fill_gaps(method="linear", max_missing_points=2)
+                preparer.fill_gaps(
+                    method="linear",
+                    max_missing_points=int(settings["max_fill_missing_points"]),
+                )
 
                 # Validation is a guard before writing/replacing the baseline.
                 # Large gaps are informational and remain intentionally untouched.
@@ -403,26 +497,36 @@ def _run_automatic_baseline_creator_locked() -> dict[str, Any]:
                     )
 
                 print(
-                    f"  [{index}/{len(specs)}] Building {AUTO_BASELINE_WINDOW_DAYS}-day baseline: "
+                    f"  [{index}/{len(specs)}] Building {settings['baseline_window_days']}-day baseline: "
                     f"{spec['series_id']}"
                 )
+                window_days = int(settings["baseline_window_days"])
                 builder = BaselineBuilder(
                     panel=context,
-                    window_days=AUTO_BASELINE_WINDOW_DAYS,
+                    window_days=window_days,
                 )
                 # Preflight the table before replacing the active production
                 # baseline. An empty or all-INSUFFICIENT table must not displace
                 # an existing usable baseline.
+                # load_historical excludes point_source=interpolated by default.
                 builder.load_historical()
                 builder.apply_window()
                 baseline_frame = builder.compute_baseline()
+                panel_result["rows_excluded_interpolated"] = int(
+                    builder.meta.get("rows_excluded_interpolated") or 0
+                )
+                panel_result["point_source_counts"] = builder.meta.get(
+                    "point_source_counts_raw"
+                )
                 if baseline_frame.empty:
                     raise RuntimeError(
-                        "The 120-day window produced an empty baseline; existing baseline was preserved."
+                        f"The {window_days}-day window produced an empty baseline; "
+                        "existing baseline was preserved."
                     )
                 if int(builder.meta.get("ready_slots") or 0) <= 0:
                     raise RuntimeError(
-                        "The 120-day window has no READY weekday/slot groups; existing baseline was preserved."
+                        f"The {window_days}-day window has no READY weekday/slot groups; "
+                        "existing baseline was preserved."
                     )
                 baseline_path = builder.save()
                 builder.print_report()

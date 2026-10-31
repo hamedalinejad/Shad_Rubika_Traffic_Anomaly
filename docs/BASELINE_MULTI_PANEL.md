@@ -40,3 +40,7 @@ Per-series keys override defaults only for fields you set.
 5. Restart Core (`run_core.py loop`)
 
 No code change required for a new panel once the baseline file exists and the map entry is present.
+
+## Automatic creator (menu 11)
+
+See `src/baseline_creator.py` and `config/baseline_creator.json`. Interpolated points are excluded from baseline statistics.

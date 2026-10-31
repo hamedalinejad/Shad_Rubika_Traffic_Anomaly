@@ -109,3 +109,22 @@ bin\python\python.exe run_core.py maintenance --write
 - جایگزین Grafana کامل  
 - سامانه تیکت  
 - مدل ML که خودش هفتگی train شود (فعلاً baseline آماری دستی)  
+
+
+## Baseline خودکار (منوی گزینه 11)
+
+```text
+bin\python\python.exe main.py
+# انتخاب 11 — Automatic Baseline Creator
+```
+
+رفتار:
+1. دانلود تاریخچه پنل‌های فعال از Grafana (از `config/baseline_creator.json` → start)
+2. آماده‌سازی / اصلاح گرید ۲ دقیقه‌ای
+3. پر کردن فقط gapهای ۱–۲ نقطه‌ای (قابل تنظیم)
+4. ساخت baseline روی پنجرهٔ N روزه (پیش‌فرض ۱۲۰)
+5. **نقاط interpolated در آمار baseline حساب نمی‌شوند**
+
+تنظیمات: `config/baseline_creator.json`  
+گزارش اجرا: `data/reports/baseline_creator/latest.json`  
+قفل همزمان: `data/runtime/baseline_creator.lock` (اگر process مرده باشد قفل کهنه پاک می‌شود)
