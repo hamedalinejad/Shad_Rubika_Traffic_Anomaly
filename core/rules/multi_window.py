@@ -15,11 +15,15 @@ from core import constants as C
 
 
 class MultiWindowGate:
-    _DIRECTIONS = (
+    _OPS_DIRECTIONS = (
         C.DIR_SPIKE_UP, C.DIR_SPIKE_DOWN, C.DIR_FLATLINE,
-        C.DIR_HIGH, C.DIR_LOW, C.DIR_MIXED, C.DIR_HARD_ZERO, C.DIR_HARD_CLIP,
-        C.DIR_DRIFT_UP, C.DIR_DRIFT_DOWN,
     )
+    _BASELINE_DIRECTIONS = (C.DIR_HIGH, C.DIR_LOW, C.DIR_MIXED)
+    _DRIFT_DIRECTIONS = (C.DIR_DRIFT_UP, C.DIR_DRIFT_DOWN)
+    # HARD ZERO/CLIP are absolute guards; MISSING is age/lag based. They are
+    # intentionally outside this sample-count confirmation gate.
+    _DIRECTIONS = _OPS_DIRECTIONS + _BASELINE_DIRECTIONS + _DRIFT_DIRECTIONS
+    _BYPASS_DIRECTIONS = (C.DIR_MISSING, C.DIR_HARD_ZERO, C.DIR_HARD_CLIP)
 
     def __init__(self, cfg: dict[str, Any]):
         root = cfg.get("multi_window") if isinstance(cfg.get("multi_window"), dict) else {}
@@ -188,11 +192,9 @@ class MultiWindowGate:
         *,
         timestamp_ms: int | None = None,
     ) -> None:
-        # MISSING is already governed by elapsed-age, missed-slot and
-        # publication-lag thresholds. It has no accepted source observation
-        # while the alert is active, so polling it into this sample window
-        # would count worker sweeps rather than traffic observations.
-        if direction == C.DIR_MISSING or not self.enabled:
+        # MISSING is age/lag based; HARD ZERO/CLIP are absolute guards.
+        # None of these families should enter the sample-count confirmation gate.
+        if direction in self._BYPASS_DIRECTIONS or direction not in self._DIRECTIONS or not self.enabled:
             return
         _apply_severity, allowed = self._policy_for(series_id)
         if allowed is not None and direction not in allowed:
@@ -222,19 +224,14 @@ class MultiWindowGate:
         dq.append(bool(breached))
 
     def begin_observation(self, series_id: str, timestamp_ms: int) -> None:
-        """Seed one real, accepted source observation as non-breach for all rules."""
+        """Seed one accepted source observation for baseline-independent Ops rules."""
         if not self.enabled:
             return
         _severity, allowed = self._policy_for(series_id)
-        directions = allowed if allowed is not None else self._DIRECTIONS
-        # Baseline directions (HIGH/LOW/MIXED) are seeded only after the
-        # Baseline policy can provide a supported NORMAL or directional result.
-        # An INSUFFICIENT/INCONCLUSIVE vote is not a normal observation.
-        baseline_directions = {C.DIR_HIGH, C.DIR_LOW, C.DIR_MIXED}
+        directions = allowed if allowed is not None else self._OPS_DIRECTIONS
         for direction in directions:
-            if direction == C.DIR_MISSING or direction in baseline_directions:
-                continue
-            self.record(series_id, direction, False, timestamp_ms=timestamp_ms)
+            if direction in self._OPS_DIRECTIONS:
+                self.record(series_id, direction, False, timestamp_ms=timestamp_ms)
 
     def begin_baseline_observation(self, series_id: str, timestamp_ms: int) -> None:
         """Seed a supported Baseline observation as non-breach for HIGH/LOW/MIXED."""
@@ -263,7 +260,7 @@ class MultiWindowGate:
         }
 
     def confirmed(self, series_id: str, direction: str) -> bool:
-        if direction == C.DIR_MISSING or not self.enabled:
+        if direction in self._BYPASS_DIRECTIONS or direction not in self._DIRECTIONS or not self.enabled:
             return True
         _severity, allowed = self._policy_for(series_id)
         if allowed is not None and direction not in allowed:
@@ -291,9 +288,13 @@ class MultiWindowGate:
             "multi_window_enabled": self.enabled,
             "confirmed": True,
         }
-        if direction == C.DIR_MISSING:
+        if direction in self._BYPASS_DIRECTIONS or direction not in self._DIRECTIONS:
             meta["applies"] = False
-            meta["bypass_reason"] = "age_based_missing_data_rule"
+            meta["bypass_reason"] = (
+                "age_based_missing_data_rule" if direction == C.DIR_MISSING
+                else "absolute_guard_bypasses_multi_window" if direction in (C.DIR_HARD_ZERO, C.DIR_HARD_CLIP)
+                else "unsupported_multi_window_direction"
+            )
             return sev, meta
         if not self.enabled:
             meta["applies"] = False
