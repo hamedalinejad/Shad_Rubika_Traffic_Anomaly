@@ -60,16 +60,34 @@ def process_point(
 
     # Duplicate or out-of-order samples must not re-run baseline decisions.
     # A stale NORMAL sample must never resolve an alert opened by newer data.
+    # The durable Baseline state cursor means the entire point decision
+    # (detection + alert transition) completed. DetectionStore may contain a
+    # row from an attempt that failed later while persisting its alert; that
+    # exact timestamp must be replayed, not discarded as stale.
+    try:
+        last_completed_ts = int(state.get("last_timestamp_ms") or 0)
+    except (TypeError, ValueError, OverflowError):
+        last_completed_ts = 0
+    if last_completed_ts >= ts:
+        return {
+            "label": "STALE_SAMPLE",
+            "severity": "none",
+            "agree": 0,
+            "alert": None,
+            "skip_reason": "already_completed_timestamp",
+            **feat,
+        }
+
     latest_timestamp = getattr(detections, "latest_timestamp", None)
     if callable(latest_timestamp):
         latest = latest_timestamp(series_id)
-        if latest is not None and ts <= int(latest):
+        if latest is not None and ts < int(latest):
             return {
                 "label": "STALE_SAMPLE",
                 "severity": "none",
                 "agree": 0,
                 "alert": None,
-                "skip_reason": "duplicate_or_out_of_order_timestamp",
+                "skip_reason": "out_of_order_timestamp",
                 **feat,
             }
 
@@ -96,7 +114,8 @@ def process_point(
                 "detail": detail,
             }
         )
-        return {"label": "NO_BASELINE", "alert": None, **feat}
+        state["last_timestamp_ms"] = ts
+        return {"label": "NO_BASELINE", "alert": None, "bl_state": state, **feat}
 
     # BaselineStore always normalizes status. Treat missing status from a
     # legacy/custom source as insufficient rather than implicitly READY.
@@ -118,7 +137,8 @@ def process_point(
                 "detail": {"baseline": {"status": status_bl, "count": ref.get("count"), "min_samples_ready": MIN_BASELINE_READY_SAMPLES, "status_inferred": bool(ref.get("status_inferred", False)), "status_downgrade_reason": ref.get("status_downgrade_reason")}},
             },
         )
-        return {"label": "BASELINE_INSUFFICIENT", "alert": None, **feat}
+        state["last_timestamp_ms"] = ts
+        return {"label": "BASELINE_INSUFFICIENT", "alert": None, "bl_state": state, **feat}
 
     hits = run_detectors(value, ref, series_cfg.get("detectors") or {}, get_registry())
     decision = evaluate_policy(hits, series_cfg.get("alert_policy") or {})
@@ -412,6 +432,9 @@ def process_point(
         # DISABLED and other non-NORMAL outcomes are deliberately inert.
         alert_action = "none"
 
+    # Advance the completion cursor only after both the detection row and
+    # any required alert transition have been persisted successfully.
+    state["last_timestamp_ms"] = ts
     return {
         "label": decision["label"],
         "severity": decision["severity"],
