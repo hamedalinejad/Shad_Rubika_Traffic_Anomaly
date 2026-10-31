@@ -23,8 +23,26 @@ class BaselineDecisionError(RuntimeError):
 
 
 def _save_detection(detections: DetectionStore, record: dict[str, Any]) -> None:
+    detail = record.get("detail")
+    if not isinstance(detail, dict):
+        detail = {}
+    detail["pipeline_completion_version"] = 2
+    detail["pipeline_completed"] = True
+    record["detail"] = detail
     try:
-        detections.save(record)
+        saved = detections.save(record)
+        if saved is False:
+            upgrade = getattr(detections, "upgrade_incomplete_timestamp", None)
+            if callable(upgrade) and upgrade(record):
+                return
+            completed = getattr(detections, "is_completed_timestamp", None)
+            if callable(completed) and completed(
+                str(record["series_id"]), int(record["timestamp_ms"])
+            ):
+                return
+            raise RuntimeError(
+                "a Detection row already exists for this timestamp but could not be safely upgraded"
+            )
     except Exception as exc:
         raise BaselinePersistenceError(f"baseline detection persistence failed: {exc}") from exc
 
@@ -58,14 +76,9 @@ def process_point(
             **feat,
         }
 
-    # The completed per-series cursor is authoritative for duplicate replay.
-    # DetectionStore can contain an already-written row from an attempt whose
-    # later AlertStore write failed, so an equal timestamp without a completion
-    # cursor must be replayed. Strictly older timestamps remain out-of-order.
-    # The durable Baseline state cursor means the entire point decision
-    # (detection + alert transition) completed. DetectionStore may contain a
-    # row from an attempt that failed later while persisting its alert; that
-    # exact timestamp must be replayed, not discarded as stale.
+    # The durable state cursor is the primary replay guard. Detection rows
+    # also carry a completion marker because a process can crash after the
+    # DetectionStore commit but before its state checkpoint is saved.
     try:
         last_completed_ts = int(state.get("last_timestamp_ms") or 0)
     except (TypeError, ValueError, OverflowError):
@@ -92,6 +105,17 @@ def process_point(
                 "skip_reason": "out_of_order_timestamp",
                 **feat,
             }
+        if latest is not None and ts == int(latest):
+            is_completed = getattr(detections, "is_completed_timestamp", None)
+            if callable(is_completed) and is_completed(series_id, ts):
+                return {
+                    "label": "STALE_SAMPLE",
+                    "severity": "none",
+                    "agree": 0,
+                    "alert": None,
+                    "skip_reason": "completed_detection_record",
+                    **feat,
+                }
 
     ref = baseline.lookup(series_id, feat["weekday_index"], feat["slot_index"])
     if ref is None:
