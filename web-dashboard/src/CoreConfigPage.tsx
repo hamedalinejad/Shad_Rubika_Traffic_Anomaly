@@ -166,6 +166,7 @@ export default function CoreConfigPage() {
   const [pcMaxGapSlots, setPcMaxGapSlots] = useState(1.5);
   const [pcZeroEpsilon, setPcZeroEpsilon] = useState(1e-12);
   const [pcAlertZeroTransition, setPcAlertZeroTransition] = useState(true);
+  const [pcZeroTransitionCritical, setPcZeroTransitionCritical] = useState(false);
   const [flatlineEnabled, setFlatlineEnabled] = useState(false);
   const [flatlineWarnHits, setFlatlineWarnHits] = useState(5);
   const [flatlineCriticalHits, setFlatlineCriticalHits] = useState(10);
@@ -262,6 +263,7 @@ export default function CoreConfigPage() {
     setPcMaxGapSlots(num(pc.max_comparison_gap_slots, 1.5));
     setPcZeroEpsilon(num(pc.zero_epsilon, 1e-12));
     setPcAlertZeroTransition(bool(pc.alert_zero_transition, true));
+    setPcZeroTransitionCritical(bool(pc.zero_transition_critical, false));
     const flatline = (ops.flatline || {}) as JsonMap;
     setFlatlineEnabled(bool(flatline.enabled, false));
     setFlatlineWarnHits(num(flatline.warn_after_hits, 5));
@@ -654,6 +656,7 @@ export default function CoreConfigPage() {
             max_comparison_gap_slots: pcMaxGapSlots,
             zero_epsilon: pcZeroEpsilon,
             alert_zero_transition: pcAlertZeroTransition,
+            zero_transition_critical: pcZeroTransitionCritical,
           },
           missing_data: {
             ...((data?.ops_monitor?.missing_data as JsonMap) || {}),
@@ -950,13 +953,15 @@ export default function CoreConfigPage() {
                 <label><span>Expected source lag (seconds)</span><input type="number" min="0" value={expectedLag} onChange={(e) => setExpectedLag(Number(e.target.value))} /></label>
                 <label><span>High deviation (%)</span><input type="number" value={pcHigh} onChange={(e) => setPcHigh(Number(e.target.value))} /></label>
                 <label><span>Low deviation (%)</span><input type="number" value={pcLow} onChange={(e) => setPcLow(Number(e.target.value))} /></label>
-                <label><span>Critical deviation (%)</span><input type="number" value={pcCrit} onChange={(e) => setPcCrit(Number(e.target.value))} /></label>
+                <label><span>Immediate Critical at |change| (%)</span><input type="number" min="0" value={pcCrit} onChange={(e) => setPcCrit(Number(e.target.value))} /></label>
                 <label><span>Warn after hits</span><input type="number" min="1" value={pcWarnHits} onChange={(e) => setPcWarnHits(Number(e.target.value))} /></label>
                 <label><span>Critical after hits</span><input type="number" min="1" value={pcCritHits} onChange={(e) => setPcCritHits(Number(e.target.value))} /></label>
                 <label><span>Resolve after OK hits</span><input type="number" min="1" value={pcResolveOk} onChange={(e) => setPcResolveOk(Number(e.target.value))} /></label>
                 <label><span>Maximum comparison gap (slots)</span><input type="number" min="1" step="0.1" value={pcMaxGapSlots} onChange={(e) => setPcMaxGapSlots(Number(e.target.value))} /></label>
                 <label><span>Zero epsilon</span><input type="number" min="0" step="any" value={pcZeroEpsilon} onChange={(e) => setPcZeroEpsilon(Number(e.target.value))} /></label>
                 <label className="cc-toggle-row"><span>Alert on zero transition</span><input type="checkbox" checked={pcAlertZeroTransition} onChange={(e) => setPcAlertZeroTransition(e.target.checked)} /></label>
+                <label className="cc-toggle-row"><span>Zero transition is immediate Critical</span><input type="checkbox" checked={pcZeroTransitionCritical} onChange={(e) => setPcZeroTransitionCritical(e.target.checked)} /></label>
+                <p className="cc-inline-warning">Critical is triggered by either the consecutive-hit requirement or the immediate percentage threshold above. A zero transition is Warning by default unless explicitly enabled here.</p>
               </div>
             </section>
             <section className="cc-engine-card">
@@ -1396,13 +1401,14 @@ export default function CoreConfigPage() {
                         <label className="cc-toggle-row"><span>Rule enabled</span><input type="checkbox" checked={bool(opsPoint.enabled, true)} onChange={(e) => updateOpsOverride(sid, "point_change", "enabled", e.target.checked)} /></label>
                         <label><span>High %</span><input type="number" value={String(num(opsPoint.high_pct, pcHigh))} onChange={(e) => updateOpsOverride(sid, "point_change", "high_pct", e.target.value === "" ? null : Number(e.target.value))} /></label>
                         <label><span>Low %</span><input type="number" value={String(num(opsPoint.low_pct, pcLow))} onChange={(e) => updateOpsOverride(sid, "point_change", "low_pct", e.target.value === "" ? null : Number(e.target.value))} /></label>
-                        <label><span>Critical %</span><input type="number" value={String(num(opsPoint.critical_pct, pcCrit))} onChange={(e) => updateOpsOverride(sid, "point_change", "critical_pct", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>Immediate Critical at |change| (%)</span><input type="number" min="0" value={String(num(opsPoint.critical_pct, pcCrit))} onChange={(e) => updateOpsOverride(sid, "point_change", "critical_pct", e.target.value === "" ? null : Number(e.target.value))} /></label>
                         <label><span>Warn after hits</span><input type="number" min="1" value={String(num(opsPoint.warn_after_hits, pcWarnHits))} onChange={(e) => updateOpsOverride(sid, "point_change", "warn_after_hits", e.target.value === "" ? null : Number(e.target.value))} /></label>
                         <label><span>Critical after hits</span><input type="number" min="1" value={String(num(opsPoint.critical_after_hits, pcCritHits))} onChange={(e) => updateOpsOverride(sid, "point_change", "critical_after_hits", e.target.value === "" ? null : Number(e.target.value))} /></label>
                         <label><span>Resolve after OK hits</span><input type="number" min="1" value={String(num(opsPoint.resolve_after_ok_hits, pcResolveOk))} onChange={(e) => updateOpsOverride(sid, "point_change", "resolve_after_ok_hits", e.target.value === "" ? null : Number(e.target.value))} /></label>
                         <label><span>Max comparison gap (slots)</span><input type="number" min="1" step="0.1" value={String(num(opsPoint.max_comparison_gap_slots, pcMaxGapSlots))} onChange={(e) => updateOpsOverride(sid, "point_change", "max_comparison_gap_slots", e.target.value === "" ? null : Number(e.target.value))} /></label>
                         <label><span>Zero epsilon</span><input type="number" step="any" value={String(num(opsPoint.zero_epsilon, pcZeroEpsilon))} onChange={(e) => updateOpsOverride(sid, "point_change", "zero_epsilon", e.target.value === "" ? null : Number(e.target.value))} /></label>
                         <label className="cc-toggle-row"><span>Alert on zero transition</span><input type="checkbox" checked={bool(opsPoint.alert_zero_transition, pcAlertZeroTransition)} onChange={(e) => updateOpsOverride(sid, "point_change", "alert_zero_transition", e.target.checked)} /></label>
+                        <label className="cc-toggle-row"><span>Zero transition is immediate Critical</span><input type="checkbox" checked={bool(opsPoint.zero_transition_critical, pcZeroTransitionCritical)} onChange={(e) => updateOpsOverride(sid, "point_change", "zero_transition_critical", e.target.checked)} /></label>
                       </div>
 
                       <h5 className="cc-mini-heading">Missing data / silence</h5>
