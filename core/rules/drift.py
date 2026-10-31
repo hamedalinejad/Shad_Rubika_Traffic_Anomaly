@@ -195,6 +195,10 @@ class DriftEngine:
         alpha = float(params["alpha"])
         z_thr = float(params["z_threshold"])
         score = 0.0
+        ewma_score: float | None = None
+        cusum_score: float | None = None
+        ewma_direction: str | None = None
+        cusum_direction: str | None = None
         direction: str | None = None
         detected_rule: str | None = None
 
@@ -203,13 +207,15 @@ class DriftEngine:
                 st.ewma = residual
             else:
                 st.ewma = alpha * residual + (1.0 - alpha) * st.ewma
-            score = st.ewma / scale
-            if score >= z_thr:
-                direction = C.DIR_DRIFT_UP
+            ewma_score = st.ewma / scale
+            if ewma_score >= z_thr:
+                ewma_direction = C.DIR_DRIFT_UP
+            elif ewma_score <= -z_thr:
+                ewma_direction = C.DIR_DRIFT_DOWN
+            if ewma_direction:
+                direction = ewma_direction
                 detected_rule = C.RULE_DRIFT_EWMA
-            elif score <= -z_thr:
-                direction = C.DIR_DRIFT_DOWN
-                detected_rule = C.RULE_DRIFT_EWMA
+                score = ewma_score
 
         if method in ("cusum", "both"):
             k = float(params["cusum_k"]) * scale
@@ -217,14 +223,31 @@ class DriftEngine:
             st.cusum_pos = max(0.0, st.cusum_pos + residual - k)
             st.cusum_neg = min(0.0, st.cusum_neg + residual + k)
             if st.cusum_pos > h:
-                direction = C.DIR_DRIFT_UP
-                detected_rule = C.RULE_DRIFT_CUSUM
-                score = st.cusum_pos / scale
+                cusum_direction = C.DIR_DRIFT_UP
+                cusum_score = st.cusum_pos / scale
             elif abs(st.cusum_neg) > h:
-                direction = C.DIR_DRIFT_DOWN
+                cusum_direction = C.DIR_DRIFT_DOWN
+                cusum_score = st.cusum_neg / scale
+            if cusum_direction:
+                direction = cusum_direction
                 detected_rule = C.RULE_DRIFT_CUSUM
-                score = st.cusum_neg / scale
+                score = float(cusum_score)
 
+        # EWMA and CUSUM have different memory and response profiles. If both
+        # are enabled and actively signal opposite directions on the same
+        # accepted observation, that is conflicting evidence, not a confirmed
+        # reversal. Keep any existing alert open, break the escalation streak,
+        # and wait for the engines to agree or for clean recovery observations.
+        if method == "both" and ewma_direction and cusum_direction and ewma_direction != cusum_direction:
+            st.last_score = score
+            st.streak = 0
+            st.ok_streak = 0
+            return []
+
+        supporting_engines = [
+            engine for engine, signal in (("EWMA", ewma_direction), ("CUSUM", cusum_direction))
+            if signal is not None and signal == direction
+        ]
         st.last_score = score
         if direction:
             # Expose raw signals even during warn_after_hits warm-up, when no
@@ -281,17 +304,21 @@ class DriftEngine:
             score_name = "CUSUM" if rule == C.RULE_DRIFT_CUSUM else "EWMA"
             score_threshold = float(params["cusum_h"]) if score_name == "CUSUM" else z_thr
             threshold_parameter = "cusum_h" if score_name == "CUSUM" else "z_threshold"
+            supporting_text = ", ".join(supporting_engines) or score_name
             title = (
                 f"{series_id}: DRIFT {direction} — {score_name} normalized score={score:+.2f} "
-                f"(threshold={score_threshold:g}, consecutive hits={st.streak}, "
+                f"(threshold={threshold_parameter}={score_threshold:g}, consecutive hits={st.streak}, "
                 f"value={value:,.0f}, slot median={median:,.0f})"
             )
             explanation = (
-                f"{title}. {score_name} compares the live value with the READY "
-                f"weekday/slot baseline median. Residual={residual:+,.2f}; robust scale={scale:,.2f}; "
-                f"normalized score={score:+.3f} against {threshold_parameter}={score_threshold:g}. "
-                f"The exact triggering engine is {score_name}; the configured method was {method}. "
-                f"The current direction has persisted for {st.streak} accepted source observations."
+                f"{title}. The live value is compared with the READY weekday/slot baseline median. "
+                f"Residual=value−median={value:,.6g}−{median:,.6g}={residual:+,.6g}; "
+                f"robust scale=max(1.4826×MAD, {float(params['scale_floor_ratio']):g}×|median|, 1e−9)="
+                f"{scale:,.6g}. The selected {score_name} normalized score is {score:+.6g}, "
+                f"compared with its actual threshold {threshold_parameter}={score_threshold:g}. "
+                f"Configured mode={method}; engines supporting this direction={supporting_text}. "
+                f"The current direction persisted for {st.streak} accepted source observations "
+                f"(warning after {warn_after}, Critical after {crit_after})."
             )
             actions.append({
                 "action": "open_or_touch",
@@ -312,10 +339,18 @@ class DriftEngine:
                         "score": score,
                         "score_type": score_name,
                         "triggered_by": score_name,
+                        "supporting_engines": supporting_engines,
+                        "ewma_direction": ewma_direction,
+                        "ewma_score": ewma_score,
+                        "cusum_direction": cusum_direction,
+                        "cusum_score": cusum_score,
+                        "cusum_pos": st.cusum_pos,
+                        "cusum_neg": st.cusum_neg,
+                        "cusum_k": float(params["cusum_k"]),
                         "threshold_parameter": threshold_parameter,
                         "threshold_applied": score_threshold,
                         "z_threshold": z_thr if score_name == "EWMA" else None,
-                        "cusum_h": score_threshold if score_name == "CUSUM" else None,
+                        "cusum_h": float(params["cusum_h"]) if score_name == "CUSUM" else None,
                         "warn_after_hits": warn_after,
                         "critical_after_hits": crit_after,
                         "resolve_after_ok_hits": resolve_after,
