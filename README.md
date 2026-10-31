@@ -68,6 +68,13 @@ Output uses the folder names from Core's `baseline.panel_map` and the filenames 
 
 The automatic run uses a temporary History Collector configuration. It does not overwrite the saved manual download dates or panel selection. Manual options remain available in `main.py`: option 1 asks for dates, and option 6 lets the user choose the baseline window.
 
+## Baseline inventory and Core synchronization
+
+The Core page shows one baseline inventory row per monitored series, including missing, unreadable, no-READY, partially invalid, detection-disabled and active states. Inventory is parsed through the same `core.baseline_store.BaselineStore` used by CoreWorker. It reports actual indexed READY/INSUFFICIENT slots, expected weekly capacity (5,040 per series), missing slots, sample counts, per-slot statistic ranges, file size/format/mtime, and the corresponding `baseline_report.json` build window.
+
+Core publishes `data/reports/core/baseline_runtime_status.json` at startup and after each processing cycle. The dashboard compares its in-memory index signature and per-series slot counts with the files currently on disk, distinguishing a valid file from a baseline actually loaded by the running worker. A stale or mismatched heartbeat is never labelled as synchronised.
+
+The two-minute grid has 720 time-of-day slots per weekday, so one full week contains 7 × 720 = 5,040 keys per series. The loader rejects slot indexes outside 0–719. Detailed field aggregates describe validated baseline-slot rows, not the raw historical traffic samples.
 ## Baseline Creator (دستی و نیمه‌خودکار)
 
 1. CSV خام هر پنل در `data/raw/<panel_folder>/`

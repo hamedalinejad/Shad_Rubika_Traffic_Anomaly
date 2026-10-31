@@ -2445,3 +2445,10 @@ body { font-family: var(--font); font-size: 14px; }
 }
 
 .fb-btn.fb-resolve { background: #f8fafc; color: #475569; border-color: #cbd5e1; }
+
+
+.core-bl-pill.is-configured_partial_file {
+  background: #fffbeb;
+  color: #92400e;
+  border-color: #fde68a;
+}

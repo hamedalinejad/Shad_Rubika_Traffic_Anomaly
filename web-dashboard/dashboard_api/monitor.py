@@ -520,6 +520,7 @@ def _read_core_monitor_status_impl() -> dict:
     baseline_missing = sum(1 for r in rows if r.get("baseline_coverage") == "configured_missing_file")
     baseline_invalid = sum(1 for r in rows if r.get("baseline_coverage") == "configured_invalid_file")
     baseline_no_ready = sum(1 for r in rows if r.get("baseline_coverage") == "configured_no_ready_slots")
+    baseline_partial = sum(1 for r in rows if r.get("baseline_coverage") == "configured_partial_file")
     baseline_off = sum(1 for r in rows if r.get("baseline_coverage") in {"off", "file_only"})
     baseline_core_synced = sum(1 for r in rows if (r.get("baseline_details") or {}).get("core_runtime", {}).get("state") == "synced")
     baseline_core_out_of_sync = sum(1 for r in rows if (r.get("baseline_details") or {}).get("core_runtime", {}).get("state") in {"out_of_sync", "stale", "not_loaded"})
@@ -540,6 +541,7 @@ def _read_core_monitor_status_impl() -> dict:
         "baseline_configured_missing_file": baseline_missing,
         "baseline_configured_invalid_file": baseline_invalid,
         "baseline_configured_no_ready_slots": baseline_no_ready,
+        "baseline_configured_partial_file": baseline_partial,
         "baseline_not_active": baseline_off,
         "baseline_core_synced": baseline_core_synced,
         "baseline_core_out_of_sync": baseline_core_out_of_sync,
@@ -581,6 +583,7 @@ def _read_core_monitor_status_impl() -> dict:
             "missing_file_series": baseline_missing,
             "invalid_file_series": baseline_invalid,
             "no_ready_slots_series": baseline_no_ready,
+            "partial_file_series": baseline_partial,
             "core_synced_series": baseline_core_synced,
             "core_runtime_status_path": _relative_path(runtime_path),
             "core_runtime_updated_at_utc": runtime_manifest.get("updated_at_utc"),

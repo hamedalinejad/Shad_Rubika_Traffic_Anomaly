@@ -188,6 +188,7 @@ interface CoreMonitorStatusResponse {
     baseline_not_active?: number;
     baseline_configured_invalid_file?: number;
     baseline_configured_no_ready_slots?: number;
+    baseline_configured_partial_file?: number;
     baseline_core_synced?: number;
     baseline_core_out_of_sync?: number;
     baseline_expected_slots?: number;
@@ -206,6 +207,7 @@ interface CoreMonitorStatusResponse {
     missing_file_series?: number;
     invalid_file_series?: number;
     no_ready_slots_series?: number;
+    partial_file_series?: number;
     core_synced_series?: number;
     core_runtime_status_path?: string;
     core_runtime_updated_at_utc?: string;
@@ -1211,7 +1213,9 @@ function App() {
                                   ? "BL INVALID"
                                   : series.baseline_coverage === "configured_no_ready_slots"
                                     ? "BL NO READY"
-                                    : series.baseline_coverage === "file_only"
+                                    : series.baseline_coverage === "configured_partial_file"
+                                      ? "BL PARTIAL"
+                                      : series.baseline_coverage === "file_only"
                                       ? "BL FILE ONLY"
                                       : "BL OFF"}
                           </span>
@@ -1286,7 +1290,7 @@ function App() {
             <div className="baseline-inventory-kpis">
               <article><span>CORE SYNCHRONISED</span><strong>{coreMonitor?.summary?.baseline_core_synced ?? "—"}</strong><small>Fresh worker index matches disk signature</small></article>
               <article><span>FILES MISSING</span><strong>{coreMonitor?.summary?.baseline_configured_missing_file ?? "—"}</strong><small>Baseline expected but not present</small></article>
-              <article><span>INVALID / NO READY</span><strong>{(coreMonitor?.summary?.baseline_configured_invalid_file ?? 0) + (coreMonitor?.summary?.baseline_configured_no_ready_slots ?? 0)}</strong><small>Present but unusable for production</small></article>
+              <article><span>INVALID / PARTIAL / NO READY</span><strong>{(coreMonitor?.summary?.baseline_configured_invalid_file ?? 0) + (coreMonitor?.summary?.baseline_configured_partial_file ?? 0) + (coreMonitor?.summary?.baseline_configured_no_ready_slots ?? 0)}</strong><small>Invalid, partially rejected, or no READY slots</small></article>
               <article><span>READY SLOTS</span><strong>{(coreMonitor?.summary?.baseline_ready_slots ?? 0).toLocaleString()}</strong><small>Across all monitored series</small></article>
               <article><span>TOTAL SAMPLES</span><strong>{formatValue(coreMonitor?.summary?.baseline_total_samples ?? 0)}</strong><small>Sum of historical samples per slot</small></article>
             </div>
@@ -1310,7 +1314,8 @@ function App() {
                       : status === "configured_missing_file" ? "MISSING FILE"
                         : status === "configured_invalid_file" ? "INVALID / UNREADABLE"
                           : status === "configured_no_ready_slots" ? "NO READY SLOTS"
-                            : status === "file_only" ? "VALID FILE / DETECT OFF" : "OFF";
+                            : status === "configured_partial_file" ? "PARTIAL / INVALID ROWS"
+                              : status === "file_only" ? "VALID FILE / DETECT OFF" : "OFF";
                     const windowStart = typeof meta.window_start === "string" ? meta.window_start : "—";
                     const windowEnd = typeof meta.window_end === "string" ? meta.window_end : "—";
                     return (
