@@ -83,15 +83,16 @@ Detector votes are grouped by direction, not merely counted as anomaly votes:
 - Where one direction has sufficient majority, the alert records agreeing detector IDs and opposing detector IDs separately.
 - A skipped detector is reported as skipped, not as a normal vote.
 
-The warning_when policy supports min_agree or any_agree, but there must still be enough evaluable methods. The critical_when policy supports all_agree or min_agree. Under all_agree, every evaluable detector must vote in the selected direction; an opposing vote blocks Critical eligibility.
+The warning_when policy supports min_agree or any_agree, but there must still be enough evaluable methods. The critical_when policy supports all_agree or min_agree. Under all_agree, **every enabled detector must return a HIGH/LOW vote in the selected direction**. A detector that returns OK, SKIP, an opposing direction or an invalid/unknown status blocks Critical eligibility. In particular, SKIP is not removed from the denominator: two agreeing detectors plus one skipped enabled detector are not unanimous.
 
 The policy layer returns a WARNING candidate and a separate critical_eligible decision. It does not directly issue CRITICAL.
 
 ### Baseline escalation and recovery
 
 - WARNING opens after warn_after_hits consecutive anomalous observations in the same direction.
-- CRITICAL requires both critical_eligible=true and critical_after_hits consecutive anomalous observations in that direction.
+- CRITICAL requires all three applicable conditions: detector-policy Critical eligibility, critical_after_hits consecutive same-direction observations, and any enabled Multi-window confirmation.
 - An INCONCLUSIVE or INSUFFICIENT observation breaks the consecutive-anomaly streak. It does not count as recovery and does not resolve an existing alert.
+- A consensus-supported reversal from HIGH to LOW (or LOW to HIGH) resolves the previous directional Baseline alert with reason direction_reversed, resets the streak to 1 for the new direction, and prevents contradictory HIGH and LOW alerts remaining OPEN together.
 - Only a sufficiently supported NORMAL observation advances resolve_after_ok_hits. The alert resolves after that many consecutive valid in-band observations.
 
 This separation prevents a one-off detector agreement from bypassing the configured persistence requirement. It also prevents two anomaly observations separated by an inconclusive point from being counted as consecutive.
@@ -111,11 +112,13 @@ The current global gate is enabled with the following configuration:
 
 Both windows must be full before confirmation. Every accepted finite source observation contributes a true or false value for each configured direction. A normal observation therefore occupies a real position in the history. This is not a sparse list of alert events. Per-series short_slots and long_slots are restored using that series' effective override, not the global window length; a restart must not truncate a longer per-series history.
 
-A detector may promote a seeded false value to true for the same timestamp. The same source timestamp cannot be appended twice. For Baseline alerts, only a policy result eligible for Critical counts as a breach. This prevents weak or opposing detector votes from building Critical confirmation history.
+A detector may promote a seeded false value to true for the same timestamp. The same source timestamp cannot be appended twice. For Baseline alerts, only a policy result eligible for Critical counts as a breach. This prevents weak or opposing detector votes from building Critical confirmation history. A Baseline point that fails Critical consensus still occupies the source-observation window as a non-breach; it cannot be omitted and make an older sparse run look consecutive.
 
 For point-change, FLATLINE and DRIFT, raw detector breaches are recorded even during their own `warn_after_hits` warm-up period; the first signal is not lost merely because no alert action has been emitted yet. A real in-band observation remains False in the window and breaks the breach run. MISSING uses elapsed-age and missed-slot thresholds rather than this observation-count gate. HARD ZERO and HARD CLIP intentionally bypass Multi-window because they are configured absolute conditions.
 
-The alert payload shows short and long hit counts, window lengths, readiness and final confirmation state. A demoted Critical alert remains WARNING and explains that escalation is being withheld.
+The alert payload shows short and long hit counts, accepted-observation counts, window lengths, full-window readiness and final confirmation state. The explanation distinguishes detector-consensus blockers, consecutive-hit warm-up and Multi-window blockers; it never reports Multi-window as passed when its counters are not confirmed. A demoted Critical candidate remains WARNING (or the configured lower severity) and states exactly which gate is still pending.
+
+Multi-window checkpoint payloads use history_schema_version=2. Older checkpoints contained only alert events, not every source observation; their sparse history is discarded during upgrade so it cannot immediately confirm Critical. The last-timestamp cursors are retained to keep at-least-once bus retries from being counted twice. New windows are filled only by fresh accepted source observations.
 
 ## 4. Operational rules
 
@@ -195,7 +198,7 @@ Each Core alert card has an expandable Investigation evidence section. It displa
 
 The detailed evidence is persisted with the alert. It is not reconstructed from the dashboard current config.
 
-Baseline retry/idempotency uses a completion cursor in the per-series detector state. A Detection row alone does not mean the point finished: if Detection persistence succeeds but the subsequent AlertStore transition fails, the same source timestamp is replayed so the missing alert can still be created. The cursor advances only after all required persistence succeeds. A later replay of an already-completed timestamp is ignored. Detection write errors and alert/decision persistence errors are retryable, not silently acknowledged.
+Baseline retry/idempotency uses the per-series detector state and the DetectionStore timestamp. The pipeline persists the rule-aware AlertStore transition first, then writes the matching Detection row with the **final** post-hysteresis/post-Multi-window severity and the complete alert detail. If the AlertStore transition fails, no Detection timestamp is written, so the same source timestamp remains retryable. If Detection persistence fails after the AlertStore transition succeeded, the point is still not marked complete; retry touches the same rule-aware alert fingerprint and then persists the Detection row. Webhook delivery begins only after both durable writes succeed. A later replay of an already-completed timestamp is ignored. Detection write errors and alert/decision persistence errors are retryable, not silently acknowledged.
 
 
 ## 8. Saving, hot reload and restart boundaries
@@ -224,3 +227,14 @@ These are deterministic statistical/rule-based detectors; they cannot infer busi
 - Reviewing false positives and false negatives before changing thresholds across many series.
 
 An accurately explained alert is not automatically a true incident. Validate changes against recorded periods and known incidents before relaxing thresholds broadly.
+
+## 10. Critical escalation state and configuration UI
+
+Every Baseline alert now stores two separate layers of Critical eligibility:
+
+- `critical_eligible` / `critical_blockers`: whether the enabled detector votes satisfy the configured `critical_when` rule.
+- `critical_escalation_state` / `critical_escalation_blockers`: whether the complete escalation path is finished after adding the consecutive-hit and Multi-window gates.
+
+Typical escalation states are `blocked_by_detector_consensus`, `waiting_for_consecutive_hits`, `waiting_for_multi_window`, `waiting_for_consecutive_hits_and_multi_window`, and `critical`. The alert detail also preserves every Detector's status, score, reason and evidence, along with the exact READY count and the minimum samples required for that slot.
+
+The Core Config Series workspace uses the same per-field precedence as the Resolver. It shows field provenance, the values on disk, the latest values reported by Core, and each engine's runtime-match state. The global and per-series Multi-window selectors expose the complete supported direction set, including HIGH, LOW, MIXED and MISSING. A newly discovered Collector series must be registered before it can run Baseline; the **Inherit all global Baseline defaults** action explicitly creates that series entry while leaving detector/policy fields inherited. The Series overview summarizes configured/active series, custom overrides and Core confirmations.
