@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from src.utils import CONFIG_DIR, SERIES_ID as DEFAULT_SERIES_ID
+from core.baseline_contract import minimum_ready_samples_from_config
 
 _BASELINE_PATH = CONFIG_DIR / "baseline.json"
 _DETECTION_PATH = CONFIG_DIR / "detection.json"
@@ -35,7 +36,7 @@ SERIES_ID: str = str(_bl.get("series_id") or DEFAULT_SERIES_ID)
 DEFAULT_WINDOW_DAYS: int | None = _bl.get("window", {}).get("default_days", 60)
 MIN_WINDOW_DAYS: int = int(_bl.get("window", {}).get("min_days", 7))
 ALLOW_FULL_HISTORY: bool = bool(_bl.get("window", {}).get("allow_full_history", True))
-MIN_SAMPLES_READY: int = int(_bl.get("min_samples_ready", 7))
+MIN_SAMPLES_READY: int = minimum_ready_samples_from_config(_bl)
 GROUP_COLS: list[str] = list(_bl.get("group_key") or [
     "series_id", "weekday_index", "slot_index"
 ])
