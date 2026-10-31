@@ -844,6 +844,10 @@ def test_multi_window_discards_legacy_sparse_alert_only_history_after_upgrade():
         "last_timestamp_ms": {"S|HIGH": 2000},
     })
     assert gate.confirmed("S", "HIGH") is False
+    migrated_state = gate.export_state()
+    assert migrated_state["history"] == {}
+    assert migrated_state["last_timestamp_ms"]["S|HIGH"] == 2000
+    gate.record("S", "HIGH", False, timestamp_ms=2000)
     assert gate.export_state()["history"] == {}
 
     gate.begin_observation("S", 3000)
