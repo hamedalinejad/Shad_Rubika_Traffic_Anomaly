@@ -773,9 +773,11 @@ def test_baseline_retry_replays_detection_when_alert_persistence_failed(tmp_path
     with pytest.raises(BaselinePersistenceError, match="baseline alert persistence failed"):
         process_point(point, series_cfg, Baseline(), detections, alerts, bl_state=state)
 
-    # Mirror CoreWorker rollback: the failed attempt is not a completed streak.
+    # Neither the detection timestamp nor the worker cursor is committed
+    # while the required alert transition is still failing. The bus point
+    # therefore remains retryable instead of being mistaken for stale data.
     state.clear()
-    assert detections.latest_timestamp("SERIES_A") == point["timestamp_ms"]
+    assert detections.latest_timestamp("SERIES_A") is None
     assert state.get("last_timestamp_ms") is None
 
     retried = process_point(point, series_cfg, Baseline(), detections, alerts, bl_state=state)
