@@ -111,6 +111,8 @@ interface BaselineDetails {
   file_format?: string | null;
   file_size_bytes?: number | null;
   file_modified_at_utc?: string | null;
+  actual_file_folder?: string | null;
+  source_invalid_rows?: number;
   report_path?: string;
   report_meta?: Record<string, unknown>;
   expected_slots?: number;
@@ -1332,6 +1334,8 @@ function App() {
                             <summary>Inspect full baseline</summary>
                             <div className="baseline-detail-grid">
                               <div><span>File path</span><code>{series.baseline_file || "—"}</code></div>
+                              <div><span>Mapped / actual folder</span><strong>{series.panel_folder || "—"} / {d?.actual_file_folder || "—"}</strong></div>
+                              <div><span>Invalid rows skipped</span><strong>{d?.source_invalid_rows ?? 0}</strong></div>
                               <div><span>Build version</span><strong>{String(meta.baseline_version ?? "—")}</strong></div>
                               <div><span>Built at (UTC)</span><strong>{String(meta.built_at_utc ?? "—")}</strong></div>
                               <div><span>History coverage</span><strong>{String(meta.history_date_min ?? "—")} → {String(meta.history_date_max ?? "—")}</strong></div>
@@ -1340,6 +1344,7 @@ function App() {
                               <div><span>File format / size</span><strong>{d?.file_format || "—"} · {formatBytes(d?.file_size_bytes)}</strong></div>
                               <div><span>File modified (UTC)</span><strong>{d?.file_modified_at_utc || "—"}</strong></div>
                               <div><span>Core runtime</span><strong>{runtime?.state || "not_reported"} · PID {runtime?.pid ?? "—"}</strong></div>
+                              <div><span>Runtime signature</span><strong>{runtime?.signature_matches ? "Matches disk" : "Does not match disk"}</strong></div>
                               <div><span>Core loaded slots</span><strong>{runtime?.ready_slots ?? 0} READY / {runtime?.slots_total ?? 0} total</strong></div>
                               <div><span>Report file</span><code>{d?.report_path || "—"}</code></div>
                               <div><span>Loader errors</span><strong>{d?.loader?.load_errors ?? 0}</strong></div>
@@ -1349,7 +1354,7 @@ function App() {
                               <thead><tr><th>Field</th><th>Min</th><th>Median</th><th>Mean</th><th>Max</th></tr></thead>
                               <tbody>{Object.entries(aggregates).map(([field, values]) => <tr key={field}><td><code>{field}</code></td><td>{values.min == null ? "—" : formatValue(values.min)}</td><td>{values.median == null ? "—" : formatValue(values.median)}</td><td>{values.mean == null ? "—" : formatValue(values.mean)}</td><td>{values.max == null ? "—" : formatValue(values.max)}</td></tr>)}</tbody>
                             </table></div>
-                            <p className="baseline-detail-footnote">These aggregates summarize validated baseline slot rows, not raw traffic points. Sample counts per slot: {d?.sample_count_min ?? "—"} / {d?.sample_count_median ?? "—"} / {d?.sample_count_max ?? "—"}. Slot statuses: {Object.entries(d?.status_counts ?? {}).map(([key, value]) => `${key}=${value}`).join(" · ") || "no indexed slots"}.</p>
+                            <p className="baseline-detail-footnote">These aggregates summarize validated baseline slot rows, not raw traffic points. Sample counts per slot: {d?.sample_count_min ?? "—"} / {d?.sample_count_median ?? "—"} / {d?.sample_count_max ?? "—"}. Slot statuses: {Object.entries(d?.status_counts ?? {}).map(([key, value]) => `${key}=${value}`).join(" · ") || "no indexed slots"}. Weekday distribution (weekday index=count): {Object.entries(d?.weekday_counts ?? {}).map(([key, value]) => `${key}=${value}`).join(" · ") || "—"}.</p>
                             {d?.loader?.sources?.map((source, index) => <p className="baseline-detail-footnote" key={index}>Loader: {String(source.path ?? "—")} · indexed {String(source.rows_indexed ?? 0)} · invalid keys {String(source.invalid_keys ?? 0)} · invalid values {String(source.invalid_values ?? 0)} · duplicates {String(source.duplicates_skipped ?? 0)}</p>)}
                           </details>
                         </td>

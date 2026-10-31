@@ -2452,3 +2452,9 @@ body { font-family: var(--font); font-size: 14px; }
   color: #92400e;
   border-color: #fde68a;
 }
+
+.baseline-runtime-pill.is-no_file {
+  border-color: #e2e8f0;
+  background: #f8fafc;
+  color: #64748b;
+}
