@@ -158,6 +158,87 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
                     minimum=minimum, maximum=maximum, integer=integer,
                 )
 
+    def validate_detector_policy(section: dict[str, Any] | None, path: str) -> None:
+        """Validate detector parameters and the actual alert-policy contract."""
+        if not isinstance(section, dict):
+            return
+
+        detectors = section.get("detectors")
+        if isinstance(detectors, dict):
+            for name, block in detectors.items():
+                if not isinstance(block, dict):
+                    continue
+                block_path = f"{path}.detectors.{name}"
+                if name == "l1_pct":
+                    validate_number_fields(block, ("high_pct",), block_path, minimum=0)
+                    validate_number_fields(block, ("low_pct",), block_path, maximum=0)
+                elif name == "l2_robust_z":
+                    validate_number_fields(block, ("z_threshold", "mad_scale"), block_path, minimum=0)
+                    for field in ("z_threshold", "mad_scale"):
+                        if field in block and block[field] == 0:
+                            raise ConfigurationError(f"{block_path}.{field} must be > 0")
+                elif name == "l3_quantile":
+                    allowed_low = {"min", "p10", "p25", "median"}
+                    allowed_high = {"median", "p75", "p90", "max"}
+                    if "low_field" in block and block["low_field"] not in allowed_low:
+                        raise ConfigurationError(
+                            f"{block_path}.low_field must be one of {sorted(allowed_low)}"
+                        )
+                    if "high_field" in block and block["high_field"] not in allowed_high:
+                        raise ConfigurationError(
+                            f"{block_path}.high_field must be one of {sorted(allowed_high)}"
+                        )
+                    if (
+                        block.get("low_field") in allowed_low
+                        and block.get("high_field") in allowed_high
+                        and ("low_field" in block or "high_field" in block)
+                    ):
+                        rank = {"min": 0, "p10": 1, "p25": 2, "median": 3, "p75": 4, "p90": 5, "max": 6}
+                        if rank[block.get("low_field", "p10")] > rank[block.get("high_field", "p90")]:
+                            raise ConfigurationError(f"{block_path} lower quantile must not exceed upper quantile")
+                elif name == "l4_iqr":
+                    validate_number_fields(block, ("k",), block_path, minimum=0)
+                    if "k" in block and block["k"] == 0:
+                        raise ConfigurationError(f"{block_path}.k must be > 0")
+
+        policy = section.get("alert_policy")
+        if not isinstance(policy, dict):
+            return
+        validate_number_fields(
+            policy,
+            ("min_methods_agree", "warn_after_hits", "critical_after_hits", "resolve_after_ok_hits"),
+            f"{path}.alert_policy",
+            minimum=1,
+            integer=True,
+        )
+        validate_number_fields(
+            policy,
+            ("cooldown_slots",),
+            f"{path}.alert_policy",
+            minimum=0,
+            integer=True,
+        )
+        if (
+            policy.get("warn_after_hits") is not None
+            and policy.get("critical_after_hits") is not None
+            and policy["critical_after_hits"] < policy["warn_after_hits"]
+        ):
+            raise ConfigurationError(
+                f"{path}.alert_policy.critical_after_hits must be >= warn_after_hits"
+            )
+        severities = policy.get("severities")
+        if isinstance(severities, dict):
+            warning_when = severities.get("warning_when")
+            critical_when = severities.get("critical_when")
+            if warning_when is not None and warning_when not in {"min_agree", "any_agree"}:
+                raise ConfigurationError(
+                    f"{path}.alert_policy.severities.warning_when must be 'min_agree' or 'any_agree'"
+                )
+            if critical_when is not None and critical_when not in {"all_agree", "min_agree"}:
+                raise ConfigurationError(
+                    f"{path}.alert_policy.severities.critical_when must be 'all_agree' or 'min_agree'"
+                )
+
     # Scalar and path-bearing sections.
     for section_name, fields in {
         "bus": ("sqlite_path", "table"),
@@ -240,6 +321,7 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
                         minimum=0,
                         integer=True,
                     )
+                validate_detector_policy(series_cfg, f"{map_name}.{series_id}")
     # The legacy nested Baseline series map remains supported for backwards
     # compatibility. Validate it as deeply as the canonical `series` map.
     legacy_series_map = (
@@ -271,6 +353,7 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
                     tuple(k for k in policy if k.endswith(("_hits", "_slots", "_agree"))),
                     f"{path}.alert_policy", minimum=0, integer=True,
                 )
+            validate_detector_policy(item, path)
     for parent_name, parent in (("defaults", cfg.get("defaults")), ("baseline_detect", cfg.get("baseline_detect"))):
         if isinstance(parent, dict):
             for child in ("defaults", "series"):
@@ -282,6 +365,7 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
             if isinstance(defaults, dict):
                 require_object(defaults, "detectors", f"{parent_name}.defaults.detectors")
                 require_object(defaults, "alert_policy", f"{parent_name}.defaults.alert_policy")
+                validate_detector_policy(defaults, f"{parent_name}.defaults")
     defaults = cfg.get("defaults")
     if isinstance(defaults, dict):
         require_object(defaults, "detectors", "defaults.detectors")
@@ -302,6 +386,7 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
             validate_bool_fields(policy, ("enabled",), "defaults.alert_policy")
             validate_number_fields(policy, ("min_methods_agree", "cooldown_slots", "warn_after_hits", "critical_after_hits", "resolve_after_ok_hits"), "defaults.alert_policy", minimum=0, integer=True)
             require_object(policy, "severities", "defaults.alert_policy.severities")
+        validate_detector_policy(defaults, "defaults")
 
     # Ops detector blocks, including per-series overrides.
     ops = cfg.get("ops_monitor")
