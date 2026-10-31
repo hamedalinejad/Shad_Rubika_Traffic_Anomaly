@@ -332,3 +332,48 @@ def test_core_rejects_time_grid_values_that_do_not_match_baseline_features():
         validate_core_config({"time": {"timezone": "UTC"}})
     with pytest.raises(ConfigurationError, match=r"weekday_start is fixed at 'saturday'"):
         validate_core_config({"time": {"weekday_start": "monday"}})
+
+
+def test_core_config_rejects_multiwindow_settings_that_runtime_would_silently_clamp():
+    import pytest
+
+    with pytest.raises(ConfigurationError, match=r"min_short_breaches must be <= short_slots"):
+        validate_core_config(
+            {"multi_window": {"short_slots": 2, "long_slots": 6, "min_short_breaches": 3}}
+        )
+    with pytest.raises(ConfigurationError, match=r"long_slots must be >= short_slots"):
+        validate_core_config(
+            {"multi_window": {"short_slots": 4, "long_slots": 3}}
+        )
+    with pytest.raises(ConfigurationError, match=r"series_overrides.S.min_long_breaches must be <= long_slots"):
+        validate_core_config(
+            {
+                "multi_window": {
+                    "short_slots": 2,
+                    "long_slots": 6,
+                    "series_overrides": {
+                        "S": {"long_slots": 3, "min_long_breaches": 4}
+                    },
+                }
+            }
+        )
+
+
+def test_core_config_rejects_non_effective_hard_and_drift_parameters():
+    import pytest
+
+    with pytest.raises(ConfigurationError, match=r"hard_rules.clip.max_multiplier must be > 0"):
+        validate_core_config({"hard_rules": {"clip": {"max_multiplier": 0}}})
+    with pytest.raises(ConfigurationError, match=r"drift.z_threshold must be > 0"):
+        validate_core_config({"drift": {"z_threshold": 0}})
+    with pytest.raises(ConfigurationError, match=r"drift.series_overrides.S.scale_floor_ratio must be > 0"):
+        validate_core_config({"drift": {"series_overrides": {"S": {"scale_floor_ratio": 0}}}})
+
+
+def test_core_config_checks_critical_pct_against_default_warning_band_when_fields_are_inherited():
+    import pytest
+
+    with pytest.raises(ConfigurationError, match=r"critical_pct must be >= both effective warning magnitude thresholds"):
+        validate_core_config(
+            {"ops_monitor": {"series_overrides": {"S": {"point_change": {"critical_pct": 15}}}}}
+        )
