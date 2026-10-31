@@ -425,18 +425,22 @@ def test_consensus_supported_direction_reversal_resolves_old_baseline_alert(tmp_
     assert state["direction"] == "HIGH"
     assert [row["direction"] for row in alerts.open_alerts(10)] == ["HIGH"]
 
+    # Simulate a restart that lost the in-memory Baseline streak checkpoint.
+    restarted_state = {}
     second = process_point(
         {"id": 2, "series_id": "SERIES_A", "timestamp_ms": 1_800_000_120_000, "value": 70.0},
-        config, Baseline(), detections, alerts, bl_state=state,
+        config, Baseline(), detections, alerts, bl_state=restarted_state,
     )
     opened = alerts.open_alerts(10)
     assert second["severity"] == "warning"
-    assert state["direction"] == "LOW"
+    assert restarted_state["direction"] == "LOW"
+    assert restarted_state["anom_streak"] == 1
     assert len(opened) == 1
     assert opened[0]["direction"] == "LOW"
 
     detail = json.loads(opened[0]["detail_json"])
     assert detail["previous_direction"] == "HIGH"
+    assert detail["reversal_directions"] == ["HIGH"]
     assert detail["reversal_resolved_alerts"] == 1
     assert "Direction reversal confirmed" in detail["explanation"]
 
@@ -447,3 +451,50 @@ def test_consensus_supported_direction_reversal_resolves_old_baseline_alert(tmp_
         and json.loads(row["detail_json"]).get("reason") == "direction_reversed"
         for row in history
     )
+
+
+def test_completed_detection_marker_prevents_duplicate_hit_after_core_restart(tmp_path, monkeypatch):
+    from core import pipeline as pipeline_module
+    from core.detectors.base import DetectionHit
+    from core.pipeline import process_point
+    from core.stores import AlertStore, DetectionStore
+
+    class Baseline:
+        def lookup(self, *_args, **_kwargs):
+            return {"status": "READY", "count": 40, "median": 100.0, "mad": 3.0, "p10": 80.0, "p90": 120.0}
+
+    monkeypatch.setattr(
+        pipeline_module,
+        "run_detectors",
+        lambda *_args, **_kwargs: [
+            DetectionHit("l1_pct", "HIGH", 3.0, "high", {}),
+            DetectionHit("l2_robust_z", "HIGH", 3.2, "high", {}),
+        ],
+    )
+    detections = DetectionStore(tmp_path / "detections.sqlite")
+    alerts = AlertStore(tmp_path / "alerts.sqlite")
+    point = {"id": 9, "series_id": "SERIES_A", "timestamp_ms": 1_800_000_000_000, "value": 130.0}
+    config = {
+        "detectors": {},
+        "alert_policy": {
+            "enabled": True, "min_methods_agree": 2, "warn_after_hits": 1,
+            "critical_after_hits": 2, "resolve_after_ok_hits": 2,
+            "severities": {"warning_when": "min_agree", "critical_when": "all_agree"},
+        },
+    }
+
+    first_state = {}
+    first = process_point(point, config, Baseline(), detections, alerts, bl_state=first_state)
+    assert first["severity"] == "warning"
+    assert detections.is_completed_timestamp("SERIES_A", point["timestamp_ms"]) is True
+    assert len(detections.recent(10)) == 1
+
+    # Checkpoint loss must not replay an already committed observation as a
+    # second anomaly hit. The durable completion marker is the restart guard.
+    restarted_state = {}
+    duplicate = process_point(point, config, Baseline(), detections, alerts, bl_state=restarted_state)
+    assert duplicate["label"] == "STALE_SAMPLE"
+    assert duplicate["skip_reason"] == "completed_detection_record"
+    assert restarted_state == {}
+    assert len(detections.recent(10)) == 1
+    assert len(alerts.open_alerts(10)) == 1
