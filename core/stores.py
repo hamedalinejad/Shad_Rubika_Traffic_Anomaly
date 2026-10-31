@@ -125,10 +125,22 @@ class DetectionStore:
         if snapshot_timestamp != int(timestamp_ms):
             return False
         window_state = detail.get("multi_window_state_after")
-        return window_state is None or isinstance(window_state, dict)
+        if window_state is None:
+            return True
+        if not isinstance(window_state, dict):
+            return False
+        try:
+            window_version = int(window_state.get("history_schema_version") or 0)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        return (
+            window_version == 2
+            and isinstance(window_state.get("history"), dict)
+            and isinstance(window_state.get("last_timestamp_ms"), dict)
+        )
 
     def completed_record(self, series_id: str, timestamp_ms: int) -> dict[str, Any] | None:
-        """Return the completed v2 Detection row and parsed detail, if present.
+        """Return the completed v4 Detection row and parsed detail, if present.
 
         Legacy rows do not prove that the AlertStore transition also finished;
         they remain eligible for retry so a missing alert can be repaired.
@@ -155,7 +167,7 @@ class DetectionStore:
         return self.completed_record(series_id, timestamp_ms) is not None
 
     def upgrade_incomplete_timestamp(self, record: dict[str, Any]) -> bool:
-        """Replace a legacy/incomplete row with the completed v3 decision.
+        """Replace a legacy/incomplete row with the completed v4 decision.
 
         The row is updated only when it does not already carry the completion
         marker. This is the recovery path for rows written by older Core builds
