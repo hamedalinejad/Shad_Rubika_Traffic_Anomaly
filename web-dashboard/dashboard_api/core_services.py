@@ -443,11 +443,22 @@ def _read_core_config_api_locked() -> dict:
         if isinstance(cfg.get("baseline_detect"), dict) else {}
     )
     panel_map = baseline_cfg.get("panel_map") if isinstance(baseline_cfg.get("panel_map"), dict) else {}
+    # Include every enabled Collector series, even when no Baseline/Core
+    # per-series block exists yet. This makes an unconfigured active panel
+    # visible and editable instead of silently omitting it from the UI.
+    try:
+        from core.catalog import build_series_catalog
+        collector_catalog = build_series_catalog(cfg)
+    except Exception:
+        collector_catalog = {}
+
     effective_ids = sorted(
         set(series.keys())
         | set(series_overrides.keys())
         | set((legacy_series or {}).keys())
         | set(panel_map.keys())
+        | set(collector_catalog.keys())
+        | set((runtime_manifest.get("effective_series") or {}).keys())
     )
     from core.config import effective_series_config
     disk_effective = {
@@ -462,18 +473,89 @@ def _read_core_config_api_locked() -> dict:
         runtime_manifest.get("effective_engines")
         if isinstance(runtime_manifest.get("effective_engines"), dict) else {}
     )
-    effective_series = {
-        sid: {
+
+    # Compute the expected effective settings with the same Core engine
+    # classes used by the live worker. The web page must not invent a second
+    # precedence implementation for Ops/HARD/DRIFT/Multi-window.
+    try:
+        from core.ops_monitor import OpsMonitor
+        from core.rules.hard import HardRulesEngine
+        from core.rules.drift import DriftEngine
+        from core.rules.multi_window import MultiWindowGate
+
+        expected_ops_engine = OpsMonitor.from_core_config(cfg)
+        expected_hard_engine = HardRulesEngine(cfg)
+        expected_drift_engine = DriftEngine(cfg)
+        expected_multi_window = MultiWindowGate(cfg)
+        disk_effective_engines: dict[str, dict[str, Any]] = {}
+        for sid in effective_ids:
+            catalog_item = collector_catalog.get(sid) or {}
+            ops_rules = {
+                name: expected_ops_engine._rule_config(sid, name)
+                for name in ("point_change", "missing_data", "flatline")
+            }
+            ops_snapshot = {
+                "enabled": expected_ops_engine.enabled(),
+                "expected_lag_seconds": catalog_item.get("expected_lag_seconds"),
+                "interval_seconds": catalog_item.get("interval_seconds"),
+                **ops_rules,
+            }
+            hard_snapshot = {
+                "enabled": bool(expected_hard_engine.enabled),
+                **expected_hard_engine._series_cfg(sid),
+            }
+            drift_snapshot = {
+                "enabled": bool(expected_drift_engine.enabled),
+                "params": expected_drift_engine._series_params(sid),
+            }
+            mw_severity, mw_directions = expected_multi_window._policy_for(sid)
+            multi_window_snapshot = {
+                "enabled": bool(expected_multi_window.enabled),
+                "params": expected_multi_window._params_for(sid),
+                "apply_to_severity": mw_severity,
+                "apply_to_directions": sorted(mw_directions) if mw_directions is not None else None,
+            }
+            disk_effective_engines[sid] = {
+                "ops": ops_snapshot,
+                "hard": hard_snapshot,
+                "drift": drift_snapshot,
+                "multi_window": multi_window_snapshot,
+            }
+    except Exception as exc:
+        # A failed expected snapshot is explicitly reported as unavailable;
+        # never mislabel disk/runtime state as synchronized.
+        disk_effective_engines = {}
+        engine_snapshot_error = f"{type(exc).__name__}: {exc}"
+    else:
+        engine_snapshot_error = None
+
+    effective_series = {}
+    for sid in effective_ids:
+        runtime = runtime_effective.get(sid)
+        actual_engines = runtime_effective_engines.get(sid)
+        expected_engines = disk_effective_engines.get(sid)
+        if isinstance(actual_engines, dict) and isinstance(expected_engines, dict):
+            engine_matches = {
+                engine: actual_engines.get(engine) == expected_engines.get(engine)
+                for engine in ("ops", "hard", "drift", "multi_window")
+            }
+            engines_match_core = all(engine_matches.values())
+        else:
+            engine_matches = {
+                engine: None for engine in ("ops", "hard", "drift", "multi_window")
+            }
+            engines_match_core = None
+        baseline_matches = runtime == disk_effective[sid] if isinstance(runtime, dict) else None
+        effective_series[sid] = {
             **disk_effective[sid],
-            "core_effective": runtime_effective.get(sid),
+            "core_effective": runtime,
             "runtime_state": config_runtime_state,
-            "matches_core": (
-                runtime_effective.get(sid) == disk_effective[sid]
-                if isinstance(runtime_effective.get(sid), dict) else None
-            ),
+            "matches_core": baseline_matches,
+            "disk_engines": expected_engines,
+            "engine_matches": engine_matches,
+            "engines_match_core": engines_match_core,
+            "engine_snapshot_error": engine_snapshot_error,
         }
-        for sid in effective_ids
-    }
 
     def _sec(name: str) -> dict:
         v = cfg.get(name)
