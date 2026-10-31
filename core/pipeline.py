@@ -98,8 +98,10 @@ def process_point(
         )
         return {"label": "NO_BASELINE", "alert": None, **feat}
 
-    status_bl = str(ref.get("status") or "")
-    if status_bl and status_bl != "READY":
+    # BaselineStore always normalizes status. Treat missing status from a
+    # legacy/custom source as insufficient rather than implicitly READY.
+    status_bl = str(ref.get("status") or "INSUFFICIENT").strip().upper()
+    if status_bl != "READY":
         detections.save(
             {
                 "bus_id": point.get("id"),
@@ -112,7 +114,7 @@ def process_point(
                 "severity": "none",
                 "agree": 0,
                 "baseline_status": status_bl,
-                "detail": {"baseline": {"status": status_bl, "count": ref.get("count")}},
+                "detail": {"baseline": {"status": status_bl, "count": ref.get("count"), "min_samples_ready": 7, "status_inferred": bool(ref.get("status_inferred", False)), "status_downgrade_reason": ref.get("status_downgrade_reason")}},
             }
         )
         return {"label": "BASELINE_INSUFFICIENT", "alert": None, **feat}
@@ -131,7 +133,7 @@ def process_point(
             "label": decision["label"],
             "severity": decision["severity"],
             "agree": decision["agree"],
-            "baseline_status": status_bl or "READY",
+            "baseline_status": status_bl,
             "detail": {
                 "rule": "baseline_detect",
                 "series_id": series_id,
