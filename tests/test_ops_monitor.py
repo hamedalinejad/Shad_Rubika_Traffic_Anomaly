@@ -415,3 +415,24 @@ def test_per_series_critical_magnitude_is_checked_against_inherited_warning_thre
                 }
             }
         )
+
+
+def test_spike_down_reports_positive_distance_beyond_low_threshold():
+    monitor = _monitor(
+        point_change={
+            "enabled": True,
+            "high_pct": 20,
+            "low_pct": -20,
+            "warn_after_hits": 1,
+            "critical_after_hits": 3,
+        }
+    )
+    start = 1_800_000_000_000
+    monitor.on_point("SERIES_A", start, 100.0, interval_seconds=120)
+    actions = monitor.on_point("SERIES_A", start + 120_000, 70.0, interval_seconds=120)
+    opened = [action for action in actions if action.get("action") == "open"]
+    assert len(opened) == 1
+    assert opened[0]["direction"] == "SPIKE_DOWN"
+    assert opened[0]["detail"]["percent_change"] == -30.0
+    assert opened[0]["detail"]["over_threshold_pp"] == 10.0
+    assert "10.0pp beyond threshold" in opened[0]["detail"]["explanation"]
