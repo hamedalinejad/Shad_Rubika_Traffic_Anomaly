@@ -428,6 +428,7 @@ export default function CoreConfigPage() {
       ...Object.keys(data?.baseline?.panel_map || {}),
     ]);
     const q = filter.trim().toLowerCase();
+    for (const id of Object.keys(data?.effective_series || {})) ids.add(id);
     return Array.from(ids)
       .filter((id) => !q || id.toLowerCase().includes(q))
       .sort();
@@ -1129,9 +1130,11 @@ export default function CoreConfigPage() {
 
           <div className="cc-precedence-guide">
             <div><strong>1</strong><span>Built-in fallback</span></div>
-            <div><strong>2</strong><span>Global defaults</span></div>
-            <div><strong>3</strong><span>Per-series override</span></div>
-            <div><strong>4</strong><span>Core loaded revision</span></div>
+            <div><strong>2</strong><span>Legacy global defaults</span></div>
+            <div><strong>3</strong><span>Global defaults</span></div>
+            <div><strong>4</strong><span>Legacy series values</span></div>
+            <div><strong>5</strong><span>Current series override</span></div>
+            <div><strong>6</strong><span>Core runtime revision</span></div>
           </div>
 
           {!blDetectEnabled && (
@@ -1146,10 +1149,33 @@ export default function CoreConfigPage() {
               const row = (seriesDraft[sid] || {}) as JsonMap;
               const explicitDetectors = (row.detectors as JsonMap) || {};
               const explicitPolicy = (row.alert_policy as JsonMap) || {};
+              const legacyRow = (legacySeriesDraft[sid] || {}) as JsonMap;
+              const legacyDetectors = (legacyRow.detectors as JsonMap) || {};
+              const legacyPolicy = (legacyRow.alert_policy as JsonMap) || {};
+              const legacyDefaults = (data?.baseline_detect?.defaults || {}) as JsonMap;
+              const legacyDefaultDetectors = (legacyDefaults.detectors as JsonMap) || {};
+              const legacyDefaultPolicy = (legacyDefaults.alert_policy as JsonMap) || {};
               const globalDetectors = (defaultsDraft.detectors as JsonMap) || {};
               const globalPolicy = (defaultsDraft.alert_policy as JsonMap) || {};
-              const effectiveDetectors = mergeJsonMaps(globalDetectors, explicitDetectors);
-              const effectivePolicy = mergeJsonMaps(globalPolicy, explicitPolicy);
+              const builtinDetectors: JsonMap = {
+                l1_pct: { enabled: true, high_pct: 15, low_pct: -20 },
+                l2_robust_z: { enabled: true, z_threshold: 2.5, mad_scale: 1.4826 },
+                l3_quantile: { enabled: true, low_field: "p10", high_field: "p90" },
+                l4_iqr: { enabled: false, k: 1.5 },
+              };
+              const builtinPolicy: JsonMap = {
+                enabled: true, min_methods_agree: 2, warn_after_hits: 1,
+                critical_after_hits: 2, resolve_after_ok_hits: 2,
+                severities: { warning_when: "min_agree", critical_when: "all_agree" },
+              };
+              let effectiveDetectors = mergeJsonMaps(builtinDetectors, legacyDefaultDetectors);
+              effectiveDetectors = mergeJsonMaps(effectiveDetectors, globalDetectors);
+              effectiveDetectors = mergeJsonMaps(effectiveDetectors, legacyDetectors);
+              effectiveDetectors = mergeJsonMaps(effectiveDetectors, explicitDetectors);
+              let effectivePolicy = mergeJsonMaps(builtinPolicy, legacyDefaultPolicy);
+              effectivePolicy = mergeJsonMaps(effectivePolicy, globalPolicy);
+              effectivePolicy = mergeJsonMaps(effectivePolicy, legacyPolicy);
+              effectivePolicy = mergeJsonMaps(effectivePolicy, explicitPolicy);
               const l1 = (effectiveDetectors.l1_pct as JsonMap) || {};
               const l2 = (effectiveDetectors.l2_robust_z as JsonMap) || {};
               const l3 = (effectiveDetectors.l3_quantile as JsonMap) || {};
@@ -1158,8 +1184,9 @@ export default function CoreConfigPage() {
               const hasBaselineOverride =
                 Object.keys(explicitDetectors).length > 0 ||
                 Object.keys(explicitPolicy).length > 0 ||
-                Boolean(legacySeriesDraft[sid] && Object.keys(legacySeriesDraft[sid]).length);
-              const isSeriesEnabled = bool(row.enabled, true);
+                Object.keys(legacyDetectors).length > 0 ||
+                Object.keys(legacyPolicy).length > 0;
+              const isSeriesEnabled = bool(row.enabled, bool(legacyRow.enabled, true));
               const policyEnabled = bool(effectivePolicy.enabled, true);
               const effectiveEnabled = blDetectEnabled && isSeriesEnabled && policyEnabled;
 
@@ -1177,6 +1204,14 @@ export default function CoreConfigPage() {
               const sourceDetectors = (sourceMap.detectors || {}) as JsonMap;
               const sourceL1 = (sourceDetectors.l1_pct || {}) as JsonMap;
               const sourceL2 = (sourceDetectors.l2_robust_z || {}) as JsonMap;
+              const sourceLabel = (source: unknown) => {
+                const value = str(source, "built-in");
+                if (value === "series") return "This series";
+                if (value === "defaults") return "Global defaults";
+                if (value === "baseline_detect.series (legacy)") return "Legacy series";
+                if (value === "baseline_detect.defaults (legacy)") return "Legacy global";
+                return "Built-in fallback";
+              };
               const runtimeLabel = applied?.matches_core === true ? "APPLIED IN CORE"
                 : applied?.matches_core === false ? "PENDING / DIFFERENT"
                   : "CORE NOT REPORTED";
@@ -1281,7 +1316,7 @@ export default function CoreConfigPage() {
                             <label><span>Low %</span><input type="number" value={String(num(l1.low_pct, defLow))}
                               onChange={(e) => updateSeriesDetector(sid, "l1_pct", "low_pct", e.target.value === "" ? null : Number(e.target.value))} /></label>
                           </div>
-                          <small>Source: high {String(sourceL1.high_pct || "global/default")} · low {String(sourceL1.low_pct || "global/default")}</small>
+                          <small>Saved source: high {sourceLabel(sourceL1.high_pct)} · low {sourceLabel(sourceL1.low_pct)}</small>
                         </article>
 
                         <article className="cc-series-engine">
@@ -1295,7 +1330,7 @@ export default function CoreConfigPage() {
                             <label><span>MAD scale</span><input type="number" step="0.01" value={String(num(l2.mad_scale, 1.4826))}
                               onChange={(e) => updateSeriesDetector(sid, "l2_robust_z", "mad_scale", e.target.value === "" ? null : Number(e.target.value))} /></label>
                           </div>
-                          <small>Source: Z {String(sourceL2.z_threshold || "global/default")}</small>
+                          <small>Saved source: Z {sourceLabel(sourceL2.z_threshold)}</small>
                         </article>
 
                         <article className="cc-series-engine">
