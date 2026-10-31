@@ -6,7 +6,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from core.baseline_store import BaselineStore
+from core.baseline_store import MIN_BASELINE_READY_SAMPLES, BaselineStore
 from core.detectors.base import run_detectors
 from core.detectors.registry import get_registry
 from core.features import features_from_timestamp_ms
@@ -114,7 +114,7 @@ def process_point(
                 "severity": "none",
                 "agree": 0,
                 "baseline_status": status_bl,
-                "detail": {"baseline": {"status": status_bl, "count": ref.get("count"), "min_samples_ready": 7, "status_inferred": bool(ref.get("status_inferred", False)), "status_downgrade_reason": ref.get("status_downgrade_reason")}},
+                "detail": {"baseline": {"status": status_bl, "count": ref.get("count"), "min_samples_ready": MIN_BASELINE_READY_SAMPLES, "status_inferred": bool(ref.get("status_inferred", False)), "status_downgrade_reason": ref.get("status_downgrade_reason")}},
             }
         )
         return {"label": "BASELINE_INSUFFICIENT", "alert": None, **feat}
