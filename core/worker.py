@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import math
 import os
@@ -17,7 +18,7 @@ from typing import Any, Iterator
 from core.baseline_store import BaselineStore
 from core.bus_consumer import BusConsumer
 from core.catalog import build_series_catalog
-from core.config import CONFIG_PATH, baseline_detect_enabled, load_core_config, resolve_path, series_config
+from core.config import CONFIG_PATH, baseline_detect_enabled, effective_series_config, load_core_config, resolve_path, series_config
 from core.logging_util import get_logger
 from core.ops_monitor import OpsMonitor, apply_ops_actions
 from core.rules.hard import HardRulesEngine
@@ -45,6 +46,12 @@ def _monitored_catalog(core_cfg: dict[str, Any]) -> list[dict[str, Any]]:
 class CoreWorker:
     def __init__(self, cfg: dict[str, Any] | None = None):
         self.cfg = cfg or load_core_config()
+        self._config_path = CONFIG_PATH
+        try:
+            self._loaded_config_revision = hashlib.sha256(self._config_path.read_bytes()).hexdigest()
+        except OSError:
+            self._loaded_config_revision = None
+        self._config_loaded_at_utc = datetime.now(timezone.utc).isoformat(timespec="seconds")
         bus = self.cfg.get("bus") or {}
         stores = self.cfg.get("stores") or {}
         worker = self.cfg.get("worker") or {}
@@ -97,7 +104,6 @@ class CoreWorker:
         self._restore_engine_states()
         self._baseline_signature = self._baseline_file_signature()
         self._write_baseline_runtime_status("startup")
-        self._config_path = CONFIG_PATH
         try:
             self._config_mtime = self._config_path.stat().st_mtime if self._config_path.is_file() else 0.0
         except OSError:
@@ -113,6 +119,8 @@ class CoreWorker:
                 "pid": os.getpid(),
                 "phase": str(phase),
                 "worker_started_at_utc": self._worker_started_at_utc,
+                "config_revision": self._loaded_config_revision,
+                "config_loaded_at_utc": self._config_loaded_at_utc,
                 "updated_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "baseline_root": str(self.baseline.root),
                 "loaded_file_signature": [
@@ -130,6 +138,19 @@ class CoreWorker:
                         "total_samples": int(stats.get("total_samples") or 0),
                     }
                     for series_id, stats in series.items()
+                },
+                "effective_series": {
+                    sid: effective_series_config(self.cfg, sid)
+                    for sid in sorted(
+                        set((self.cfg.get("series") or {}).keys())
+                        | set((self.cfg.get("baseline_detect") or {}).get("series", {}).keys())
+                        | set((self.cfg.get("baseline") or {}).get("panel_map", {}).keys())
+                        | {
+                            str(item.get("series_id"))
+                            for item in getattr(self, "_catalog", [])
+                            if item.get("series_id")
+                        }
+                    )
                 },
             }
             path = self._baseline_runtime_status_path
@@ -233,6 +254,11 @@ class CoreWorker:
                 old_states = {}
 
         self.cfg = new_cfg
+        try:
+            self._loaded_config_revision = hashlib.sha256(self._config_path.read_bytes()).hexdigest()
+        except OSError:
+            self._loaded_config_revision = None
+        self._config_loaded_at_utc = datetime.now(timezone.utc).isoformat(timespec="seconds")
         worker = self.cfg.get("worker") or {}
         bus = self.cfg.get("bus") or {}
         try:
