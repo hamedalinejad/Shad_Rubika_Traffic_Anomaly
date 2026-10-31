@@ -1235,7 +1235,12 @@ export default function CoreConfigPage() {
                 bool(l4.enabled, false),
               ].filter(Boolean).length;
               const requiredBaselineVotes = Math.max(1, Math.trunc(num(effectivePolicy.min_methods_agree, minAgree)));
-              const baselineAgreementImpossible = requiredBaselineVotes > enabledBaselineDetectorCount;
+              const warningWhen = str(severities.warning_when, "min_agree");
+              const criticalWhen = str(severities.critical_when, "all_agree");
+              const warningRequiredVotes = warningWhen === "any_agree" ? 1 : requiredBaselineVotes;
+              const baselineWarningImpossible = warningRequiredVotes > enabledBaselineDetectorCount;
+              const baselineCriticalImpossible = enabledBaselineDetectorCount === 0 ||
+                (criticalWhen === "min_agree" && requiredBaselineVotes > enabledBaselineDetectorCount);
               const applied = data?.effective_series?.[sid];
               const hasBaselineOverride =
                 Object.keys(explicitDetectors).length > 0 ||
@@ -1477,9 +1482,14 @@ export default function CoreConfigPage() {
                       <small className="cc-field-provenance">
                         Saved sources: minimum votes {sourceLabel(sourcePolicy.min_methods_agree)} · warning hits {sourceLabel(sourcePolicy.warn_after_hits)} · critical hits {sourceLabel(sourcePolicy.critical_after_hits)} · critical rule {sourceLabel(sourcePolicySeverities.critical_when)}
                       </small>
-                      {baselineAgreementImpossible && (
+                      {(baselineWarningImpossible || baselineCriticalImpossible) && (
                         <div className="cc-inline-warning" role="alert">
-                          Baseline alerts are currently impossible for this series: the policy requires {requiredBaselineVotes} same-direction detector votes, but only {enabledBaselineDetectorCount} detector(s) are enabled. Enable additional detectors or lower the minimum agreement count. This setting can be saved, but no Baseline anomaly will pass its vote gate until the mismatch is corrected.
+                          {enabledBaselineDetectorCount === 0
+                            ? "No Baseline detector is enabled. This series cannot produce Baseline anomaly alerts."
+                            : baselineWarningImpossible
+                              ? `Warning and Critical consensus are not reachable: this policy requires ${warningRequiredVotes} same-direction votes for Warning, but only ${enabledBaselineDetectorCount} detector(s) are enabled.`
+                              : `Warning can still be produced, but Critical cannot: the selected Critical policy requires ${requiredBaselineVotes} same-direction votes while only ${enabledBaselineDetectorCount} detector(s) are enabled.`}
+                          {" "}Enable more detectors or adjust the consensus policy. Saving an unreachable threshold does not make it executable.
                         </div>
                       )}
                       <div className="cc-policy-explainer">
