@@ -45,6 +45,7 @@ class DriftEngine:
         self.baseline = baseline
         self.enabled = bool(root.get("enabled", False))
         self.states: dict[str, DriftState] = {}
+        self._last_window_signals: dict[str, set[str]] = {}
         shadow = cfg.get("shadow_mode") if isinstance(cfg.get("shadow_mode"), dict) else {}
         self.shadow_global = bool(shadow.get("enabled", False))
         apply_to = shadow.get("apply_to_rules") or []
@@ -68,6 +69,10 @@ class DriftEngine:
         ov = overrides.get(series_id) if isinstance(overrides.get(series_id), dict) else {}
         base.update({k: ov[k] for k in ov})
         return base
+
+    def window_signals(self, series_id: str) -> tuple[str, ...]:
+        """Return direction(s) breached by the latest evaluated source point."""
+        return tuple(sorted(self._last_window_signals.get(str(series_id), set())))
 
     def _state(self, series_id: str) -> DriftState:
         st = self.states.get(series_id)
@@ -145,6 +150,7 @@ class DriftEngine:
         timestamp_ms: int,
         context: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
+        self._last_window_signals[str(series_id)] = set()
         params = self._series_params(series_id)
         if not params.get("enabled", False):
             return []
@@ -220,6 +226,10 @@ class DriftEngine:
                 score = st.cusum_neg / scale
 
         st.last_score = score
+        if direction:
+            # Expose raw signals even during warn_after_hits warm-up, when no
+            # alert action exists yet but a real anomaly observation occurred.
+            self._last_window_signals[str(series_id)].add(direction)
         actions: list[dict[str, Any]] = []
         warn_after = max(1, int(params["warn_after_hits"]))
         crit_after = max(warn_after, int(params["critical_after_hits"]))
