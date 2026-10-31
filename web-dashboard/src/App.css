@@ -2637,3 +2637,58 @@ body { font-family: var(--font); font-size: 14px; }
   .baseline-inventory-wrap { margin-left: 8px; margin-right: 8px; }
   .baseline-detail-grid { grid-template-columns: 1fr; min-width: 260px; }
 }
+
+/* Evidence-first alert investigation */
+.noc-alert-investigation {
+  margin-top: 10px;
+  border-top: 1px solid rgba(148, 163, 184, .24);
+  padding-top: 8px;
+}
+.noc-alert-investigation > summary,
+.noc-alert-raw > summary {
+  cursor: pointer;
+  color: #64748b;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .035em;
+}
+.noc-alert-evidence-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 7px;
+  margin: 10px 0;
+}
+.noc-alert-evidence-grid > div {
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid #e5eaf0;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+.noc-alert-evidence-grid dt {
+  margin-bottom: 3px;
+  color: #8190a2;
+  font-size: 9px;
+  font-weight: 750;
+}
+.noc-alert-evidence-grid dd {
+  margin: 0;
+  color: #243b53;
+  font-size: 11px;
+  font-weight: 750;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.noc-alert-detectors { margin: 10px 0; }
+.noc-alert-detectors > strong { display: block; margin-bottom: 6px; color: #334e68; font-size: 10px; }
+.noc-alert-detectors-scroll { max-width: 100%; overflow-x: auto; }
+.noc-alert-detectors table { width: 100%; border-collapse: collapse; font-size: 10px; }
+.noc-alert-detectors th, .noc-alert-detectors td { padding: 6px 7px; border-bottom: 1px solid #e9eef4; text-align: left; vertical-align: top; }
+.noc-alert-detectors th { color: #8190a2; font-size: 9px; white-space: nowrap; }
+.noc-alert-detectors td { color: #3b5067; }
+.noc-alert-detectors td small { display: block; margin-top: 3px; color: #7b8da1; white-space: pre-wrap; }
+.noc-alert-raw { margin-top: 8px; }
+.noc-alert-raw pre { max-height: 300px; overflow: auto; margin: 8px 0 0; padding: 10px; border-radius: 8px; color: #dbeafe; background: #172b46; font-size: 9px; white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .noc-alert-evidence-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
