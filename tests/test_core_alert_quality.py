@@ -321,3 +321,14 @@ def test_operational_critical_threshold_cannot_be_below_warning_thresholds():
                 }
             }
         )
+
+
+def test_core_rejects_time_grid_values_that_do_not_match_baseline_features():
+    import pytest
+
+    with pytest.raises(ConfigurationError, match=r"slot_minutes is fixed at 2"):
+        validate_core_config({"time": {"slot_minutes": 1}})
+    with pytest.raises(ConfigurationError, match=r"timezone is fixed at 'Asia/Tehran'"):
+        validate_core_config({"time": {"timezone": "UTC"}})
+    with pytest.raises(ConfigurationError, match=r"weekday_start is fixed at 'saturday'"):
+        validate_core_config({"time": {"weekday_start": "monday"}})
