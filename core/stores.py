@@ -130,18 +130,18 @@ class DetectionStore:
             version = int(detail.get("pipeline_completion_version") or 0)
         except (TypeError, ValueError, OverflowError):
             return None
-        if version < 2:
+        if version < 3 or not isinstance(detail.get("baseline_state_after"), dict):
             return None
         record = dict(row)
         record["detail"] = detail
         return record
 
     def is_completed_timestamp(self, series_id: str, timestamp_ms: int) -> bool:
-        """Return True only when this exact point has a v2 completed decision."""
+        """Return True only when this exact point has a v3 completed decision and state snapshot."""
         return self.completed_record(series_id, timestamp_ms) is not None
 
     def upgrade_incomplete_timestamp(self, record: dict[str, Any]) -> bool:
-        """Replace a legacy/incomplete row with the completed v2 decision.
+        """Replace a legacy/incomplete row with the completed v3 decision.
 
         The row is updated only when it does not already carry the completion
         marker. This is the recovery path for rows written by older Core builds
@@ -165,7 +165,7 @@ class DetectionStore:
                     version = int(detail.get("pipeline_completion_version") or 0)
                 except (TypeError, ValueError, OverflowError):
                     version = 0
-                if version >= 2:
+                if version >= 3 and isinstance(detail.get("baseline_state_after"), dict):
                     return False
             payload = record.get("detail") if isinstance(record.get("detail"), dict) else {}
             conn.execute(
