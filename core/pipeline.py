@@ -268,20 +268,37 @@ def process_point(
             flags_s = ", ".join(decision.get("flags") or [])
             method_count = int(decision.get("evaluated_methods") or 0)
             opposing = decision.get("opposing_detectors") or []
+            detector_votes = decision.get("hits") or []
+            vote_summary = "; ".join(
+                f"{item.get('detector_id', 'unknown')}={item.get('status', 'UNKNOWN')} "
+                f"({item.get('reason', 'no reason supplied')})"
+                for item in detector_votes if isinstance(item, dict)
+            ) or "no detector vote details available"
+            skipped = decision.get("skipped_detectors") or []
+            ok_detectors = decision.get("ok_detectors") or []
+            critical_blockers = decision.get("critical_blockers") or []
+            policy_meta = decision.get("policy") or {}
+            critical_when = str(policy_meta.get("critical_when") or "all_agree")
             title = (
                 f"{series_id}: BASELINE {direction} — value={value:,.0f} "
                 f"({dev_bit}; {med_bit}{band_bit}); "
-                f"directional consensus={decision['agree']}/{method_count} "
-                f"[{flags_s}]; consecutive hits={streak}; severity={severity}"
+                f"same-direction consensus={decision['agree']}/{decision.get('configured_methods', method_count)} "
+                f"[{flags_s}]; consecutive hits={streak}/{crit_after}; severity={severity}"
             )
             explanation = (
-                f"{title}. The observation is compared with the historical baseline "
-                f"for weekday {feat['weekday_index']} and two-minute slot {feat['slot_index']}. "
-                f"{decision['agree']} of {method_count} evaluable detector(s) support {direction}; "
-                f"opposing detector(s): {', '.join(opposing) if opposing else 'none'}. "
-                f"WARNING requires {warn_after} consecutive anomalous observations. "
-                f"CRITICAL requires {crit_after} consecutive observations and "
-                f"{'the configured critical consensus condition' if critical_eligible else 'stronger same-direction consensus, which is not currently satisfied'}."
+                f"{title}. The sample is compared with the READY historical baseline for "
+                f"weekday index {feat['weekday_index']} and two-minute slot {feat['slot_index']} "
+                f"({feat['datetime_iran']}, Iran time). "
+                f"Same-direction votes supporting {direction}: {decision['agree']}; "
+                f"evaluable methods: {method_count}; enabled methods: {decision.get('configured_methods', method_count)}. "
+                f"Detector results: {vote_summary}. "
+                f"Normal votes: {', '.join(ok_detectors) if ok_detectors else 'none'}; "
+                f"opposing votes: {', '.join(opposing) if opposing else 'none'}; "
+                f"skipped methods: {', '.join(skipped) if skipped else 'none'}. "
+                f"WARNING requires {warn_after} consecutive supported anomaly observations. "
+                f"CRITICAL requires {crit_after} consecutive observations and the "
+                f"'{critical_when}' consensus rule. "
+                f"{'Critical consensus is eligible.' if critical_eligible else 'Critical consensus is NOT eligible: ' + ('; '.join(critical_blockers) if critical_blockers else 'the configured all-method condition is not met') + '.'}"
             )
             over_pp = None
             if dev_pct is not None and direction == "HIGH" and high_pct is not None:
@@ -304,67 +321,93 @@ def process_point(
                         timestamp_ms=ts,
                     )
                     if mw_meta.get("demoted_from"):
-                        title = f"{title} [mw:waiting short+long]"
+                        title = f"{title} [multi-window confirmation pending]"
+                        short_observations = int(mw_meta.get("short_observations") or 0)
+                        long_observations = int(mw_meta.get("long_observations") or 0)
+                        explanation += (
+                            f" Multi-window gate withheld Critical escalation: "
+                            f"short window has {mw_meta.get('short_hits', 0)}/{mw_meta.get('short_slots', 0)} "
+                            f"breaches across {short_observations} accepted observations "
+                            f"(requires {mw_meta.get('min_short', 0)} breaches and a full "
+                            f"{mw_meta.get('short_slots', 0)}-observation window); "
+                            f"long window has {mw_meta.get('long_hits', 0)}/{mw_meta.get('long_slots', 0)} "
+                            f"breaches across {long_observations} accepted observations "
+                            f"(requires {mw_meta.get('min_long', 0)} breaches and a full "
+                            f"{mw_meta.get('long_slots', 0)}-observation window)."
+                        )
+                    elif mw_meta.get("multi_window_enabled"):
+                        explanation += (
+                            f" Multi-window confirmation passed: short "
+                            f"{mw_meta.get('short_hits', 0)}/{mw_meta.get('short_slots', 0)} and long "
+                            f"{mw_meta.get('long_hits', 0)}/{mw_meta.get('long_slots', 0)} breaches."
+                        )
                 except Exception as exc:
                     raise BaselineDecisionError(
                         f"baseline multi-window gate failed for {series_id}: {exc}"
                     ) from exc
             else:
                 mw_meta = {}
+            alert_detail = {
+                "rule": "baseline_detect",
+                "source": "baseline",
+                "series_id": series_id,
+                "direction": direction,
+                "timestamp_ms": ts,
+                "value": value,
+                "agree": decision["agree"],
+                "configured_methods": decision.get("configured_methods", method_count),
+                "evaluated_methods": method_count,
+                "active_methods": decision.get("active_methods"),
+                "flags": decision["flags"],
+                "ok_detectors": ok_detectors,
+                "opposing_detectors": opposing,
+                "skipped_detectors": skipped,
+                "label": decision["label"],
+                "decision_reason": decision.get("decision_reason"),
+                "severity": severity,
+                "explanation": explanation,
+                "critical_eligible": critical_eligible,
+                "critical_blockers": critical_blockers,
+                "critical_when": critical_when,
+                "warn_after_hits": warn_after,
+                "critical_after_hits": crit_after,
+                "resolve_after_ok_hits": resolve_after,
+                "current_consecutive_hits": streak,
+                "percent_vs_median": round(dev_pct, 3) if dev_pct is not None else None,
+                "over_threshold_pp": round(over_pp, 3) if over_pp is not None else None,
+                "threshold_high_pct": high_pct,
+                "threshold_low_pct": low_pct,
+                "threshold_z": z_thr,
+                "datetime_iran": feat["datetime_iran"],
+                "weekday_index": feat["weekday_index"],
+                "slot_index": feat["slot_index"],
+                "median": median,
+                "mad": mad,
+                "mean": ref.get("mean"),
+                "std": ref.get("std"),
+                "p10": p10,
+                "p25": ref.get("p25"),
+                "p75": ref.get("p75"),
+                "p90": p90,
+                "iqr": ref.get("iqr"),
+                "min": ref.get("min"),
+                "max": ref.get("max"),
+                "baseline_status": status_bl or "READY",
+                "baseline_count": ref.get("count"),
+                "min_samples_ready": MIN_BASELINE_READY_SAMPLES,
+                "anom_streak": streak,
+                "multi_window": mw_meta,
+                "hits": detector_votes,
+                "decision": decision,
+            }
             try:
                 alert_action = alerts.open_or_touch(
                     series_id=series_id,
                     direction=direction,
                     severity=severity,
                     title=title,
-                    detail={
-                        "rule": "baseline_detect",
-                        "source": "baseline",
-                        "multi_window": mw_meta,
-                        "series_id": series_id,
-                        "timestamp_ms": ts,
-                        "value": value,
-                        "agree": decision["agree"],
-                        "flags": decision["flags"],
-                        "label": decision["label"],
-                        "severity": severity,
-                        "explanation": explanation,
-                        "critical_eligible": critical_eligible,
-                        "evaluated_methods": method_count,
-                        "active_methods": decision.get("active_methods"),
-                        "opposing_detectors": opposing,
-                        "warn_after_hits": warn_after,
-                        "critical_after_hits": crit_after,
-                        "resolve_after_ok_hits": resolve_after,
-                        "percent_vs_median": round(dev_pct, 3) if dev_pct is not None else None,
-                        "over_threshold_pp": round(over_pp, 3) if over_pp is not None else None,
-                        "threshold_high_pct": high_pct,
-                        "threshold_low_pct": low_pct,
-                        "threshold_z": z_thr,
-                        "datetime_iran": feat["datetime_iran"],
-                        "weekday_index": feat["weekday_index"],
-                        "slot_index": feat["slot_index"],
-                        "median": median,
-                        "mad": mad,
-                        "mean": ref.get("mean"),
-                        "std": ref.get("std"),
-                        "p10": p10,
-                        "p25": ref.get("p25"),
-                        "p75": ref.get("p75"),
-                        "p90": p90,
-                        "iqr": ref.get("iqr"),
-                        "min": ref.get("min"),
-                        "max": ref.get("max"),
-                        "baseline_status": status_bl or "READY",
-                        "baseline_count": ref.get("count"),
-                        "anom_streak": streak,
-                        "warn_after_hits": warn_after,
-                        "critical_after_hits": crit_after,
-                        "resolve_after_ok_hits": resolve_after,
-                        "hits": decision.get("hits"),
-                    },
+                    detail=alert_detail,
                 )
-            except Exception as exc:
                 raise BaselinePersistenceError(f"baseline alert persistence failed: {exc}") from exc
 
             # Baseline detections bypass apply_ops_actions; deliver the same
@@ -379,16 +422,7 @@ def process_point(
                         direction=direction,
                         severity=severity,
                         title=title,
-                        detail={
-                            "rule": "baseline_detect",
-                            "source": "baseline",
-                            "multi_window": mw_meta,
-                            "timestamp_ms": ts,
-                            "value": value,
-                            "agree": decision["agree"],
-                            "flags": decision["flags"],
-                            "label": decision["label"],
-                        },
+                        detail=alert_detail,
                     )
                 except Exception:
                     # Alert persistence is authoritative; notification is best-effort.
