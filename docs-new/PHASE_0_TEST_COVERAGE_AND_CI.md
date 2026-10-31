@@ -110,3 +110,28 @@ Publish same series/timestamp with same value, changed value, then a late correc
 - Test pass/fail state: unknown at test-case granularity; no local execution occurred.
 - CI root cause: unknown; log retrieval failed.
 - Phase 0 cannot be declared closed based on current CI evidence.
+
+
+---
+
+## Final TimeGrid test-contract correction (owner-confirmed)
+
+The earlier test inventory must be read with this correction: the existing tests do **not** validate the production time contract correctly. In particular, `tests/test_collector_freshness.py` currently:
+- names a sample as `2026-07-05 00:01:10 Asia/Tehran`;
+- asserts `normalize_timestamp_ms(..., phase_sec=70)` preserves it;
+- asserts `DEFAULT_PHASE_SEC == 70`.
+
+The owner has now confirmed the actual production sample labels are `:01:00, :03:00, :05:00, ...`, every 120 seconds. Grafana exposes the latest sample about 300 seconds later (e.g. wall `:10` → source `:05`; wall `:12` → source `:07`), with a few seconds of acquisition delay.
+
+Therefore those current tests are regression tests for the wrong assumption and must be replaced in Phase 1. Required deterministic cases:
+1. Accept exact :01:00, :03:00 and :05:00 samples without changing their timestamp.
+2. Reject or explicitly quality-mark :01:10, even-minute samples, non-zero seconds and unsupported millisecond precision; never silently snap them.
+3. At wall 00:10, expected latest source timestamp is 00:05:00.
+4. At wall 00:12, expected latest source timestamp is 00:07:00.
+5. A fetch at 00:12:03 may still contain source timestamp 00:07:00; collection time is 3 seconds after availability and source timestamp remains :07:00.
+6. Source lag is computed from raw source timestamp to collection timestamp; it is not corrected by subtracting 300 seconds.
+7. Poll scheduler targets the even-minute availability boundary plus configured small delay, independently from the odd-minute source sample phase.
+8. Core and historical Baseline slot functions accept the same canonical sample and reject/flag off-grid samples consistently.
+9. Fake-clock boundary tests cover hour/day/week rollover and Asia/Tehran timezone conversion.
+
+Tests in this document were inspected statically only. They were not executed during Phase 0. CI failure diagnosis remains deferred at the owner's request and is not an exit criterion.
