@@ -479,6 +479,7 @@ def test_ops_exposes_spike_and_flatline_breaches_before_warning_threshold():
             "low_pct": -20.0,
             "warn_after_hits": 3,
             "critical_after_hits": 5,
+            "resolve_after_ok_hits": 2,
         },
         flatline={"enabled": True, "warn_after_hits": 4, "critical_after_hits": 6},
     )
