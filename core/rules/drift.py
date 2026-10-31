@@ -174,7 +174,10 @@ class DriftEngine:
             ref = self.baseline.lookup(series_id, weekday_index, slot_index)
         except Exception:
             ref = None
-        if not ref or str(ref.get("status") or "READY").upper() != "READY":
+        # Do not infer readiness from a missing status. The production
+        # BaselineStore emits a normalized status; unknown/partial references
+        # are insufficient evidence for a drift decision.
+        if not ref or str(ref.get("status") or "INSUFFICIENT").strip().upper() != "READY":
             return []
         try:
             median = float(ref.get("median") or 0.0)
