@@ -1272,9 +1272,12 @@ export default function CoreConfigPage() {
               const requiredBaselineVotes = Math.max(1, Math.trunc(num(effectivePolicy.min_methods_agree, minAgree)));
               const warningWhen = str(severities.warning_when, "min_agree");
               const criticalWhen = str(severities.critical_when, "all_agree");
-              const warningRequiredVotes = warningWhen === "any_agree" ? 1 : requiredBaselineVotes;
-              const baselineWarningImpossible = warningRequiredVotes > enabledBaselineDetectorCount;
-              const baselineCriticalImpossible = enabledBaselineDetectorCount === 0 ||
+              // min_methods_agree is also the minimum number of EVALUABLE
+              // detectors, even when warning_when=any_agree.
+              const baselineMinimumEvaluableImpossible = requiredBaselineVotes > enabledBaselineDetectorCount;
+              const baselineWarningImpossible = baselineMinimumEvaluableImpossible;
+              const baselineCriticalImpossible = baselineMinimumEvaluableImpossible ||
+                enabledBaselineDetectorCount === 0 ||
                 (criticalWhen === "min_agree" && requiredBaselineVotes > enabledBaselineDetectorCount);
               const applied = data?.effective_series?.[sid];
               const hasBaselineOverride =
@@ -1521,9 +1524,9 @@ export default function CoreConfigPage() {
                         <div className="cc-inline-warning" role="alert">
                           {enabledBaselineDetectorCount === 0
                             ? "No Baseline detector is enabled. This series cannot produce Baseline anomaly alerts."
-                            : baselineWarningImpossible
-                              ? `Warning and Critical consensus are not reachable: this policy requires ${warningRequiredVotes} same-direction votes for Warning, but only ${enabledBaselineDetectorCount} detector(s) are enabled.`
-                              : `Warning can still be produced, but Critical cannot: the selected Critical policy requires ${requiredBaselineVotes} same-direction votes while only ${enabledBaselineDetectorCount} detector(s) are enabled.`}
+                            : baselineMinimumEvaluableImpossible
+                              ? `Neither Warning nor Critical can pass the minimum evaluable-method gate: min_methods_agree=${requiredBaselineVotes}, but only ${enabledBaselineDetectorCount} detector(s) are enabled. This remains true even with warning_when=any_agree.`
+                              : `Warning is reachable, but Critical is blocked by critical_when=min_agree: it requires ${requiredBaselineVotes} same-direction votes while only ${enabledBaselineDetectorCount} detector(s) are enabled.`}
                           {" "}Enable more detectors or adjust the consensus policy. Saving an unreachable threshold does not make it executable.
                         </div>
                       )}
