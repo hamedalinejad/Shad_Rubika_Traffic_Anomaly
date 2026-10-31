@@ -76,6 +76,10 @@ SKIP is not a NORMAL vote. At least min_methods_agree detectors must be evaluabl
 
 Baseline WARNING needs warn_after_hits consecutive anomalous samples in the same direction. CRITICAL additionally requires policy-level critical eligibility and critical_after_hits consecutive samples. An INCONCLUSIVE or INSUFFICIENT sample breaks the anomalous streak but does not resolve an existing alert. Only sufficiently supported NORMAL observations advance resolve_after_ok_hits.
 
+### Baseline row readiness and data quality
+
+A READY label is never trusted without an explicit historical sample count. The builder and Core loader share a minimum of 7 samples per slot. Missing status in legacy files is inferred only from that count; an explicit READY row with fewer than 7 samples is downgraded to INSUFFICIENT. Unknown status names and invalid numeric/quantile rows are rejected. The Core dashboard and alert investigation expose inferred/downgraded row counts, minimum sample count and downgrade reason.
+
 ## Multi-window Critical confirmation
 
 The current global Multi-window gate uses a 2-observation short window, a 6-observation long window, at least 2 breaches in the short window and at least 3 in the long window. Both windows must be full before confirmation.
