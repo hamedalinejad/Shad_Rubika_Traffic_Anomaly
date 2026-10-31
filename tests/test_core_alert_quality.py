@@ -377,3 +377,125 @@ def test_core_config_checks_critical_pct_against_default_warning_band_when_field
         validate_core_config(
             {"ops_monitor": {"series_overrides": {"S": {"point_change": {"critical_pct": 15}}}}}
         )
+
+def test_baseline_multiwindow_records_anomaly_during_warning_warmup(tmp_path, monkeypatch):
+    from core import pipeline as pipeline_module
+    from core.pipeline import process_point
+    from core.stores import AlertStore, DetectionStore
+
+    class Baseline:
+        def lookup(self, *_args, **_kwargs):
+            return {
+                "status": "READY",
+                "count": 40,
+                "median": 100.0,
+                "mad": 3.0,
+                "mean": 100.0,
+                "std": 5.0,
+                "p10": 80.0,
+                "p25": 90.0,
+                "p75": 110.0,
+                "p90": 120.0,
+                "iqr": 20.0,
+                "min": 70.0,
+                "max": 130.0,
+            }
+
+    monkeypatch.setattr(
+        pipeline_module,
+        "run_detectors",
+        lambda *_args, **_kwargs: [
+            _hit("l1_pct", "HIGH"),
+            _hit("l2_robust_z", "HIGH"),
+        ],
+    )
+    alerts = AlertStore(tmp_path / "alerts.sqlite")
+    detections = DetectionStore(tmp_path / "detections.sqlite")
+    state = {}
+    gate = MultiWindowGate({
+        "multi_window": {
+            "enabled": True,
+            "short_slots": 2,
+            "long_slots": 3,
+            "min_short_breaches": 2,
+            "min_long_breaches": 2,
+            "apply_to_severity": "critical",
+            "apply_to_directions": ["HIGH"],
+        }
+    })
+    series_cfg = {
+        "detectors": {},
+        "alert_policy": {
+            "enabled": True,
+            "min_methods_agree": 2,
+            "warn_after_hits": 2,
+            "critical_after_hits": 3,
+            "resolve_after_ok_hits": 2,
+            "severities": {"warning_when": "min_agree", "critical_when": "all_agree"},
+        },
+    }
+    start = 1_800_000_000_000
+    results = []
+    for index in range(3):
+        timestamp = start + index * 120_000
+        gate.begin_observation("SERIES_A", timestamp)
+        results.append(
+            process_point(
+                {
+                    "id": index + 1,
+                    "series_id": "SERIES_A",
+                    "timestamp_ms": timestamp,
+                    "value": 125.0,
+                },
+                series_cfg,
+                Baseline(),
+                detections,
+                alerts,
+                bl_state=state,
+                multi_window=gate,
+            )
+        )
+
+    # The first anomaly is below warn_after_hits, but is still a real breach
+    # and must be included in the confirmation history.
+    assert results[0]["alert"] == "pending_hits:1/2"
+    assert gate._window_counts("SERIES_A", "HIGH")["long_hits"] == 3
+    assert gate._window_counts("SERIES_A", "HIGH")["short_hits"] == 2
+    current = alerts.open_alerts(10)
+    assert len(current) == 1
+    assert current[0]["severity"] == "critical"
+    assert current[0]["detail"]["multi_window"]["confirmed"] is True
+
+
+def test_drift_exposes_raw_breaches_before_warning_warmup():
+    from core.rules.drift import DriftEngine
+
+    class Baseline:
+        def lookup(self, *_args, **_kwargs):
+            return {"status": "READY", "median": 100.0, "mad": 1.0, "count": 40}
+
+    engine = DriftEngine(
+        {
+            "drift": {
+                "enabled": True,
+                "method": "ewma",
+                "alpha": 1.0,
+                "z_threshold": 2.0,
+                "warn_after_hits": 3,
+                "critical_after_hits": 5,
+                "min_median": 1.0,
+                "scale_floor_ratio": 0.01,
+            }
+        },
+        baseline=Baseline(),
+    )
+    first = engine.evaluate_point(
+        series_id="S", value=110.0, weekday_index=0, slot_index=0, timestamp_ms=1_000,
+    )
+    assert not any(action.get("action") == "open_or_touch" for action in first)
+    assert engine.window_signals("S") == ("DRIFT_UP",)
+    neutral = engine.evaluate_point(
+        series_id="S", value=100.0, weekday_index=0, slot_index=1, timestamp_ms=121_000,
+    )
+    assert engine.window_signals("S") == ()
+
