@@ -859,7 +859,7 @@ def test_multi_window_discards_legacy_sparse_alert_only_history_after_upgrade():
     assert gate.confirmed("S", "HIGH") is True
 
 
-def test_detection_store_upgrades_legacy_incomplete_row_to_completed_v2(tmp_path):
+def test_detection_store_upgrades_legacy_incomplete_row_to_completed_v4(tmp_path):
     import json
     from core.stores import DetectionStore
 
@@ -874,9 +874,17 @@ def test_detection_store_upgrades_legacy_incomplete_row_to_completed_v2(tmp_path
         "severity": "warning",
         "agree": 2,
         "baseline_status": "READY",
-        "detail": {"rule": "baseline_detect", "decision": {"label": "ANOMALY_HIGH"}},
+        "detail": {
+            "rule": "baseline_detect",
+            "decision": {"label": "ANOMALY_HIGH"},
+            "pipeline_completion_version": 3,
+            "pipeline_completed": True,
+            "baseline_state_after": {"anom_streak": 1, "direction": "HIGH"},
+        },
     }
     assert store.save(legacy) is True
+    # Version 3 carried a Baseline cursor but no per-series Multi-window
+    # snapshot; it must be upgraded rather than treated as restart-complete.
     assert store.is_completed_timestamp("SERIES_A", legacy["timestamp_ms"]) is False
 
     completed = {
@@ -884,9 +892,14 @@ def test_detection_store_upgrades_legacy_incomplete_row_to_completed_v2(tmp_path
         "severity": "critical",
         "detail": {
             "rule": "baseline_detect",
-            "pipeline_completion_version": 3,
+            "pipeline_completion_version": 4,
             "pipeline_completed": True,
             "baseline_state_after": {"anom_streak": 2, "direction": "HIGH", "last_timestamp_ms": legacy["timestamp_ms"]},
+            "multi_window_state_after": {
+                "history_schema_version": 2,
+                "history": {"SERIES_A|HIGH": [True, True]},
+                "last_timestamp_ms": {"SERIES_A|HIGH": legacy["timestamp_ms"]},
+            },
             "final_severity": "critical",
             "alert_action": "opened",
         },
