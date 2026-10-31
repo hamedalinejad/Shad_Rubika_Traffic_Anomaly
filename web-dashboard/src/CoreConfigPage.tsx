@@ -1124,8 +1124,7 @@ export default function CoreConfigPage() {
             <div>
               <h3>Per-series effective configuration</h3>
               <p className="cc-muted">
-                Every series has its own Baseline policy. Values shown as inherited come from the global Defaults tab;
-                explicit values under <code>series.[SERIES_ID]</code> take precedence.
+                Effective values are merged field-by-field in this exact order: built-in fallback → legacy global defaults → global Defaults → legacy per-series values → current per-series override. A higher layer overrides only the fields it defines; the remaining fields continue to inherit from lower layers.
               </p>
             </div>
             <input
