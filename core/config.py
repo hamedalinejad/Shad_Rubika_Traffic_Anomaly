@@ -388,6 +388,77 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
             require_object(policy, "severities", "defaults.alert_policy.severities")
         validate_detector_policy(defaults, "defaults")
 
+    def validate_ops_rule(block: dict[str, Any] | None, path: str, name: str) -> None:
+        if not isinstance(block, dict):
+            return
+        if name == "point_change":
+            validate_number_fields(block, ("high_pct", "critical_pct"), path, minimum=0)
+            validate_number_fields(block, ("low_pct",), path, maximum=0)
+            validate_number_fields(
+                block,
+                ("warn_after_hits", "critical_after_hits", "resolve_after_ok_hits"),
+                path,
+                minimum=1,
+                integer=True,
+            )
+            if (
+                block.get("warn_after_hits") is not None
+                and block.get("critical_after_hits") is not None
+                and block["critical_after_hits"] < block["warn_after_hits"]
+            ):
+                raise ConfigurationError(f"{path}.critical_after_hits must be >= warn_after_hits")
+            if all(key in block for key in ("high_pct", "low_pct", "critical_pct")):
+                required_magnitude = max(float(block["high_pct"]), abs(float(block["low_pct"])))
+                if float(block["critical_pct"]) < required_magnitude:
+                    raise ConfigurationError(
+                        f"{path}.critical_pct must be >= both warning magnitude thresholds"
+                    )
+            validate_number_fields(block, ("max_comparison_gap_slots",), path, minimum=1)
+            validate_number_fields(block, ("zero_epsilon",), path, minimum=0)
+        elif name == "missing_data":
+            validate_number_fields(
+                block,
+                ("warn_after_missed_slots", "critical_after_missed_slots"),
+                path,
+                minimum=1,
+                integer=True,
+            )
+            if (
+                block.get("warn_after_missed_slots") is not None
+                and block.get("critical_after_missed_slots") is not None
+                and block["critical_after_missed_slots"] < block["warn_after_missed_slots"]
+            ):
+                raise ConfigurationError(f"{path}.critical_after_missed_slots must be >= warn_after_missed_slots")
+            validate_number_fields(
+                block,
+                ("expected_lag_seconds", "lag_slack_seconds",
+                 "never_seen_warn_after_seconds", "never_seen_critical_after_seconds"),
+                path,
+                minimum=0,
+            )
+            if (
+                block.get("never_seen_warn_after_seconds") is not None
+                and block.get("never_seen_critical_after_seconds") is not None
+                and block["never_seen_critical_after_seconds"] < block["never_seen_warn_after_seconds"]
+            ):
+                raise ConfigurationError(
+                    f"{path}.never_seen_critical_after_seconds must be >= never_seen_warn_after_seconds"
+                )
+        elif name == "flatline":
+            validate_number_fields(
+                block,
+                ("warn_after_hits", "critical_after_hits"),
+                path,
+                minimum=1,
+                integer=True,
+            )
+            if (
+                block.get("warn_after_hits") is not None
+                and block.get("critical_after_hits") is not None
+                and block["critical_after_hits"] < block["warn_after_hits"]
+            ):
+                raise ConfigurationError(f"{path}.critical_after_hits must be >= warn_after_hits")
+
     # Ops detector blocks, including per-series overrides.
     ops = cfg.get("ops_monitor")
     if isinstance(ops, dict):
@@ -400,6 +471,7 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
                 validate_bool_fields(block, ("enabled", "alert_zero_transition", "zero_transition_critical", "resolve_on_new_point"), f"ops_monitor.{name}")
                 validate_number_fields(block, tuple(k for k in block if k.endswith("_seconds") or k.endswith("_pct") or k.endswith("_ratio") or k.endswith("_slots") or k.endswith("_epsilon")), f"ops_monitor.{name}")
                 validate_number_fields(block, tuple(k for k in block if (k.endswith("_hits") or k.endswith("_slots") or k.endswith("_points")) and k != "max_comparison_gap_slots"), f"ops_monitor.{name}", minimum=0, integer=True)
+                validate_ops_rule(block, f"ops_monitor.{name}", name)
         overrides = ops.get("series_overrides")
         if isinstance(overrides, dict):
             for sid, override in overrides.items():
@@ -420,6 +492,9 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
                             f"ops_monitor.series_overrides.{sid}.{child}",
                             minimum=0,
                             integer=True,
+                        )
+                        validate_ops_rule(
+                            block, f"ops_monitor.series_overrides.{sid}.{child}", child
                         )
                 validate_number_fields(override, ("expected_lag_seconds",), f"ops_monitor.series_overrides.{sid}", minimum=0)
                 validate_number_fields(override, ("interval_seconds",), f"ops_monitor.series_overrides.{sid}", minimum=30)
