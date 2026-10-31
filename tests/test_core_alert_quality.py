@@ -503,3 +503,45 @@ def test_drift_exposes_raw_breaches_before_warning_warmup():
     )
     assert engine.window_signals("S") == ()
 
+def test_hard_zero_respects_explicit_zero_epsilon_and_ratio(tmp_path):
+    from core.rules.hard import HardRulesEngine
+
+    class Baseline:
+        def lookup(self, *_args, **_kwargs):
+            return {
+                "status": "READY",
+                "median": 100.0,
+                "max": 120.0,
+                "p90": 115.0,
+                "count": 40,
+            }
+
+    engine = HardRulesEngine(
+        {
+            "hard_rules": {
+                "enabled": True,
+                "zero": {
+                    "enabled": True,
+                    "abs_epsilon": 0.0,
+                    "relative_to_median": 0.0,
+                    "min_median": 100.0,
+                    "severity": "critical",
+                },
+                "clip": {"enabled": False},
+            }
+        },
+        baseline=Baseline(),
+    )
+    actions = engine.evaluate_point(
+        series_id="S",
+        value=0.5,
+        weekday_index=0,
+        slot_index=0,
+        timestamp_ms=1_800_000_000_000,
+    )
+    assert not any(
+        action.get("action") in {"open", "open_or_touch"}
+        and action.get("direction") == "HARD_ZERO"
+        for action in actions
+    )
+
