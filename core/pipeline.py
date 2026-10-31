@@ -152,6 +152,13 @@ def process_point(
             "features": feat,
         }
         state_after = dict(state)
+        # A missing/insufficient Baseline observation breaks consecutive
+        # anomaly evidence. Keep an existing alert open for investigation, but
+        # never carry its escalation streak across a period without a trusted
+        # historical reference.
+        state_after["anom_streak"] = 0
+        state_after["direction"] = None
+        state_after["ok_streak"] = 0
         state_after["last_timestamp_ms"] = ts
         detail["baseline_state_after"] = state_after
         export_window = getattr(multi_window, "export_series_state", None)
@@ -191,6 +198,13 @@ def process_point(
             },
         }
         state_after = dict(state)
+        # A missing/insufficient Baseline observation breaks consecutive
+        # anomaly evidence. Keep an existing alert open for investigation, but
+        # never carry its escalation streak across a period without a trusted
+        # historical reference.
+        state_after["anom_streak"] = 0
+        state_after["direction"] = None
+        state_after["ok_streak"] = 0
         state_after["last_timestamp_ms"] = ts
         detail["baseline_state_after"] = state_after
         export_window = getattr(multi_window, "export_series_state", None)
@@ -647,8 +661,14 @@ def process_point(
         state["direction"] = None
         state["ok_streak"] = 0
         alert_action = f"no_resolve:{decision['label']}"
+    elif decision["label"] == "DISABLED":
+        # Turning a per-series policy off must break any pending escalation
+        # streak. Keep existing alerts open; disabled is not recovery evidence.
+        state["anom_streak"] = 0
+        state["direction"] = None
+        state["ok_streak"] = 0
+        alert_action = "no_resolve:DISABLED"
     else:
-        # DISABLED and other non-NORMAL outcomes are deliberately inert.
         alert_action = "none"
 
     # Persist one final detection record only after the alert transition has
