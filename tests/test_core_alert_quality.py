@@ -823,3 +823,31 @@ def test_baseline_pipeline_still_rejects_strictly_out_of_order_timestamp(tmp_pat
 
     assert result["label"] == "STALE_SAMPLE"
     assert result["skip_reason"] == "out_of_order_timestamp"
+
+
+def test_multi_window_discards_legacy_sparse_alert_only_history_after_upgrade():
+    gate = MultiWindowGate({
+        "multi_window": {
+            "enabled": True,
+            "short_slots": 1,
+            "long_slots": 2,
+            "min_short_breaches": 1,
+            "min_long_breaches": 2,
+        }
+    })
+    # Legacy checkpoints stored only alert events. They are not a valid sample
+    # window and must not immediately confirm a Critical escalation.
+    gate.load_state({
+        "history": {"S|HIGH": [True, True]},
+        "last_timestamp_ms": {"S|HIGH": 2000},
+    })
+    assert gate.confirmed("S", "HIGH") is False
+    assert gate.export_state()["history"] == {}
+
+    gate.begin_observation("S", 3000)
+    gate.record("S", "HIGH", True, timestamp_ms=3000)
+    assert gate.confirmed("S", "HIGH") is False
+
+    gate.begin_observation("S", 4000)
+    gate.record("S", "HIGH", True, timestamp_ms=4000)
+    assert gate.confirmed("S", "HIGH") is True
