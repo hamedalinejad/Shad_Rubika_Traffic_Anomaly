@@ -143,7 +143,7 @@ def test_pipeline_keeps_alert_open_but_breaks_streak_on_inconclusive_evidence(tm
 
     assert result["label"] == "INCONCLUSIVE_HIGH"
     assert result["alert"] == "no_resolve:INCONCLUSIVE_HIGH"
-    assert state == {"anom_streak": 0, "direction": None, "ok_streak": 0}
+    assert state == {"anom_streak": 0, "direction": None, "ok_streak": 0, "last_timestamp_ms": 1_800_000_000_000}
     assert len(alerts.open_alerts(10)) == 1
 
 
