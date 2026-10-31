@@ -201,3 +201,93 @@ def test_all_baseline_detection_save_failures_are_retryable(tmp_path):
                 AlertStore(tmp_path / f"{status}.sqlite"),
                 bl_state={},
             )
+
+
+def test_all_agree_critical_requires_every_enabled_detector_to_vote_same_direction():
+    from core.detectors.base import DetectionHit
+
+    hits = [
+        DetectionHit("l1_pct", "HIGH", 4.0, "above_upper_threshold", {"deviation_pct": 30}),
+        DetectionHit("l2_robust_z", "HIGH", 3.2, "robust_z_exceeded", {"z_score": 3.2}),
+        DetectionHit("l3_quantile", "HIGH", 2.0, "above_upper_quantile", {"upper": 120}),
+    ]
+    decision = evaluate_policy(
+        hits,
+        {
+            "enabled": True,
+            "min_methods_agree": 2,
+            "severities": {"warning_when": "min_agree", "critical_when": "all_agree"},
+        },
+    )
+    assert decision["should_alert"] is True
+    assert decision["critical_eligible"] is True
+    assert decision["configured_methods"] == 3
+    assert decision["agree"] == 3
+    assert decision["critical_blockers"] == []
+
+
+def test_all_agree_critical_is_blocked_by_a_skipped_detector():
+    from core.detectors.base import DetectionHit
+
+    hits = [
+        DetectionHit("l1_pct", "HIGH", 4.0, "above_upper_threshold", {}),
+        DetectionHit("l2_robust_z", "HIGH", 3.2, "robust_z_exceeded", {}),
+        DetectionHit("l3_quantile", "SKIP", 0.0, "missing_quantiles", {}),
+    ]
+    decision = evaluate_policy(
+        hits,
+        {
+            "enabled": True,
+            "min_methods_agree": 2,
+            "severities": {"warning_when": "min_agree", "critical_when": "all_agree"},
+        },
+    )
+    assert decision["should_alert"] is True
+    assert decision["severity"] == "warning"
+    assert decision["critical_eligible"] is False
+    assert decision["configured_methods"] == 3
+    assert decision["evaluated_methods"] == 2
+    assert decision["skipped_detectors"] == ["l3_quantile"]
+    assert "skipped:l3_quantile" in decision["critical_blockers"]
+
+
+def test_all_agree_critical_is_blocked_by_a_normal_vote():
+    from core.detectors.base import DetectionHit
+
+    hits = [
+        DetectionHit("l1_pct", "HIGH", 4.0, "above_upper_threshold", {}),
+        DetectionHit("l2_robust_z", "HIGH", 3.2, "robust_z_exceeded", {}),
+        DetectionHit("l3_quantile", "OK", 0.0, "within_quantile_band", {}),
+    ]
+    decision = evaluate_policy(
+        hits,
+        {
+            "enabled": True,
+            "min_methods_agree": 2,
+            "severities": {"warning_when": "min_agree", "critical_when": "all_agree"},
+        },
+    )
+    assert decision["should_alert"] is True
+    assert decision["critical_eligible"] is False
+    assert "normal_vote:l3_quantile" in decision["critical_blockers"]
+
+
+def test_min_agree_critical_policy_can_pass_with_two_votes_and_one_skip():
+    from core.detectors.base import DetectionHit
+
+    hits = [
+        DetectionHit("l1_pct", "HIGH", 4.0, "above_upper_threshold", {}),
+        DetectionHit("l2_robust_z", "HIGH", 3.2, "robust_z_exceeded", {}),
+        DetectionHit("l3_quantile", "SKIP", 0.0, "missing_quantiles", {}),
+    ]
+    decision = evaluate_policy(
+        hits,
+        {
+            "enabled": True,
+            "min_methods_agree": 2,
+            "severities": {"warning_when": "min_agree", "critical_when": "min_agree"},
+        },
+    )
+    assert decision["should_alert"] is True
+    assert decision["critical_eligible"] is True
+    assert decision["agree"] == 2
