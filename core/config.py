@@ -19,6 +19,48 @@ class ConfigurationError(Exception):
     """Raised when core.json is missing, unreadable, or structurally invalid."""
 
 
+def _normalize_legacy_multi_window_directions(cfg: dict[str, Any]) -> None:
+    """Remove directions that older editors allowed but MultiWindowGate never executed.
+
+    This is a read-time compatibility migration only: the raw file is not
+    modified and its revision remains the SHA-256 of the bytes on disk.
+    Direct validation and new dashboard saves remain strict.
+    """
+    multi = cfg.get("multi_window")
+    if not isinstance(multi, dict):
+        return
+
+    unsupported_legacy = {"MISSING", "HARD_ZERO", "HARD_CLIP"}
+
+    root_directions = multi.get("apply_to_directions")
+    if isinstance(root_directions, list):
+        supported = [
+            direction for direction in root_directions
+            if direction not in unsupported_legacy
+        ]
+        # An empty list means "all supported directions" in MultiWindowGate.
+        multi["apply_to_directions"] = supported or None
+
+    overrides = multi.get("series_overrides")
+    if not isinstance(overrides, dict):
+        return
+    for override in overrides.values():
+        if not isinstance(override, dict):
+            continue
+        directions = override.get("apply_to_directions")
+        if not isinstance(directions, list):
+            continue
+        supported = [
+            direction for direction in directions
+            if direction not in unsupported_legacy
+        ]
+        if supported:
+            override["apply_to_directions"] = supported
+        else:
+            # No supported explicit directions means inherit global policy.
+            override.pop("apply_to_directions", None)
+
+
 def load_core_config_snapshot(path: Path | None = None) -> tuple[dict[str, Any], str, int]:
     """Read one atomic file snapshot and return config, SHA-256 and mtime_ns.
 
@@ -40,6 +82,10 @@ def load_core_config_snapshot(path: Path | None = None) -> tuple[dict[str, Any],
         raise ConfigurationError(f"Invalid JSON/UTF-8 in core config: {exc}") from exc
     if not isinstance(cfg, dict):
         raise ConfigurationError("core.json must be a JSON object")
+    # Upgrade legacy dashboard values before validation so existing production
+    # files keep loading after MISSING/HARD directions were removed from the
+    # sample-based Multi-window feature. New writes are still strictly checked.
+    _normalize_legacy_multi_window_directions(cfg)
     try:
         validate_core_config(cfg)
     except ConfigurationError:
