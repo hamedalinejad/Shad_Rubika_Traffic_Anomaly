@@ -2485,3 +2485,155 @@ body { font-family: var(--font); font-size: 14px; }
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+
+/* Full baseline inventory and file diagnostics */
+.baseline-inventory-kpis {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+  padding: 4px 20px 14px;
+}
+.baseline-inventory-kpis article {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  background: #fbfdff;
+}
+.baseline-inventory-kpis article span {
+  color: #718096;
+  font-size: 9px;
+  font-weight: 850;
+  letter-spacing: .08em;
+}
+.baseline-inventory-kpis article strong {
+  color: #172b46;
+  font-size: 24px;
+  font-weight: 850;
+  line-height: 1.1;
+}
+.baseline-inventory-kpis article small {
+  color: #7a8799;
+  font-size: 10px;
+  line-height: 1.45;
+}
+.baseline-inventory-note {
+  margin: 0 20px 12px;
+  color: #64748b;
+  font-size: 11px;
+  line-height: 1.6;
+}
+.baseline-inventory-wrap { margin: 0 14px 22px; }
+.baseline-inventory-table { min-width: 1160px; }
+.baseline-inventory-table td { vertical-align: top; }
+.baseline-inventory-table td > small {
+  display: block;
+  margin-top: 4px;
+  color: #77869b;
+  font-size: 10px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.baseline-inventory-table td strong { font-size: 11px; }
+.baseline-slot-meter {
+  width: 100%;
+  height: 5px;
+  margin-top: 7px;
+  overflow: hidden;
+  border-radius: 99px;
+  background: #e8edf4;
+}
+.baseline-slot-meter i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #25845f;
+}
+.baseline-runtime-pill {
+  display: inline-flex;
+  padding: 3px 7px;
+  border: 1px solid #dbe3ee;
+  border-radius: 999px;
+  color: #475569;
+  background: #f8fafc;
+  font-size: 9px;
+  font-weight: 850;
+  white-space: nowrap;
+}
+.baseline-runtime-pill.is-synced { border-color: #a7e0c3; background: #ecfdf5; color: #067647; }
+.baseline-runtime-pill.is-out_of_sync,
+.baseline-runtime-pill.is-not_loaded { border-color: #fed7aa; background: #fff7ed; color: #b45309; }
+.baseline-runtime-pill.is-stale,
+.baseline-runtime-pill.is-not_reported,
+.baseline-runtime-pill.is-no_file { border-color: #e2e8f0; background: #f1f5f9; color: #64748b; }
+.baseline-inventory-details { min-width: 175px; max-width: 560px; }
+.baseline-inventory-details > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  color: #245a8d;
+  font-size: 11px;
+  font-weight: 800;
+}
+.baseline-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+  min-width: 340px;
+  margin: 12px 0;
+}
+.baseline-detail-grid > div {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 9px;
+  border: 1px solid #e7edf4;
+  border-radius: 8px;
+  background: #fbfcfe;
+}
+.baseline-detail-grid span { color: #7a8799; font-size: 9px; font-weight: 750; }
+.baseline-detail-grid strong,
+.baseline-detail-grid code { color: #26364d; font-size: 10px; overflow-wrap: anywhere; }
+.baseline-stat-table { min-width: 430px; }
+.baseline-stat-table td,
+.baseline-stat-table th { padding: 6px 8px; font-size: 10px; }
+.baseline-detail-footnote {
+  margin: 9px 0;
+  color: #64748b;
+  font-size: 10px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.baseline-meta-json {
+  max-width: 100%;
+  max-height: 360px;
+  overflow: auto;
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px solid #e5ebf3;
+  border-radius: 9px;
+  background: #f8fafc;
+  color: #34445b;
+  font-size: 10px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.core-bl-pill.is-configured_invalid_file { background: #fef2f2; color: #b91c1c; border-color: #fecaca; }
+.core-bl-pill.is-configured_no_ready_slots { background: #fff7ed; color: #b45309; border-color: #fed7aa; }
+.core-bl-pill.is-configured_partial_file { background: #fffbeb; color: #92400e; border-color: #fde68a; }
+@media (max-width: 1200px) {
+  .baseline-inventory-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .baseline-inventory-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); padding-left: 12px; padding-right: 12px; }
+  .baseline-inventory-note { margin-left: 12px; margin-right: 12px; }
+  .baseline-inventory-wrap { margin-left: 8px; margin-right: 8px; }
+  .baseline-detail-grid { grid-template-columns: 1fr; min-width: 260px; }
+}

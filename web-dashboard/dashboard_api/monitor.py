@@ -225,6 +225,34 @@ def _read_core_monitor_status_impl() -> dict:
 
         report_path, report_meta = _read_baseline_report(folder)
         file_size = int(file_stat.st_size) if file_stat is not None else None
+        active_file_directory = file_path.parent if file_exists and file_path is not None else baseline_root / folder
+        file_inventory: dict[str, dict[str, Any]] = {}
+        for extension in ("parquet", "csv"):
+            candidate_file = active_file_directory / f"baseline_current.{extension}"
+            try:
+                candidate_stat = candidate_file.stat()
+                file_inventory[extension] = {
+                    "exists": True,
+                    "path": _relative_path(candidate_file),
+                    "size_bytes": int(candidate_stat.st_size),
+                    "modified_at_utc": datetime.fromtimestamp(
+                        candidate_stat.st_mtime, tz=timezone.utc
+                    ).isoformat(timespec="seconds"),
+                }
+            except OSError:
+                file_inventory[extension] = {
+                    "exists": False, "path": None, "size_bytes": None, "modified_at_utc": None,
+                }
+        report_abs_path = PROJECT_ROOT / "data" / "reports" / folder / "baseline_report.json"
+        try:
+            report_stat = report_abs_path.stat()
+            report_file_size = int(report_stat.st_size)
+            report_file_mtime = datetime.fromtimestamp(
+                report_stat.st_mtime, tz=timezone.utc
+            ).isoformat(timespec="seconds")
+        except OSError:
+            report_file_size = None
+            report_file_mtime = None
         file_mtime = datetime.fromtimestamp(file_stat.st_mtime, tz=timezone.utc).isoformat(timespec="seconds") if file_stat is not None else None
         runtime_entry = runtime_series.get(series_id) if isinstance(runtime_series.get(series_id), dict) else {}
         if not runtime_manifest:
@@ -265,6 +293,9 @@ def _read_core_monitor_status_impl() -> dict:
             "file_format": file_path.suffix.lower().lstrip(".") if file_exists and file_path is not None else None,
             "file_size_bytes": file_size,
             "file_modified_at_utc": file_mtime,
+            "file_inventory": file_inventory,
+            "report_file_size_bytes": report_file_size,
+            "report_file_modified_at_utc": report_file_mtime,
             "actual_file_folder": file_path.parent.name if file_exists and file_path is not None else None,
             "source_invalid_rows": source_invalid_rows,
             "report_path": report_path,

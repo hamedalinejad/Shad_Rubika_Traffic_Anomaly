@@ -111,6 +111,9 @@ interface BaselineDetails {
   file_format?: string | null;
   file_size_bytes?: number | null;
   file_modified_at_utc?: string | null;
+  file_inventory?: Record<string, { exists?: boolean; path?: string | null; size_bytes?: number | null; modified_at_utc?: string | null }>;
+  report_file_size_bytes?: number | null;
+  report_file_modified_at_utc?: string | null;
   actual_file_folder?: string | null;
   source_invalid_rows?: number;
   report_path?: string;
@@ -1291,6 +1294,7 @@ function App() {
             </h3>
             <div className="baseline-inventory-kpis">
               <article><span>CORE SYNCHRONISED</span><strong>{coreMonitor?.summary?.baseline_core_synced ?? "—"}</strong><small>Fresh worker index matches disk signature</small></article>
+              <article><span>CORE OUT OF SYNC</span><strong>{coreMonitor?.summary?.baseline_core_out_of_sync ?? "—"}</strong><small>Stale, not loaded, or signature mismatch</small></article>
               <article><span>FILES MISSING</span><strong>{coreMonitor?.summary?.baseline_configured_missing_file ?? "—"}</strong><small>Baseline expected but not present</small></article>
               <article><span>INVALID / PARTIAL / NO READY</span><strong>{(coreMonitor?.summary?.baseline_configured_invalid_file ?? 0) + (coreMonitor?.summary?.baseline_configured_partial_file ?? 0) + (coreMonitor?.summary?.baseline_configured_no_ready_slots ?? 0)}</strong><small>Invalid, partially rejected, or no READY slots</small></article>
               <article><span>READY SLOTS</span><strong>{(coreMonitor?.summary?.baseline_ready_slots ?? 0).toLocaleString()}</strong><small>Across all monitored series</small></article>
@@ -1325,7 +1329,7 @@ function App() {
                         <td><strong>{series.panel_title || series.series_id}</strong><small><code>{series.series_id}</code></small><small>{series.panel_folder || "No mapped folder"}</small></td>
                         <td><span className={`core-bl-pill is-${status}`}>{statusLabel}</span><small>{series.baseline_file || "No baseline file on disk"}</small></td>
                         <td><span className={`baseline-runtime-pill is-${runtime?.state || "not_reported"}`}>{(runtime?.state || "not_reported").replace(/_/g, " ").toUpperCase()}</span><small>{runtime?.updated_at_utc || "Core has not reported a baseline load"}</small></td>
-                        <td><strong>{(d?.ready_slots ?? 0).toLocaleString()} / {(d?.slots_total ?? 0).toLocaleString()}</strong><small>{(d?.missing_slots ?? 5040).toLocaleString()} missing of {(d?.expected_slots ?? 5040).toLocaleString()}</small><div className="baseline-slot-meter"><i style={{ width: `${Math.min(100, Math.max(0, d?.slot_coverage_pct ?? 0))}%` }} /></div><small>{(d?.slot_coverage_pct ?? 0).toFixed(1)}% weekly coverage · {d?.insufficient_slots ?? 0} insufficient</small></td>
+                        <td><strong>{(d?.ready_slots ?? 0).toLocaleString()} / {(d?.slots_total ?? 0).toLocaleString()}</strong><small>{(d?.missing_slots ?? 5040).toLocaleString()} missing of {(d?.expected_slots ?? 5040).toLocaleString()}</small><div className="baseline-slot-meter"><i style={{ width: `${Math.min(100, Math.max(0, d?.slot_coverage_pct ?? 0))}%` }} /></div><small>{(d?.slot_coverage_pct ?? 0).toFixed(1)}% total coverage · {(d?.ready_coverage_pct ?? 0).toFixed(1)}% READY coverage · {d?.insufficient_slots ?? 0} insufficient</small></td>
                         <td><strong>{formatValue(d?.total_samples ?? 0)}</strong><small>count per slot min / median / max</small><small>{d?.sample_count_min ?? "—"} / {d?.sample_count_median ?? "—"} / {d?.sample_count_max ?? "—"}</small></td>
                         <td><strong>{windowStart} → {windowEnd}</strong><small>{meta.window_days != null ? `${String(meta.window_days)} day window` : "Build metadata unavailable"}</small><small>{meta.rows_in_window != null ? `${formatValue(Number(meta.rows_in_window))} prepared rows` : ""}</small></td>
                         <td><strong>{d?.file_exists ? formatBytes(d.file_size_bytes) : "No file"}</strong><small>{d?.file_format ? d.file_format.toUpperCase() : "—"} · {d?.file_modified_at_utc || "—"}</small><small>{d?.file_exists ? "On disk" : "Not found"}</small></td>
@@ -1341,7 +1345,10 @@ function App() {
                               <div><span>History coverage</span><strong>{String(meta.history_date_min ?? "—")} → {String(meta.history_date_max ?? "—")}</strong></div>
                               <div><span>Window rows</span><strong>{String(meta.rows_in_window ?? "—")}</strong></div>
                               <div><span>Min samples for READY</span><strong>{String(meta.min_samples ?? "—")}</strong></div>
-                              <div><span>File format / size</span><strong>{d?.file_format || "—"} · {formatBytes(d?.file_size_bytes)}</strong></div>
+                              <div><span>Core-preferred file</span><strong>{d?.file_format || "—"} · {formatBytes(d?.file_size_bytes)}</strong></div>
+                              <div><span>Parquet file</span><strong>{d?.file_inventory?.parquet?.exists ? formatBytes(d.file_inventory.parquet.size_bytes) : "Not present"}</strong><small>{d?.file_inventory?.parquet?.path || "—"} · {d?.file_inventory?.parquet?.modified_at_utc || "—"}</small></div>
+                              <div><span>CSV fallback file</span><strong>{d?.file_inventory?.csv?.exists ? formatBytes(d.file_inventory.csv.size_bytes) : "Not present"}</strong><small>{d?.file_inventory?.csv?.path || "—"} · {d?.file_inventory?.csv?.modified_at_utc || "—"}</small></div>
+                              <div><span>Build report JSON</span><strong>{formatBytes(d?.report_file_size_bytes)} · {d?.report_file_modified_at_utc || "—"}</strong></div>
                               <div><span>File modified (UTC)</span><strong>{d?.file_modified_at_utc || "—"}</strong></div>
                               <div><span>Core runtime</span><strong>{runtime?.state || "not_reported"} · PID {runtime?.pid ?? "—"}</strong></div>
                               <div><span>Runtime signature</span><strong>{runtime?.signature_matches ? "Matches disk" : "Does not match disk"}</strong></div>
