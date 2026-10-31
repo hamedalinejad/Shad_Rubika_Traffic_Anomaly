@@ -115,3 +115,49 @@ def test_core_config_snapshot_hashes_the_exact_validated_bytes(tmp_path):
     assert config["version"] == "snapshot-test"
     assert revision == hashlib.sha256(raw).hexdigest()
     assert mtime_ns == path.stat().st_mtime_ns
+
+
+def test_load_core_config_snapshot_migrates_legacy_multiwindow_directions_without_changing_disk(tmp_path):
+    import hashlib
+
+    from core.config import load_core_config_snapshot
+
+    path = tmp_path / "core.json"
+    raw = json.dumps(
+        {
+            "multi_window": {
+                "enabled": True,
+                "short_slots": 2,
+                "long_slots": 6,
+                "min_short_breaches": 2,
+                "min_long_breaches": 3,
+                "apply_to_directions": ["MISSING", "HIGH", "HARD_ZERO"],
+                "series_overrides": {
+                    "SERIES_A": {"apply_to_directions": ["HARD_CLIP", "DRIFT_UP"]},
+                    "SERIES_B": {"apply_to_directions": ["MISSING", "HARD_ZERO"]},
+                },
+            }
+        },
+        separators=(",", ":"),
+    ).encode("utf-8")
+    path.write_bytes(raw)
+
+    config, revision, _mtime_ns = load_core_config_snapshot(path)
+
+    assert revision == hashlib.sha256(raw).hexdigest()
+    assert config["multi_window"]["apply_to_directions"] == ["HIGH"]
+    assert config["multi_window"]["series_overrides"]["SERIES_A"]["apply_to_directions"] == ["DRIFT_UP"]
+    assert "apply_to_directions" not in config["multi_window"]["series_overrides"]["SERIES_B"]
+    # Read-time migration does not rewrite an operator-owned config file.
+    assert path.read_bytes() == raw
+
+
+@pytest.mark.parametrize("direction", ["MISSING", "HARD_ZERO", "HARD_CLIP"])
+def test_new_multiwindow_config_still_rejects_non_sample_directions(direction):
+    with pytest.raises(ConfigurationError, match=r"multi_window.apply_to_directions"):
+        validate_core_config({
+            "multi_window": {
+                "enabled": True,
+                "apply_to_directions": [direction],
+            }
+        })
