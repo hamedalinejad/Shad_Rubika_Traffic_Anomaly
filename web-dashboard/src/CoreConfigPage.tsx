@@ -891,6 +891,27 @@ export default function CoreConfigPage() {
     }
   };
 
+  const legacyGlobalBaseline = (data?.baseline_detect?.defaults || {}) as JsonMap;
+  const effectiveGlobalBaselineDetectors = mergeJsonMaps(
+    mergeJsonMaps(
+      BUILTIN_BASELINE_DETECTORS,
+      (legacyGlobalBaseline.detectors || {}) as JsonMap,
+    ),
+    (defaultsDraft.detectors || {}) as JsonMap,
+  );
+  const effectiveGlobalBaselinePolicy = mergeJsonMaps(
+    mergeJsonMaps(
+      BUILTIN_BASELINE_POLICY,
+      (legacyGlobalBaseline.alert_policy || {}) as JsonMap,
+    ),
+    (defaultsDraft.alert_policy || {}) as JsonMap,
+  );
+  const globalL1 = (effectiveGlobalBaselineDetectors.l1_pct || {}) as JsonMap;
+  const globalL2 = (effectiveGlobalBaselineDetectors.l2_robust_z || {}) as JsonMap;
+  const globalL3 = (effectiveGlobalBaselineDetectors.l3_quantile || {}) as JsonMap;
+  const globalL4 = (effectiveGlobalBaselineDetectors.l4_iqr || {}) as JsonMap;
+  const globalSeverities = (effectiveGlobalBaselinePolicy.severities || {}) as JsonMap;
+
   const tabs: Array<{ id: TabId; label: string; icon: ReactNode }> = [
     { id: "ops", label: "Ops live", icon: <Activity size={14} /> },
     { id: "baseline", label: "Baseline defaults", icon: <Shield size={14} /> },
@@ -1193,22 +1214,11 @@ export default function CoreConfigPage() {
               const legacyDefaultPolicy = (legacyDefaults.alert_policy as JsonMap) || {};
               const globalDetectors = (defaultsDraft.detectors as JsonMap) || {};
               const globalPolicy = (defaultsDraft.alert_policy as JsonMap) || {};
-              const builtinDetectors: JsonMap = {
-                l1_pct: { enabled: true, high_pct: 15, low_pct: -20 },
-                l2_robust_z: { enabled: true, z_threshold: 2.5, mad_scale: 1.4826 },
-                l3_quantile: { enabled: true, low_field: "p10", high_field: "p90" },
-                l4_iqr: { enabled: false, k: 1.5 },
-              };
-              const builtinPolicy: JsonMap = {
-                enabled: true, min_methods_agree: 2, warn_after_hits: 1,
-                critical_after_hits: 2, resolve_after_ok_hits: 2,
-                severities: { warning_when: "min_agree", critical_when: "all_agree" },
-              };
-              let effectiveDetectors = mergeJsonMaps(builtinDetectors, legacyDefaultDetectors);
+              let effectiveDetectors = mergeJsonMaps(BUILTIN_BASELINE_DETECTORS, legacyDefaultDetectors);
               effectiveDetectors = mergeJsonMaps(effectiveDetectors, globalDetectors);
               effectiveDetectors = mergeJsonMaps(effectiveDetectors, legacyDetectors);
               effectiveDetectors = mergeJsonMaps(effectiveDetectors, explicitDetectors);
-              let effectivePolicy = mergeJsonMaps(builtinPolicy, legacyDefaultPolicy);
+              let effectivePolicy = mergeJsonMaps(BUILTIN_BASELINE_POLICY, legacyDefaultPolicy);
               effectivePolicy = mergeJsonMaps(effectivePolicy, globalPolicy);
               effectivePolicy = mergeJsonMaps(effectivePolicy, legacyPolicy);
               effectivePolicy = mergeJsonMaps(effectivePolicy, explicitPolicy);
