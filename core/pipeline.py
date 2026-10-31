@@ -192,7 +192,7 @@ def process_point(
     }
 
     alert_action = None
-    final_severity = decision["severity"]
+    final_severity = "none"
     alert_detail: dict[str, Any] | None = None
     pending_notification: str | None = None
     # Baseline alerts are independently keyed by series_id:direction:rule
@@ -257,7 +257,6 @@ def process_point(
                 if critical_eligible and streak >= crit_after
                 else "warning"
             )
-            final_severity = severity
             dev_bit = f"{dev_pct:+.1f}% vs slot median" if dev_pct is not None else "median deviation unavailable"
             med_bit = f"slot median={median_f:,.0f}" if median_f is not None else "slot median unavailable"
             band_bit = ""
@@ -348,6 +347,7 @@ def process_point(
                     ) from exc
             else:
                 mw_meta = {}
+            final_severity = severity
             alert_detail = {
                 "rule": "baseline_detect",
                 "source": "baseline",
@@ -492,7 +492,7 @@ def process_point(
     state["last_timestamp_ms"] = ts
     return {
         "label": decision["label"],
-        "severity": decision["severity"],
+        "severity": final_severity,
         "agree": decision["agree"],
         "alert": alert_action,
         "bl_state": state,
