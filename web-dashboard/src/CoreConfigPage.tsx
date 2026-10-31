@@ -314,6 +314,71 @@ export default function CoreConfigPage() {
     });
   };
 
+  const updateSeriesDetector = (
+    sid: string,
+    detector: string,
+    field: string,
+    value: number | boolean,
+  ) => {
+    setSeriesDraft((prev) => {
+      const current = { ...(prev[sid] || {}) } as JsonMap;
+      const detectors = { ...((current.detectors as JsonMap) || {}) } as JsonMap;
+      const block = { ...((detectors[detector] as JsonMap) || {}) } as JsonMap;
+      block[field] = value;
+      detectors[detector] = block;
+      current.detectors = detectors;
+      current.enabled = bool(current.enabled, true);
+      return { ...prev, [sid]: current };
+    });
+  };
+
+  const updateSeriesPolicy = (sid: string, field: string, value: number | boolean) => {
+    setSeriesDraft((prev) => {
+      const current = { ...(prev[sid] || {}) } as JsonMap;
+      const policy = { ...((current.alert_policy as JsonMap) || {}) } as JsonMap;
+      policy[field] = value;
+      current.alert_policy = policy;
+      current.enabled = bool(current.enabled, true);
+      return { ...prev, [sid]: current };
+    });
+  };
+
+  const setSeriesEnabled = (sid: string, enabled: boolean) => {
+    setSeriesDraft((prev) => {
+      const current = { ...(prev[sid] || {}) } as JsonMap;
+      current.enabled = enabled;
+      return { ...prev, [sid]: current };
+    });
+  };
+
+  const inheritSeriesFromDefaults = (sid: string) => {
+    setSeriesDraft((prev) => {
+      const current = { ...(prev[sid] || {}) } as JsonMap;
+      // Remove explicit detector thresholds so global defaults apply after merge.
+      const detectors = { ...((current.detectors as JsonMap) || {}) } as JsonMap;
+      for (const name of ["l1_pct", "l2_robust_z", "l3_quantile", "l4_iqr"]) {
+        const block = { ...((detectors[name] as JsonMap) || {}) } as JsonMap;
+        if (name === "l1_pct") {
+          delete block.high_pct;
+          delete block.low_pct;
+        }
+        if (name === "l2_robust_z") {
+          delete block.z_threshold;
+        }
+        detectors[name] = block;
+      }
+      current.detectors = detectors;
+      const policy = { ...((current.alert_policy as JsonMap) || {}) } as JsonMap;
+      delete policy.min_methods_agree;
+      delete policy.warn_after_hits;
+      delete policy.critical_after_hits;
+      delete policy.resolve_after_ok_hits;
+      current.alert_policy = policy;
+      return { ...prev, [sid]: current };
+    });
+  };
+
+
   const save = async () => {
     setSaving(true);
     setError(null);
@@ -540,8 +605,8 @@ export default function CoreConfigPage() {
 
   const tabs: Array<{ id: TabId; label: string; icon: ReactNode }> = [
     { id: "ops", label: "Ops live", icon: <Activity size={14} /> },
-    { id: "baseline", label: "Baseline", icon: <Shield size={14} /> },
-    { id: "series", label: "Per series", icon: <SlidersHorizontal size={14} /> },
+    { id: "baseline", label: "Baseline defaults", icon: <Shield size={14} /> },
+    { id: "series", label: "Series · Baseline + Ops", icon: <SlidersHorizontal size={14} /> },
     { id: "advanced", label: "Hard / Drift / MW", icon: <Settings2 size={14} /> },
     { id: "feedback", label: "Feedback", icon: <MessageSquare size={14} /> },
     { id: "notify", label: "Webhook", icon: <Bell size={14} /> },
@@ -645,26 +710,37 @@ export default function CoreConfigPage() {
 
       {!loading && tab === "baseline" && (
         <div className="cc-panel">
-          <h3>Baseline detectors (defaults)</h3>
+          <div className="cc-section-head">
+            <div>
+              <h3>Baseline — global defaults</h3>
+              <p className="cc-muted">
+                These values apply only when a series does <strong>not</strong> define its own threshold
+                under the Series tab. Most series currently store explicit L1/L2 values, so changing
+                defaults alone will <strong>not</strong> change those series until you clear their override
+                or edit them per-series.
+              </p>
+            </div>
+            <span className="cc-pill">World: Baseline (vs historical median)</span>
+          </div>
           <div className="cc-grid">
             <label>
               <span>Baseline detect enabled</span>
               <input type="checkbox" checked={blDetectEnabled} onChange={(e) => setBlDetectEnabled(e.target.checked)} />
             </label>
             <label>
-              <span>L1 high %</span>
+              <span>Default L1 high %</span>
               <input type="number" value={defHigh} onChange={(e) => setDefHigh(Number(e.target.value))} />
             </label>
             <label>
-              <span>L1 low %</span>
+              <span>Default L1 low %</span>
               <input type="number" value={defLow} onChange={(e) => setDefLow(Number(e.target.value))} />
             </label>
             <label>
-              <span>L2 z threshold</span>
+              <span>Default L2 z threshold</span>
               <input type="number" step="0.1" value={defZ} onChange={(e) => setDefZ(Number(e.target.value))} />
             </label>
             <label>
-              <span>Min methods agree</span>
+              <span>Default min methods agree</span>
               <input type="number" value={minAgree} onChange={(e) => setMinAgree(Number(e.target.value))} />
             </label>
           </div>
@@ -672,9 +748,17 @@ export default function CoreConfigPage() {
       )}
 
       {!loading && tab === "series" && (
-        <div className="cc-panel">
-          <div className="cc-toolbar">
-            <h3>Per-series Ops overrides</h3>
+        <div className="cc-panel cc-series-panel">
+          <div className="cc-section-head">
+            <div>
+              <h3>Per-series configuration</h3>
+              <p className="cc-muted">
+                Two independent worlds per series:
+                <strong> Baseline</strong> (vs historical weekday/slot median) and
+                <strong> Ops</strong> (point-to-point change / missing data).
+                Saving writes both into <code>config/core.json</code>; Core hot-reloads on the next poll.
+              </p>
+            </div>
             <input
               className="cc-filter"
               placeholder="Filter series…"
@@ -682,28 +766,148 @@ export default function CoreConfigPage() {
               onChange={(e) => setFilter(e.target.value)}
             />
           </div>
+
+          <div className="cc-callout">
+            <strong>Why it felt like Baseline defaults always win</strong>
+            <span>
+              The old Series tab only edited Ops spike %. Baseline thresholds live under
+              <code>series.&lt;ID&gt;.detectors</code>. If a series has explicit high/low %, changing the
+              Baseline tab defaults does nothing for that series — edit the Baseline columns here instead.
+            </span>
+          </div>
+
+          <h4 className="cc-subhead">Baseline detectors (per series)</h4>
           <div className="table-wrap">
-            <table className="data-table">
+            <table className="data-table cc-dense">
               <thead>
                 <tr>
                   <th>Series</th>
-                  <th>High%</th>
-                  <th>Low%</th>
-                  <th>Crit%</th>
+                  <th>On</th>
+                  <th>L1 high%</th>
+                  <th>L1 low%</th>
+                  <th>L2 z≥</th>
+                  <th>Min agree</th>
                   <th>Warn hits</th>
                   <th>Crit hits</th>
-                  <th>Panel map</th>
+                  <th>Effective</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {seriesIds.map((sid) => {
+                  const row = (seriesDraft[sid] || {}) as JsonMap;
+                  const det = (row.detectors as JsonMap) || {};
+                  const l1 = (det.l1_pct as JsonMap) || {};
+                  const l2 = (det.l2_robust_z as JsonMap) || {};
+                  const pol = (row.alert_policy as JsonMap) || {};
+                  const effHigh = num(l1.high_pct, defHigh);
+                  const effLow = num(l1.low_pct, defLow);
+                  const effZ = num(l2.z_threshold, defZ);
+                  const hasOverride =
+                    l1.high_pct != null || l1.low_pct != null || l2.z_threshold != null ||
+                    pol.min_methods_agree != null;
+                  return (
+                    <tr key={"bl-" + sid}>
+                      <td><code>{sid}</code></td>
+                      <td>
+                        <input
+                          type="checkbox"
+                          checked={bool(row.enabled, true)}
+                          onChange={(e) => setSeriesEnabled(sid, e.target.checked)}
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="number"
+                          value={effHigh}
+                          onChange={(e) => updateSeriesDetector(sid, "l1_pct", "high_pct", Number(e.target.value))}
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="number"
+                          value={effLow}
+                          onChange={(e) => updateSeriesDetector(sid, "l1_pct", "low_pct", Number(e.target.value))}
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={effZ}
+                          onChange={(e) => updateSeriesDetector(sid, "l2_robust_z", "z_threshold", Number(e.target.value))}
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="number"
+                          value={num(pol.min_methods_agree, minAgree)}
+                          onChange={(e) => updateSeriesPolicy(sid, "min_methods_agree", Number(e.target.value))}
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="number"
+                          value={num(pol.warn_after_hits, 1)}
+                          onChange={(e) => updateSeriesPolicy(sid, "warn_after_hits", Number(e.target.value))}
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="number"
+                          value={num(pol.critical_after_hits, 2)}
+                          onChange={(e) => updateSeriesPolicy(sid, "critical_after_hits", Number(e.target.value))}
+                        />
+                      </td>
+                      <td className="muted">
+                        {hasOverride ? (
+                          <span className="cc-tag override">override</span>
+                        ) : (
+                          <span className="cc-tag inherit">inherit</span>
+                        )}
+                        <div className="cc-eff">{effHigh}% / {effLow}% / z{effZ}</div>
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="cc-btn ghost tiny"
+                          title="Remove explicit baseline thresholds so global defaults apply"
+                          onClick={() => inheritSeriesFromDefaults(sid)}
+                        >
+                          Use defaults
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          <h4 className="cc-subhead">Ops overrides (point-to-point, per series)</h4>
+          <p className="cc-muted">Empty cells inherit the global Ops thresholds from the Ops tab.</p>
+          <div className="table-wrap">
+            <table className="data-table cc-dense">
+              <thead>
+                <tr>
+                  <th>Series</th>
+                  <th>Ops high%</th>
+                  <th>Ops low%</th>
+                  <th>Ops crit%</th>
+                  <th>Warn hits</th>
+                  <th>Crit hits</th>
+                  <th>Source</th>
                 </tr>
               </thead>
               <tbody>
                 {seriesIds.map((sid) => {
                   const row = overridesDraft[sid] || {};
                   const opc = (row.point_change as JsonMap) || {};
+                  const inherited =
+                    opc.high_pct == null && opc.low_pct == null && opc.critical_pct == null;
                   return (
-                    <tr key={sid}>
-                      <td>
-                        <code>{sid}</code>
-                      </td>
+                    <tr key={"ops-" + sid}>
+                      <td><code>{sid}</code></td>
                       <td>
                         <input
                           type="number"
@@ -739,7 +943,13 @@ export default function CoreConfigPage() {
                           onChange={(e) => updateOverridePct(sid, "critical_after_hits", Number(e.target.value))}
                         />
                       </td>
-                      <td className="muted">{data?.baseline?.panel_map?.[sid] || "—"}</td>
+                      <td className="muted">
+                        {inherited ? (
+                          <span className="cc-tag inherit">global ops</span>
+                        ) : (
+                          <span className="cc-tag override">override</span>
+                        )}
+                      </td>
                     </tr>
                   );
                 })}

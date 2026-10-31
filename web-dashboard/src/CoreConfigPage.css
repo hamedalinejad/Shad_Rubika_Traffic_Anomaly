@@ -103,3 +103,25 @@
   border-color: #0f172a;
 }
 .cc-muted { color: #64748b; font-size: 0.85rem; }
+
+
+/* --- Config page v2 --- */
+.cc-section-head { display:flex; justify-content:space-between; gap:16px; align-items:flex-start; margin-bottom:12px; }
+.cc-section-head h3 { margin:0 0 6px; font-size:16px; font-weight:750; color:#0f172a; }
+.cc-subhead { margin:20px 0 8px; font-size:13px; font-weight:750; color:#334155; letter-spacing:.02em; text-transform:uppercase; }
+.cc-pill { display:inline-flex; align-items:center; padding:6px 10px; border-radius:999px; background:#e0f2fe; color:#075985; font-size:11px; font-weight:700; white-space:nowrap; }
+.cc-callout { display:flex; flex-direction:column; gap:4px; padding:12px 14px; margin-bottom:14px; border-radius:12px; background:#fff7ed; border:1px solid #fdba74; color:#9a3412; font-size:12.5px; line-height:1.45; }
+.cc-callout strong { font-size:12px; letter-spacing:.04em; text-transform:uppercase; }
+.cc-callout code { background:rgba(255,255,255,.7); padding:1px 5px; border-radius:4px; }
+.cc-series-panel .data-table input[type="number"] { width:78px; padding:4px 6px; border:1px solid #cbd5e1; border-radius:8px; font-size:12px; }
+.cc-dense td, .cc-dense th { padding:6px 8px; font-size:12px; }
+.cc-tag { display:inline-flex; padding:2px 7px; border-radius:999px; font-size:10px; font-weight:800; letter-spacing:.04em; text-transform:uppercase; }
+.cc-tag.override { background:#fee2e2; color:#991b1b; }
+.cc-tag.inherit { background:#dcfce7; color:#166534; }
+.cc-eff { margin-top:3px; font-size:10px; color:#64748b; font-variant-numeric:tabular-nums; }
+.cc-btn.tiny { padding:4px 8px; font-size:11px; }
+.cc-panel { background:#fff; border:1px solid #e2e8f0; border-radius:16px; padding:16px 18px; box-shadow:0 8px 24px rgba(15,23,42,.04); }
+.cc-tabs { display:flex; flex-wrap:wrap; gap:6px; padding:4px; background:#f1f5f9; border-radius:12px; }
+.cc-tab { border:0; background:transparent; padding:8px 12px; border-radius:9px; font-size:12.5px; font-weight:650; color:#475569; cursor:pointer; }
+.cc-tab.active { background:#fff; color:#0f172a; box-shadow:0 1px 4px rgba(15,23,42,.08); }
+.cc-muted { color:#64748b; font-size:12.5px; line-height:1.45; margin:0 0 10px; }
