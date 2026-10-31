@@ -358,7 +358,7 @@ export default function CoreConfigPage() {
     setMwMinShort(num(mw.min_short_breaches, 2));
     setMwMinLong(num(mw.min_long_breaches, 3));
     setMwApplySeverity(str(mw.apply_to_severity, "critical"));
-    setMwApplyDirections(Array.isArray(mw.apply_to_directions) ? mw.apply_to_directions.map(String) : []);
+    setMwApplyDirections(Array.isArray(mw.apply_to_directions) ? mw.apply_to_directions.map(String).filter((d) => d !== "MISSING") : []);
     setWorkerDraft((payload.worker || {}) as JsonMap);
     setTimeDraft((payload.time || {}) as JsonMap);
     setBaselineDraft((payload.baseline || {}) as JsonMap);
@@ -1642,7 +1642,7 @@ export default function CoreConfigPage() {
                     </section>
 
                     <section className="cc-series-section">
-                      <header><span>MULTI-WINDOW OVERRIDE</span><small>Overrides the confirmation window applied before critical escalation.</small></header>
+                      <header><span>MULTI-WINDOW OVERRIDE</span><small>Overrides the confirmation window applied before critical escalation. MISSING is excluded because it uses age and source-lag thresholds.</small></header>
                       <div className="cc-field-grid">
                         <label><span>Short slots</span><input type="number" min="1" value={String(num(mw.short_slots, mwShort))}
                           onChange={(e) => updateMultiWindowOverride(sid, "short_slots", e.target.value === "" ? null : Number(e.target.value))} /></label>
@@ -1654,8 +1654,8 @@ export default function CoreConfigPage() {
                           onChange={(e) => updateMultiWindowOverride(sid, "min_long_breaches", e.target.value === "" ? null : Number(e.target.value))} /></label>
                         <label><span>Apply to severity</span><select value={str(mw.apply_to_severity, mwApplySeverity)} onChange={(e) => updateMultiWindowOverride(sid, "apply_to_severity", e.target.value)}><option value="critical">Critical only</option><option value="warning">Warning and above</option></select></label>
                         <label className="cc-multi-select-label"><span>Directions (empty = all)</span>
-                          <select multiple value={Array.isArray(mw.apply_to_directions) ? mw.apply_to_directions.map(String) : []} onChange={(e) => updateMultiWindowOverride(sid, "apply_to_directions", Array.from(e.currentTarget.selectedOptions).map((option) => option.value))}>
-                            {["SPIKE_UP", "SPIKE_DOWN", "MISSING", "FLATLINE", "HIGH", "LOW", "MIXED", "HARD_ZERO", "HARD_CLIP", "DRIFT_UP", "DRIFT_DOWN"].map((direction) => <option key={direction} value={direction}>{direction}</option>)}
+                          <select multiple value={Array.isArray(mw.apply_to_directions) ? mw.apply_to_directions.map(String).filter((d) => d !== "MISSING") : []} onChange={(e) => updateMultiWindowOverride(sid, "apply_to_directions", Array.from(e.currentTarget.selectedOptions).map((option) => option.value))}>
+                            {["SPIKE_UP", "SPIKE_DOWN", "FLATLINE", "HIGH", "LOW", "MIXED", "HARD_ZERO", "HARD_CLIP", "DRIFT_UP", "DRIFT_DOWN"].map((direction) => <option key={direction} value={direction}>{direction}</option>)}
                           </select>
                         </label>
                         <button type="button" className="cc-btn ghost tiny" onClick={() => setMwOverridesDraft((prev) => { const next = { ...prev }; delete next[sid]; return next; })}>Clear Multi-window override</button>
@@ -1721,10 +1721,10 @@ export default function CoreConfigPage() {
               </div>
               <label className="cc-multi-select-label"><span>Directions (empty = all)</span>
                 <select multiple value={mwApplyDirections} onChange={(e) => setMwApplyDirections(Array.from(e.currentTarget.selectedOptions).map((option) => option.value))}>
-                  {["SPIKE_UP", "SPIKE_DOWN", "MISSING", "FLATLINE", "HIGH", "LOW", "MIXED", "HARD_ZERO", "HARD_CLIP", "DRIFT_UP", "DRIFT_DOWN"].map((direction) => <option key={direction} value={direction}>{direction}</option>)}
+                  {["SPIKE_UP", "SPIKE_DOWN", "FLATLINE", "HIGH", "LOW", "MIXED", "HARD_ZERO", "HARD_CLIP", "DRIFT_UP", "DRIFT_DOWN"].map((direction) => <option key={direction} value={direction}>{direction}</option>)}
                 </select>
               </label>
-              <p>HARD ZERO and HARD CLIP remain absolute guards and are not demoted by the current Multi-window pipeline.</p>
+              <p>HARD ZERO and HARD CLIP remain absolute guards and are not demoted by the current Multi-window pipeline. MISSING is also excluded: it is decided independently from source lag, missed slots and never-seen grace, not from sample-confirmation windows.</p>
             </section>
           </div>
         </div>
