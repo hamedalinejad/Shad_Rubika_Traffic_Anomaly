@@ -738,3 +738,24 @@
 .cc-runtime-engine-chip.is-unknown { color:#64748b; background:#f8fafc; }
 .cc-engine-runtime-grid section > small { display:block; margin:6px 0 4px; color:#77869a; font-size:9px; }
 .cc-engine-runtime-grid pre { max-height:260px; }
+
+
+/* Per-series detector provenance and decision-policy feasibility */
+.cc-field-provenance {
+  display: block;
+  margin-top: 9px;
+  color: #73849a;
+  font-size: 9px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.cc-policy-explainer {
+  margin-top: 9px;
+  padding: 9px 11px;
+  border: 1px solid #dce6ef;
+  border-radius: 8px;
+  color: #52677e;
+  background: #f8fafc;
+  font-size: 9px;
+  line-height: 1.55;
+}
