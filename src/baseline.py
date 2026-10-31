@@ -17,7 +17,9 @@ Detection (later phase) reads this table and applies:
 from __future__ import annotations
 
 import json
+import os
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -371,10 +373,10 @@ class BaselineBuilder:
         parquet_path = self.baseline_dir / "baseline_current.parquet"
         csv_path = self.baseline_dir / "baseline_current.csv"
         report_path = self.reports_dir / "baseline_report.json"
-
-        # Single active baseline only (no duplicate versioned parquet)
-        self.baseline.to_parquet(parquet_path, index=False)
-        self.baseline.to_csv(csv_path, index=False)
+        token = f"{os.getpid()}.{time.time_ns()}.{uuid.uuid4().hex[:8]}"
+        parquet_tmp = parquet_path.with_name(f".{parquet_path.name}.{token}.tmp")
+        csv_tmp = csv_path.with_name(f".{csv_path.name}.{token}.tmp")
+        report_tmp = report_path.with_name(f".{report_path.name}.{token}.tmp")
 
         self.meta["baseline_version"] = version
         self.meta["series_id"] = self.series_id
@@ -385,11 +387,27 @@ class BaselineBuilder:
             "report": short_path(report_path),
         }
 
-        with open(report_path, "w", encoding="utf-8") as f:
-            json.dump(self.meta, f, ensure_ascii=False, indent=2)
+        try:
+            # Write complete siblings first. Publish Parquet last because Core
+            # prefers it and uses its signature to reload the live baseline index.
+            self.baseline.to_parquet(parquet_tmp, index=False)
+            self.baseline.to_csv(csv_tmp, index=False)
+            with report_tmp.open("w", encoding="utf-8") as handle:
+                json.dump(self.meta, handle, ensure_ascii=False, indent=2)
+                handle.write("\\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(csv_tmp, csv_path)
+            os.replace(parquet_tmp, parquet_path)
+            os.replace(report_tmp, report_path)
+        finally:
+            for temporary in (parquet_tmp, csv_tmp, report_tmp):
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
         return parquet_path
-
     # ------------------------------------------------------------------
     def print_report(self) -> None:
         b = self.baseline

@@ -170,7 +170,7 @@ class BaselineStore:
         if not loaded_any:
             log.warning("no baseline files loaded — baseline detectors will return NO_BASELINE")
 
-    def reload(self) -> None:
+    def reload(self) -> bool:
         """Build a replacement index and swap it in only when parsing is usable.
 
         Removing all baseline files is a valid state transition to an empty index.
@@ -201,11 +201,12 @@ class BaselineStore:
             )
         if candidate._load_errors and any_candidate_file and not candidate._index and self._index:
             log.warning("baseline refresh rejected: replacement files are invalid; retaining previous index")
-            return
+            return False
         self._index = candidate._index
         self._sources = candidate._sources
         self._loaded = candidate._loaded
         self._load_errors = candidate._load_errors
+        return True
 
     def _ingest_file(
         self,
@@ -248,7 +249,7 @@ class BaselineStore:
                     not wd_raw.is_integer()
                     or not slot_raw.is_integer()
                     or not 0 <= wd_raw <= 6
-                    or not 0 <= slot_raw < 1440
+                    or not 0 <= slot_raw < 720
                 ):
                     invalid_keys += 1
                     continue
@@ -330,3 +331,85 @@ class BaselineStore:
         if not self._loaded:
             self.load()
         return list(self._sources)
+
+    def diagnostics(self) -> dict[str, Any]:
+        """Return validated in-memory index statistics consumed by Core."""
+        if not self._loaded:
+            self.load()
+
+        numeric_fields = (
+            "count", "median", "mad", "mean", "std", "p10", "p25",
+            "p75", "p90", "iqr", "min", "max",
+        )
+        grouped: dict[str, dict[str, Any]] = {}
+        for (series_id, weekday_index, slot_index), row in self._index.items():
+            item = grouped.setdefault(series_id, {
+                "slots_total": 0, "ready_slots": 0, "insufficient_slots": 0,
+                "status_counts": {}, "sample_counts": [],
+                "field_values": {field: [] for field in numeric_fields},
+                "weekday_counts": {},
+            })
+            item["slots_total"] += 1
+            weekday_key = str(int(weekday_index))
+            item["weekday_counts"][weekday_key] = item["weekday_counts"].get(weekday_key, 0) + 1
+            status = str(row.get("status") or "UNKNOWN").strip().upper()
+            item["status_counts"][status] = item["status_counts"].get(status, 0) + 1
+            if status == "READY":
+                item["ready_slots"] += 1
+            elif status == "INSUFFICIENT":
+                item["insufficient_slots"] += 1
+            sample_count = row.get("count")
+            if sample_count is not None:
+                try:
+                    item["sample_counts"].append(int(sample_count))
+                except (TypeError, ValueError, OverflowError):
+                    pass
+            for field in numeric_fields:
+                value = row.get(field)
+                if value is None:
+                    continue
+                try:
+                    number = float(value)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if math.isfinite(number):
+                    item["field_values"][field].append(number)
+
+        def summarize(values: list[float]) -> dict[str, float | None]:
+            if not values:
+                return {"min": None, "median": None, "mean": None, "max": None}
+            ordered = sorted(values)
+            n = len(ordered)
+            middle = n // 2
+            median = ordered[middle] if n % 2 else (ordered[middle - 1] + ordered[middle]) / 2
+            return {
+                "min": ordered[0], "median": median,
+                "mean": sum(ordered) / n, "max": ordered[-1],
+            }
+
+        series: dict[str, dict[str, Any]] = {}
+        for series_id, item in grouped.items():
+            counts = sorted(item.pop("sample_counts"))
+            field_values = item.pop("field_values")
+            item["expected_slots"] = 7 * 720
+            item["missing_slots"] = max(0, item["expected_slots"] - item["slots_total"])
+            item["slot_coverage_pct"] = round(item["slots_total"] / item["expected_slots"] * 100, 2)
+            item["total_samples"] = sum(counts)
+            item["sample_count_min"] = counts[0] if counts else None
+            if counts:
+                middle = len(counts) // 2
+                item["sample_count_median"] = counts[middle] if len(counts) % 2 else (counts[middle - 1] + counts[middle]) / 2
+            else:
+                item["sample_count_median"] = None
+            item["sample_count_max"] = counts[-1] if counts else None
+            item["field_aggregates"] = {field: summarize(values) for field, values in field_values.items()}
+            series[series_id] = item
+
+        return {
+            "loaded": self._loaded,
+            "load_errors": int(self._load_errors),
+            "indexed_series_count": len(series),
+            "indexed_slots_total": sum(int(item.get("slots_total") or 0) for item in series.values()),
+            "series": series,
+            "sources": self.sources(),
+        }
