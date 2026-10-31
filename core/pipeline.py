@@ -58,8 +58,10 @@ def process_point(
             **feat,
         }
 
-    # Duplicate or out-of-order samples must not re-run baseline decisions.
-    # A stale NORMAL sample must never resolve an alert opened by newer data.
+    # The completed per-series cursor is authoritative for duplicate replay.
+    # DetectionStore can contain an already-written row from an attempt whose
+    # later AlertStore write failed, so an equal timestamp without a completion
+    # cursor must be replayed. Strictly older timestamps remain out-of-order.
     # The durable Baseline state cursor means the entire point decision
     # (detection + alert transition) completed. DetectionStore may contain a
     # row from an attempt that failed later while persisting its alert; that
