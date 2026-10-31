@@ -268,15 +268,19 @@ class DriftEngine:
             # shadow mode → info only
             if self.shadow_global and rule in self.shadow_rules:
                 severity = C.SEV_INFO
+            score_name = "CUSUM" if rule == C.RULE_DRIFT_CUSUM else "EWMA"
+            score_threshold = float(params["cusum_h"]) if score_name == "CUSUM" else z_thr
+            threshold_parameter = "cusum_h" if score_name == "CUSUM" else "z_threshold"
             title = (
-                f"{series_id}: DRIFT {direction} — {method.upper()} normalized score={score:+.2f} "
-                f"(threshold={z_thr}, consecutive hits={st.streak}, "
+                f"{series_id}: DRIFT {direction} — {score_name} normalized score={score:+.2f} "
+                f"(threshold={score_threshold:g}, consecutive hits={st.streak}, "
                 f"value={value:,.0f}, slot median={median:,.0f})"
             )
             explanation = (
-                f"{title}. The detector compares the live value with the READY "
+                f"{title}. {score_name} compares the live value with the READY "
                 f"weekday/slot baseline median. Residual={residual:+,.2f}; robust scale={scale:,.2f}; "
-                f"normalized score={score:+.3f} against threshold={z_thr}. "
+                f"normalized score={score:+.3f} against {threshold_parameter}={score_threshold:g}. "
+                f"The exact triggering engine is {score_name}; the configured method was {method}. "
                 f"The current direction has persisted for {st.streak} accepted source observations."
             )
             actions.append({
@@ -296,8 +300,12 @@ class DriftEngine:
                         "residual": residual,
                         "ewma": st.ewma,
                         "score": score,
-                        "score_type": method,
-                        "z_threshold": z_thr,
+                        "score_type": score_name,
+                        "triggered_by": score_name,
+                        "threshold_parameter": threshold_parameter,
+                        "threshold_applied": score_threshold,
+                        "z_threshold": z_thr if score_name == "EWMA" else None,
+                        "cusum_h": score_threshold if score_name == "CUSUM" else None,
                         "warn_after_hits": warn_after,
                         "critical_after_hits": crit_after,
                         "resolve_after_ok_hits": resolve_after,
