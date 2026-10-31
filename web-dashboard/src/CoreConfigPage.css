@@ -722,3 +722,9 @@
 @media (max-width: 720px) {
   .cc-engine-runtime-grid { grid-template-columns: 1fr; }
 }
+
+/* Precedence guide: show every layer that can win for a series. */
+.cc-precedence-guide { display:grid; grid-template-columns:repeat(auto-fit,minmax(125px,1fr)); gap:7px; }
+.cc-precedence-guide > div { display:flex; align-items:center; gap:8px; min-width:0; padding:8px 9px; border:1px solid #e2e8ef; border-radius:9px; background:#f8fafc; }
+.cc-precedence-guide > div strong { display:grid; place-items:center; width:20px; height:20px; flex:0 0 20px; border-radius:6px; color:#0e617c; background:#e0f2f8; font-size:10px; }
+.cc-precedence-guide > div span { color:#54677d; font-size:9px; font-weight:750; line-height:1.3; }
