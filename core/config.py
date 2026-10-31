@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 from copy import deepcopy
 from pathlib import Path
@@ -17,17 +19,25 @@ class ConfigurationError(Exception):
     """Raised when core.json is missing, unreadable, or structurally invalid."""
 
 
-def load_core_config(path: Path | None = None) -> dict[str, Any]:
+def load_core_config_snapshot(path: Path | None = None) -> tuple[dict[str, Any], str, int]:
+    """Read one atomic file snapshot and return config, SHA-256 and mtime_ns.
+
+    Hash and parse bytes from the same open descriptor so an atomic replace
+    during a Worker reload cannot make the reported revision lie about the
+    configuration that was actually loaded.
+    """
     p = path or CONFIG_PATH
     if not p.is_file():
         raise ConfigurationError(f"Core config not found: {p}")
     try:
-        with open(p, "r", encoding="utf-8") as f:
-            cfg = json.load(f)
+        with p.open("rb") as handle:
+            raw = handle.read()
+            mtime_ns = int(os.fstat(handle.fileno()).st_mtime_ns)
+        cfg = json.loads(raw.decode("utf-8"))
     except OSError as exc:
         raise ConfigurationError(f"Cannot read core config: {exc}") from exc
-    except json.JSONDecodeError as exc:
-        raise ConfigurationError(f"Invalid JSON in core config: {exc}") from exc
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ConfigurationError(f"Invalid JSON/UTF-8 in core config: {exc}") from exc
     if not isinstance(cfg, dict):
         raise ConfigurationError("core.json must be a JSON object")
     try:
@@ -36,6 +46,12 @@ def load_core_config(path: Path | None = None) -> dict[str, Any]:
         raise
     except Exception as exc:
         raise ConfigurationError(f"Invalid core config: {exc}") from exc
+    return cfg, hashlib.sha256(raw).hexdigest(), mtime_ns
+
+
+def load_core_config(path: Path | None = None) -> dict[str, Any]:
+    """Load and validate core.json."""
+    cfg, _revision, _mtime_ns = load_core_config_snapshot(path)
     return cfg
 
 
