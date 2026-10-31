@@ -310,9 +310,9 @@ class OpsMonitor:
                         thr_text = f"threshold +{current_high:g}%"
                         over_text = f"{over_by:+.1f}pp over threshold"
                     else:
-                        over_by = pct_val - current_low  # more negative = farther
+                        over_by = current_low - pct_val
                         thr_text = f"threshold {current_low:g}%"
-                        over_text = f"{over_by:+.1f}pp vs threshold"
+                        over_text = f"{over_by:.1f}pp beyond threshold"
                     why = (
                         f"{pct_val:+.1f}% vs previous point "
                         f"({float(previous_value):,.0f} → {current:,.0f}); "
@@ -363,7 +363,7 @@ class OpsMonitor:
                             None if zero_transition or pct is None
                             else round(
                                 (float(pct) - current_high) if direction == "SPIKE_UP"
-                                else (float(pct) - current_low),
+                                else (current_low - float(pct)),
                                 3,
                             )
                         ),
