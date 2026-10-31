@@ -227,13 +227,24 @@ class MultiWindowGate:
             return
         _severity, allowed = self._policy_for(series_id)
         directions = allowed if allowed is not None else self._DIRECTIONS
-        # MISSING is driven by a wall-clock silence sweep, not by source-point
-        # timestamps. Mixing the two clocks would create duplicate/out-of-order
-        # observations and could make a short poll interval fill the window.
+        # Baseline directions (HIGH/LOW/MIXED) are seeded only after the
+        # Baseline policy can provide a supported NORMAL or directional result.
+        # An INSUFFICIENT/INCONCLUSIVE vote is not a normal observation.
+        baseline_directions = {C.DIR_HIGH, C.DIR_LOW, C.DIR_MIXED}
         for direction in directions:
-            if direction == C.DIR_MISSING:
+            if direction == C.DIR_MISSING or direction in baseline_directions:
                 continue
             self.record(series_id, direction, False, timestamp_ms=timestamp_ms)
+
+    def begin_baseline_observation(self, series_id: str, timestamp_ms: int) -> None:
+        """Seed a supported Baseline observation as non-breach for HIGH/LOW/MIXED."""
+        if not self.enabled:
+            return
+        _severity, allowed = self._policy_for(series_id)
+        directions = allowed if allowed is not None else (C.DIR_HIGH, C.DIR_LOW, C.DIR_MIXED)
+        for direction in directions:
+            if direction in (C.DIR_HIGH, C.DIR_LOW, C.DIR_MIXED):
+                self.record(series_id, direction, False, timestamp_ms=timestamp_ms)
 
     def _window_counts(self, series_id: str, direction: str) -> dict[str, Any]:
         params = self._params_for(series_id)
