@@ -582,3 +582,82 @@ def test_multiwindow_configuration_rejects_missing_direction():
             }
         })
 
+def test_opposing_detector_vote_keeps_baseline_alert_warning_after_multiwindow():
+    import json
+
+    from core import pipeline as pipeline_module
+    from core.pipeline import process_point
+    from core.stores import AlertStore, DetectionStore
+
+    class Baseline:
+        def lookup(self, *_args, **_kwargs):
+            return {
+                "status": "READY",
+                "count": 40,
+                "median": 100.0,
+                "mad": 3.0,
+                "p10": 80.0,
+                "p90": 120.0,
+            }
+
+    monkeypatch = pytest.MonkeyPatch()
+    try:
+        monkeypatch.setattr(
+            pipeline_module,
+            "run_detectors",
+            lambda *_args, **_kwargs: [
+                _hit("l1_pct", "HIGH"),
+                _hit("l2_robust_z", "HIGH"),
+                _hit("l3_quantile", "LOW"),
+            ],
+        )
+        alerts = AlertStore(tmp_path / "alerts.sqlite")
+        detections = DetectionStore(tmp_path / "detections.sqlite")
+        gate = MultiWindowGate({
+            "multi_window": {
+                "enabled": True,
+                "short_slots": 1,
+                "long_slots": 1,
+                "min_short_breaches": 1,
+                "min_long_breaches": 1,
+                "apply_to_severity": "critical",
+                "apply_to_directions": ["HIGH"],
+            }
+        })
+        ts = 1_800_000_000_000
+        gate.begin_observation("SERIES_A", ts)
+        result = process_point(
+            {"id": 1, "series_id": "SERIES_A", "timestamp_ms": ts, "value": 125.0},
+            {
+                "detectors": {},
+                "alert_policy": {
+                    "enabled": True,
+                    "min_methods_agree": 2,
+                    "warn_after_hits": 1,
+                    "critical_after_hits": 1,
+                    "resolve_after_ok_hits": 2,
+                    "severities": {
+                        "warning_when": "min_agree",
+                        "critical_when": "all_agree",
+                    },
+                },
+            },
+            Baseline(),
+            detections,
+            alerts,
+            bl_state={},
+            multi_window=gate,
+        )
+
+        open_rows = alerts.open_alerts(10)
+        assert len(open_rows) == 1
+        assert open_rows[0]["severity"] == "warning"
+        alert_detail = json.loads(open_rows[0]["detail_json"])
+        assert alert_detail["critical_eligible"] is False
+        assert alert_detail["opposing_detectors"] == ["l3_quantile"]
+        assert alert_detail["multi_window"]["confirmed"] is False
+        assert alert_detail["multi_window"]["long_hits"] == 0
+        assert result["severity"] == "warning"
+    finally:
+        monkeypatch.undo()
+
