@@ -211,34 +211,39 @@ def process_point(
         if streak < warn_after:
             alert_action = f"pending_hits:{streak}/{warn_after}"
         else:
-            severity = str(decision.get("severity") or "warning")
-            if streak >= crit_after:
-                severity = "critical"
-            elif severity == "none":
-                severity = "warning"
-
-            if direction == "HIGH":
-                thr_bit = f"L1 high>=+{high_pct}%" if high_pct is not None else "L1 high"
-            elif direction == "LOW":
-                thr_bit = f"L1 low<={low_pct}%" if low_pct is not None else "L1 low"
-            else:
-                thr_bit = "mixed detectors"
-            dev_bit = f"{dev_pct:+.1f}% vs median" if dev_pct is not None else "dev n/a"
-            med_bit = f"median={median_f:,.0f}" if median_f is not None else "median=n/a"
+            # A detector-policy consensus is only a CRITICAL candidate. The
+            # configured consecutive-hit threshold is an independent gate.
+            critical_eligible = bool(decision.get("critical_eligible", False))
+            severity = (
+                "critical"
+                if critical_eligible and streak >= crit_after
+                else "warning"
+            )
+            dev_bit = f"{dev_pct:+.1f}% vs slot median" if dev_pct is not None else "median deviation unavailable"
+            med_bit = f"slot median={median_f:,.0f}" if median_f is not None else "slot median unavailable"
             band_bit = ""
             if p10 is not None and p90 is not None:
                 try:
-                    band_bit = f", p10-p90={float(p10):,.0f}-{float(p90):,.0f}"
+                    band_bit = f", historical P10–P90={float(p10):,.0f}–{float(p90):,.0f}"
                 except (TypeError, ValueError):
                     band_bit = ""
-            z_bit = f", z>={z_thr}" if z_thr is not None else ""
             flags_s = ", ".join(decision.get("flags") or [])
+            method_count = int(decision.get("evaluated_methods") or 0)
+            opposing = decision.get("opposing_detectors") or []
             title = (
-                f"{series_id}: baseline {decision['label']} — value={value:,.0f} "
+                f"{series_id}: BASELINE {direction} — value={value:,.0f} "
                 f"({dev_bit}; {med_bit}{band_bit}); "
-                f"methods={decision['agree']} [{flags_s}] "
-                f"thr={thr_bit}{z_bit}; hits={streak} "
-                f"(warn>={warn_after}, crit>={crit_after}); severity={severity}"
+                f"directional consensus={decision['agree']}/{method_count} "
+                f"[{flags_s}]; consecutive hits={streak}; severity={severity}"
+            )
+            explanation = (
+                f"{title}. The observation is compared with the historical baseline "
+                f"for weekday {feat['weekday_index']} and two-minute slot {feat['slot_index']}. "
+                f"{decision['agree']} of {method_count} evaluable detector(s) support {direction}; "
+                f"opposing detector(s): {', '.join(opposing) if opposing else 'none'}. "
+                f"WARNING requires {warn_after} consecutive anomalous observations. "
+                f"CRITICAL requires {crit_after} consecutive observations and "
+                f"{'the configured critical consensus condition' if critical_eligible else 'stronger same-direction consensus, which is not currently satisfied'}."
             )
             over_pp = None
             if dev_pct is not None and direction == "HIGH" and high_pct is not None:
@@ -281,7 +286,14 @@ def process_point(
                         "flags": decision["flags"],
                         "label": decision["label"],
                         "severity": severity,
-                        "explanation": title,
+                        "explanation": explanation,
+                        "critical_eligible": critical_eligible,
+                        "evaluated_methods": method_count,
+                        "active_methods": decision.get("active_methods"),
+                        "opposing_detectors": opposing,
+                        "warn_after_hits": warn_after,
+                        "critical_after_hits": crit_after,
+                        "resolve_after_ok_hits": resolve_after,
                         "percent_vs_median": round(dev_pct, 3) if dev_pct is not None else None,
                         "over_threshold_pp": round(over_pp, 3) if over_pp is not None else None,
                         "threshold_high_pct": high_pct,
