@@ -54,6 +54,7 @@ interface CoreConfigResponse {
   baseline_detect?: { enabled?: boolean; note?: string; defaults?: JsonMap; series?: Record<string, JsonMap> };
   defaults?: { detectors?: JsonMap; alert_policy?: JsonMap; [key: string]: unknown };
   effective_series?: Record<string, EffectiveSeriesConfig>;
+  effective_engines?: Record<string, JsonMap>;
   config_runtime?: {
     state?: string;
     runtime_status_path?: string;
@@ -1163,6 +1164,7 @@ export default function CoreConfigPage() {
               const effectiveEnabled = blDetectEnabled && isSeriesEnabled && policyEnabled;
 
               const applied = data?.effective_series?.[sid];
+              const loadedEngines = data?.effective_engines?.[sid] || {};
               const savedConfig = (applied?.config || {}) as JsonMap;
               const savedDetectors = (savedConfig.detectors || {}) as JsonMap;
               const savedL1 = (savedDetectors.l1_pct || {}) as JsonMap;
@@ -1244,6 +1246,26 @@ export default function CoreConfigPage() {
                         <small>{applied?.core_effective?.enabled === true ? "Baseline execution gate is ON" : applied?.core_effective ? "Baseline execution gate is OFF" : "Core has not published effective settings yet"}</small>
                       </div>
                     </div>
+
+                    <details className="cc-engine-runtime-details">
+                      <summary><span>Actual Core engine configuration</span><ChevronDown size={14} /></summary>
+                      <div className="cc-engine-runtime-meta">
+                        <span>Core revision: {data?.config_runtime?.state || "not reported"}</span>
+                        <span>Heartbeat: {data?.config_runtime?.last_heartbeat_utc || "—"}</span>
+                      </div>
+                      <div className="cc-engine-runtime-grid">
+                        {(["ops", "hard", "drift", "multi_window"] as const).map((engine) => {
+                          const value = (loadedEngines[engine] || {}) as JsonMap;
+                          return (
+                            <section key={engine}>
+                              <strong>{engine.replace("_", " ").toUpperCase()}</strong>
+                              <pre>{JSON.stringify(value, null, 2)}</pre>
+                            </section>
+                          );
+                        })}
+                      </div>
+                      <small>Values above are serialized from the live Engine objects in CoreWorker after configuration merge; they are not recomputed by the browser.</small>
+                    </details>
 
                     <section className="cc-series-section">
                       <header><span>BASELINE DETECTORS</span><small>Blanking a value removes the override and restores inheritance.</small></header>
