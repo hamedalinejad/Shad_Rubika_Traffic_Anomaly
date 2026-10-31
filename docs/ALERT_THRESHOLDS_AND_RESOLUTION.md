@@ -82,7 +82,7 @@ A READY label is never trusted without an explicit historical sample count. The 
 
 ## Multi-window Critical confirmation
 
-The current global Multi-window gate uses a 2-observation short window, a 6-observation long window, at least 2 breaches in the short window and at least 3 in the long window. Both windows must be full before confirmation.
+The current global Multi-window gate uses a 2-observation short window, a 6-observation long window, at least 2 breaches in the short window and at least 3 in the long window. Both windows must be full before confirmation. State restore honours each series' effective long_slots override, including windows longer than the global default.
 
 Every accepted finite source point contributes true or false for each configured direction. Normal samples therefore occupy real positions in the window; this is not a list of alert events only. For Baseline alerts, only policy results eligible for Critical count as breaches. For point-change, FLATLINE and DRIFT, active WARNING/CRITICAL signals count as breaches. MISSING uses elapsed-age and missed-slot thresholds. HARD ZERO/CLIP intentionally bypass Multi-window by design.
 
@@ -94,7 +94,7 @@ DRIFT requires a READY slot and a sufficiently large median. It compares residua
 
 ## Runtime and deployment
 
-Dashboard saves use a revision check, validate the complete merged config, create a backup and atomically replace config/core.json. Operational, Baseline, HARD, DRIFT and Multi-window thresholds are hot-reloaded by Core on its next poll cycle. The Core Config page distinguishes disk-saved effective values from the configuration reported by the live Core runtime.
+Dashboard saves use a revision check, validate the complete merged config, create a backup and atomically replace config/core.json. The read API computes its revision from the same bytes used to parse and validate the document, and stale saves are rejected before a backup or write. Operational, Baseline, HARD, DRIFT and Multi-window thresholds are hot-reloaded by Core on its next poll cycle. The Core Config page distinguishes disk-saved effective values from the configuration reported by the live Core runtime.
 
 Changes to construction-time resources require a Core restart: bus.sqlite_path, bus.table, stores.detections_sqlite and stores.alerts_sqlite. The Baseline time key is fixed to two-minute slots, Asia/Tehran and Saturday-first weekdays. These are enforced by validation because changing only the polling interval would desynchronize live samples from the trained Baseline key.
 
