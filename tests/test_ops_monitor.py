@@ -437,7 +437,7 @@ def test_spike_down_reports_positive_distance_beyond_low_threshold():
     assert opened[0]["detail"]["over_threshold_pp"] == 10.0
     assert "10.0pp beyond threshold" in opened[0]["detail"]["explanation"]
 
-def test_spiке_streak_is_reset_by_an_in_band_observation_before_recovery_resolves():
+def test_spike_streak_is_reset_by_an_in_band_observation_before_recovery_resolves():
     monitor = _monitor(
         point_change={
             "enabled": True,
