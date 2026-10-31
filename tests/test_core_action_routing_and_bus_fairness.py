@@ -1423,7 +1423,7 @@ def test_multi_window_seeds_missed_data_on_unique_wall_clock_buckets_only():
         "multi_window": {
             "enabled": True,
             "short_slots": 2,
-            "long_slots": 3,
+            "long_slots": 4,
             "min_short_breaches": 2,
             "min_long_breaches": 3,
         }
