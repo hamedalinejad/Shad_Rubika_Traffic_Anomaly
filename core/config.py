@@ -420,11 +420,16 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
                 and block["critical_after_hits"] < block["warn_after_hits"]
             ):
                 raise ConfigurationError(f"{path}.critical_after_hits must be >= warn_after_hits")
-            if all(key in block for key in ("high_pct", "low_pct", "critical_pct")):
-                required_magnitude = max(float(block["high_pct"]), abs(float(block["low_pct"])))
+            if block.get("critical_pct") is not None:
+                # When a field is omitted, OpsMonitor uses its native defaults.
+                # Validate the effective magnitudes, not only keys explicitly
+                # repeated in the override fragment.
+                high_threshold = float(block.get("high_pct", 20.0))
+                low_threshold = float(block.get("low_pct", -20.0))
+                required_magnitude = max(high_threshold, abs(low_threshold))
                 if float(block["critical_pct"]) < required_magnitude:
                     raise ConfigurationError(
-                        f"{path}.critical_pct must be >= both warning magnitude thresholds"
+                        f"{path}.critical_pct must be >= both effective warning magnitude thresholds"
                     )
             validate_number_fields(block, ("max_comparison_gap_slots",), path, minimum=1)
             validate_number_fields(block, ("zero_epsilon",), path, minimum=0)
@@ -529,6 +534,8 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
             if block is not None:
                 validate_bool_fields(block, ("enabled",), f"hard_rules.{child}")
                 validate_number_fields(block, tuple(k for k in block if k.endswith("_multiplier") or k.endswith("_epsilon") or k.endswith("_ratio") or k.endswith("_median")), f"hard_rules.{child}", minimum=0)
+                if child == "clip" and block.get("max_multiplier") is not None and block["max_multiplier"] <= 0:
+                    raise ConfigurationError("hard_rules.clip.max_multiplier must be > 0")
                 if "severity" in block and block["severity"] not in {"critical", "warning"}:
                     raise ConfigurationError(f"hard_rules.{child}.severity must be 'critical' or 'warning'")
         validate_object_map(hard, "series_overrides", "hard_rules.series_overrides")
@@ -545,6 +552,10 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
                             f"hard_rules.series_overrides.{sid}.{child}",
                             minimum=0,
                         )
+                        if child == "clip" and block.get("max_multiplier") is not None and block["max_multiplier"] <= 0:
+                            raise ConfigurationError(
+                                f"hard_rules.series_overrides.{sid}.clip.max_multiplier must be > 0"
+                            )
                         if "severity" in block and block["severity"] not in {"critical", "warning"}:
                             raise ConfigurationError(f"hard_rules.series_overrides.{sid}.{child}.severity must be 'critical' or 'warning'")
 
@@ -555,7 +566,12 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
         if str(drift.get("method") or "").lower() not in {"ewma", "cusum", "both"}:
             raise ConfigurationError("drift.method must be 'ewma', 'cusum' or 'both'")
         validate_number_fields(drift, ("alpha",), "drift", minimum=0, maximum=1)
+        if "alpha" in drift and drift["alpha"] == 0:
+            raise ConfigurationError("drift.alpha must be > 0")
         validate_number_fields(drift, ("z_threshold", "cusum_k", "cusum_h", "min_median", "scale_floor_ratio"), "drift", minimum=0)
+        for field in ("z_threshold", "cusum_h", "scale_floor_ratio"):
+            if field in drift and drift[field] == 0:
+                raise ConfigurationError(f"drift.{field} must be > 0")
         validate_number_fields(drift, ("warn_after_hits", "critical_after_hits", "resolve_after_ok_hits"), "drift", minimum=1, integer=True)
         validate_object_map(drift, "series_overrides", "drift.series_overrides")
         overrides = drift.get("series_overrides")
@@ -568,13 +584,28 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
                 if "enabled" in override and not isinstance(override["enabled"], bool):
                     raise ConfigurationError(f"drift.series_overrides.{sid}.enabled must be boolean")
                 validate_number_fields(override, ("alpha",), f"drift.series_overrides.{sid}", minimum=0, maximum=1)
+                if "alpha" in override and override["alpha"] == 0:
+                    raise ConfigurationError(f"drift.series_overrides.{sid}.alpha must be > 0")
                 validate_number_fields(override, ("z_threshold", "cusum_k", "cusum_h", "min_median", "scale_floor_ratio"), f"drift.series_overrides.{sid}", minimum=0)
+                for field in ("z_threshold", "cusum_h", "scale_floor_ratio"):
+                    if field in override and override[field] == 0:
+                        raise ConfigurationError(f"drift.series_overrides.{sid}.{field} must be > 0")
                 validate_number_fields(override, ("warn_after_hits", "critical_after_hits", "resolve_after_ok_hits"), f"drift.series_overrides.{sid}", minimum=1, integer=True)
 
     multi = cfg.get("multi_window")
     if isinstance(multi, dict):
         validate_bool_fields(multi, ("enabled",), "multi_window")
         validate_number_fields(multi, ("short_slots", "long_slots", "min_short_breaches", "min_long_breaches"), "multi_window", minimum=1, integer=True)
+        root_short = int(multi.get("short_slots", 2))
+        root_long = max(root_short, int(multi.get("long_slots", 6)))
+        root_min_short = int(multi.get("min_short_breaches", root_short))
+        root_min_long = int(multi.get("min_long_breaches", max(1, (root_long + 1) // 2)))
+        if multi.get("long_slots") is not None and int(multi["long_slots"]) < root_short:
+            raise ConfigurationError("multi_window.long_slots must be >= short_slots")
+        if root_min_short > root_short:
+            raise ConfigurationError("multi_window.min_short_breaches must be <= short_slots")
+        if root_min_long > root_long:
+            raise ConfigurationError("multi_window.min_long_breaches must be <= long_slots")
         directions = multi.get("apply_to_directions")
         allowed_directions = {
             "SPIKE_UP", "SPIKE_DOWN", "MISSING", "FLATLINE", "HIGH", "LOW",
@@ -602,6 +633,26 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
                     minimum=1,
                     integer=True,
                 )
+                effective_short = int(override.get("short_slots", root_short))
+                effective_long = int(override.get("long_slots", root_long))
+                if effective_long < effective_short:
+                    raise ConfigurationError(
+                        f"multi_window.series_overrides.{sid}.long_slots must be >= short_slots"
+                    )
+                effective_min_short = int(
+                    override.get("min_short_breaches", min(root_min_short, effective_short))
+                )
+                effective_min_long = int(
+                    override.get("min_long_breaches", min(root_min_long, effective_long))
+                )
+                if effective_min_short > effective_short:
+                    raise ConfigurationError(
+                        f"multi_window.series_overrides.{sid}.min_short_breaches must be <= short_slots"
+                    )
+                if effective_min_long > effective_long:
+                    raise ConfigurationError(
+                        f"multi_window.series_overrides.{sid}.min_long_breaches must be <= long_slots"
+                    )
                 override_severity = override.get("apply_to_severity")
                 if override_severity is not None and override_severity not in {"critical", "warning"}:
                     raise ConfigurationError(
