@@ -443,53 +443,44 @@ def baseline_detect_enabled(cfg: dict[str, Any]) -> bool:
 
 
 def series_config(cfg: dict[str, Any], series_id: str) -> dict[str, Any] | None:
-    """Merge baseline defaults + per-series overrides.
+    """Resolve the effective Baseline configuration for one series.
 
-    Resolution order (baseline world):
-      built-in defaults
-      → cfg.defaults
-      → cfg.baseline_detect.defaults (if present)
-      → cfg.series[series_id]
-      → cfg.baseline_detect.series[series_id] (if present)
-
-    Returns None if series is not listed or explicitly disabled.
+    Canonical precedence: built-in -> legacy defaults -> defaults ->
+    legacy per-series -> canonical per-series. The visible canonical editor
+    therefore always wins over an older hidden baseline_detect.series entry.
     """
     series_map = cfg.get("series") if isinstance(cfg.get("series"), dict) else {}
-    bd = cfg.get("baseline_detect") if isinstance(cfg.get("baseline_detect"), dict) else {}
-    bd_series = bd.get("series") if isinstance(bd.get("series"), dict) else {}
-
-    if series_id not in series_map and series_id not in bd_series:
+    baseline_detect = cfg.get("baseline_detect") if isinstance(cfg.get("baseline_detect"), dict) else {}
+    legacy_series = baseline_detect.get("series") if isinstance(baseline_detect.get("series"), dict) else {}
+    if series_id not in series_map and series_id not in legacy_series:
         return None
 
-    sc = series_map.get(series_id) if isinstance(series_map.get(series_id), dict) else {}
-    sc_bd = bd_series.get(series_id) if isinstance(bd_series.get(series_id), dict) else {}
-    # Explicit disable wins
-    if sc.get("enabled") is False or sc_bd.get("enabled") is False:
-        return None
-    # If only in one map and missing enabled, default True
-    if not sc and not sc_bd:
+    canonical = series_map.get(series_id) if isinstance(series_map.get(series_id), dict) else {}
+    legacy = legacy_series.get(series_id) if isinstance(legacy_series.get(series_id), dict) else {}
+    enabled = canonical.get("enabled", legacy.get("enabled", True))
+    if enabled is False or (not canonical and not legacy):
         return None
 
-    defaults_root = cfg.get("defaults") if isinstance(cfg.get("defaults"), dict) else {}
-    bd_defaults = bd.get("defaults") if isinstance(bd.get("defaults"), dict) else {}
+    defaults = cfg.get("defaults") if isinstance(cfg.get("defaults"), dict) else {}
+    legacy_defaults = baseline_detect.get("defaults") if isinstance(baseline_detect.get("defaults"), dict) else {}
 
-    det = _default_detectors()
-    det = _deep_merge(det, defaults_root.get("detectors") or {})
-    det = _deep_merge(det, bd_defaults.get("detectors") or {})
-    det = _deep_merge(det, sc.get("detectors") or {})
-    det = _deep_merge(det, sc_bd.get("detectors") or {})
+    detectors = _default_detectors()
+    detectors = _deep_merge(detectors, legacy_defaults.get("detectors") or {})
+    detectors = _deep_merge(detectors, defaults.get("detectors") or {})
+    detectors = _deep_merge(detectors, legacy.get("detectors") or {})
+    detectors = _deep_merge(detectors, canonical.get("detectors") or {})
 
-    pol = _default_alert_policy()
-    pol = _deep_merge(pol, defaults_root.get("alert_policy") or {})
-    pol = _deep_merge(pol, bd_defaults.get("alert_policy") or {})
-    pol = _deep_merge(pol, sc.get("alert_policy") or {})
-    pol = _deep_merge(pol, sc_bd.get("alert_policy") or {})
+    policy = _default_alert_policy()
+    policy = _deep_merge(policy, legacy_defaults.get("alert_policy") or {})
+    policy = _deep_merge(policy, defaults.get("alert_policy") or {})
+    policy = _deep_merge(policy, legacy.get("alert_policy") or {})
+    policy = _deep_merge(policy, canonical.get("alert_policy") or {})
 
     return {
         "series_id": series_id,
         "enabled": True,
-        "detectors": det,
-        "alert_policy": pol,
+        "detectors": detectors,
+        "alert_policy": policy,
     }
 
 
