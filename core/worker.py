@@ -18,7 +18,7 @@ from typing import Any, Iterator
 from core.baseline_store import BaselineStore
 from core.bus_consumer import BusConsumer
 from core.catalog import build_series_catalog
-from core.config import CONFIG_PATH, baseline_detect_enabled, effective_series_config, load_core_config, resolve_path, series_config
+from core.config import CONFIG_PATH, baseline_detect_enabled, effective_series_config, load_core_config, load_core_config_snapshot, resolve_path, series_config
 from core.logging_util import get_logger
 from core.ops_monitor import OpsMonitor, apply_ops_actions
 from core.rules.hard import HardRulesEngine
@@ -45,12 +45,21 @@ def _monitored_catalog(core_cfg: dict[str, Any]) -> list[dict[str, Any]]:
 
 class CoreWorker:
     def __init__(self, cfg: dict[str, Any] | None = None):
-        self.cfg = cfg or load_core_config()
         self._config_path = CONFIG_PATH
-        try:
-            self._loaded_config_revision = hashlib.sha256(self._config_path.read_bytes()).hexdigest()
-        except OSError:
-            self._loaded_config_revision = None
+        self._config_mtime_ns = 0
+        if cfg is None:
+            self.cfg, self._loaded_config_revision, self._config_mtime_ns = load_core_config_snapshot(self._config_path)
+        else:
+            # An explicit config is useful for controlled integrations/tests.
+            self.cfg = cfg
+            try:
+                with self._config_path.open("rb") as handle:
+                    raw = handle.read()
+                    self._config_mtime_ns = int(os.fstat(handle.fileno()).st_mtime_ns)
+                self._loaded_config_revision = hashlib.sha256(raw).hexdigest()
+            except OSError:
+                self._loaded_config_revision = None
+        self._config_mtime = self._config_mtime_ns / 1_000_000_000 if self._config_mtime_ns else 0.0
         self._config_loaded_at_utc = datetime.now(timezone.utc).isoformat(timespec="seconds")
         bus = self.cfg.get("bus") or {}
         stores = self.cfg.get("stores") or {}
@@ -104,10 +113,7 @@ class CoreWorker:
         self._restore_engine_states()
         self._baseline_signature = self._baseline_file_signature()
         self._write_baseline_runtime_status("startup")
-        try:
-            self._config_mtime = self._config_path.stat().st_mtime if self._config_path.is_file() else 0.0
-        except OSError:
-            self._config_mtime = 0.0
+        # Config mtime_ns belongs to the same file snapshot as the loaded SHA-256.
 
     def _write_baseline_runtime_status(self, phase: str) -> None:
         """Atomically publish the baseline rows currently indexed in memory."""
@@ -274,18 +280,20 @@ class CoreWorker:
     def reload_config_if_changed(self) -> bool:
         """Hot-reload config/core.json when file mtime changes. Keeps bus + alert DB open."""
         try:
-            mtime = self._config_path.stat().st_mtime if self._config_path.is_file() else 0.0
+            disk_mtime_ns = int(self._config_path.stat().st_mtime_ns) if self._config_path.is_file() else 0
         except OSError:
             return False
-        if mtime <= float(getattr(self, "_config_mtime", 0.0) or 0.0):
+        if disk_mtime_ns <= int(getattr(self, "_config_mtime_ns", 0) or 0):
             return False
 
         try:
-            new_cfg = load_core_config(self._config_path)
+            new_cfg, new_revision, loaded_mtime_ns = load_core_config_snapshot(self._config_path)
         except Exception as exc:
             log.warning("config reload skipped (invalid core.json): %s", exc)
-            # Bump mtime so we do not spam every cycle on a broken save mid-write
-            self._config_mtime = mtime
+            # Suppress repeated logs for this invalid file version. A corrected
+            # atomic replace gets a new mtime_ns and is retried automatically.
+            self._config_mtime_ns = disk_mtime_ns
+            self._config_mtime = disk_mtime_ns / 1_000_000_000
             return False
 
         old_states = {}
@@ -300,10 +308,9 @@ class CoreWorker:
                 old_states = {}
 
         self.cfg = new_cfg
-        try:
-            self._loaded_config_revision = hashlib.sha256(self._config_path.read_bytes()).hexdigest()
-        except OSError:
-            self._loaded_config_revision = None
+        self._loaded_config_revision = new_revision
+        self._config_mtime_ns = loaded_mtime_ns
+        self._config_mtime = loaded_mtime_ns / 1_000_000_000
         self._config_loaded_at_utc = datetime.now(timezone.utc).isoformat(timespec="seconds")
         worker = self.cfg.get("worker") or {}
         bus = self.cfg.get("bus") or {}
@@ -363,7 +370,6 @@ class CoreWorker:
 
         self._catalog = _monitored_catalog(self.cfg)
         self._baseline_signature = self._baseline_file_signature()
-        self._config_mtime = mtime
         log.info(
             "config hot-reloaded from %s (ops+baseline+series thresholds active; no process restart)",
             self._config_path.name,
