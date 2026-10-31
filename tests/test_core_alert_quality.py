@@ -884,8 +884,9 @@ def test_detection_store_upgrades_legacy_incomplete_row_to_completed_v2(tmp_path
         "severity": "critical",
         "detail": {
             "rule": "baseline_detect",
-            "pipeline_completion_version": 2,
+            "pipeline_completion_version": 3,
             "pipeline_completed": True,
+            "baseline_state_after": {"anom_streak": 2, "direction": "HIGH", "last_timestamp_ms": legacy["timestamp_ms"]},
             "final_severity": "critical",
             "alert_action": "opened",
         },
