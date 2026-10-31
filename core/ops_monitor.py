@@ -413,7 +413,16 @@ class OpsMonitor:
                     "title": f"{label}{axis}: value unchanged for {st.flatline_streak} intervals",
                     "detail": {
                         "rule": "flatline",
+                        "explanation": (
+                            f"The value remained exactly {current:,.6g} across "
+                            f"{st.flatline_streak} consecutive source intervals "
+                            f"of {interval:.0f}s. Warning begins at {warn_hits} intervals; "
+                            f"Critical begins at {critical_hits} intervals. This rule is intended "
+                            f"for series where a constant reading is operationally abnormal."
+                        ),
+                        "previous_value": float(previous_value),
                         "value": current,
+                        "unchanged_delta": 0.0,
                         "streak": st.flatline_streak,
                         "warn_after_hits": warn_hits,
                         "critical_after_hits": critical_hits,
@@ -516,6 +525,11 @@ class OpsMonitor:
                 "rule": "missing_data",
                 "reason": "never_seen",
                 "never_seen": True,
+                "explanation": (
+                    f"No first observation has reached the Core bus since monitoring began. "
+                    f"Elapsed={elapsed_seconds:.1f}s; warning grace={warn_seconds:.1f}s; "
+                    f"critical grace={critical_seconds:.1f}s; expected source lag={expected_lag:.1f}s."
+                ),
                 "seconds_since_monitoring_started": round(elapsed_seconds, 1),
                 "warn_after_seconds": warn_seconds,
                 "critical_after_seconds": critical_seconds,
