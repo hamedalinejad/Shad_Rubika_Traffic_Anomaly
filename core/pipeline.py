@@ -302,12 +302,12 @@ def process_point(
     if decision.get("should_alert"):
         direction = str(decision.get("direction") or ("HIGH" if "HIGH" in decision["label"] else "LOW"))
         critical_eligible = bool(decision.get("critical_eligible", False))
-        # The confirmation window represents source observations, not alert
-        # lifecycle events. Record a qualifying anomaly even while the
-        # warn_after_hits warm-up is still pending. Worker has already seeded
-        # this timestamp as False, so this promotes that same observation and
-        # cannot append a duplicate slot.
+        # A same-direction warning consensus is a supported source observation,
+        # even while alert warm-up is pending. Seed the three Baseline direction
+        # windows only now; the selected direction is promoted to a breach only
+        # when it is also eligible for Critical detector consensus.
         if multi_window is not None:
+            multi_window.begin_baseline_observation(series_id, ts)
             multi_window.record(
                 series_id,
                 direction,
@@ -628,6 +628,11 @@ def process_point(
             if alert_action in ("opened", "updated"):
                 pending_notification = alert_action
     elif decision["label"] == "NORMAL":
+        # NORMAL is a supported, sufficiently voted observation. It occupies
+        # each Baseline direction window as a non-breach; INSUFFICIENT,
+        # INCONCLUSIVE and DISABLED observations deliberately do not.
+        if multi_window is not None:
+            multi_window.begin_baseline_observation(series_id, ts)
         # Only positive, sufficiently supported in-band evidence advances
         # recovery. SKIP/INSUFFICIENT/INCONCLUSIVE must never resolve alerts.
         state["anom_streak"] = 0
