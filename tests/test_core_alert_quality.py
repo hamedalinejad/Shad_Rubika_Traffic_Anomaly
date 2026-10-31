@@ -708,3 +708,83 @@ def test_multi_window_restore_preserves_per_series_long_window_larger_than_globa
     before = restored.export_state()
     restored.record("S", "HIGH", False, timestamp_ms=600_000)
     assert restored.export_state() == before
+
+
+def test_baseline_retry_replays_detection_when_alert_persistence_failed(tmp_path, monkeypatch):
+    import pytest
+
+    from core import pipeline as pipeline_module
+    from core.pipeline import BaselinePersistenceError, process_point
+    from core.detectors.base import DetectionHit
+    from core.stores import AlertStore, DetectionStore
+
+    class Baseline:
+        def lookup(self, *_args, **_kwargs):
+            return {
+                "status": "READY", "count": 40, "median": 100.0, "mad": 2.0,
+                "p10": 80.0, "p25": 90.0, "p75": 110.0, "p90": 120.0,
+                "iqr": 20.0, "min": 70.0, "max": 130.0,
+            }
+
+    class FailOnceAlerts:
+        def __init__(self, store):
+            self.store = store
+            self.fail = True
+
+        def open_or_touch(self, *args, **kwargs):
+            if self.fail:
+                self.fail = False
+                raise OSError("simulated alert database write failure")
+            return self.store.open_or_touch(*args, **kwargs)
+
+        def resolve_if_open(self, *args, **kwargs):
+            return self.store.resolve_if_open(*args, **kwargs)
+
+    monkeypatch.setattr(
+        pipeline_module,
+        "run_detectors",
+        lambda *_args, **_kwargs: [
+            DetectionHit("l1_pct", "HIGH", 24.0, "high", {"dev_pct": 24.0}),
+            DetectionHit("l2_robust_z", "HIGH", 4.0, "high", {"z": 4.0}),
+        ],
+    )
+    point = {
+        "id": 1,
+        "series_id": "SERIES_A",
+        "timestamp_ms": 1_800_000_000_000,
+        "value": 124.0,
+    }
+    series_cfg = {
+        "detectors": {},
+        "alert_policy": {
+            "enabled": True,
+            "min_methods_agree": 2,
+            "warn_after_hits": 1,
+            "critical_after_hits": 2,
+            "resolve_after_ok_hits": 2,
+            "severities": {"critical_when": "all_agree"},
+        },
+    }
+    detections = DetectionStore(tmp_path / "detections.sqlite")
+    persisted_alerts = AlertStore(tmp_path / "alerts.sqlite")
+    alerts = FailOnceAlerts(persisted_alerts)
+    state = {}
+
+    with pytest.raises(BaselinePersistenceError, match="baseline alert persistence failed"):
+        process_point(point, series_cfg, Baseline(), detections, alerts, bl_state=state)
+
+    # Mirror CoreWorker rollback: the failed attempt is not a completed streak.
+    state.clear()
+    assert detections.latest_timestamp("SERIES_A") == point["timestamp_ms"]
+    assert state.get("last_timestamp_ms") is None
+
+    retried = process_point(point, series_cfg, Baseline(), detections, alerts, bl_state=state)
+    assert retried["label"] == "ANOMALY_HIGH"
+    assert retried["alert"] == "opened"
+    assert state["last_timestamp_ms"] == point["timestamp_ms"]
+    assert len(persisted_alerts.open_alerts(10)) == 1
+
+    duplicate = process_point(point, series_cfg, Baseline(), detections, alerts, bl_state=state)
+    assert duplicate["label"] == "STALE_SAMPLE"
+    assert duplicate["skip_reason"] == "already_completed_timestamp"
+    assert len(persisted_alerts.open_alerts(10)) == 1
