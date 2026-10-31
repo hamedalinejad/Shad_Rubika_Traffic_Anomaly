@@ -367,3 +367,78 @@ No ML, prediction, feedback/TP/FP, ACK, ticketing, replay, shadow, regression or
 - [ ] TimeGrid, storage and Baseline publication contracts approved.
 
 **Phase 0 is not fully closed until the unchecked operational verification items are completed.** This document is the current audit result, not a claim that the implementation is ready to be changed blindly.
+
+
+---
+
+## 6. Owner-confirmed TimeGrid correction — final Phase 0 disposition
+
+The earlier F-021 / time-grid discussion was based on a repository assumption that the owner has now explicitly corrected. The owner's production behavior statement is authoritative for the target contract:
+
+- Actual sample labels: `:01:00, :03:00, :05:00, :07:00, ...` (every 120 seconds, odd minute, second zero).
+- At wall-clock `:10`, Grafana's latest point is `:05`.
+- At wall-clock `:12`, Grafana's latest point is `:07`.
+- Therefore the structural source publication lag is 300 seconds. A few additional seconds may be needed for the collector to fetch/extract the point.
+- This is a known, previously tested production behavior. The project has successfully collected data before; the current mission is to bring Core/Dashboard back to the intended scope, not to prove that collection can work from scratch.
+
+### F-025 — Collector's timestamp phase is wrong for the confirmed source contract
+
+**P0 · confirmed mismatch between current code/tests and owner-confirmed production behavior**
+
+**Evidence in current main**
+- `collector/time_normalize.py`: `DEFAULT_PHASE_SEC = 70`, which represents an epoch phase of 70 seconds and is documented as :01:10/:03:10.
+- `config/collector.json`: `time_grid.phase_sec = 70`.
+- `tests/test_collector_freshness.py`: asserts the production sample `1783197070000` is :01:10 and asserts default phase 70.
+- `collector.runner._collect_series_once`: normalizes the extracted source timestamp before computing lag and writing the bus point.
+- `core.features.features_from_timestamp_ms` and `src.prepare_historical.stage3_build_time_features` derive two-minute slots from local hour/minute but do not validate that source minute is odd and seconds are zero.
+
+**Impact**
+The current test suite makes the wrong :01:10 assumption look correct. A point on the actual :01:00 grid can be shifted by 10 seconds to the :01:10 grid; this changes the timestamp used for freshness, identity and downstream processing. It can also conceal off-grid source data instead of exposing it.
+
+**Required direction**
+- Replace the 70-second assumption with the exact odd-minute :00 grid. For current Asia/Tehran epoch alignment this is 60 seconds modulo 120 seconds; confirm with timezone-aware boundary tests rather than string comments.
+- Preserve exact raw source timestamp. For canonical samples, normalized/grid timestamp must equal source timestamp; no 10-second or five-minute adjustment.
+- Validate odd-minute + second=0 (+ millisecond=0 where source precision supports it). Reject or explicitly mark off-grid samples; never silently snap them.
+- Update Core and historical slot validation to enforce the same grid.
+- Replace tests that encode :01:10 with fixtures for :01:00, :03:00 and boundary cases.
+
+### F-026 — Collector polling phase is conflated with sample phase
+
+**P0 · confirmed inconsistency with owner examples**
+
+**Evidence in current main**
+- `collector.schedule.SeriesSchedule` defaults to `phase_minute_mod=1` (odd minute).
+- SHAD/RUBIKA series config sets `phase_minute_mod=1` and `collect_delay_seconds=22`.
+- The confirmed examples show a point labelled :07 is available around wall-clock :12 (even minute + 300 seconds), so the collector must schedule around the *availability boundary*, not the source sample's odd-minute phase.
+
+**Impact**
+Polling on the odd-minute phase can run at the wrong point in the publication cycle, produce repeated reads of the previous point, and spend retries against a sample that is not yet expected to be visible.
+
+**Required direction**
+- Model source sample cadence and expected availability cadence as separate concepts.
+- For this source, poll shortly after the even-minute availability boundary corresponding to the preceding odd-minute sample, with a small configurable delay and jitter tolerance.
+- Calculate freshness from raw sample timestamp and actual collection time; expected lag is 300 seconds plus observed retrieval delay.
+- Add fake-clock tests proving examples: at 00:10 latest expected source point is 00:05; at 00:12 latest expected source point is 00:07; a fetch a few seconds after :12 is acceptable and must not shift the source timestamp.
+
+### F-027 — Source timestamp, collection time and lag need separate persisted semantics
+
+**P1 · confirmed design gap**
+
+**Evidence**
+- Current collector computes lag from `norm.normalized_ms`, not the untouched source timestamp.
+- `TrafficPoint` receives `original_timestamp_ms` only when a snap occurred; canonical raw timestamp provenance is not uniformly persisted as a first-class field.
+- The owner explicitly distinguishes a stable source sample label from a few seconds of retrieval delay.
+
+**Impact**
+A timestamp adjustment can contaminate freshness and point identity. Operators cannot reliably distinguish Grafana's five-minute publication lag from the collector's own polling/network delay.
+
+**Required direction**
+Persist source timestamp unchanged and collected_at_utc independently. Derive source_lag_seconds from those two values. Track request/extraction duration separately if needed. Never apply the five-minute lag as a timestamp correction.
+
+### Phase 0 closure and CI disposition
+
+The owner explicitly asked that the existing CI failures be set aside for this redesign. F-014 and F-024 remain historical observations (the failure root cause was not diagnosed), but CI is **deferred and is not a Phase 0 exit gate**. Do not spend this phase attempting to repair workflows.
+
+The owner also confirmed that the project previously collected data and had been tested. Treat this as owner-confirmed operational history; this audit did not independently inspect production Grafana exports or live SQLite contents. The current Phase 0 objective is to freeze the correct behavior and identify the contradictions in code/tests before controlled implementation.
+
+**Final Phase 0 status:** architecture and scope discovery complete; implementation remains untouched. The first implementation priority is to repair the time contract and deterministic tests before relying on freshness, scheduling or baseline slot matching.
