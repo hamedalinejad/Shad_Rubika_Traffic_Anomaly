@@ -426,7 +426,7 @@ function alertEvidence(alert: CoreAlert): string {
     return detail.explanation.trim();
   }
   const rule = String(detail.rule ?? alert.direction);
-  if (rule === "point_change") {
+  if (rule === "point_change" || rule === "ops_point_change") {
     const pct = numOrNull(detail.percent_change);
     const previous = numOrNull(detail.previous_value);
     const value = numOrNull(detail.value);
@@ -439,7 +439,7 @@ function alertEvidence(alert: CoreAlert): string {
     const overBit = over != null ? `${over >= 0 ? "+" : ""}${over.toFixed(1)}pp over thr` : "";
     return [movement, values, thrBit, overBit, streak != null ? `hits ${streak}` : ""].filter(Boolean).join(" · ");
   }
-  if (rule === "missing_data") {
+  if (rule === "missing_data" || rule === "ops_missing") {
     if (detail.never_seen === true) {
       return `Never received · grace ${formatSeconds(numOrNull(detail.warn_after_seconds) ?? undefined)} / critical ${formatSeconds(numOrNull(detail.critical_after_seconds) ?? undefined)}`;
     }
@@ -474,8 +474,43 @@ function alertEvidence(alert: CoreAlert): string {
       agree != null ? `methods ${agree}${flags ? ` [${flags}]` : ""}` : null,
     ].filter(Boolean).join(" · ");
   }
-  if (rule === "flatline") {
-    return `Value unchanged · ${numOrNull(detail.streak) ?? "—"} consecutive intervals`;
+  if (rule === "flatline" || rule === "ops_flatline") {
+    return typeof detail.explanation === "string" && detail.explanation.trim()
+      ? detail.explanation.trim()
+      : `Value unchanged · ${numOrNull(detail.streak) ?? "—"} consecutive intervals`;
+  }
+  if (rule === "hard_zero") {
+    const value = numOrNull(detail.value);
+    const median = numOrNull(detail.median);
+    const limit = numOrNull(detail.near_zero_threshold);
+    return [
+      value != null ? `observed ${formatValue(value)}` : null,
+      median != null ? `weekday/slot median ${formatValue(median)}` : null,
+      limit != null ? `near-zero limit ±${formatValue(limit)}` : null,
+      `baseline ${String(detail.baseline_status ?? "READY")}`,
+    ].filter(Boolean).join(" · ");
+  }
+  if (rule === "hard_clip") {
+    const value = numOrNull(detail.value);
+    const ceiling = numOrNull(detail.ceiling);
+    const excess = numOrNull(detail.excess_pct);
+    return [
+      value != null ? `observed ${formatValue(value)}` : null,
+      ceiling != null ? `reference ceiling ${formatValue(ceiling)} (${String(detail.source_field ?? "baseline")})` : null,
+      excess != null ? `${excess.toFixed(1)}% above ceiling` : null,
+    ].filter(Boolean).join(" · ");
+  }
+  if (rule === "drift_ewma" || rule === "drift_cusum") {
+    const score = numOrNull(detail.score);
+    const threshold = numOrNull(detail.z_threshold);
+    const median = numOrNull(detail.median);
+    return [
+      detail.method ? String(detail.method).toUpperCase() : rule.replace("drift_", "").toUpperCase(),
+      score != null ? `normalized score ${score.toFixed(2)}` : null,
+      threshold != null ? `threshold ${threshold}` : null,
+      median != null ? `slot median ${formatValue(median)}` : null,
+      numOrNull(detail.streak) != null ? `hits ${numOrNull(detail.streak)}` : null,
+    ].filter(Boolean).join(" · ");
   }
   return rule.replace(/_/g, " ");
 }
@@ -500,6 +535,58 @@ function alertWhyChips(alert: CoreAlert): { label: string; value: string }[] {
   const streak = numOrNull(d.streak);
   if (streak != null) chips.push({ label: "Hits", value: String(streak) });
   return chips.slice(0, 6);
+}
+
+function evidenceText(value: unknown): string {
+  if (value == null) return "—";
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 }).format(value) : "—";
+  }
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) return value.map(evidenceText).join(", ");
+  try { return JSON.stringify(value); } catch { return String(value); }
+}
+
+function alertEvidenceRows(alert: CoreAlert): Array<{ label: string; value: string }> {
+  const d = alert.detail ?? {};
+  const keys: Array<[string, string]> = [
+    ["rule", "Rule family"], ["reason", "Trigger reason"], ["value", "Observed value"],
+    ["previous_value", "Previous value"], ["percent_change", "Change vs previous (%)"],
+    ["threshold_applied_pct", "Applied change threshold (%)"], ["critical_pct", "Immediate critical threshold (%)"],
+    ["over_threshold_pp", "Distance beyond threshold (pp)"], ["median", "Historical slot median"],
+    ["baseline_count", "Historical samples for this slot"], ["baseline_status", "Baseline slot status"],
+    ["missed_slots", "Missed source intervals"], ["raw_age_seconds", "Raw age (seconds)"],
+    ["effective_age_seconds", "Age after source-lag adjustment (seconds)"],
+    ["expected_lag_seconds", "Expected source lag (seconds)"], ["lag_slack_seconds", "Additional lag allowance (seconds)"],
+    ["lag_budget_seconds", "Total silence budget (seconds)"], ["interval_seconds", "Expected sample interval (seconds)"],
+    ["streak", "Consecutive signal hits"], ["warn_after_hits", "Warning hit requirement"],
+    ["critical_after_hits", "Critical hit requirement"], ["agree", "Same-direction detector votes"],
+    ["evaluated_methods", "Methods evaluated"], ["critical_eligible", "Critical consensus eligible"],
+    ["score", "Normalized detector score"], ["z_threshold", "Drift score threshold"],
+    ["excess_pct", "Amount beyond hard ceiling (%)"], ["ceiling", "Hard ceiling"],
+    ["near_zero_threshold", "Near-zero limit"],
+  ];
+  const rows = keys
+    .filter(([key]) => d[key] !== undefined && d[key] !== null)
+    .map(([key, label]) => ({ label, value: evidenceText(d[key]) }));
+  const context = d.context && typeof d.context === "object" ? d.context as Record<string, unknown> : {};
+  if (context.panel_title) rows.unshift({ label: "Panel", value: evidenceText(context.panel_title) });
+  if (context.axis_name) rows.unshift({ label: "Axis", value: evidenceText(context.axis_name) });
+  const window = d.multi_window && typeof d.multi_window === "object" ? d.multi_window as Record<string, unknown> : {};
+  if (Object.keys(window).length) {
+    rows.push({ label: "Short confirmation window", value: `${evidenceText(window.short_hits)}/${evidenceText(window.short_slots)} · ready=${evidenceText(window.short_ready)}` });
+    rows.push({ label: "Long confirmation window", value: `${evidenceText(window.long_hits)}/${evidenceText(window.long_slots)} · ready=${evidenceText(window.long_ready)}` });
+    rows.push({ label: "Multi-window confirmed", value: evidenceText(window.confirmed) });
+  }
+  return rows;
+}
+
+function alertDetectorHits(alert: CoreAlert): Array<Record<string, unknown>> {
+  const raw = alert.detail?.hits;
+  return Array.isArray(raw)
+    ? raw.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
+    : [];
 }
 
 function InfoIcon() {
@@ -1691,7 +1778,10 @@ function App() {
                   </div>
                 ) : (
                   <div className="noc-alert-list">
-                    {openCoreSorted.slice(0, 10).map((alert) => (
+                    {openCoreSorted.slice(0, 10).map((alert) => {
+                      const evidenceRows = alertEvidenceRows(alert);
+                      const detectorHits = alertDetectorHits(alert);
+                      return (
                       <article
                         key={alert.id}
                         className={
@@ -1712,8 +1802,50 @@ function App() {
                           <time>{formatDateTimeIran(alert.last_seen_utc || alert.first_seen_utc || "")}</time>
                         </div>
                         <p className="noc-alert-evidence">{alertEvidence(alert)}</p>
+                        {(evidenceRows.length > 0 || detectorHits.length > 0) && (
+                          <details className="noc-alert-investigation">
+                            <summary>Investigation evidence · {evidenceRows.length + detectorHits.length} items</summary>
+                            {evidenceRows.length > 0 && (
+                              <dl className="noc-alert-evidence-grid">
+                                {evidenceRows.map((item) => (
+                                  <div key={item.label}>
+                                    <dt>{item.label}</dt>
+                                    <dd>{item.value}</dd>
+                                  </div>
+                                ))}
+                              </dl>
+                            )}
+                            {detectorHits.length > 0 && (
+                              <div className="noc-alert-detectors">
+                                <strong>Baseline detector votes</strong>
+                                <div className="noc-alert-detectors-scroll">
+                                  <table>
+                                    <thead><tr><th>Detector</th><th>Result</th><th>Score</th><th>Reason / evidence</th></tr></thead>
+                                    <tbody>
+                                      {detectorHits.map((hit, index) => (
+                                        <tr key={String(hit.detector_id || index)}>
+                                          <td>{evidenceText(hit.detector_id)}</td>
+                                          <td>{evidenceText(hit.status)}</td>
+                                          <td>{evidenceText(hit.score)}</td>
+                                          <td>
+                                            <span>{evidenceText(hit.reason)}</span>
+                                            {hit.detail && <small>{evidenceText(hit.detail)}</small>}
+                                          </td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              </div>
+                            )}
+                            <details className="noc-alert-raw">
+                              <summary>Raw structured alert payload</summary>
+                              <pre>{JSON.stringify(alert.detail ?? {}, null, 2)}</pre>
+                            </details>
+                          </details>
+                        )}
                       </article>
-                    ))}
+                    )})}
                   </div>
                 )}
               </section>
