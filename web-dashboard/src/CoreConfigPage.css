@@ -801,3 +801,45 @@
   .cc-series-stat { padding: 9px 10px; }
   .cc-series-stat strong { font-size: 17px; }
 }
+
+
+/* Runtime resource parity: matching JSON revision is not enough when SQLite
+   handles remain bound to the paths opened at process startup. */
+.cc-runtime-strip.is-restart_required {
+  background: #fff8eb;
+  border-color: #f2cf91;
+}
+.cc-runtime-strip.is-restart_required .cc-runtime-main strong {
+  color: #8b4d11;
+}
+.cc-runtime-resource-warning {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 8px;
+  padding: 9px 10px;
+  border: 1px solid #f0d39f;
+  border-radius: 8px;
+  color: #835016;
+  background: #fffaf1;
+  font-size: 9px;
+  line-height: 1.5;
+}
+.cc-runtime-resource-warning strong {
+  font-size: 9px;
+  font-weight: 850;
+}
+.cc-runtime-resource-warning span {
+  overflow-wrap: anywhere;
+}
+.cc-runtime-resource-warning code {
+  color: #74420e;
+  font-size: 9px;
+}
+.cc-runtime-resource-note {
+  display: block;
+  margin-top: 7px;
+  color: #78879a;
+  font-size: 9px;
+  line-height: 1.5;
+}
