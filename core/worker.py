@@ -269,6 +269,12 @@ class CoreWorker:
             self.poll_seconds = max(1.0, float(worker.get("poll_seconds") or self.poll_seconds))
         except (TypeError, ValueError):
             pass
+        try:
+            self.max_processing_attempts = max(
+                1, min(int(worker.get("max_processing_attempts") or self.max_processing_attempts), 100)
+            )
+        except (TypeError, ValueError, OverflowError):
+            pass
 
         # Rebuild ops monitor with new thresholds; restore in-memory streaks if possible
         prev_ops = self.ops
