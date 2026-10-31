@@ -68,7 +68,13 @@ def test_never_seen_series_gets_warning_then_critical_after_grace():
     monitor = _monitor()
     start = 1_800_000_000_000
 
-    assert monitor.evaluate_silence("NEW_SERIES", None, now_ms=start, interval_seconds=120, expected_lag_seconds=300) == []
+    grace_actions = monitor.evaluate_silence(
+        "NEW_SERIES", None, now_ms=start, interval_seconds=120, expected_lag_seconds=300,
+    )
+    grace = next(action for action in grace_actions if action["direction"] == "MISSING")
+    assert grace["action"] == "resolve"
+    assert grace["detail"]["reason"] == "within_never_seen_grace"
+    assert grace["detail"]["missed_slots"] == 0
     warning_actions = monitor.evaluate_silence(
         "NEW_SERIES", None, now_ms=start + 420_000, interval_seconds=120, expected_lag_seconds=300,
     )
