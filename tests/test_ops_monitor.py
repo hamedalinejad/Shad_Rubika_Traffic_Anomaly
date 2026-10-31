@@ -436,3 +436,65 @@ def test_spike_down_reports_positive_distance_beyond_low_threshold():
     assert opened[0]["detail"]["percent_change"] == -30.0
     assert opened[0]["detail"]["over_threshold_pp"] == 10.0
     assert "10.0pp beyond threshold" in opened[0]["detail"]["explanation"]
+
+def test_spiке_streak_is_reset_by_an_in_band_observation_before_recovery_resolves():
+    monitor = _monitor(
+        point_change={
+            "enabled": True,
+            "high_pct": 20.0,
+            "low_pct": -20.0,
+            "warn_after_hits": 1,
+            "critical_after_hits": 2,
+            "resolve_after_ok_hits": 2,
+        }
+    )
+    start = 1_800_000_000_000
+    monitor.on_point("SERIES_A", start, 100.0, interval_seconds=120)
+
+    first = monitor.on_point("SERIES_A", start + 120_000, 130.0, interval_seconds=120)
+    first_open = next(action for action in first if action.get("action") == "open")
+    assert first_open["severity"] == "warning"
+    assert first_open["detail"]["streak"] == 1
+
+    # One in-band point keeps the alert open for its two-point recovery
+    # hysteresis, but it must break the consecutive-anomaly counter.
+    assert monitor.on_point(
+        "SERIES_A", start + 240_000, 130.0, interval_seconds=120
+    ) == []
+
+    second_spike = monitor.on_point(
+        "SERIES_A", start + 360_000, 170.0, interval_seconds=120
+    )
+    second_open = next(action for action in second_spike if action.get("action") == "open")
+    assert second_open["severity"] == "warning"
+    assert second_open["detail"]["streak"] == 1
+    assert second_open["detail"]["streak_critical"] is False
+
+
+def test_ops_exposes_spike_and_flatline_breaches_before_warning_threshold():
+    monitor = _monitor(
+        point_change={
+            "enabled": True,
+            "high_pct": 20.0,
+            "low_pct": -20.0,
+            "warn_after_hits": 3,
+            "critical_after_hits": 5,
+        },
+        flatline={"enabled": True, "warn_after_hits": 4, "critical_after_hits": 6},
+    )
+    start = 1_800_000_000_000
+    monitor.on_point("SERIES_A", start, 100.0, interval_seconds=120)
+    actions = monitor.on_point("SERIES_A", start + 120_000, 130.0, interval_seconds=120)
+    assert actions == []
+    assert monitor.window_signals("SERIES_A") == ("SPIKE_UP",)
+
+    # A fresh in-band point contributes no SPIKE breach even though the
+    # existing alert's recovery hysteresis may still be pending.
+    monitor.on_point("SERIES_A", start + 240_000, 130.0, interval_seconds=120)
+    assert monitor.window_signals("SERIES_A") == ()
+
+    # Unchanged values are also visible to the Multi-window gate before
+    # the flatline alert's own warning-hit threshold is reached.
+    monitor.on_point("SERIES_A", start + 360_000, 130.0, interval_seconds=120)
+    assert monitor.window_signals("SERIES_A") == ("FLATLINE",)
+
