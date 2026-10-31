@@ -145,24 +145,36 @@ def process_point(
     hits = run_detectors(value, ref, series_cfg.get("detectors") or {}, get_registry())
     decision = evaluate_policy(hits, series_cfg.get("alert_policy") or {})
 
-    _save_detection(
-        detections,
-        {
-            "bus_id": point.get("id"),
+    detection_record = {
+        "bus_id": point.get("id"),
+        "series_id": series_id,
+        "timestamp_ms": ts,
+        "value": value,
+        "weekday_index": feat["weekday_index"],
+        "slot_index": feat["slot_index"],
+        "label": decision["label"],
+        "severity": decision["severity"],
+        "agree": decision["agree"],
+        "baseline_status": status_bl,
+        "detail": {
+            "rule": "baseline_detect",
             "series_id": series_id,
-            "timestamp_ms": ts,
-            "value": value,
-            "weekday_index": feat["weekday_index"],
-            "slot_index": feat["slot_index"],
-            "label": decision["label"],
-            "severity": decision["severity"],
-            "agree": decision["agree"],
-            "baseline_status": status_bl,
-            "detail": {
-                "rule": "baseline_detect",
-                "series_id": series_id,
-                "features": feat,
-                "decision": decision,
+            "features": feat,
+            "decision": decision,
+            "median": ref.get("median"),
+            "mad": ref.get("mad"),
+            "mean": ref.get("mean"),
+            "std": ref.get("std"),
+            "p10": ref.get("p10"),
+            "p25": ref.get("p25"),
+            "p75": ref.get("p75"),
+            "p90": ref.get("p90"),
+            "iqr": ref.get("iqr"),
+            "min": ref.get("min"),
+            "max": ref.get("max"),
+            "baseline_count": ref.get("count"),
+            "baseline": {
+                "count": ref.get("count"),
                 "median": ref.get("median"),
                 "mad": ref.get("mad"),
                 "mean": ref.get("mean"),
@@ -174,28 +186,16 @@ def process_point(
                 "iqr": ref.get("iqr"),
                 "min": ref.get("min"),
                 "max": ref.get("max"),
-                "baseline_count": ref.get("count"),
-                "baseline": {
-                    "count": ref.get("count"),
-                    "median": ref.get("median"),
-                    "mad": ref.get("mad"),
-                    "mean": ref.get("mean"),
-                    "std": ref.get("std"),
-                    "p10": ref.get("p10"),
-                    "p25": ref.get("p25"),
-                    "p75": ref.get("p75"),
-                    "p90": ref.get("p90"),
-                    "iqr": ref.get("iqr"),
-                    "min": ref.get("min"),
-                    "max": ref.get("max"),
-                    "status": status_bl or "READY",
-                },
+                "status": status_bl or "READY",
             },
         },
-    )
+    }
 
     alert_action = None
-    # Baseline alerts are now independently keyed by series_id:direction:rule
+    final_severity = decision["severity"]
+    alert_detail: dict[str, Any] | None = None
+    pending_notification: str | None = None
+    # Baseline alerts are independently keyed by series_id:direction:rule
     # so a baseline recovery cannot resolve unrelated rules using the same direction.
     baseline_directions = ("HIGH", "LOW", "MIXED")
     policy = series_cfg.get("alert_policy") or {}
@@ -257,6 +257,7 @@ def process_point(
                 if critical_eligible and streak >= crit_after
                 else "warning"
             )
+            final_severity = severity
             dev_bit = f"{dev_pct:+.1f}% vs slot median" if dev_pct is not None else "median deviation unavailable"
             med_bit = f"slot median={median_f:,.0f}" if median_f is not None else "slot median unavailable"
             band_bit = ""
@@ -411,23 +412,10 @@ def process_point(
             except Exception as exc:
                 raise BaselinePersistenceError(f"baseline alert persistence failed: {exc}") from exc
 
-            # Baseline detections bypass apply_ops_actions; deliver the same
-            # post-persistence webhook event as operational/HARD/DRIFT alerts.
-            if core_cfg is not None and alert_action in ("opened", "updated"):
-                try:
-                    from core.notify import notify_alert_event
-                    notify_alert_event(
-                        core_cfg,
-                        event=alert_action,
-                        series_id=series_id,
-                        direction=direction,
-                        severity=severity,
-                        title=title,
-                        detail=alert_detail,
-                    )
-                except Exception:
-                    # Alert persistence is authoritative; notification is best-effort.
-                    pass
+            # Notify only after the final alert and matching detection record
+            # have both been committed successfully.
+            if alert_action in ("opened", "updated"):
+                pending_notification = alert_action
     elif decision["label"] == "NORMAL":
         # Only positive, sufficiently supported in-band evidence advances
         # recovery. SKIP/INSUFFICIENT/INCONCLUSIVE must never resolve alerts.
@@ -469,8 +457,38 @@ def process_point(
         # DISABLED and other non-NORMAL outcomes are deliberately inert.
         alert_action = "none"
 
-    # Advance the completion cursor only after both the detection row and
-    # any required alert transition have been persisted successfully.
+    # Persist one final detection record only after the alert transition has
+    # succeeded. This keeps alert failures retryable: an uncommitted alert must
+    # not be hidden by a detection timestamp written earlier in the transaction.
+    detection_record["severity"] = final_severity
+    detection_detail = detection_record.get("detail")
+    if not isinstance(detection_detail, dict):
+        detection_detail = {}
+    detection_detail["final_severity"] = final_severity
+    detection_detail["alert_action"] = alert_action
+    if alert_detail is not None:
+        detection_detail["alert_detail"] = alert_detail
+    detection_record["detail"] = detection_detail
+    _save_detection(detections, detection_record)
+
+    # Webhook delivery is best-effort, but only starts after both durable writes.
+    if core_cfg is not None and pending_notification and alert_detail is not None:
+        try:
+            from core.notify import notify_alert_event
+            notify_alert_event(
+                core_cfg,
+                event=pending_notification,
+                series_id=series_id,
+                direction=str(alert_detail.get("direction") or ""),
+                severity=final_severity,
+                title=str(alert_detail.get("explanation") or ""),
+                detail=alert_detail,
+            )
+        except Exception:
+            pass
+
+    # Advance the completion cursor only after the alert transition and its
+    # matching final-severity detection record have both been persisted.
     state["last_timestamp_ms"] = ts
     return {
         "label": decision["label"],
