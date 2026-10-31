@@ -102,7 +102,8 @@ def process_point(
     # legacy/custom source as insufficient rather than implicitly READY.
     status_bl = str(ref.get("status") or "INSUFFICIENT").strip().upper()
     if status_bl != "READY":
-        detections.save(
+        _save_detection(
+            detections,
             {
                 "bus_id": point.get("id"),
                 "series_id": series_id,
@@ -115,14 +116,15 @@ def process_point(
                 "agree": 0,
                 "baseline_status": status_bl,
                 "detail": {"baseline": {"status": status_bl, "count": ref.get("count"), "min_samples_ready": MIN_BASELINE_READY_SAMPLES, "status_inferred": bool(ref.get("status_inferred", False)), "status_downgrade_reason": ref.get("status_downgrade_reason")}},
-            }
+            },
         )
         return {"label": "BASELINE_INSUFFICIENT", "alert": None, **feat}
 
     hits = run_detectors(value, ref, series_cfg.get("detectors") or {}, get_registry())
     decision = evaluate_policy(hits, series_cfg.get("alert_policy") or {})
 
-    detections.save(
+    _save_detection(
+        detections,
         {
             "bus_id": point.get("id"),
             "series_id": series_id,
@@ -167,7 +169,7 @@ def process_point(
                     "status": status_bl or "READY",
                 },
             },
-        }
+        },
     )
 
     alert_action = None
