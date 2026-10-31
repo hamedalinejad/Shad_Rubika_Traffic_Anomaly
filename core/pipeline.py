@@ -332,25 +332,45 @@ def process_point(
                     )
                     if mw_meta.get("demoted_from"):
                         title = f"{title} [multi-window confirmation pending]"
+                    if mw_meta.get("multi_window_enabled"):
                         short_observations = int(mw_meta.get("short_observations") or 0)
                         long_observations = int(mw_meta.get("long_observations") or 0)
-                        explanation += (
-                            f" Multi-window gate withheld Critical escalation: "
-                            f"short window has {mw_meta.get('short_hits', 0)}/{mw_meta.get('short_slots', 0)} "
-                            f"breaches across {short_observations} accepted observations "
-                            f"(requires {mw_meta.get('min_short', 0)} breaches and a full "
-                            f"{mw_meta.get('short_slots', 0)}-observation window); "
-                            f"long window has {mw_meta.get('long_hits', 0)}/{mw_meta.get('long_slots', 0)} "
-                            f"breaches across {long_observations} accepted observations "
-                            f"(requires {mw_meta.get('min_long', 0)} breaches and a full "
-                            f"{mw_meta.get('long_slots', 0)}-observation window)."
+                        window_evidence = (
+                            f"short window {mw_meta.get('short_hits', 0)}/{mw_meta.get('short_slots', 0)} "
+                            f"breaches across {short_observations}/{mw_meta.get('short_slots', 0)} observations "
+                            f"(requires {mw_meta.get('min_short', 0)} breaches and a full window); "
+                            f"long window {mw_meta.get('long_hits', 0)}/{mw_meta.get('long_slots', 0)} "
+                            f"breaches across {long_observations}/{mw_meta.get('long_slots', 0)} observations "
+                            f"(requires {mw_meta.get('min_long', 0)} breaches and a full window)"
                         )
-                    elif mw_meta.get("multi_window_enabled"):
-                        explanation += (
-                            f" Multi-window confirmation passed: short "
-                            f"{mw_meta.get('short_hits', 0)}/{mw_meta.get('short_slots', 0)} and long "
-                            f"{mw_meta.get('long_hits', 0)}/{mw_meta.get('long_slots', 0)} breaches."
-                        )
+                        if not critical_eligible:
+                            explanation += (
+                                f" Multi-window is diagnostic only for this sample ({window_evidence}); "
+                                f"it cannot override blocked detector consensus: "
+                                f"{'; '.join(critical_blockers) if critical_blockers else 'same-direction Critical consensus is not eligible'}."
+                            )
+                        elif not mw_meta.get("confirmed"):
+                            explanation += (
+                                f" Multi-window confirmation has NOT passed ({window_evidence}). "
+                                f"Critical escalation is withheld until both complete windows meet their breach counts."
+                            )
+                        elif streak < crit_after:
+                            explanation += (
+                                f" Multi-window confirmation has passed ({window_evidence}), "
+                                f"but Critical is still waiting for {crit_after} consecutive detector-consensus hits "
+                                f"(currently {streak}/{crit_after})."
+                            )
+                        elif severity == "critical":
+                            explanation += (
+                                f" All Critical gates have passed: detector consensus, {streak}/{crit_after} "
+                                f"consecutive hits, and multi-window confirmation ({window_evidence})."
+                            )
+                        else:
+                            explanation += (
+                                f" Detector consensus, hit count and Multi-window counters are satisfied "
+                                f"({window_evidence}), but the configured Multi-window severity policy "
+                                f"has set the final severity to {severity.upper()}."
+                            )
                 except Exception as exc:
                     raise BaselineDecisionError(
                         f"baseline multi-window gate failed for {series_id}: {exc}"
@@ -381,6 +401,20 @@ def process_point(
                 "critical_eligible": critical_eligible,
                 "critical_blockers": critical_blockers,
                 "critical_when": critical_when,
+                "critical_escalation_state": (
+                    "blocked_by_detector_consensus" if not critical_eligible
+                    else "waiting_for_consecutive_hits" if streak < crit_after
+                    else "waiting_for_multi_window" if mw_meta.get("multi_window_enabled") and not mw_meta.get("confirmed")
+                    else "critical" if severity == "critical"
+                    else f"final_severity_{severity}"
+                ),
+                "critical_escalation_blockers": (
+                    list(critical_blockers) if not critical_eligible
+                    else [f"consecutive_detector_consensus_hits:{streak}/{crit_after}"] if streak < crit_after
+                    else ["multi_window_confirmation_not_met"] if mw_meta.get("multi_window_enabled") and not mw_meta.get("confirmed")
+                    else [] if severity == "critical"
+                    else [f"final_severity_after_multi_window:{severity}"]
+                ),
                 "warn_after_hits": warn_after,
                 "critical_after_hits": crit_after,
                 "resolve_after_ok_hits": resolve_after,
