@@ -557,3 +557,90 @@ def test_completed_detection_marker_prevents_duplicate_hit_after_core_restart(tm
     assert following["severity"] == "critical"
     assert restarted_window.confirmed("SERIES_A", "HIGH") is True
     assert alerts.open_alerts(10)[0]["severity"] == "critical"
+
+
+def test_critical_min_agree_still_rejects_opposing_detector_votes():
+    from core.detectors.base import DetectionHit
+
+    decision = evaluate_policy(
+        [
+            DetectionHit("l1_pct", "HIGH", 3.0, "high", {}),
+            DetectionHit("l2_robust_z", "HIGH", 3.2, "high", {}),
+            DetectionHit("l3_quantile", "LOW", 2.8, "low", {}),
+        ],
+        {
+            "enabled": True,
+            "min_methods_agree": 2,
+            "severities": {"warning_when": "min_agree", "critical_when": "min_agree"},
+        },
+    )
+
+    assert decision["should_alert"] is True
+    assert decision["label"] == "ANOMALY_HIGH"
+    assert decision["severity"] == "warning"
+    assert decision["critical_eligible"] is False
+    assert "opposing_vote:l3_quantile:LOW" in decision["critical_blockers"]
+
+
+def test_missing_baseline_breaks_consecutive_baseline_streak_but_keeps_alert_open(tmp_path, monkeypatch):
+    from core import pipeline as pipeline_module
+    from core.detectors.base import DetectionHit
+    from core.pipeline import process_point
+    from core.stores import AlertStore, DetectionStore
+
+    class Baseline:
+        status = "READY"
+
+        def lookup(self, *_args, **_kwargs):
+            if self.status == "MISSING":
+                return None
+            return {
+                "status": self.status, "count": 40, "median": 100.0,
+                "mad": 2.0, "p10": 80.0, "p90": 120.0,
+            }
+
+    monkeypatch.setattr(
+        pipeline_module,
+        "run_detectors",
+        lambda *_args, **_kwargs: [
+            DetectionHit("l1_pct", "HIGH", 3.0, "high", {}),
+            DetectionHit("l2_robust_z", "HIGH", 3.2, "high", {}),
+        ],
+    )
+    baseline = Baseline()
+    alerts = AlertStore(tmp_path / "alerts.sqlite")
+    detections = DetectionStore(tmp_path / "detections.sqlite")
+    state = {}
+    config = {
+        "detectors": {},
+        "alert_policy": {
+            "enabled": True, "min_methods_agree": 2, "warn_after_hits": 1,
+            "critical_after_hits": 2, "resolve_after_ok_hits": 2,
+            "severities": {"warning_when": "min_agree", "critical_when": "all_agree"},
+        },
+    }
+
+    first = process_point(
+        {"id": 1, "series_id": "S", "timestamp_ms": 1_800_000_000_000, "value": 130.0},
+        config, baseline, detections, alerts, bl_state=state,
+    )
+    assert first["severity"] == "warning"
+    assert state["anom_streak"] == 1
+
+    baseline.status = "MISSING"
+    gap = process_point(
+        {"id": 2, "series_id": "S", "timestamp_ms": 1_800_000_120_000, "value": 131.0},
+        config, baseline, detections, alerts, bl_state=state,
+    )
+    assert gap["label"] == "NO_BASELINE"
+    assert state["anom_streak"] == 0
+    assert len(alerts.open_alerts(10)) == 1
+
+    baseline.status = "READY"
+    resumed = process_point(
+        {"id": 3, "series_id": "S", "timestamp_ms": 1_800_000_240_000, "value": 132.0},
+        config, baseline, detections, alerts, bl_state=state,
+    )
+    assert resumed["severity"] == "warning"
+    assert state["anom_streak"] == 1
+    assert alerts.open_alerts(10)[0]["severity"] == "warning"
