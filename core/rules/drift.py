@@ -53,16 +53,16 @@ class DriftEngine:
     def _series_params(self, series_id: str) -> dict[str, Any]:
         base = {
             "enabled": self.enabled,
-            "method": str(self.root.get("method") or "ewma").lower(),
-            "alpha": float(self.root.get("alpha") or 0.2),
-            "z_threshold": float(self.root.get("z_threshold") or 3.0),
-            "cusum_k": float(self.root.get("cusum_k") or 0.5),
-            "cusum_h": float(self.root.get("cusum_h") or 5.0),
-            "warn_after_hits": int(self.root.get("warn_after_hits") or 3),
-            "critical_after_hits": int(self.root.get("critical_after_hits") or 6),
-            "min_median": float(self.root.get("min_median") or 1.0),
-            "scale_floor_ratio": float(self.root.get("scale_floor_ratio") or 0.02),
-            "resolve_after_ok_hits": int(self.root.get("resolve_after_ok_hits") or 3),
+            "method": str(self.root.get("method") if self.root.get("method") is not None else "ewma").lower(),
+            "alpha": float(self.root.get("alpha") if self.root.get("alpha") is not None else 0.2),
+            "z_threshold": float(self.root.get("z_threshold") if self.root.get("z_threshold") is not None else 3.0),
+            "cusum_k": float(self.root.get("cusum_k") if self.root.get("cusum_k") is not None else 0.5),
+            "cusum_h": float(self.root.get("cusum_h") if self.root.get("cusum_h") is not None else 5.0),
+            "warn_after_hits": int(self.root.get("warn_after_hits") if self.root.get("warn_after_hits") is not None else 3),
+            "critical_after_hits": int(self.root.get("critical_after_hits") if self.root.get("critical_after_hits") is not None else 6),
+            "min_median": float(self.root.get("min_median") if self.root.get("min_median") is not None else 1.0),
+            "scale_floor_ratio": float(self.root.get("scale_floor_ratio") if self.root.get("scale_floor_ratio") is not None else 0.02),
+            "resolve_after_ok_hits": int(self.root.get("resolve_after_ok_hits") if self.root.get("resolve_after_ok_hits") is not None else 3),
         }
         overrides = self.root.get("series_overrides") if isinstance(self.root.get("series_overrides"), dict) else {}
         ov = overrides.get(series_id) if isinstance(overrides.get(series_id), dict) else {}
@@ -161,7 +161,7 @@ class DriftEngine:
             ref = self.baseline.lookup(series_id, weekday_index, slot_index)
         except Exception:
             ref = None
-        if not ref:
+        if not ref or str(ref.get("status") or "READY").upper() != "READY":
             return []
         try:
             median = float(ref.get("median") or 0.0)
@@ -269,8 +269,15 @@ class DriftEngine:
             if self.shadow_global and rule in self.shadow_rules:
                 severity = C.SEV_INFO
             title = (
-                f"{series_id}: DRIFT {direction} — residual_ewma/scale={score:+.2f} "
-                f"(z_thr={z_thr}, hits={st.streak}, value={value:,.0f}, median={median:,.0f})"
+                f"{series_id}: DRIFT {direction} — {method.upper()} normalized score={score:+.2f} "
+                f"(threshold={z_thr}, consecutive hits={st.streak}, "
+                f"value={value:,.0f}, slot median={median:,.0f})"
+            )
+            explanation = (
+                f"{title}. The detector compares the live value with the READY "
+                f"weekday/slot baseline median. Residual={residual:+,.2f}; robust scale={scale:,.2f}; "
+                f"normalized score={score:+.3f} against threshold={z_thr}. "
+                f"The current direction has persisted for {st.streak} accepted source observations."
             )
             actions.append({
                 "action": "open_or_touch",
@@ -282,14 +289,20 @@ class DriftEngine:
                     rule=rule,
                     series_id=series_id,
                     direction=direction,
-                    explanation=title,
+                    explanation=explanation,
                     extra={
                         "value": value,
                         "median": median,
                         "residual": residual,
                         "ewma": st.ewma,
                         "score": score,
+                        "score_type": method,
                         "z_threshold": z_thr,
+                        "warn_after_hits": warn_after,
+                        "critical_after_hits": crit_after,
+                        "resolve_after_ok_hits": resolve_after,
+                        "baseline_status": str(ref.get("status") or "READY"),
+                        "baseline_count": ref.get("count"),
                         "scale": scale,
                         "streak": st.streak,
                         "method": method,
