@@ -78,7 +78,7 @@ Baseline WARNING needs warn_after_hits consecutive anomalous samples in the same
 
 ### Baseline row readiness and data quality
 
-A READY label is never trusted without an explicit historical sample count. The builder and Core loader share a minimum of 7 samples per slot. Missing status in legacy files is inferred only from that count; an explicit READY row with fewer than 7 samples is downgraded to INSUFFICIENT. Unknown status names and invalid numeric/quantile rows are rejected. The Core dashboard and alert investigation expose inferred/downgraded row counts, minimum sample count and downgrade reason.
+A READY label is never trusted without an explicit historical sample count. The builder and Core loader share a minimum of 7 samples per slot. This value comes from `config/baseline.json`; after changing it, restart Core (the loader caches it at module load) and rebuild/revalidate the Baseline files with the same threshold. Missing status in legacy files is inferred only from that count; an explicit READY row with fewer than 7 samples is downgraded to INSUFFICIENT. Unknown status names and invalid numeric/quantile rows are rejected. The Core dashboard and alert investigation expose inferred/downgraded row counts, minimum sample count and downgrade reason.
 
 ## Multi-window Critical confirmation
 
