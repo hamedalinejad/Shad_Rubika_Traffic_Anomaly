@@ -54,6 +54,14 @@ For each finite, non-stale observation, Core derives the Tehran weekday and two-
 
 A Baseline row must be READY. A missing, invalid or insufficient slot cannot create a Baseline anomaly. HARD and DRIFT also ignore an explicitly non-READY slot.
 
+The Core loader validates readiness, not just the text label:
+- The production baseline builder's minimum READY count is **7 historical observations** for the matching weekday/slot.
+- A row labelled READY with a missing count or count below 7 is downgraded to INSUFFICIENT.
+- Legacy rows without a status column are inferred as READY only when count is at least 7; otherwise they are INSUFFICIENT.
+- Unknown status labels and malformed statistics are rejected rather than treated as READY.
+- Source diagnostics include inferred-status, downgraded-status and insufficient-row counts. Detection details expose the minimum count and the reason a row was downgraded.
+
+
 The detector set is:
 
 | Detector | Calculation | Important SKIP condition |
