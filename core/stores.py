@@ -107,6 +107,26 @@ class DetectionStore:
         self._latest_timestamp_cache[sid] = latest
         return latest
 
+    @staticmethod
+    def _has_v4_completion_marker(detail: Any, timestamp_ms: int) -> bool:
+        if not isinstance(detail, dict) or detail.get("pipeline_completed") is not True:
+            return False
+        try:
+            version = int(detail.get("pipeline_completion_version") or 0)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        baseline_state = detail.get("baseline_state_after")
+        if version < 4 or not isinstance(baseline_state, dict):
+            return False
+        try:
+            snapshot_timestamp = int(baseline_state.get("last_timestamp_ms"))
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if snapshot_timestamp != int(timestamp_ms):
+            return False
+        window_state = detail.get("multi_window_state_after")
+        return window_state is None or isinstance(window_state, dict)
+
     def completed_record(self, series_id: str, timestamp_ms: int) -> dict[str, Any] | None:
         """Return the completed v2 Detection row and parsed detail, if present.
 
@@ -124,17 +144,7 @@ class DetectionStore:
             detail = json.loads(row["detail_json"] or "{}")
         except (TypeError, json.JSONDecodeError):
             return None
-        if not isinstance(detail, dict) or detail.get("pipeline_completed") is not True:
-            return None
-        try:
-            version = int(detail.get("pipeline_completion_version") or 0)
-        except (TypeError, ValueError, OverflowError):
-            return None
-        if (
-            version < 4
-            or not isinstance(detail.get("baseline_state_after"), dict)
-            or "multi_window_state_after" not in detail
-        ):
+        if not self._has_v4_completion_marker(detail, timestamp_ms):
             return None
         record = dict(row)
         record["detail"] = detail
@@ -164,17 +174,8 @@ class DetectionStore:
                 detail = json.loads(existing["detail_json"] or "{}")
             except (TypeError, json.JSONDecodeError):
                 detail = {}
-            if isinstance(detail, dict) and detail.get("pipeline_completed") is True:
-                try:
-                    version = int(detail.get("pipeline_completion_version") or 0)
-                except (TypeError, ValueError, OverflowError):
-                    version = 0
-                if (
-                    version >= 4
-                    and isinstance(detail.get("baseline_state_after"), dict)
-                    and "multi_window_state_after" in detail
-                ):
-                    return False
+            if self._has_v4_completion_marker(detail, timestamp_ms):
+                return False
             payload = record.get("detail") if isinstance(record.get("detail"), dict) else {}
             conn.execute(
                 """
