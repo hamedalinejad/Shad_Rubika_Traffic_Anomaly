@@ -788,3 +788,38 @@ def test_baseline_retry_replays_detection_when_alert_persistence_failed(tmp_path
     assert duplicate["label"] == "STALE_SAMPLE"
     assert duplicate["skip_reason"] == "already_completed_timestamp"
     assert len(persisted_alerts.open_alerts(10)) == 1
+
+
+
+def test_baseline_pipeline_still_rejects_strictly_out_of_order_timestamp(tmp_path):
+    from core.pipeline import process_point
+    from core.stores import AlertStore, DetectionStore
+
+    class Baseline:
+        def lookup(self, *_args, **_kwargs):
+            return {"status": "READY", "count": 40, "median": 100.0, "mad": 2.0, "p10": 80.0, "p90": 120.0}
+
+    detections = DetectionStore(tmp_path / "detections.sqlite")
+    detections.save({
+        "series_id": "S",
+        "timestamp_ms": 1_800_000_120_000,
+        "value": 100.0,
+        "weekday_index": 0,
+        "slot_index": 0,
+        "label": "NORMAL",
+        "severity": "none",
+        "agree": 2,
+        "baseline_status": "READY",
+    })
+
+    result = process_point(
+        {"id": 1, "series_id": "S", "timestamp_ms": 1_800_000_000_000, "value": 100.0},
+        {"detectors": {}, "alert_policy": {"enabled": True, "min_methods_agree": 2}},
+        Baseline(),
+        detections,
+        AlertStore(tmp_path / "alerts.sqlite"),
+        bl_state={},
+    )
+
+    assert result["label"] == "STALE_SAMPLE"
+    assert result["skip_reason"] == "out_of_order_timestamp"
