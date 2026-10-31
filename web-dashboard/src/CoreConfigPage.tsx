@@ -1335,14 +1335,16 @@ export default function CoreConfigPage() {
               const allEnginesMatch = applied?.engines_match_core === true;
               const runtimeState = str(applied?.runtime_state, str(data?.config_runtime?.state, "not_reported"));
               const runtimeLabel = runtimeState !== "synced"
-                ? runtimeState === "stale" ? "CORE HEARTBEAT STALE"
-                  : runtimeState === "out_of_sync" ? "CORE REVISION OUT OF SYNC"
-                    : "CORE NOT CONFIRMED"
+                ? runtimeState === "restart_required" ? "CORE RESTART REQUIRED"
+                  : runtimeState === "stale" ? "CORE HEARTBEAT STALE"
+                    : runtimeState === "out_of_sync" ? "CORE REVISION OUT OF SYNC"
+                      : "CORE NOT CONFIRMED"
                 : applied?.matches_core === false || anyEngineMismatch ? "PENDING / DIFFERENT"
                   : applied?.matches_core === true && allEnginesMatch ? "ALL ENGINES APPLIED"
                     : "ENGINE STATE NOT REPORTED";
               const runtimeClass = runtimeLabel === "ALL ENGINES APPLIED" ? "is-good"
-                : runtimeLabel === "PENDING / DIFFERENT" || runtimeLabel.includes("STALE") || runtimeLabel.includes("OUT OF SYNC")
+                : runtimeLabel === "PENDING / DIFFERENT" || runtimeLabel.includes("STALE")
+                  || runtimeLabel.includes("OUT OF SYNC") || runtimeLabel.includes("RESTART REQUIRED")
                   ? "is-pending" : "is-unknown";
 
               const ops = overridesDraft[sid] || {};
