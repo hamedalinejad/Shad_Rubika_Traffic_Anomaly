@@ -938,7 +938,7 @@ export default function CoreConfigPage() {
       {!loading && tab === "ops" && (
         <div className="cc-panel cc-baseline-global">
           <div className="cc-section-head">
-            <div><h3>Operational monitoring defaults</h3><p className="cc-muted">SPIKE compares consecutive samples; MISSING compensates for source lag; FLATLINE detects repeated unchanged values. Per-series overrides are editable under Series.</p></div>
+            <div><h3>Operational monitoring defaults</h3><p className="cc-muted">SPIKE compares consecutive samples; MISSING compensates for source lag; FLATLINE detects repeated unchanged values. Per-series overrides are under Series.</p></div>
             <span className="cc-pill">Independent from Baseline</span>
           </div>
           <label className="cc-toggle-card"><span><strong>Operational monitoring master</strong><small>Enables or disables all operational rules for monitored series.</small></span>
@@ -976,7 +976,7 @@ export default function CoreConfigPage() {
                 <label><span>Warn after unchanged intervals</span><input type="number" min="1" value={flatlineWarnHits} onChange={(e) => setFlatlineWarnHits(Number(e.target.value))} /></label>
                 <label><span>Critical after unchanged intervals</span><input type="number" min="1" value={flatlineCriticalHits} onChange={(e) => setFlatlineCriticalHits(Number(e.target.value))} /></label>
               </div>
-              <p>Flatline is disabled by default. Enable selectively for counters or traffic series where constant values are abnormal.</p>
+              <p>Disabled by default. Enable selectively for counters or traffic series where constant values are abnormal.</p>
             </section>
           </div>
         </div>
