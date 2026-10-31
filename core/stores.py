@@ -107,6 +107,79 @@ class DetectionStore:
         self._latest_timestamp_cache[sid] = latest
         return latest
 
+    def is_completed_timestamp(self, series_id: str, timestamp_ms: int) -> bool:
+        """Return True only when this exact point has a v2 completed decision.
+
+        Older Detection rows were written before the alert transition and do not
+        prove that the complete decision finished. They remain eligible for a
+        retry so a missing alert can be repaired.
+        """
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT detail_json FROM detections WHERE series_id = ? AND timestamp_ms = ?",
+                (str(series_id), int(timestamp_ms)),
+            ).fetchone()
+        if row is None:
+            return False
+        try:
+            detail = json.loads(row["detail_json"] or "{}")
+        except (TypeError, json.JSONDecodeError):
+            return False
+        return (
+            isinstance(detail, dict)
+            and int(detail.get("pipeline_completion_version") or 0) >= 2
+            and detail.get("pipeline_completed") is True
+        )
+
+    def upgrade_incomplete_timestamp(self, record: dict[str, Any]) -> bool:
+        """Replace a legacy/incomplete row with the completed v2 decision.
+
+        The row is updated only when it does not already carry the completion
+        marker. This is the recovery path for rows written by older Core builds
+        before their AlertStore transition failed.
+        """
+        series_id = str(record["series_id"])
+        timestamp_ms = int(record["timestamp_ms"])
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT detail_json FROM detections WHERE series_id = ? AND timestamp_ms = ?",
+                (series_id, timestamp_ms),
+            ).fetchone()
+            if existing is None:
+                return False
+            try:
+                detail = json.loads(existing["detail_json"] or "{}")
+            except (TypeError, json.JSONDecodeError):
+                detail = {}
+            if (
+                isinstance(detail, dict)
+                and int(detail.get("pipeline_completion_version") or 0) >= 2
+                and detail.get("pipeline_completed") is True
+            ):
+                return False
+            payload = record.get("detail") if isinstance(record.get("detail"), dict) else {}
+            conn.execute(
+                """
+                UPDATE detections
+                SET bus_id = ?, value = ?, weekday_index = ?, slot_index = ?,
+                    label = ?, severity = ?, agree = ?, baseline_status = ?,
+                    detail_json = ?
+                WHERE series_id = ? AND timestamp_ms = ?
+                """,
+                (
+                    record.get("bus_id"), record["value"], record.get("weekday_index"),
+                    record.get("slot_index"), record["label"], record["severity"],
+                    record.get("agree", 0), record.get("baseline_status"),
+                    json.dumps(payload, ensure_ascii=False, allow_nan=False),
+                    series_id, timestamp_ms,
+                ),
+            )
+            conn.commit()
+        cached = self._latest_timestamp_cache.get(series_id)
+        if cached is None or timestamp_ms > cached:
+            self._latest_timestamp_cache[series_id] = timestamp_ms
+        return True
+
 
 class AlertStore:
     """Managed alerts with durable per-series state and a transition audit trail."""
