@@ -377,6 +377,37 @@ def process_point(
                     ) from exc
             else:
                 mw_meta = {}
+
+            critical_escalation_blockers = list(critical_blockers) if not critical_eligible else []
+            if critical_eligible and streak < crit_after:
+                critical_escalation_blockers.append(
+                    f"consecutive_detector_consensus_hits:{streak}/{crit_after}"
+                )
+            if (
+                mw_meta.get("multi_window_enabled")
+                and not mw_meta.get("confirmed")
+                and "multi_window_confirmation_not_met" not in critical_escalation_blockers
+            ):
+                critical_escalation_blockers.append("multi_window_confirmation_not_met")
+
+            if not critical_eligible:
+                critical_escalation_state = "blocked_by_detector_consensus"
+            else:
+                waiting_hits = streak < crit_after
+                waiting_window = bool(
+                    mw_meta.get("multi_window_enabled") and not mw_meta.get("confirmed")
+                )
+                if waiting_hits and waiting_window:
+                    critical_escalation_state = "waiting_for_consecutive_hits_and_multi_window"
+                elif waiting_hits:
+                    critical_escalation_state = "waiting_for_consecutive_hits"
+                elif waiting_window:
+                    critical_escalation_state = "waiting_for_multi_window"
+                elif severity == "critical":
+                    critical_escalation_state = "critical"
+                else:
+                    critical_escalation_state = f"final_severity_{severity}"
+
             final_severity = severity
             alert_title = title
             alert_detail = {
@@ -401,20 +432,8 @@ def process_point(
                 "critical_eligible": critical_eligible,
                 "critical_blockers": critical_blockers,
                 "critical_when": critical_when,
-                "critical_escalation_state": (
-                    "blocked_by_detector_consensus" if not critical_eligible
-                    else "waiting_for_consecutive_hits" if streak < crit_after
-                    else "waiting_for_multi_window" if mw_meta.get("multi_window_enabled") and not mw_meta.get("confirmed")
-                    else "critical" if severity == "critical"
-                    else f"final_severity_{severity}"
-                ),
-                "critical_escalation_blockers": (
-                    list(critical_blockers) if not critical_eligible
-                    else [f"consecutive_detector_consensus_hits:{streak}/{crit_after}"] if streak < crit_after
-                    else ["multi_window_confirmation_not_met"] if mw_meta.get("multi_window_enabled") and not mw_meta.get("confirmed")
-                    else [] if severity == "critical"
-                    else [f"final_severity_after_multi_window:{severity}"]
-                ),
+                "critical_escalation_state": critical_escalation_state,
+                "critical_escalation_blockers": critical_escalation_blockers,
                 "warn_after_hits": warn_after,
                 "critical_after_hits": crit_after,
                 "resolve_after_ok_hits": resolve_after,
