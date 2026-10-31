@@ -57,7 +57,9 @@ Global rule settings above apply unless a series has a targeted override in `con
 
 The series ID must exactly match `series_id` in `config/collector.json`. Supported rule objects are `point_change`, `missing_data`, and `flatline`; cadence and expected source lag can also be overridden per series. The Core monitor API and dashboard expose the effective threshold values used for each series.
 
-Threshold edits take effect when a new Core process loads `config/core.json`. The dashboard currently provides read-only visibility; its presence does not change config values.
+Operational, Baseline, HARD, DRIFT and Multi-window threshold edits are hot-reloaded by the running Core on the next poll cycle. Dashboard writes are revision-checked, validate the complete merged document, create a backup, and atomically replace the config. The Core Config page distinguishes values saved on disk from values reported as loaded by the live Core process.
+
+Changes to construction-time resources require a Core restart: bus.sqlite_path, bus.table, stores.detections_sqlite, and stores.alerts_sqlite. The current Baseline time contract is fixed to two-minute slots, Asia/Tehran and Saturday-first weekdays; changing these independently would desynchronize live points from their historical weekday/slot Baseline.
 
 ## Persistence, idempotency and recovery
 
