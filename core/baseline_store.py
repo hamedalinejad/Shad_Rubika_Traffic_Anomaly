@@ -11,10 +11,12 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+import json
 import math
 
 import pandas as pd
 
+from core.baseline_contract import DEFAULT_MIN_SAMPLES_READY, minimum_ready_samples_from_config
 from core.config import resolve_path
 from core.logging_util import get_logger
 
@@ -33,8 +35,22 @@ _BASELINE_NUMERIC_FIELDS = (
 )
 _BASELINE_NONNEGATIVE_FIELDS = ("mad", "std", "iqr", "count")
 _BASELINE_ORDERED_FIELDS = ("min", "p10", "p25", "median", "p75", "p90", "max")
-# Must match config/baseline.json -> min_samples_ready and src.config.MIN_SAMPLES_READY.
-MIN_BASELINE_READY_SAMPLES = 7
+def _load_min_samples_ready() -> int:
+    """Load the same readiness threshold used by src.config / Baseline Builder."""
+    path = Path(__file__).resolve().parent.parent / "config" / "baseline.json"
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        # Core operational monitoring can still run without a Baseline config;
+        # use the conservative documented default until that config is restored.
+        log.warning("baseline.json missing; using default min_samples_ready=%s", DEFAULT_MIN_SAMPLES_READY)
+        return DEFAULT_MIN_SAMPLES_READY
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Cannot read baseline readiness config {path}: {exc}") from exc
+    return minimum_ready_samples_from_config(config)
+
+
+MIN_BASELINE_READY_SAMPLES = _load_min_samples_ready()
 
 
 def _normalize_baseline_row(data: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
