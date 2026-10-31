@@ -272,35 +272,47 @@ def process_point(
         state["ok_streak"] = 0
         prev_dir = state.get("direction")
         reversal_resolved = 0
-        if prev_dir and prev_dir != direction:
-            # A new, consensus-supported anomaly in the opposite direction
-            # invalidates the prior directional Baseline alert. Leaving it OPEN
-            # until a NORMAL sample can display two contradictory active alerts.
+        reversal_directions: list[str] = []
+        # Do not rely only on the in-memory streak direction: a process can
+        # restart after an alert write but before its engine checkpoint. Resolve
+        # every opposite-direction Baseline alert from durable AlertStore state.
+        for old_direction in baseline_directions:
+            if old_direction == direction:
+                continue
             reversal_detail = {
                 "rule": "baseline_detect",
                 "reason": "direction_reversed",
-                "previous_direction": str(prev_dir),
+                "previous_direction": old_direction,
                 "new_direction": direction,
                 "timestamp_ms": ts,
                 "value": value,
             }
             try:
-                reversal_resolved = int(
+                resolved_count = int(
                     alerts.resolve_if_open(
                         series_id,
-                        str(prev_dir),
+                        old_direction,
                         detail=reversal_detail,
                         rule="baseline_detect",
                     ) or 0
                 )
             except TypeError:
-                reversal_resolved = int(
-                    alerts.resolve_if_open(series_id, str(prev_dir)) or 0
+                resolved_count = int(
+                    alerts.resolve_if_open(series_id, old_direction) or 0
                 )
             except Exception as exc:
                 raise BaselinePersistenceError(
-                    f"baseline reversal resolution failed for {series_id}: {exc}"
+                    f"baseline reversal resolution failed for {series_id}/{old_direction}: {exc}"
                 ) from exc
+            if resolved_count:
+                reversal_directions.append(old_direction)
+                reversal_resolved += resolved_count
+
+        state_reversed = bool(prev_dir and str(prev_dir) != direction)
+        durable_reversed = bool(reversal_directions)
+        if state_reversed or durable_reversed:
+            # Reset after a change proven by either the persisted series state
+            # or an opposite-direction open Baseline alert in AlertStore.
             state["anom_streak"] = 1
         else:
             state["anom_streak"] = int(state.get("anom_streak") or 0) + 1
@@ -363,12 +375,17 @@ def process_point(
                 f"'{critical_when}' consensus rule. "
                 f"{'Critical consensus is eligible.' if critical_eligible else 'Critical consensus is NOT eligible: ' + ('; '.join(critical_blockers) if critical_blockers else 'the configured all-method condition is not met') + '.'}"
             )
-            if prev_dir and prev_dir != direction:
+            if state_reversed or durable_reversed:
+                previous_direction_label = (
+                    str(prev_dir) if state_reversed
+                    else ", ".join(reversal_directions)
+                )
                 explanation += (
-                    f" Direction reversal confirmed: the previous {prev_dir} Baseline alert "
-                    f"was resolved before opening/continuing {direction} detection "
-                    f"(resolved {reversal_resolved} existing alert(s)); consecutive-hit "
-                    f"count restarted at 1/{warn_after} warning and {crit_after} Critical."
+                    f" Direction reversal confirmed: previous direction(s) "
+                    f"{previous_direction_label} were resolved before opening/continuing "
+                    f"{direction} detection (resolved {reversal_resolved} existing alert(s)); "
+                    f"consecutive-hit count restarted at 1/{warn_after} warning and "
+                    f"{crit_after} Critical."
                 )
             over_pp = None
             if dev_pct is not None and direction == "HIGH" and high_pct is not None:
@@ -475,7 +492,12 @@ def process_point(
                 "source": "baseline",
                 "series_id": series_id,
                 "direction": direction,
-                "previous_direction": str(prev_dir) if prev_dir and prev_dir != direction else None,
+                "previous_direction": (
+                    str(prev_dir) if state_reversed
+                    else ", ".join(reversal_directions) if durable_reversed
+                    else None
+                ),
+                "reversal_directions": reversal_directions,
                 "reversal_resolved_alerts": reversal_resolved,
                 "timestamp_ms": ts,
                 "value": value,
