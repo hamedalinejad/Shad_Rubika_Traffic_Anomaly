@@ -134,7 +134,7 @@ alert_zero_transition=true creates a SPIKE for zero/non-zero transitions. zero_t
 
 The evidence records the exact Critical trigger: consecutive hits, configured magnitude threshold or an explicitly enabled zero-transition override. If none is met, the alert remains WARNING and states that Critical was not triggered.
 
-Recovery requires consecutive comparable in-band observations according to resolve_after_ok_hits. A direction reversal and a comparison gap have separate reason codes. Duplicate/out-of-order points never resolve an alert.
+Recovery requires consecutive comparable in-band observations according to resolve_after_ok_hits. The alert may remain OPEN during that recovery window, but the first in-band point immediately breaks the anomaly hit streak; a later spike starts a new streak rather than being added to the pre-recovery hits. A direction reversal and a comparison gap have separate reason codes. Duplicate/out-of-order points never resolve an alert.
 
 ### MISSING / source silence
 
