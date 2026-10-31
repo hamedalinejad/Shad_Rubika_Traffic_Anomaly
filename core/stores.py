@@ -107,31 +107,38 @@ class DetectionStore:
         self._latest_timestamp_cache[sid] = latest
         return latest
 
-    def is_completed_timestamp(self, series_id: str, timestamp_ms: int) -> bool:
-        """Return True only when this exact point has a v2 completed decision.
+    def completed_record(self, series_id: str, timestamp_ms: int) -> dict[str, Any] | None:
+        """Return the completed v2 Detection row and parsed detail, if present.
 
-        Older Detection rows were written before the alert transition and do not
-        prove that the complete decision finished. They remain eligible for a
-        retry so a missing alert can be repaired.
+        Legacy rows do not prove that the AlertStore transition also finished;
+        they remain eligible for retry so a missing alert can be repaired.
         """
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT detail_json FROM detections WHERE series_id = ? AND timestamp_ms = ?",
+                "SELECT * FROM detections WHERE series_id = ? AND timestamp_ms = ?",
                 (str(series_id), int(timestamp_ms)),
             ).fetchone()
         if row is None:
-            return False
+            return None
         try:
             detail = json.loads(row["detail_json"] or "{}")
         except (TypeError, json.JSONDecodeError):
-            return False
+            return None
         if not isinstance(detail, dict) or detail.get("pipeline_completed") is not True:
-            return False
+            return None
         try:
             version = int(detail.get("pipeline_completion_version") or 0)
         except (TypeError, ValueError, OverflowError):
-            return False
-        return version >= 2
+            return None
+        if version < 2:
+            return None
+        record = dict(row)
+        record["detail"] = detail
+        return record
+
+    def is_completed_timestamp(self, series_id: str, timestamp_ms: int) -> bool:
+        """Return True only when this exact point has a v2 completed decision."""
+        return self.completed_record(series_id, timestamp_ms) is not None
 
     def upgrade_incomplete_timestamp(self, record: dict[str, Any]) -> bool:
         """Replace a legacy/incomplete row with the completed v2 decision.
