@@ -291,3 +291,83 @@ def test_min_agree_critical_policy_can_pass_with_two_votes_and_one_skip():
     assert decision["should_alert"] is True
     assert decision["critical_eligible"] is True
     assert decision["agree"] == 2
+
+
+def test_baseline_alert_persists_full_explanation_and_sends_same_webhook_detail(tmp_path, monkeypatch):
+    import json
+
+    from core import pipeline as pipeline_module
+    from core.detectors.base import DetectionHit
+    from core.pipeline import process_point
+    from core.stores import AlertStore, DetectionStore
+
+    class Baseline:
+        def lookup(self, *_args, **_kwargs):
+            return {
+                "status": "READY",
+                "count": 42,
+                "median": 100.0,
+                "mad": 4.0,
+                "mean": 101.0,
+                "std": 6.0,
+                "p10": 80.0,
+                "p25": 90.0,
+                "p75": 110.0,
+                "p90": 120.0,
+                "iqr": 20.0,
+                "min": 65.0,
+                "max": 135.0,
+            }
+
+    hits = [
+        DetectionHit("l1_pct", "HIGH", 4.0, "above_upper_threshold", {"deviation_pct": 40.0}),
+        DetectionHit("l2_robust_z", "HIGH", 3.2, "robust_z_exceeded", {"z_score": 3.2}),
+        DetectionHit("l3_quantile", "HIGH", 2.0, "above_upper_quantile", {"upper": 120.0}),
+    ]
+    monkeypatch.setattr(pipeline_module, "run_detectors", lambda *_args, **_kwargs: hits)
+
+    import core.notify
+    notifications = []
+    monkeypatch.setattr(
+        core.notify,
+        "notify_alert_event",
+        lambda _cfg, **event: notifications.append(event),
+    )
+
+    alerts = AlertStore(tmp_path / "alerts.sqlite")
+    detections = DetectionStore(tmp_path / "detections.sqlite")
+    state = {"anom_streak": 1, "direction": "HIGH", "ok_streak": 0}
+    result = process_point(
+        {"id": 11, "series_id": "SERIES_A", "timestamp_ms": 1_800_000_000_000, "value": 140.0},
+        {
+            "detectors": {},
+            "alert_policy": {
+                "enabled": True,
+                "min_methods_agree": 2,
+                "warn_after_hits": 1,
+                "critical_after_hits": 2,
+                "resolve_after_ok_hits": 2,
+                "severities": {"warning_when": "min_agree", "critical_when": "all_agree"},
+            },
+        },
+        Baseline(),
+        detections,
+        alerts,
+        bl_state=state,
+        core_cfg={"notify": {"webhook": {"enabled": True}}},
+    )
+
+    open_rows = alerts.open_alerts(10)
+    assert len(open_rows) == 1
+    saved_detail = json.loads(open_rows[0]["detail_json"])
+    assert result["severity"] == "warning"  # detection row records policy's non-escalated label
+    assert open_rows[0]["severity"] == "critical"
+    assert saved_detail["critical_eligible"] is True
+    assert saved_detail["configured_methods"] == 3
+    assert [item["detector_id"] for item in saved_detail["hits"]] == [
+        "l1_pct", "l2_robust_z", "l3_quantile"
+    ]
+    assert "CRITICAL requires 2 consecutive observations" in saved_detail["explanation"]
+    assert "Detector results:" in saved_detail["explanation"]
+    assert len(notifications) == 1
+    assert notifications[0]["detail"] == saved_detail
