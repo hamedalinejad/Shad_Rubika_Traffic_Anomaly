@@ -1047,12 +1047,10 @@ export default function CoreConfigPage() {
             <div>
               <h3>Baseline global policy</h3>
               <p className="cc-muted">
-                These are fallback values. A field explicitly set in <code>series.[SERIES_ID]</code>
-                wins over the global value. Clearing a series override makes it inherit these values.
-                The global master switch below disables Baseline detection for every series.
+                The displayed values are the effective global fallback after built-in and legacy-global settings. Per-series legacy and current overrides can replace individual fields. Clearing a series override makes that field inherit again. The master switch below disables Baseline detection for every series.
               </p>
             </div>
-            <span className="cc-pill">Effective precedence: series → global → built-in</span>
+            <span className="cc-pill">Field precedence: current series → legacy series → current defaults → legacy defaults → built-in</span>
           </div>
 
           <div className="cc-master-control">
@@ -1231,7 +1229,9 @@ export default function CoreConfigPage() {
                 Object.keys(explicitDetectors).length > 0 ||
                 Object.keys(explicitPolicy).length > 0 ||
                 Object.keys(legacyDetectors).length > 0 ||
-                Object.keys(legacyPolicy).length > 0;
+                Object.keys(legacyPolicy).length > 0 ||
+                Object.prototype.hasOwnProperty.call(row, "enabled") ||
+                Object.prototype.hasOwnProperty.call(legacyRow, "enabled");
               const isSeriesEnabled = bool(row.enabled, bool(legacyRow.enabled, true));
               const policyEnabled = bool(effectivePolicy.enabled, true);
               const effectiveEnabled = blDetectEnabled && isSeriesEnabled && policyEnabled;
@@ -1274,6 +1274,9 @@ export default function CoreConfigPage() {
                   ? "is-pending" : "is-unknown";
 
               const ops = overridesDraft[sid] || {};
+              const expectedOps = ((((applied?.disk_engines || {}) as JsonMap).ops || {}) as JsonMap);
+              const expectedSeriesLag = num(expectedOps.expected_lag_seconds, expectedLag);
+              const expectedSeriesInterval = num(expectedOps.interval_seconds, 120);
               const opsPoint = (ops.point_change as JsonMap) || {};
               const opsMissing = (ops.missing_data as JsonMap) || {};
               const opsFlatline = (ops.flatline as JsonMap) || {};
@@ -1458,9 +1461,9 @@ export default function CoreConfigPage() {
                     <section className="cc-series-section">
                       <header><span>OPS OVERRIDE</span><small>Each rule is independently merged over the global Operational defaults.</small></header>
                       <div className="cc-field-grid">
-                        <label><span>Expected source lag (s)</span><input type="number" min="0" value={String(num(ops.expected_lag_seconds, expectedLag))}
+                        <label><span>Expected source lag (s)</span><input type="number" min="0" value={String(num(ops.expected_lag_seconds, expectedSeriesLag))}
                           onChange={(e) => updateOpsOverride(sid, "root", "expected_lag_seconds", e.target.value === "" ? null : Number(e.target.value))} /></label>
-                        <label><span>Series interval (s)</span><input type="number" min="30" value={String(num(ops.interval_seconds, 120))}
+                        <label><span>Series interval (s)</span><input type="number" min="30" value={String(num(ops.interval_seconds, expectedSeriesInterval))}
                           onChange={(e) => updateOpsOverride(sid, "root", "interval_seconds", e.target.value === "" ? null : Number(e.target.value))} /></label>
                       </div>
                       <h5 className="cc-mini-heading">Point-to-point change / SPIKE</h5>
