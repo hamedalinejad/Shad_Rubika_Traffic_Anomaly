@@ -95,10 +95,22 @@ def evaluate_policy(hits: list[DetectionHit], policy: dict[str, Any]) -> dict[st
     critical_blockers: list[str] = []
     if should_alert:
         if critical_when == "min_agree":
-            critical_eligible = agree >= min_agree
-            if not critical_eligible:
+            # Minimum consensus may tolerate neutral/normal votes, but it
+            # must never override an actively opposing detector. Conflicting
+            # anomaly directions can be a WARNING at most, never CRITICAL.
+            opposing_hits = [
+                hit for hit in active
+                if direction is not None and hit.status != direction
+            ]
+            critical_eligible = agree >= min_agree and not opposing_hits
+            if not critical_eligible and agree < min_agree:
                 critical_blockers.append(
                     f"same_direction_votes_below_minimum:{agree}/{min_agree}"
+                )
+            if opposing_hits:
+                critical_blockers.extend(
+                    f"opposing_vote:{hit.detector_id}:{hit.status}"
+                    for hit in opposing_hits
                 )
         else:
             # all_agree means every enabled detector (each item in hits)
