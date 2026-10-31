@@ -249,7 +249,7 @@ def _fake_config(tmp_path: Path, *, panel_count=4, endpoint_limit=2, worker_coun
         },
         "events": {"policy": {"use_schedule_stale_thresholds": True, "duplicate_streak_warn": 3}},
         "bus": {"sqlite_path": str(tmp_path / "points.sqlite"), "table": "points"},
-        "time_grid": {"phase_sec": 70},
+        "time_grid": {"phase_sec": 60},
     }
 
 

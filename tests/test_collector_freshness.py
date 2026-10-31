@@ -1,14 +1,51 @@
 from collector.extract import ExtractError, extract_last_point
-from collector.time_normalize import normalize_timestamp_ms
 
 
-def test_observed_timestamp_phase_preserves_odd_minute_ten_seconds():
-    # 2026-07-05 00:01:10 Asia/Tehran from the production sample.
-    timestamp_ms = 1783197070000
-    result = normalize_timestamp_ms(timestamp_ms, phase_sec=70)
-    assert result.normalized_ms == timestamp_ms
-    assert result.snapped is False
-    assert result.offset_sec == 0
+
+def test_canonical_sample_on_odd_minute_zero_is_accepted_unchanged():
+    # 2026-07-05 00:01:00 Asia/Tehran
+    from collector.time_normalize import check_grid_timestamp_ms
+
+    timestamp_ms = 1783197060000
+    result = check_grid_timestamp_ms(timestamp_ms)
+    assert result.on_grid is True
+    assert result.timestamp_ms == timestamp_ms
+    assert result.offset_ms == 0
+
+
+def test_off_grid_ten_second_sample_is_reported_not_snapped():
+    # 00:01:10 must never be moved onto the :01:00 grid.
+    from collector.time_normalize import check_grid_timestamp_ms
+
+    result = check_grid_timestamp_ms(1783197070000)
+    assert result.on_grid is False
+    assert result.timestamp_ms == 1783197070000
+    assert result.offset_ms == 10_000
+
+
+def test_non_zero_milliseconds_are_off_grid():
+    from collector.time_normalize import check_grid_timestamp_ms
+
+    assert check_grid_timestamp_ms(1783197060001).on_grid is False
+
+
+def test_even_minute_sample_is_off_grid():
+    # 00:02:00 Asia/Tehran
+    from collector.time_normalize import check_grid_timestamp_ms
+
+    assert check_grid_timestamp_ms(1783197120000).on_grid is False
+
+
+def test_epoch_phase_matches_asia_tehran_odd_minute_labels():
+    from datetime import datetime
+    from collector.schedule import IRAN
+    from collector.time_normalize import DEFAULT_PHASE_SEC, SLOT_MS, check_grid_timestamp_ms
+
+    for hour, minute in [(0, 1), (0, 3), (0, 5), (0, 7), (23, 59)]:
+        local = datetime(2026, 7, 5, hour, minute, 0, tzinfo=IRAN)
+        ts_ms = int(local.timestamp() * 1000)
+        assert ts_ms % SLOT_MS == DEFAULT_PHASE_SEC * 1000
+        assert check_grid_timestamp_ms(ts_ms).on_grid is True
 
 
 def test_extractor_chooses_max_timestamp_not_last_array_element():
@@ -64,10 +101,10 @@ def test_extractor_skips_non_finite_and_out_of_range_samples():
         raise AssertionError("non-finite samples must not be accepted")
 
 
-def test_normalizer_default_phase_is_observed_seventy_seconds():
+def test_normalizer_default_phase_is_confirmed_sixty_seconds():
     from collector.time_normalize import DEFAULT_PHASE_SEC
 
-    assert DEFAULT_PHASE_SEC == 70
+    assert DEFAULT_PHASE_SEC == 60
 
 
 def test_retry_thresholds_follow_configured_policy():
@@ -179,7 +216,7 @@ def test_repeated_stale_sample_emits_only_one_stale_event_for_same_signature():
                                 {"name": "value", "type": "number"},
                             ]},
                             "data": {"values": [
-                                [1783197310000],
+                                [1783197300000],
                                 [10],
                             ]},
                         }]
@@ -216,10 +253,10 @@ def test_repeated_stale_sample_emits_only_one_stale_event_for_same_signature():
     series = {"series_id": "TEST_STALE", "query": {"refId": "A"}}
 
     runner._collect_series_once(
-        cfg, FakeClient(), FakeBus(), events, series, phase_sec=70
+        cfg, FakeClient(), FakeBus(), events, series, phase_sec=60
     )
     runner._collect_series_once(
-        cfg, FakeClient(), FakeBus(), events, series, phase_sec=70
+        cfg, FakeClient(), FakeBus(), events, series, phase_sec=60
     )
 
     stale_events = [row for row in events.rows if row[1] == "stale_data"]
@@ -230,3 +267,14 @@ def test_repeated_stale_sample_emits_only_one_stale_event_for_same_signature():
 def test_six_minute_new_point_triggers_retry():
     from collector.runner import _should_retry_data
     assert _should_retry_data({"inserted": True, "lag_seconds": 361}, 360.0)
+
+
+def test_poll_fires_on_even_minute_availability_boundary():
+    from datetime import datetime
+    from collector.schedule import IRAN, SeriesSchedule, seconds_until_next_collect
+
+    sched = SeriesSchedule.from_cfg({}, {"schedule": {"phase_minute_mod": 0, "collect_delay_seconds": 22}})
+    # at 00:10:00 the next poll is 00:10:22, when Grafana shows the 00:05 sample
+    assert seconds_until_next_collect(sched, datetime(2026, 7, 5, 0, 10, 0, tzinfo=IRAN)) == 22
+    # at 00:12:30 the next poll is 00:14:22
+    assert seconds_until_next_collect(sched, datetime(2026, 7, 5, 0, 12, 30, tzinfo=IRAN)) == 112

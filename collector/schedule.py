@@ -2,7 +2,9 @@
 """
 Collect schedule aligned to Iran wall-clock 2-min grid.
 
-Data points land on :01, :03, :05, ... (phase).
+Sample labels land on :01:00, :03:00, :05:00, ... (odd minutes).
+The source publishes each sample about 5 minutes later, on the even-minute boundary,
+so polls fire on the even-minute boundary plus collect_delay_seconds.
 They may appear up to ~10s after that wall label is produced upstream.
 Grafana/source is typically ~5–6 min behind wall clock (structural).
 """
@@ -19,7 +21,7 @@ IRAN = timezone(timedelta(hours=3, minutes=30))
 @dataclass
 class SeriesSchedule:
     slot_seconds: int = 120
-    phase_minute_mod: int = 1
+    phase_minute_mod: int = 0  # poll on even-minute availability boundary; sample labels are odd minutes
     collect_delay_seconds: int = 12
     expected_lag_seconds: int = 300
     stale_slack_seconds: int = 120
@@ -46,7 +48,7 @@ class SeriesSchedule:
                     base[k] = series[k]
         return cls(
             slot_seconds=int(base.get("slot_seconds") or 120),
-            phase_minute_mod=int(base.get("phase_minute_mod", 1)) % 2,
+            phase_minute_mod=int(base.get("phase_minute_mod", 0)) % 2,
             collect_delay_seconds=int(base.get("collect_delay_seconds") or 12),
             expected_lag_seconds=int(base.get("expected_lag_seconds") or 300),
             stale_slack_seconds=int(base.get("stale_slack_seconds") or 120),

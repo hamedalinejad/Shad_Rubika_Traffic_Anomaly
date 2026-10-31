@@ -32,7 +32,7 @@ from collector.resilience import get_endpoint_circuit
 from collector.extract import ExtractError, extract_last_point
 from collector.grafana_client import GrafanaClient, GrafanaClientError
 from collector.schema import TrafficPoint
-from collector.time_normalize import normalize_timestamp_ms
+from collector.time_normalize import check_grid_timestamp_ms
 from collector import ui
 from collector.time_display import fmt_iran, now_pair
 from collector.schedule import SeriesSchedule, seconds_until_next_collect, describe_next_collect, iran_now
@@ -546,28 +546,36 @@ def _collect_series_once(
         _safe_emit(events, "error", "extract_fail", str(e), series_id=series_id)
         raise
 
-    norm = normalize_timestamp_ms(ts_raw, phase_sec=phase_sec)
-    # Grid align: source often has fixed +10s. Console shows it; event only if large drift.
-    snap_min = float(pol.get("snap_event_min_offset_sec", 15))
-    if norm.snapped and norm.offset_sec >= snap_min:
-        _safe_emit(events, 
-            "warn",
-            "ts_snapped",
-            f"timestamp snapped by {norm.offset_sec:.1f}s",
+    # Source timestamps are validated, never snapped. The 5-minute Grafana lag is not a correction.
+    grid = check_grid_timestamp_ms(ts_raw, phase_sec=phase_sec)
+    if not grid.on_grid:
+        _safe_emit(
+            events,
+            "error",
+            "off_grid_sample",
+            f"source sample is off the grid by {grid.offset_ms} ms; not stored",
             series_id=series_id,
-            detail={
-                "original_ms": norm.original_ms,
-                "normalized_ms": norm.normalized_ms,
-                "offset_sec": norm.offset_sec,
-            },
+            detail={"timestamp_ms": grid.timestamp_ms, "offset_ms": grid.offset_ms},
         )
+        return client, {
+            "series_id": series_id,
+            "timestamp_ms": grid.timestamp_ms,
+            "value": val,
+            "inserted": False,
+            "value_conflict": False,
+            "stored_value": None,
+            "snapped": False,
+            "offset_sec": 0.0,
+            "lag_seconds": _lag_seconds(grid.timestamp_ms),
+            "off_grid": True,
+        }
 
     # Staleness thresholds must match the retry policy below.
-    lag = _lag_seconds(norm.normalized_ms)
+    lag = _lag_seconds(ts_raw)
     stale_warn, stale_err = _stale_thresholds(cfg, series)
     stale_level = "error" if lag >= stale_err else "warn" if lag >= stale_warn else ""
     if stale_level:
-        signature = (norm.normalized_ms, stale_level)
+        signature = (ts_raw, stale_level)
         if _last_stale_signature.get(series_id) != signature:
             threshold = stale_err if stale_level == "error" else stale_warn
             _safe_emit(events, 
@@ -577,7 +585,7 @@ def _collect_series_once(
                 series_id=series_id,
                 detail={
                     "lag_seconds": lag,
-                    "timestamp_ms": norm.normalized_ms,
+                    "timestamp_ms": ts_raw,
                     "threshold_seconds": threshold,
                 },
             )
@@ -587,11 +595,11 @@ def _collect_series_once(
 
     point = TrafficPoint(
         series_id=series_id,
-        timestamp_ms=norm.normalized_ms,
+        timestamp_ms=ts_raw,
         value=val,
         source="grafana_ds_query",
-        original_timestamp_ms=norm.original_ms if norm.snapped else None,
-        snapped=norm.snapped,
+        original_timestamp_ms=None,
+        snapped=False,
     )
     detailed_publish = getattr(bus, "publish_detailed", None)
     value_conflict = False
@@ -638,7 +646,7 @@ def _collect_series_once(
         "value_conflict": value_conflict,
         "stored_value": stored_value,
         "snapped": point.snapped,
-        "offset_sec": norm.offset_sec,
+        "offset_sec": 0.0,
         "lag_seconds": lag,
     }
 
@@ -681,7 +689,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
         jitter_seconds = max(0.0, float(parallel_cfg.get("retry_jitter_seconds") or 1.0))
     except (TypeError, ValueError):
         queue_timeout, max_backoff, jitter_seconds = 60.0, max(base_delay, 30.0), 1.0
-    phase_sec = int((cfg.get("time_grid") or {}).get("phase_sec", 70))
+    phase_sec = int((cfg.get("time_grid") or {}).get("phase_sec", 60))
     series_list = _enabled_series(cfg)
     if not series_list:
         ui.error("No enabled series in config/collector.json")
@@ -1151,7 +1159,7 @@ def cmd_loop() -> None:
 
     ui.header("COLLECTOR LOOP")
     ui.kv_table("Schedule (Iran)", [
-        ("Grid", f":01/:03/... (phase_minute_mod={sched.phase_minute_mod})"),
+        ("Grid", f":01:00/:03:00/... (phase_minute_mod={sched.phase_minute_mod})"),
         ("Collect delay", f"{sched.collect_delay_seconds}s after grid tick"),
         ("Expected lag", f"{sched.expected_lag_seconds}s (~{sched.expected_lag_seconds/60:.0f} min)"),
         ("Retry if lag >=", f"{_retry_lag_threshold(cfg, primary):.0f}s"),

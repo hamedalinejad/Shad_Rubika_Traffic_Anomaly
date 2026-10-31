@@ -1,78 +1,48 @@
 """
-Snap collected timestamps onto the 2-minute grid used by the project.
+Grid validation for source sample timestamps.
 
-Historical data is on :01:10, :03:10, :05:10, ...
-Source timestamps include a stable 10-second phase (e.g. 00:01:10).
-We snap to nearest 2-minute boundary consistent with observed phase.
+Confirmed production contract (owner, see docs-new/PHASE_0_ARCHITECTURE_CONTRACTS_TO_FREEZE.md C-01):
+  - samples are every 120 seconds;
+  - sample labels (Asia/Tehran) are odd minute with second 0: :01:00, :03:00, :05:00, ...;
+  - Grafana exposes a sample about 300 seconds after its label, plus a few seconds of fetch delay.
 
-Grid rule (Iran local / any local wall clock on the ms value):
-  - slot length = 120_000 ms
-  - preferred phase from observed history: :01:10, :03:10, :05:10
-    i.e. remainder when divided by 120s is 70 seconds on the 120-second epoch grid
+Rules implemented here:
+  - a timestamp that already lies on the grid is returned unchanged (no snapping);
+  - a timestamp off the grid is reported as off-grid and is NEVER moved to another slot;
+  - the 5-minute Grafana lag is never applied as a timestamp correction.
 
-Practical approach used here:
-  1) Take timestamp_ms
-  2) Snap to nearest multiple of 120_000 ms that matches the dominant phase
-     (phase_ms = 70_000 for :01:10,:03:10,:05:10... if epoch-aligned that way)
-
-The grid is aligned to a configured phase. SHAD currently uses 70 seconds
-modulo 120, corresponding to local labels :01:10, :03:10, :05:10 in
-Asia/Tehran. The phase must be verified against the source panel before
-changing production configuration.
-
-Historical SHAD data uses :01:10, :03:10, :05:10. Default preferred_phase_sec=70.
+Epoch phase: Asia/Tehran is UTC+03:30, an offset that is a multiple of 120 s, so the
+phase of the odd-minute :00 grid in epoch time is 60 s modulo 120 s
+(e.g. 2026-07-05 00:01:00 Asia/Tehran == 1783197060000 ms).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-
 SLOT_MS = 120_000
-DEFAULT_PHASE_SEC = 70  # :01:10, :03:10, :05:10 ...
+# :01:00, :03:00, ... Asia/Tehran expressed as epoch seconds modulo 120.
+DEFAULT_PHASE_SEC = 60
 
 
-@dataclass
-class NormalizeResult:
-    original_ms: int
-    normalized_ms: int
-    snapped: bool
-    offset_sec: float
+@dataclass(frozen=True)
+class GridCheck:
+    timestamp_ms: int
+    on_grid: bool
+    offset_ms: int  # signed distance from the nearest grid point; 0 when on grid
 
 
-def normalize_timestamp_ms(
+def check_grid_timestamp_ms(
     timestamp_ms: int,
     slot_ms: int = SLOT_MS,
     phase_sec: int = DEFAULT_PHASE_SEC,
-    max_snap_sec: float = 90.0,
-) -> NormalizeResult:
-    """
-    Snap timestamp to grid: epoch boundaries where (t_sec % (slot_ms/1000)) == phase_sec.
-
-    If offset from grid exceeds max_snap_sec, still snap but caller may log a warning event.
-    """
+) -> GridCheck:
+    """Validate that timestamp_ms lies exactly on the grid. Never snaps."""
     ts = int(timestamp_ms)
-    slot_sec = int(slot_ms // 1000)
-    phase = int(phase_sec) % slot_sec
-
-    ts_sec = ts / 1000.0
-    # floor to previous slot start (phase-aligned)
-    # Find n such that n*slot + phase is closest to ts_sec
-    # candidate index
-    raw = (ts_sec - phase) / slot_sec
-    n0 = int(raw // 1)  # floor
-    candidates = [
-        (n0 - 1) * slot_sec + phase,
-        n0 * slot_sec + phase,
-        (n0 + 1) * slot_sec + phase,
-    ]
-    best = min(candidates, key=lambda c: abs(c - ts_sec))
-    norm_ms = int(best * 1000)
-    offset = abs(ts_sec - best)
-    snapped = norm_ms != ts
-    return NormalizeResult(
-        original_ms=ts,
-        normalized_ms=norm_ms,
-        snapped=snapped,
-        offset_sec=float(offset),
-    )
+    phase_ms = (int(phase_sec) * 1000) % int(slot_ms)
+    rem = (ts - phase_ms) % int(slot_ms)
+    if rem == 0:
+        return GridCheck(timestamp_ms=ts, on_grid=True, offset_ms=0)
+    # signed distance to the nearest grid point
+    offset = rem if rem <= slot_ms // 2 else rem - slot_ms
+    return GridCheck(timestamp_ms=ts, on_grid=False, offset_ms=int(offset))

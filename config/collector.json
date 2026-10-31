@@ -18,8 +18,8 @@
   },
   "time_grid": {
     "slot_seconds": 120,
-    "phase_sec": 70,
-    "note": "phase_sec=70 => :01:10,:03:10,:05:10 grid"
+    "phase_sec": 60,
+    "note": "phase_sec=60 => :01:00,:03:00,:05:00 grid (Asia/Tehran sample labels). Sample phase is odd minute :00; polls fire on the even-minute availability boundary (phase_minute_mod=0)."
   },
   "defaults": {
     "auth_mode": "basic",
@@ -72,7 +72,7 @@
       "panel_title": "SHAD-Traffic",
       "axis_name": "Shad-Traffic",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -105,7 +105,7 @@
       "itemid": "771818",
       "note": "Panel SHAD-Sessions / zabbix history_uint itemid 771818 (same dashboard as traffic)",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -137,7 +137,7 @@
       "itemid": "832473",
       "note": "MCI WAN / panel FG-Sessions / line RE608 / zabbix itemid 832473",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -169,7 +169,7 @@
       "itemid": "832472",
       "note": "MCI WAN / panel FG-Sessions / line RE607 / zabbix itemid 832472",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -201,7 +201,7 @@
       "itemid": "859684",
       "note": "MCI WAN / panel TDC(Edge) - Sessions Per VDOM / axis INT / itemid 859684",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -233,7 +233,7 @@
       "itemid": "859689",
       "note": "MCI WAN / panel TDC(Edge) - Sessions Per VDOM / axis WAN / itemid 859689",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -265,7 +265,7 @@
       "itemid": "859691",
       "note": "MCI WAN / panel TDC(Edge) - Sessions Per VDOM / axis GSM / itemid 859691",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -297,7 +297,7 @@
       "itemid": "667135",
       "note": "MCI WAN / panel MCI - BABAI - FG-Sessions / axis RE228 / itemid 667135",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -329,7 +329,7 @@
       "itemid": "859742",
       "note": "MCI WAN / panel BDC(Edge) - Sessions Per VDOM / axis INT / itemid 859742",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -361,7 +361,7 @@
       "itemid": "859744",
       "note": "MCI WAN / panel BDC(Edge) - Sessions Per VDOM / axis WAN / itemid 859744",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -393,7 +393,7 @@
       "itemid": "859746",
       "note": "MCI WAN / panel BDC(Edge) - Sessions Per VDOM / axis GSM / itemid 859746",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -425,7 +425,7 @@
       "itemid": "667138",
       "note": "MCI WAN / MCI - Tohid - FW-Sessions / TEH-TDC-F01-RE506-MCI-FWL-WAF-02 / itemid 667138",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -459,7 +459,7 @@
       "datasource_type": "mssql",
       "note": "MCI WAN / TDC WAF Top Policies / policy GS1_mci / MSSQL WAF_history",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -494,7 +494,7 @@
       "datasource_type": "mssql",
       "note": "MCI WAN / TDC WAF Top Policies / policy NS76_Nobat / MSSQL WAF_history",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -529,7 +529,7 @@
       "datasource_type": "mssql",
       "note": "MCI WAN / TDC WAF Top Policies / policy GS252_MyApp / MSSQL WAF_history",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -564,7 +564,7 @@
       "datasource_type": "mssql",
       "note": "MCI WAN / TDC WAF Top Policies / policy GS51_Map / MSSQL WAF_history",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -599,7 +599,7 @@
       "datasource_type": "mssql",
       "note": "MCI WAN / TDC WAF Top Policies / policy NS98_Feedback / MSSQL WAF_history",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -632,7 +632,7 @@
       "itemid": "667137",
       "note": "MCI WAN / MCI - BABAI - FW-Sessions / R129-MCI-FWL-WAF-01 / itemid 667137",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -664,7 +664,7 @@
       "itemid": "846086",
       "note": "MCI WAN / MCI - BABAI - FW-Sessions / R228-MCI-FWL-WAF-02 / itemid 846086",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -698,7 +698,7 @@
       "datasource_type": "mssql",
       "note": "MCI WAN / BDC WAF Top Policies / policy NS85_Ebcom_02 / MSSQL WAF_history",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -733,7 +733,7 @@
       "datasource_type": "mssql",
       "note": "MCI WAN / BDC WAF Top Policies / policy NS65_NewShop / MSSQL WAF_history",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -768,7 +768,7 @@
       "datasource_type": "mssql",
       "note": "MCI WAN / BDC WAF Top Policies / policy GS85_Ebcom_02 / MSSQL WAF_history",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -803,7 +803,7 @@
       "datasource_type": "mssql",
       "note": "MCI WAN / BDC WAF Top Policies / policy NS91_ZTracker / MSSQL WAF_history",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -838,7 +838,7 @@
       "datasource_type": "mssql",
       "note": "MCI WAN / BDC WAF Top Policies / policy GS91_ZTracker / MSSQL WAF_history",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -873,7 +873,7 @@
       "datasource_type": "mssql",
       "note": "MCI WAN / BDC WAF Top Policies / policy NS40_PrdapiNewMy / MSSQL WAF_history",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -908,7 +908,7 @@
       "datasource_type": "mssql",
       "note": "MCI WAN / BDC WAF Top Policies / policy GS40_PrdapiNewMy / MSSQL WAF_history",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -941,7 +941,7 @@
       "itemid": "844177",
       "note": "MCI WAN / MCI - Tohid - E806-ASR1013L-01 / Receive-IG / itemid 844177",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -973,7 +973,7 @@
       "itemid": "844498",
       "note": "MCI WAN / MCI - Tohid - E806-ASR1013L-01 / Transmit-IG / itemid 844498",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -1005,7 +1005,7 @@
       "itemid": "844166",
       "note": "MCI WAN / MCI - Tohid - E806-ASR1013L-01 / Receive-IP / itemid 844166",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -1037,7 +1037,7 @@
       "itemid": "844487",
       "note": "MCI WAN / MCI - Tohid - E806-ASR1013L-01 / Transmit-IP / itemid 844487",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -1069,7 +1069,7 @@
       "itemid": "671210",
       "note": "MCI WAN / MCI - Tohid - E805-ASR1013R-01 / Receive-IP / itemid 671210",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -1101,7 +1101,7 @@
       "itemid": "671564",
       "note": "MCI WAN / MCI - Tohid - E805-ASR1013R-01 / Transmit-IP / itemid 671564",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -1133,7 +1133,7 @@
       "itemid": "819664",
       "note": "MCI WAN / MCI - BABAI- RE230-ASR1013-01 / Receive-IG / itemid 819664",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -1165,7 +1165,7 @@
       "itemid": "819667",
       "note": "MCI WAN / MCI - BABAI- RE230-ASR1013-01 / Transmit-IG / itemid 819667",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -1197,7 +1197,7 @@
       "itemid": "672178",
       "note": "MCI WAN / MCI - BABAI- RE230-ASR1013-01 / Receive-IP / itemid 672178",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -1229,7 +1229,7 @@
       "itemid": "672334",
       "note": "MCI WAN / MCI - BABAI- RE230-ASR1013-01 / Transmit-IP / itemid 672334",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -1261,7 +1261,7 @@
       "itemid": "820278",
       "note": "MCI WAN / MCI - BABAI- RE130-ASR1013-01 / Receive-IG / itemid 820278",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -1293,7 +1293,7 @@
       "itemid": "820461",
       "note": "MCI WAN / MCI - BABAI- RE130-ASR1013-01 / Transmit-IG / itemid 820461",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -1325,7 +1325,7 @@
       "itemid": "820251",
       "note": "MCI WAN / MCI - BABAI- RE130-ASR1013-01 / Receive-IP / itemid 820251",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -1357,7 +1357,7 @@
       "itemid": "820434",
       "note": "MCI WAN / MCI - BABAI- RE130-ASR1013-01 / Transmit-IP / itemid 820434",
       "schedule": {
-        "phase_minute_mod": 1,
+        "phase_minute_mod": 0,
         "collect_delay_seconds": 22,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 60
@@ -1415,7 +1415,7 @@
   },
   "schedule": {
     "slot_seconds": 120,
-    "phase_minute_mod": 1,
+    "phase_minute_mod": 0,
     "collect_delay_seconds": 22,
     "expected_lag_seconds": 300,
     "retry_lag_tolerance_seconds": 60,
