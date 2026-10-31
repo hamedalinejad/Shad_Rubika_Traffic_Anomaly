@@ -432,7 +432,7 @@ export default function CoreConfigPage() {
     return Array.from(ids)
       .filter((id) => !q || id.toLowerCase().includes(q))
       .sort();
-  }, [seriesDraft, overridesDraft, legacySeriesDraft, data?.baseline?.panel_map, filter]);
+  }, [seriesDraft, overridesDraft, legacySeriesDraft, data?.baseline?.panel_map, data?.effective_series, filter]);
 
   const updateOpsOverride = (sid: string, section: string, field: string, value: unknown) => {
     setOverridesDraft((prev) => {
@@ -499,7 +499,6 @@ export default function CoreConfigPage() {
       else delete detectors[detector];
       if (Object.keys(detectors).length) current.detectors = detectors;
       else delete current.detectors;
-      current.enabled = bool(current.enabled, true);
       return { ...prev, [sid]: current };
     });
   };
@@ -522,7 +521,6 @@ export default function CoreConfigPage() {
       }
       if (Object.keys(policy).length) current.alert_policy = policy;
       else delete current.alert_policy;
-      current.enabled = bool(current.enabled, true);
       return { ...prev, [sid]: current };
     });
   };
