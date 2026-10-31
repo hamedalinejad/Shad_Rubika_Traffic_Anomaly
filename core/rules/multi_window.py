@@ -16,7 +16,7 @@ from core import constants as C
 
 class MultiWindowGate:
     _DIRECTIONS = (
-        C.DIR_SPIKE_UP, C.DIR_SPIKE_DOWN, C.DIR_MISSING, C.DIR_FLATLINE,
+        C.DIR_SPIKE_UP, C.DIR_SPIKE_DOWN, C.DIR_FLATLINE,
         C.DIR_HIGH, C.DIR_LOW, C.DIR_MIXED, C.DIR_HARD_ZERO, C.DIR_HARD_CLIP,
         C.DIR_DRIFT_UP, C.DIR_DRIFT_DOWN,
     )
@@ -100,7 +100,11 @@ class MultiWindowGate:
         *,
         timestamp_ms: int | None = None,
     ) -> None:
-        if not self.enabled:
+        # MISSING is already governed by elapsed-age, missed-slot and
+        # publication-lag thresholds. It has no accepted source observation
+        # while the alert is active, so polling it into this sample window
+        # would count worker sweeps rather than traffic observations.
+        if direction == C.DIR_MISSING or not self.enabled:
             return
         _apply_severity, allowed = self._policy_for(series_id)
         if allowed is not None and direction not in allowed:
@@ -155,7 +159,7 @@ class MultiWindowGate:
         }
 
     def confirmed(self, series_id: str, direction: str) -> bool:
-        if not self.enabled:
+        if direction == C.DIR_MISSING or not self.enabled:
             return True
         _severity, allowed = self._policy_for(series_id)
         if allowed is not None and direction not in allowed:
@@ -183,8 +187,14 @@ class MultiWindowGate:
             "multi_window_enabled": self.enabled,
             "confirmed": True,
         }
-        if not self.enabled:
+        if direction == C.DIR_MISSING:
+            meta["applies"] = False
+            meta["bypass_reason"] = "age_based_missing_data_rule"
             return sev, meta
+        if not self.enabled:
+            meta["applies"] = False
+            return sev, meta
+        meta["applies"] = True
 
         apply_severity, allowed = self._policy_for(series_id)
         if allowed is not None and direction not in allowed:
