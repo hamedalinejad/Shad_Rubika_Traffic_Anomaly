@@ -457,6 +457,7 @@ def test_completed_detection_marker_prevents_duplicate_hit_after_core_restart(tm
     from core import pipeline as pipeline_module
     from core.detectors.base import DetectionHit
     from core.pipeline import process_point
+    from core.rules.multi_window import MultiWindowGate
     from core.stores import AlertStore, DetectionStore
 
     class Baseline:
@@ -483,22 +484,43 @@ def test_completed_detection_marker_prevents_duplicate_hit_after_core_restart(tm
         },
     }
 
+    multi_cfg = {
+        "multi_window": {
+            "enabled": True, "short_slots": 1, "long_slots": 2,
+            "min_short_breaches": 1, "min_long_breaches": 2,
+            "apply_to_severity": "critical",
+        }
+    }
+    first_window = MultiWindowGate(multi_cfg)
+    first_window.begin_observation("SERIES_A", point["timestamp_ms"])
     first_state = {}
-    first = process_point(point, config, Baseline(), detections, alerts, bl_state=first_state)
+    first = process_point(
+        point, config, Baseline(), detections, alerts,
+        bl_state=first_state, multi_window=first_window,
+    )
     assert first["severity"] == "warning"
     assert detections.is_completed_timestamp("SERIES_A", point["timestamp_ms"]) is True
+    stored_detail = detections.completed_record("SERIES_A", point["timestamp_ms"])["detail"]
+    assert stored_detail["baseline_state_after"]["anom_streak"] == 1
+    assert stored_detail["multi_window_state_after"]["history"]["SERIES_A|HIGH"] == [True]
     assert len(detections.recent(10)) == 1
 
     # Checkpoint loss must not replay an already committed observation as a
     # second anomaly hit. The durable completion marker is the restart guard.
     restarted_state = {}
-    duplicate = process_point(point, config, Baseline(), detections, alerts, bl_state=restarted_state)
+    restarted_window = MultiWindowGate(multi_cfg)
+    restarted_window.begin_observation("SERIES_A", point["timestamp_ms"])
+    duplicate = process_point(
+        point, config, Baseline(), detections, alerts,
+        bl_state=restarted_state, multi_window=restarted_window,
+    )
     assert duplicate["label"] == "STALE_SAMPLE"
     assert duplicate["skip_reason"] == "completed_detection_record"
     assert duplicate["bl_state"] is restarted_state
     assert restarted_state["direction"] == "HIGH"
     assert restarted_state["anom_streak"] == 1
     assert restarted_state["last_timestamp_ms"] == point["timestamp_ms"]
+    assert restarted_window.export_series_state("SERIES_A")["history"]["SERIES_A|HIGH"] == [True]
     assert len(detections.recent(10)) == 1
     assert len(alerts.open_alerts(10)) == 1
 
@@ -510,8 +532,11 @@ def test_completed_detection_marker_prevents_duplicate_hit_after_core_restart(tm
         "timestamp_ms": point["timestamp_ms"] + 120_000,
         "value": 132.0,
     }
+    restarted_window.begin_observation("SERIES_A", next_point["timestamp_ms"])
     following = process_point(
-        next_point, config, Baseline(), detections, alerts, bl_state=restarted_state
+        next_point, config, Baseline(), detections, alerts,
+        bl_state=restarted_state, multi_window=restarted_window,
     )
     assert following["severity"] == "critical"
+    assert restarted_window.confirmed("SERIES_A", "HIGH") is True
     assert alerts.open_alerts(10)[0]["severity"] == "critical"
