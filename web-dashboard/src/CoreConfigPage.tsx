@@ -1232,9 +1232,10 @@ export default function CoreConfigPage() {
                 Object.keys(legacyPolicy).length > 0 ||
                 Object.prototype.hasOwnProperty.call(row, "enabled") ||
                 Object.prototype.hasOwnProperty.call(legacyRow, "enabled");
+              const hasSeriesConfig = applied?.configured === true || Object.keys(row).length > 0 || Object.keys(legacyRow).length > 0;
               const isSeriesEnabled = bool(row.enabled, bool(legacyRow.enabled, true));
               const policyEnabled = bool(effectivePolicy.enabled, true);
-              const effectiveEnabled = blDetectEnabled && isSeriesEnabled && policyEnabled;
+              const effectiveEnabled = blDetectEnabled && hasSeriesConfig && isSeriesEnabled && policyEnabled;
 
               const applied = data?.effective_series?.[sid];
               const loadedEngines = data?.effective_engines?.[sid] || {};
@@ -1295,7 +1296,7 @@ export default function CoreConfigPage() {
                     </div>
                     <div className="cc-series-summary-values">
                       <span className={effectiveEnabled ? "cc-status-chip is-good" : "cc-status-chip is-muted"}>
-                        {effectiveEnabled ? "BASELINE ENABLED" : !blDetectEnabled ? "GLOBAL OFF" : !isSeriesEnabled ? "SERIES OFF" : "POLICY OFF"}
+                        {!hasSeriesConfig ? "NO BASELINE POLICY" : effectiveEnabled ? "BASELINE ENABLED" : !blDetectEnabled ? "GLOBAL OFF" : !isSeriesEnabled ? "SERIES OFF" : "POLICY OFF"}
                       </span>
                       <span className={`cc-status-chip ${runtimeClass}`}>{runtimeLabel}</span>
                       <span className={hasBaselineOverride ? "cc-source-chip is-override" : "cc-source-chip is-inherit"}>
