@@ -642,12 +642,15 @@ export default function CoreConfigPage() {
   };
 
   const inheritSeriesFromDefaults = (sid: string) => {
+    const legacyEnabled = (legacySeriesDraft[sid] || {}).enabled;
     setSeriesDraft((prev) => {
       const current = { ...(prev[sid] || {}) } as JsonMap;
-      // Removing the complete detector/policy blocks is the only unambiguous
-      // way to inherit every current global setting, including future fields.
+      // An explicit enabled flag registers an otherwise new/unconfigured
+      // collector series with Core, while removing policy blocks makes every
+      // detector and threshold inherit from the canonical global defaults.
       delete current.detectors;
       delete current.alert_policy;
+      current.enabled = bool(current.enabled, bool(legacyEnabled, true));
       return { ...prev, [sid]: current };
     });
     setLegacySeriesDraft((prev) => {
@@ -1368,7 +1371,7 @@ export default function CoreConfigPage() {
                         <input type="checkbox" checked={isSeriesEnabled} onChange={(e) => setSeriesEnabled(sid, e.target.checked)} />
                       </label>
                       <button type="button" className="cc-btn ghost tiny" onClick={() => inheritSeriesFromDefaults(sid)}>
-                        Use all global Baseline defaults
+                        Inherit all global Baseline defaults
                       </button>
                     </div>
 
