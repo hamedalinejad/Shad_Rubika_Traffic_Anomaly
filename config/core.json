@@ -964,7 +964,6 @@
       "never_seen_warn_after_seconds": 600,
       "never_seen_critical_after_seconds": 900,
       "lag_slack_seconds": 120,
-      "expected_lag_seconds": 360,
       "resolve_on_new_point": true
     },
     "flatline": {
@@ -990,7 +989,6 @@
           "enabled": true,
           "warn_after_missed_slots": 2,
           "critical_after_missed_slots": 3,
-          "expected_lag_seconds": 360,
           "lag_slack_seconds": 120
         }
       },
@@ -1011,7 +1009,6 @@
           "enabled": true,
           "warn_after_missed_slots": 2,
           "critical_after_missed_slots": 3,
-          "expected_lag_seconds": 360,
           "lag_slack_seconds": 120
         }
       },
@@ -1032,7 +1029,6 @@
           "enabled": true,
           "warn_after_missed_slots": 2,
           "critical_after_missed_slots": 3,
-          "expected_lag_seconds": 360,
           "lag_slack_seconds": 120
         }
       },
@@ -1053,7 +1049,6 @@
           "enabled": true,
           "warn_after_missed_slots": 2,
           "critical_after_missed_slots": 3,
-          "expected_lag_seconds": 360,
           "lag_slack_seconds": 120
         }
       },
@@ -1074,7 +1069,6 @@
           "enabled": true,
           "warn_after_missed_slots": 2,
           "critical_after_missed_slots": 3,
-          "expected_lag_seconds": 360,
           "lag_slack_seconds": 120
         }
       },
@@ -1095,7 +1089,6 @@
           "enabled": true,
           "warn_after_missed_slots": 2,
           "critical_after_missed_slots": 3,
-          "expected_lag_seconds": 360,
           "lag_slack_seconds": 120
         }
       },
@@ -1116,7 +1109,6 @@
           "enabled": true,
           "warn_after_missed_slots": 2,
           "critical_after_missed_slots": 3,
-          "expected_lag_seconds": 360,
           "lag_slack_seconds": 120
         }
       },
@@ -1137,7 +1129,6 @@
           "enabled": true,
           "warn_after_missed_slots": 2,
           "critical_after_missed_slots": 3,
-          "expected_lag_seconds": 360,
           "lag_slack_seconds": 120
         }
       },
@@ -1158,7 +1149,6 @@
           "enabled": true,
           "warn_after_missed_slots": 2,
           "critical_after_missed_slots": 3,
-          "expected_lag_seconds": 360,
           "lag_slack_seconds": 120
         }
       },
@@ -1179,7 +1169,6 @@
           "enabled": true,
           "warn_after_missed_slots": 2,
           "critical_after_missed_slots": 3,
-          "expected_lag_seconds": 360,
           "lag_slack_seconds": 120
         }
       },
@@ -1200,7 +1189,6 @@
           "enabled": true,
           "warn_after_missed_slots": 2,
           "critical_after_missed_slots": 3,
-          "expected_lag_seconds": 360,
           "lag_slack_seconds": 120
         }
       },
@@ -1221,7 +1209,6 @@
           "enabled": true,
           "warn_after_missed_slots": 2,
           "critical_after_missed_slots": 3,
-          "expected_lag_seconds": 360,
           "lag_slack_seconds": 120
         }
       },
@@ -1242,7 +1229,6 @@
           "enabled": true,
           "warn_after_missed_slots": 2,
           "critical_after_missed_slots": 3,
-          "expected_lag_seconds": 360,
           "lag_slack_seconds": 120
         }
       },
@@ -1263,7 +1249,6 @@
           "enabled": true,
           "warn_after_missed_slots": 2,
           "critical_after_missed_slots": 3,
-          "expected_lag_seconds": 360,
           "lag_slack_seconds": 120
         }
       },
@@ -1284,7 +1269,6 @@
           "enabled": true,
           "warn_after_missed_slots": 2,
           "critical_after_missed_slots": 3,
-          "expected_lag_seconds": 360,
           "lag_slack_seconds": 120
         }
       },
@@ -1305,7 +1289,6 @@
           "enabled": true,
           "warn_after_missed_slots": 2,
           "critical_after_missed_slots": 3,
-          "expected_lag_seconds": 360,
           "lag_slack_seconds": 120
         }
       },
@@ -1326,7 +1309,6 @@
           "enabled": true,
           "warn_after_missed_slots": 2,
           "critical_after_missed_slots": 3,
-          "expected_lag_seconds": 360,
           "lag_slack_seconds": 120
         }
       },
@@ -1347,7 +1329,6 @@
           "enabled": true,
           "warn_after_missed_slots": 2,
           "critical_after_missed_slots": 3,
-          "expected_lag_seconds": 360,
           "lag_slack_seconds": 120
         }
       },
@@ -1368,7 +1349,6 @@
           "enabled": true,
           "warn_after_missed_slots": 2,
           "critical_after_missed_slots": 3,
-          "expected_lag_seconds": 360,
           "lag_slack_seconds": 120
         }
       },
@@ -1389,7 +1369,6 @@
           "enabled": true,
           "warn_after_missed_slots": 2,
           "critical_after_missed_slots": 3,
-          "expected_lag_seconds": 360,
           "lag_slack_seconds": 120
         }
       },
@@ -1410,7 +1389,6 @@
           "enabled": true,
           "warn_after_missed_slots": 2,
           "critical_after_missed_slots": 3,
-          "expected_lag_seconds": 360,
           "lag_slack_seconds": 120
         }
       },
@@ -1431,7 +1409,6 @@
           "enabled": true,
           "warn_after_missed_slots": 2,
           "critical_after_missed_slots": 3,
-          "expected_lag_seconds": 360,
           "lag_slack_seconds": 120
         }
       },
@@ -1452,7 +1429,6 @@
           "enabled": true,
           "warn_after_missed_slots": 2,
           "critical_after_missed_slots": 3,
-          "expected_lag_seconds": 360,
           "lag_slack_seconds": 120
         }
       },
@@ -1473,7 +1449,6 @@
           "enabled": true,
           "warn_after_missed_slots": 2,
           "critical_after_missed_slots": 3,
-          "expected_lag_seconds": 360,
           "lag_slack_seconds": 120
         }
       },
@@ -1494,7 +1469,6 @@
           "enabled": true,
           "warn_after_missed_slots": 2,
           "critical_after_missed_slots": 3,
-          "expected_lag_seconds": 360,
           "lag_slack_seconds": 120
         }
       },
@@ -1515,7 +1489,6 @@
           "enabled": true,
           "warn_after_missed_slots": 2,
           "critical_after_missed_slots": 3,
-          "expected_lag_seconds": 360,
           "lag_slack_seconds": 120
         }
       },
@@ -1536,7 +1509,6 @@
           "enabled": true,
           "warn_after_missed_slots": 2,
           "critical_after_missed_slots": 3,
-          "expected_lag_seconds": 360,
           "lag_slack_seconds": 120
         }
       },
@@ -1557,7 +1529,6 @@
           "enabled": true,
           "warn_after_missed_slots": 2,
           "critical_after_missed_slots": 3,
-          "expected_lag_seconds": 360,
           "lag_slack_seconds": 120
         }
       }
