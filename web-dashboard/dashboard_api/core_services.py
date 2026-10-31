@@ -451,6 +451,33 @@ def _read_core_config_api_locked() -> dict:
     else:
         config_runtime_state = "synced"
 
+    # The worker keeps these SQLite handles/table bindings open for its lifetime.
+    # A matching config revision alone is therefore insufficient to prove that
+    # connection-level changes have reached the live process.
+    bus_cfg = cfg.get("bus") if isinstance(cfg.get("bus"), dict) else {}
+    stores_cfg = cfg.get("stores") if isinstance(cfg.get("stores"), dict) else {}
+    configured_resources = {
+        "bus.sqlite_path": str(_resolve(str(bus_cfg.get("sqlite_path") or "data/bus/points.sqlite"))),
+        "bus.table": str(bus_cfg.get("table") or "points"),
+        "stores.detections_sqlite": str(_resolve(str(stores_cfg.get("detections_sqlite") or "data/core/detections.sqlite"))),
+        "stores.alerts_sqlite": str(_resolve(str(stores_cfg.get("alerts_sqlite") or "data/core/alerts.sqlite"))),
+    }
+    raw_opened_resources = runtime_manifest.get("opened_resources")
+    opened_resources = raw_opened_resources if isinstance(raw_opened_resources, dict) else {}
+    resource_mismatches = {
+        key: {"configured": value, "opened": str(opened_resources.get(key))}
+        for key, value in configured_resources.items()
+        if key in opened_resources and str(opened_resources.get(key)) != value
+    }
+    resources_reported = all(key in opened_resources for key in configured_resources)
+    resource_state = (
+        "mismatch" if resource_mismatches
+        else "matched" if resources_reported
+        else "unreported"
+    )
+    if config_runtime_state == "synced" and resource_mismatches:
+        config_runtime_state = "restart_required"
+
     legacy_series = (
         (cfg.get("baseline_detect") or {}).get("series")
         if isinstance(cfg.get("baseline_detect"), dict) else {}
@@ -627,6 +654,10 @@ def _read_core_config_api_locked() -> dict:
             "disk_revision": config_revision,
             "core_loaded_revision": loaded_revision,
             "revision_matches": loaded_revision == config_revision if loaded_revision else None,
+            "resource_state": resource_state,
+            "configured_resources": configured_resources,
+            "opened_resources": opened_resources,
+            "resource_mismatches": resource_mismatches,
         },
         "effective_series": effective_series,
         "effective_engines": runtime_effective_engines,
