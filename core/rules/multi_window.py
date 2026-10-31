@@ -52,6 +52,16 @@ class MultiWindowGate:
         self._last_timestamp_ms = {}
         if not isinstance(payload, dict):
             return
+        # The timestamp cursor is still valid in legacy checkpoints and must
+        # survive migration so a replayed source point cannot become a new slot.
+        timestamps = payload.get("last_timestamp_ms")
+        if isinstance(timestamps, dict):
+            for key, value in timestamps.items():
+                try:
+                    self._last_timestamp_ms[str(key)] = int(value)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+
         # Legacy versions recorded only alert events, not every accepted source
         # observation. Treating those sparse events as a complete time window
         # could falsely satisfy short/long confirmation immediately after upgrade.
@@ -80,14 +90,6 @@ class MultiWindowGate:
                     continue
                 values = [bool(value) for value in raw[-long_slots:]]
                 self._hist[key] = deque(values, maxlen=long_slots)
-        timestamps = payload.get("last_timestamp_ms")
-        if isinstance(timestamps, dict):
-            for key, value in timestamps.items():
-                try:
-                    self._last_timestamp_ms[str(key)] = int(value)
-                except (TypeError, ValueError, OverflowError):
-                    continue
-
     def _params_for(self, series_id: str) -> dict[str, int]:
         ov = self.overrides.get(series_id)
         ov = ov if isinstance(ov, dict) else {}
