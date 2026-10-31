@@ -1201,3 +1201,37 @@ def test_multi_window_absolute_hard_guards_are_explicitly_bypassed():
         assert meta["applies"] is False
         assert meta["bypass_reason"] == "absolute_guard_bypasses_multi_window"
         assert f"S|{direction}" not in gate.export_state()["history"]
+
+
+def test_hard_and_drift_fail_closed_when_baseline_status_is_missing():
+    from core.rules.drift import DriftEngine
+    from core.rules.hard import HardRulesEngine
+
+    class UnclassifiedBaseline:
+        def lookup(self, *_args, **_kwargs):
+            # Numerically plausible values are not enough: readiness is unknown.
+            return {
+                "median": 1_000.0,
+                "mad": 2.0,
+                "max": 2_000.0,
+                "p90": 1_800.0,
+                "count": 40,
+            }
+
+    baseline = UnclassifiedBaseline()
+    hard = HardRulesEngine(
+        {"hard_rules": {"enabled": True, "zero": {"enabled": True}, "clip": {"enabled": True}}},
+        baseline=baseline,
+    )
+    assert hard.evaluate_point(
+        series_id="S", value=0, weekday_index=0, slot_index=0, timestamp_ms=1_800_000_000_000
+    ) == []
+
+    drift = DriftEngine(
+        {"drift": {"enabled": True, "method": "ewma", "min_median": 1}},
+        baseline=baseline,
+    )
+    assert drift.evaluate_point(
+        series_id="S", value=1_500, weekday_index=0, slot_index=0, timestamp_ms=1_800_000_000_000
+    ) == []
+    assert drift.export_state() == {}
