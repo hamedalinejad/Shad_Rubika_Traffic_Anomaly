@@ -125,11 +125,13 @@ class DetectionStore:
             detail = json.loads(row["detail_json"] or "{}")
         except (TypeError, json.JSONDecodeError):
             return False
-        return (
-            isinstance(detail, dict)
-            and int(detail.get("pipeline_completion_version") or 0) >= 2
-            and detail.get("pipeline_completed") is True
-        )
+        if not isinstance(detail, dict) or detail.get("pipeline_completed") is not True:
+            return False
+        try:
+            version = int(detail.get("pipeline_completion_version") or 0)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        return version >= 2
 
     def upgrade_incomplete_timestamp(self, record: dict[str, Any]) -> bool:
         """Replace a legacy/incomplete row with the completed v2 decision.
@@ -151,12 +153,13 @@ class DetectionStore:
                 detail = json.loads(existing["detail_json"] or "{}")
             except (TypeError, json.JSONDecodeError):
                 detail = {}
-            if (
-                isinstance(detail, dict)
-                and int(detail.get("pipeline_completion_version") or 0) >= 2
-                and detail.get("pipeline_completed") is True
-            ):
-                return False
+            if isinstance(detail, dict) and detail.get("pipeline_completed") is True:
+                try:
+                    version = int(detail.get("pipeline_completion_version") or 0)
+                except (TypeError, ValueError, OverflowError):
+                    version = 0
+                if version >= 2:
+                    return False
             payload = record.get("detail") if isinstance(record.get("detail"), dict) else {}
             conn.execute(
                 """
