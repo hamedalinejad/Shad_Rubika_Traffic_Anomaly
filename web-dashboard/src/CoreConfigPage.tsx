@@ -1367,7 +1367,7 @@ export default function CoreConfigPage() {
                   <div className="cc-series-card-body">
                     <div className="cc-series-toolbar">
                       <label className="cc-toggle-card">
-                        <span><strong>Series enabled</strong><small>Disabling this series excludes it from Baseline evaluation.</small></span>
+                        <span><strong>Series enabled</strong><small>{hasSeriesConfig ? "Disabling this series excludes it from Baseline evaluation." : "Not yet registered in Core. Use “Inherit all global Baseline defaults” to register this series and execute the global policy."}</small></span>
                         <input type="checkbox" checked={isSeriesEnabled} onChange={(e) => setSeriesEnabled(sid, e.target.checked)} />
                       </label>
                       <button type="button" className="cc-btn ghost tiny" onClick={() => inheritSeriesFromDefaults(sid)}>
