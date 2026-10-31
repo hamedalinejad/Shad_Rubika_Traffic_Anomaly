@@ -803,7 +803,6 @@ class CoreWorker:
             table = str(item.get("bus_table") or "points")
             interval = float(item.get("interval_seconds") or 120)
             state_before = self.ops.snapshot(sid)
-            multi_window_before = self.multi_window.export_state()
             try:
                 latest = latest_by_key.get((table, sid))
                 if not batch_latest_ok:
@@ -818,29 +817,12 @@ class CoreWorker:
                     context=item,
                 )
 
-                # Missing-data checks run on a wall-clock cadence, separately
-                # from source timestamps. One Core poll must never count as one
-                # independent missed source interval: bucket time by the
-                # configured series cadence and update that bucket idempotently.
-                missing_cfg = self.ops._rule_config(sid, "missing_data")
-                if self.ops.enabled() and bool(missing_cfg.get("enabled", True)):
-                    interval_ms = max(30_000, int(interval * 1000))
-                    missing_window_ts = (now_ms // interval_ms) * interval_ms
-                    missing_breached = any(
-                        isinstance(action, dict)
-                        and str(action.get("action") or "").lower() == "open"
-                        and str(action.get("direction") or "").upper() == "MISSING"
-                        for action in actions
-                    )
-                    self.multi_window.record_missing_observation(
-                        sid,
-                        missing_window_ts,
-                        breached=missing_breached,
-                    )
-                    actions = self.multi_window.filter_actions(
-                        actions,
-                        timestamp_ms=missing_window_ts,
-                    )
+                # Missing-data decisions are based on elapsed age, configured
+                # upstream publication lag and missed source intervals. They do
+                # not enter Multi-window: repeated polling is not a new source
+                # observation. When Multi-window is enabled, its action filter
+                # annotates MISSING with the explicit bypass reason.
+                actions = self.multi_window.filter_actions(actions)
                 counts = apply_ops_actions(
                     self.alerts,
                     actions,
@@ -851,7 +833,6 @@ class CoreWorker:
                 stats["silence_checks"] += 1
             except Exception as exc:
                 self.ops.restore(sid, state_before)
-                self.multi_window.load_state(multi_window_before)
                 stats["silence_errors"] += 1
                 stats["errors"] += 1
                 log.warning(f"silence monitor failed for {sid}: {type(exc).__name__}: {exc}")
