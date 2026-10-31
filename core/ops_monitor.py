@@ -389,6 +389,7 @@ class OpsMonitor:
                         "previous_timestamp_ms": previous_ts,
                         "timestamp_ms": ts,
                         "gap_seconds": gap_seconds,
+                        "max_comparison_gap_seconds": round(interval * max_gap_slots, 3),
                         "streak": st.change_streak,
                         "high_pct": current_high,
                         "low_pct": current_low,
