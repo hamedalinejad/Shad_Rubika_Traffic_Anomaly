@@ -48,6 +48,7 @@ bin\python\python.exe run_dashboard.py --port 8766
 تغییر `core.json` معمولاً با **hot-reload** اعمال می‌شود؛ لازم نیست کل سرور را برای هر threshold ریست کنید.
 
 جزئیات threshold و resolve: [docs/ALERT_THRESHOLDS_AND_RESOLUTION.md](docs/ALERT_THRESHOLDS_AND_RESOLUTION.md)  
+منطق کامل تشخیص، تقدم کانفیگ و شواهد هر آلارم: [docs/ALERT_QUALITY_AND_CONFIG_PRECEDENCE.md](docs/ALERT_QUALITY_AND_CONFIG_PRECEDENCE.md)  
 راهنمای Core: [docs/CORE.md](docs/CORE.md)  
 Runbook عملیاتی: [docs/NOC_RUNBOOK.md](docs/NOC_RUNBOOK.md)
 
