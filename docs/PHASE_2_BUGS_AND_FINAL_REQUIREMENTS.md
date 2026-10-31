@@ -62,6 +62,8 @@ Creator در صورت کمبود تاریخچه می‌تواند builder.min_sa
 **اثر**
 گزارش Creator می‌تواند READY نشان دهد، اما Core همان Slot را INSUFFICIENT کند. این اختلاف مستقیماً بر Ruleهای Baseline اثر می‌گذارد.
 
+نکته تکمیلی: مقدار MIN_BASELINE_READY_SAMPLES در زمان Import ماژول core.baseline_store.py محاسبه می‌شود. Hot-reload فعلی Core فقط core.json را Reload می‌کند؛ تغییر baseline.json در زمان اجرای Core الزاماً به BaselineStore جاری منتقل نمی‌شود. بنابراین حتی بدون Adaptive Min Samples نیز تغییر حداقل نمونه می‌تواند تا Restart در Core اعمال نشود. این وابستگی باید حذف و تنظیمات مؤثر هر نسخه Baseline از Manifest خوانده شود.
+
 **اصلاح قطعی**
 حداقل نمونه مؤثر باید در Manifest همان Baseline ذخیره شود. Core باید همان مقدار را برای همان نسخه Baseline استفاده کند.
 
