@@ -8,6 +8,10 @@ from __future__ import annotations
 
 from typing import Any
 
+# Canonical series for the dedicated Shad/Rubika traffic page.
+# Kept local so this module works even if server inject omits the name.
+SHAD_RUBIKA_SERIES_ID = "SHAD_RUBIKA_TRAFFIC"
+
 
 def read_shad_rubika_dashboard(services: dict[str, Any], *, limit: int = 120) -> dict:
     namespace = globals()
