@@ -33,6 +33,8 @@ _BASELINE_NUMERIC_FIELDS = (
 )
 _BASELINE_NONNEGATIVE_FIELDS = ("mad", "std", "iqr", "count")
 _BASELINE_ORDERED_FIELDS = ("min", "p10", "p25", "median", "p75", "p90", "max")
+# Must match config/baseline.json -> min_samples_ready and src.config.MIN_SAMPLES_READY.
+MIN_BASELINE_READY_SAMPLES = 7
 
 
 def _normalize_baseline_row(data: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
@@ -62,6 +64,31 @@ def _normalize_baseline_row(data: dict[str, Any]) -> tuple[dict[str, Any] | None
     for (left_name, left_value), (right_name, right_value) in zip(ordered, ordered[1:]):
         if left_value > right_value:
             return None, f"quantile_order:{left_name}>{right_name}"
+
+    # A READY flag is not enough by itself: it must be backed by the same
+    # minimum sample count used by the baseline builder. Older files without
+    # a status column are only accepted as READY when their count proves it.
+    raw_status = normalized.get("status")
+    status_missing = raw_status is None or pd.isna(raw_status) or not str(raw_status).strip()
+    if status_missing:
+        status = (
+            "READY"
+            if values.get("count") is not None and values["count"] >= MIN_BASELINE_READY_SAMPLES
+            else "INSUFFICIENT"
+        )
+        normalized["status_inferred"] = True
+    else:
+        status = str(raw_status).strip().upper()
+        if status not in {"READY", "INSUFFICIENT"}:
+            return None, "invalid_status"
+        normalized["status_inferred"] = False
+
+    if status == "READY" and (
+        values.get("count") is None or values["count"] < MIN_BASELINE_READY_SAMPLES
+    ):
+        status = "INSUFFICIENT"
+        normalized["status_downgrade_reason"] = "ready_below_min_samples"
+    normalized["status"] = status
     return normalized, None
 
 
