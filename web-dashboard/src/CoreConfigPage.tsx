@@ -356,7 +356,9 @@ export default function CoreConfigPage() {
     for (const [sid, rawOverride] of Object.entries(rawMwOverrides)) {
       const override = { ...(rawOverride || {}) } as JsonMap;
       if (Array.isArray(override.apply_to_directions)) {
-        const supported = override.apply_to_directions.map(String).filter((direction) => direction !== "MISSING");
+        const supported = override.apply_to_directions.map(String).filter(
+          (direction) => !["MISSING", "HARD_ZERO", "HARD_CLIP"].includes(direction),
+        );
         if (supported.length) override.apply_to_directions = supported;
         else delete override.apply_to_directions;
       }
@@ -369,7 +371,7 @@ export default function CoreConfigPage() {
     setMwMinShort(num(mw.min_short_breaches, 2));
     setMwMinLong(num(mw.min_long_breaches, 3));
     setMwApplySeverity(str(mw.apply_to_severity, "critical"));
-    setMwApplyDirections(Array.isArray(mw.apply_to_directions) ? mw.apply_to_directions.map(String).filter((d) => d !== "MISSING") : []);
+    setMwApplyDirections(Array.isArray(mw.apply_to_directions) ? mw.apply_to_directions.map(String).filter((d) => !["MISSING", "HARD_ZERO", "HARD_CLIP"].includes(d)) : []);
     setWorkerDraft((payload.worker || {}) as JsonMap);
     setTimeDraft((payload.time || {}) as JsonMap);
     setBaselineDraft((payload.baseline || {}) as JsonMap);
@@ -1665,8 +1667,8 @@ export default function CoreConfigPage() {
                           onChange={(e) => updateMultiWindowOverride(sid, "min_long_breaches", e.target.value === "" ? null : Number(e.target.value))} /></label>
                         <label><span>Apply to severity</span><select value={str(mw.apply_to_severity, mwApplySeverity)} onChange={(e) => updateMultiWindowOverride(sid, "apply_to_severity", e.target.value)}><option value="critical">Critical only</option><option value="warning">Warning and above</option></select></label>
                         <label className="cc-multi-select-label"><span>Directions (empty = all)</span>
-                          <select multiple value={Array.isArray(mw.apply_to_directions) ? mw.apply_to_directions.map(String).filter((d) => d !== "MISSING") : []} onChange={(e) => updateMultiWindowOverride(sid, "apply_to_directions", Array.from(e.currentTarget.selectedOptions).map((option) => option.value))}>
-                            {["SPIKE_UP", "SPIKE_DOWN", "FLATLINE", "HIGH", "LOW", "MIXED", "HARD_ZERO", "HARD_CLIP", "DRIFT_UP", "DRIFT_DOWN"].map((direction) => <option key={direction} value={direction}>{direction}</option>)}
+                          <select multiple value={Array.isArray(mw.apply_to_directions) ? mw.apply_to_directions.map(String).filter((d) => !["MISSING", "HARD_ZERO", "HARD_CLIP"].includes(d)) : []} onChange={(e) => updateMultiWindowOverride(sid, "apply_to_directions", Array.from(e.currentTarget.selectedOptions).map((option) => option.value))}>
+                            {["SPIKE_UP", "SPIKE_DOWN", "FLATLINE", "HIGH", "LOW", "MIXED", "DRIFT_UP", "DRIFT_DOWN"].map((direction) => <option key={direction} value={direction}>{direction}</option>)}
                           </select>
                         </label>
                         <button type="button" className="cc-btn ghost tiny" onClick={() => setMwOverridesDraft((prev) => { const next = { ...prev }; delete next[sid]; return next; })}>Clear Multi-window override</button>
