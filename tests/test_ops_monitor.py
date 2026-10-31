@@ -329,3 +329,44 @@ def test_monitored_catalog_discovers_enabled_axes_and_uses_series_lag_metadata(m
     assert by_id["AXIS_B"]["expected_lag_seconds"] == 240
     assert by_id["CUSTOM_SERIES"]["expected_lag_seconds"] == 180
     assert by_id["CUSTOM_SERIES"]["interval_seconds"] == 150
+
+
+def test_zero_transition_is_warning_by_default_when_hit_threshold_is_not_met():
+    monitor = _monitor(
+        point_change={
+            "enabled": True,
+            "high_pct": 20,
+            "low_pct": -20,
+            "warn_after_hits": 1,
+            "critical_after_hits": 2,
+            "alert_zero_transition": True,
+        }
+    )
+    monitor.on_point("SERIES_A", 1_800_000_000_000, 0.0, interval_seconds=120)
+    actions = monitor.on_point("SERIES_A", 1_800_000_120_000, 100.0, interval_seconds=120)
+    opened = [action for action in actions if action.get("action") == "open"]
+    assert len(opened) == 1
+    assert opened[0]["severity"] == "warning"
+    assert opened[0]["detail"]["immediate_critical"] is False
+    assert opened[0]["detail"]["critical_trigger"] is None
+    assert "Critical requires 2 consecutive" in opened[0]["detail"]["explanation"]
+
+
+def test_zero_transition_can_be_explicitly_configured_as_immediate_critical():
+    monitor = _monitor(
+        point_change={
+            "enabled": True,
+            "high_pct": 20,
+            "low_pct": -20,
+            "warn_after_hits": 1,
+            "critical_after_hits": 3,
+            "alert_zero_transition": True,
+            "zero_transition_critical": True,
+        }
+    )
+    monitor.on_point("SERIES_A", 1_800_000_000_000, 0.0, interval_seconds=120)
+    actions = monitor.on_point("SERIES_A", 1_800_000_120_000, 100.0, interval_seconds=120)
+    opened = [action for action in actions if action.get("action") == "open"]
+    assert len(opened) == 1
+    assert opened[0]["severity"] == "critical"
+    assert opened[0]["detail"]["critical_trigger"] == "configured_zero_transition_override"
