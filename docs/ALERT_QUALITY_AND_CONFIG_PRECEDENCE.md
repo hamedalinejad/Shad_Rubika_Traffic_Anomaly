@@ -109,7 +109,7 @@ The current global gate is enabled with the following configuration:
 | Apply to severity | Critical |
 | Apply to directions | All directions unless overridden |
 
-Both windows must be full before confirmation. Every accepted finite source observation contributes a true or false value for each configured direction. A normal observation therefore occupies a real position in the history. This is not a sparse list of alert events.
+Both windows must be full before confirmation. Every accepted finite source observation contributes a true or false value for each configured direction. A normal observation therefore occupies a real position in the history. This is not a sparse list of alert events. Per-series short_slots and long_slots are restored using that series' effective override, not the global window length; a restart must not truncate a longer per-series history.
 
 A detector may promote a seeded false value to true for the same timestamp. The same source timestamp cannot be appended twice. For Baseline alerts, only a policy result eligible for Critical counts as a breach. This prevents weak or opposing detector votes from building Critical confirmation history.
 
@@ -197,7 +197,7 @@ The detailed evidence is persisted with the alert. It is not reconstructed from 
 
 ## 8. Saving, hot reload and restart boundaries
 
-The dashboard editor reads the current config and submits the revision it loaded. The API validates the complete merged document, rejects stale revisions (HTTP 409), writes a backup and atomically replaces config/core.json. The API also resolves the expected Ops/HARD/DRIFT/Multi-window values by instantiating the same Core engine classes; the page compares each expected snapshot with the live Worker snapshot separately. The aggregate “all engines applied” badge is green only when the Core heartbeat/revision and every reported engine snapshot agree.
+The dashboard editor reads the current config and submits the revision it loaded. The API validates the complete merged document, rejects stale revisions (HTTP 409), writes a backup and atomically replaces config/core.json. The API parses and hashes the same open-file snapshot, so the revision shown by the page identifies the exact document that was validated. The API also resolves the expected Ops/HARD/DRIFT/Multi-window values by instantiating the same Core engine classes; the page compares each expected snapshot with the live Worker snapshot separately. The aggregate “all engines applied” badge is green only when the Core heartbeat/revision and every reported engine snapshot agree.
 
 Operational, Baseline, HARD, DRIFT and Multi-window rule settings are hot-reloaded by the running Core on its next poll cycle. The Core Config page distinguishes saved disk values from the effective values reported by the running Core. A stopped Core cannot hot-reload; start it before expecting a runtime revision match.
 
