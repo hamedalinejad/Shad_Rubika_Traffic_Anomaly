@@ -1225,6 +1225,7 @@ export default function CoreConfigPage() {
               const l3 = (effectiveDetectors.l3_quantile as JsonMap) || {};
               const l4 = (effectiveDetectors.l4_iqr as JsonMap) || {};
               const severities = (effectivePolicy.severities as JsonMap) || {};
+              const applied = data?.effective_series?.[sid];
               const hasBaselineOverride =
                 Object.keys(explicitDetectors).length > 0 ||
                 Object.keys(explicitPolicy).length > 0 ||
@@ -1237,7 +1238,6 @@ export default function CoreConfigPage() {
               const policyEnabled = bool(effectivePolicy.enabled, true);
               const effectiveEnabled = blDetectEnabled && hasSeriesConfig && isSeriesEnabled && policyEnabled;
 
-              const applied = data?.effective_series?.[sid];
               const loadedEngines = data?.effective_engines?.[sid] || {};
               const savedConfig = (applied?.config || {}) as JsonMap;
               const savedDetectors = (savedConfig.detectors || {}) as JsonMap;
