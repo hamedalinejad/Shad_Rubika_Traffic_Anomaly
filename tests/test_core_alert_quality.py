@@ -661,3 +661,50 @@ def test_opposing_detector_vote_keeps_baseline_alert_warning_after_multiwindow()
     finally:
         monkeypatch.undo()
 
+
+
+
+def test_multi_window_restore_preserves_per_series_long_window_larger_than_global():
+    config = {
+        "multi_window": {
+            "enabled": True,
+            "short_slots": 1,
+            "long_slots": 2,
+            "min_short_breaches": 1,
+            "min_long_breaches": 2,
+            "apply_to_severity": "critical",
+            "apply_to_directions": ["HIGH"],
+            "series_overrides": {
+                "S": {
+                    "short_slots": 2,
+                    "long_slots": 5,
+                    "min_short_breaches": 1,
+                    "min_long_breaches": 3,
+                }
+            },
+        }
+    }
+    original = MultiWindowGate(config)
+    for index, breached in enumerate((True, False, True, False, True), start=1):
+        timestamp = index * 120_000
+        original.begin_observation("S", timestamp)
+        if breached:
+            original.record("S", "HIGH", True, timestamp_ms=timestamp)
+
+    snapshot = original.export_state()
+    restored = MultiWindowGate(config)
+    restored.load_state(snapshot)
+
+    counts = restored._window_counts("S", "HIGH")
+    assert counts["long_slots"] == 5
+    assert counts["long_observations"] == 5
+    assert counts["long_hits"] == 3
+    assert counts["long_ready"] is True
+    assert counts["short_slots"] == 2
+    assert restored.confirmed("S", "HIGH") is True
+
+    # The restored timestamp cursor still prevents a replayed source point
+    # from changing a previously persisted breach.
+    before = restored.export_state()
+    restored.record("S", "HIGH", False, timestamp_ms=600_000)
+    assert restored.export_state() == before
