@@ -1655,7 +1655,7 @@ export default function CoreConfigPage() {
                     </section>
 
                     <section className="cc-series-section">
-                      <header><span>MULTI-WINDOW OVERRIDE</span><small>Overrides the confirmation window applied before critical escalation. MISSING is excluded because it uses age and source-lag thresholds.</small></header>
+                      <header><span>MULTI-WINDOW OVERRIDE</span><small>Overrides the confirmation window applied before critical escalation. MISSING and HARD guards are excluded: MISSING uses age/source-lag thresholds; HARD is absolute.</small></header>
                       <div className="cc-field-grid">
                         <label><span>Short slots</span><input type="number" min="1" value={String(num(mw.short_slots, mwShort))}
                           onChange={(e) => updateMultiWindowOverride(sid, "short_slots", e.target.value === "" ? null : Number(e.target.value))} /></label>
@@ -1734,10 +1734,10 @@ export default function CoreConfigPage() {
               </div>
               <label className="cc-multi-select-label"><span>Directions (empty = all)</span>
                 <select multiple value={mwApplyDirections} onChange={(e) => setMwApplyDirections(Array.from(e.currentTarget.selectedOptions).map((option) => option.value))}>
-                  {["SPIKE_UP", "SPIKE_DOWN", "FLATLINE", "HIGH", "LOW", "MIXED", "HARD_ZERO", "HARD_CLIP", "DRIFT_UP", "DRIFT_DOWN"].map((direction) => <option key={direction} value={direction}>{direction}</option>)}
+                  {["SPIKE_UP", "SPIKE_DOWN", "FLATLINE", "HIGH", "LOW", "MIXED", "DRIFT_UP", "DRIFT_DOWN"].map((direction) => <option key={direction} value={direction}>{direction}</option>)}
                 </select>
               </label>
-              <p>HARD ZERO and HARD CLIP remain absolute guards and are not demoted by the current Multi-window pipeline. MISSING is also excluded: it is decided independently from source lag, missed slots and never-seen grace, not from sample-confirmation windows.</p>
+              <p>Multi-window supports SPIKE, FLATLINE, Baseline and valid DRIFT observations only. HARD ZERO/CLIP are absolute guards; MISSING uses source lag, missed slots and never-seen grace. These three families are intentionally outside the sample-count gate.</p>
             </section>
           </div>
         </div>
