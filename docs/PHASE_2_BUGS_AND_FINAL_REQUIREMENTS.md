@@ -113,7 +113,7 @@ Dashboard حق محاسبه Detection ندارد. Core باید Evaluation Recor
 - config/collector.json → time_grid.phase_sec
 - collector/time_normalize.py
 - collector/schedule.py
-- collector/features.py
+- core/features.py
 - core/features.py
 - src/prepare_historical.py
 - docs/collector-engineering.md
