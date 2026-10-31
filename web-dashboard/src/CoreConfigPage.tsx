@@ -9,6 +9,7 @@ import {
   Shield,
   SlidersHorizontal,
   Activity,
+  ChevronDown,
   MessageSquare,
 } from "lucide-react";
 import { errorMessage, fetchJson, isAbortError, postJson } from "./api/client";
@@ -82,7 +83,13 @@ interface CoreConfigResponse {
     root?: string;
     panel_map?: Record<string, string>;
     path?: string;
+    csv_fallback?: string;
+    auto_discover?: boolean;
+    runtime_status_path?: string;
+    note?: string;
   };
+  worker?: JsonMap;
+  time?: JsonMap;
   hard_rules?: JsonMap;
   drift?: JsonMap;
   multi_window?: JsonMap;
@@ -129,7 +136,7 @@ function str(v: unknown, fb = ""): string {
   return typeof v === "string" ? v : fb;
 }
 
-type TabId = "ops" | "baseline" | "series" | "advanced" | "feedback" | "notify";
+type TabId = "ops" | "baseline" | "series" | "advanced" | "system" | "feedback" | "notify";
 
 export default function CoreConfigPage() {
   const [data, setData] = useState<CoreConfigResponse | null>(null);
@@ -152,6 +159,15 @@ export default function CoreConfigPage() {
   const [pcResolveOk, setPcResolveOk] = useState(1);
   const [missWarn, setMissWarn] = useState(2);
   const [missCrit, setMissCrit] = useState(3);
+  const [missLagSlack, setMissLagSlack] = useState(120);
+  const [neverSeenWarn, setNeverSeenWarn] = useState(600);
+  const [neverSeenCritical, setNeverSeenCritical] = useState(900);
+  const [pcMaxGapSlots, setPcMaxGapSlots] = useState(1.5);
+  const [pcZeroEpsilon, setPcZeroEpsilon] = useState(1e-12);
+  const [pcAlertZeroTransition, setPcAlertZeroTransition] = useState(true);
+  const [flatlineEnabled, setFlatlineEnabled] = useState(false);
+  const [flatlineWarnHits, setFlatlineWarnHits] = useState(5);
+  const [flatlineCriticalHits, setFlatlineCriticalHits] = useState(10);
 
   // Baseline defaults
   const [blDetectEnabled, setBlDetectEnabled] = useState(true);
@@ -171,19 +187,34 @@ export default function CoreConfigPage() {
   const [hardEnabled, setHardEnabled] = useState(true);
   const [hardZeroEnabled, setHardZeroEnabled] = useState(true);
   const [hardZeroRel, setHardZeroRel] = useState(0.01);
+  const [hardZeroAbsEpsilon, setHardZeroAbsEpsilon] = useState(1);
+  const [hardZeroMinMedian, setHardZeroMinMedian] = useState(100);
+  const [hardZeroSeverity, setHardZeroSeverity] = useState("critical");
   const [hardClipEnabled, setHardClipEnabled] = useState(true);
   const [hardClipMult, setHardClipMult] = useState(3);
+  const [hardClipSeverity, setHardClipSeverity] = useState("critical");
   const [driftEnabled, setDriftEnabled] = useState(true);
   const [driftMethod, setDriftMethod] = useState("ewma");
   const [driftAlpha, setDriftAlpha] = useState(0.2);
   const [driftZ, setDriftZ] = useState(3);
   const [driftWarnHits, setDriftWarnHits] = useState(3);
   const [driftCritHits, setDriftCritHits] = useState(6);
+  const [driftCusumK, setDriftCusumK] = useState(0.5);
+  const [driftCusumH, setDriftCusumH] = useState(5);
+  const [driftMinMedian, setDriftMinMedian] = useState(100);
+  const [driftScaleFloorRatio, setDriftScaleFloorRatio] = useState(0.02);
+  const [driftResolveOkHits, setDriftResolveOkHits] = useState(3);
   const [mwEnabled, setMwEnabled] = useState(true);
   const [mwShort, setMwShort] = useState(2);
   const [mwLong, setMwLong] = useState(6);
   const [mwMinShort, setMwMinShort] = useState(2);
   const [mwMinLong, setMwMinLong] = useState(3);
+  const [mwApplySeverity, setMwApplySeverity] = useState("critical");
+  const [mwApplyDirections, setMwApplyDirections] = useState<string[]>([]);
+  const [workerDraft, setWorkerDraft] = useState<JsonMap>({});
+  const [timeDraft, setTimeDraft] = useState<JsonMap>({});
+  const [baselineDraft, setBaselineDraft] = useState<JsonMap>({});
+  const [mappingCandidate, setMappingCandidate] = useState("");
 
   // Feedback / tune
   const [fbEnabled, setFbEnabled] = useState(true);
@@ -224,6 +255,16 @@ export default function CoreConfigPage() {
     setPcResolveOk(num(pc.resolve_after_ok_hits, 1));
     setMissWarn(num(miss.warn_after_missed_slots, 2));
     setMissCrit(num(miss.critical_after_missed_slots, 3));
+    setMissLagSlack(num(miss.lag_slack_seconds, 120));
+    setNeverSeenWarn(num(miss.never_seen_warn_after_seconds, 600));
+    setNeverSeenCritical(num(miss.never_seen_critical_after_seconds, 900));
+    setPcMaxGapSlots(num(pc.max_comparison_gap_slots, 1.5));
+    setPcZeroEpsilon(num(pc.zero_epsilon, 1e-12));
+    setPcAlertZeroTransition(bool(pc.alert_zero_transition, true));
+    const flatline = (ops.flatline || {}) as JsonMap;
+    setFlatlineEnabled(bool(flatline.enabled, false));
+    setFlatlineWarnHits(num(flatline.warn_after_hits, 5));
+    setFlatlineCriticalHits(num(flatline.critical_after_hits, 10));
 
     setBlDetectEnabled(bool(payload.baseline_detect?.enabled, true));
     setDefaultsDraft((payload.defaults || {}) as JsonMap);
@@ -248,8 +289,12 @@ export default function CoreConfigPage() {
     setHardEnabled(bool(hard.enabled, true));
     setHardZeroEnabled(bool(zero.enabled, true));
     setHardZeroRel(num(zero.relative_to_median, 0.01));
+    setHardZeroAbsEpsilon(num(zero.abs_epsilon, 1));
+    setHardZeroMinMedian(num(zero.min_median, 100));
+    setHardZeroSeverity(str(zero.severity, "critical"));
     setHardClipEnabled(bool(clip.enabled, true));
     setHardClipMult(num(clip.max_multiplier, 3));
+    setHardClipSeverity(str(clip.severity, "critical"));
 
     const drift = payload.drift || {};
     setDriftOverridesDraft((drift.series_overrides || {}) as Record<string, JsonMap>);
@@ -259,6 +304,11 @@ export default function CoreConfigPage() {
     setDriftZ(num(drift.z_threshold, 3));
     setDriftWarnHits(num(drift.warn_after_hits, 3));
     setDriftCritHits(num(drift.critical_after_hits, 6));
+    setDriftCusumK(num(drift.cusum_k, 0.5));
+    setDriftCusumH(num(drift.cusum_h, 5));
+    setDriftMinMedian(num(drift.min_median, 100));
+    setDriftScaleFloorRatio(num(drift.scale_floor_ratio, 0.02));
+    setDriftResolveOkHits(num(drift.resolve_after_ok_hits, 3));
 
     const mw = payload.multi_window || {};
     setMwOverridesDraft((mw.series_overrides || {}) as Record<string, JsonMap>);
@@ -267,6 +317,11 @@ export default function CoreConfigPage() {
     setMwLong(num(mw.long_slots, 6));
     setMwMinShort(num(mw.min_short_breaches, 2));
     setMwMinLong(num(mw.min_long_breaches, 3));
+    setMwApplySeverity(str(mw.apply_to_severity, "critical"));
+    setMwApplyDirections(Array.isArray(mw.apply_to_directions) ? mw.apply_to_directions.map(String) : []);
+    setWorkerDraft((payload.worker || {}) as JsonMap);
+    setTimeDraft((payload.time || {}) as JsonMap);
+    setBaselineDraft((payload.baseline || {}) as JsonMap);
 
     const fb = payload.feedback || {};
     setFbEnabled(bool(fb.enabled, true));
@@ -377,13 +432,23 @@ export default function CoreConfigPage() {
       .sort();
   }, [seriesDraft, overridesDraft, legacySeriesDraft, data?.baseline?.panel_map, filter]);
 
-  const updateOverridePct = (sid: string, key: string, value: number) => {
+  const updateOpsOverride = (sid: string, section: string, field: string, value: unknown) => {
     setOverridesDraft((prev) => {
       const row = { ...(prev[sid] || {}) };
-      const pc = { ...((row.point_change as JsonMap) || {}) };
-      pc[key] = value;
-      row.point_change = pc;
-      return { ...prev, [sid]: row };
+      if (section === "root") {
+        if (value === null || value === undefined) delete row[field];
+        else row[field] = value;
+      } else {
+        const block = { ...((row[section] as JsonMap) || {}) };
+        if (value === null || value === undefined) delete block[field];
+        else block[field] = value;
+        if (Object.keys(block).length) row[section] = block;
+        else delete row[section];
+      }
+      if (Object.keys(row).length) return { ...prev, [sid]: row };
+      const next = { ...prev };
+      delete next[sid];
+      return next;
     });
   };
 
@@ -556,6 +621,9 @@ export default function CoreConfigPage() {
 
       const body = {
         expected_revision: data?.config_revision,
+        worker: { ...(data?.worker || {}), ...workerDraft },
+        time: { ...(data?.time || {}), ...timeDraft },
+        baseline: { ...(data?.baseline || {}), ...baselineDraft },
         maintenance: {
           ...(data?.maintenance || {}),
           enabled: bool(data?.maintenance?.enabled, true),
@@ -583,11 +651,23 @@ export default function CoreConfigPage() {
             warn_after_hits: pcWarnHits,
             critical_after_hits: pcCritHits,
             resolve_after_ok_hits: pcResolveOk,
+            max_comparison_gap_slots: pcMaxGapSlots,
+            zero_epsilon: pcZeroEpsilon,
+            alert_zero_transition: pcAlertZeroTransition,
           },
           missing_data: {
             ...((data?.ops_monitor?.missing_data as JsonMap) || {}),
             warn_after_missed_slots: missWarn,
             critical_after_missed_slots: missCrit,
+            lag_slack_seconds: missLagSlack,
+            never_seen_warn_after_seconds: neverSeenWarn,
+            never_seen_critical_after_seconds: neverSeenCritical,
+          },
+          flatline: {
+            ...((data?.ops_monitor?.flatline as JsonMap) || {}),
+            enabled: flatlineEnabled,
+            warn_after_hits: flatlineWarnHits,
+            critical_after_hits: flatlineCriticalHits,
           },
           series_overrides: overridesDraft,
         },
@@ -600,11 +680,15 @@ export default function CoreConfigPage() {
             ...(((data?.hard_rules || {}).zero as JsonMap) || {}),
             enabled: hardZeroEnabled,
             relative_to_median: hardZeroRel,
+            abs_epsilon: hardZeroAbsEpsilon,
+            min_median: hardZeroMinMedian,
+            severity: hardZeroSeverity,
           },
           clip: {
             ...(((data?.hard_rules || {}).clip as JsonMap) || {}),
             enabled: hardClipEnabled,
             max_multiplier: hardClipMult,
+            severity: hardClipSeverity,
           },
         },
         drift: {
@@ -616,6 +700,11 @@ export default function CoreConfigPage() {
           z_threshold: driftZ,
           warn_after_hits: driftWarnHits,
           critical_after_hits: driftCritHits,
+          cusum_k: driftCusumK,
+          cusum_h: driftCusumH,
+          min_median: driftMinMedian,
+          scale_floor_ratio: driftScaleFloorRatio,
+          resolve_after_ok_hits: driftResolveOkHits,
         },
         multi_window: {
           ...(data?.multi_window || {}),
@@ -625,6 +714,8 @@ export default function CoreConfigPage() {
           long_slots: mwLong,
           min_short_breaches: mwMinShort,
           min_long_breaches: mwMinLong,
+          apply_to_severity: mwApplySeverity,
+          apply_to_directions: mwApplyDirections.length ? mwApplyDirections : null,
         },
         feedback: {
           ...(data?.feedback || {}),
@@ -768,6 +859,7 @@ export default function CoreConfigPage() {
     { id: "baseline", label: "Baseline defaults", icon: <Shield size={14} /> },
     { id: "series", label: "Series · Baseline + Ops", icon: <SlidersHorizontal size={14} /> },
     { id: "advanced", label: "Hard / Drift / MW", icon: <Settings2 size={14} /> },
+    { id: "system", label: "System", icon: <Settings2 size={14} /> },
     { id: "feedback", label: "Feedback", icon: <MessageSquare size={14} /> },
     { id: "notify", label: "Webhook", icon: <Bell size={14} /> },
   ];
