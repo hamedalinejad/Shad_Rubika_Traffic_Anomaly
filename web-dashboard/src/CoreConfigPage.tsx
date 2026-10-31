@@ -1376,12 +1376,16 @@ export default function CoreConfigPage() {
                           onChange={(e) => updateHardOverride(sid, "zero", "enabled", e.target.checked)} /></label>
                         <label><span>ZERO relative to median</span><input type="number" step="0.001" value={String(num(hardZero.relative_to_median, hardZeroRel))}
                           onChange={(e) => updateHardOverride(sid, "zero", "relative_to_median", e.target.value === "" ? null : Number(e.target.value))} /></label>
-                        <label><span>ZERO absolute epsilon</span><input type="number" step="0.1" value={String(num(hardZero.abs_epsilon, 1))}
+                        <label><span>ZERO absolute epsilon</span><input type="number" min="0" step="any" value={String(num(hardZero.abs_epsilon, hardZeroAbsEpsilon))}
                           onChange={(e) => updateHardOverride(sid, "zero", "abs_epsilon", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>ZERO minimum median</span><input type="number" min="0" value={String(num(hardZero.min_median, hardZeroMinMedian))}
+                          onChange={(e) => updateHardOverride(sid, "zero", "min_median", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>ZERO severity</span><select value={str(hardZero.severity, hardZeroSeverity)} onChange={(e) => updateHardOverride(sid, "zero", "severity", e.target.value)}><option value="critical">Critical</option><option value="warning">Warning</option></select></label>
                         <label className="cc-toggle-row"><span>CLIP enabled</span><input type="checkbox" checked={bool(hardClip.enabled, hardClipEnabled)}
                           onChange={(e) => updateHardOverride(sid, "clip", "enabled", e.target.checked)} /></label>
-                        <label><span>CLIP multiplier</span><input type="number" step="0.1" value={String(num(hardClip.max_multiplier, hardClipMult))}
+                        <label><span>CLIP multiplier</span><input type="number" min="0.1" step="0.1" value={String(num(hardClip.max_multiplier, hardClipMult))}
                           onChange={(e) => updateHardOverride(sid, "clip", "max_multiplier", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>CLIP severity</span><select value={str(hardClip.severity, hardClipSeverity)} onChange={(e) => updateHardOverride(sid, "clip", "severity", e.target.value)}><option value="critical">Critical</option><option value="warning">Warning</option></select></label>
                         <button type="button" className="cc-btn ghost tiny" onClick={() => setHardOverridesDraft((prev) => { const next = { ...prev }; delete next[sid]; return next; })}>Clear Hard override</button>
                       </div>
                     </section>
@@ -1404,8 +1408,14 @@ export default function CoreConfigPage() {
                           onChange={(e) => updateDriftOverride(sid, "cusum_h", e.target.value === "" ? null : Number(e.target.value))} /></label>
                         <label><span>Warn hits</span><input type="number" value={String(num(drift.warn_after_hits, driftWarnHits))}
                           onChange={(e) => updateDriftOverride(sid, "warn_after_hits", e.target.value === "" ? null : Number(e.target.value))} /></label>
-                        <label><span>Critical hits</span><input type="number" value={String(num(drift.critical_after_hits, driftCritHits))}
+                        <label><span>Critical hits</span><input type="number" min="1" value={String(num(drift.critical_after_hits, driftCritHits))}
                           onChange={(e) => updateDriftOverride(sid, "critical_after_hits", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>Minimum historical median</span><input type="number" min="0" value={String(num(drift.min_median, driftMinMedian))}
+                          onChange={(e) => updateDriftOverride(sid, "min_median", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>Scale floor ratio</span><input type="number" min="0.000001" step="0.001" value={String(num(drift.scale_floor_ratio, driftScaleFloorRatio))}
+                          onChange={(e) => updateDriftOverride(sid, "scale_floor_ratio", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>Resolve after OK hits</span><input type="number" min="1" value={String(num(drift.resolve_after_ok_hits, driftResolveOkHits))}
+                          onChange={(e) => updateDriftOverride(sid, "resolve_after_ok_hits", e.target.value === "" ? null : Number(e.target.value))} /></label>
                         <button type="button" className="cc-btn ghost tiny" onClick={() => setDriftOverridesDraft((prev) => { const next = { ...prev }; delete next[sid]; return next; })}>Clear Drift override</button>
                       </div>
                     </section>
@@ -1421,6 +1431,12 @@ export default function CoreConfigPage() {
                           onChange={(e) => updateMultiWindowOverride(sid, "min_short_breaches", e.target.value === "" ? null : Number(e.target.value))} /></label>
                         <label><span>Minimum long breaches</span><input type="number" min="1" value={String(num(mw.min_long_breaches, mwMinLong))}
                           onChange={(e) => updateMultiWindowOverride(sid, "min_long_breaches", e.target.value === "" ? null : Number(e.target.value))} /></label>
+                        <label><span>Apply to severity</span><select value={str(mw.apply_to_severity, mwApplySeverity)} onChange={(e) => updateMultiWindowOverride(sid, "apply_to_severity", e.target.value)}><option value="critical">Critical only</option><option value="warning">Warning and above</option></select></label>
+                        <label className="cc-multi-select-label"><span>Directions (empty = all)</span>
+                          <select multiple value={Array.isArray(mw.apply_to_directions) ? mw.apply_to_directions.map(String) : []} onChange={(e) => updateMultiWindowOverride(sid, "apply_to_directions", Array.from(e.currentTarget.selectedOptions).map((option) => option.value))}>
+                            {["SPIKE_UP", "SPIKE_DOWN", "MISSING", "FLATLINE", "HARD_ZERO", "HARD_CLIP", "DRIFT_UP", "DRIFT_DOWN"].map((direction) => <option key={direction} value={direction}>{direction}</option>)}
+                          </select>
+                        </label>
                         <button type="button" className="cc-btn ghost tiny" onClick={() => setMwOverridesDraft((prev) => { const next = { ...prev }; delete next[sid]; return next; })}>Clear Multi-window override</button>
                       </div>
                     </section>
