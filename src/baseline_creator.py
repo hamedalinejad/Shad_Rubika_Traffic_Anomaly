@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import tempfile
+import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -171,7 +174,54 @@ def _save_run_report(
     _write_json_atomic(latest_path, report)
 
 
-def run_automatic_baseline_creator() -> dict[str, Any]:
+@contextmanager
+def _exclusive_creator_lock():
+    """Prevent overlapping automatic runs from racing on shared panel files."""
+    lock_path = ROOT_DIR / "data" / "runtime" / "baseline_creator.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    token = uuid.uuid4().hex
+    payload = {
+        "pid": os.getpid(),
+        "token": token,
+        "started_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    try:
+        descriptor = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError as exc:
+        try:
+            existing = json.loads(lock_path.read_text(encoding="utf-8"))
+        except Exception:
+            existing = {}
+        raise RuntimeError(
+            "Another automatic Baseline Creator run is active, or a stale lock remains. "
+            f"Lock: {lock_path}; PID: {existing.get('pid', 'unknown')}. "
+            "Verify that this process is no longer running before removing the lock file manually."
+        ) from exc
+
+    try:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        os.write(descriptor, body)
+        os.fsync(descriptor)
+    except Exception:
+        try:
+            os.unlink(lock_path)
+        except OSError:
+            pass
+        raise
+    finally:
+        os.close(descriptor)
+
+    try:
+        yield
+    finally:
+        try:
+            current = json.loads(lock_path.read_text(encoding="utf-8"))
+            if current.get("token") == token:
+                lock_path.unlink(missing_ok=True)
+        except (OSError, json.JSONDecodeError, AttributeError):
+            logger.warning("Automatic Baseline Creator lock could not be safely removed: %s", lock_path)
+
+def _run_automatic_baseline_creator_locked() -> dict[str, Any]:
     """Run the complete automatic download → prepare → baseline workflow."""
     started_utc = datetime.now(timezone.utc)
     run_id = started_utc.strftime("%Y%m%d_%H%M%S")
@@ -443,3 +493,8 @@ def run_automatic_baseline_creator() -> dict[str, Any]:
                 temp_config_path.unlink(missing_ok=True)
             except OSError:
                 logger.warning("Could not remove temporary Baseline Creator config: %s", temp_config_path)
+
+def run_automatic_baseline_creator() -> dict[str, Any]:
+    """Run the automatic workflow under an exclusive process-level lock."""
+    with _exclusive_creator_lock():
+        return _run_automatic_baseline_creator_locked()
