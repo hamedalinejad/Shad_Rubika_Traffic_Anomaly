@@ -347,13 +347,9 @@ def process_point(
                         rule="baseline_detect",
                     ) or 0
                 )
-            except TypeError:
-                resolved_count = int(
-                    alerts.resolve_if_open(series_id, old_direction) or 0
-                )
             except Exception as exc:
                 raise BaselinePersistenceError(
-                    f"baseline reversal resolution failed for {series_id}/{old_direction}: {exc}"
+                    f"rule-scoped baseline reversal resolution failed for {series_id}/{old_direction}: {exc}"
                 ) from exc
             if resolved_count:
                 reversal_directions.append(old_direction)
@@ -627,17 +623,14 @@ def process_point(
             resolved = 0
             try:
                 for direction in baseline_directions:
-                    try:
-                        resolved += int(
-                            alerts.resolve_if_open(
-                                series_id,
-                                direction,
-                                detail={"rule": "baseline_detect", "reason": "within_threshold"},
-                                rule="baseline_detect",
-                            ) or 0
-                        )
-                    except TypeError:
-                        resolved += int(alerts.resolve_if_open(series_id, direction) or 0)
+                    resolved += int(
+                        alerts.resolve_if_open(
+                            series_id,
+                            direction,
+                            detail={"rule": "baseline_detect", "reason": "within_threshold"},
+                            rule="baseline_detect",
+                        ) or 0
+                    )
             except Exception as exc:
                 raise BaselinePersistenceError(f"baseline alert resolution failed: {exc}") from exc
             alert_action = f"resolved:{resolved}" if resolved else "none"
