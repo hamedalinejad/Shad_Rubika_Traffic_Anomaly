@@ -421,6 +421,20 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
                     minimum=1,
                     integer=True,
                 )
+                override_severity = override.get("apply_to_severity")
+                if override_severity is not None and override_severity not in {"critical", "warning"}:
+                    raise ConfigurationError(
+                        f"multi_window.series_overrides.{sid}.apply_to_severity must be 'critical' or 'warning'"
+                    )
+                override_directions = override.get("apply_to_directions")
+                if override_directions is not None and (
+                    not isinstance(override_directions, list)
+                    or any(not isinstance(value, str) or value not in allowed_directions for value in override_directions)
+                    or len(set(override_directions)) != len(override_directions)
+                ):
+                    raise ConfigurationError(
+                        f"multi_window.series_overrides.{sid}.apply_to_directions must contain unique supported direction names or be null"
+                    )
 
     # Remaining feature toggles and their nested objects.
     validate_bool_fields(cfg.get("feedback"), ("enabled", "require_note_for_fp", "resolve_on_fp_default"), "feedback")

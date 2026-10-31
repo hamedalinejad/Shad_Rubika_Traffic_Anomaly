@@ -105,6 +105,9 @@ class MultiWindowGate:
     ) -> None:
         if not self.enabled:
             return
+        _apply_severity, apply_directions = self._policy_for(series_id)
+        if apply_directions is not None and direction not in apply_directions:
+            return
         key = self._key(series_id, direction)
         if timestamp_ms is not None:
             timestamp = int(timestamp_ms)
@@ -187,10 +190,20 @@ class MultiWindowGate:
         meta["short_hits"] = sum(1 for x in dq[-params["short_slots"]:] if x)
         meta["long_hits"] = sum(1 for x in dq if x)
 
-        if sev == apply_severity:
-            if not confirmed:
-                meta["demoted_from"] = sev
-                return C.SEV_WARNING, meta
+        severity_rank = {
+            C.SEV_INFO: 1,
+            C.SEV_WARNING: 2,
+            C.SEV_CRITICAL: 3,
+        }
+        threshold_rank = severity_rank.get(apply_severity, severity_rank[C.SEV_CRITICAL])
+        current_rank = severity_rank.get(sev, 0)
+        if current_rank >= threshold_rank and not confirmed:
+            meta["demoted_from"] = sev
+            demoted = (
+                C.SEV_WARNING if current_rank >= 3
+                else C.SEV_INFO
+            )
+            return demoted, meta
         return sev, meta
 
     def filter_actions(
