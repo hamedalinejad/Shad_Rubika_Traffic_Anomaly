@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from core.baseline_store import BaselineStore
+from core.baseline_store import MIN_BASELINE_READY_SAMPLES, BaselineStore
 
 
 def test_baseline_store_skips_non_finite_and_inconsistent_statistics(tmp_path):
@@ -79,3 +79,15 @@ def test_baseline_store_infers_legacy_status_but_downgrades_unproven_ready_rows(
     assert source["status_downgraded_rows"] == 1
     assert source["insufficient_rows"] == 2
     assert source["min_samples_ready"] == 7
+
+
+
+def test_core_and_builder_share_configured_minimum_ready_samples():
+    import json
+    from pathlib import Path
+
+    from src.config import MIN_SAMPLES_READY
+
+    config_path = Path(__file__).resolve().parents[1] / "config" / "baseline.json"
+    configured = json.loads(config_path.read_text(encoding="utf-8"))["min_samples_ready"]
+    assert MIN_BASELINE_READY_SAMPLES == MIN_SAMPLES_READY == configured
