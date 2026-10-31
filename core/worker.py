@@ -174,8 +174,21 @@ class CoreWorker:
                     log.warning("could not snapshot effective engine config for %s: %s", sid, exc)
                     effective_engines[sid] = {"snapshot_error": f"{type(exc).__name__}: {exc}"}
 
+            # These SQLite handles and the bus table are opened once in __init__.
+            # A config revision can hot-reload thresholds while these resources
+            # remain bound to their original locations; publish the actual opened
+            # resources so the dashboard can distinguish "revision loaded" from
+            # "all runtime resources applied".
+            opened_resources = {
+                "bus.sqlite_path": str(self.bus.db_path.resolve()),
+                "bus.table": str(self.bus.table),
+                "stores.detections_sqlite": str(self.detections.db_path.resolve()),
+                "stores.alerts_sqlite": str(self.alerts.db_path.resolve()),
+            }
+
             payload = {
                 "schema_version": 1,
+                "opened_resources": opened_resources,
                 "pid": os.getpid(),
                 "phase": str(phase),
                 "worker_started_at_utc": self._worker_started_at_utc,
