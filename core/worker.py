@@ -576,6 +576,13 @@ class CoreWorker:
                         interval_seconds=float(meta.get("interval_seconds") or 120),
                         context=meta,
                     )
+                    # Feed detector breaches to the window even before the
+                    # configured warning warm-up emits an alert action.
+                    for signal_direction in self.ops.window_signals(sid):
+                        self.multi_window.record(
+                            sid, signal_direction, True,
+                            timestamp_ms=int(point["timestamp_ms"]),
+                        )
                     actions = self.multi_window.filter_actions(
                         actions, timestamp_ms=int(point["timestamp_ms"])
                     )
@@ -616,6 +623,7 @@ class CoreWorker:
                 # DRIFT (slow trend) — stateful detector. Roll back its and the
                 # multi-window checkpoint if evaluation/routing/persistence fails.
                 drift_before = self.drift.export_state()
+                drift_multi_before = self.multi_window.export_state()
                 drift_actions = []
                 try:
                     from core.features import features_from_timestamp_ms as _feat_ms
@@ -628,12 +636,19 @@ class CoreWorker:
                         timestamp_ms=int(point["timestamp_ms"]),
                         context=meta,
                     )
+                    # A Drift signal is real evidence even while its own
+                    # warn_after_hits threshold is still warming up.
+                    for signal_direction in self.drift.window_signals(sid):
+                        self.multi_window.record(
+                            sid, signal_direction, True,
+                            timestamp_ms=int(point["timestamp_ms"]),
+                        )
                 except Exception as exc:
                     self.drift.load_state(drift_before)
+                    self.multi_window.load_state(drift_multi_before)
                     stats["drift_errors"] = stats.get("drift_errors", 0) + 1
                     log.warning(f"drift detector failed for {sid}: {type(exc).__name__}: {exc}")
                 if drift_actions:
-                    drift_multi_before = self.multi_window.export_state()
                     try:
                         drift_actions = self.multi_window.filter_actions(
                             drift_actions, timestamp_ms=int(point["timestamp_ms"])
