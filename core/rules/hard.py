@@ -78,7 +78,14 @@ class HardRulesEngine:
                 sev = str(zcfg.get("severity") or C.SEV_CRITICAL)
                 title = (
                     f"{series_id}: HARD ZERO — value={value:,.0f} ≈ 0 while "
-                    f"slot median={median:,.0f} (min_median={min_median:,.0f})"
+                    f"slot median={median:,.0f} (near-zero limit ±{near_zero_threshold:,.3g})"
+                )
+                explanation = (
+                    f"{title}. The rule fires only when the READY baseline slot median "
+                    f"is at least {min_median:,.6g} and |observed value|≤max(abs_epsilon, "
+                    f"relative_to_median×|median|). Applied limit=max({abs_eps:,.6g}, "
+                    f"{rel:g}×|{median:,.6g}|)={near_zero_threshold:,.6g}; "
+                    f"|observed|={abs(value):,.6g}. Baseline samples={ref.get('count', 'unknown')}."
                 )
                 actions.append({
                     "action": "open_or_touch",
@@ -90,7 +97,7 @@ class HardRulesEngine:
                         rule=C.RULE_HARD_ZERO,
                         series_id=series_id,
                         direction=C.DIR_HARD_ZERO,
-                        explanation=title,
+                        explanation=explanation,
                         extra={
                             "value": value,
                             "median": median,
@@ -127,22 +134,38 @@ class HardRulesEngine:
             mult = float(ccfg.get("max_multiplier") if ccfg.get("max_multiplier") is not None else 3.0)
             ceiling = None
             source = None
+            reference_value = None
+            ceiling_formula = None
             for label, candidate in (("max", hist_max), ("p90", hist_p90), ("median", hist_median)):
                 try:
                     c = float(candidate) if candidate is not None else None
                 except (TypeError, ValueError):
                     c = None
                 if c is not None and c > 0:
-                    ceiling = c * mult if label != "median" else c * (mult + 1.0)
+                    reference_value = c
+                    if label == "median":
+                        ceiling = c * (mult + 1.0)
+                        ceiling_formula = "median × (max_multiplier + 1)"
+                    else:
+                        ceiling = c * mult
+                        ceiling_formula = f"{label} × max_multiplier"
                     source = label
                     break
             if ceiling is not None and value > ceiling:
                 sev = str(ccfg.get("severity") or C.SEV_CRITICAL)
                 excess_pct = (value / ceiling - 1.0) * 100.0 if ceiling > 0 else None
+                excess_absolute = value - ceiling
                 title = (
                     f"{series_id}: HARD CLIP — value={value:,.0f} exceeds "
                     f"the {source} reference ceiling {ceiling:,.0f} by "
                     f"{excess_pct:.1f}%"
+                )
+                explanation = (
+                    f"{title}. The {source} historical reference is {reference_value:,.6g}; "
+                    f"the applied ceiling formula is {ceiling_formula}={ceiling:,.6g}. "
+                    f"Observed excess={excess_absolute:,.6g} ({excess_pct:.3f}% above the ceiling). "
+                    f"Baseline status={str(ref.get('status') or 'READY')}; "
+                    f"historical slot samples={ref.get('count', 'unknown')}."
                 )
                 actions.append({
                     "action": "open_or_touch",
@@ -154,12 +177,15 @@ class HardRulesEngine:
                         rule=C.RULE_HARD_CLIP,
                         series_id=series_id,
                         direction=C.DIR_HARD_CLIP,
-                        explanation=title,
+                        explanation=explanation,
                         extra={
                             "value": value,
                             "ceiling": ceiling,
                             "source_field": source,
+                            "reference_value": reference_value,
+                            "ceiling_formula": ceiling_formula,
                             "max_multiplier": mult,
+                            "excess_absolute": excess_absolute,
                             "excess_pct": excess_pct,
                             "baseline_status": str(ref.get("status") or "READY"),
                             "baseline_count": ref.get("count"),
