@@ -376,20 +376,31 @@ def read_core_config_api() -> dict:
         return _read_core_config_api_locked()
 
 
+def _load_valid_core_config_snapshot(path: Path) -> tuple[dict, str, int]:
+    """Use Core's parser/validator and hash exactly the bytes that it parsed."""
+    import sys
+
+    project_root = Path(PROJECT_ROOT).resolve()
+    if str(project_root) not in sys.path:
+        sys.path.insert(0, str(project_root))
+    try:
+        from core.config import ConfigurationError, load_core_config_snapshot
+        return load_core_config_snapshot(path)
+    except Exception as exc:
+        raise DashboardError(f"Cannot load a valid Core configuration snapshot: {exc}") from exc
+
+
 def _read_core_config_api_locked() -> dict:
-    """Return core.json for the configuration UI (read-only projection + full document)."""
-    cfg = load_core_config()
-    if not cfg:
+    """Return core.json for the configuration UI from one validated file snapshot."""
+    try:
+        cfg, config_revision, _config_mtime_ns = _load_valid_core_config_snapshot(CORE_CONFIG_PATH)
+    except DashboardError as exc:
         return {
             "ok": False,
-            "error": "config/core.json not found or invalid",
+            "error": str(exc),
             "path": str(CORE_CONFIG_PATH),
             "generated_at_utc": utc_now(),
         }
-    try:
-        config_revision = hashlib.sha256(CORE_CONFIG_PATH.read_bytes()).hexdigest()
-    except OSError as exc:
-        raise DashboardError(f"Cannot fingerprint core config: {exc}") from exc
     ops = cfg.get("ops_monitor") if isinstance(cfg.get("ops_monitor"), dict) else {}
     defaults = cfg.get("defaults") if isinstance(cfg.get("defaults"), dict) else {}
     series = cfg.get("series") if isinstance(cfg.get("series"), dict) else {}
@@ -657,20 +668,18 @@ def _save_core_config_api_locked(payload: dict) -> dict:
             if field in incoming_ops and not isinstance(incoming_ops[field], dict):
                 raise DashboardError(f"ops_monitor.{field} must be an object")
 
-    current = load_core_config()
     expected_revision = str(payload.get("expected_revision") or "").strip()
-    if expected_revision:
-        try:
-            actual_revision = hashlib.sha256(CORE_CONFIG_PATH.read_bytes()).hexdigest()
-        except OSError as exc:
-            raise DashboardError(f"Cannot fingerprint core config before save: {exc}") from exc
-        if not hmac.compare_digest(expected_revision, actual_revision):
-            raise ConfigConflictError(
-                "core.json changed after this page was loaded. Reload the configuration before saving "
-                "to avoid overwriting another operator's changes."
-            )
+    if CORE_CONFIG_PATH.is_file():
+        current, actual_revision, _current_mtime_ns = _load_valid_core_config_snapshot(CORE_CONFIG_PATH)
+    else:
+        current, actual_revision = {}, ""
+    if expected_revision and not hmac.compare_digest(expected_revision, actual_revision):
+        raise ConfigConflictError(
+            "core.json changed after this page was loaded. Reload the configuration before saving "
+            "to avoid overwriting another operator's changes."
+        )
     if not current:
-        # allow creating minimal file
+        # allow creating a new minimal file when none exists
         current = {"version": "2.0", "ops_monitor": {}, "defaults": {}, "series": {}}
 
     if isinstance(payload.get("document"), dict):
