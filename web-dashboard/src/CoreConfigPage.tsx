@@ -789,11 +789,14 @@ export default function CoreConfigPage() {
       if (payload.ok === false) {
         throw new Error(payload.error || "Save failed");
       }
+      await load();
+      // load() refreshes the generic GET state; restore the precise save
+      // response afterward so construction-time restart requirements remain
+      // visible instead of being overwritten by a generic hot-reload note.
       setInfo(
         payload.note_reload ||
           "Saved. Core hot-reloads on next cycle — no process restart needed.",
       );
-      await load();
     } catch (err) {
       setError(errorMessage(err));
     } finally {
