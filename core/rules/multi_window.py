@@ -75,14 +75,25 @@ class MultiWindowGate:
 
     def _params_for(self, series_id: str) -> dict[str, int]:
         ov = self.overrides.get(series_id) if isinstance(self.overrides.get(series_id), dict) else {}
-        short = int(ov.get("short_slots") or self.short_slots)
+        short = max(1, int(ov.get("short_slots") or self.short_slots))
         long = max(short, int(ov.get("long_slots") or self.long_slots))
         return {
             "short_slots": short,
             "long_slots": long,
-            "min_short": int(ov.get("min_short_breaches") or min(self.min_short, short)),
-            "min_long": int(ov.get("min_long_breaches") or min(self.min_long, long)),
+            "min_short": max(1, min(int(ov.get("min_short_breaches") or min(self.min_short, short)), short)),
+            "min_long": max(1, min(int(ov.get("min_long_breaches") or min(self.min_long, long)), long)),
         }
+
+    def _policy_for(self, series_id: str) -> tuple[str, set[str] | None]:
+        """Resolve direction/severity gating with per-series overrides."""
+        ov = self.overrides.get(series_id) if isinstance(self.overrides.get(series_id), dict) else {}
+        severity = str(ov.get("apply_to_severity", self.apply_sev) or C.SEV_CRITICAL).lower()
+        if "apply_to_directions" not in ov:
+            directions = self.apply_dirs
+        else:
+            raw = ov.get("apply_to_directions")
+            directions = {str(value) for value in raw} if isinstance(raw, list) and raw else None
+        return severity, directions
 
     def record(
         self,
@@ -114,7 +125,8 @@ class MultiWindowGate:
     def confirmed(self, series_id: str, direction: str) -> bool:
         if not self.enabled:
             return True  # gate open when feature disabled
-        if self.apply_dirs is not None and direction not in self.apply_dirs:
+        _apply_severity, apply_directions = self._policy_for(series_id)
+        if apply_directions is not None and direction not in apply_directions:
             return True
         params = self._params_for(series_id)
         dq = self._hist.get(self._key(series_id, direction))
@@ -148,7 +160,8 @@ class MultiWindowGate:
         }
         if not self.enabled:
             return sev, meta
-        if self.apply_dirs is not None and direction not in self.apply_dirs:
+        apply_severity, apply_directions = self._policy_for(series_id)
+        if apply_directions is not None and direction not in apply_directions:
             return sev, meta
 
         breached = (
@@ -174,7 +187,7 @@ class MultiWindowGate:
         meta["short_hits"] = sum(1 for x in dq[-params["short_slots"]:] if x)
         meta["long_hits"] = sum(1 for x in dq if x)
 
-        if sev == self.apply_sev or (self.apply_sev == C.SEV_CRITICAL and sev == C.SEV_CRITICAL):
+        if sev == apply_severity:
             if not confirmed:
                 meta["demoted_from"] = sev
                 return C.SEV_WARNING, meta
