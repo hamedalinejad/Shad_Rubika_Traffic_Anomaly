@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -189,14 +190,26 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
 
     baseline = cfg.get("baseline")
     if isinstance(baseline, dict):
-        for optional_path in ("path", "csv_fallback"):
+        for optional_path in ("root", "path", "csv_fallback", "runtime_status_path"):
             if baseline.get(optional_path) is not None:
                 require_string(baseline, optional_path, f"baseline.{optional_path}")
         panel_map = require_object(baseline, "panel_map", "baseline.panel_map")
         if panel_map is not None:
+            seen_folders: dict[str, str] = {}
             for key, value in panel_map.items():
                 if not isinstance(key, str) or not key.strip() or not isinstance(value, str) or not value.strip():
                     raise ConfigurationError("baseline.panel_map must map non-empty strings to non-empty strings")
+                if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,120}", value):
+                    raise ConfigurationError(
+                        f"baseline.panel_map.{key} must be a safe single folder name (letters, numbers, _ and -)"
+                    )
+                normalized_folder = value.casefold()
+                if normalized_folder in seen_folders:
+                    raise ConfigurationError(
+                        f"baseline.panel_map folder '{value}' is assigned to both "
+                        f"'{seen_folders[normalized_folder]}' and '{key}'"
+                    )
+                seen_folders[normalized_folder] = key
 
     # Per-series maps and nested detector / policy blocks.
     for map_name in ("series",):
@@ -324,6 +337,7 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
                             integer=True,
                         )
                 validate_number_fields(override, ("expected_lag_seconds",), f"ops_monitor.series_overrides.{sid}", minimum=0)
+                validate_number_fields(override, ("interval_seconds",), f"ops_monitor.series_overrides.{sid}", minimum=30)
 
     # HARD rules and drift detectors.
     hard = cfg.get("hard_rules")
@@ -334,6 +348,8 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
             if block is not None:
                 validate_bool_fields(block, ("enabled",), f"hard_rules.{child}")
                 validate_number_fields(block, tuple(k for k in block if k.endswith("_multiplier") or k.endswith("_epsilon") or k.endswith("_ratio") or k.endswith("_median")), f"hard_rules.{child}", minimum=0)
+                if "severity" in block and block["severity"] not in {"critical", "warning"}:
+                    raise ConfigurationError(f"hard_rules.{child}.severity must be 'critical' or 'warning'")
         validate_object_map(hard, "series_overrides", "hard_rules.series_overrides")
         overrides = hard.get("series_overrides")
         if isinstance(overrides, dict):
@@ -348,24 +364,63 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
                             f"hard_rules.series_overrides.{sid}.{child}",
                             minimum=0,
                         )
+                        if "severity" in block and block["severity"] not in {"critical", "warning"}:
+                            raise ConfigurationError(f"hard_rules.series_overrides.{sid}.{child}.severity must be 'critical' or 'warning'")
 
     drift = cfg.get("drift")
     if isinstance(drift, dict):
         validate_bool_fields(drift, ("enabled",), "drift")
         require_string(drift, "method", "drift.method")
+        if str(drift.get("method") or "").lower() not in {"ewma", "cusum", "both"}:
+            raise ConfigurationError("drift.method must be 'ewma', 'cusum' or 'both'")
         validate_number_fields(drift, ("alpha",), "drift", minimum=0, maximum=1)
         validate_number_fields(drift, ("z_threshold", "cusum_k", "cusum_h", "min_median", "scale_floor_ratio"), "drift", minimum=0)
         validate_number_fields(drift, ("warn_after_hits", "critical_after_hits", "resolve_after_ok_hits"), "drift", minimum=1, integer=True)
         validate_object_map(drift, "series_overrides", "drift.series_overrides")
+        overrides = drift.get("series_overrides")
+        if isinstance(overrides, dict):
+            for sid, override in overrides.items():
+                if not isinstance(override, dict):
+                    raise ConfigurationError(f"drift.series_overrides.{sid} must be an object")
+                if "method" in override and str(override["method"]).lower() not in {"ewma", "cusum", "both"}:
+                    raise ConfigurationError(f"drift.series_overrides.{sid}.method must be ewma, cusum or both")
+                if "enabled" in override and not isinstance(override["enabled"], bool):
+                    raise ConfigurationError(f"drift.series_overrides.{sid}.enabled must be boolean")
+                validate_number_fields(override, ("alpha",), f"drift.series_overrides.{sid}", minimum=0, maximum=1)
+                validate_number_fields(override, ("z_threshold", "cusum_k", "cusum_h", "min_median", "scale_floor_ratio"), f"drift.series_overrides.{sid}", minimum=0)
+                validate_number_fields(override, ("warn_after_hits", "critical_after_hits", "resolve_after_ok_hits"), f"drift.series_overrides.{sid}", minimum=1, integer=True)
 
     multi = cfg.get("multi_window")
     if isinstance(multi, dict):
         validate_bool_fields(multi, ("enabled",), "multi_window")
         validate_number_fields(multi, ("short_slots", "long_slots", "min_short_breaches", "min_long_breaches"), "multi_window", minimum=1, integer=True)
         directions = multi.get("apply_to_directions")
-        if directions is not None and (not isinstance(directions, list) or any(not isinstance(x, str) for x in directions)):
-            raise ConfigurationError("multi_window.apply_to_directions must be an array of strings or null")
+        allowed_directions = {
+            "SPIKE_UP", "SPIKE_DOWN", "MISSING", "FLATLINE", "HIGH", "LOW",
+            "MIXED", "HARD_ZERO", "HARD_CLIP", "DRIFT_UP", "DRIFT_DOWN",
+        }
+        if directions is not None and (
+            not isinstance(directions, list)
+            or any(not isinstance(x, str) or x not in allowed_directions for x in directions)
+            or len(set(directions)) != len(directions)
+        ):
+            raise ConfigurationError("multi_window.apply_to_directions must contain unique supported direction names or be null")
+        severity = multi.get("apply_to_severity", "critical")
+        if severity not in {"critical", "warning"}:
+            raise ConfigurationError("multi_window.apply_to_severity must be 'critical' or 'warning'")
         validate_object_map(multi, "series_overrides", "multi_window.series_overrides")
+        overrides = multi.get("series_overrides")
+        if isinstance(overrides, dict):
+            for sid, override in overrides.items():
+                if not isinstance(override, dict):
+                    raise ConfigurationError(f"multi_window.series_overrides.{sid} must be an object")
+                validate_number_fields(
+                    override,
+                    ("short_slots", "long_slots", "min_short_breaches", "min_long_breaches"),
+                    f"multi_window.series_overrides.{sid}",
+                    minimum=1,
+                    integer=True,
+                )
 
     # Remaining feature toggles and their nested objects.
     validate_bool_fields(cfg.get("feedback"), ("enabled", "require_note_for_fp", "resolve_on_fp_default"), "feedback")
