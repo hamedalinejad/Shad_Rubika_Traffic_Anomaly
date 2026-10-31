@@ -904,10 +904,7 @@ function App() {
   const isOpenCoreAlert = (alert: CoreAlert) =>
     String(alert.status || "").trim().toUpperCase() === "OPEN";
   const coreCriticalAlerts = coreAlerts.filter(
-    (a) => isOpenCoreAlert(a) && (
-      String(a.severity || "").toLowerCase() === "critical" ||
-      ["SPIKE_UP", "SPIKE_DOWN", "MISSING"].includes(String(a.direction || ""))
-    ),
+    (a) => isOpenCoreAlert(a) && String(a.severity || "").toLowerCase() === "critical",
   );
   const coreWarningAlerts = coreAlerts.filter(
     (a) => isOpenCoreAlert(a) && String(a.severity || "").toLowerCase() === "warning",
@@ -1716,7 +1713,7 @@ function App() {
                 <article className={"noc-kpi " + (coreCriticalAlerts.length > 0 ? "is-crit" : "is-ok")}>
                   <small>CORE CRITICAL</small>
                   <strong>{coreCriticalAlerts.length}</strong>
-                  <span>SPIKE / DROP / MISSING</span>
+                  <span>Open alerts with Critical severity</span>
                 </article>
                 <article className={"noc-kpi " + (coreSummary.critical > 0 ? "is-crit" : coreSummary.warning > 0 ? "is-warn" : "is-ok")}>
                   <small>SERIES HEALTH</small>
@@ -1783,16 +1780,12 @@ function App() {
                     {openCoreSorted.slice(0, 10).map((alert) => {
                       const evidenceRows = alertEvidenceRows(alert);
                       const detectorHits = alertDetectorHits(alert);
+                      const severity = String(alert.severity || "none").toLowerCase();
+                      const severityClass = severity === "critical" ? "is-crit" : "is-warn";
                       return (
                       <article
                         key={alert.id}
-                        className={
-                          "noc-alert-card " +
-                          (String(alert.severity).toLowerCase() === "critical" ||
-                          ["SPIKE_UP", "SPIKE_DOWN", "MISSING"].includes(String(alert.direction || ""))
-                            ? "is-crit"
-                            : "is-warn")
-                        }
+                        className={"noc-alert-card " + severityClass}
                       >
                         <div className="noc-alert-top">
                           <strong>{alert.title || alert.series_id}</strong>
