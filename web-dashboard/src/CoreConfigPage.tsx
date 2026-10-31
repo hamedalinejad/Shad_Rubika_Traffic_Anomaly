@@ -16,6 +16,22 @@ import "./CoreConfigPage.css";
 
 type JsonMap = Record<string, unknown>;
 
+function mergeJsonMaps(base: JsonMap, override: JsonMap): JsonMap {
+  const result: JsonMap = { ...base };
+  for (const [key, value] of Object.entries(override)) {
+    const previous = result[key];
+    if (
+      value && typeof value === "object" && !Array.isArray(value) &&
+      previous && typeof previous === "object" && !Array.isArray(previous)
+    ) {
+      result[key] = mergeJsonMaps(previous as JsonMap, value as JsonMap);
+    } else {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
 interface EffectiveSeriesConfig {
   enabled?: boolean;
   master_enabled?: boolean;
@@ -299,6 +315,25 @@ export default function CoreConfigPage() {
     return () => window.clearTimeout(request);
   }, [load]);
 
+  const refreshRuntimeStatus = useCallback(async () => {
+    try {
+      const status = await fetchJson<CoreConfigResponse>("/api/core/config");
+      if (status.ok === false) return;
+      setData((previous) => previous ? {
+        ...previous,
+        config_runtime: status.config_runtime,
+        effective_series: status.effective_series,
+      } : previous);
+    } catch {
+      // Retain the last known values; the next heartbeat poll retries.
+    }
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => void refreshRuntimeStatus(), 5000);
+    return () => window.clearInterval(timer);
+  }, [refreshRuntimeStatus]);
+
   const loadNotifyLog = useCallback(async (offset = notifyLogOffset) => {
     const params = new URLSearchParams({ limit: "30", offset: String(Math.max(0, offset)) });
     if (notifyLogEvent) params.set("event", notifyLogEvent);
@@ -366,8 +401,17 @@ export default function CoreConfigPage() {
   const updateDefaultPolicy = (field: string, value: unknown) => {
     setDefaultsDraft((prev) => {
       const policy = { ...((prev.alert_policy as JsonMap) || {}) };
-      if (value === null || value === undefined) delete policy[field];
-      else policy[field] = value;
+      const [parent, child] = field.split(".", 2);
+      if (child) {
+        const nested = { ...((policy[parent] as JsonMap) || {}) };
+        if (value === null || value === undefined) delete nested[child];
+        else nested[child] = value;
+        policy[parent] = nested;
+      } else if (value === null || value === undefined) {
+        delete policy[field];
+      } else {
+        policy[field] = value;
+      }
       return { ...prev, alert_policy: policy };
     });
   };
@@ -397,12 +441,69 @@ export default function CoreConfigPage() {
     setSeriesDraft((prev) => {
       const current = { ...(prev[sid] || {}) } as JsonMap;
       const policy = { ...((current.alert_policy as JsonMap) || {}) } as JsonMap;
-      if (value === null || value === undefined) delete policy[field];
-      else policy[field] = value;
+      const [parent, child] = field.split(".", 2);
+      if (child) {
+        const nested = { ...((policy[parent] as JsonMap) || {}) };
+        if (value === null || value === undefined) delete nested[child];
+        else nested[child] = value;
+        if (Object.keys(nested).length) policy[parent] = nested;
+        else delete policy[parent];
+      } else if (value === null || value === undefined) {
+        delete policy[field];
+      } else {
+        policy[field] = value;
+      }
       if (Object.keys(policy).length) current.alert_policy = policy;
       else delete current.alert_policy;
       current.enabled = bool(current.enabled, true);
       return { ...prev, [sid]: current };
+    });
+  };
+
+  const updateHardOverride = (sid: string, blockName: string, field: string, value: unknown) => {
+    setHardOverridesDraft((prev) => {
+      const row = { ...(prev[sid] || {}) };
+      const block = { ...((row[blockName] as JsonMap) || {}) };
+      if (value === null || value === undefined) delete block[field];
+      else block[field] = value;
+      if (Object.keys(block).length) row[blockName] = block;
+      else delete row[blockName];
+      if (Object.keys(row).length) return { ...prev, [sid]: row };
+      const next = { ...prev };
+      delete next[sid];
+      return next;
+    });
+  };
+
+  const updateDriftOverride = (sid: string, field: string, value: unknown) => {
+    setDriftOverridesDraft((prev) => {
+      const row = { ...(prev[sid] || {}) };
+      if (value === null || value === undefined) delete row[field];
+      else row[field] = value;
+      if (Object.keys(row).length) return { ...prev, [sid]: row };
+      const next = { ...prev };
+      delete next[sid];
+      return next;
+    });
+  };
+
+  const updateMultiWindowOverride = (sid: string, field: string, value: unknown) => {
+    setMwOverridesDraft((prev) => {
+      const row = { ...(prev[sid] || {}) };
+      if (value === null || value === undefined) delete row[field];
+      else row[field] = value;
+      if (Object.keys(row).length) return { ...prev, [sid]: row };
+      const next = { ...prev };
+      delete next[sid];
+      return next;
+    });
+  };
+
+  const clearOpsOverride = (sid: string) => {
+    setOverridesDraft((prev) => {
+      const next = { ...prev };
+      delete next[sid];
+      return next;
     });
   };
 
