@@ -1,100 +1,97 @@
-# Alert thresholds & exit from CRITICAL
+# Alert thresholds, confidence gates and resolution
+
+This document describes the current Core alert path. An official alert is persisted by Core and appears in Core Alerts; a chart-side estimate is not an independent alert.
+
+For the full decision model, configuration precedence and investigation evidence, see [ALERT_QUALITY_AND_CONFIG_PRECEDENCE.md](ALERT_QUALITY_AND_CONFIG_PRECEDENCE.md).
 
 ## Where to configure
 
-| Level | Path in `config/core.json` |
-|-------|----------------------------|
-| Global default | `ops_monitor.point_change` / `ops_monitor.missing_data` / `ops_monitor.flatline` |
-| **Per panel / series** | `ops_monitor.series_overrides.<SERIES_ID>` |
+| Engine | Global defaults | Per-series override |
+|---|---|---|
+| Operational SPIKE / MISSING / FLATLINE | ops_monitor.point_change / missing_data / flatline | ops_monitor.series_overrides.SERIES_ID |
+| Baseline detectors and policy | defaults, baseline_detect.defaults (legacy) | series.SERIES_ID (canonical), baseline_detect.series.SERIES_ID (legacy) |
+| HARD ZERO / CLIP | hard_rules.zero / clip | hard_rules.series_overrides.SERIES_ID |
+| DRIFT | drift | drift.series_overrides.SERIES_ID |
+| Critical confirmation windows | multi_window | multi_window.series_overrides.SERIES_ID |
 
-Example:
+Ops, HARD, DRIFT and Multi-window overrides merge field-by-field over the global rule. Baseline has a separate, explicit precedence: built-in → legacy global → canonical global → legacy per-series → canonical per-series. The last layer wins for a field it explicitly contains.
 
-```json
-"series_overrides": {
-  "SHAD_RUBIKA_TRAFFIC": {
-    "expected_lag_seconds": 360,
-    "point_change": {
-      "enabled": true,
-      "high_pct": 20.0,
-      "low_pct": -20.0,
-      "critical_pct": 30.0,
-      "warn_after_hits": 1,
-      "critical_after_hits": 2,
-      "resolve_after_ok_hits": 2
-    },
-    "missing_data": {
-      "enabled": true,
-      "warn_after_missed_slots": 2,
-      "critical_after_missed_slots": 3,
-      "expected_lag_seconds": 360,
-      "lag_slack_seconds": 120
-    }
-  }
-}
-```
+## Point-change / SPIKE_UP and SPIKE_DOWN
 
-Override keys **merge on top of** the global rule object. Only fields you set are replaced.
+The detector compares only adjacent accepted samples of the same series. A gap greater than:
 
----
+    interval_seconds × max_comparison_gap_slots
 
-## Point-change (SPIKE_UP / SPIKE_DOWN)
+breaks the comparison streak. Duplicate or out-of-order timestamps do not rewind the state.
 
-### Enter WARNING
-- Adjacent point vs previous changes by ≥ `high_pct` or ≤ `low_pct`
-- And consecutive hits in the **same direction** ≥ `warn_after_hits`
+For a non-zero previous value:
 
-### Enter / stay CRITICAL
-- Same-direction streak ≥ `critical_after_hits`, **or**
-- Absolute change ≥ `critical_pct` (immediate critical by magnitude)
+    percent_change = (current - previous) / abs(previous) × 100
 
-### Exit CRITICAL / WARNING (resolve) — standard path
-1. A new point arrives with change **inside** the band `(low_pct, high_pct)`.
-2. Counter `ok_streak` increments (only for comparable / adjacent points).
-3. When `ok_streak ≥ resolve_after_ok_hits` → alert for that direction is **RESOLVED**.
-4. State resets: `change_direction=null`, streaks=0.
+When the previous value is within zero_epsilon, percentage change is not mathematically meaningful, so the detector uses a separate zero-transition path.
 
-Default `resolve_after_ok_hits = 1` means “first normal point clears”.  
-For production noise control use **2** (two consecutive in-band points).
+### WARNING and CRITICAL are separate conditions
 
-### Other resolve reasons
-| Reason | Meaning |
-|--------|---------|
-| `back_within_threshold` | In-band recovery after enough OK hits |
-| `direction_reversed` | SPIKE_UP then SPIKE_DOWN (or reverse) closes the previous direction first |
-| `comparison_gap` | Gap too large for fair % compare; recovery still counted toward OK streak |
+- WARNING requires a change outside the high_pct / low_pct band and warn_after_hits consecutive hits in the same direction.
+- CRITICAL requires critical_after_hits consecutive same-direction hits, or an absolute change magnitude at/above critical_pct.
+- critical_pct is an immediate magnitude threshold; it is not another name for critical_after_hits. Validation requires it to be no lower than either warning magnitude threshold.
+- alert_zero_transition=true creates a SPIKE on a zero/non-zero transition. It is not immediate Critical by default. Set zero_transition_critical=true only when that transition is independently an outage-level event for that metric.
 
-Out-of-order or duplicate timestamps **never** resolve or open alerts.
+Current global safety defaults are +20% / -20% for warning, one hit for warning, two consecutive hits for Critical, 30% for immediate magnitude Critical, and two in-band samples for recovery. Zero-transition Critical is disabled by default. Existing explicit per-series overrides remain authoritative.
 
----
+The alert evidence records the actual Critical trigger: consecutive_hits, configured_magnitude_threshold, or configured_zero_transition_override. If none was met, the alert remains WARNING and the evidence says Critical was not triggered.
 
-## Missing data (MISSING)
+### Recovery
 
-### Effective age
-```
-effective_age = max(0, now - last_point_ts - expected_lag_seconds - lag_slack_seconds)
-missed_slots  = floor(effective_age / interval_seconds)
-```
+A comparable in-band point advances the OK streak. The alert resolves after resolve_after_ok_hits consecutive in-band observations. Direction reversal and comparison-gap recovery have explicit reason codes. A duplicate or stale point never resolves an alert.
 
-### Enter WARNING / CRITICAL
-- `missed_slots ≥ warn_after_missed_slots` → warning  
-- `missed_slots ≥ critical_after_missed_slots` → critical  
+## Missing data / MISSING
 
-### Exit CRITICAL / WARNING
-| Condition | Reason code |
-|-----------|-------------|
-| New accepted point for that series | `new_point_received` |
-| Silence check finds age back inside lag budget | `within_lag_budget` |
+The active source lag is resolved from ops_monitor.expected_lag_seconds globally or ops_monitor.series_overrides.SERIES_ID.expected_lag_seconds per series; when Core has no override, the monitored-series catalog uses the Collector schedule. missing_data.lag_slack_seconds is a separate extra allowance.
 
-There is no OK-streak for MISSING: the first valid fresh point clears it (industry standard for “link up”).
+The duplicate nested field missing_data.expected_lag_seconds is not the active source of lag and has been removed from the current config. Do not use it for new configuration.
 
----
+    effective_age = max(0, now - last_point_ts - expected_lag_seconds - lag_slack_seconds)
+    missed_slots  = floor(effective_age / interval_seconds)
 
-## Recommended profiles (already seeded)
+- WARNING: missed_slots >= warn_after_missed_slots
+- CRITICAL: missed_slots >= critical_after_missed_slots
 
-| Family | high/low | critical_pct | critical_after_hits | resolve_after_ok_hits |
-|--------|----------|--------------|---------------------|------------------------|
-| SHAD traffic / sessions | ±20% | 30% | 2 | 2 |
-| FG / FW / Edge sessions | ±30% | 40% | 2 | 2 |
-| ASR RX/TX | ±25% | 35% | 2 | 2 |
+For a series that has never delivered a point, never_seen_warn_after_seconds and never_seen_critical_after_seconds are measured from the time Core began monitoring it. The first newly accepted point resolves an open MISSING alert.
 
-Tune per `SERIES_ID` under `series_overrides` without code changes. Restart Core after editing `config/core.json`.
+## FLATLINE
+
+FLATLINE is disabled by default. When enabled, it requires exact equality with the previous value on adjacent source samples. warn_after_hits and critical_after_hits count consecutive unchanged intervals. Enable it only for metrics where a constant value is operationally abnormal; quiet counters or sessions can legitimately remain unchanged.
+
+## Baseline detection
+
+Baseline detection compares a value with the historical row for the same series, Saturday-first weekday and two-minute slot in Asia/Tehran. A slot must be READY. Missing, invalid or insufficient slots cannot create a Baseline anomaly; HARD and DRIFT also ignore explicitly non-READY slots.
+
+- L1 Percent: percentage deviation from the slot median; median zero is SKIP.
+- L2 Robust Z: median absolute deviation (MAD) scaled by mad_scale; unusable MAD is SKIP.
+- L3 Quantile: value outside the configured low_field / high_field (default P10/P90).
+- L4 IQR: optional Tukey fence, disabled by default in the current profiles.
+
+SKIP is not a NORMAL vote. At least min_methods_agree detectors must be evaluable. An anomaly requires same-direction detector consensus; HIGH and LOW votes are never added together. Balanced opposing directions become INCONCLUSIVE_MIXED and do not open an alert.
+
+Baseline WARNING needs warn_after_hits consecutive anomalous samples in the same direction. CRITICAL additionally requires policy-level critical eligibility and critical_after_hits consecutive samples. An INCONCLUSIVE or INSUFFICIENT sample breaks the anomalous streak but does not resolve an existing alert. Only sufficiently supported NORMAL observations advance resolve_after_ok_hits.
+
+## Multi-window Critical confirmation
+
+The current global Multi-window gate uses a 2-observation short window, a 6-observation long window, at least 2 breaches in the short window and at least 3 in the long window. Both windows must be full before confirmation.
+
+Every accepted finite source point contributes true or false for each configured direction. Normal samples therefore occupy real positions in the window; this is not a list of alert events only. For Baseline alerts, only policy results eligible for Critical count as breaches. For point-change, FLATLINE and DRIFT, active WARNING/CRITICAL signals count as breaches. MISSING uses elapsed-age and missed-slot thresholds. HARD ZERO/CLIP intentionally bypass Multi-window by design.
+
+## HARD and DRIFT
+
+HARD ZERO requires a READY slot, historical median at least min_median, and abs(value) <= max(abs_epsilon, relative_to_median × abs(median)). HARD CLIP requires a READY slot and value above the first usable historical ceiling (max, then P90, then median fallback) multiplied by max_multiplier. Their detail payload carries the observed value, reference, derived threshold, baseline status and sample count.
+
+DRIFT requires a READY slot and a sufficiently large median. It compares residual from the slot median against a robust scale. EWMA uses z_threshold; CUSUM uses cusum_h. If both are enabled, the alert identifies the exact triggering engine and its corresponding threshold. Warning/Critical use warn_after_hits / critical_after_hits, and Multi-window can withhold Critical. Shadow-mode signals are informational.
+
+## Runtime and deployment
+
+Dashboard saves use a revision check, validate the complete merged config, create a backup and atomically replace config/core.json. Operational, Baseline, HARD, DRIFT and Multi-window thresholds are hot-reloaded by Core on its next poll cycle. The Core Config page distinguishes disk-saved effective values from the configuration reported by the live Core runtime.
+
+Changes to construction-time resources require a Core restart: bus.sqlite_path, bus.table, stores.detections_sqlite and stores.alerts_sqlite. The Baseline time key is fixed to two-minute slots, Asia/Tehran and Saturday-first weekdays. These are enforced by validation because changing only the polling interval would desynchronize live samples from the trained Baseline key.
+
+The expandable Investigation evidence on each Core alert shows observed/previous values, applied thresholds, detector votes and skips, opposing votes, baseline statistics, streak requirements, the exact Critical trigger, short/long confirmation counts and the raw structured payload.
