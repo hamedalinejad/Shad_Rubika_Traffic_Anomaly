@@ -554,14 +554,17 @@ function alertEvidenceRows(alert: CoreAlert): Array<{ label: string; value: stri
   const d = alert.detail ?? {};
   const keys: Array<[string, string]> = [
     ["rule", "Rule family"], ["reason", "Trigger reason"], ["value", "Observed value"],
-    ["previous_value", "Previous value"], ["percent_change", "Change vs previous (%)"],
-    ["threshold_applied_pct", "Applied change threshold (%)"], ["critical_pct", "Immediate critical threshold (%)"],
-    ["over_threshold_pp", "Distance beyond threshold (pp)"], ["median", "Historical slot median"],
-    ["baseline_count", "Historical samples for this slot"], ["baseline_status", "Baseline slot status"],
-    ["missed_slots", "Missed source intervals"], ["raw_age_seconds", "Raw age (seconds)"],
-    ["effective_age_seconds", "Age after source-lag adjustment (seconds)"],
+    ["previous_value", "Previous value"], ["previous_timestamp_ms", "Previous observation timestamp"],
+    ["percent_change", "Change vs previous (%)"], ["threshold_applied_pct", "Applied change threshold (%)"],
+    ["threshold_high_pct", "Configured upper change threshold (%)"], ["threshold_low_pct", "Configured lower change threshold (%)"],
+    ["critical_pct", "Immediate critical threshold (%)"], ["over_threshold_pp", "Distance beyond threshold (pp)"],
+    ["gap_seconds", "Comparison gap (seconds)"], ["max_comparison_gap_seconds", "Maximum allowed comparison gap (seconds)"],
+    ["median", "Historical slot median"], ["baseline_count", "Historical samples for this slot"],
+    ["baseline_status", "Baseline slot status"], ["missed_slots", "Missed source intervals"],
+    ["raw_age_seconds", "Raw age (seconds)"], ["effective_age_seconds", "Age after source-lag adjustment (seconds)"],
     ["expected_lag_seconds", "Expected source lag (seconds)"], ["lag_slack_seconds", "Additional lag allowance (seconds)"],
     ["lag_budget_seconds", "Total silence budget (seconds)"], ["interval_seconds", "Expected sample interval (seconds)"],
+    ["warn_after_seconds", "Never-seen warning grace (seconds)"], ["critical_after_seconds", "Never-seen critical grace (seconds)"],
     ["streak", "Consecutive signal hits"], ["warn_after_hits", "Warning hit requirement"],
     ["critical_after_hits", "Critical hit requirement"], ["critical_trigger", "Why Critical fired"],
     ["immediate_critical", "Immediate Critical condition met"], ["magnitude_critical", "Magnitude trigger met"],
@@ -572,7 +575,9 @@ function alertEvidenceRows(alert: CoreAlert): Array<{ label: string; value: stri
     ["score", "Normalized detector score"], ["z_threshold", "EWMA Z threshold"], ["cusum_h", "CUSUM decision threshold"],
     ["residual", "Live-minus-median residual"], ["scale", "Robust normalization scale"], ["ewma", "EWMA residual state"],
     ["excess_pct", "Amount beyond hard ceiling (%)"], ["ceiling", "Hard ceiling"],
-    ["near_zero_threshold", "Near-zero limit"],
+    ["source_field", "Historical field used for ceiling"], ["max_multiplier", "Hard-clip multiplier"],
+    ["abs_epsilon", "Absolute near-zero epsilon"], ["relative_to_median", "Near-zero ratio of historical median"],
+    ["min_median", "Minimum median required for HARD ZERO"], ["near_zero_threshold", "Near-zero limit"],
   ];
   const rows = keys
     .filter(([key]) => d[key] !== undefined && d[key] !== null)
