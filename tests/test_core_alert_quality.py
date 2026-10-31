@@ -687,7 +687,7 @@ def test_multi_window_restore_preserves_per_series_long_window_larger_than_globa
     original = MultiWindowGate(config)
     for index, breached in enumerate((True, False, True, False, True), start=1):
         timestamp = index * 120_000
-        original.begin_observation("S", timestamp)
+        original.begin_baseline_observation("S", timestamp)
         if breached:
             original.record("S", "HIGH", True, timestamp_ms=timestamp)
 
@@ -1089,7 +1089,7 @@ def test_inconclusive_baseline_does_not_fill_multi_window_as_normal(tmp_path, mo
         multi_window=gate,
     )
 
-    assert result["label"] == "INSUFFICIENT"
+    assert result["label"] == "INCONCLUSIVE_HIGH"
     assert gate.export_state()["history"].get("SERIES_A|HIGH") is None
     assert gate.export_state()["history"].get("SERIES_A|LOW") is None
     assert gate.export_state()["history"].get("SERIES_A|MIXED") is None
@@ -1135,3 +1135,69 @@ def test_normal_baseline_observation_fills_every_direction_window_as_false(tmp_p
     assert history["SERIES_A|HIGH"] == [False]
     assert history["SERIES_A|LOW"] == [False]
     assert history["SERIES_A|MIXED"] == [False]
+
+
+def test_drift_multi_window_uses_only_valid_ready_baseline_observations():
+    from core.rules.drift import DriftEngine
+    from core.rules.multi_window import MultiWindowGate
+
+    class Baseline:
+        def __init__(self):
+            self.status = "INSUFFICIENT"
+
+        def lookup(self, *_args, **_kwargs):
+            return {"status": self.status, "median": 100.0, "mad": 1.0, "count": 2}
+
+    baseline = Baseline()
+    engine = DriftEngine(
+        {
+            "drift": {
+                "enabled": True, "method": "ewma", "alpha": 1.0,
+                "z_threshold": 2.0, "warn_after_hits": 1, "min_median": 1.0,
+            }
+        },
+        baseline=baseline,
+    )
+    gate = MultiWindowGate({
+        "multi_window": {
+            "enabled": True, "short_slots": 1, "long_slots": 2,
+            "min_short_breaches": 1, "min_long_breaches": 1,
+        }
+    })
+    timestamp = 1_800_000_000_000
+    actions = engine.evaluate_point(
+        series_id="S", value=120.0, weekday_index=0, slot_index=0,
+        timestamp_ms=timestamp,
+    )
+    assert actions == []
+    assert engine.window_observation_valid("S") is False
+    assert gate.export_state()["history"].get("S|DRIFT_UP") is None
+
+    baseline.status = "READY"
+    timestamp += 120_000
+    actions = engine.evaluate_point(
+        series_id="S", value=120.0, weekday_index=0, slot_index=1,
+        timestamp_ms=timestamp,
+    )
+    assert engine.window_observation_valid("S") is True
+    gate.record("S", "DRIFT_UP", False, timestamp_ms=timestamp)
+    for direction in engine.window_signals("S"):
+        gate.record("S", direction, True, timestamp_ms=timestamp)
+    assert gate.export_state()["history"]["S|DRIFT_UP"] == [True]
+
+
+def test_multi_window_absolute_hard_guards_are_explicitly_bypassed():
+    from core.rules.multi_window import MultiWindowGate
+
+    gate = MultiWindowGate({
+        "multi_window": {
+            "enabled": True, "short_slots": 1, "long_slots": 1,
+            "min_short_breaches": 1, "min_long_breaches": 1,
+        }
+    })
+    for direction in ("HARD_ZERO", "HARD_CLIP"):
+        severity, meta = gate.adjust_severity("S", direction, "critical", timestamp_ms=1000)
+        assert severity == "critical"
+        assert meta["applies"] is False
+        assert meta["bypass_reason"] == "absolute_guard_bypasses_multi_window"
+        assert f"S|{direction}" not in gate.export_state()["history"]
