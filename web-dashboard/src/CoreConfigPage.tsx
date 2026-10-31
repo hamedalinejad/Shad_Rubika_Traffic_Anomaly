@@ -470,6 +470,31 @@ export default function CoreConfigPage() {
       .sort();
   }, [seriesDraft, overridesDraft, legacySeriesDraft, data?.baseline?.panel_map, data?.effective_series, filter]);
 
+  const seriesOverview = useMemo(() => {
+    let configured = 0;
+    let enabled = 0;
+    let custom = 0;
+    let corePending = 0;
+    for (const sid of seriesIds) {
+      const effective = data?.effective_series?.[sid];
+      if (effective?.configured) configured += 1;
+      if (effective?.enabled) enabled += 1;
+      const maps = [
+        seriesDraft[sid], legacySeriesDraft[sid], overridesDraft[sid],
+        hardOverridesDraft[sid], driftOverridesDraft[sid], mwOverridesDraft[sid],
+      ];
+      if (maps.some((value) => value && Object.keys(value).length > 0)) custom += 1;
+      const confirmed = effective?.runtime_state === "synced"
+        && effective?.matches_core === true
+        && effective?.engines_match_core === true;
+      if (effective?.configured && !confirmed) corePending += 1;
+    }
+    return { total: seriesIds.length, configured, enabled, custom, corePending };
+  }, [
+    seriesIds, data?.effective_series, seriesDraft, legacySeriesDraft,
+    overridesDraft, hardOverridesDraft, driftOverridesDraft, mwOverridesDraft,
+  ]);
+
   const updateOpsOverride = (sid: string, section: string, field: string, value: unknown) => {
     setOverridesDraft((prev) => {
       const row = { ...(prev[sid] || {}) };
@@ -1184,6 +1209,13 @@ export default function CoreConfigPage() {
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
             />
+          </div>
+
+          <div className="cc-series-overview" aria-label="Series configuration summary">
+            <div className="cc-series-stat"><strong>{seriesOverview.total}</strong><span>Monitored series</span></div>
+            <div className="cc-series-stat"><strong>{seriesOverview.enabled}/{seriesOverview.configured}</strong><span>Baseline active / configured</span></div>
+            <div className="cc-series-stat"><strong>{seriesOverview.custom}</strong><span>Series with explicit overrides</span></div>
+            <div className="cc-series-stat"><strong>{seriesOverview.corePending}</strong><span>Awaiting Core confirmation</span></div>
           </div>
 
           <div className="cc-precedence-guide">
