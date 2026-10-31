@@ -272,15 +272,17 @@ class OpsMonitor:
                 else None
             )
             magnitude = abs(pct) if pct is not None else None
-            immediate_critical = (
-                (zero_transition and bool(change_cfg.get("zero_transition_critical", True)))
-                or (
-                    critical_pct is not None
-                    and magnitude is not None
-                    and magnitude >= critical_pct
-                )
+            zero_transition_critical = bool(change_cfg.get("zero_transition_critical", False))
+            magnitude_critical = (
+                critical_pct is not None
+                and magnitude is not None
+                and magnitude >= critical_pct
             )
-            if st.change_streak >= critical_hits or immediate_critical:
+            immediate_critical = (
+                (zero_transition and zero_transition_critical) or magnitude_critical
+            )
+            streak_critical = st.change_streak >= critical_hits
+            if streak_critical or immediate_critical:
                 severity = "critical"
             elif st.change_streak >= warn_hits:
                 severity = "warning"
@@ -316,9 +318,32 @@ class OpsMonitor:
                         f"({float(previous_value):,.0f} → {current:,.0f}); "
                         f"{thr_text}; {over_text}"
                     )
+                if streak_critical:
+                    critical_trigger = "consecutive_hits"
+                elif zero_transition and zero_transition_critical:
+                    critical_trigger = "configured_zero_transition_override"
+                elif magnitude_critical:
+                    critical_trigger = "configured_magnitude_threshold"
+                else:
+                    critical_trigger = None
+                severity_explanation = (
+                    f"Warning requires {warn_hits} consecutive anomalous source point(s). "
+                    f"Critical requires {critical_hits} consecutive anomalous point(s), "
+                    f"or an absolute percentage change of at least {critical_pct:g}%"
+                    if critical_pct is not None
+                    else f"Warning requires {warn_hits} consecutive anomalous source point(s); "
+                         f"Critical requires {critical_hits} consecutive anomalous point(s)"
+                )
+                if zero_transition_critical:
+                    severity_explanation += "; zero↔non-zero transitions are configured as immediate Critical."
                 title = (
                     f"{label}{axis}: {direction.replace('_', ' ')} — {why} "
-                    f"[hits {st.change_streak}/{critical_hits}, severity={severity}]"
+                    f"[hits {st.change_streak}/{critical_hits}, severity={severity}; "
+                    f"critical trigger={critical_trigger or 'not met'}]"
+                )
+                full_explanation = (
+                    f"{why}. {severity_explanation}. "
+                    f"Critical trigger: {critical_trigger or 'not met'}."
                 )
                 actions.append({
                     "action": "open",
@@ -329,7 +354,7 @@ class OpsMonitor:
                     "detail": {
                         "rule": "point_change",
                         "reason": "zero_transition" if zero_transition else "consecutive_point_change",
-                        "explanation": why,
+                        "explanation": full_explanation,
                         "percent_change": round(pct, 3) if pct is not None else None,
                         "threshold_high_pct": current_high,
                         "threshold_low_pct": current_low,
@@ -343,6 +368,11 @@ class OpsMonitor:
                             )
                         ),
                         "critical_pct": critical_pct,
+                        "magnitude_critical": magnitude_critical,
+                        "zero_transition_critical": zero_transition_critical,
+                        "immediate_critical": immediate_critical,
+                        "streak_critical": streak_critical,
+                        "critical_trigger": critical_trigger,
                         "delta": round(current - float(previous_value), 6) if previous_value is not None else None,
                         "previous_value": float(previous_value) if previous_value is not None else None,
                         "value": current,
