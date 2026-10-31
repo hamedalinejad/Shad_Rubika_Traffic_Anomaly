@@ -144,6 +144,9 @@ def process_point(
             "series_id": series_id,
             "features": feat,
         }
+        state_after = dict(state)
+        state_after["last_timestamp_ms"] = ts
+        detail["baseline_state_after"] = state_after
         _save_detection(detections,
             {
                 "bus_id": point.get("id"),
@@ -159,13 +162,26 @@ def process_point(
                 "detail": detail,
             }
         )
-        state["last_timestamp_ms"] = ts
-        return {"label": "NO_BASELINE", "alert": None, "bl_state": state, **feat}
+        state.clear()
+        state.update(state_after)
+        return {"label": "NO_BASELINE", "severity": "none", "alert": None, "bl_state": state, **feat}
 
     # BaselineStore always normalizes status. Treat missing status from a
     # legacy/custom source as insufficient rather than implicitly READY.
     status_bl = str(ref.get("status") or "INSUFFICIENT").strip().upper()
     if status_bl != "READY":
+        detail = {
+            "baseline": {
+                "status": status_bl,
+                "count": ref.get("count"),
+                "min_samples_ready": MIN_BASELINE_READY_SAMPLES,
+                "status_inferred": bool(ref.get("status_inferred", False)),
+                "status_downgrade_reason": ref.get("status_downgrade_reason"),
+            },
+        }
+        state_after = dict(state)
+        state_after["last_timestamp_ms"] = ts
+        detail["baseline_state_after"] = state_after
         _save_detection(
             detections,
             {
@@ -179,11 +195,12 @@ def process_point(
                 "severity": "none",
                 "agree": 0,
                 "baseline_status": status_bl,
-                "detail": {"baseline": {"status": status_bl, "count": ref.get("count"), "min_samples_ready": MIN_BASELINE_READY_SAMPLES, "status_inferred": bool(ref.get("status_inferred", False)), "status_downgrade_reason": ref.get("status_downgrade_reason")}},
+                "detail": detail,
             },
         )
-        state["last_timestamp_ms"] = ts
-        return {"label": "BASELINE_INSUFFICIENT", "alert": None, "bl_state": state, **feat}
+        state.clear()
+        state.update(state_after)
+        return {"label": "BASELINE_INSUFFICIENT", "severity": "none", "alert": None, "bl_state": state, **feat}
 
     hits = run_detectors(value, ref, series_cfg.get("detectors") or {}, get_registry())
     decision = evaluate_policy(hits, series_cfg.get("alert_policy") or {})
