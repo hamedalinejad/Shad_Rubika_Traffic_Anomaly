@@ -45,7 +45,7 @@ bin\python\python.exe run_dashboard.py --port 8766
 | `config/core.json` | thresholdهای Ops/Baseline، سری‌ها، webhook، maintenance |
 | `config/grafana_auth.json` (یا مسیر تعریف‌شده) | یوزر/پسورد Grafana — در Git نگذارید |
 
-تغییر `core.json` معمولاً با **hot-reload** اعمال می‌شود؛ لازم نیست کل سرور را برای هر threshold ریست کنید.
+تغییر آستانه‌ها و تنظیمات Ops/Baseline/HARD/DRIFT/Multi-window با **hot-reload** در poll بعدی Core اعمال می‌شود. تغییر مسیر SQLiteها یا جدول فعال Bus به Restart خود Core نیاز دارد؛ صفحهٔ Configuration این تفاوت و مسیرهای نیازمند Restart را نشان می‌دهد.
 
 جزئیات threshold و resolve: [docs/ALERT_THRESHOLDS_AND_RESOLUTION.md](docs/ALERT_THRESHOLDS_AND_RESOLUTION.md)  
 منطق کامل تشخیص، تقدم کانفیگ و شواهد هر آلارم: [docs/ALERT_QUALITY_AND_CONFIG_PRECEDENCE.md](docs/ALERT_QUALITY_AND_CONFIG_PRECEDENCE.md)  
