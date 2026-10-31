@@ -262,6 +262,19 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
 
     validate_number_fields(cfg.get("bus"), ("batch_size",), "bus", minimum=1, integer=True)
     validate_number_fields(cfg.get("time"), ("slot_minutes",), "time", minimum=1, integer=True)
+    time_cfg = cfg.get("time") if isinstance(cfg.get("time"), dict) else {}
+    if time_cfg.get("slot_minutes") is not None and int(time_cfg["slot_minutes"]) != 2:
+        raise ConfigurationError(
+            "time.slot_minutes is fixed at 2 for the current two-minute Baseline feature grid"
+        )
+    if time_cfg.get("timezone") is not None and str(time_cfg["timezone"]) != "Asia/Tehran":
+        raise ConfigurationError(
+            "time.timezone is fixed at 'Asia/Tehran' by core.features for the current Baseline grid"
+        )
+    if time_cfg.get("weekday_start") is not None and str(time_cfg["weekday_start"]).strip().lower() != "saturday":
+        raise ConfigurationError(
+            "time.weekday_start is fixed at 'saturday' by core.features for the current Baseline grid"
+        )
     validate_number_fields(cfg.get("worker"), ("poll_seconds", "batch_size", "max_processing_attempts"), "worker", minimum=1)
     validate_number_fields(cfg.get("worker"), ("batch_size", "max_processing_attempts"), "worker", minimum=1, integer=True)
     validate_bool_fields(cfg.get("baseline"), ("auto_discover",), "baseline")
