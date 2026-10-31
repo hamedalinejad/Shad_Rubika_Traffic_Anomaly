@@ -9,7 +9,7 @@ The project should not proceed directly to a broad code rewrite. First freeze th
 ## 2. Findings register
 
 ### F-001 — Dashboard independently computes anomaly decisions
-<badge> P0 · confirmed </badge>
+**P0 · confirmed**
 
 **Evidence**
 - `web-dashboard/dashboard_api/shad_rubika.py:26` defines `_live_detection`.
@@ -25,7 +25,7 @@ The project should not proceed directly to a broad code rewrite. First freeze th
 Core is the sole evaluation authority. Dashboard must render Core Evaluation Records and may not calculate anomaly labels.
 
 ### F-002 — Time Grid has three incompatible interpretations
-<badge> P0 · confirmed </badge>
+**P0 · confirmed**
 
 **Evidence**
 - `config/collector.json`: 120-second slot, phase_sec=70; main series phase_minute_mod=1.
@@ -42,7 +42,7 @@ A timestamp can be snapped to a different sample time while all downstream syste
 Define one explicit TimeGrid contract: timezone, epoch/wall-clock anchor, interval, phase, allowed snap tolerance, slot-index formula, weekday convention, and behavior for off-grid points. Verify with raw source timestamps before changing code.
 
 ### F-003 — Dashboard Baseline source differs from Core BaselineStore
-<badge> P0 · confirmed </badge>
+**P0 · confirmed**
 
 **Evidence**
 - Core loads per-panel Baseline through `core.baseline_store.BaselineStore`, using root + panel_map + discovery + legacy paths.
@@ -57,7 +57,7 @@ Dashboard and Core may read different versions, different formats or no Baseline
 One versioned Baseline Store and one metadata contract; Dashboard reads Core's published metadata/results only.
 
 ### F-004 — Readiness threshold is an import-time global
-<badge> P0 · confirmed </badge>
+**P0 · confirmed**
 
 **Evidence**
 - `src/config.py` reads `baseline.json` into module constants.
@@ -72,7 +72,7 @@ A config change may be active in the Builder but stale in a running Core or Dash
 Persist effective readiness policy in the Baseline version Manifest; Core evaluates using the policy attached to the exact active Baseline version.
 
 ### F-005 — Baseline Creator may lower minimum samples but artifact contract does not prove effective value
-<badge> P0/P1 · requires code-path completion </badge>
+**P0/P1 · requires code-path completion**
 
 **Evidence**
 - `config/baseline_creator.json` explicitly says minimum samples may be lowered for short history.
@@ -87,7 +87,7 @@ A Builder may publish a READY row using a different minimum than the Core uses t
 Persist effective `min_samples_ready`, window, timezone, Grid, input coverage, builder version, build timestamp, schema version and checksums in a Baseline Manifest.
 
 ### F-006 — TrafficPoint provenance is lost at Bus persistence boundary
-<badge>P1 · confirmed</badge>
+**P1 · confirmed**
 
 **Evidence**
 `TrafficPoint` includes `original_timestamp_ms` and `snapped`; PointBus table and SQL persist only timestamp, value, source and collected_at_utc.
@@ -99,7 +99,7 @@ After ingestion, Core cannot audit how much a point moved during normalization o
 Define a versioned RawPoint contract and persist original timestamp, normalized timestamp, snap offset/flag, source/query identity and collection timestamp. Do not silently coerce or convert units.
 
 ### F-007 — Bus DB path is duplicated across Collector and Core
-<badge>P1 · confirmed duplication; currently aligned</badge>
+**P1 · confirmed duplication; currently aligned**
 
 **Evidence**
 `config/collector.json:bus.sqlite_path` and `config/core.json:bus.sqlite_path` both currently equal `data/bus/points.sqlite`.
@@ -111,7 +111,7 @@ The present snapshot is aligned, but the two process configs can diverge and cre
 One canonical Bus storage setting, consumed by both processes. Add startup diagnostics that report the resolved absolute path and table mapping.
 
 ### F-008 — Series registry is duplicated
-<badge>P1 · confirmed duplication; current values aligned</badge>
+**P1 · confirmed duplication; current values aligned**
 
 **Evidence**
 40 Collector series definitions (28 enabled), 28 History panel files/catalog rows, 28 Core series, 28 Baseline mappings. All active IDs match in this snapshot.
@@ -123,7 +123,7 @@ Adding/renaming a series requires coordinated edits to multiple files and query 
 One canonical Series Registry. Other components derive or validate their view from it. Keep query definition separate from series identity metadata.
 
 ### F-009 — Baseline value_policy is not honored by the inspected statistics path
-<badge>P1 · confirmed in inspected calculation</badge>
+**P1 · confirmed in inspected calculation**
 
 **Evidence**
 `src.config` loads `ROUND_STATS_TO_INT` and `PERCENTILE_METHOD`; `src.baseline._group_stats` rounds values and calls `np.percentile(..., method="linear")` directly.
@@ -135,7 +135,7 @@ Changing the config can appear successful while having no effect on generated st
 Either wire the options into calculation and test each supported value, or remove the ineffective options from config/UI. Never leave decorative settings.
 
 ### F-010 — Historical storage contract differs between producer and Dashboard reader
-<badge>P1 · confirmed </badge>
+**P1 · confirmed**
 
 **Evidence**
 Automatic Creator creates per-panel raw/historical/baseline folders through PanelContext. Dashboard historical helper searches flat root-level filenames.
@@ -147,7 +147,7 @@ Dashboard may show no historical reference or an older root-level file even when
 One HistoricalStore API keyed by series_id; no filesystem path discovery duplicated in UI services.
 
 ### F-011 — Launcher points at Baseline Creator, not Core
-<badge>P1 · confirmed</badge>
+**P1 · confirmed**
 
 **Evidence**
 `scripts/run_core.bat` ends with `"%PY%" main.py`. Root `main.py` identifies itself as Baseline Creator and shows the baseline workflow menu. Actual Core entrypoint is `run_core.py`.
@@ -159,7 +159,7 @@ An operator following the script name can start the wrong application instead of
 Correct launcher mapping during a dedicated implementation change and add a smoke test asserting the intended entrypoint. Do not change it in Phase 0.
 
 ### F-012 — Table-name validation differs between Collector and Core
-<badge>P2 · confirmed</badge>
+**P2 · confirmed**
 
 **Evidence**
 Collector PointBus regex requires an initial letter/underscore; Core catalog regex accepts any alphanumeric/underscore first character.
@@ -171,7 +171,7 @@ A table name can pass Core-side validation but fail when Collector constructs th
 One shared identifier validator and one contract test.
 
 ### F-013 — Dynamic globals-based Dashboard service injection
-<badge>P2 · confirmed</badge>
+**P2 · confirmed**
 
 **Evidence**
 `dashboard_api.shad_rubika.read_shad_rubika_dashboard` and historical helpers update module globals from a service namespace; `server.py` provides compatibility wrappers.
@@ -183,7 +183,7 @@ Hidden dependencies, cross-request/module state leakage risk, harder tests and u
 Explicit typed service context passed to functions. Refactor after behavior tests exist.
 
 ### F-014 — CI is failing on the audited main commit; root cause unresolved
-<badge>P0 · unresolved</badge>
+**P0 · unresolved**
 
 **Evidence**
 - Python tests run 41224232247: failure on commit `bc1bfb6...`.
