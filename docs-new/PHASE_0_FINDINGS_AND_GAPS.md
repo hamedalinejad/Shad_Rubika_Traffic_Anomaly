@@ -72,7 +72,7 @@ A config change may be active in the Builder but stale in a running Core or Dash
 Persist effective readiness policy in the Baseline version Manifest; Core evaluates using the policy attached to the exact active Baseline version.
 
 ### F-005 — Baseline Creator may lower minimum samples but artifact contract does not prove effective value
-**P0/P1 · requires code-path completion**
+**P0 · confirmed**
 
 **Evidence**
 - `config/baseline_creator.json` explicitly says minimum samples may be lowered for short history.
@@ -197,6 +197,138 @@ The repository has no verified green CI baseline for the current snapshot. A lat
 **Required direction**
 Before Phase 2, retrieve logs through GitHub Actions UI or rerun both workflows in an authorized environment and record exact failing step/error. Do not disable workflows or weaken tests to obtain green status.
 
+### F-015 — Broad Baseline exceptions can be acknowledged without a Baseline result
+**P0 · confirmed behavior; intended policy needs decision**
+
+**Evidence**
+- `core/worker.py` re-raises `BaselinePersistenceError` and `BaselineDecisionError`.
+- Other exceptions from `process_point` are caught, counted as `baseline_errors`, and processing continues to state checkpoint and Bus acknowledgement.
+- The same Worker catches HARD and DRIFT exceptions separately and continues.
+
+**Impact**
+A programming/schema/runtime error in a required Baseline rule can result in the point being acknowledged even though that rule did not produce a durable terminal result. This is different from an explicit SKIPPED result and can create silent false negatives.
+
+**Required direction**
+Define rule criticality and typed outcomes. A required rule ERROR must retry or be durably quarantined; optional/disabled rules must emit SKIPPED with reason. Never infer successful evaluation from the absence of an uncaught exception.
+
+### F-016 — Adaptive Builder readiness conflicts with Core's fixed readiness threshold
+**P0 · confirmed**
+
+**Evidence**
+- `src/baseline_creator.py` lowers `builder.min_samples` when no READY slots exist; the adaptive value can be 1 or 2.
+- It records `min_samples_used` in its report.
+- `core/baseline_store.py` independently applies module-level `MIN_BASELINE_READY_SAMPLES`, normally 7, and downgrades READY rows below that count.
+- Core does not load the per-build `min_samples_used` from an immutable manifest.
+
+**Impact**
+The Creator can report successful READY rows that Core downgrades to INSUFFICIENT. The generated Baseline may appear healthy in the Builder report while being unusable for live detection.
+
+**Required direction**
+Do not silently lower the sample requirement. Either retain a single conservative minimum or publish a versioned Baseline Manifest and make Core validate against the exact effective policy attached to that version. The policy must be visible in Dashboard.
+
+### F-017 — Baseline CSV and Parquet are not published as one atomic version
+**P0 · confirmed**
+
+**Evidence**
+- `src.baseline.BaselineBuilder.save` writes temporary siblings then replaces CSV, Parquet and report sequentially.
+- Core BaselineStore prefers Parquet.
+- SHAD Dashboard independently reads CSV.
+
+**Impact**
+A crash between replacements can leave Core and Dashboard reading different generations. This is an additional concrete cause of decision disagreement beyond the duplicated detection code.
+
+**Required direction**
+Write immutable version directories, validate every artifact and checksum, then atomically switch a single active-version pointer. All readers must resolve the same version.
+
+### F-018 — Dashboard series lookup can fall back to unrelated table rows
+**P1 · confirmed**
+
+**Evidence**
+`_fetch_shad_point_rows` tries exact series ID, then LIKE, then selects the newest rows from the entire table (`table_latest`). The response builder labels prepared records with the SHAD series ID when row series_id is empty.
+
+**Impact**
+If the table is shared and the target series is missing, another series can be displayed as SHAD traffic. This is a data-integrity defect, not just a display issue.
+
+**Required direction**
+Remove table-wide fallback. A series-specific endpoint must return explicit missing-series/no-data state when no exact or explicitly configured alias matches.
+
+### F-019 — Dashboard replaces invalid traffic values with zero
+**P1 · confirmed**
+
+**Evidence**
+In `_read_shad_rubika_dashboard_impl`, failed numeric conversion assigns `0.0` before building the point response.
+
+**Impact**
+Malformed data becomes a plausible zero-traffic observation and may appear as a low anomaly or valid baseline comparison.
+
+**Required direction**
+Preserve invalidity, expose a data-quality status and exclude invalid values from rule evaluation. Never coerce unknown to zero.
+
+### F-020 — Dashboard detector mirror omits Core semantics
+**P0 · confirmed**
+
+**Evidence**
+- Core registry includes L1–L4; Dashboard mirror calculates only L1–L3.
+- Core policy handles same-direction consensus, all-agree behavior, SKIP denominator, opposing votes and critical eligibility.
+- Dashboard mirror counts flagged detectors and applies a simplified threshold; it does not execute Core's stateful consecutive-hit/recovery/multi-window gates.
+
+**Impact**
+Even with identical CSV data and numeric thresholds, Dashboard labels cannot be assumed equal to Core results. Existing dashboard unit tests prove the mirror's own behavior, not parity with the Core pipeline.
+
+**Required direction**
+Delete dashboard-side detection. Display Core evaluation/alert records only.
+
+### F-021 — Time normalization snaps beyond its configured warning tolerance
+**P1 · confirmed code behavior; threshold intent needs approval**
+
+**Evidence**
+`collector.time_normalize.normalize_timestamp_ms` accepts `max_snap_sec` but does not branch on it; it always returns the nearest candidate. Caller logs a warning when offset reaches `snap_event_min_offset_sec`, but still publishes the snapped point.
+
+**Impact**
+A point far from the intended grid can be shifted into another slot/time and become an idempotency key, changing freshness and Baseline matching.
+
+**Required direction**
+Define explicit off-grid policy: reject/quarantine, retain unsnapped, or accept with quality flag. The maximum snap tolerance must be enforced, not merely documented.
+
+### F-022 — First-write-wins can freeze revised Grafana samples
+**P1 · confirmed behavior; source revision policy unknown**
+
+**Evidence**
+PointBus unique key is `(series_id, timestamp_ms)`; duplicate timestamp with a different value leaves the first value authoritative and reports a conflict.
+
+**Impact**
+If Grafana legitimately revises a recent sample after first collection, Core continues using the stale first value. Conversely, replacing it silently could invalidate already-evaluated decisions.
+
+**Required direction**
+Confirm source correction behavior. Choose an explicit immutable-sample or revisioned-sample contract. If revisions are supported, preserve revision history and re-evaluation semantics; never overwrite silently.
+
+### F-023 — Core completion is split across multiple SQLite stores
+**P1 · confirmed architecture**
+
+**Evidence**
+Bus queue, DetectionStore and AlertStore use separate SQLite files. The worker persists state/detections/alerts and acknowledges Bus rows in later transactions. A process crash can occur between these commits.
+
+**Impact**
+The implementation relies on idempotency markers and recovery logic rather than one atomic commit. This is complex and must be carried forward deliberately or simplified.
+
+**Required direction**
+For the target minimal engine, use a durable evaluation ledger with unique `(point_id, rule_id, rule_version)` and commit the evaluation plus rule-state/alert transition in one database transaction where possible. Bus acknowledgement follows durable completion.
+
+### F-024 — CI runs on documentation-only commits and remains red
+**P1 · confirmed trigger; failure root cause unresolved**
+
+**Evidence**
+- Python workflow triggers on push to every branch and has no path filter.
+- Dashboard workflow triggers on every push to main and has no path filter.
+- Latest run IDs on `bdfb770...`: Python 41245400716 and Dashboard 41245400690; both failed.
+- Job logs returned GitHub BlobNotFound/404; step-level failure details remain unavailable.
+
+**Impact**
+Documentation changes trigger expensive build/test jobs, while a green baseline is still unavailable. This does not itself explain the failures.
+
+**Required direction**
+After retrieving exact failure logs, consider path filters for docs-only changes without weakening required checks for code/config changes. Preserve a full CI run before implementation.
+
 ## 3. Additional product-scope observations
 
 The current Core config and UI expose feedback, replay, regression, profiles, shadow decisions, webhook notifications, retention maintenance, taxonomy, drift, multi-window and other operational features. These are real code paths, not merely unused documentation.
@@ -228,6 +360,7 @@ No ML, prediction, feedback/TP/FP, ACK, ticketing, replay, shadow, regression or
 - [x] Config and storage paths mapped.
 - [x] Known time-contract conflict documented.
 - [ ] All remaining critical modules reviewed line-by-line.
+- [x] Deep review of queue acknowledgement, retry/quarantine, Baseline publication, readiness and Dashboard parity completed (see PHASE_0_DEEP_TECHNICAL_REVIEW.md).
 - [ ] CI failures root-caused.
 - [ ] Raw Grafana timestamps inspected from an authorized live/source export.
 - [ ] Production SQLite and Baseline artifact layout inspected read-only.
