@@ -195,9 +195,9 @@ def process_point(
         det_cfg = series_cfg.get("detectors") or {}
         l1 = det_cfg.get("l1_pct") or {}
         l2 = det_cfg.get("l2_robust_z") or {}
-        high_pct = l1.get("high_pct")
-        low_pct = l1.get("low_pct")
-        z_thr = l2.get("z_threshold")
+        high_pct = l1.get("high_pct") if l1.get("enabled", True) else None
+        low_pct = l1.get("low_pct") if l1.get("enabled", True) else None
+        z_thr = l2.get("z_threshold") if l2.get("enabled", True) else None
 
         state["ok_streak"] = 0
         prev_dir = state.get("direction")
