@@ -106,7 +106,7 @@ class CoreWorker:
     def _write_baseline_runtime_status(self, phase: str) -> None:
         """Atomically publish the baseline rows currently indexed in memory."""
         try:
-            diagnostics = self.baseline.diagnostics()
+            diagnostics = self.baseline.runtime_status()
             series = diagnostics.get("series") or {}
             payload = {
                 "schema_version": 1,
@@ -137,7 +137,7 @@ class CoreWorker:
             temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
             with temporary.open("w", encoding="utf-8") as handle:
                 json.dump(payload, handle, ensure_ascii=False, separators=(",", ":"))
-                handle.write("\\n")
+                handle.write("\n")
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(temporary, path)
@@ -262,6 +262,9 @@ class CoreWorker:
 
         # Reload baseline index (panel_map / new files)
         bl = self.cfg.get("baseline") or {}
+        self._baseline_runtime_status_path = resolve_path(str(
+            bl.get("runtime_status_path") or "data/reports/core/baseline_runtime_status.json"
+        ))
         panel_map = bl.get("panel_map") if isinstance(bl.get("panel_map"), dict) else {}
         self.baseline = BaselineStore(
             bl.get("path"),

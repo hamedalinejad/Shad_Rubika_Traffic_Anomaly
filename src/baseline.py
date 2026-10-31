@@ -394,7 +394,7 @@ class BaselineBuilder:
             self.baseline.to_csv(csv_tmp, index=False)
             with report_tmp.open("w", encoding="utf-8") as handle:
                 json.dump(self.meta, handle, ensure_ascii=False, indent=2)
-                handle.write("\\n")
+                handle.write("\n")
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(csv_tmp, csv_path)

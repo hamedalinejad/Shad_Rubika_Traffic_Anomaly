@@ -12,6 +12,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+import sys
 
 
 _BASELINE_INSPECTION_CACHE: dict[str, Any] = {"key": None, "diagnostics": {}}
@@ -118,6 +119,9 @@ def _read_core_monitor_status_impl() -> dict:
 
     global _BASELINE_INSPECTION_CACHE
     if _BASELINE_INSPECTION_CACHE.get("key") != cache_key:
+        project_root_text = str(PROJECT_ROOT.resolve())
+        if project_root_text not in sys.path:
+            sys.path.insert(0, project_root_text)
         from core.baseline_store import BaselineStore
         store = BaselineStore(
             baseline_cfg.get("path"),
@@ -203,18 +207,6 @@ def _read_core_monitor_status_impl() -> dict:
             "z_threshold": ((det or {}).get("l2_robust_z") or {}).get("z_threshold") if isinstance(det, dict) else None,
             "min_methods_agree": ((sc or {}).get("alert_policy") or {}).get("min_methods_agree") if isinstance(sc, dict) else None,
         }
-        if file_exists and slots_total <= 0:
-            coverage = "configured_invalid_file"
-        elif file_exists and ready_slots <= 0:
-            coverage = "configured_no_ready_slots"
-        elif file_exists and detect_enabled:
-            coverage = "active"
-        elif file_exists:
-            coverage = "file_only"
-        elif detect_enabled:
-            coverage = "configured_missing_file"
-        else:
-            coverage = "off"
 
         report_path, report_meta = _read_baseline_report(folder)
         file_size = int(file_stat.st_size) if file_stat is not None else None
@@ -239,6 +231,24 @@ def _read_core_monitor_status_impl() -> dict:
             source_sid = str(source.get("series_id_override") or "")
             if source_sid == series_id or (not source_sid and folder and Path(source_path).parent.name.casefold() == folder.casefold()):
                 source_diagnostics.append(source)
+        source_invalid_rows = sum(
+            int(source.get("invalid_keys") or 0) + int(source.get("invalid_values") or 0)
+            for source in source_diagnostics
+        )
+        if file_exists and slots_total <= 0:
+            coverage = "configured_invalid_file"
+        elif file_exists and ready_slots <= 0:
+            coverage = "configured_no_ready_slots"
+        elif file_exists and source_invalid_rows > 0:
+            coverage = "configured_partial_file"
+        elif file_exists and detect_enabled:
+            coverage = "active"
+        elif file_exists:
+            coverage = "file_only"
+        elif detect_enabled:
+            coverage = "configured_missing_file"
+        else:
+            coverage = "off"
         details = {
             "file_exists": file_exists,
             "file_format": file_path.suffix.lower().lstrip(".") if file_exists and file_path is not None else None,

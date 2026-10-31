@@ -199,7 +199,7 @@ class BaselineStore:
                 for pattern in ("baseline_current.parquet", "baseline_current.csv")
                 for path in self.root.rglob(pattern)
             )
-        if candidate._load_errors and any_candidate_file and not candidate._index and self._index:
+        if candidate._load_errors and any_candidate_file and self._index:
             log.warning("baseline refresh rejected: replacement files are invalid; retaining previous index")
             return False
         self._index = candidate._index
@@ -332,6 +332,32 @@ class BaselineStore:
             self.load()
         return list(self._sources)
 
+    def runtime_status(self) -> dict[str, Any]:
+        """Return low-cost per-series counters for the Core heartbeat file."""
+        if not self._loaded:
+            self.load()
+        grouped: dict[str, dict[str, int]] = {}
+        for (series_id, _weekday_index, _slot_index), row in self._index.items():
+            item = grouped.setdefault(series_id, {
+                "slots_total": 0, "ready_slots": 0,
+                "insufficient_slots": 0, "total_samples": 0,
+            })
+            item["slots_total"] += 1
+            status = str(row.get("status") or "").strip().upper()
+            if status == "READY":
+                item["ready_slots"] += 1
+            elif status == "INSUFFICIENT":
+                item["insufficient_slots"] += 1
+            try:
+                item["total_samples"] += int(row.get("count") or 0)
+            except (TypeError, ValueError, OverflowError):
+                pass
+        return {
+            "load_errors": int(self._load_errors),
+            "indexed_series_count": len(grouped),
+            "indexed_slots_total": sum(item["slots_total"] for item in grouped.values()),
+            "series": grouped,
+        }
     def diagnostics(self) -> dict[str, Any]:
         """Return validated in-memory index statistics consumed by Core."""
         if not self._loaded:
