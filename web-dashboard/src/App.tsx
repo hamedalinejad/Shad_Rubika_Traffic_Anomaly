@@ -1204,14 +1204,23 @@ function App() {
                         <td>
                           <span className={"core-bl-pill is-" + (series.baseline_coverage || "off")}>
                             {series.baseline_coverage === "active"
-                              ? "BL ON"
+                              ? "BL READY"
                               : series.baseline_coverage === "configured_missing_file"
                                 ? "BL MISSING"
-                                : series.baseline_coverage === "file_only"
-                                  ? "BL FILE"
-                                  : "BL OFF"}
+                                : series.baseline_coverage === "configured_invalid_file"
+                                  ? "BL INVALID"
+                                  : series.baseline_coverage === "configured_no_ready_slots"
+                                    ? "BL NO READY"
+                                    : series.baseline_coverage === "file_only"
+                                      ? "BL FILE ONLY"
+                                      : "BL OFF"}
                           </span>
                           <small className="core-axis-name">{series.panel_folder || "—"}</small>
+                          <small className="core-bl-meta">
+                            {series.baseline_details
+                              ? `${series.baseline_details.ready_slots ?? 0}/${series.baseline_details.slots_total ?? 0} READY slots`
+                              : "Slot inventory unavailable"}
+                          </small>
                           {series.baseline_thresholds?.high_pct != null && (
                             <small>
                               L1 +{series.baseline_thresholds.high_pct}% / {series.baseline_thresholds.low_pct}%
@@ -1251,6 +1260,9 @@ function App() {
                               <div><dt>Baseline folder</dt><dd>{series.panel_folder || "—"}</dd></div>
                               <div><dt>Baseline file</dt><dd>{series.baseline_file || (series.baseline_loaded ? "found" : "missing")}</dd></div>
                               <div><dt>Baseline detect</dt><dd>{series.baseline_detect_enabled ? "enabled" : "disabled"} · {series.baseline_coverage || "off"}</dd></div>
+                              <div><dt>Baseline slots</dt><dd>{series.baseline_details?.ready_slots ?? 0} READY / {series.baseline_details?.slots_total ?? 0} total · {series.baseline_details?.missing_slots ?? 5040} missing</dd></div>
+                              <div><dt>Baseline samples</dt><dd>{formatValue(series.baseline_details?.total_samples ?? 0)} total · count per slot {series.baseline_details?.sample_count_min ?? "—"} / {series.baseline_details?.sample_count_median ?? "—"} / {series.baseline_details?.sample_count_max ?? "—"}</dd></div>
+                              <div><dt>Core runtime</dt><dd>{series.baseline_details?.core_runtime?.state || "not_reported"} · {series.baseline_details?.core_runtime?.updated_at_utc || "—"}</dd></div>
                               <div><dt>Query</dt><dd>{series.query_file || "—"}</dd></div>
                               <div><dt>Endpoint</dt><dd>{series.endpoint || "—"}</dd></div>
                             </dl>
@@ -1261,6 +1273,84 @@ function App() {
                       </tr>
                     ))
                   )}
+                </tbody>
+              </table>
+            </div>
+
+            <h3 className="core-subtitle">
+              Baseline inventory
+              <span className="core-subtitle-meta">
+                {coreMonitor?.baseline?.panel_map_count ?? coreMonitor?.series?.length ?? 0} mapped series · {coreMonitor?.summary?.baseline_ready_slots ?? 0} READY slots · refreshed with Core monitor
+              </span>
+            </h3>
+            <div className="baseline-inventory-kpis">
+              <article><span>CORE SYNCHRONISED</span><strong>{coreMonitor?.summary?.baseline_core_synced ?? "—"}</strong><small>Fresh worker index matches disk signature</small></article>
+              <article><span>FILES MISSING</span><strong>{coreMonitor?.summary?.baseline_configured_missing_file ?? "—"}</strong><small>Baseline expected but not present</small></article>
+              <article><span>INVALID / NO READY</span><strong>{(coreMonitor?.summary?.baseline_configured_invalid_file ?? 0) + (coreMonitor?.summary?.baseline_configured_no_ready_slots ?? 0)}</strong><small>Present but unusable for production</small></article>
+              <article><span>READY SLOTS</span><strong>{(coreMonitor?.summary?.baseline_ready_slots ?? 0).toLocaleString()}</strong><small>Across all monitored series</small></article>
+              <article><span>TOTAL SAMPLES</span><strong>{formatValue(coreMonitor?.summary?.baseline_total_samples ?? 0)}</strong><small>Sum of historical samples per slot</small></article>
+            </div>
+            <p className="baseline-inventory-note">
+              Each series has 5,040 expected weekly slots (7 weekdays × 720 two-minute slots).
+              Core sync is reported separately from disk validity: a file can exist while the running worker is stale or out of sync.
+            </p>
+            <div className="table-wrap baseline-inventory-wrap">
+              <table className="data-table baseline-inventory-table">
+                <thead><tr><th>Panel / series</th><th>Baseline status</th><th>Core sync</th><th>Slots</th><th>Samples</th><th>Training window</th><th>File</th><th>Details</th></tr></thead>
+                <tbody>
+                  {(coreMonitor?.series ?? []).length === 0 ? (
+                    <tr><td colSpan={8} className="table-empty">Baseline inventory has no monitored series.</td></tr>
+                  ) : (coreMonitor?.series ?? []).map((series) => {
+                    const d = series.baseline_details;
+                    const meta = d?.report_meta ?? {};
+                    const aggregates = d?.field_aggregates ?? {};
+                    const runtime = d?.core_runtime;
+                    const status = series.baseline_coverage || "off";
+                    const statusLabel = status === "active" ? "READY / DETECT ON"
+                      : status === "configured_missing_file" ? "MISSING FILE"
+                        : status === "configured_invalid_file" ? "INVALID / UNREADABLE"
+                          : status === "configured_no_ready_slots" ? "NO READY SLOTS"
+                            : status === "file_only" ? "VALID FILE / DETECT OFF" : "OFF";
+                    const windowStart = typeof meta.window_start === "string" ? meta.window_start : "—";
+                    const windowEnd = typeof meta.window_end === "string" ? meta.window_end : "—";
+                    return (
+                      <tr key={`baseline-${series.series_id}`}>
+                        <td><strong>{series.panel_title || series.series_id}</strong><small><code>{series.series_id}</code></small><small>{series.panel_folder || "No mapped folder"}</small></td>
+                        <td><span className={`core-bl-pill is-${status}`}>{statusLabel}</span><small>{series.baseline_file || "No baseline file on disk"}</small></td>
+                        <td><span className={`baseline-runtime-pill is-${runtime?.state || "not_reported"}`}>{(runtime?.state || "not_reported").replace(/_/g, " ").toUpperCase()}</span><small>{runtime?.updated_at_utc || "Core has not reported a baseline load"}</small></td>
+                        <td><strong>{(d?.ready_slots ?? 0).toLocaleString()} / {(d?.slots_total ?? 0).toLocaleString()}</strong><small>{(d?.missing_slots ?? 5040).toLocaleString()} missing of {(d?.expected_slots ?? 5040).toLocaleString()}</small><div className="baseline-slot-meter"><i style={{ width: `${Math.min(100, Math.max(0, d?.slot_coverage_pct ?? 0))}%` }} /></div><small>{(d?.slot_coverage_pct ?? 0).toFixed(1)}% weekly coverage · {d?.insufficient_slots ?? 0} insufficient</small></td>
+                        <td><strong>{formatValue(d?.total_samples ?? 0)}</strong><small>count per slot min / median / max</small><small>{d?.sample_count_min ?? "—"} / {d?.sample_count_median ?? "—"} / {d?.sample_count_max ?? "—"}</small></td>
+                        <td><strong>{windowStart} → {windowEnd}</strong><small>{meta.window_days != null ? `${String(meta.window_days)} day window` : "Build metadata unavailable"}</small><small>{meta.rows_in_window != null ? `${formatValue(Number(meta.rows_in_window))} prepared rows` : ""}</small></td>
+                        <td><strong>{d?.file_exists ? formatBytes(d.file_size_bytes) : "No file"}</strong><small>{d?.file_format ? d.file_format.toUpperCase() : "—"} · {d?.file_modified_at_utc || "—"}</small><small>{d?.file_exists ? "On disk" : "Not found"}</small></td>
+                        <td>
+                          <details className="baseline-inventory-details">
+                            <summary>Inspect full baseline</summary>
+                            <div className="baseline-detail-grid">
+                              <div><span>File path</span><code>{series.baseline_file || "—"}</code></div>
+                              <div><span>Build version</span><strong>{String(meta.baseline_version ?? "—")}</strong></div>
+                              <div><span>Built at (UTC)</span><strong>{String(meta.built_at_utc ?? "—")}</strong></div>
+                              <div><span>History coverage</span><strong>{String(meta.history_date_min ?? "—")} → {String(meta.history_date_max ?? "—")}</strong></div>
+                              <div><span>Window rows</span><strong>{String(meta.rows_in_window ?? "—")}</strong></div>
+                              <div><span>Min samples for READY</span><strong>{String(meta.min_samples ?? "—")}</strong></div>
+                              <div><span>File format / size</span><strong>{d?.file_format || "—"} · {formatBytes(d?.file_size_bytes)}</strong></div>
+                              <div><span>File modified (UTC)</span><strong>{d?.file_modified_at_utc || "—"}</strong></div>
+                              <div><span>Core runtime</span><strong>{runtime?.state || "not_reported"} · PID {runtime?.pid ?? "—"}</strong></div>
+                              <div><span>Core loaded slots</span><strong>{runtime?.ready_slots ?? 0} READY / {runtime?.slots_total ?? 0} total</strong></div>
+                              <div><span>Report file</span><code>{d?.report_path || "—"}</code></div>
+                              <div><span>Loader errors</span><strong>{d?.loader?.load_errors ?? 0}</strong></div>
+                            </div>
+                            <h4>Validated per-slot statistics (min / median / mean / max)</h4>
+                            <div className="table-wrap"><table className="data-table baseline-stat-table">
+                              <thead><tr><th>Field</th><th>Min</th><th>Median</th><th>Mean</th><th>Max</th></tr></thead>
+                              <tbody>{Object.entries(aggregates).map(([field, values]) => <tr key={field}><td><code>{field}</code></td><td>{values.min == null ? "—" : formatValue(values.min)}</td><td>{values.median == null ? "—" : formatValue(values.median)}</td><td>{values.mean == null ? "—" : formatValue(values.mean)}</td><td>{values.max == null ? "—" : formatValue(values.max)}</td></tr>)}</tbody>
+                            </table></div>
+                            <p className="baseline-detail-footnote">These aggregates summarize validated baseline slot rows, not raw traffic points. Sample counts per slot: {d?.sample_count_min ?? "—"} / {d?.sample_count_median ?? "—"} / {d?.sample_count_max ?? "—"}. Slot statuses: {Object.entries(d?.status_counts ?? {}).map(([key, value]) => `${key}=${value}`).join(" · ") || "no indexed slots"}.</p>
+                            {d?.loader?.sources?.map((source, index) => <p className="baseline-detail-footnote" key={index}>Loader: {String(source.path ?? "—")} · indexed {String(source.rows_indexed ?? 0)} · invalid keys {String(source.invalid_keys ?? 0)} · invalid values {String(source.invalid_values ?? 0)} · duplicates {String(source.duplicates_skipped ?? 0)}</p>)}
+                          </details>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
