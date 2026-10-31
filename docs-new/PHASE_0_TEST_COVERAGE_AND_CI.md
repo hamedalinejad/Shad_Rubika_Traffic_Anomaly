@@ -107,9 +107,9 @@ Publish same series/timestamp with same value, changed value, then a late correc
 ## 5. Current confidence
 
 - Test source inventory: high confidence for the named files and test functions inspected.
-- Test pass/fail state: unknown at test-case granularity; no local execution occurred.
-- CI root cause: unknown; log retrieval failed.
-- Phase 0 cannot be declared closed based on current CI evidence.
+- Test pass/fail state: unknown at test-case granularity; no local execution occurred during this documentation-only phase.
+- CI root cause: unknown; log retrieval failed. At the owner's explicit request, CI diagnosis is deferred and is not a Phase 0 closure gate.
+- The prior CI-based statement that Phase 0 could not close is superseded by the owner's scope decision. See the final TimeGrid correction below.
 
 
 ---
