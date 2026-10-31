@@ -385,6 +385,7 @@ export default function CoreConfigPage() {
         ...previous,
         config_runtime: status.config_runtime,
         effective_series: status.effective_series,
+        effective_engines: status.effective_engines,
       } : previous);
     } catch {
       // Retain the last known values; the next heartbeat poll retries.
