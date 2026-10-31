@@ -582,9 +582,9 @@ class CoreWorker:
                 state_before = self.ops.snapshot(sid)
                 multi_window_before = self.multi_window.export_state()
                 try:
-                    # Seed one real observation for every configured direction.
-                    # Specific detectors may promote their same-timestamp False
-                    # entry to True; normal samples must remain in the window.
+                    # Seed only the baseline-independent operational rule
+                    # families here. Baseline and Drift have their own validity
+                    # checks; HARD is an absolute guard and bypasses this gate.
                     self.multi_window.begin_observation(
                         sid, int(point["timestamp_ms"])
                     )
@@ -655,13 +655,23 @@ class CoreWorker:
                         timestamp_ms=int(point["timestamp_ms"]),
                         context=meta,
                     )
-                    # A Drift signal is real evidence even while its own
-                    # warn_after_hits threshold is still warming up.
-                    for signal_direction in self.drift.window_signals(sid):
-                        self.multi_window.record(
-                            sid, signal_direction, True,
-                            timestamp_ms=int(point["timestamp_ms"]),
-                        )
+                    # Only a genuinely evaluated observation backed by a
+                    # READY Baseline may occupy the Drift confirmation windows.
+                    # A missing/insufficient reference or conflicting EWMA/CUSUM
+                    # direction is unknown evidence, not a normal vote.
+                    drift_timestamp = int(point["timestamp_ms"])
+                    if self.drift.window_observation_valid(sid):
+                        for drift_direction in ("DRIFT_UP", "DRIFT_DOWN"):
+                            self.multi_window.record(
+                                sid, drift_direction, False,
+                                timestamp_ms=drift_timestamp,
+                            )
+                        # Raw signals count during warn_after_hits warm-up.
+                        for signal_direction in self.drift.window_signals(sid):
+                            self.multi_window.record(
+                                sid, signal_direction, True,
+                                timestamp_ms=drift_timestamp,
+                            )
                 except Exception as exc:
                     self.drift.load_state(drift_before)
                     self.multi_window.load_state(drift_multi_before)
