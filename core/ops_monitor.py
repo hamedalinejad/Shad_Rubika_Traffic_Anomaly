@@ -62,6 +62,11 @@ class OpsMonitor:
 
     cfg: dict[str, Any]
     states: dict[str, SeriesOpsState] = field(default_factory=dict)
+    _last_window_signals: dict[str, set[str]] = field(default_factory=dict, init=False, repr=False)
+
+    def window_signals(self, series_id: str) -> tuple[str, ...]:
+        """Return detector breaches observed on the most recent accepted point."""
+        return tuple(sorted(self._last_window_signals.get(str(series_id), set())))
 
     @classmethod
     def from_core_config(cls, core_cfg: dict[str, Any]) -> "OpsMonitor":
@@ -143,6 +148,7 @@ class OpsMonitor:
         now_ms: int | None = None,
     ) -> list[dict[str, Any]]:
         """Evaluate a single observation; duplicate/out-of-order timestamps are inert."""
+        self._last_window_signals[str(series_id)] = set()
         if not self.enabled():
             return []
         ts = int(timestamp_ms)
@@ -252,7 +258,11 @@ class OpsMonitor:
             st.ok_streak = 0
 
         if direction:
-            if st.change_direction == direction and adjacent:
+            self._last_window_signals[str(series_id)].add(direction)
+            # Consecutive-hit hysteresis must reset after even one accepted
+            # in-band point. A still-open alert may remain during its recovery
+            # window, but that recovery point is never part of the breach streak.
+            if st.change_direction == direction and adjacent and st.ok_streak == 0:
                 st.change_streak += 1
             else:
                 st.change_direction = direction
@@ -429,6 +439,7 @@ class OpsMonitor:
         flat_enabled = bool(flat_cfg.get("enabled", False))
         if flat_enabled and adjacent and previous_value is not None and current == float(previous_value):
             st.flatline_streak += 1
+            self._last_window_signals[str(series_id)].add("FLATLINE")
             warn_hits = max(1, int(flat_cfg.get("warn_after_hits", 5)))
             critical_hits = max(warn_hits, int(flat_cfg.get("critical_after_hits", 10)))
             if st.flatline_streak >= warn_hits:
