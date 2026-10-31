@@ -130,14 +130,18 @@ class DetectionStore:
             version = int(detail.get("pipeline_completion_version") or 0)
         except (TypeError, ValueError, OverflowError):
             return None
-        if version < 3 or not isinstance(detail.get("baseline_state_after"), dict):
+        if (
+            version < 4
+            or not isinstance(detail.get("baseline_state_after"), dict)
+            or "multi_window_state_after" not in detail
+        ):
             return None
         record = dict(row)
         record["detail"] = detail
         return record
 
     def is_completed_timestamp(self, series_id: str, timestamp_ms: int) -> bool:
-        """Return True only when this exact point has a v3 completed decision and state snapshot."""
+        """Return True only when this exact point has a v4 completed decision and state snapshot."""
         return self.completed_record(series_id, timestamp_ms) is not None
 
     def upgrade_incomplete_timestamp(self, record: dict[str, Any]) -> bool:
@@ -165,7 +169,11 @@ class DetectionStore:
                     version = int(detail.get("pipeline_completion_version") or 0)
                 except (TypeError, ValueError, OverflowError):
                     version = 0
-                if version >= 3 and isinstance(detail.get("baseline_state_after"), dict):
+                if (
+                    version >= 4
+                    and isinstance(detail.get("baseline_state_after"), dict)
+                    and "multi_window_state_after" in detail
+                ):
                     return False
             payload = record.get("detail") if isinstance(record.get("detail"), dict) else {}
             conn.execute(
