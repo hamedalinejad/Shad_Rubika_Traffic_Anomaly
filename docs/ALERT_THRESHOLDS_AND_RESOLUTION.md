@@ -72,9 +72,9 @@ Baseline detection compares a value with the historical row for the same series,
 - L3 Quantile: value outside the configured low_field / high_field (default P10/P90).
 - L4 IQR: optional Tukey fence, disabled by default in the current profiles.
 
-SKIP is not a NORMAL vote. At least min_methods_agree detectors must be evaluable. An anomaly requires same-direction detector consensus; HIGH and LOW votes are never added together. Balanced opposing directions become INCONCLUSIVE_MIXED and do not open an alert.
+SKIP is not a NORMAL vote. At least min_methods_agree detectors must be evaluable, even when warning_when=any_agree; any_agree changes the number of same-direction anomaly votes required after that minimum evaluation gate, not the minimum usable-method count. An anomaly requires same-direction detector consensus; HIGH and LOW votes are never added together. Balanced opposing directions become INCONCLUSIVE_MIXED and do not open an alert.
 
-Baseline WARNING needs warn_after_hits consecutive anomalous samples in the same direction. CRITICAL additionally requires policy-level critical eligibility and critical_after_hits consecutive samples. An INCONCLUSIVE or INSUFFICIENT sample breaks the anomalous streak but does not resolve an existing alert. Only sufficiently supported NORMAL observations advance resolve_after_ok_hits.
+Baseline WARNING needs warn_after_hits consecutive anomalous samples in the same direction. CRITICAL additionally requires policy-level critical eligibility and critical_after_hits consecutive samples; if Multi-window is enabled, its complete short/long confirmation is a further independent gate. Under critical_when=all_agree, **every enabled detector must vote HIGH/LOW in the selected direction**. OK, SKIP, an opposing vote or an invalid/unknown vote blocks unanimity. A skipped detector is not silently removed from the denominator. An INCONCLUSIVE or INSUFFICIENT sample breaks the anomalous streak but does not resolve an existing alert. A consensus-supported HIGH↔LOW direction reversal resolves the previous Baseline alert (rule-scoped) before the new direction opens and restarts its hit count at one. Only sufficiently supported NORMAL observations advance resolve_after_ok_hits.
 
 ### Baseline row readiness and data quality
 
@@ -84,7 +84,9 @@ A READY label is never trusted without an explicit historical sample count. The 
 
 The current global Multi-window gate uses a 2-observation short window, a 6-observation long window, at least 2 breaches in the short window and at least 3 in the long window. Both windows must be full before confirmation. State restore honours each series' effective long_slots override, including windows longer than the global default.
 
-Every accepted finite source point contributes true or false for each configured direction. Normal samples therefore occupy real positions in the window; this is not a list of alert events only. For Baseline alerts, only policy results eligible for Critical count as breaches. For point-change, FLATLINE and DRIFT, active WARNING/CRITICAL signals count as breaches. MISSING uses elapsed-age and missed-slot thresholds. HARD ZERO/CLIP intentionally bypass Multi-window by design.
+Every accepted finite source point contributes true or false for each configured direction. Normal samples therefore occupy real positions in the window; this is not a list of alert events only. For Baseline alerts, only policy results eligible for Critical count as breaches; a Baseline sample blocked from Critical consensus remains a non-breach slot rather than being omitted. For point-change, FLATLINE and DRIFT, active WARNING/CRITICAL signals count as breaches. MISSING uses elapsed-age and missed-slot thresholds. HARD ZERO/CLIP intentionally bypass Multi-window by design.
+
+Multi-window checkpoints use history_schema_version=2. Legacy sparse alert-only histories are discarded during migration, while valid last-timestamp cursors are retained for duplicate protection. Completed Detection records carry a per-series Multi-window snapshot, so an at-least-once replay after a Worker crash restores the original window decision without adding or losing that source observation.
 
 ## HARD and DRIFT
 
