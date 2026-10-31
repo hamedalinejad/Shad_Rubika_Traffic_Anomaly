@@ -360,8 +360,13 @@ def test_baseline_alert_persists_full_explanation_and_sends_same_webhook_detail(
     open_rows = alerts.open_alerts(10)
     assert len(open_rows) == 1
     saved_detail = json.loads(open_rows[0]["detail_json"])
-    assert result["severity"] == "warning"  # detection row records policy's non-escalated label
+    assert result["severity"] == "critical"
     assert open_rows[0]["severity"] == "critical"
+    detection_row = detections.recent(1)[0]
+    assert detection_row["severity"] == "critical"
+    detection_detail = json.loads(detection_row["detail_json"])
+    assert detection_detail["final_severity"] == "critical"
+    assert detection_detail["alert_detail"] == saved_detail
     assert saved_detail["critical_eligible"] is True
     assert saved_detail["configured_methods"] == 3
     assert [item["detector_id"] for item in saved_detail["hits"]] == [
