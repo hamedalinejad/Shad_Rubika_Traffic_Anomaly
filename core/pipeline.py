@@ -178,7 +178,20 @@ def process_point(
     resolve_after = max(1, int(policy.get("resolve_after_ok_hits", 2)))
 
     if decision.get("should_alert"):
-        direction = "HIGH" if "HIGH" in decision["label"] else "LOW"
+        direction = str(decision.get("direction") or ("HIGH" if "HIGH" in decision["label"] else "LOW"))
+        critical_eligible = bool(decision.get("critical_eligible", False))
+        # The confirmation window represents source observations, not alert
+        # lifecycle events. Record a qualifying anomaly even while the
+        # warn_after_hits warm-up is still pending. Worker has already seeded
+        # this timestamp as False, so this promotes that same observation and
+        # cannot append a duplicate slot.
+        if multi_window is not None:
+            multi_window.record(
+                series_id,
+                direction,
+                breached=critical_eligible,
+                timestamp_ms=ts,
+            )
         if "MIXED" in decision["label"]:
             direction = "MIXED"
         median = ref.get("median")
@@ -213,7 +226,6 @@ def process_point(
         else:
             # A detector-policy consensus is only a CRITICAL candidate. The
             # configured consecutive-hit threshold is an independent gate.
-            critical_eligible = bool(decision.get("critical_eligible", False))
             severity = (
                 "critical"
                 if critical_eligible and streak >= crit_after
