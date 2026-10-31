@@ -267,6 +267,9 @@ class BaselineStore:
         invalid_keys = 0
         invalid_values = 0
         duplicates = 0
+        status_inferred_rows = 0
+        status_downgraded_rows = 0
+        insufficient_rows = 0
         for row in df.itertuples(index=False):
             data = _row_to_dict(row, cols)
             try:
@@ -290,6 +293,12 @@ class BaselineStore:
                 invalid_values += 1
                 continue
             data = normalized or data
+            if data.get("status_inferred"):
+                status_inferred_rows += 1
+            if data.get("status_downgrade_reason"):
+                status_downgraded_rows += 1
+            if str(data.get("status") or "").upper() == "INSUFFICIENT":
+                insufficient_rows += 1
             sid = series_id_override or str(data.get("series_id") or "").strip()
             if not sid:
                 invalid_keys += 1
@@ -327,6 +336,10 @@ class BaselineStore:
                 "invalid_keys": invalid_keys,
                 "invalid_values": invalid_values,
                 "duplicates_skipped": duplicates,
+                "status_inferred_rows": status_inferred_rows,
+                "status_downgraded_rows": status_downgraded_rows,
+                "insufficient_rows": insufficient_rows,
+                "min_samples_ready": MIN_BASELINE_READY_SAMPLES,
             }
         )
         log.info(
