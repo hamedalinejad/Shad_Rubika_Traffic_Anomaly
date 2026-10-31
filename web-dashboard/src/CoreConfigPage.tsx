@@ -1598,13 +1598,11 @@ export default function CoreConfigPage() {
           <section className="cc-system-section">
             <header><span className="cc-engine-kicker">TIME GRID</span><h4>Monitoring interval</h4></header>
             <div className="cc-field-grid">
-              <label><span>Slot duration (minutes)</span><input type="number" min="1" step="1"
-                value={String(num(timeDraft.slot_minutes, 2))}
-                onChange={(e) => setTimeDraft((prev) => ({ ...prev, slot_minutes: Number(e.target.value) }))} /></label>
+              <label><span>Baseline / Core slot duration (minutes)</span><input type="number" value="2" readOnly /></label>
               <label><span>Configured timezone</span><input type="text" value={str(timeDraft.timezone, "Asia/Tehran")} readOnly /></label>
               <label><span>Configured weekday start</span><input type="text" value={str(timeDraft.weekday_start, "saturday")} readOnly /></label>
             </div>
-            <div className="cc-inline-warning">Core's live catalog uses <code>slot_minutes</code> to determine the default interval. Timezone and weekday-start are displayed for configuration visibility but are not editable here because they are not direct Core detector controls.</div>
+            <div className="cc-inline-warning">The Baseline feature grid is fixed to 2-minute slots, Asia/Tehran time and Saturday-first weekdays. Changing only the polling interval would shift the data away from its historical weekday/slot baseline, so these grid-defining values are locked. Per-series source cadence and lag remain configurable under Series.</div>
           </section>
 
           <section className="cc-system-section">
