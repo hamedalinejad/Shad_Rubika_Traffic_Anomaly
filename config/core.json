@@ -63,8 +63,8 @@
     "detectors": {
       "l1_pct": {
         "enabled": true,
-        "high_pct": 15.0,
-        "low_pct": -20.0
+        "high_pct": 15,
+        "low_pct": -20
       },
       "l2_robust_z": {
         "enabled": true,
@@ -100,8 +100,8 @@
       "detectors": {
         "l1_pct": {
           "enabled": true,
-          "high_pct": 15.0,
-          "low_pct": -20.0
+          "high_pct": 15,
+          "low_pct": -20
         },
         "l2_robust_z": {
           "enabled": true,
@@ -130,8 +130,8 @@
       "detectors": {
         "l1_pct": {
           "enabled": true,
-          "high_pct": 25.0,
-          "low_pct": -25.0
+          "high_pct": 25,
+          "low_pct": -25
         },
         "l2_robust_z": {
           "enabled": true,
@@ -160,8 +160,8 @@
       "detectors": {
         "l1_pct": {
           "enabled": true,
-          "high_pct": 25.0,
-          "low_pct": -25.0
+          "high_pct": 25,
+          "low_pct": -25
         },
         "l2_robust_z": {
           "enabled": true,
@@ -190,8 +190,8 @@
       "detectors": {
         "l1_pct": {
           "enabled": true,
-          "high_pct": 25.0,
-          "low_pct": -25.0
+          "high_pct": 25,
+          "low_pct": -25
         },
         "l2_robust_z": {
           "enabled": true,
@@ -220,8 +220,8 @@
       "detectors": {
         "l1_pct": {
           "enabled": true,
-          "high_pct": 25.0,
-          "low_pct": -25.0
+          "high_pct": 25,
+          "low_pct": -25
         },
         "l2_robust_z": {
           "enabled": true,
@@ -250,8 +250,8 @@
       "detectors": {
         "l1_pct": {
           "enabled": true,
-          "high_pct": 25.0,
-          "low_pct": -25.0
+          "high_pct": 25,
+          "low_pct": -25
         },
         "l2_robust_z": {
           "enabled": true,
@@ -280,8 +280,8 @@
       "detectors": {
         "l1_pct": {
           "enabled": true,
-          "high_pct": 25.0,
-          "low_pct": -25.0
+          "high_pct": 25,
+          "low_pct": -25
         },
         "l2_robust_z": {
           "enabled": true,
@@ -310,8 +310,8 @@
       "detectors": {
         "l1_pct": {
           "enabled": true,
-          "high_pct": 25.0,
-          "low_pct": -25.0
+          "high_pct": 25,
+          "low_pct": -25
         },
         "l2_robust_z": {
           "enabled": true,
@@ -340,8 +340,8 @@
       "detectors": {
         "l1_pct": {
           "enabled": true,
-          "high_pct": 25.0,
-          "low_pct": -25.0
+          "high_pct": 25,
+          "low_pct": -25
         },
         "l2_robust_z": {
           "enabled": true,
@@ -370,8 +370,8 @@
       "detectors": {
         "l1_pct": {
           "enabled": true,
-          "high_pct": 25.0,
-          "low_pct": -25.0
+          "high_pct": 25,
+          "low_pct": -25
         },
         "l2_robust_z": {
           "enabled": true,
@@ -400,8 +400,8 @@
       "detectors": {
         "l1_pct": {
           "enabled": true,
-          "high_pct": 25.0,
-          "low_pct": -25.0
+          "high_pct": 25,
+          "low_pct": -25
         },
         "l2_robust_z": {
           "enabled": true,
@@ -430,8 +430,8 @@
       "detectors": {
         "l1_pct": {
           "enabled": true,
-          "high_pct": 25.0,
-          "low_pct": -25.0
+          "high_pct": 25,
+          "low_pct": -25
         },
         "l2_robust_z": {
           "enabled": true,
@@ -460,8 +460,8 @@
       "detectors": {
         "l1_pct": {
           "enabled": true,
-          "high_pct": 25.0,
-          "low_pct": -25.0
+          "high_pct": 25,
+          "low_pct": -25
         },
         "l2_robust_z": {
           "enabled": true,
@@ -490,8 +490,8 @@
       "detectors": {
         "l1_pct": {
           "enabled": true,
-          "high_pct": 25.0,
-          "low_pct": -25.0
+          "high_pct": 25,
+          "low_pct": -25
         },
         "l2_robust_z": {
           "enabled": true,
@@ -520,8 +520,8 @@
       "detectors": {
         "l1_pct": {
           "enabled": true,
-          "high_pct": 20.0,
-          "low_pct": -20.0
+          "high_pct": 20,
+          "low_pct": -20
         },
         "l2_robust_z": {
           "enabled": true,
@@ -550,8 +550,8 @@
       "detectors": {
         "l1_pct": {
           "enabled": true,
-          "high_pct": 20.0,
-          "low_pct": -20.0
+          "high_pct": 20,
+          "low_pct": -20
         },
         "l2_robust_z": {
           "enabled": true,
@@ -580,8 +580,8 @@
       "detectors": {
         "l1_pct": {
           "enabled": true,
-          "high_pct": 20.0,
-          "low_pct": -20.0
+          "high_pct": 20,
+          "low_pct": -20
         },
         "l2_robust_z": {
           "enabled": true,
@@ -610,8 +610,8 @@
       "detectors": {
         "l1_pct": {
           "enabled": true,
-          "high_pct": 20.0,
-          "low_pct": -20.0
+          "high_pct": 20,
+          "low_pct": -20
         },
         "l2_robust_z": {
           "enabled": true,
@@ -640,8 +640,8 @@
       "detectors": {
         "l1_pct": {
           "enabled": true,
-          "high_pct": 20.0,
-          "low_pct": -20.0
+          "high_pct": 20,
+          "low_pct": -20
         },
         "l2_robust_z": {
           "enabled": true,
@@ -670,8 +670,8 @@
       "detectors": {
         "l1_pct": {
           "enabled": true,
-          "high_pct": 20.0,
-          "low_pct": -20.0
+          "high_pct": 20,
+          "low_pct": -20
         },
         "l2_robust_z": {
           "enabled": true,
@@ -700,8 +700,8 @@
       "detectors": {
         "l1_pct": {
           "enabled": true,
-          "high_pct": 20.0,
-          "low_pct": -20.0
+          "high_pct": 20,
+          "low_pct": -20
         },
         "l2_robust_z": {
           "enabled": true,
@@ -730,8 +730,8 @@
       "detectors": {
         "l1_pct": {
           "enabled": true,
-          "high_pct": 20.0,
-          "low_pct": -20.0
+          "high_pct": 20,
+          "low_pct": -20
         },
         "l2_robust_z": {
           "enabled": true,
@@ -760,8 +760,8 @@
       "detectors": {
         "l1_pct": {
           "enabled": true,
-          "high_pct": 20.0,
-          "low_pct": -20.0
+          "high_pct": 20,
+          "low_pct": -20
         },
         "l2_robust_z": {
           "enabled": true,
@@ -790,8 +790,8 @@
       "detectors": {
         "l1_pct": {
           "enabled": true,
-          "high_pct": 20.0,
-          "low_pct": -20.0
+          "high_pct": 20,
+          "low_pct": -20
         },
         "l2_robust_z": {
           "enabled": true,
@@ -820,8 +820,8 @@
       "detectors": {
         "l1_pct": {
           "enabled": true,
-          "high_pct": 20.0,
-          "low_pct": -20.0
+          "high_pct": 20,
+          "low_pct": -20
         },
         "l2_robust_z": {
           "enabled": true,
@@ -850,8 +850,8 @@
       "detectors": {
         "l1_pct": {
           "enabled": true,
-          "high_pct": 20.0,
-          "low_pct": -20.0
+          "high_pct": 20,
+          "low_pct": -20
         },
         "l2_robust_z": {
           "enabled": true,
@@ -880,8 +880,8 @@
       "detectors": {
         "l1_pct": {
           "enabled": true,
-          "high_pct": 20.0,
-          "low_pct": -20.0
+          "high_pct": 20,
+          "low_pct": -20
         },
         "l2_robust_z": {
           "enabled": true,
@@ -910,8 +910,8 @@
       "detectors": {
         "l1_pct": {
           "enabled": true,
-          "high_pct": 20.0,
-          "low_pct": -20.0
+          "high_pct": 20,
+          "low_pct": -20
         },
         "l2_robust_z": {
           "enabled": true,
@@ -946,15 +946,16 @@
     "expected_lag_seconds": 360,
     "point_change": {
       "enabled": true,
-      "high_pct": 20.0,
-      "low_pct": -20.0,
+      "high_pct": 20,
+      "low_pct": -20,
       "warn_after_hits": 1,
-      "critical_after_hits": 1,
+      "critical_after_hits": 2,
       "max_comparison_gap_slots": 1.5,
       "alert_zero_transition": true,
       "zero_epsilon": 1e-12,
-      "critical_pct": 20.0,
-      "resolve_after_ok_hits": 1
+      "critical_pct": 30,
+      "resolve_after_ok_hits": 2,
+      "zero_transition_critical": false
     },
     "missing_data": {
       "enabled": true,
@@ -976,9 +977,9 @@
         "expected_lag_seconds": 360,
         "point_change": {
           "enabled": true,
-          "high_pct": 20.0,
-          "low_pct": -20.0,
-          "critical_pct": 30.0,
+          "high_pct": 20,
+          "low_pct": -20,
+          "critical_pct": 30,
           "warn_after_hits": 1,
           "critical_after_hits": 2,
           "resolve_after_ok_hits": 2,
@@ -997,9 +998,9 @@
         "expected_lag_seconds": 360,
         "point_change": {
           "enabled": true,
-          "high_pct": 30.0,
-          "low_pct": -30.0,
-          "critical_pct": 40.0,
+          "high_pct": 30,
+          "low_pct": -30,
+          "critical_pct": 40,
           "warn_after_hits": 1,
           "critical_after_hits": 2,
           "resolve_after_ok_hits": 2,
@@ -1018,9 +1019,9 @@
         "expected_lag_seconds": 360,
         "point_change": {
           "enabled": true,
-          "high_pct": 30.0,
-          "low_pct": -30.0,
-          "critical_pct": 40.0,
+          "high_pct": 30,
+          "low_pct": -30,
+          "critical_pct": 40,
           "warn_after_hits": 1,
           "critical_after_hits": 2,
           "resolve_after_ok_hits": 2,
@@ -1039,9 +1040,9 @@
         "expected_lag_seconds": 360,
         "point_change": {
           "enabled": true,
-          "high_pct": 30.0,
-          "low_pct": -30.0,
-          "critical_pct": 40.0,
+          "high_pct": 30,
+          "low_pct": -30,
+          "critical_pct": 40,
           "warn_after_hits": 1,
           "critical_after_hits": 2,
           "resolve_after_ok_hits": 2,
@@ -1060,9 +1061,9 @@
         "expected_lag_seconds": 360,
         "point_change": {
           "enabled": true,
-          "high_pct": 30.0,
-          "low_pct": -30.0,
-          "critical_pct": 40.0,
+          "high_pct": 30,
+          "low_pct": -30,
+          "critical_pct": 40,
           "warn_after_hits": 1,
           "critical_after_hits": 2,
           "resolve_after_ok_hits": 2,
@@ -1081,9 +1082,9 @@
         "expected_lag_seconds": 360,
         "point_change": {
           "enabled": true,
-          "high_pct": 30.0,
-          "low_pct": -30.0,
-          "critical_pct": 40.0,
+          "high_pct": 30,
+          "low_pct": -30,
+          "critical_pct": 40,
           "warn_after_hits": 1,
           "critical_after_hits": 2,
           "resolve_after_ok_hits": 2,
@@ -1102,9 +1103,9 @@
         "expected_lag_seconds": 360,
         "point_change": {
           "enabled": true,
-          "high_pct": 30.0,
-          "low_pct": -30.0,
-          "critical_pct": 40.0,
+          "high_pct": 30,
+          "low_pct": -30,
+          "critical_pct": 40,
           "warn_after_hits": 1,
           "critical_after_hits": 2,
           "resolve_after_ok_hits": 2,
@@ -1123,9 +1124,9 @@
         "expected_lag_seconds": 360,
         "point_change": {
           "enabled": true,
-          "high_pct": 30.0,
-          "low_pct": -30.0,
-          "critical_pct": 40.0,
+          "high_pct": 30,
+          "low_pct": -30,
+          "critical_pct": 40,
           "warn_after_hits": 1,
           "critical_after_hits": 2,
           "resolve_after_ok_hits": 2,
@@ -1144,9 +1145,9 @@
         "expected_lag_seconds": 360,
         "point_change": {
           "enabled": true,
-          "high_pct": 30.0,
-          "low_pct": -30.0,
-          "critical_pct": 40.0,
+          "high_pct": 30,
+          "low_pct": -30,
+          "critical_pct": 40,
           "warn_after_hits": 1,
           "critical_after_hits": 2,
           "resolve_after_ok_hits": 2,
@@ -1165,9 +1166,9 @@
         "expected_lag_seconds": 360,
         "point_change": {
           "enabled": true,
-          "high_pct": 30.0,
-          "low_pct": -30.0,
-          "critical_pct": 40.0,
+          "high_pct": 30,
+          "low_pct": -30,
+          "critical_pct": 40,
           "warn_after_hits": 1,
           "critical_after_hits": 2,
           "resolve_after_ok_hits": 2,
@@ -1186,9 +1187,9 @@
         "expected_lag_seconds": 360,
         "point_change": {
           "enabled": true,
-          "high_pct": 30.0,
-          "low_pct": -30.0,
-          "critical_pct": 40.0,
+          "high_pct": 30,
+          "low_pct": -30,
+          "critical_pct": 40,
           "warn_after_hits": 1,
           "critical_after_hits": 2,
           "resolve_after_ok_hits": 2,
@@ -1207,9 +1208,9 @@
         "expected_lag_seconds": 360,
         "point_change": {
           "enabled": true,
-          "high_pct": 30.0,
-          "low_pct": -30.0,
-          "critical_pct": 40.0,
+          "high_pct": 30,
+          "low_pct": -30,
+          "critical_pct": 40,
           "warn_after_hits": 1,
           "critical_after_hits": 2,
           "resolve_after_ok_hits": 2,
@@ -1228,9 +1229,9 @@
         "expected_lag_seconds": 360,
         "point_change": {
           "enabled": true,
-          "high_pct": 30.0,
-          "low_pct": -30.0,
-          "critical_pct": 40.0,
+          "high_pct": 30,
+          "low_pct": -30,
+          "critical_pct": 40,
           "warn_after_hits": 1,
           "critical_after_hits": 2,
           "resolve_after_ok_hits": 2,
@@ -1249,9 +1250,9 @@
         "expected_lag_seconds": 360,
         "point_change": {
           "enabled": true,
-          "high_pct": 30.0,
-          "low_pct": -30.0,
-          "critical_pct": 40.0,
+          "high_pct": 30,
+          "low_pct": -30,
+          "critical_pct": 40,
           "warn_after_hits": 1,
           "critical_after_hits": 2,
           "resolve_after_ok_hits": 2,
@@ -1270,9 +1271,9 @@
         "expected_lag_seconds": 360,
         "point_change": {
           "enabled": true,
-          "high_pct": 25.0,
-          "low_pct": -25.0,
-          "critical_pct": 35.0,
+          "high_pct": 25,
+          "low_pct": -25,
+          "critical_pct": 35,
           "warn_after_hits": 1,
           "critical_after_hits": 2,
           "resolve_after_ok_hits": 2,
@@ -1291,9 +1292,9 @@
         "expected_lag_seconds": 360,
         "point_change": {
           "enabled": true,
-          "high_pct": 25.0,
-          "low_pct": -25.0,
-          "critical_pct": 35.0,
+          "high_pct": 25,
+          "low_pct": -25,
+          "critical_pct": 35,
           "warn_after_hits": 1,
           "critical_after_hits": 2,
           "resolve_after_ok_hits": 2,
@@ -1312,9 +1313,9 @@
         "expected_lag_seconds": 360,
         "point_change": {
           "enabled": true,
-          "high_pct": 25.0,
-          "low_pct": -25.0,
-          "critical_pct": 35.0,
+          "high_pct": 25,
+          "low_pct": -25,
+          "critical_pct": 35,
           "warn_after_hits": 1,
           "critical_after_hits": 2,
           "resolve_after_ok_hits": 2,
@@ -1333,9 +1334,9 @@
         "expected_lag_seconds": 360,
         "point_change": {
           "enabled": true,
-          "high_pct": 25.0,
-          "low_pct": -25.0,
-          "critical_pct": 35.0,
+          "high_pct": 25,
+          "low_pct": -25,
+          "critical_pct": 35,
           "warn_after_hits": 1,
           "critical_after_hits": 2,
           "resolve_after_ok_hits": 2,
@@ -1354,9 +1355,9 @@
         "expected_lag_seconds": 360,
         "point_change": {
           "enabled": true,
-          "high_pct": 25.0,
-          "low_pct": -25.0,
-          "critical_pct": 35.0,
+          "high_pct": 25,
+          "low_pct": -25,
+          "critical_pct": 35,
           "warn_after_hits": 1,
           "critical_after_hits": 2,
           "resolve_after_ok_hits": 2,
@@ -1375,9 +1376,9 @@
         "expected_lag_seconds": 360,
         "point_change": {
           "enabled": true,
-          "high_pct": 25.0,
-          "low_pct": -25.0,
-          "critical_pct": 35.0,
+          "high_pct": 25,
+          "low_pct": -25,
+          "critical_pct": 35,
           "warn_after_hits": 1,
           "critical_after_hits": 2,
           "resolve_after_ok_hits": 2,
@@ -1396,9 +1397,9 @@
         "expected_lag_seconds": 360,
         "point_change": {
           "enabled": true,
-          "high_pct": 25.0,
-          "low_pct": -25.0,
-          "critical_pct": 35.0,
+          "high_pct": 25,
+          "low_pct": -25,
+          "critical_pct": 35,
           "warn_after_hits": 1,
           "critical_after_hits": 2,
           "resolve_after_ok_hits": 2,
@@ -1417,9 +1418,9 @@
         "expected_lag_seconds": 360,
         "point_change": {
           "enabled": true,
-          "high_pct": 25.0,
-          "low_pct": -25.0,
-          "critical_pct": 35.0,
+          "high_pct": 25,
+          "low_pct": -25,
+          "critical_pct": 35,
           "warn_after_hits": 1,
           "critical_after_hits": 2,
           "resolve_after_ok_hits": 2,
@@ -1438,9 +1439,9 @@
         "expected_lag_seconds": 360,
         "point_change": {
           "enabled": true,
-          "high_pct": 25.0,
-          "low_pct": -25.0,
-          "critical_pct": 35.0,
+          "high_pct": 25,
+          "low_pct": -25,
+          "critical_pct": 35,
           "warn_after_hits": 1,
           "critical_after_hits": 2,
           "resolve_after_ok_hits": 2,
@@ -1459,9 +1460,9 @@
         "expected_lag_seconds": 360,
         "point_change": {
           "enabled": true,
-          "high_pct": 25.0,
-          "low_pct": -25.0,
-          "critical_pct": 35.0,
+          "high_pct": 25,
+          "low_pct": -25,
+          "critical_pct": 35,
           "warn_after_hits": 1,
           "critical_after_hits": 2,
           "resolve_after_ok_hits": 2,
@@ -1480,9 +1481,9 @@
         "expected_lag_seconds": 360,
         "point_change": {
           "enabled": true,
-          "high_pct": 25.0,
-          "low_pct": -25.0,
-          "critical_pct": 35.0,
+          "high_pct": 25,
+          "low_pct": -25,
+          "critical_pct": 35,
           "warn_after_hits": 1,
           "critical_after_hits": 2,
           "resolve_after_ok_hits": 2,
@@ -1501,9 +1502,9 @@
         "expected_lag_seconds": 360,
         "point_change": {
           "enabled": true,
-          "high_pct": 25.0,
-          "low_pct": -25.0,
-          "critical_pct": 35.0,
+          "high_pct": 25,
+          "low_pct": -25,
+          "critical_pct": 35,
           "warn_after_hits": 1,
           "critical_after_hits": 2,
           "resolve_after_ok_hits": 2,
@@ -1522,9 +1523,9 @@
         "expected_lag_seconds": 360,
         "point_change": {
           "enabled": true,
-          "high_pct": 25.0,
-          "low_pct": -25.0,
-          "critical_pct": 35.0,
+          "high_pct": 25,
+          "low_pct": -25,
+          "critical_pct": 35,
           "warn_after_hits": 1,
           "critical_after_hits": 2,
           "resolve_after_ok_hits": 2,
@@ -1543,9 +1544,9 @@
         "expected_lag_seconds": 360,
         "point_change": {
           "enabled": true,
-          "high_pct": 25.0,
-          "low_pct": -25.0,
-          "critical_pct": 35.0,
+          "high_pct": 25,
+          "low_pct": -25,
+          "critical_pct": 35,
           "warn_after_hits": 1,
           "critical_after_hits": 2,
           "resolve_after_ok_hits": 2,
@@ -1611,8 +1612,8 @@
     "classification": {
       "stable_cv_mad_max": 0.12,
       "volatile_cv_mad_min": 0.28,
-      "volatile_pct_p95_min": 60.0,
-      "counter_median_max": 1000000.0,
+      "volatile_pct_p95_min": 60,
+      "counter_median_max": 1000000,
       "min_baseline_slots": 24,
       "min_bus_points": 30,
       "bus_lookback_points": 2000
@@ -1620,13 +1621,13 @@
     "overrides": {},
     "suggestion_policy": {
       "stable": {
-        "ops_high_pct": 20.0,
-        "ops_low_pct": -20.0,
-        "ops_critical_pct": 40.0,
+        "ops_high_pct": 20,
+        "ops_low_pct": -20,
+        "ops_critical_pct": 40,
         "ops_warn_after_hits": 1,
         "ops_critical_after_hits": 2,
-        "l1_high_pct": 15.0,
-        "l1_low_pct": -20.0,
+        "l1_high_pct": 15,
+        "l1_low_pct": -20,
         "z_threshold": 2.5,
         "l1_enabled": true,
         "l2_enabled": true,
@@ -1636,13 +1637,13 @@
         "baseline_critical_after_hits": 2
       },
       "volatile": {
-        "ops_high_pct": 80.0,
-        "ops_low_pct": -60.0,
-        "ops_critical_pct": 150.0,
+        "ops_high_pct": 80,
+        "ops_low_pct": -60,
+        "ops_critical_pct": 150,
         "ops_warn_after_hits": 2,
         "ops_critical_after_hits": 3,
-        "l1_high_pct": 40.0,
-        "l1_low_pct": -40.0,
+        "l1_high_pct": 40,
+        "l1_low_pct": -40,
         "z_threshold": 3.5,
         "l1_enabled": false,
         "l2_enabled": true,
@@ -1652,14 +1653,14 @@
         "baseline_critical_after_hits": 3
       },
       "counter": {
-        "ops_high_pct": 50.0,
-        "ops_low_pct": -40.0,
-        "ops_critical_pct": 100.0,
+        "ops_high_pct": 50,
+        "ops_low_pct": -40,
+        "ops_critical_pct": 100,
         "ops_warn_after_hits": 2,
         "ops_critical_after_hits": 3,
-        "l1_high_pct": 25.0,
-        "l1_low_pct": -25.0,
-        "z_threshold": 3.0,
+        "l1_high_pct": 25,
+        "l1_low_pct": -25,
+        "z_threshold": 3,
         "l1_enabled": true,
         "l2_enabled": true,
         "l3_enabled": true,
@@ -1675,14 +1676,14 @@
     "description": "Absolute conditions independent of percent thresholds.",
     "zero": {
       "enabled": true,
-      "abs_epsilon": 1.0,
+      "abs_epsilon": 1,
       "relative_to_median": 0.01,
-      "min_median": 100.0,
+      "min_median": 100,
       "severity": "critical"
     },
     "clip": {
       "enabled": true,
-      "max_multiplier": 3.0,
+      "max_multiplier": 3,
       "severity": "critical"
     },
     "series_overrides": {},
@@ -1693,13 +1694,13 @@
     "description": "Phase 3 — slow trend vs baseline slot median (EWMA residual / optional CUSUM).",
     "method": "ewma",
     "alpha": 0.2,
-    "z_threshold": 3.0,
+    "z_threshold": 3,
     "cusum_k": 0.5,
-    "cusum_h": 5.0,
+    "cusum_h": 5,
     "warn_after_hits": 3,
     "critical_after_hits": 6,
     "resolve_after_ok_hits": 3,
-    "min_median": 100.0,
+    "min_median": 100,
     "scale_floor_ratio": 0.02,
     "series_overrides": {}
   },
@@ -1757,12 +1758,12 @@
     "tp_rate_tighten_min": 0.7,
     "widen_factor": 1.25,
     "tighten_factor": 0.9,
-    "min_high_pct": 10.0,
-    "max_high_pct": 200.0,
-    "min_low_pct": -80.0,
-    "max_low_pct": -10.0,
-    "min_critical_pct": 15.0,
-    "max_critical_pct": 300.0,
+    "min_high_pct": 10,
+    "max_high_pct": 200,
+    "min_low_pct": -80,
+    "max_low_pct": -10,
+    "min_critical_pct": 15,
+    "max_critical_pct": 300,
     "also_bump_warn_hits_on_widen": true,
     "report_path": "data/reports/core/feedback_tune_report.json"
   },
