@@ -11,6 +11,10 @@ import re
 import sqlite3
 import sys
 from datetime import datetime, timezone, timedelta
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:  # pragma: no cover
+    from backports.zoneinfo import ZoneInfo  # type: ignore
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
@@ -25,6 +29,7 @@ from urllib.parse import urlparse, parse_qs
 WEB_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = WEB_DIR.parent
 DIST_DIR = WEB_DIR / "dist"
+IRAN = ZoneInfo("Asia/Tehran")
 CONFIG_PATH = PROJECT_ROOT / "config" / "collector.json"
 CORE_CONFIG_PATH = PROJECT_ROOT / "config" / "core.json"
 

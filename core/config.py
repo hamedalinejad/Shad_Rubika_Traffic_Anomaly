@@ -148,11 +148,14 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
 
     def validate_number_fields(
         section: dict[str, Any] | None, fields: tuple[str, ...], path: str, *,
-        minimum: float | None = None, integer: bool = False,
+        minimum: float | None = None, maximum: float | None = None, integer: bool = False,
     ) -> None:
         if section is not None:
             for field in fields:
-                require_number(section, field, f"{path}.{field}", minimum=minimum, integer=integer)
+                require_number(
+                    section, field, f"{path}.{field}",
+                    minimum=minimum, maximum=maximum, integer=integer,
+                )
 
     # Scalar and path-bearing sections.
     for section_name, fields in {

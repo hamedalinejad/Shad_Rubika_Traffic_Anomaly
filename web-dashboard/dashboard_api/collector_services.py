@@ -7,6 +7,18 @@ from __future__ import annotations
 
 from typing import Any
 
+def _iran_tz():
+    """Asia/Tehran zone — prefers injected IRAN from server, else ZoneInfo."""
+    try:
+        return IRAN  # type: ignore[name-defined]
+    except NameError:
+        try:
+            from zoneinfo import ZoneInfo
+        except ImportError:  # pragma: no cover
+            from backports.zoneinfo import ZoneInfo  # type: ignore
+        return ZoneInfo("Asia/Tehran")
+
+
 _NAMES = frozenset(["read_recent_events","read_recent_points","_collector_status_payload","_collector_core_alerts_slice","load_events_settings","load_points_settings","check_store_health","_read_process_heartbeat"])
 
 
@@ -108,7 +120,7 @@ def read_recent_points(limit: int) -> dict:
     points = []
     for row in reversed(list(rows)):
         ts_ms = int(row["timestamp_ms"])
-        iran = datetime.fromtimestamp(ts_ms / 1000.0, tz=IRAN)
+        iran = datetime.fromtimestamp(ts_ms / 1000.0, tz=_iran_tz())
         points.append(
             {
                 "id": int(row["id"]),
@@ -241,7 +253,7 @@ def _collector_status_payload() -> dict:
                             entry["timestamp_ms"] = int(row["timestamp_ms"]) if row["timestamp_ms"] is not None else None
                             entry["last_collected_at_utc"] = row["collected_at_utc"]
                             if entry["timestamp_ms"] is not None:
-                                local = datetime.fromtimestamp(entry["timestamp_ms"] / 1000, tz=IRAN)
+                                local = datetime.fromtimestamp(entry["timestamp_ms"] / 1000, tz=_iran_tz())
                                 entry["last_point_iran"] = local.strftime("%Y-%m-%d %H:%M:%S")
                                 entry["age_seconds"] = round(max(0, (now_ms - entry["timestamp_ms"]) / 1000), 1)
                                 if not entry["enabled"]:
@@ -329,7 +341,7 @@ def _collector_status_payload() -> dict:
 
     latest_timestamps = [item["timestamp_ms"] for item in enabled if item.get("timestamp_ms") is not None]
     latest_ms = max(latest_timestamps) if latest_timestamps else None
-    latest_point_iran = datetime.fromtimestamp(latest_ms / 1000, tz=IRAN).strftime("%Y-%m-%d %H:%M:%S") if latest_ms else None
+    latest_point_iran = datetime.fromtimestamp(latest_ms / 1000, tz=_iran_tz()).strftime("%Y-%m-%d %H:%M:%S") if latest_ms else None
     result = {
         "generated_at_utc": utc_now(),
         "poll_seconds": 3,
