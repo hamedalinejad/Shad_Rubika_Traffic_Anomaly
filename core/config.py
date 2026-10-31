@@ -397,7 +397,7 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
         for name in ("point_change", "missing_data", "flatline"):
             block = ops.get(name)
             if isinstance(block, dict):
-                validate_bool_fields(block, ("enabled", "alert_zero_transition", "resolve_on_new_point"), f"ops_monitor.{name}")
+                validate_bool_fields(block, ("enabled", "alert_zero_transition", "zero_transition_critical", "resolve_on_new_point"), f"ops_monitor.{name}")
                 validate_number_fields(block, tuple(k for k in block if k.endswith("_seconds") or k.endswith("_pct") or k.endswith("_ratio") or k.endswith("_slots") or k.endswith("_epsilon")), f"ops_monitor.{name}")
                 validate_number_fields(block, tuple(k for k in block if (k.endswith("_hits") or k.endswith("_slots") or k.endswith("_points")) and k != "max_comparison_gap_slots"), f"ops_monitor.{name}", minimum=0, integer=True)
         overrides = ops.get("series_overrides")
@@ -408,7 +408,7 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
                 for child in ("point_change", "missing_data", "flatline"):
                     block = require_object(override, child, f"ops_monitor.series_overrides.{sid}.{child}")
                     if block is not None:
-                        validate_bool_fields(block, ("enabled", "alert_zero_transition", "resolve_on_new_point"), f"ops_monitor.series_overrides.{sid}.{child}")
+                        validate_bool_fields(block, ("enabled", "alert_zero_transition", "zero_transition_critical", "resolve_on_new_point"), f"ops_monitor.series_overrides.{sid}.{child}")
                         validate_number_fields(
                             block,
                             tuple(k for k in block if k.endswith(("_pct", "_ratio", "_seconds", "_slots", "_epsilon"))),
