@@ -805,6 +805,29 @@ export default function CoreConfigPage() {
         </div>
       )}
 
+      {data?.config_runtime && (
+        <div className={`cc-runtime-strip is-${data.config_runtime.state || "not_reported"}`}>
+          <div className="cc-runtime-main">
+            <span className="cc-runtime-label">LIVE CORE CONFIGURATION</span>
+            <strong>
+              {data.config_runtime.state === "synced" ? "Applied in Core"
+                : data.config_runtime.state === "out_of_sync" ? "Saved on disk · Core is still on an older revision"
+                  : data.config_runtime.state === "stale" ? "Core heartbeat is stale"
+                    : data.config_runtime.state === "revision_unavailable" ? "Core runtime revision unavailable"
+                      : "Core has not reported its loaded configuration"}
+            </strong>
+            <small>Worker PID {data.config_runtime.core_pid ?? "—"} · Last heartbeat {data.config_runtime.last_heartbeat_utc || "—"} · Last config load {data.config_runtime.config_loaded_at_utc || "—"}</small>
+          </div>
+          <div className="cc-runtime-revisions">
+            <div><span>DISK REVISION</span><code>{(data.config_runtime.disk_revision || data.config_revision || "—").slice(0, 12)}</code></div>
+            <div><span>CORE LOADED REVISION</span><code>{(data.config_runtime.core_loaded_revision || "—").slice(0, 12)}</code></div>
+          </div>
+          <button type="button" className="cc-btn ghost tiny" onClick={() => void refreshRuntimeStatus()} disabled={loading || saving}>
+            <RefreshCw size={13} /> Refresh applied state
+          </button>
+        </div>
+      )}
+
       <nav className="cc-tabs" aria-label="Config sections">
         {tabs.map((t) => (
           <button
@@ -869,40 +892,127 @@ export default function CoreConfigPage() {
       )}
 
       {!loading && tab === "baseline" && (
-        <div className="cc-panel">
+        <div className="cc-panel cc-baseline-global">
           <div className="cc-section-head">
             <div>
-              <h3>Baseline — global defaults</h3>
+              <h3>Baseline global policy</h3>
               <p className="cc-muted">
-                These values apply only when a series does <strong>not</strong> define its own threshold
-                under the Series tab. Most series currently store explicit L1/L2 values, so changing
-                defaults alone will <strong>not</strong> change those series until you clear their override
-                or edit them per-series.
+                These are fallback values. A field explicitly set in <code>series.[SERIES_ID]</code>
+                wins over the global value. Clearing a series override makes it inherit these values.
+                The global master switch below disables Baseline detection for every series.
               </p>
             </div>
-            <span className="cc-pill">World: Baseline (vs historical median)</span>
+            <span className="cc-pill">Effective precedence: series → global → built-in</span>
           </div>
-          <div className="cc-grid">
-            <label>
-              <span>Baseline detect enabled</span>
+
+          <div className="cc-master-control">
+            <label className="cc-toggle-card">
+              <span><strong>Baseline detection master</strong><small>When OFF, no series runs Baseline detection.</small></span>
               <input type="checkbox" checked={blDetectEnabled} onChange={(e) => setBlDetectEnabled(e.target.checked)} />
             </label>
-            <label>
-              <span>Default L1 high %</span>
-              <input type="number" value={defHigh} onChange={(e) => setDefHigh(Number(e.target.value))} />
-            </label>
-            <label>
-              <span>Default L1 low %</span>
-              <input type="number" value={defLow} onChange={(e) => setDefLow(Number(e.target.value))} />
-            </label>
-            <label>
-              <span>Default L2 z threshold</span>
-              <input type="number" step="0.1" value={defZ} onChange={(e) => setDefZ(Number(e.target.value))} />
-            </label>
-            <label>
-              <span>Default min methods agree</span>
-              <input type="number" value={minAgree} onChange={(e) => setMinAgree(Number(e.target.value))} />
-            </label>
+            {!blDetectEnabled && (
+              <div className="cc-inline-warning">
+                Baseline is globally disabled. Per-series settings remain saved but are not executed until this switch is enabled.
+              </div>
+            )}
+          </div>
+
+          <div className="cc-global-engine-grid">
+            <section className="cc-engine-card">
+              <header><span className="cc-engine-kicker">LAYER 1</span><h4>Percentage deviation</h4></header>
+              <label className="cc-toggle-row"><span>Detector enabled</span>
+                <input type="checkbox" checked={bool(((defaultsDraft.detectors as JsonMap)?.l1_pct as JsonMap)?.enabled, true)}
+                  onChange={(e) => updateDefaultDetector("l1_pct", "enabled", e.target.checked)} />
+              </label>
+              <div className="cc-field-grid">
+                <label><span>High breach (%)</span><input type="number" value={defHigh}
+                  onChange={(e) => { const v = Number(e.target.value); setDefHigh(v); updateDefaultDetector("l1_pct", "high_pct", v); }} /></label>
+                <label><span>Low breach (%)</span><input type="number" value={defLow}
+                  onChange={(e) => { const v = Number(e.target.value); setDefLow(v); updateDefaultDetector("l1_pct", "low_pct", v); }} /></label>
+              </div>
+              <p>Compares the live value with the historical slot median.</p>
+            </section>
+
+            <section className="cc-engine-card">
+              <header><span className="cc-engine-kicker">LAYER 2</span><h4>Robust Z-score</h4></header>
+              <label className="cc-toggle-row"><span>Detector enabled</span>
+                <input type="checkbox" checked={bool(((defaultsDraft.detectors as JsonMap)?.l2_robust_z as JsonMap)?.enabled, true)}
+                  onChange={(e) => updateDefaultDetector("l2_robust_z", "enabled", e.target.checked)} />
+              </label>
+              <div className="cc-field-grid">
+                <label><span>Z threshold</span><input type="number" step="0.1" value={defZ}
+                  onChange={(e) => { const v = Number(e.target.value); setDefZ(v); updateDefaultDetector("l2_robust_z", "z_threshold", v); }} /></label>
+                <label><span>MAD scale</span><input type="number" step="0.01"
+                  value={num(((defaultsDraft.detectors as JsonMap)?.l2_robust_z as JsonMap)?.mad_scale, 1.4826)}
+                  onChange={(e) => updateDefaultDetector("l2_robust_z", "mad_scale", Number(e.target.value))} /></label>
+              </div>
+              <p>Uses median absolute deviation (MAD), not standard deviation.</p>
+            </section>
+
+            <section className="cc-engine-card">
+              <header><span className="cc-engine-kicker">LAYER 3</span><h4>Quantile bounds</h4></header>
+              <label className="cc-toggle-row"><span>Detector enabled</span>
+                <input type="checkbox" checked={bool(((defaultsDraft.detectors as JsonMap)?.l3_quantile as JsonMap)?.enabled, true)}
+                  onChange={(e) => updateDefaultDetector("l3_quantile", "enabled", e.target.checked)} />
+              </label>
+              <div className="cc-field-grid">
+                <label><span>Lower field</span><select value={str(((defaultsDraft.detectors as JsonMap)?.l3_quantile as JsonMap)?.low_field, "p10")}
+                  onChange={(e) => updateDefaultDetector("l3_quantile", "low_field", e.target.value)}>
+                  {["min", "p10", "p25", "median"].map((v) => <option key={v} value={v}>{v}</option>)}
+                </select></label>
+                <label><span>Upper field</span><select value={str(((defaultsDraft.detectors as JsonMap)?.l3_quantile as JsonMap)?.high_field, "p90")}
+                  onChange={(e) => updateDefaultDetector("l3_quantile", "high_field", e.target.value)}>
+                  {["median", "p75", "p90", "max"].map((v) => <option key={v} value={v}>{v}</option>)}
+                </select></label>
+              </div>
+              <p>Uses the selected lower and upper historical quantile fields.</p>
+            </section>
+
+            <section className="cc-engine-card">
+              <header><span className="cc-engine-kicker">LAYER 4</span><h4>IQR fence</h4></header>
+              <label className="cc-toggle-row"><span>Detector enabled</span>
+                <input type="checkbox" checked={bool(((defaultsDraft.detectors as JsonMap)?.l4_iqr as JsonMap)?.enabled, false)}
+                  onChange={(e) => updateDefaultDetector("l4_iqr", "enabled", e.target.checked)} />
+              </label>
+              <label><span>IQR multiplier (k)</span><input type="number" min={0.1} step={0.1}
+                value={num(((defaultsDraft.detectors as JsonMap)?.l4_iqr as JsonMap)?.k, 1.5)}
+                onChange={(e) => updateDefaultDetector("l4_iqr", "k", Number(e.target.value))} /></label>
+              <p>Flags values outside the configured interquartile range fence.</p>
+            </section>
+
+            <section className="cc-engine-card cc-engine-card-wide">
+              <header><span className="cc-engine-kicker">DECISION POLICY</span><h4>Agreement and alert persistence</h4></header>
+              <label className="cc-toggle-row"><span>Baseline alert policy enabled</span>
+                <input type="checkbox" checked={bool(((defaultsDraft.alert_policy as JsonMap) || {}).enabled, true)}
+                  onChange={(e) => updateDefaultPolicy("enabled", e.target.checked)} />
+              </label>
+              <div className="cc-field-grid cc-policy-grid">
+                <label><span>Minimum methods agreeing</span><input type="number" min={1} max={4} value={minAgree}
+                  onChange={(e) => { const v = Number(e.target.value); setMinAgree(v); updateDefaultPolicy("min_methods_agree", v); }} /></label>
+                <label><span>Cooldown slots</span><input type="number" min={0}
+                  value={num((defaultsDraft.alert_policy as JsonMap)?.cooldown_slots, 0)}
+                  onChange={(e) => updateDefaultPolicy("cooldown_slots", Number(e.target.value))} /></label>
+                <label><span>Warn after hits</span><input type="number" min={1}
+                  value={num((defaultsDraft.alert_policy as JsonMap)?.warn_after_hits, 1)}
+                  onChange={(e) => updateDefaultPolicy("warn_after_hits", Number(e.target.value))} /></label>
+                <label><span>Critical after hits</span><input type="number" min={1}
+                  value={num((defaultsDraft.alert_policy as JsonMap)?.critical_after_hits, 2)}
+                  onChange={(e) => updateDefaultPolicy("critical_after_hits", Number(e.target.value))} /></label>
+                <label><span>Resolve after OK hits</span><input type="number" min={1}
+                  value={num((defaultsDraft.alert_policy as JsonMap)?.resolve_after_ok_hits, 2)}
+                  onChange={(e) => updateDefaultPolicy("resolve_after_ok_hits", Number(e.target.value))} /></label>
+                <label><span>Critical when</span><select
+                  value={str(((defaultsDraft.alert_policy as JsonMap)?.severities as JsonMap)?.critical_when, "all_agree")}
+                  onChange={(e) => updateDefaultPolicy("severities.critical_when", e.target.value)}>
+                  <option value="all_agree">All methods agree</option><option value="min_agree">Minimum methods agree</option>
+                </select></label>
+                <label><span>Warning when</span><select
+                  value={str(((defaultsDraft.alert_policy as JsonMap)?.severities as JsonMap)?.warning_when, "min_agree")}
+                  onChange={(e) => updateDefaultPolicy("severities.warning_when", e.target.value)}>
+                  <option value="min_agree">Minimum methods agree</option><option value="any_agree">Any method agrees</option>
+                </select></label>
+              </div>
+            </section>
           </div>
         </div>
       )}
