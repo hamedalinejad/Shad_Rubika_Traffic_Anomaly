@@ -351,7 +351,18 @@ export default function CoreConfigPage() {
     setDriftResolveOkHits(num(drift.resolve_after_ok_hits, 3));
 
     const mw = payload.multi_window || {};
-    setMwOverridesDraft((mw.series_overrides || {}) as Record<string, JsonMap>);
+    const rawMwOverrides = (mw.series_overrides || {}) as Record<string, JsonMap>;
+    const normalizedMwOverrides: Record<string, JsonMap> = {};
+    for (const [sid, rawOverride] of Object.entries(rawMwOverrides)) {
+      const override = { ...(rawOverride || {}) } as JsonMap;
+      if (Array.isArray(override.apply_to_directions)) {
+        const supported = override.apply_to_directions.map(String).filter((direction) => direction !== "MISSING");
+        if (supported.length) override.apply_to_directions = supported;
+        else delete override.apply_to_directions;
+      }
+      if (Object.keys(override).length) normalizedMwOverrides[sid] = override;
+    }
+    setMwOverridesDraft(normalizedMwOverrides);
     setMwEnabled(bool(mw.enabled, true));
     setMwShort(num(mw.short_slots, 2));
     setMwLong(num(mw.long_slots, 6));
