@@ -57,9 +57,10 @@ class HardRulesEngine:
             except Exception:
                 ref = None
 
-        # An explicitly non-READY slot is not trusted by absolute detectors.
-        # Missing status remains compatible with older baseline files.
-        if ref is not None and str(ref.get("status") or "READY").upper() != "READY":
+        # Fail closed: an absent status is not proof of readiness. BaselineStore
+        # normalizes legacy files before lookup; any custom/partial source must
+        # explicitly identify a READY slot before an absolute alert can fire.
+        if ref is not None and str(ref.get("status") or "INSUFFICIENT").strip().upper() != "READY":
             return []
 
         # ----- ZERO -----
