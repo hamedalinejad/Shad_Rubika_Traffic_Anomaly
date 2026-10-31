@@ -12,6 +12,7 @@ Edit `history_collector/config.json` before starting:
 - `source.queries_dir`: panel query JSON directory; default is `config/queries`.
 - `source.panel_files`: a list of query filenames or filename stems. Set it to `["*"]` to select every `*.json` file. The default selects only `shad_traffic_query.json`, preventing accidental queries against every panel.
 - `output.directory`: destination directory; default is project-root `raw_collector/`.
+- `output.panel_subdirectories` (optional): map a query filename or stem to a safe one-level subfolder under `output.directory`. Baseline Creator uses this to write each panel to its Core-mapped `data/raw/<panel_folder>/`; without this setting, the original flat output layout is unchanged.
 - `output.overwrite_existing`: defaults to `false`; existing files are never replaced accidentally.
 - `grafana`: independent URL, timeout, TLS validation, retries, response-size bound and credential environment variable names.
 
@@ -36,6 +37,23 @@ All query files (the command line will still ask separately about each one):
 ```json
 "panel_files": ["*"]
 ```
+
+
+### Per-panel output folders
+
+For an automated multi-panel workflow, the output block may include:
+
+```json
+{
+  "directory": "data/raw",
+  "panel_subdirectories": {
+    "shad_traffic_query.json": "shad_traffic",
+    "mci_tohid_fg_sessions_re608.json": "mci_tohid_fg_sessions_re608"
+  }
+}
+```
+
+The collector writes each CSV and companion metadata file under its mapped folder. Folder values are restricted to a single safe folder name; path traversal is rejected. If this setting is absent, existing History Collector runs continue to write into one flat output directory.
 
 ## 2. Run
 

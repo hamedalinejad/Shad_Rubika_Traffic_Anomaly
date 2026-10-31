@@ -19,7 +19,7 @@ from .query_loader import (
     discover_panel_files,
     load_panel_query,
 )
-from .storage import make_output_paths, write_csv, write_metadata
+from .storage import make_output_paths, safe_name, write_csv, write_metadata
 
 def _series_catalog(cfg: CollectorConfig) -> dict[str, dict[str, Any]]:
     """Map query filename / stem → series metadata from config source.series_catalog."""
@@ -110,6 +110,34 @@ def _print_sql_preview(body: dict[str, Any]) -> None:
         print(f"    SQL [{query.get('refId', '?')}]: {query.get('rawSql', '').strip()}")
 
 
+
+def _panel_output_directory(panel: PanelQueryFile, cfg: CollectorConfig) -> Path:
+    """Resolve an optional per-query subfolder without allowing path traversal.
+
+    Existing History Collector runs keep their flat output layout unless
+    output.panel_subdirectories explicitly maps a query filename or stem.
+    """
+    output_cfg = cfg.raw.get("output", {})
+    mapping = output_cfg.get("panel_subdirectories") or {}
+    if not isinstance(mapping, dict):
+        raise ConfigurationError("output.panel_subdirectories must be an object")
+    folder = mapping.get(panel.name, mapping.get(panel.panel_id))
+    if folder is None:
+        return cfg.output_dir
+    if (
+        not isinstance(folder, str)
+        or not folder
+        or folder in {".", ".."}
+        or safe_name(folder) != folder
+        or "/" in folder
+        or "\\" in folder
+    ):
+        raise ConfigurationError(
+            f"Invalid panel output folder for {panel.name}: {folder!r}"
+        )
+    return cfg.output_dir / folder
+
+
 def collect_panel(
     panel: PanelQueryFile,
     body: dict[str, Any],
@@ -120,7 +148,10 @@ def collect_panel(
     started = time.monotonic()
     payload = client.query(body)
     rows, invalid_count = extract_points(payload, cfg.timezone)
-    csv_path, metadata_path = make_output_paths(cfg.output_dir, panel.name, cfg.start, cfg.end)
+    panel_output_dir = _panel_output_directory(panel, cfg)
+    csv_path, metadata_path = make_output_paths(
+        panel_output_dir, panel.name, cfg.start, cfg.end
+    )
     overwrite = bool(cfg.raw.get("output", {}).get("overwrite_existing", False))
     write_csv(csv_path, rows, timezone_obj=cfg.timezone, overwrite=overwrite)
 
@@ -152,6 +183,7 @@ def collect_panel(
         ],
         "duration_seconds": round(time.monotonic() - started, 3),
         "csv_file": csv_path.name,
+        "panel_output_dir": str(panel_output_dir),
     }
     if bool(cfg.raw.get("output", {}).get("write_metadata", True)):
         try:
