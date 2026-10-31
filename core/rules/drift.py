@@ -46,6 +46,7 @@ class DriftEngine:
         self.enabled = bool(root.get("enabled", False))
         self.states: dict[str, DriftState] = {}
         self._last_window_signals: dict[str, set[str]] = {}
+        self._last_window_observation_valid: set[str] = set()
         shadow = cfg.get("shadow_mode") if isinstance(cfg.get("shadow_mode"), dict) else {}
         self.shadow_global = bool(shadow.get("enabled", False))
         apply_to = shadow.get("apply_to_rules") or []
@@ -73,6 +74,10 @@ class DriftEngine:
     def window_signals(self, series_id: str) -> tuple[str, ...]:
         """Return direction(s) breached by the latest evaluated source point."""
         return tuple(sorted(self._last_window_signals.get(str(series_id), set())))
+
+    def window_observation_valid(self, series_id: str) -> bool:
+        """Whether the latest point had valid READY-Baseline evidence for Drift."""
+        return str(series_id) in self._last_window_observation_valid
 
     def _state(self, series_id: str) -> DriftState:
         st = self.states.get(series_id)
@@ -150,7 +155,9 @@ class DriftEngine:
         timestamp_ms: int,
         context: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
-        self._last_window_signals[str(series_id)] = set()
+        series_key = str(series_id)
+        self._last_window_signals[series_key] = set()
+        self._last_window_observation_valid.discard(series_key)
         params = self._series_params(series_id)
         if not params.get("enabled", False):
             return []
@@ -244,6 +251,10 @@ class DriftEngine:
             st.ok_streak = 0
             return []
 
+        # This source point is known to have valid numeric and READY weekday/slot
+        # Baseline evidence. Conflicting EWMA/CUSUM directions returned above
+        # and intentionally do not contribute a confirmation vote.
+        self._last_window_observation_valid.add(series_key)
         supporting_engines = [
             engine for engine, signal in (("EWMA", ewma_direction), ("CUSUM", cusum_direction))
             if signal is not None and signal == direction
