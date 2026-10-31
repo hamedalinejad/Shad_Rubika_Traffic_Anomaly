@@ -20,6 +20,8 @@
 4. [نقشه تنظیمات و پایگاه‌داده](PHASE_0_CONFIG_AND_DATABASE_MAP.md)
 5. [یافته‌ها، ریسک‌ها و شکاف‌ها](PHASE_0_FINDINGS_AND_GAPS.md)
 6. [بازبینی عمیق فنی — دور دوم](PHASE_0_DEEP_TECHNICAL_REVIEW.md)
+7. [ممیزی پوشش تست و CI](PHASE_0_TEST_COVERAGE_AND_CI.md)
+8. [قراردادهای معماری برای تثبیت](PHASE_0_ARCHITECTURE_CONTRACTS_TO_FREEZE.md)
 
 ## Snapshot ممیزی
 
@@ -27,7 +29,8 @@
 - Branch: `main`
 - Snapshot اولیه مأموریت: `bc1bfb6d4ae921e9fa4eb25c8dd6434813f1ccf0` (245 فایل)
 - Snapshot دور دوم ممیزی: `bdfb770b7b519840ebbc76e62bab9cf00d31b0b9` (251 فایل)
-- شش فایل `docs-new/` به مرور اول اضافه شده‌اند؛ کد اجرایی تغییری نکرده است.
+- آخرین commit اسناد در این دور: `ce1fb3c210ccc8c1ce1c4a9c1ca165f4a5038025`
+- همه تغییرات پس از snapshot اولیه فقط در `docs-new/` بوده‌اند؛ کد اجرایی تغییری نکرده است.
 - فایل‌های اجرایی/config/test در این مأموریت فقط خوانده شده‌اند.
 - هیچ کد اجرایی، تنظیمات، دیتابیس یا تستی تغییر نکرده است.
 
