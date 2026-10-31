@@ -6,7 +6,7 @@
 
 | شناسه | مأموریت | وضعیت |
 |---|---|---|
-| MISSION-01 | ممیزی نهایی وضعیت فعلی (Phase 0) | ممیزی ایستا انجام شده؛ موارد نیازمند تأیید عملیاتی باز هستند |
+| MISSION-01 | ممیزی نهایی وضعیت فعلی (Phase 0) | ممیزی ایستا و بررسی عمیق فنی انجام شده؛ تأیید عملیاتی و قراردادها باز هستند |
 | PHASE-1 | تثبیت قراردادها و پاک‌سازی محدوده | شروع نشده |
 | PHASE-2 | بازطراحی/اصلاح Core | شروع نشده |
 | PHASE-3 | بازطراحی Dashboard | شروع نشده |
@@ -19,14 +19,15 @@
 3. [نقشه جریان داده](PHASE_0_DATA_FLOW.md)
 4. [نقشه تنظیمات و پایگاه‌داده](PHASE_0_CONFIG_AND_DATABASE_MAP.md)
 5. [یافته‌ها، ریسک‌ها و شکاف‌ها](PHASE_0_FINDINGS_AND_GAPS.md)
+6. [بازبینی عمیق فنی — دور دوم](PHASE_0_DEEP_TECHNICAL_REVIEW.md)
 
 ## Snapshot ممیزی
 
 - Repository: `hamedalinejad/Shad_Rubika_Traffic_Anomaly`
 - Branch: `main`
-- Commit ممیزی‌شده: `bc1bfb6d4ae921e9fa4eb25c8dd6434813f1ccf0`
-- Tree SHA: `714c5b16b07ba78043e810ed923dcbb4d507c947`
-- تعداد فایل‌های tracked در Tree: **245**
+- Snapshot اولیه مأموریت: `bc1bfb6d4ae921e9fa4eb25c8dd6434813f1ccf0` (245 فایل)
+- Snapshot دور دوم ممیزی: `bdfb770b7b519840ebbc76e62bab9cf00d31b0b9` (251 فایل)
+- شش فایل `docs-new/` به مرور اول اضافه شده‌اند؛ کد اجرایی تغییری نکرده است.
 - فایل‌های اجرایی/config/test در این مأموریت فقط خوانده شده‌اند.
 - هیچ کد اجرایی، تنظیمات، دیتابیس یا تستی تغییر نکرده است.
 
@@ -39,6 +40,12 @@
 - تا پایان Phase 0 هیچ تغییر اجرایی مجاز نیست.
 
 ## نتیجه Phase 0
+
+دور دوم ممیزی، رفتار صف و acknowledge، retry/quarantine، سیاست خطاهای خانواده Rule، سازگاری adaptive min_samples با Core، انتشار چندفایلی Baseline، و اختلاف معنایی تشخیص Dashboard با Core را بررسی کرده است. یافته‌های جدید در سند Deep Technical Review و Findings ثبت شده‌اند.
+
+**موارد P0 اضافه‌شده:** اختلاف adaptive readiness، انتشار غیراتمیک CSV/Parquet، تشخیص ناقص Dashboard و امکان acknowledge پس از خطای عمومی Baseline.
+
+
 
 ممیزی ایستا چند مسئله معماری با اولویت بالا را تأیید می‌کند؛ مهم‌ترین آن‌ها دو مسیر مستقل تصمیم‌گیری در Dashboard و Core، اختلاف قرارداد زمانی، و نبود نسخه‌بندی/Manifest قابل اتکا برای Baseline است. هم‌زمان، بعضی هم‌ترازی‌های قبلی نیز تأیید شدند: در snapshot فعلی 28 سری Collector فعال است و همین 28 سری در History Collector، Core series و baseline.panel_map حضور دارند.
 
