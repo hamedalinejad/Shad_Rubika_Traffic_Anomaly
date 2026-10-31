@@ -498,6 +498,9 @@ def _read_core_config_api_locked() -> dict:
             "auto_discover": baseline.get("auto_discover"),
             "panel_map": baseline.get("panel_map") or {},
             "path": baseline.get("path"),
+            "csv_fallback": baseline.get("csv_fallback"),
+            "runtime_status_path": baseline.get("runtime_status_path"),
+            "note": baseline.get("note"),
         },
         "worker": cfg.get("worker") or {},
         "time": cfg.get("time") or {},
@@ -556,7 +559,7 @@ def _save_core_config_api_locked(payload: dict) -> dict:
         "ops_monitor", "defaults", "series", "baseline_detect", "series_overrides",
         "hard_rules", "drift", "multi_window", "feedback", "feedback_tune",
         "shadow_mode", "shadow_store", "series_profiles", "regression", "notify",
-        "maintenance", "baseline",
+        "maintenance", "baseline", "worker", "time",
     )
     for field in object_fields:
         if field in payload and not isinstance(payload[field], dict):
@@ -626,10 +629,19 @@ def _save_core_config_api_locked(payload: dict) -> dict:
 
         if "baseline" in payload and isinstance(payload["baseline"], dict):
             bl = dict(new_cfg.get("baseline") or {})
-            for key in ("root", "path", "csv_fallback", "auto_discover", "panel_map", "note"):
+            for key in ("root", "path", "csv_fallback", "auto_discover", "runtime_status_path", "panel_map", "note"):
                 if key in payload["baseline"]:
                     bl[key] = payload["baseline"][key]
             new_cfg["baseline"] = bl
+
+        # System-level controls are first-class config sections, not ignored
+        # UI-only values. Keep unrelated keys in each section intact by
+        # merging the submitted section over the current document.
+        for key in ("worker", "time"):
+            if key in payload and isinstance(payload.get(key), dict):
+                section = dict(new_cfg.get(key) or {})
+                section.update(payload[key])
+                new_cfg[key] = section
 
     # Validate the complete merged document before creating a backup or
     # replacing the live config. Invalid dashboard saves must be side-effect free.
