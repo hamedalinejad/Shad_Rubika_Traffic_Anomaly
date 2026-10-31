@@ -376,3 +376,74 @@ def test_baseline_alert_persists_full_explanation_and_sends_same_webhook_detail(
     assert "Detector results:" in saved_detail["explanation"]
     assert len(notifications) == 1
     assert notifications[0]["detail"] == saved_detail
+
+
+def test_consensus_supported_direction_reversal_resolves_old_baseline_alert(tmp_path, monkeypatch):
+    import json
+
+    from core import pipeline as pipeline_module
+    from core.detectors.base import DetectionHit
+    from core.pipeline import process_point
+    from core.stores import AlertStore, DetectionStore
+
+    class Baseline:
+        def lookup(self, *_args, **_kwargs):
+            return {
+                "status": "READY", "count": 40, "median": 100.0, "mad": 3.0,
+                "p10": 80.0, "p90": 120.0, "min": 60.0, "max": 140.0,
+            }
+
+    def votes(value, *_args, **_kwargs):
+        direction = "HIGH" if value > 100 else "LOW"
+        return [
+            DetectionHit("l1_pct", direction, 3.0, f"{direction.lower()}_vote", {}),
+            DetectionHit("l2_robust_z", direction, 3.2, f"{direction.lower()}_robust_z", {}),
+            DetectionHit("l3_quantile", direction, 2.5, f"{direction.lower()}_quantile", {}),
+        ]
+
+    monkeypatch.setattr(pipeline_module, "run_detectors", votes)
+    alerts = AlertStore(tmp_path / "alerts.sqlite")
+    detections = DetectionStore(tmp_path / "detections.sqlite")
+    state = {}
+    config = {
+        "detectors": {},
+        "alert_policy": {
+            "enabled": True,
+            "min_methods_agree": 2,
+            "warn_after_hits": 1,
+            "critical_after_hits": 2,
+            "resolve_after_ok_hits": 2,
+            "severities": {"warning_when": "min_agree", "critical_when": "all_agree"},
+        },
+    }
+
+    first = process_point(
+        {"id": 1, "series_id": "SERIES_A", "timestamp_ms": 1_800_000_000_000, "value": 130.0},
+        config, Baseline(), detections, alerts, bl_state=state,
+    )
+    assert first["severity"] == "warning"
+    assert state["direction"] == "HIGH"
+    assert [row["direction"] for row in alerts.open_alerts(10)] == ["HIGH"]
+
+    second = process_point(
+        {"id": 2, "series_id": "SERIES_A", "timestamp_ms": 1_800_000_120_000, "value": 70.0},
+        config, Baseline(), detections, alerts, bl_state=state,
+    )
+    opened = alerts.open_alerts(10)
+    assert second["severity"] == "warning"
+    assert state["direction"] == "LOW"
+    assert len(opened) == 1
+    assert opened[0]["direction"] == "LOW"
+
+    detail = json.loads(opened[0]["detail_json"])
+    assert detail["previous_direction"] == "HIGH"
+    assert detail["reversal_resolved_alerts"] == 1
+    assert "Direction reversal confirmed" in detail["explanation"]
+
+    history = alerts.alert_history(20, series_id="SERIES_A")
+    assert any(
+        row["direction"] == "HIGH"
+        and row["event_type"] == "RESOLVED"
+        and json.loads(row["detail_json"]).get("reason") == "direction_reversed"
+        for row in history
+    )
