@@ -556,30 +556,7 @@ class OpsMonitor:
             critical_seconds = max(warn_seconds, critical_seconds)
             elapsed_seconds = raw_age_ms / 1000.0
             if elapsed_seconds < warn_seconds:
-                # Emit a harmless neutral transition so the timestamp-aware
-                # MultiWindow gate can record a real non-breach observation.
-                # AlertStore.resolve_if_open is a no-op when no MISSING alert
-                # exists; this avoids treating the pre-grace period as "no data"
-                # in the confirmation history.
-                return [{
-                    "action": "resolve",
-                    "direction": "MISSING",
-                    "series_id": series_id,
-                    "detail": {
-                        "rule": "missing_data",
-                        "reason": "within_never_seen_grace",
-                        "never_seen": True,
-                        "missed_slots": 0,
-                        "seconds_since_monitoring_started": round(elapsed_seconds, 1),
-                        "warn_after_seconds": warn_seconds,
-                        "critical_after_seconds": critical_seconds,
-                        "expected_lag_seconds": expected_lag,
-                        "interval_seconds": interval,
-                        "timestamp_ms": now,
-                        "last_timestamp_ms": None,
-                        **metadata,
-                    },
-                }]
+                return []
             severity = "critical" if elapsed_seconds >= critical_seconds else "warning"
             title = (
                 f"{metadata['panel_title']}: NEVER SEEN — no point stored since monitor start "
