@@ -857,3 +857,44 @@ def test_multi_window_discards_legacy_sparse_alert_only_history_after_upgrade():
     gate.begin_observation("S", 4000)
     gate.record("S", "HIGH", True, timestamp_ms=4000)
     assert gate.confirmed("S", "HIGH") is True
+
+
+def test_detection_store_upgrades_legacy_incomplete_row_to_completed_v2(tmp_path):
+    import json
+    from core.stores import DetectionStore
+
+    store = DetectionStore(tmp_path / "detections.sqlite")
+    legacy = {
+        "series_id": "SERIES_A",
+        "timestamp_ms": 1_800_000_000_000,
+        "value": 123.0,
+        "weekday_index": 1,
+        "slot_index": 42,
+        "label": "ANOMALY_HIGH",
+        "severity": "warning",
+        "agree": 2,
+        "baseline_status": "READY",
+        "detail": {"rule": "baseline_detect", "decision": {"label": "ANOMALY_HIGH"}},
+    }
+    assert store.save(legacy) is True
+    assert store.is_completed_timestamp("SERIES_A", legacy["timestamp_ms"]) is False
+
+    completed = {
+        **legacy,
+        "severity": "critical",
+        "detail": {
+            "rule": "baseline_detect",
+            "pipeline_completion_version": 2,
+            "pipeline_completed": True,
+            "final_severity": "critical",
+            "alert_action": "opened",
+        },
+    }
+    assert store.upgrade_incomplete_timestamp(completed) is True
+    assert store.is_completed_timestamp("SERIES_A", legacy["timestamp_ms"]) is True
+    record = store.completed_record("SERIES_A", legacy["timestamp_ms"])
+    assert record is not None
+    assert record["severity"] == "critical"
+    assert record["detail"]["pipeline_completed"] is True
+    assert store.upgrade_incomplete_timestamp(completed) is False
+    assert json.loads(store.recent(1)[0]["detail_json"])["final_severity"] == "critical"
