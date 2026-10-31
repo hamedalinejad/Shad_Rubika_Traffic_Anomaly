@@ -425,6 +425,12 @@ def test_consensus_supported_direction_reversal_resolves_old_baseline_alert(tmp_
     assert state["direction"] == "HIGH"
     assert [row["direction"] for row in alerts.open_alerts(10)] == ["HIGH"]
 
+    # A same-direction Operational alert must not be closed by Baseline reversal.
+    alerts.open_or_touch(
+        "SERIES_A", "HIGH", "critical", "Operational point-change",
+        {"rule": "point_change", "reason": "synthetic_ops_test"},
+    )
+
     # Simulate a restart that lost the in-memory Baseline streak checkpoint.
     restarted_state = {}
     second = process_point(
@@ -435,10 +441,21 @@ def test_consensus_supported_direction_reversal_resolves_old_baseline_alert(tmp_
     assert second["severity"] == "warning"
     assert restarted_state["direction"] == "LOW"
     assert restarted_state["anom_streak"] == 1
-    assert len(opened) == 1
-    assert opened[0]["direction"] == "LOW"
+    baseline_low = [
+        row for row in opened
+        if row["direction"] == "LOW"
+        and json.loads(row["detail_json"]).get("rule") == "baseline_detect"
+    ]
+    operational_high = [
+        row for row in opened
+        if row["direction"] == "HIGH"
+        and json.loads(row["detail_json"]).get("rule") == "point_change"
+    ]
+    assert len(opened) == 2
+    assert len(baseline_low) == 1
+    assert len(operational_high) == 1
 
-    detail = json.loads(opened[0]["detail_json"])
+    detail = json.loads(baseline_low[0]["detail_json"])
     assert detail["previous_direction"] == "HIGH"
     assert detail["reversal_directions"] == ["HIGH"]
     assert detail["reversal_resolved_alerts"] == 1
