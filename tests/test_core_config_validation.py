@@ -98,3 +98,20 @@ def test_feedback_tune_rejects_invalid_rate_bounds():
 def test_ops_boolean_flags_must_be_json_booleans():
     with pytest.raises(ConfigurationError, match=r"ops_monitor\.point_change\.alert_zero_transition must be a boolean"):
         validate_core_config({"ops_monitor": {"point_change": {"alert_zero_transition": "false"}}})
+
+
+def test_core_config_snapshot_hashes_the_exact_validated_bytes(tmp_path):
+    import hashlib
+    import json
+
+    from core.config import load_core_config_snapshot
+
+    path = tmp_path / "core.json"
+    raw = json.dumps({"version": "snapshot-test", "worker": {"poll_seconds": 12}}, separators=(",", ":")).encode("utf-8")
+    path.write_bytes(raw)
+
+    config, revision, mtime_ns = load_core_config_snapshot(path)
+
+    assert config["version"] == "snapshot-test"
+    assert revision == hashlib.sha256(raw).hexdigest()
+    assert mtime_ns == path.stat().st_mtime_ns
