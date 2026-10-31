@@ -259,7 +259,11 @@ def process_point(
             if multi_window is not None:
                 try:
                     severity, mw_meta = multi_window.adjust_severity(
-                        series_id, direction, severity, timestamp_ms=ts
+                        series_id,
+                        direction,
+                        severity,
+                        force_record_breach=critical_eligible,
+                        timestamp_ms=ts,
                     )
                     if mw_meta.get("demoted_from"):
                         title = f"{title} [mw:waiting short+long]"
@@ -380,7 +384,13 @@ def process_point(
         else:
             alert_action = f"ok_pending_resolve:{state.get('ok_streak', 0)}/{resolve_after}"
     elif decision["label"] in ("INSUFFICIENT", "NO_DETECTORS") or decision["label"].startswith("INCONCLUSIVE_"):
-        # Keep hysteresis state intact until enough valid detectors vote.
+        # This observation is not a recovery vote and must not resolve an
+        # existing alert. It does, however, break a consecutive-anomaly run;
+        # otherwise anomalies separated by an inconclusive point could be
+        # escalated as if they were consecutive.
+        state["anom_streak"] = 0
+        state["direction"] = None
+        state["ok_streak"] = 0
         alert_action = f"no_resolve:{decision['label']}"
     else:
         # DISABLED and other non-NORMAL outcomes are deliberately inert.
