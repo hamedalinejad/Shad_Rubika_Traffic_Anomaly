@@ -502,12 +502,14 @@ function alertEvidence(alert: CoreAlert): string {
   }
   if (rule === "drift_ewma" || rule === "drift_cusum") {
     const score = numOrNull(detail.score);
-    const threshold = numOrNull(detail.z_threshold);
+    const threshold = numOrNull(detail.threshold_applied) ?? numOrNull(detail.z_threshold) ?? numOrNull(detail.cusum_h);
+    const trigger = String(detail.triggered_by ?? detail.score_type ?? rule.replace("drift_", "").toUpperCase());
+    const thresholdName = String(detail.threshold_parameter ?? (trigger === "CUSUM" ? "cusum_h" : "z_threshold"));
     const median = numOrNull(detail.median);
     return [
-      detail.method ? String(detail.method).toUpperCase() : rule.replace("drift_", "").toUpperCase(),
+      trigger,
       score != null ? `normalized score ${score.toFixed(2)}` : null,
-      threshold != null ? `threshold ${threshold}` : null,
+      threshold != null ? `${thresholdName}=${threshold}` : null,
       median != null ? `slot median ${formatValue(median)}` : null,
       numOrNull(detail.streak) != null ? `hits ${numOrNull(detail.streak)}` : null,
     ].filter(Boolean).join(" · ");
@@ -565,7 +567,10 @@ function alertEvidenceRows(alert: CoreAlert): Array<{ label: string; value: stri
     ["immediate_critical", "Immediate Critical condition met"], ["magnitude_critical", "Magnitude trigger met"],
     ["zero_transition_critical", "Zero transition override enabled"], ["agree", "Same-direction detector votes"],
     ["evaluated_methods", "Methods evaluated"], ["critical_eligible", "Critical consensus eligible"],
-    ["score", "Normalized detector score"], ["z_threshold", "Drift score threshold"],
+    ["score_type", "Drift engine that triggered"], ["triggered_by", "Triggering engine"],
+    ["threshold_parameter", "Applied threshold parameter"], ["threshold_applied", "Applied drift threshold"],
+    ["score", "Normalized detector score"], ["z_threshold", "EWMA Z threshold"], ["cusum_h", "CUSUM decision threshold"],
+    ["residual", "Live-minus-median residual"], ["scale", "Robust normalization scale"], ["ewma", "EWMA residual state"],
     ["excess_pct", "Amount beyond hard ceiling (%)"], ["ceiling", "Hard ceiling"],
     ["near_zero_threshold", "Near-zero limit"],
   ];
