@@ -227,8 +227,27 @@ class MultiWindowGate:
             return
         _severity, allowed = self._policy_for(series_id)
         directions = allowed if allowed is not None else self._DIRECTIONS
+        # MISSING is driven by a wall-clock silence sweep, not by source-point
+        # timestamps. Mixing the two clocks would create duplicate/out-of-order
+        # observations and could make a short poll interval fill the window.
         for direction in directions:
+            if direction == C.DIR_MISSING:
+                continue
             self.record(series_id, direction, False, timestamp_ms=timestamp_ms)
+
+    def record_missing_observation(
+        self,
+        series_id: str,
+        timestamp_ms: int,
+        breached: bool,
+    ) -> None:
+        """Record one silence-state observation per source-cadence wall-clock bucket."""
+        self.record(
+            series_id,
+            C.DIR_MISSING,
+            breached=breached,
+            timestamp_ms=timestamp_ms,
+        )
 
     def _window_counts(self, series_id: str, direction: str) -> dict[str, Any]:
         params = self._params_for(series_id)
