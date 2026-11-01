@@ -877,15 +877,15 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### F1 — پذیرش Runtime در محیط ایزوله `TODO`
 - پیش‌نیاز: E3.1
-- فایل هدف: کپی موقت/ایزوله مخزن، Configها، SQLite/Bus/Event Store و Baselineهای لازم؛ محیط عملیاتی دست‌نخورده بماند.
+- فایل هدف: کپی موقت/ایزوله مخزن، Configها، SQLite/Bus/Event Store، Baselineها، log/reportها و cacheهای Runtime؛ محیط عملیاتی دست‌نخورده بماند.
 - اقدام:
-  1. کپی ایزوله بساز. برای SQLite در حال استفاده از SQLite Online Backup API/snapshot سازگار استفاده کن؛ فقط فایل `.sqlite` را بدون درنظرگرفتن WAL/SHM کپی نکن. هیچ مسیر عملیاتی در Config کپی‌شده باقی نماند.
-  2. مسیر Bus، Evaluation Store، Event Store و Baseline را به مسیرهای کپی‌شده/موقت هدایت کن؛ هیچ سرویس ایزوله‌ای به DB/Baseline عملیاتی وصل نشود.
+  1. کپی ایزوله بساز. برای SQLite در حال استفاده از SQLite Online Backup API/snapshot سازگار استفاده کن؛ فقط فایل `.sqlite` را بدون درنظرگرفتن WAL/SHM کپی نکن.
+  2. همه مسیرهای نوشتنی مطلق یا نسبی در Config/Environment را inventory کن؛ Bus، Evaluation Store، Event Store، Baseline، report، log و cache باید به مسیرهای کپی‌شده/موقت هدایت شوند. نبود مسیر عملیاتی در Config کپی‌شده را پیش از اجرا تأیید کن.
   3. فقط کد برنامه را کامپایل کن؛ فایل‌های تست مستثنی‌اند. pytest، تست خودکار و CI اجرا نشود.
   4. با credential محیطی موجود Collector، Core و Dashboard را در پورت/مسیر ایزوله اجرا کن؛ ورودی فقط Grafana واقعی باشد؛ داده ساختگی ممنوع.
   5. روی یک سری فعال دارای Rule صریح، Baseline واقعی را در کپی دو نسخه بساز؛ نسخه دوم را activate، سپس به نسخه اول rollback کن. اگر تاریخچه معتبر کافی یا دسترسی Grafana وجود ندارد، هیچ‌چیز را حدس نزن و F1 را REVIEW نگه دار.
   6. مسیر مشاهده: Source Point → Evaluation Store → Dashboard؛ پس از بررسی کپی ایزوله را کنار بگذار و هیچ فایل/DB/Baseline تولیدی را به مسیر عملیاتی کپی نکن.
-- معیار پایان: سه سرویس ایزوله بالا می‌آیند؛ Evaluation واقعی در Dashboard دیده می‌شود؛ activate/rollback کار می‌کند؛ مسیرهای عملیاتی اصلی دست‌نخورده‌اند.
+- معیار پایان: سه سرویس ایزوله بالا می‌آیند؛ Evaluation واقعی در Dashboard دیده می‌شود؛ activate/rollback کار می‌کند؛ هیچ write یا تغییر در مسیرهای عملیاتی رخ نداده است.
 - اعتبارسنجی: `python -m py_compile $(git ls-files '*.py' | grep -vE '(^|/)tests/')` در کپی و مشاهده API/UI و `active.json`.
 
 #### F2 — پذیرش افزودن سری بدون تغییر کد `TODO`
