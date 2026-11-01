@@ -41,20 +41,20 @@ ML/Prediction، Feedback/TP-FP، ACK انسانی، Ticketing، Replay/Regressio
 
 ## پیش‌نیاز و راه‌اندازی محلی (قبل از همه تسک‌ها)
 
-۱. **Python:** نسخه ۳.۱۲ پیشنهاد می‌شود. نصب وابستگی‌ها از ریشه پروژه:
+۱. **Python:** نسخه ۳.۱۲ یا جدیدتر (حداقل ۳.۹ به‌خاطر `zoneinfo`). روی ویندوز برای `history_collector` (دریافت تاریخچه) این بسته هم لازم است: `python -m pip install tzdata`. نصب وابستگی‌ها از ریشه پروژه:
    `python -m pip install -r requirements.txt`
    (روی نسخه portable ویندوز: `bin\python\python.exe -m pip install -r requirements.txt`)
-۲. **Node.js (LTS):** فقط برای ساخت داشبورد. از پوشه `web-dashboard`:
+۲. **Node.js:** نسخه LTS جدید (پیشنهاد: ۲۲ یا بالاتر؛ نسخه دقیق را Vite تعیین می‌کند و اگر `npm ci` درباره engine هشدار داد، Node را ارتقا بده). فقط برای ساخت داشبورد لازم است. از پوشه `web-dashboard`:
    `npm ci` سپس `npm run build`. خروجی در `web-dashboard/dist` ساخته می‌شود. بدون این پوشه، `run_dashboard.py` اجرا نمی‌شود.
 ۳. **اعتبار Grafana:** فایل `config/secrets.example.json` را به `config/secrets.json` کپی کن و مقدار `grafana_user` و `grafana_password` را پر کن. یا متغیرهای محیطی `GRAFANA_USER` و `GRAFANA_PASSWORD` را تنظیم کن. فایل `secrets.json` نباید وارد Git شود (TASK-0.4).
-۴. **پوشه‌های داده:** `data/bus`، `data/core`، `data/events`، `data/baseline`، `data/reports`، `data/inbox` و `logs` در ریپو هستند. اگر پوشه‌ای نبود، آن را بساز.
+۴. **پوشه‌های داده:** در ریپو فقط `data/bus`، `data/core`، `data/events`، `data/inbox` و `logs` هستند. پوشه‌های `data/baseline`، `data/reports`، `data/historical` و `data/raw` در ریپو **نیستند** و برنامه‌ها هنگام اولین استفاده آن‌ها را می‌سازند. اگر خطای نبودن مسیر دیدی، پوشه را دستی بساز.
 
 ### ترتیب اجرای محلی (سه پنجره جدا)
 
 | پنجره | دستور | توضیح |
 |---|---|---|
-| ۰ (یک‌بار) | `python run_collector.py init` | ساخت/بررسی ساختار صف |
-| ۰ | `python run_collector.py status` | بررسی اتصال به Grafana |
+| ۰ (یک‌بار) | `python run_collector.py init` | ساخت جدول‌های صف و پایگاه رویدادها |
+| ۰ | `python run_collector.py ping` | بررسی اتصال و ورود به Grafana (دستور `status` فقط آمار صف و رویدادها را نشان می‌دهد) |
 | ۱ | `python run_collector.py loop` | دریافت زنده و نوشتن در صف |
 | ۲ | `python run_core.py loop` | اجرای Worker (دقت: بدون `loop` فقط یک Snapshot گرفته می‌شود و Worker اجرا نمی‌شود) |
 | ۳ | `python run_dashboard.py` | داشبورد روی `http://127.0.0.1:8765` (پورت با `DASHBOARD_PORT` تغییر می‌کند) |
@@ -384,7 +384,7 @@ Effective Config باید قابل مشاهده باشد.
 - یک Evaluator واحد که خانواده‌های LIVE و BASELINE را اجرا کند.
 
 **معیار پذیرش:**  
-- مسیر اصلی `core/worker.py` و `process_point` فقط از Evaluator واحد استفاده کند.  
+- مسیر اصلی `core/worker.py` و `core/pipeline.py` (تابع `process_point`) فقط از Evaluator واحد استفاده کند.  
 - بررسی‌های واحد برای هر نوع Rule (LIVE و BASELINE) وجود داشته باشد.
 
 ### TASK-5.4 — اصلاح semantics خطا و پردازش صف
