@@ -28,6 +28,16 @@
 
 ---
 
+
+## محدوده سری‌ها و هویت داده
+
+- مرجع سری‌های فعال فقط `config/collector.json -> series[]` است؛ هر ورودی با `enabled=true` در محدوده پردازش زنده قرار می‌گیرد. خاموش‌کردن/فعال‌کردن سری فقط از همین Registry انجام می‌شود.
+- ترافیک Shad و Rubika یک جریان/پهنای‌باند واحد است و باید فقط با شناسه canonical برابر `SHAD_RUBIKA_TRAFFIC` ذخیره و ارزیابی شود؛ برای Shad و Rubika دو سری موازی یا دو Baseline جدا نسازید.
+- `SHAD_RUBIKA_SESSIONS` شاخص Sessions و داده‌ای مستقل است؛ هرگز با ترافیک جمع، ادغام یا در Baseline آن وارد نشود.
+- هر شاخص مستقل دیگر نیز `series_id` و Baseline مستقل دارد. جدول Bus آن از `series[].bus_table` خوانده می‌شود؛ یکسان بودن timestamp دو سری به معنی یکسان بودن نقطه نیست.
+- شناسه عددی SQLite فقط شناسه ردیف همان جدول است و هویت منطقی نقطه نیست. هویت منطقی هر نقطه برابر زوج `(series_id, source_timestamp_ms)` است.
+
+---
 ## جریان کلی سیستم
 
 ```
@@ -63,21 +73,22 @@ Dashboard و Baseline Builder حق محاسبه anomaly روی داده زنده
 | Poll | روی مرز دقیقه زوج + تأخیر کوتاه (نه روی فاز نمونه) |
 
 - زمان نمونه، زمان دریافت و source lag **سه مفهوم جدا** هستند.
+- `source_timestamp_ms` یک Unix epoch بر حسب میلی‌ثانیه و مستقل از timezone است؛ فقط برای نمایش و ساخت weekday/slot به `Asia/Tehran` تبدیل می‌شود.
 - timestamp خام **هرگز** برای جبران تأخیر جابه‌جا یا snap نمی‌شود.
 - نمونه خارج از Grid رد یا با وضعیت `off_grid` علامت می‌خورد — نه اینکه بی‌صدا اصلاح شود.
 
 ---
 
-## سه سرویس اصلی
+## سرویس‌ها و ابزارهای اجرایی
 
-| سرویس | فرمان | نقش |
+| نوع | فرمان | نقش |
 |--------|--------|-----|
 | Collector | `run_collector.py` | دریافت زنده و نوشتن در Bus |
 | Core | `run_core.py loop` | ارزیابی Rule و ذخیره Evaluation |
 | Dashboard | `run_dashboard.py` | نمایش و مدیریت |
-| Baseline Creator | `main.py` | ساخت Baseline (دستی/خودکار) |
+| ابزار اجرایی Baseline Creator | `main.py` | دریافت تاریخچه، آماده‌سازی و ساخت Baseline (دستی/خودکار) |
 
-Launcher با نام Core نباید `main.py` را اجرا کند.
+سه سرویس پیوسته محصول Collector، Core و Dashboard هستند؛ `main.py` ابزار اجرایی Baseline Creator است، نه سرویس چهارمِ دائماً در حال اجرا. دریافت تاریخچه نیز از مسیر همین ابزار/Collector تاریخی موجود انجام می‌شود. Launcher با نام Core نباید `main.py` را اجرا کند.
 
 ---
 
@@ -91,6 +102,7 @@ Launcher با نام Core نباید `main.py` را اجرا کند.
 - Replay، Shadow، Regression framework
 - چند موتور موازی، consensus، confidence scoring
 - ساخت یا اجرای تست خودکار و CI در این بازطراحی
+- احراز هویت، Login، نقش‌های کاربری و سامانه مجوزدهی جدید در Scope فعلی نیست؛ تمرکز فعلی هسته و جریان داده است.
 
 سادگی بر حفظ قابلیت‌های قدیمی غیرضروری اولویت دارد.
 
