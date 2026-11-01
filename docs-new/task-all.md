@@ -139,7 +139,6 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 مقدار نامعتبر، مقدار غایب و صفر واقعی سه حالت متفاوت‌اند. هیچ تبدیل خطایی به `0.0` مجاز نیست. هیچ تبدیل واحدی بدون تأیید واحد واقعی منبع انجام نشود.
 
-
 ---
 
 ## ۴. برنامه اجرایی (فقط تسک‌های برگ؛ ترتیب قطعی در بخش ۵)
@@ -348,12 +347,12 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: هر فیلد Manifest مصرف‌کننده‌ای دارد.
 - اعتبارسنجی: `python -m py_compile core/baseline_contract.py`
 
-#### B3.2.1 — ساخت نسخه در مسیر موقت `TODO`
+#### B3.2.1 — ساخت نسخه در مسیر مستقل و موقت `TODO`
 - پیش‌نیاز: B3.1.2
 - فایل هدف: `src/baseline_creator.py`, `core/baseline_store.py`
-- اقدام: هر build در پوشه نسخه مستقل/موقت همان `series_id`؛ نسخه فعال دست نمی‌خورد.
-- معیار پایان: build ناموفق اثری روی نسخه فعال ندارد.
-- اعتبارسنجی: `python -m py_compile`؛ اجرای build روی یک سری و مقایسه pointer.
+- اقدام: برای هر سری از مسیر قطعی `data/baseline/{panel_folder}/versions/{baseline_id}/` استفاده کن؛ در آن `baseline.parquet` و `manifest.json` ساخته شوند. `panel_folder` فقط از Registry/قاعده یکتای سری resolve شود. `active.json` در پوشه همان سری pointer نسخه فعال است. ساخت نسخه جدید ابتدا در مسیر موقت انجام شود و نسخه فعال قبلی دست‌نخورده بماند.
+- معیار پایان: ساخت ناموفق نسخه فعال یا Artifactهای قبلی را تغییر نمی‌دهد و مسیر هر نسخه فقط از `series_id` به دست می‌آید.
+- اعتبارسنجی: اجرای build روی کپی ایزوله داده واقعی و مقایسه `active.json` قبل/بعد.
 
 #### B3.2.2 — اعتبارسنجی Artifact و Manifest قبل از انتشار `TODO`
 - پیش‌نیاز: B3.2.1
@@ -376,14 +375,19 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: grep scan/glob نسخه در مسیر تصمیم صفر.
 - اعتبارسنجی: `git grep -n "glob\|listdir\|scandir" -- core`
 
-#### B4.2 — حذف CSV/legacy از مسیر تصمیم `TODO`
+#### B4.3 — تازه‌سازی نسخه فعال در Core `TODO`
 - پیش‌نیاز: B4.1
-- فایل هدف: `core/baseline_store.py`, `core/worker.py`, `web-dashboard/dashboard_api/shad_rubika.py`
-- اقدام: CSV fallback و مسیر legacy برای Rule حذف شود؛ Manifest/Artifact ناسازگار → SKIPPED با reason نه NO_MATCH؛ Evaluation خانواده BASELINE همیشه `baseline_id` را ثبت کند.
-- معیار پایان: grep `csv` در مسیر تصمیم صفر.
-- اعتبارسنجی: `git grep -n "\.csv\|read_csv" -- core`
+- فایل هدف: `core/baseline_store.py`, `core/worker.py`, `core/runner.py`
+- اقدام: Core در مرز امن پردازش point تغییر `active.json` هر سری را بررسی کند. اگر pointer عوض شد، Manifest و Artifact نسخه جدید را کامل validate کند و سپس با atomic swap در حافظه جایگزین کند؛ اسکن پوشه یا حدس آخرین فایل ممنوع. اگر pointer/artifact ناموجود یا ناسازگار است، Ruleهای BASELINE برای آن سری `SKIPPED(baseline_version_unavailable)` شوند و System Status ناسازگاری را نشان دهد؛ از نسخه قدیمی به‌عنوان نسخه فعال جدید وانمود نکن.
+- معیار پایان: پس از activate از مسیر رسمی، Core نسخه جدید را بدون restart و فقط پس از validation مصرف می‌کند؛ نسخه مصرف‌شده در هر Evaluation با `baseline_id` ثبت می‌شود.
+- اعتبارسنجی: activate و rollback در کپی ایزوله و مشاهده `baseline_id` نسخه مصرف‌شده.
 
-**پایان PHASE B:** یک نسخه فعال واحد برای Core و Dashboard؛ انتشار ناقص نسخه قبلی را خراب نمی‌کند.
+#### B4.2 — حذف CSV/legacy از مسیر تصمیم `TODO`
+- پیش‌نیاز: B4.3
+- فایل هدف: `core/baseline_store.py`, `core/worker.py`, `web-dashboard/dashboard_api/shad_rubika.py`
+- اقدام: CSV fallback و مسیر legacy برای Rule حذف شود؛ Manifest/Artifact ناسازگار → SKIPPED با reason نه NO_MATCH؛ Evaluation خانواده BASELINE همیشه `baseline_id` نسخه مصرف‌شده را ثبت کند.
+- معیار پایان: هیچ CSV یا Baseline legacy منبع تصمیم Core نیست.
+- اعتبارسنجی: `git grep -n "\\.csv\\|read_csv" -- core`.
 
 ---
 
@@ -399,9 +403,14 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 #### C1.2 — Rule LIVE: change_pct_from_previous `TODO`
 - پیش‌نیاز: C1.1
 - فایل هدف: `core/worker.py`, `config/core.json`
-- اقدام: `((current - previous)/abs(previous))*100`. previous = آخرین نقطه معتبر قدیمی‌تر همان `series_id`. previous صفر و current غیرصفر: MATCH فقط با `alert_zero_transition=true`؛ هر دو صفر: NO_MATCH؛ previous غیرصفر و current صفر: `-100%`. previous مفقود یا فاصله > `max_comparison_gap_slots*interval_seconds` → SKIPPED. آستانه صفر همان مقدار موجود؛ epsilon جدید نساز. مرزهای high/low inclusive، آستانه‌های per-series بدون تغییر.
-- معیار پایان: همه شاخه‌های بالا reason مشخص دارند.
-- اعتبارسنجی: `python -m py_compile core/*.py`
+- اقدام:
+  - فرمول: `((current - previous) / abs(previous)) * 100`؛ previous فقط آخرین نقطه معتبر و پذیرفته‌شده قدیمی‌تر از همان `series_id` است.
+  - MATCH فقط اگر `change_pct >= high_pct` یا `change_pct <= low_pct` باشد؛ مرزها inclusive و مقدارهای per-series فعلی بدون تغییر منتقل شوند.
+  - آستانه تشخیص صفر همان `zero_epsilon=1e-12` موجود است؛ epsilon جدید نساز. اگر `abs(previous) <= zero_epsilon` و current خارج از epsilon باشد، فقط با `alert_zero_transition=true` MATCH؛ در غیر این صورت NO_MATCH. اگر هر دو داخل epsilon باشند NO_MATCH. previous غیرصفر و current صفر → `-100%`.
+  - previous مفقود یا فاصله بیشتر از `max_comparison_gap_slots * interval_seconds` → SKIPPED با reason.
+  - اگر `source_timestamp_ms <= latest_accepted_timestamp_ms` باشد، `SKIPPED(out_of_order)`؛ این نقطه نباید previous/state را جابه‌جا کند.
+- معیار پایان: تمام شاخه‌ها و reasonها مطابق این قراردادند؛ داده خارج ترتیب state را تغییر نمی‌دهد.
+- اعتبارسنجی: `python -m py_compile core/worker.py` و بازبینی مسیر پذیرش ترتیب زمانی.
 
 #### C1.3 — Rule BASELINE: median و مرز inclusive `TODO`
 - پیش‌نیاز: B4.2, C1.2
@@ -482,10 +491,10 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### C3.1.3 — ترتیب ACK، retry و quarantine `TODO`
 - پیش‌نیاز: C3.1.2
-- فایل هدف: `core/bus_consumer.py`, `core/worker.py`
-- اقدام: ACK فنی فقط پس از commit موفق؛ خطای موقت retry؛ خطای دائمی با reason پایدار → quarantine؛ crash بین commit و ACK نتیجه را گم یا دوباره‌سازی نکند.
-- معیار پایان: خطای Core هیچ نقطه‌ای را بی‌صدا گم نمی‌کند.
-- اعتبارسنجی: `python -m py_compile core/*.py`; شبیه‌سازی خطا فقط با کد/داده واقعی، نه تست‌سازی.
+- فایل هدف: `core/bus_consumer.py`, `core/worker.py`, Event/Bus state موجود
+- اقدام: ACK فنی فقط پس از commit موفق همه Evaluationهای الزامی یک point؛ خطای موقت retry؛ خطای دائمی باید با reason پایدار در Store موجود ثبت و سپس از سازوکار quarantine/state موجود Bus خارج شود. برای quarantine هیچ SQLite، جدول، صف یا سرویس جدید نساز. اگر مسیر پایدار ثبت/قرنطینه در ساختار فعلی موجود نیست، نقطه را ACK نکن و مانع را گزارش کن.
+- معیار پایان: هیچ point به‌علت خطای Core بی‌صدا گم نمی‌شود؛ retry موجب Evaluation تکراری نمی‌شود؛ ACK زودهنگام وجود ندارد.
+- اعتبارسنجی: `python -m py_compile core/*.py`؛ بازبینی جریان commit→ACK و مسیر خطای دائمی بدون اجرای تست.
 
 #### C3.3.1 — نگاشت point_change به Rule LIVE `TODO`
 - پیش‌نیاز: C1.2, C1.4.1
@@ -656,10 +665,10 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### D5.2.1 — صفحه عمومی سری‌ها `TODO`
 - پیش‌نیاز: D1.2, D4.1.2
-- فایل هدف: `web-dashboard/src/ShadRubikaDashboard.tsx` → تغییر نام به `SeriesDashboard.tsx` (این فایل هنوز وجود ندارد)، `App.tsx`
-- اقدام: منطق اختصاصی SHAD/RUBIKA به صفحه عمومی مبتنی بر `series_id` تبدیل شود؛ نام نمایشی از Registry؛ `ShadRubikaDashboard.css` هم هم‌نام شود.
-- معیار پایان: `git grep -in "shad\|rubika" web-dashboard/src` صفر (جز داده).
-- اعتبارسنجی: `npx tsc -b --noEmit`
+- فایل هدف: `web-dashboard/src/ShadRubikaDashboard.tsx` و `web-dashboard/src/ShadRubikaDashboard.css` (هر دو فایل موجودند)، `App.tsx`
+- اقدام: کامپوننت و CSS اختصاصی فعلی SHAD/RUBIKA به `SeriesDashboard.tsx` و CSS متناظر تغییر نام/ساختار دهند؛ صفحه عمومی با `series_id` انتخابی و نام نمایشی Registry کار کند. شرط یا fallback اختصاصی SHAD/RUBIKA در منطق عمومی باقی نماند.
+- معیار پایان: یک صفحه عمومی همه سری‌های enabled را با داده همان `series_id` نمایش می‌دهد؛ نام/تعداد سری در کد hardcode نیست.
+- اعتبارسنجی: `npx tsc -b --noEmit` و بازبینی مسیرهای انتخاب سری.
 
 #### D5.2.2 — ساده‌سازی Navigation `TODO`
 - پیش‌نیاز: D5.2.1
@@ -670,10 +679,10 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### D5.2.3 — کاهش صفحه Rule به سه Rule نهایی `TODO`
 - پیش‌نیاز: D3.1.2
-- فایل هدف: `web-dashboard/src/CoreConfigPage.tsx` (۲۱۶۸ خط؛ بخش‌های detection/feedback/profile/consensus حذف)
-- اقدام: UI فقط Ruleهای بخش C1.4.4 برای همه سری‌های enabled؛ بدون hardcode نام سری.
-- معیار پایان: grep واژه‌های خارج Scope در فایل صفر.
-- اعتبارسنجی: `git grep -inE "feedback|consensus|profile|drift|shadow|replay" web-dashboard/src`
+- فایل هدف: `web-dashboard/src/CoreConfigPage.tsx`
+- اقدام: UI فقط Ruleهای بخش C1.4.4 را برای scopeهای صریح نمایش دهد؛ بخش‌های detection/feedback/profile/consensus و تنظیمات خارج Scope حذف شوند. هیچ نام سری hardcode نشود.
+- معیار پایان: فقط سه Rule نهایی و پارامترهای مؤثر/سری‌محور نمایش داده می‌شوند.
+- اعتبارسنجی: `git grep -inE "feedback|consensus|profile|drift|shadow|replay" web-dashboard/src`.
 
 #### D5.2.4 — حذف fallback و endpointهای قدیمی از client `TODO`
 - پیش‌نیاز: D5.2.2, D5.2.3
@@ -707,12 +716,16 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: فایل `run_core.py loop` را صدا می‌زند.
 - اعتبارسنجی: `git grep -n "main.py" -- scripts *.bat *.cmd *.ps1`
 
-#### E1.2 — چهار فرمان قطعی و حذف launcher تکراری `TODO`
+#### E1.2 — تثبیت launcherهای اصلی و حذف wrapperهای تکراری `TODO`
 - پیش‌نیاز: E1.1
-- فایل هدف: `run_core.cmd`, `scripts/run_core.bat`, `scripts/start_core.ps1`, `scripts/run_collector_*.bat`, `run_dashboard.{bat,ps1,py}`, `launch_all.bat`
-- اقدام: فرمان‌های قطعی: Collector `run_collector.py`؛ Core `run_core.py loop`؛ Dashboard `run_dashboard.py`؛ Baseline Creator `main.py`. برای Core سه launcher (`run_core.cmd`, `scripts/run_core.bat`, `scripts/start_core.ps1`) وجود دارد؛ یکی نگه‌دار (پیشنهاد: `scripts/run_core.bat`) و بقیه را برای حذف در E2.3.6 علامت بزن. `launch_all.bat` فقط همین سرویس‌ها را اجرا کند.
-- معیار پایان: برای هر سرویس دقیقاً یک launcher.
-- اعتبارسنجی: بازبینی فایل‌ها + اجرای واقعی هر launcher.
+- فایل هدف: `scripts/run_collector_loop.bat`, `scripts/run_core.bat`, `run_dashboard.bat`, `launch_all.bat` و wrapperهای موازی موجود
+- اقدام:
+  - سه wrapper دائمی و canonical فقط این‌ها باشند: Collector = `scripts/run_collector_loop.bat`؛ Core = `scripts/run_core.bat`؛ Dashboard = `run_dashboard.bat`.
+  - `launch_all.bat` فقط launcher تجمیعی همین سه سرویس است، نه سرویس چهارم.
+  - ورودی‌های مستقیم Python حفظ شوند: `run_collector.py loop`، `run_core.py loop`، `run_dashboard.py` و ابزار Baseline Creator یعنی `main.py`.
+  - wrapperهای موازی `run_core.cmd`, `scripts/start_core.ps1`, `run_dashboard.ps1` حذف شوند. `scripts/run_collector_once.bat` و `scripts/run_collector_status.bat` نیز اگر هیچ runbook/scheduler واقعی از آن‌ها استفاده نمی‌کند حذف شوند؛ اگر مصرف‌کننده عملیاتی واقعی دارند، همان مصرف‌کننده و دلیل نگه‌داری در `نتیجه` ثبت شود.
+- معیار پایان: هر سرویس دائمی دقیقاً یک wrapper؛ launcher تجمیعی یک عدد؛ ورودی‌های Python همچنان مستقیم قابل اجرا هستند.
+- اعتبارسنجی: inventory تمام launcherها + اجرای wrapperهای canonical در محیط ایزوله.
 
 #### E1.3 — جداسازی TT Monitor بیرونی (D-2) `TODO`
 - پیش‌نیاز: E1.2
@@ -730,18 +743,19 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #
 
+#### E2.1.2 — inventory route، UI، config و فایل‌های بی‌ارجاع `TODO` (read-only)
+- پیش‌نیاز: E2.1.1
+- فایل هدف: `web-dashboard/`, `config/`, `Other-Data/`, `docs/`, ریشه
+- اقدام: فهرست کلیدهای config خارج Scope (`core.json`: `baseline_detect, ops_monitor, core_engine_version, alert_taxonomy, shadow_mode, series_profiles, hard_rules, drift, multi_window, feedback, replay, regression, shadow_store, feedback_tune, notify, maintenance`؛ `config/detection.json`؛ `series.*.detectors`)، queryهای بی‌ارجاع (`shad_traffic_in_query.json`, `shad_traffic_out_query.json`, `shad_traffic_query_nomacro.json`)، دارایی‌های template (`web-dashboard/src/assets/{hero.png,react.svg,vite.svg}`)، فایل‌های ردیابی‌شده تولیدی (`src/__pycache__/*.pyc`, `logs/app.log`)، docها و `Other-Data/`.
+- معیار پایان: هر مورد با دلیل «بی‌ارجاع» یا «وابستگی».
+- اعتبارسنجی: `git ls-files | grep -E "__pycache__|\.log$|\.pyc$"`
+
 #### E2.1.3 — inventory تست‌های موجود و CI (read-only) `TODO`
 - پیش‌نیاز: E2.1.1, E2.1.2
 - فایل هدف: `tests/`, `history_collector/tests/`, `.github/workflows/`
 - اقدام: برای هر فایل تست، موضوع و importهای مستقیم/داخلی را ثبت کن. تستی که فقط رفتار خارج Scope را پوشش می‌دهد برای حذف علامت بخورد؛ تستی که تمام وابستگی‌هایش در مسیر نهایی باقی می‌مانند و یکی از هفت هدف را پوشش می‌دهد حفظ شود. فایل مختلط فقط وقتی حذف شود که پس از حذف ماژول legacy قابل استفاده نباشد و بخش مستقلی برای حفظ نداشته باشد. هیچ تستی اجرا، بازنویسی یا توسعه داده نشود. دو workflow موجود فقط CI هستند و برای حذف در E2.3.10 علامت بخورند.
 - معیار پایان: جدول «مسیر ← موضوع ← imports ← keep/delete + دلیل» ثبت شده؛ هیچ تست یا workflow اجرا نشده است.
 - اعتبارسنجی: `git ls-files 'tests/*.py' 'history_collector/tests/*.py' '.github/workflows/*'` و بازبینی importها.
-### E2.1.2 — inventory route، UI، config و فایل‌های بی‌ارجاع `TODO` (read-only)
-- پیش‌نیاز: E2.1.1
-- فایل هدف: `web-dashboard/`, `config/`, `Other-Data/`, `docs/`, ریشه
-- اقدام: فهرست کلیدهای config خارج Scope (`core.json`: `baseline_detect, ops_monitor, core_engine_version, alert_taxonomy, shadow_mode, series_profiles, hard_rules, drift, multi_window, feedback, replay, regression, shadow_store, feedback_tune, notify, maintenance`؛ `config/detection.json`؛ `series.*.detectors`)، queryهای بی‌ارجاع (`shad_traffic_in_query.json`, `shad_traffic_out_query.json`, `shad_traffic_query_nomacro.json`)، دارایی‌های template (`web-dashboard/src/assets/{hero.png,react.svg,vite.svg}`)، فایل‌های ردیابی‌شده تولیدی (`src/__pycache__/*.pyc`, `logs/app.log`)، docها و `Other-Data/`.
-- معیار پایان: هر مورد با دلیل «بی‌ارجاع» یا «وابستگی».
-- اعتبارسنجی: `git ls-files | grep -E "__pycache__|\.log$|\.pyc$"`
 
 #### E2.2 — قطع import، route، منو و launcher خارج Scope `TODO`
 - پیش‌نیاز: E2.1.3
@@ -808,25 +822,19 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #
 
-#### E2.3.10 — حذف workflowهای CI خارج از Scope `TODO`
-- پیش‌نیاز: E2.3.9
-- فایل هدف: `.github/workflows/python-tests.yml`, `.github/workflows/web-dashboard.yml`
-- اقدام: هر دو workflow را حذف کن؛ آن‌ها فقط pytest/lint/build را در CI اجرا می‌کنند و deploy نیستند. هیچ workflow اجرا یا جایگزین نشود. پوشه خالی در Git باقی نماند.
-- معیار پایان: هیچ workflow CI در مخزن وجود ندارد؛ build محلی Dashboard از README قابل اجراست.
-- اعتبارسنجی: `git ls-files '.github/workflows/*'` خروجی ندارد.
-### E2.3.9 — گزارش نهایی حذف‌ها و فایل‌های حفظ‌شده `TODO`
+#### E2.3.9 — گزارش نهایی حذف‌ها و فایل‌های حفظ‌شده `TODO`
 - پیش‌نیاز: E2.3.8
 - فایل هدف: انتهای همین فایل، بخش «گزارش E2»
 - اقدام: سه فهرست ثبت کن: حذف‌شده + دلیل + commit؛ نگه‌داشته‌شده + دلیل؛ هنوز غیرقابل‌حذف + وابستگی واقعی + شرط حذف بعدی. تست‌ها طبق inventory E2.1.3 در دسته حفظ‌شده یا حذف‌شده با دلیل دقیق ثبت شوند.
 - معیار پایان: هر مسیر بررسی‌شده تعیین‌تکلیف دارد.
 - اعتبارسنجی: `git log --diff-filter=D --name-only --oneline` و مقایسه با inventory E2.1.
 
-### E2.3.9 — گزارش نهایی حذف‌ها `TODO`
-- پیش‌نیاز: E2.3.8
-- فایل هدف: انتهای همین فایل، بخش «گزارش E2»
-- اقدام: سه فهرست: حذف‌شده + دلیل + commit؛ نگه‌داشته‌شده + دلیل؛ هنوز غیرقابل‌حذف + وابستگی و شرط حذف بعدی. وضعیت هر تست فقط طبق دسته‌بندی E2.1.3 ثبت شود؛ فایل تست شکسته بدون تعیین‌تکلیف باقی نماند.
-- معیار پایان: سه فهرست کامل.
-- اعتبارسنجی: `git log --diff-filter=D --name-only --oneline`
+#### E2.3.10 — حذف workflowهای CI خارج از Scope `TODO`
+- پیش‌نیاز: E2.3.9
+- فایل هدف: `.github/workflows/python-tests.yml`, `.github/workflows/web-dashboard.yml`
+- اقدام: هر دو workflow را حذف کن؛ آن‌ها فقط pytest/lint/build را در CI اجرا می‌کنند و deploy نیستند. هیچ workflow اجرا یا جایگزین نشود. پوشه خالی در Git باقی نماند.
+- معیار پایان: هیچ workflow CI در مخزن وجود ندارد؛ build محلی Dashboard از README قابل اجراست.
+- اعتبارسنجی: `git ls-files '.github/workflows/*'` خروجی ندارد.
 
 #### E2.4 — قفل عدم بازگشت `TODO`
 - پیش‌نیاز: E2.3.10
@@ -846,16 +854,24 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 ### PHASE F — پذیرش نهایی
 
-#### F1 — اجرای واقعی سه سرویس و Creator `TODO`
+#### F1 — پذیرش Runtime در محیط ایزوله `TODO`
 - پیش‌نیاز: E3.1
-- اقدام: `python -m py_compile $(git ls-files '*.py')`؛ اجرای `run_collector.py`، `run_core.py loop`، `run_dashboard.py` و یک build+activate Baseline روی یک سری؛ مشاهده نقطه → Evaluation → Dashboard.
-- معیار پایان: تمام موارد DoD بخش ۶ که در Runtime قابل مشاهده‌اند تأیید.
+- فایل هدف: کپی موقت/ایزوله مخزن، Configها، SQLite/Bus Event Store و Baselineهای لازم؛ محیط واقعی دست‌نخورده بماند.
+- اقدام:
+  1. کپی ایزوله بساز و مسیر Bus، Evaluation Store، Event Store و Baseline را به مسیرهای کپی‌شده/موقت هدایت کن؛ هیچ سرویس دومی به DB/Baseline عملیاتی وصل نشود.
+  2. فقط کد برنامه را کامپایل کن؛ فایل‌های تست مستثنی‌اند. pytest، تست خودکار و CI اجرا نشود.
+  3. با credential محیطی موجود Collector، Core و Dashboard را در پورت/مسیر ایزوله اجرا کن؛ ورودی فقط Grafana واقعی باشد؛ داده ساختگی ممنوع.
+  4. روی یک سری فعال دارای Rule صریح، Baseline واقعی را در کپی دو نسخه بساز؛ نسخه دوم را activate، سپس به نسخه اول rollback کن. مسیر مشاهده: Source Point → Evaluation Store → Dashboard.
+  5. کپی را کنار بگذار؛ هیچ فایل/DB/Baseline به مسیر عملیاتی کپی نشود.
+- معیار پایان: سه سرویس ایزوله بالا می‌آیند؛ Evaluation واقعی در Dashboard دیده می‌شود؛ activate/rollback کار می‌کند؛ مسیر عملیاتی دست‌نخورده است.
+- اعتبارسنجی: `python -m py_compile $(git ls-files '*.py' | grep -vE '(^|/)tests/')` در کپی و مشاهده API/UI و `active.json`.
 
-#### F2 — پذیرش «افزودن سری بدون تغییر کد» `TODO`
+#### F2 — پذیرش افزودن سری بدون تغییر کد `TODO`
 - پیش‌نیاز: F1
-- اقدام: یکی از ۱۲ سری غیرفعال را در کپی محلی `collector.json` فعال کن (فقط `enabled`، بدون تغییر کد)؛ مشاهده Bus table، Evaluation و ردیف Dashboard؛ سپس تغییر را برگردان.
-- معیار پایان: هیچ فایل کدی تغییر نکرد.
-- اعتبارسنجی: `git diff --stat` فقط config.
+- فایل هدف: فقط کپی ایزوله `config/collector.json` و مسیرهای موقت Bus/Baseline.
+- اقدام: از یک سری WAF غیرفعال، ورودی Trial با `series_id` و `bus_table` یکتا بساز و یک `query_file` واقعی موجود را ارجاع بده؛ فقط در کپی فعالش کن. Collector باید Registry/API، Bus table و صفحه عمومی Dashboard را برای سری Trial مستقل نشان دهد. اگر تاریخچه واقعی موجود است Baseline دستی در مسیر ایزوله بساز؛ در نبود داده، INSUFFICIENT/Unavailable ثبت کن، داده نساز. برای این سری threshold/Rule حدسی اضافه نکن؛ چون Rule صریح تعریف نشده، نبود Evaluation anomaly صحیح است. کپی را کنار بگذار و ۱۲ WAF اصلی disabled بمانند.
+- معیار پایان: افزودن و فعال‌سازی سری Trial فقط با Registry و بدون تغییر سورس‌کد انجام شده؛ Bus/API/Dashboard آن را مستقل می‌شناسند؛ Rule بدون تنظیم صریح اجرا نمی‌شود.
+- اعتبارسنجی: مقایسه `git diff --stat` در کپی و مشاهده `GET /api/series`, `GET /api/points?series_id=...` و Baseline API در صورت وجود داده واقعی.
 
 #### F3 — ممیزی نهایی پاک‌سازی `TODO`
 - پیش‌نیاز: F2
@@ -872,7 +888,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 2. **A2:** A2.1 → A2.2 → A2.3 → A2.4
 3. **A3:** A3.1 → A3.2 → A3.3
 4. **Bus/Registry:** A4.1 → A4.2.1 → A4.6.1 → A4.2.2 → A4.6.2 → A4.6.3 → A4.5.1 → A4.5.2 → A4.3
-5. **B:** B1.1 → B1.2.1 → B1.2.2 → B1.2.3 → B2.1 → B2.2 → B2.3 → B3.1.1 → B3.1.2 → B3.2.1 → B3.2.2 → B3.2.3 → B4.1 → B4.2
+5. **B:** B1.1 → B1.2.1 → B1.2.2 → B1.2.3 → B2.1 → B2.2 → B2.3 → B3.1.1 → B3.1.2 → B3.2.1 → B3.2.2 → B3.2.3 → B4.1 → B4.3 → B4.2
 6. **C:** C1.1 → C1.2 → C1.3 → C1.4.4.1 → C1.4.4.2 → C1.4.4.3 → C1.4.1 → C2.1 → C2.2.1 → C2.2.2 → C2.3 → C3.1.1 → C3.1.2 → C3.1.3 → C3.3.1 → C3.3.2 → C3.3.3 → C1.4.2 → C1.4.3 → C3.2
 7. **API:** D0.1 → D0.2 → D0.3 → D0.4.1 → D0.4.2 → D0.4.3
 8. **UI:** D1.1.1 → D1.1.2 → D4.1.1 → D4.1.2 → D1.2 → D2.1.1 → D2.1.2 → D3.1.1 → D3.1.2 → D5.1.1 → D5.1.2 → D5.2.1 → D5.2.2 → D5.2.3 → D5.2.4
@@ -932,40 +948,58 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 ## ۸. ممیزی نهایی پاک‌سازی (دستورهای اجرایی؛ فایل جدید نساز)
 
-هر خروجی غیرخالی یعنی تسک باز است.
+دستورها در **Git Bash / Bash** اجرا می‌شوند، نه PowerShell. خروجی خارج از allowlist یا مورد بدون دلیل ثبت‌شده باز است. دیتابیس و Baseline عملیاتی را فقط به‌دلیل خروجی grep حذف نکن.
 
 ```bash
-# 1) فایل تولیدی در Git
-git ls-files | grep -E '__pycache__|\.py[co]$|\.log$|\.sqlite|\.db$|(^|/)dist/|node_modules'
+# 1) فایل‌های تولیدی غیرقابل‌ردیابی در Git
+git ls-files | grep -E '__pycache__|\\.py[co]$|\\.log$|(^|/)node_modules'
+# SQLite/DB فقط inventory؛ حذف خودکار ممنوع
+git ls-files | grep -E '\\.(sqlite|db)$'
+# dist فقط با تضمین deployment جایگزین قابل حذف است
+git ls-files | grep -E '(^|/)dist/'
 
-# 2) قابلیت خارج Scope در کد/config فعال (فایل‌های تست فقط در E2.1.3 inventory می‌شوند)
-git grep -inE 'feedback|replay|regression|shadow|webhook|notify|consensus|multi_window|drift|taxonomy|series_profiles|robust_z|iqr|hit_streak|cooldown|alert_history' \
+# 2) قابلیت‌های خارج Scope در مسیر فعال؛ هر نتیجه با caller/route واقعی بررسی شود
+git grep -inE 'feedback|replay|regression|shadow|webhook|notify|consensus|multi_window|drift|taxonomy|series_profiles|robust_z|iqr|hit_streak|cooldown|alert_history' \\
   -- ':!docs-new' ':!tests' ':!history_collector/tests' ':!.github'
 
-# 3) عدد/نام سری hardcode در کد (هر مورد را دستی بررسی کن)
-git grep -niE '\b(28|100)\b|shad|rubika' -- core collector history_collector src web-dashboard/src web-dashboard/dashboard_api ':!*.json'
+# 3) عدد/نام سری hardcode در منطق اجرایی؛ موارد Registry/نمایش را از شرط نام‌محور جدا کن
+git grep -niE '\\b(28|100)\\b|shad|rubika' -- core collector history_collector src web-dashboard/src web-dashboard/dashboard_api ':!*.json'
 
-# 4) ماژول Python بدون هیچ caller
+# 4) ماژول‌های بدون caller؛ candidate است و importlib/getattr/CLI/entry-point/config نیز دستی بررسی شوند
 for f in $(git ls-files 'core/*.py' 'src/*.py' 'collector/*.py' 'history_collector/*.py' 'web-dashboard/dashboard_api/*.py'); do
-  m=$(basename "$f" .py); [ "$m" = "__init__" ] || [ "$m" = "__main__" ] && continue
+  m=$(basename "$f" .py)
+  if [ "$m" = "__init__" ] || [ "$m" = "__main__" ]; then continue; fi
   git grep -qw "$m" -- ":!$f" ':!tests' ':!docs-new' ':!history_collector/tests' || echo "NO-CALLER $f"
 done
 
-# 5) query_file بی‌ارجاع در config/queries
+# 5) query_fileهای بی‌ارجاع؛ entries غیرفعال نیز حساب می‌شوند
 python - <<'PY'
 import json, os
-used = {s['query_file'] for s in json.load(open('config/collector.json'))['series']}
-for f in sorted(os.listdir('config/queries')):
-    if 'config/queries/' + f not in used: print('ORPHAN-QUERY', f)
+with open('config/collector.json', encoding='utf-8') as f:
+    used = {s['query_file'] for s in json.load(f)['series'] if s.get('query_file')}
+for name in sorted(os.listdir('config/queries')):
+    path = 'config/queries/' + name
+    if path not in used:
+        print('ORPHAN-QUERY', name)
 PY
 
-# 6) launcher و سند باقی‌مانده
-git ls-files | grep -E '\.(bat|cmd|ps1)$'
-git ls-files '*.md' '*.txt'
+# 6) allowlist دقیق wrapperهای ویندوزی
+expected_launchers=$(printf '%s\\n' launch_all.bat run_dashboard.bat scripts/run_collector_loop.bat scripts/run_core.bat | LC_ALL=C sort)
+actual_launchers=$(git ls-files | grep -E '\\.(bat|cmd|ps1)$' | LC_ALL=C sort)
+diff -u <(printf '%s\\n' "$expected_launchers") <(printf '%s\\n' "$actual_launchers")
 
-# 7) کامپایل کل کد
-python -m py_compile $(git ls-files '*.py')
+# allowlist دقیق Markdown
+expected_md=$(printf '%s\\n' README.md docs-new/PURPOSE.md docs-new/README.md docs-new/task-all.md web-dashboard/README.md web-dashboard/public/fonts/README.md | LC_ALL=C sort)
+actual_md=$(git ls-files '*.md' | LC_ALL=C sort)
+diff -u <(printf '%s\\n' "$expected_md") <(printf '%s\\n' "$actual_md")
+
+# تنها فایل متنی غیرداکیومنتی
+expected_txt=$(printf '%s\\n' requirements.txt)
+actual_txt=$(git ls-files '*.txt' | LC_ALL=C sort)
+diff -u <(printf '%s\\n' "$expected_txt" | LC_ALL=C sort) <(printf '%s\\n' "$actual_txt")
 ```
+
+`NO-CALLER` فقط candidate حذف است؛ dynamic import، `importlib`، `getattr`، CLI و ارجاع Config نیز دستی بررسی شوند. SQLite/DB و dist بدون تصمیم migration/deployment حذف نشوند. Compile در F1 انجام می‌شود؛ این بخش تست یا build را تکرار نمی‌کند.
 
 ---
 
