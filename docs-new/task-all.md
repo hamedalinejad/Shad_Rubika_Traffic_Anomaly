@@ -811,27 +811,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 ---
 
-## ۶. ترتیب اجرایی نهایی
-
-ترتیب ریز تسک‌ها در انتهای بخش ۴ آمده است. خلاصه فازها:
-
-1. A1.x — وضعیت واقعی (read-only)
-2. A2.x — Collector (Grid، Poll، lag، freshness)
-3. A3.x — Grid مشترک Historical/Core
-4. A4.x — Bus، Registry، هویت نقطه، ACK
-5. B1.x — تاریخچه خام
-6. B2.x — pipeline مشترک Baseline
-7. B3.x / B4.x — Manifest، انتشار، یک منبع حقیقت
-8. C1.x → C2.x → C3.x — Rule، Evaluation، چرخه عمر
-9. D1.x → D5.x — Dashboard
-10. E1.x → E3.x — Launcher، پاک‌سازی، مستندات
-11. بررسی Definition of Done با اجرای عملی سرویس‌ها
-
-هر زیر‌تسک را با commit کوچک ببند. مرحله بعد را با پیش‌نیاز ناتمام شروع نکن. اگر دسترسی Grafana یا داده عملیاتی نیست، محدودیت را ثبت کن؛ تست/mock نساز.
-
----
-
-## ۷. مواردی که صریحاً نباید به برنامه اضافه شوند
+## ۶. مواردی که صریحاً نباید به برنامه اضافه شوند
 
 - ساخت یا اجرای تست خودکار و CI؛
 - تست‌های fake-clock، unit، integration، regression و benchmark؛
