@@ -75,7 +75,7 @@ Dashboard و Baseline Builder حق محاسبه anomaly روی داده زنده
 - زمان نمونه، زمان دریافت و source lag **سه مفهوم جدا** هستند.
 - `source_timestamp_ms` یک Unix epoch بر حسب میلی‌ثانیه و مستقل از timezone است؛ فقط برای نمایش و ساخت weekday/slot به `Asia/Tehran` تبدیل می‌شود.
 - timestamp خام **هرگز** برای جبران تأخیر جابه‌جا یا snap نمی‌شود.
-- نمونه خارج از Grid رد یا با وضعیت `off_grid` علامت می‌خورد — نه اینکه بی‌صدا اصلاح شود.
+- نمونه خارج از Grid وارد Point Bus و Core نمی‌شود؛ Collector مقدار خام، query identity و reason آن را در Event Store تشخیصی ثبت می‌کند — نه اینکه بی‌صدا اصلاح شود.
 
 ---
 
