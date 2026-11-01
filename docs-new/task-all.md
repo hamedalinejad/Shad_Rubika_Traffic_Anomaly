@@ -832,19 +832,38 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: Markdown دقیقاً شامل `README.md`, `docs-new/PURPOSE.md`, `docs-new/README.md`, `docs-new/task-all.md`, `web-dashboard/README.md`, `web-dashboard/public/fonts/README.md` است؛ فایل متنی غیرداکیومنتی فقط `requirements.txt` است.
 - اعتبارسنجی: مقایسه خروجی `git ls-files '*.md'` و `git ls-files '*.txt'` با allowlist بالا.
 
-#### E2.3.8 — حذف فایل‌های تولیدی و بی‌ارجاع از Git `TODO`
+### E2.3.8 — حذف فایل‌های تولیدی و بی‌ارجاع (گروه چهار تسک مستقل)
+
+#### E2.3.8.1 — حذف فایل‌های تولیدی tracked \`.pyc/log\` \`TODO\`
 - پیش‌نیاز: E2.3.7
-- فایل هدف: `src/__pycache__/*.pyc`, `logs/app.log`, queryهای بی‌ارجاع `config/queries/shad_traffic_{in,out}_query.json` و `shad_traffic_query_nomacro.json`, `Other-Data/`, markerهای خالی data
-- اقدام:
-  - سرویس‌های نویسنده log متوقف شوند؛ فایل‌های tracked ولی قابل‌بازتولید `.pyc` و `logs/app.log` با `git rm` حذف شوند تا هم از Git و هم از working tree خارج شوند؛ `.gitignore` جلوی track مجدد را بگیرد.
-  - سه query candidate فقط پس از تطبیق کامل با تمام ۴۰ ورودی Registry (از جمله ۱۲ disabled)، کد، CLI و اسناد عملیاتی حذف شوند؛ در Registry فعلی این سه فایل query_file مرجع ندارند و در کد هم caller شناخته‌شده‌ای ندارند.
-  - `Other-Data/` پس از E2.1.2 حذف فیزیکی شود: محتوای فعلی آن extractor قدیمی و exportهای dashboard/datasource است، نه raw point history؛ مسیر Runtime یا query config به آن وابسته نیست.
-  - `.gitkeep` فقط برای دایرکتوری خالی‌ای بماند که runtime خودش آن را نمی‌سازد و برای ساختار Git لازم است؛ markerهای اضافی حذف شوند.
-- معیار پایان: هیچ pyc/log tracked باقی نمانده؛ سه query بی‌ارجاع و `Other-Data/` از مخزن حذف شده‌اند؛ داده خام نقطه‌ای حذف نشده است.
-- اعتبارسنجی: `git ls-files | grep -E "__pycache__|\.pyc$|\.log$"` خروجی ندارد؛ `git grep -n "Other-Data"` فقط inventory/تاریخچه commit را برمی‌گرداند.
+- فایل هدف: \`src/__pycache__/*.pyc\`, \`logs/app.log\`, \`.gitignore\`
+- اقدام: سرویس‌های نویسنده log متوقف شوند؛ فایل‌های tracked قابل‌بازتولید \`.pyc\` و \`logs/app.log\` با \`git rm\` حذف شوند تا از index و working tree خارج شوند؛ ruleهای \`.gitignore\` برای جلوگیری از track مجدد ثبت شوند.
+- معیار پایان: هیچ \`.pyc\` یا log عملیاتی tracked باقی نمانده و با اجرای بعدی سرویس دوباره وارد Git نمی‌شود.
+- اعتبارسنجی: \`git ls-files | grep -E "__pycache__|\\.py[co]$|\\.log$"\` خروجی ندارد؛ بازبینی .gitignore.
+
+#### E2.3.8.2 — حذف query فایل‌های بی‌ارجاع \`TODO\`
+- پیش‌نیاز: E2.3.8.1
+- فایل هدف: \`config/queries/shad_traffic_in_query.json\`, \`config/queries/shad_traffic_out_query.json\`, \`config/queries/shad_traffic_query_nomacro.json\`
+- اقدام: قبل از حذف، همه ۴۰ ورودی Registry شامل ۱۲ disabled، کد، CLI و اسناد عملیاتی را جست‌وجو کن. فقط اگر هیچ \`query_file\`/caller/reference وجود ندارد، همین سه فایل را با \`git rm\` حذف کن؛ queryهای مورد استفاده Shad/Rubika و همه queryهای سری‌های دیگر دست‌نخورده بمانند.
+- معیار پایان: سه candidate بدون ارجاع حذف شده‌اند و تمام \`query_file\`های ۴۰ ورودی Registry همچنان موجودند.
+- اعتبارسنجی: اسکریپت read-only مقایسه \`query_file\`های Registry با فایل‌های \`config/queries/\`؛ خروجی missing یا orphan تعیین‌تکلیف‌نشده ندارد.
+
+#### E2.3.8.3 — حذف پوشه مستقل و قدیمی \`Other-Data/\` \`TODO\`
+- پیش‌نیاز: E2.3.8.2
+- فایل هدف: تمام محتوای tracked در \`Other-Data/\`
+- اقدام: طبق inventory تسک E2.1.2، محتوای فعلی شامل \`Fetch-Full.py\` قدیمی و چهار JSON مربوط به dashboard/datasource است، نه raw point history؛ هیچ مسیر Runtime یا query config به آن وابسته نیست. کل پوشه را با \`git rm -r Other-Data/\` حذف کن. اگر inventory نهایی نسبت به این محتوا تفاوت داشت، فقط فایل اضافه را جداگانه بررسی کن؛ raw point history یکتا هرگز حذف نشود.
+- معیار پایان: هیچ فایل tracked از \`Other-Data/\` باقی نمانده و Historical Collector مسیر دریافت تاریخچه محصول است.
+- اعتبارسنجی: \`git ls-files 'Other-Data/**'\` خروجی ندارد؛ \`git grep -n "Other-Data"\` فقط اشاره تاریخی در مستند/commit را نشان می‌دهد.
+
+#### E2.3.8.4 — حذف markerهای خالی و غیرضروری \`TODO\`
+- پیش‌نیاز: E2.3.8.3
+- فایل هدف: تمام \`.gitkeep\`های tracked زیر \`data/\`, \`logs/\`, \`reports/\`, \`output/\`
+- اقدام: فقط markerهای پوشه‌ای حذف شوند که Runtime خودش آن‌ها را می‌سازد یا دیگر وجود ندارند/مصرف نمی‌شوند. اگر دایرکتوری خالی لازم است و Runtime آن را نمی‌سازد، همان یک .gitkeep لازم حفظ شود؛ دایرکتوری داده/گزارش لازم را صرفاً برای تمیزشدن Git حذف نکن.
+- معیار پایان: فقط markerهای لازم برای ساختار Git باقی مانده‌اند؛ هیچ marker اضافی وجود ندارد.
+- اعتبارسنجی: \`git ls-files | grep -E '(^|/)\\.gitkeep$'\` و بررسی ایجاد دایرکتوری توسط Runtime.
 
 #### E2.3.9 — حذف workflowهای CI خارج از Scope `TODO`
-- پیش‌نیاز: E2.3.8
+- پیش‌نیاز: E2.3.8.4
 - فایل هدف: `.github/workflows/python-tests.yml`, `.github/workflows/web-dashboard.yml`
 - اقدام: هر دو workflow را حذف کن؛ آن‌ها فقط pytest/lint/build را در CI اجرا می‌کنند و deploy نیستند. هیچ workflow اجرا یا جایگزین نشود. پوشه خالی در Git باقی نماند.
 - معیار پایان: هیچ workflow CI در مخزن وجود ندارد؛ build محلی Dashboard از README قابل اجراست.
