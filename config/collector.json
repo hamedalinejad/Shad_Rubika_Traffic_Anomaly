@@ -3,7 +3,6 @@
   "description": "Production collector — priority intake, cycle budget, isolated series faults, endpoint circuit only for true outages (WAF Top Policies disabled)",
   "poll": {
     "interval_seconds": 120,
-    "slot_offset_seconds": 45,
     "retry_count": 2,
     "retry_delay_seconds": 8.0,
     "max_consecutive_failures_warn": 3,
@@ -1373,7 +1372,6 @@
       "duplicate_streak_warn": 3,
       "stale_lag_seconds": 300,
       "stale_lag_error_seconds": 600,
-      "snap_event_min_offset_sec": 15,
       "note": "If use_schedule_stale_thresholds=true, stale thresholds = expected_lag + slack from schedule. Success collects stay silent.",
       "log_ping_ok": true,
       "log_loop_lifecycle": true,
@@ -1392,7 +1390,7 @@
       "query_fail": "Other query/network/HTTP failure",
       "extract_fail": "Cannot parse last point",
       "empty_data": "No usable points in response",
-      "ts_snapped": "Timestamp offset snapped (>= threshold)",
+      "off_grid_sample": "Source timestamp off grid; point not written to Bus"
       "stale_data": "Point lag behind wall clock beyond threshold",
       "duplicate_streak": "Same point returned N times in a row (no new data)",
       "collect_failed": "Series failed after all retries",
