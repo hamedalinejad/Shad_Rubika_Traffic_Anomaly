@@ -264,8 +264,10 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 فایل: `src/prepare_historical.py`
 
-- phase discovery حق ندارد Grid ثابت مالک را عوض کند یا timestamp را snap کند.
-- داده خارج از Grid رد/علامت شود؛ خام تغییر نکند.
+- `_discover_grid_phase` فقط گزارش تشخیصی تولید کند؛ phase غالب فایل هرگز جایگزین Grid ثابت نشود.
+- `validate_for_baseline` و feature builder فقط `timestamp_ms % 120000 == 60000` را معتبر بدانند؛ محاسبه off-grid بر اساس phase کشف‌شده ممنوع.
+- `fix_time_anomalies()` که timestampها را به dominant phase snap و duplicateها را `keep=last` می‌کند از مسیر تولید/منوی اصلی حذف شود؛ اگر نگه داشته شد فقط گزارش تشخیصی بدهد و هیچ فایل داده‌ای را ننویسد.
+- داده خارج از Grid در خروجی مشتق‌شده برای Baseline نامعتبر و کنار گذاشته شود؛ فایل خام تغییر نکند.
 
 #### A3.3 — یکسان‌سازی weekday و slot در همه مسیرها
 
@@ -351,10 +353,12 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 **Status:** `TODO` | `DONE` | `REVIEW`
 
+فایل‌ها: `src/prepare_historical.py`, `src/baseline.py`.
+
 - خروجی آماده‌سازی از خام جدا باشد.
 - ردیف‌های null/non-finite/غیرقابل‌تبدیل باید شمارش و در گزارش کیفیت ثبت شوند؛ تبدیل آن‌ها به صفر ممنوع است.
-- duplicate با مقدار یکسان قابل collapse در مشتق است؛ مقدار متفاوت → conflict. در وضعیت conflict هیچ‌کدام از مقادیر را با `keep=last` یا ترتیب فایل انتخاب نکن؛ timestamp متعارض را از خروجی مشتق‌شده Baseline کنار بگذار و ساخت آن سری را با گزارش conflict متوقف/نامعتبر کن تا منبع تعیین تکلیف شود.
-- gap fill فقط برای نمایش/گزارش کیفیت و طبق سقف موجود `max_fill_missing_points=2`؛ مقادیر interpolated هرگز در count، median یا READY Baseline شمرده نشوند. نبود داده واقعی با صفر پر نشود.
+- `stage1_load_and_clean` نباید `drop_duplicates(..., keep="last")` انجام دهد. duplicate با timestamp و value یکسان در خروجی مشتق‌شده قابل collapse است؛ اگر value متفاوت باشد conflict ثبت و ساخت Baseline همان سری متوقف شود. هیچ‌کدام از مقادیر را با ترتیب فایل/آخرین ردیف انتخاب نکن.
+- gap fill فقط برای نمایش/گزارش کیفیت و طبق سقف موجود `max_fill_missing_points=2`؛ مقادیر interpolated هرگز در count، median یا READY Baseline شمرده نشوند. نبود داده واقعی با صفر پر نشود. provenance ستون `point_source` در تمام مراحل حفظ شود؛ حذف آن ممنوع.
 
 #### B1.3 — عدم ساخت لایه تاریخی جدید بدون نیاز
 
@@ -374,7 +378,9 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 ترتیب مشترک:
 انتخاب سری/بازه → تاریخچه → آماده‌سازی و Grid → کیفیت → آمار → Manifest → انتشار
 
-- Manual و Automatic فقط دو ورودی به همین pipeline باشند؛ مراحل load → validate → timezone/Grid → quality/conflicts → window → group → median/status → manifest → publish مشترک باشد. Manual فعلی از منوی `main.py` و Automatic از `run_automatic_baseline_creator` استفاده می‌کند؛ منطق محاسبه جداگانه برای هیچ‌کدام مجاز نیست.
+- Manual و Automatic فقط دو ورودی به همین pipeline باشند؛ مراحل load → validate → fixed Grid → quality/conflicts → window → group → median/status → manifest → publish مشترک باشد. Manual فعلی از منوی `main.py` و Automatic از `run_automatic_baseline_creator` استفاده می‌کند؛ منطق محاسبه جداگانه برای هیچ‌کدام مجاز نیست.
+- فراخوانی `preparer.fix_time_anomalies()` از `src/baseline_creator.py` حذف شود؛ این تابع در وضعیت فعلی timestampها را به phase غالب snap و duplicateها را حذف می‌کند. هیچ Baseline خودکار نباید از timestamp اصلاح‌شده بر اساس phase کشف‌شده ساخته شود.
+- `run_full_pipeline` باید داده را بر اساس Grid ثابت validate کند؛ `is_valid=false` و off-gridها وارد Baseline نشوند.
 - پنجره‌های فعلی صریح‌اند: Manual از `config/baseline.json.window.default_days` (فعلاً ۶۰ روز) و Automatic از `config/baseline_creator.json.baseline_window_days` (فعلاً ۱۲۰ روز) استفاده می‌کند؛ تفاوت پنجره مجاز است، اما مقدار مؤثر هر ساخت باید در Manifest ثبت شود. هر دو باید Grid، کیفیت، min_samples و الگوریتم median یکسان داشته باشند.
 - منو/ابزار آزمایشگاهی غیرضروری از مسیر اصلی Creator خارج شود (حذف فیزیکی بعد از بررسی وابستگی).
 
@@ -393,6 +399,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 فایل‌ها: `src/baseline.py`, `config/baseline.json`, مصرف‌کنندگان Baseline در Core و Dashboard.
 
 - حداقل: `count`, `median`, `status`. median باید median ریاضی مقادیر خام معتبر باشد؛ `config/baseline.json.value_policy.round_to_integer` باید false باشد تا مقدار median در Rule گرد نشود. هیچ گردکردنی روی value خام مجاز نیست.
+- `BaselineBuilder.load_historical` فقط ردیف‌های `is_valid=true` روی Grid ثابت و `point_source=observed` را وارد آمار کند. `interpolated` و `repaired` حذف شوند؛ `unknown` فقط اگر با فایل خام immutable بر اساس زوج timestamp/value دقیقاً تطبیق داده شد به observed ارتقا یابد، وگرنه حذف و در Manifest گزارش شود.
 - آمار اضافه فقط اگر Rule فعال واقعاً مصرف می‌کند.
 - تنظیم بی‌اثر از Config/UI حذف شود.
 
@@ -729,7 +736,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 **Status:** `TODO` | `DONE` | `REVIEW`
 
-موارد در مسیر اجرا/UI/API: feedback/tuning، replay/regression/shadow، profiles، multi-window/priority/drift/hard/consensus، notification/webhook/ticketing، detector موازی، صفحات تکراری، maintenance/retention/purge خودکار. منوی `main.py` نیز گزینه‌های Quick Test (۷ و ۸) و Lab smooth-5 (۹ و ۱۰) را از مسیر اصلی Creator خارج کند؛ فایل‌های تست/ابزار قدیمی را در این مأموریت پاک نکن.
+موارد در مسیر اجرا/UI/API: feedback/tuning، replay/regression/shadow، profiles، multi-window/priority/drift/hard/consensus، notification/webhook/ticketing، detector موازی، صفحات تکراری، maintenance/retention/purge خودکار. منوی `main.py` نیز گزینه Fix Time Anomalies (۳) را از مسیر تولید حذف و در صورت نیاز فقط diagnostic کند؛ Fill Gaps (۴) صرفاً ابزار آماده‌سازی نمایشی/گزارشی بماند و خروجی interpolated وارد Baseline نشود. Quick Test (۷ و ۸) و Lab smooth-5 (۹ و ۱۰) نیز از مسیر اصلی Creator خارج شوند؛ فایل‌های تست/ابزار قدیمی را در این مأموریت پاک نکن.
 
 برای هر مورد: import، caller، route، CLI، Config را پیدا کن.
 
