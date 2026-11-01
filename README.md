@@ -87,7 +87,7 @@ npm run build
 | `config/core.json` | Ruleهای نهایی و نگاشت Baseline؛ نه Registry مستقل سری‌ها |
 | `config/baseline.json` | حداقل نمونه، قرارداد آماری و تنظیم Manual Baseline |
 | `config/baseline_creator.json` | پنجره و تنظیمات Automatic Baseline |
-| `config/grafana_auth.json` یا مسیر تعریف‌شده | اعتبار دسترسی منبع Grafana؛ اطلاعات محرمانه را commit نکن |
+| متغیرهای محیطی `GRAFANA_USER` و `GRAFANA_PASSWORD` | اعتبار دسترسی Grafana؛ در محیط اجرا تنظیم شوند و هرگز در Git ذخیره نشوند |
 
 ## داده و مسیرهای اصلی
 
