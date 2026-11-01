@@ -417,17 +417,16 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 6. نسخه قبلی برای rollback بماند  
 - layout نسخه‌دار برای هر سری: `data/baseline/{panel_folder}/versions/{baseline_id}/baseline.parquet` و `manifest.json`؛ pointer فعال: `data/baseline/{panel_folder}/active.json` که فقط `baseline_id` و مسیر artifact را مشخص کند. Core و Dashboard فقط همین pointer را می‌خوانند. فایل‌های Legacy مانند `baseline_current.csv/parquet` حذف نمی‌شوند، اما منبع تصمیم یا fallback نیستند.
 
-CSV منبع تصمیم Core نیست؛ فقط export/report در صورت نیاز.
-
----
-
 - `active.json` فقط شامل `baseline_id`, `artifact_path`, `manifest_path`, `artifact_sha256` باشد؛ مسیرها relative به پوشه همان سری و پس از resolve باید داخل همان پوشه بمانند. Core پیش از load، Manifest و SHA-256 Artifact را تطبیق دهد.
+- CSV منبع تصمیم Core نیست؛ فقط export/report در صورت نیاز.
+
 
 #### B4.1 — Core فقط از BaselineStore فعال
 
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
 
 - active pointer یک مرجع صریح per-series. `core/baseline_store.py` نباید auto-discover یا global CSV/Parquet fallback را برای انتخاب نسخه فعال انجام دهد؛ pointer/Manifest/Artifact مفقود یا ناسازگار یعنی Baseline unavailable و Evaluation برابر `SKIPPED` با reason مشخص.
+- Core در هر چرخه pointer را بررسی کند؛ اگر `baseline_id` تغییر کرد، Artifact جدید را کامل validate و سپس index همان سری را atomic swap کند. تا زمان load موفق، Baseline جدید قابل استفاده نیست و Evaluation باید `SKIPPED` با reason `baseline_version_unavailable` باشد؛ نسخه قبلی در حافظه خراب/نیمه‌بارگذاری نشود.
 - بدون scan مبهم پوشه‌ها یا auto-discovery برای حدس نسخه فعال.
 - `min_samples_ready` از Manifest همان نسخه؛ نه constant سراسری پنهان.
 
@@ -531,7 +530,7 @@ CSV منبع تصمیم Core نیست؛ فقط export/report در صورت نی�
 
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
 
-- نبود Baseline/slot، READY نبودن، off-grid/invalid، نبود previous، median صفر → reason صریح.
+- نبود Baseline/slot، READY نبودن، نبود previous معتبر یا median صفر → reason صریح. نقطه off-grid/invalid در Collector رد و در Event Store ثبت می‌شود و نباید به Core برسد؛ فقط رکورد legacy نامعتبر در Bus قدیمی با reason `invalid_legacy_point` به SKIPPED تبدیل شود.
 - فقط Ruleهای enabled و داخل scope اجرا شوند. Rule غیرفعال یا بدون threshold صریح اصلاً Evaluation مصنوعی تولید نمی‌کند؛ Rule فعال برای هر نقطه معتبر دقیقاً یک نتیجه نهایی MATCH/NO_MATCH/SKIPPED می‌دهد؛ ERROR نیز باید با error code و retryability پیش از ACK یا Quarantine به‌صورت durable ثبت شود.
 - Dashboard فقط همین رکوردها را نشان دهد؛ بازتولید نکند.
 
@@ -580,19 +579,14 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 قرارداد routeها:
 - `GET /api/points?series_id=...&limit=...`: فقط نقاط خام Bus برای exact `series_id`؛ بدون Baseline یا Detection محلی.
-- `GET /api/core/evaluations?series_id=...&from_ms=...&to_ms=...&rule_id=...&result=...&limit=...&cursor=...`: فقط Evaluationهای durable از Core Store؛ فیلتر و pagination واقعی.
-- `GET /api/core/evaluations?series_id=...&from_ms=...&to_ms=...&rule_id=...&result=...&limit=...&cursor=...`: فقط Evaluationهای durable از Core Store؛ فیلتر و pagination واقعی؛ پاسخ {items, next_cursor}.
-- `GET /api/core/baselines?series_id=...`: Manifest و active pointer معتبر هر سری.
-- `GET /api/core/baselines?series_id=...`: Manifest و active pointer معتبر هر سری؛ هر آیتم حداقل {series_id, baseline_id, status, window_start, window_end, min_samples_ready, ready_slots, insufficient_slots, artifact_sha256}.
-- `POST /api/core/baselines/build`: ساخت از Builder مشترک؛ Manual برای یک سری با بازه صریح، Automatic برای تمام سری‌های enabled با پنجره تنظیم‌شده ۱۲۰روزه. درخواست هم‌زمان ساخت برای یک سری رد شود.
-- `POST /api/core/baselines/build`: ساخت از Builder مشترک؛ Manual body برابر `{mode:"manual", series_id, start_date, end_date}` و فقط از فایل‌های خام موجود، Automatic body برابر `{mode:"automatic"}` برای تمام سری‌های enabled با پنجره تنظیم‌شده ۱۲۰روزه و دریافت تاریخی فعلی. تاریخ‌ها ISO `YYYY-MM-DD` باشند. درخواست هم‌زمان ساخت برای یک سری رد شود؛ پاسخ `{ok, mode, results[], errors[]}`.
+- `GET /api/core/evaluations?series_id=...&from_ms=...&to_ms=...&rule_id=...&result=...&limit=...&cursor=...`: فقط Evaluationهای durable از Core Store؛ فیلتر و pagination واقعی؛ پاسخ `{items, next_cursor}`.
+- `GET /api/core/baselines?series_id=...`: Manifest و active pointer معتبر هر سری؛ هر آیتم حداقل `{series_id, baseline_id, status, window_start, window_end, min_samples_ready, ready_slots, insufficient_slots, artifact_sha256}`.
+- `POST /api/core/baselines/build`: ساخت از Builder مشترک؛ Manual body برابر `{mode:"manual", series_id, start_date, end_date}` و از فایل‌های خام موجود (با اجرای همان HistoricalDataPreparer)؛ Automatic body برابر `{mode:"automatic"}` برای تمام سری‌های enabled با پنجره تنظیم‌شده ۱۲۰روزه و دریافت تاریخی فعلی. تاریخ‌ها ISO `YYYY-MM-DD` باشند. درخواست هم‌زمان ساخت برای یک سری رد شود؛ پاسخ `{ok, mode, results[], errors[]}`.
 - `POST /api/core/baselines/activate`: body برابر `{series_id, baseline_id}`؛ فعال‌سازی/rollback نسخه موجود فقط پس از اعتبارسنجی تطبیق series، Manifest و checksum.
-- `GET /api/core/config` و `POST /api/core/config`: فقط Ruleهای نهایی و `config_revision` را بخوانند/ذخیره کنند؛ POST باید `expected_revision` داشته باشد.
 - `GET /api/core/config`: پاسخ `{rules[], config_revision}`. `POST /api/core/config`: body برابر `{expected_revision, rules[]}`؛ فقط Ruleهای نهایی ذخیره شوند و در تعارض revision پاسخ 409 برگردد.
 - `GET /api/core/monitor-status`: فقط سلامت سرویس/سری و freshness؛ نه Alert history یا severity.
 - `/api/core/detections`, `/api/core/alerts`, `/api/core/alert-history`, feedback، notify، maintenance و endpointهای engine قدیمی پس از انتقال UI از مسیر فعال حذف شوند.
 - routeها در allowlist و dispatch هر دو سمت `web-dashboard/server.py` و `dashboard_api/core.py` یکسان ثبت شوند.
-- Baseline build در request handler موجود به‌صورت synchronous از Builder مشترک اجرا و نتیجه کامل همان درخواست برگردانده شود؛ Job Queue، worker یا سرویس پس‌زمینه جدید نساز.
 - Baseline build در request handler موجود به‌صورت synchronous از Builder مشترک اجرا و نتیجه کامل همان درخواست برگردانده شود؛ Job Queue، worker یا سرویس پس‌زمینه جدید نساز. Manual بدون فایل خام/بازه معتبر باید با خطای روشن برگردد. Automatic هر سری را مستقل پردازش کند؛ شکست یک سری باید نسخه فعال همان سری را دست‌نخورده نگه دارد، بقیه سری‌های سالم را متوقف نکند و در پاسخ نهایی به‌صورت partial failure گزارش شود.
 
 #### D1.1 — نمایش Live Data واقعی
