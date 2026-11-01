@@ -71,7 +71,7 @@ class BusConsumer:
                 rows = conn.execute(
                     f"""
                     SELECT id, series_id, timestamp_ms, value, source,
-                           collected_at_utc, created_at_utc
+                           collected_at_utc, source_lag_seconds, created_at_utc
                     FROM {table}
                     WHERE processed = 0
                     ORDER BY id ASC
@@ -224,7 +224,7 @@ class BusConsumer:
                     rows = conn.execute(
                         f"""
                         WITH wanted(series_id) AS (VALUES {values_sql})
-                        SELECT p.id, p.series_id, p.timestamp_ms, p.value, p.collected_at_utc
+                        SELECT p.id, p.series_id, p.timestamp_ms, p.value, p.collected_at_utc, p.source_lag_seconds
                         FROM wanted
                         JOIN {table} AS p ON p.id = (
                             SELECT q.id FROM {table} AS q
@@ -248,7 +248,7 @@ class BusConsumer:
             if series_id:
                 row = conn.execute(
                     f"""
-                    SELECT id, series_id, timestamp_ms, value, collected_at_utc
+                    SELECT id, series_id, timestamp_ms, value, collected_at_utc, source_lag_seconds
                     FROM {table}
                     WHERE series_id = ?
                     ORDER BY timestamp_ms DESC, id DESC
