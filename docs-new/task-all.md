@@ -470,7 +470,8 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 فایل‌ها: `core/ops_monitor.py`, `core/worker.py`, `core/pipeline.py`, `config/core.json`.
 
 - فرمول: `((current - previous) / abs(previous)) * 100`
-- previous از همان series و آخرین نقطه معتبر قدیمی‌تر؛ فاصله مجاز از تنظیم موجود. برای هر timestamp فقط نقطه‌ای از همان `series_id` با `source_timestamp_ms` کوچک‌تر انتخاب شود؛ از سری دیگر یا timestamp برابر استفاده نکن. تنظیم از `ops_monitor.series_overrides.<series_id>.point_change` و در نبود override از `ops_monitor.point_change` منتقل شود؛ `high_pct`, `low_pct`, `zero_epsilon`, `alert_zero_transition`, `max_comparison_gap_slots` و `enabled` حفظ شوند. برای سری‌های فعلی مقدارها را تغییر نده.
+- `MATCH` اگر `change_pct >= high_pct` یا `change_pct <= low_pct` باشد؛ در غیر این صورت `NO_MATCH`. مرزها inclusive هستند. `current` و `previous` همان value خام Bus در واحد اصلی سری‌اند؛ normalize یا تبدیل واحد انجام نشود.
+- previous از همان series و آخرین نقطه معتبر قدیمی‌تر؛ فاصله مجاز از تنظیم موجود. اگر timestamp جاری از آخرین نقطه پذیرفته‌شده سری کوچک‌تر/برابر باشد، `SKIPPED(out_of_order)` و بدون تغییر state. برای هر timestamp فقط نقطه‌ای از همان `series_id` با `source_timestamp_ms` کوچک‌تر انتخاب شود؛ از سری دیگر یا timestamp برابر استفاده نکن. تنظیم از `ops_monitor.series_overrides.<series_id>.point_change` و در نبود override از `ops_monitor.point_change` منتقل شود؛ `high_pct`, `low_pct`, `zero_epsilon`, `alert_zero_transition`, `max_comparison_gap_slots` و `enabled` حفظ شوند. برای سری‌های فعلی مقدارها را تغییر نده.
 - semantics صفر دقیقاً مطابق کد فعلی است: اگر `abs(previous) <= zero_epsilon` و `abs(current) > zero_epsilon` و `alert_zero_transition=true` باشد، نتیجه صفر-به-غیرصفر MATCH است و درصد محاسبه نمی‌شود؛ اگر هر دو نزدیک صفر باشند NO_MATCH. اگر previous غیرصفر و current صفر باشد، فرمول عادی درصد (معمولاً ‎-100%) اعمال می‌شود. فاصله بیش از `interval_seconds * max_comparison_gap_slots` یا نبود previous معتبر → SKIPPED؛ هیچ مقایسه‌ای از روی gap انجام نشود.
 
 #### C1.3 — Rule BASELINE: median و مرز inclusive
@@ -482,6 +483,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - فقط با Baseline فعال، معتبر و READY.
 - کلید: `(series_id, weekday_index, slot_index)` — شنبه=۰ تا جمعه=۶.
 - فرمول: `deviation_pct = (actual_value - median) / abs(median) * 100`
+- `actual_value` همان value خام Bus در واحد اصلی سری است؛ median از همان سری و همان weekday/slot و فقط از نمونه‌های observed معتبر می‌آید. normalize یا تبدیل واحد انجام نشود.
 - مرز inclusive: `>= high_pct` و `<= low_pct`
 - median صفر/غیرعددی → `SKIPPED`؛ بدون epsilon.
 - آستانه‌های مؤثر فعلی `l1_pct` حفظ شوند و دقیقاً از `config/core.json.series.<series_id>.detectors.l1_pct` (با defaultهای فعلی فقط در صورت نبود override) به Rule BASELINE منتقل شوند؛ high/low هر سری تغییر نکند.
