@@ -286,6 +286,8 @@ Parquet/CSV/Report فقط به اندازه نیاز مصرف‌کننده فع�
 #### B4 — یک منبع حقیقت Baseline
 
 - Core فقط از BaselineStore و active version معتبر استفاده کند.
+- `min_samples_ready` باید از Manifest همان Baseline فعال خوانده شود؛ global/import-time constant یا fallback مستقل در Core نباید نسخه‌ای را READY اعلام کند برخلاف مقدار مؤثر ثبت‌شده در همان Baseline.
+- active pointer فقط یک مرجع کوچک و صریح برای هر سری باشد؛ Core نباید با scan همه پوشه‌ها یا auto-discovery مبهم نسخه فعال را حدس بزند.
 - Dashboard metadata همان نسخه فعال را از API/Core بخواند.
 - CSV fallback، auto-discovery مبهم و مسیرهای legacy نباید برای تصمیم Rule استفاده شوند.
 - هر Evaluation از خانواده BASELINE باید `baseline_id` همان نسخه مصرف‌شده را ثبت کند.
@@ -319,7 +321,6 @@ Parquet/CSV/Report فقط به اندازه نیاز مصرف‌کننده فع�
 - مرزها برای حفظ رفتار فعلی inclusive هستند: بالا با `deviation_pct >= high_pct` و پایین با `deviation_pct <= low_pct`، مگر تغییر رفتار به‌صورت مستقل و صریح تصویب شود. برای ترافیک نامنفی، این فرمول با مقایسه نسبت به median معادل است، اما مرز برابر نباید در مستندات خلاف کد تعریف شود.
 - مقادیر مؤثر فعلی `l1_pct.high_pct/low_pct` برای هر سری حفظ شوند؛ اگر override سری وجود ندارد، default فعلی استفاده شود. آستانه جدید اختراع یا مقدار موجود بی‌اجازه تغییر نکند.
 - اگر median صفر یا غیرعددی باشد و محاسبه درصد تعریف‌پذیر نباشد، نتیجه `SKIPPED` با reason مشخص است؛ از تقسیم بر صفر یا جایگزینی median با epsilon استفاده نکن.
-- در LIVE `change_pct_from_previous` فرمول دقیق `((current_value - previous_value) / abs(previous_value)) * 100` است. previous باید از همان `series_id` و از آخرین نقطه معتبرِ قدیمی‌تر باشد؛ فاصله مجاز مقایسه باید از تنظیم موجود سری خوانده شود. اگر previous وجود ندارد، خارج از فاصله مجاز است، یا مقدار قبلی صفر/نزدیک صفر است، رفتار باید مطابق تنظیم صریح zero-transition موجود باشد؛ در غیر این صورت `SKIPPED` ثبت شود، نه عدد ساختگی.
 - یک slot فقط وقتی READY است که count مشاهدات معتبر و غیر-interpolated به effective min_samples همان نسخه برسد.
 - L2 robust-z، L3 quantile، L4 IQR، رأی‌گیری چند detector، min_methods_agree، confidence و consensus از مسیر اصلی حذف شوند؛ آمار و Config آن‌ها نیز فقط پس از بررسی وابستگی Runtime کنار گذاشته شوند.
 
@@ -450,6 +451,7 @@ Dashboard فقط پنج بخش مفهومی لازم دارد؛ لازم نیس�
 - Core: `run_core.py loop` (بدون آرگومان، `run_core.py` فقط status اجرا می‌کند و سرویس پیوسته را راه نمی‌اندازد).
 - Dashboard: `run_dashboard.py`
 - Baseline Creator: `main.py`
+- اصلاح launcher موجود `scripts/run_core.bat` الزامی است؛ در وضعیت فعلی این فایل `main.py` را اجرا می‌کند و باید به `run_core.py loop` متصل شود.
 
 Launcher با نام Core نباید `main.py` را اجرا کند. منو و دستورهای ابزارهای خارج از Scope از مسیر اصلی CLI کنار بروند، اما فایل فیزیکی فقط پس از بررسی وابستگی حذف شود.
 
