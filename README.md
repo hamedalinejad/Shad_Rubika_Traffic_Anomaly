@@ -1,135 +1,111 @@
-# SHAD + RUBIKA — Traffic Anomaly (Local NOC)
+# SHAD + RUBIKA — Traffic Anomaly
 
-سیستم محلی برای **جمع‌آوری داده از Grafana**، **ساخت Baseline دستی**، **تشخیص ناهنجاری (Core)** و **داشبورد عملیاتی**.
+سامانه محلی NOC برای دریافت داده واقعی Grafana، نگهداری تاریخچه خام، ساخت Baseline معتبر، اجرای Rule در Core و نمایش Evaluation در Dashboard.
 
-مناسب سرور/ایستگاه NOC داخلی — بدون نیاز به Node روی سرور نهایی، بدون تیکتینگ خارجی، بدون وابستگی ابری.
+> **مرجع قطعی هدف و پیاده‌سازی:** پوشه [`docs-new/`](docs-new/README.md). فایل‌های `docs/` اسناد تاریخی‌اند و در صورت اختلاف، مرجع اجرا نیستند.
 
----
+## اسناد رسمی
 
-## اجزا
+1. [PURPOSE.md](docs-new/PURPOSE.md) — هدف محصول، هفت قابلیت مجاز و مرز Scope.
+2. [task-all.md](docs-new/task-all.md) — قرارداد داده، Ruleها، Evaluation، API، Dashboard و ریزتسک‌های اجرایی.
 
-| بخش | اجرا | نقش |
-|-----|------|-----|
-| **Collector** | `run_collector.py loop` | هر ~۲ دقیقه از Grafana نقطه می‌گیرد → `data/bus/` |
-| **Core** | `run_core.py loop` | Ops (spike/missing/flat) + Baseline + آلارم → `data/core/` |
-| **Dashboard** | `run_dashboard.py` یا `web-dashboard/server.py` | UI عملیات (build شده در `dist`) |
-| **Historical / Baseline** | `python main.py` | آماده‌سازی CSV و ساخت baseline دستی |
+در این بازطراحی تست خودکار جدید ساخته نمی‌شود و تست‌های موجود نیز اجرا/بازنویسی/پاک‌سازی نمی‌شوند. کنترل صحت از بازبینی کد و بررسی عملیاتی محدود با سرویس واقعی انجام می‌شود.
 
-مرز مهم: **آلارم رسمی فقط از Core** است. صفحه SHAD ممکن است یک برآورد نمایشی هم نشان دهد؛ برای تصمیم عملیاتی به جدول Core Alerts اعتماد کنید.
+## هدف محصول
 
----
+- دریافت زنده از Grafana با حفظ timestamp و value منبع.
+- نگهداری تاریخچه خام بدون تغییر.
+- ساخت Baseline دستی و خودکار از داده معتبر.
+- Ruleهای LIVE مستقل از Baseline.
+- Ruleهای BASELINE بر اساس median همان weekday/slot و نسخه فعال.
+- ثبت Evaluation واحد در Core با وضعیت‌های `MATCH`, `NO_MATCH`, `SKIPPED`, `ERROR`.
+- Dashboard فقط داده، Baseline، Rule، Evaluation و سلامت سرویس را نشان می‌دهد؛ Detection مستقل ندارد.
 
-## شروع سریع (ویندوز / Python portable)
+**هویت سری‌ها:** ترافیک Shad و Rubika یک جریان واحد با شناسه `SHAD_RUBIKA_TRAFFIC` است. `SHAD_RUBIKA_SESSIONS` شاخص مستقلی است و با ترافیک ادغام نمی‌شود. مرجع سری‌های فعال، `config/collector.json -> series[]` است؛ هر سری فعال Baseline و هویت مستقل خود را دارد.
+
+## جریان داده
 
 ```text
-bin\python\python.exe run_collector.py loop
-bin\python\python.exe run_core.py loop
-bin\python\python.exe run_dashboard.py
+Grafana Live → Collector → Point Bus → Core → Evaluation Store → Dashboard
+Grafana History → Historical Collector → Raw History → Preparation
+               → Manual/Automatic Baseline Builder → Versioned Baseline → Core
 ```
 
-ترتیب پیشنهادی: اول Collector، بعد Core، بعد Dashboard.
+Core تنها محل اجرای Rule است. Baseline Builder فقط داده تاریخی را آماده و Baseline می‌سازد؛ Dashboard هیچ تصمیم anomaly تولید نمی‌کند.
 
-پورت پیش‌فرض داشبورد معمولاً loopback است (مثلاً `127.0.0.1:8765`). اگر پورت اشغال بود:
+## قرارداد زمانی
 
-```text
-bin\python\python.exe run_dashboard.py --port 8766
+- Timezone برچسب محلی: `Asia/Tehran`.
+- فاصله نمونه: ۱۲۰ ثانیه؛ نمونه معتبر در دقیقه فرد و ثانیه صفر (`:01:00`, `:03:00`, ...).
+- timestamp منبع Unix epoch milliseconds است؛ timezone فقط هنگام نمایش و محاسبه weekday/slot اعمال می‌شود.
+- تأخیر انتشار Grafana حدود ۳۰۰ ثانیه است؛ Poll روی دقیقه زوج به‌علاوه تأخیر تنظیم‌شده انجام می‌شود.
+- timestamp خام هرگز snap، round یا shift نمی‌شود.
+- نقطه off-grid وارد Bus/Core نمی‌شود و فقط در Event Store تشخیصی با مقدار خام و علت رد ثبت می‌شود.
+
+## اجرای سرویس‌ها
+
+از ریشه مخزن:
+
+```powershell
+python run_collector.py loop
+python run_core.py loop
+python run_dashboard.py
 ```
 
----
+ترتیب اجرا: Collector، سپس Core، سپس Dashboard. Dashboard به‌صورت پیش‌فرض روی `127.0.0.1:8765` گوش می‌دهد؛ برای تغییر پورت:
 
-## کانفیگ
+```powershell
+python run_dashboard.py --port 8766
+```
 
-| فایل | محتوا |
-|------|--------|
-| `config/collector.json` | URLها، سری‌ها، schedule / lag |
-| `config/core.json` | thresholdهای Ops/Baseline، سری‌ها، webhook، maintenance |
-| `config/grafana_auth.json` (یا مسیر تعریف‌شده) | یوزر/پسورد Grafana — در Git نگذارید |
+Baseline Creator ابزار اجرایی است، نه سرویس دائمی:
 
-تغییر آستانه‌ها و تنظیمات Ops/Baseline/HARD/DRIFT/Multi-window با **hot-reload** در poll بعدی Core اعمال می‌شود. تغییر مسیر SQLiteها یا جدول فعال Bus به Restart خود Core نیاز دارد؛ صفحهٔ Configuration این تفاوت و مسیرهای نیازمند Restart را نشان می‌دهد.
+```powershell
+python main.py
+```
 
-جزئیات threshold و resolve: [docs/ALERT_THRESHOLDS_AND_RESOLUTION.md](docs/ALERT_THRESHOLDS_AND_RESOLUTION.md)  
-منطق کامل تشخیص، تقدم کانفیگ و شواهد هر آلارم: [docs/ALERT_QUALITY_AND_CONFIG_PRECEDENCE.md](docs/ALERT_QUALITY_AND_CONFIG_PRECEDENCE.md)  
-راهنمای Core: [docs/CORE.md](docs/CORE.md)  
-Runbook عملیاتی: [docs/NOC_RUNBOOK.md](docs/NOC_RUNBOOK.md)
+- Manual: آماده‌سازی تاریخچه و ساخت Baseline از داده خام موجود.
+- Automatic: دریافت تاریخچه پنل‌های فعال و ساخت Baseline خودکار.
+- پنجره پیش‌فرض فعلی Manual برابر ۶۰ روز و Automatic برابر ۱۲۰ روز است؛ هر دو از یک الگوریتم و حداقل نمونه معتبر استفاده می‌کنند.
+- `min_samples_ready` پیش‌فرض ۷ است؛ تاریخچه کوتاه باعث READY کمتر/INSUFFICIENT می‌شود، نه کاهش خودکار حداقل.
 
----
+برای build رابط وب (فقط روی ماشین توسعه):
 
-
-## Automatic Baseline Creator
-
-From the project root, run `python main.py` and select **11. Automatic Baseline Creator**. After one confirmation, the workflow:
-
-1. Downloads all active History Collector panels from **2026-01-01** through the current local time, saving each panel under its matching Core folder in `data/raw/<panel_folder>/`.
-2. Runs historical preparation non-interactively from 2026-01-01 through the latest timestamp actually returned for that panel.
-3. Fixes that panel's 2-minute grid.
-4. Fills only bounded gaps containing **1 or 2 missing samples**. Gaps of 3 or more samples and unbounded edge gaps remain untouched.
-5. Validates the prepared history and builds the baseline from the **last 120 days ending at that panel's latest valid sample**.
-
-Output uses the folder names from Core's `baseline.panel_map` and the filenames `baseline_current.parquet` / `baseline_current.csv`, so the existing Core BaselineStore can load the results without another path mapping. Progress and per-panel results are recorded in `data/reports/baseline_creator/latest.json` and a timestamped run report.
-
-The automatic run uses a temporary History Collector configuration. It does not overwrite the saved manual download dates or panel selection. Manual options remain available in `main.py`: option 1 asks for dates, and option 6 lets the user choose the baseline window.
-
-## Baseline inventory and Core synchronization
-
-The Core page shows one baseline inventory row per monitored series, including missing, unreadable, no-READY, partially invalid, detection-disabled and active states. Inventory is parsed through the same `core.baseline_store.BaselineStore` used by CoreWorker. It reports actual indexed READY/INSUFFICIENT slots, expected weekly capacity (5,040 per series), missing slots, sample counts, per-slot statistic ranges, file size/format/mtime, and the corresponding `baseline_report.json` build window.
-
-Core publishes `data/reports/core/baseline_runtime_status.json` at startup and after each processing cycle. The dashboard compares its in-memory index signature and per-series slot counts with the files currently on disk, distinguishing a valid file from a baseline actually loaded by the running worker. A stale or mismatched heartbeat is never labelled as synchronised.
-
-The two-minute grid has 720 time-of-day slots per weekday, so one full week contains 7 × 720 = 5,040 keys per series. The loader rejects slot indexes outside 0–719. Detailed field aggregates describe validated baseline-slot rows, not the raw historical traffic samples.
-
-## Baseline Creator (دستی و نیمه‌خودکار)
-
-1. CSV خام هر پنل در `data/raw/<panel_folder>/`
-2. از منوی `main.py`: Prepare → (در صورت نیاز) Fix time / Fill gaps → Validate → Build Baseline
-3. خروجی: `data/baseline/<panel_folder>/baseline_current.parquet`
-
-**نکته:** اگر Gap را Fill کرده‌اید، برای baseline ترجیحاً از دادهٔ واقعی استفاده کنید یا قبل از build پر کردن gap را محدود کنید تا آمار مرجع آلوده نشود.
-
----
-
-## داشبورد وب (build روی ماشین dev)
-
-```text
+```powershell
 cd web-dashboard
 npm ci
 npm run build
 ```
 
-پوشه `web-dashboard/dist` (+ `server.py` / API) را روی سرور کپی کنید. روی سرور **Node لازم نیست**.
+روی ماشین اجرای Dashboard به Node.js نیاز نیست؛ `run_dashboard.py` از خروجی build شده `web-dashboard/dist` استفاده می‌کند.
 
----
+## فایل‌های تنظیمات
 
-## داده و لاگ
+| فایل | مسئولیت در معماری هدف |
+|---|---|
+| `config/collector.json` | Registry سری‌ها، endpoint/query، Grid، Poll، Bus و freshness |
+| `config/core.json` | Ruleهای نهایی و نگاشت Baseline؛ نه Registry مستقل سری‌ها |
+| `config/baseline.json` | حداقل نمونه، قرارداد آماری و تنظیم Manual Baseline |
+| `config/baseline_creator.json` | پنجره و تنظیمات Automatic Baseline |
+| `config/grafana_auth.json` یا مسیر تعریف‌شده | اعتبار دسترسی منبع Grafana؛ اطلاعات محرمانه را commit نکن |
 
-```text
-data/bus/          ← نقاط Collector
-data/core/         ← alerts, detections, feedback, notify log
-data/baseline/     ← baseline هر پنل
-data/historical/   ← خروجی آماده‌سازی
-data/events/       ← رویدادهای Collector
-logs/              ← لاگ اجرا (در صورت فعال)
-```
+## داده و مسیرهای اصلی
 
----
+| مسیر | محتوا |
+|---|---|
+| `data/bus/` | Point Bus و صف پردازش |
+| `data/raw/` | فایل‌های خام تاریخچه Grafana |
+| `data/historical/` | خروجی‌های مشتق‌شده آماده‌سازی |
+| `data/baseline/` | Baseline هر سری |
+| `data/core/detections.sqlite` | Store موجود؛ جدول Evaluation هدف در همین فایل اضافه می‌شود |
+| `data/core/alerts.sqlite` | داده قدیمی Alert؛ در بازطراحی حذف یا پاک نمی‌شود |
+| `data/events/` | رویدادهای Collector |
+| `data/reports/` | Manifest و گزارش ساخت/اجرای سرویس‌ها |
 
-## مستندات
+هیچ فایل خام، Queue، SQLite یا Baseline موجود بدون inventory، backup و migration سازگار حذف یا بازنویسی نمی‌شود.
 
-| فایل | کاربرد |
-|------|--------|
-| [docs/NOC_RUNBOOK.md](docs/NOC_RUNBOOK.md) | عملیات روزانه NOC |
-| [docs/CORE.md](docs/CORE.md) | رفتار Core و آلارم |
-| [docs/ALERT_THRESHOLDS_AND_RESOLUTION.md](docs/ALERT_THRESHOLDS_AND_RESOLUTION.md) | آستانه‌ها و resolve |
-| [docs/BASELINE_MULTI_PANEL.md](docs/BASELINE_MULTI_PANEL.md) | چند پنل baseline |
-| [docs/MASTER_ARCHITECTURE.md](docs/MASTER_ARCHITECTURE.md) | معماری (مرجع) |
-| [docs/collector-engineering.md](docs/collector-engineering.md) | جزئیات Collector |
+## وضعیت مهاجرت
 
-مستندات ممیزی/تست سازمانی حذف شده‌اند تا پروژه سبک و متمرکز بر استفادهٔ محلی بماند.
+کد فعلی هنوز بخشی از معماری قدیمی را دارد؛ از جمله detectorهای متعدد، AlertStore، محاسبه نمایشی در Dashboard و فایل‌های Baseline با نام `baseline_current.*`. این موارد به معنی تکمیل معماری هدف نیستند. وضعیت واقعی هر اصلاح فقط وقتی تکمیل‌شده است که ریزتسک متناظر در [task-all.md](docs-new/task-all.md) انجام و در Runtime بازبینی شده باشد.
 
----
-
-## محدوده عمدی (خارج از scope فعلی)
-
-- تیکتینگ / سرویس‌دسک خارجی
-- Login چندکاربره تحت وب
-- Job خودکار rebuild هفتگی baseline (فعلاً دستی)
-- خوشه‌بندی / HA چند worker روی یک DB
+**قاعده نهایی:** هر تغییر باید یکی از هفت هدف PURPOSE را محقق کند یا مانع مشخصی از مسیر اجرای آن بردارد؛ در غیر این صورت خارج از Scope است.
