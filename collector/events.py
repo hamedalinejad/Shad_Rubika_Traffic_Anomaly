@@ -84,7 +84,7 @@ class EventStore:
                     INSERT INTO {self.table}
                     (level, event_type, series_id, message, detail_json)
                     VALUES (?, ?, ?, ?, ?)
-                    "",
+                    """,
                     (
                         level,
                         event_type,
