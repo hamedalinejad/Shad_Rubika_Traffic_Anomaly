@@ -291,7 +291,12 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
 
+فایل‌ها: `config/collector.json`, `config/core.json`, `history_collector/config.json`, `history_collector/config.py`, `history_collector/runner.py`, `core/catalog.py`, `src/baseline_creator.py`.
+
 - canonical: `series[]` در `config/collector.json` (`series_id`, `bus_table`, endpoint/query). Core باید همین Registry را بخواند و برای هر سری فعال از همان `bus_table` مصرف کند؛ مسیر فعلی `core.catalog.build_series_catalog` نباید سری‌های مستقل فقط‌موجود در `core.json` را اضافه کند.
+- `history_collector/config.json` اکنون فهرست تکراری `source.panel_files` و `source.series_catalog` دارد؛ هر دو باید از Registry Collector مشتق شوند و مرجع مستقل نباشند. `history_collector` فقط تنظیمات اختصاصی تاریخچه مثل Grafana، بازه، query directory و output را نگه دارد.
+- `query_file` در Registry مسیر repository-relative است؛ Historical Collector باید آن را با resolve امن به فایل داخل `config/queries/` تبدیل کند. `series_id`, `panel_title`, `axis_name` و `query_file` را دوباره در config تاریخی کپی نکن.
+- `config/core.json.series` فقط overrideهای Rule به تفکیک `series_id` را نگه دارد؛ metadata سری و auto-discovery از آن حذف شود. `baseline.panel_map` فقط نگاشت پوشه Baseline است و باید برای تمام سری‌های enabled کامل و یکتا باشد.
 - `config/core.json` فقط Rule و نگاشت Baseline. اطلاعات نمایشی/زمان‌بندی/endpoint/جدول سری از Registry Collector می‌آید؛ پارامترهای Rule می‌توانند override سری‌محور داشته باشند، اما نباید Registry دوم بسازند.
 - تاریخچه/Dashboard تعریف متناقض نسازند.
 
@@ -336,9 +341,11 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
 
-- دریافت تاریخی بر اساس series/panel و بازه حفظ شود.
+فایل‌ها: `history_collector/config.json`, `history_collector/config.py`, `history_collector/runner.py`, `history_collector/query_loader.py`, `history_collector/storage.py`, `src/baseline_creator.py`.
+
+- دریافت تاریخی بر اساس series/panel و بازه حفظ شود. پنل‌های دریافت تاریخی باید دقیقاً از سری‌های enabled در `config/collector.json` مشتق شوند؛ فهرست مستقل پنل‌ها در `history_collector/config.json` باقی نماند.
 - فایل خام Grafana تغییر نکند.
-- query identity/hash و بازه درخواست در metadata ثبت شود.
+- query identity/hash و بازه درخواست در metadata ثبت شود. اگر یک سری enabled در Registry فاقد query file یا baseline folder mapping است، خطای واضح بده؛ پنل ناشناخته را حدس نزن.
 
 #### B1.2 — آماده‌سازی بدون دستکاری خام
 
@@ -567,7 +574,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 - `/api/core/detections`, `/api/core/alerts`, `/api/core/alert-history`, feedback، notify، maintenance و endpointهای engine قدیمی پس از انتقال UI از مسیر فعال حذف شوند.
 - routeها در allowlist و dispatch هر دو سمت `web-dashboard/server.py` و `dashboard_api/core.py` یکسان ثبت شوند.
 - Baseline build در request handler موجود به‌صورت synchronous از Builder مشترک اجرا و نتیجه کامل همان درخواست برگردانده شود؛ Job Queue، worker یا سرویس پس‌زمینه جدید نساز.
-- Baseline build در request handler موجود به‌صورت synchronous از Builder مشترک اجرا و نتیجه کامل همان درخواست برگردانده شود؛ Job Queue، worker یا سرویس پس‌زمینه جدید نساز. Manual بدون فایل خام/بازه معتبر باید با خطای روشن برگردد و Automatic نباید با داده ناقص، نسخه فعال قبلی را جایگزین کند.
+- Baseline build در request handler موجود به‌صورت synchronous از Builder مشترک اجرا و نتیجه کامل همان درخواست برگردانده شود؛ Job Queue، worker یا سرویس پس‌زمینه جدید نساز. Manual بدون فایل خام/بازه معتبر باید با خطای روشن برگردد. Automatic هر سری را مستقل پردازش کند؛ شکست یک سری باید نسخه فعال همان سری را دست‌نخورده نگه دارد، بقیه سری‌های سالم را متوقف نکند و در پاسخ نهایی به‌صورت partial failure گزارش شود.
 
 #### D1.1 — نمایش Live Data واقعی
 
