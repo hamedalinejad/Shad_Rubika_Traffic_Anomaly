@@ -4,7 +4,7 @@
   "poll": {
     "interval_seconds": 120,
     "retry_count": 2,
-    "retry_delay_seconds": 8.0,
+    "retry_delay_seconds": 8,
     "max_consecutive_failures_warn": 3,
     "note": "retry_count = total attempts for transport/extract errors. freshness_retry_count = total attempts when Grafana still returns the same timestamp (duplicate) or a point older than the freshness threshold. Freshness waits use a fixed delay and release the endpoint slot between tries.",
     "freshness_retry_count": 5,
@@ -1370,13 +1370,10 @@
       "log_client_rebuild": false,
       "log_duplicate_every_time": false,
       "duplicate_streak_warn": 3,
-      "stale_lag_seconds": 300,
-      "stale_lag_error_seconds": 600,
-      "note": "If use_schedule_stale_thresholds=true, stale thresholds = expected_lag + slack from schedule. Success collects stay silent.",
+      "note": "Freshness thresholds are resolved only from the effective per-series schedule. Duplicate polls before the next publication deadline are not source outages.",
       "log_ping_ok": true,
       "log_loop_lifecycle": true,
-      "max_event_message_len": 500,
-      "use_schedule_stale_thresholds": true
+      "max_event_message_len": 500
     },
     "catalog": {
       "init": "Bus/event store initialized",
@@ -1391,7 +1388,6 @@
       "extract_fail": "Cannot parse last point",
       "empty_data": "No usable points in response",
       "off_grid_sample": "Source timestamp off grid; point not written to Bus",
-      "stale_data": "Point lag behind wall clock beyond threshold",
       "duplicate_streak": "Same point returned N times in a row (no new data)",
       "collect_failed": "Series failed after all retries",
       "collect_exception": "Unexpected exception",
@@ -1403,7 +1399,12 @@
       "series_preflight_failed": "Panel configuration or query preflight failed",
       "series_config_invalid": "Series configuration is invalid",
       "series_config_duplicate": "Duplicate series_id rejected before parallel collection",
-      "freshness_retry": "Repeat query because the source point is duplicate or stale"
+      "freshness_retry": "Repeat query because the source point is duplicate or stale",
+      "new_fresh": "New on-grid source sample stored within the freshness window",
+      "duplicate_no_new_sample": "Poll returned no new source timestamp; previous point remains unchanged",
+      "stale_warning": "Source point exceeded the per-series freshness warning threshold",
+      "stale_error": "Source point exceeded the per-series freshness error threshold",
+      "transport_failure": "Grafana transport/request failed independently of source-data freshness"
     }
   },
   "events_store": {
