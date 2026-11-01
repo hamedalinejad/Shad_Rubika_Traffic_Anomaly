@@ -29,8 +29,10 @@ Grafana History → Historical Collector → Raw History → Preparation → Bas
 
 ### ۲.۲ اعتبارسنجی (بدون تست‌سازی)
 - تست/fixture/mock/harness/CI جدید نساز.
-- اعتبارسنجی هر تسک فقط با این‌ها: `python -m py_compile <فایل‌های تغییرکرده>`، `grep`/`git grep` برای اثبات نبود caller، و در صورت امکان اجرای واقعی سرویس با داده واقعی. اگر اجرای واقعی ممکن نیست، محدودیت را در `نتیجه` ثبت کن؛ داده جعل نکن.
-- فایل‌های تست موجود در انجام تسک‌ها دست نمی‌خورند؛ سرنوشتشان فقط با تصمیم **D-1** (بخش ۲.۶) مشخص می‌شود.
+- اعتبارسنجی کد با `python -m py_compile <فایل‌های برنامه تغییرکرده>` و `grep`/`git grep` برای ردیابی caller انجام شود؛ این‌ها تست خودکار نیستند.
+- بررسی عملیاتی فقط با سرویس واقعی و منبع واقعی Grafana مجاز است و باید روی کپی ایزوله از Config، SQLite، Queue و Baseline انجام شود؛ مسیرهای تولیدی هرگز برای پذیرش/مهاجرت دست‌کاری نشوند.
+- fixture، mock، داده ساختگی، harness، فایل تست جدید، اجرای pytest یا اجرای workflowهای CI ممنوع است. فایل‌های تست موجود فقط inventory و طبقه‌بندی می‌شوند؛ قواعد نگه‌داری/حذف در D-1 و تسک E2.1.3 آمده است.
+- فایل‌های تست موجود اجرا یا بازنویسی نمی‌شوند؛ فقط inventory می‌شوند و طبق D-1/E2.1.3 تست‌های مربوط به رفتار داخل Scope حفظ و تست‌های صرفاً legacy حذف می‌شوند.
 
 ### ۲.۳ حفاظت داده
 - داده خام Grafana، تاریخچه خام، Queue (Bus) و Baselineهای موجود بدون migration و backup حذف/بازنویسی نشوند. purge/retention جدید ممنوع.
@@ -52,7 +54,7 @@ Grafana History → Historical Collector → Raw History → Preparation → Bas
 
 | کد | موضوع | پیش‌فرض تا تصمیم |
 |---|---|---|
-| D-1 | `tests/` (20 فایل)، `history_collector/tests/` و `.github/workflows/*` (2 فایل CI) به ماژول‌هایی وابسته‌اند که حذف می‌شوند؛ پس از حذف، آن‌ها شکسته و بی‌مصرف می‌شوند. | دست‌نخورده می‌مانند. در E2.3 فهرست «تست‌های شکسته‌شده» ثبت می‌شود و مالک تصمیم می‌گیرد حذف کند یا نگه دارد. |
+| D-1 | در نسخه فعلی مخزن `tests/` شامل ۲۱ فایل Python، `history_collector/tests/` شامل یک فایل تست + `__init__.py` و `.github/workflows/` شامل دو workflow است. بخشی از تست‌ها رفتارهای داخل Scope مانند Grid/Freshness، دریافت تاریخچه و کنترل‌های امنیتی موجود را پوشش می‌دهند؛ بخشی دیگر فقط به detectorها/Alert/Feedback قدیمی وابسته‌اند. | هیچ تستی اجرا، بازنویسی یا توسعه داده نمی‌شود. در E2.1.3 تک‌تک فایل‌ها بر اساس هدف و import طبقه‌بندی می‌شوند: تست‌های کاملاً مربوط به هفت هدف حفظ؛ تست‌های صرفاً مربوط به قابلیت حذف‌شده حذف؛ فایل مختلط فقط وقتی حذف شود که وابستگی‌های حذف‌شده مانع استفاده از کل فایل شود و بخش قابل‌استفاده مستقلی نداشته باشد. دو workflow فعلی صرفاً CI هستند و در E2.3.10 حذف می‌شوند. |
 | D-2 | `launch_all.bat`، `run_tt_monitor.bat`، `run_tt_monitor.ps1` یک پروژه بیرونی (`e:\SDM_TT_Monitor`) را اجرا می‌کنند که جزو این محصول نیست. | در E1.3 از این مخزن حذف می‌شوند، مگر مالک صراحتاً بخواهد بماند. |
 | D-3 | ۱۲ سری غیرفعال WAF در Registry. | به‌عنوان داده Registry می‌مانند (`enabled=false`)؛ فقط query فایل‌های بدون ارجاع حذف می‌شوند. |
 | D-4 | پوشه `Other-Data/` (export داشبوردهای Grafana و `Fetch-Full.py`). | اگر هیچ import/مسیری در کد فعال به آن ارجاع ندارد، در E2.3 حذف می‌شود. |
@@ -726,7 +728,15 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: جدول «ماژول ← importer ← قابل‌حذف؟» در `نتیجه`.
 - اعتبارسنجی: `git grep -nE "^(from|import) .*<module>"` برای هر ماژول.
 
-#### E2.1.2 — inventory route، UI، config و فایل‌های بی‌ارجاع `TODO` (read-only)
+#
+
+#### E2.1.3 — inventory تست‌های موجود و CI (read-only) `TODO`
+- پیش‌نیاز: E2.1.1, E2.1.2
+- فایل هدف: `tests/`, `history_collector/tests/`, `.github/workflows/`
+- اقدام: برای هر فایل تست، موضوع و importهای مستقیم/داخلی را ثبت کن. تستی که فقط رفتار خارج Scope را پوشش می‌دهد برای حذف علامت بخورد؛ تستی که تمام وابستگی‌هایش در مسیر نهایی باقی می‌مانند و یکی از هفت هدف را پوشش می‌دهد حفظ شود. فایل مختلط فقط وقتی حذف شود که پس از حذف ماژول legacy قابل استفاده نباشد و بخش مستقلی برای حفظ نداشته باشد. هیچ تستی اجرا، بازنویسی یا توسعه داده نشود. دو workflow موجود فقط CI هستند و برای حذف در E2.3.10 علامت بخورند.
+- معیار پایان: جدول «مسیر ← موضوع ← imports ← keep/delete + دلیل» ثبت شده؛ هیچ تست یا workflow اجرا نشده است.
+- اعتبارسنجی: `git ls-files 'tests/*.py' 'history_collector/tests/*.py' '.github/workflows/*'` و بازبینی importها.
+### E2.1.2 — inventory route، UI، config و فایل‌های بی‌ارجاع `TODO` (read-only)
 - پیش‌نیاز: E2.1.1
 - فایل هدف: `web-dashboard/`, `config/`, `Other-Data/`, `docs/`, ریشه
 - اقدام: فهرست کلیدهای config خارج Scope (`core.json`: `baseline_detect, ops_monitor, core_engine_version, alert_taxonomy, shadow_mode, series_profiles, hard_rules, drift, multi_window, feedback, replay, regression, shadow_store, feedback_tune, notify, maintenance`؛ `config/detection.json`؛ `series.*.detectors`)، queryهای بی‌ارجاع (`shad_traffic_in_query.json`, `shad_traffic_out_query.json`, `shad_traffic_query_nomacro.json`)، دارایی‌های template (`web-dashboard/src/assets/{hero.png,react.svg,vite.svg}`)، فایل‌های ردیابی‌شده تولیدی (`src/__pycache__/*.pyc`, `logs/app.log`)، docها و `Other-Data/`.
@@ -734,7 +744,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - اعتبارسنجی: `git ls-files | grep -E "__pycache__|\.log$|\.pyc$"`
 
 #### E2.2 — قطع import، route، منو و launcher خارج Scope `TODO`
-- پیش‌نیاز: E2.1.2
+- پیش‌نیاز: E2.1.3
 - فایل هدف: `main.py`, `core/runner.py`, `core/__main__.py`, `core/main.py`
 - اقدام: منوی `main.py`: **Fix Time Anomalies** از مسیر تولید خارج؛ **Fill Gaps** فقط آماده‌سازی نمایشی بدون ورود interpolated به Baseline؛ **Quick Test** و **Lab smooth** حذف. importهای اجباری ماژول‌های E2.1.1 قطع شود. فایل‌ها هنوز می‌مانند.
 - معیار پایان: سه سرویس و `main.py` بدون load ماژول‌های علامت‌خورده بالا می‌آیند.
@@ -796,15 +806,30 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: خروجی `git ls-files | grep -E "__pycache__|\.pyc$|\.log$"` خالی.
 - اعتبارسنجی: همان grep و `git grep -n "Other-Data"`.
 
-#### E2.3.9 — گزارش نهایی حذف‌ها `TODO`
+#
+
+#### E2.3.10 — حذف workflowهای CI خارج از Scope `TODO`
+- پیش‌نیاز: E2.3.9
+- فایل هدف: `.github/workflows/python-tests.yml`, `.github/workflows/web-dashboard.yml`
+- اقدام: هر دو workflow را حذف کن؛ آن‌ها فقط pytest/lint/build را در CI اجرا می‌کنند و deploy نیستند. هیچ workflow اجرا یا جایگزین نشود. پوشه خالی در Git باقی نماند.
+- معیار پایان: هیچ workflow CI در مخزن وجود ندارد؛ build محلی Dashboard از README قابل اجراست.
+- اعتبارسنجی: `git ls-files '.github/workflows/*'` خروجی ندارد.
+### E2.3.9 — گزارش نهایی حذف‌ها و فایل‌های حفظ‌شده `TODO`
 - پیش‌نیاز: E2.3.8
 - فایل هدف: انتهای همین فایل، بخش «گزارش E2»
-- اقدام: سه فهرست: حذف‌شده + دلیل + commit؛ نگه‌داشته‌شده + دلیل؛ هنوز غیرقابل‌حذف + وابستگی و شرط حذف بعدی. فهرست تست‌های شکسته‌شده (D-1) هم ثبت شود.
+- اقدام: سه فهرست ثبت کن: حذف‌شده + دلیل + commit؛ نگه‌داشته‌شده + دلیل؛ هنوز غیرقابل‌حذف + وابستگی واقعی + شرط حذف بعدی. تست‌ها طبق inventory E2.1.3 در دسته حفظ‌شده یا حذف‌شده با دلیل دقیق ثبت شوند.
+- معیار پایان: هر مسیر بررسی‌شده تعیین‌تکلیف دارد.
+- اعتبارسنجی: `git log --diff-filter=D --name-only --oneline` و مقایسه با inventory E2.1.
+
+### E2.3.9 — گزارش نهایی حذف‌ها `TODO`
+- پیش‌نیاز: E2.3.8
+- فایل هدف: انتهای همین فایل، بخش «گزارش E2»
+- اقدام: سه فهرست: حذف‌شده + دلیل + commit؛ نگه‌داشته‌شده + دلیل؛ هنوز غیرقابل‌حذف + وابستگی و شرط حذف بعدی. وضعیت هر تست فقط طبق دسته‌بندی E2.1.3 ثبت شود؛ فایل تست شکسته بدون تعیین‌تکلیف باقی نماند.
 - معیار پایان: سه فهرست کامل.
 - اعتبارسنجی: `git log --diff-filter=D --name-only --oneline`
 
 #### E2.4 — قفل عدم بازگشت `TODO`
-- پیش‌نیاز: E2.3.9
+- پیش‌نیاز: E2.3.10
 - فایل هدف: README ریشه، `web-dashboard/README.md`, `config/*.json`
 - اقدام: لینک به قابلیت حذف‌شده یا feature-flag بازگرداندن feedback/consensus/webhook/detection مستقل وجود ندارد. کد مرده فقط با وابستگی اثبات‌شده و شرط حذف بعدی می‌ماند.
 - معیار پایان: grep واژه‌های خارج Scope (F3) پاک.
@@ -853,7 +878,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 8. **UI:** D1.1.1 → D1.1.2 → D4.1.1 → D4.1.2 → D1.2 → D2.1.1 → D2.1.2 → D3.1.1 → D3.1.2 → D5.1.1 → D5.1.2 → D5.2.1 → D5.2.2 → D5.2.3 → D5.2.4
 9. **قطع legacy Dashboard:** D6.1 → D6.2
 10. **Launcher:** E1.1 → E1.2 → E1.3
-11. **پاک‌سازی:** E2.1.1 → E2.1.2 → E2.2 → E2.3.1 → E2.3.2 → E2.3.3 → E2.3.4 → E2.3.5 → E2.3.6 → E2.3.7 → E2.3.8 → E2.3.9 → E2.4
+11. **پاک‌سازی:** E2.1.1 → E2.1.2 → E2.1.3 → E2.2 → E2.3.1 → E2.3.2 → E2.3.3 → E2.3.4 → E2.3.5 → E2.3.6 → E2.3.7 → E2.3.8 → E2.3.9 → E2.3.10 → E2.4
 12. **مستندات و پذیرش:** E3.1 → F1 → F2 → F3
 
 ---
@@ -913,7 +938,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 # 1) فایل تولیدی در Git
 git ls-files | grep -E '__pycache__|\.py[co]$|\.log$|\.sqlite|\.db$|(^|/)dist/|node_modules'
 
-# 2) قابلیت خارج Scope در کد/config فعال (D-1: tests و CI تا تصمیم مالک مستثنی)
+# 2) قابلیت خارج Scope در کد/config فعال (فایل‌های تست فقط در E2.1.3 inventory می‌شوند)
 git grep -inE 'feedback|replay|regression|shadow|webhook|notify|consensus|multi_window|drift|taxonomy|series_profiles|robust_z|iqr|hit_streak|cooldown|alert_history' \
   -- ':!docs-new' ':!tests' ':!history_collector/tests' ':!.github'
 
@@ -949,4 +974,6 @@ python -m py_compile $(git ls-files '*.py')
 **حذف‌شده + دلیل + commit:** —
 **نگه‌داشته‌شده + دلیل:** —
 **هنوز غیرقابل‌حذف (وابستگی و شرط حذف بعدی):** —
-**تست‌های شکسته‌شده برای تصمیم D-1:** —
+**تست‌های حفظ‌شده (رفتار داخل Scope):** —
+**تست‌های حذف‌شده (فقط قابلیت retired):** —
+**CI workflowهای حذف‌شده:** —
