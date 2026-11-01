@@ -1,4 +1,6 @@
-# task-all.md — برنامه اجرایی نهایی و محدود به هدف محصول
+# task-all.md — برنامه اجرایی نهایی محصول
+
+**نام کاری محصول:** برند مستقل و غیرمحدود به سرویس‌های فعلی؛ نام فنی مخزن و شناسه‌های داده تا زمان مهاجرت جداگانه حفظ می‌شوند.
 
 **مخزن:** `hamedalinejad/Shad_Rubika_Traffic_Anomaly`  
 **شاخه اجرا:** `main`  
@@ -66,9 +68,12 @@ Grafana History → Historical Collector → Raw History
 - مقدار خام و timestamp منبع immutable هستند؛ هر مقدار مشتق‌شده باید جدا و قابل ردیابی باشد.
 
 ### ۲.۴ هویت سری و محدوده پردازش
-- مرجع Registry فقط `config/collector.json -> series[]` است؛ فقط ورودی‌های enabled پردازش می‌شوند. Core نباید با auto-discovery مستقل یا سری‌های اضافه‌شده فقط در `core.json` دامنه را گسترش دهد.
+- مرجع Registry فقط `config/collector.json -> series[]` است؛ فقط ورودی‌های `enabled=true` پردازش می‌شوند. Core نباید با auto-discovery مستقل یا سری‌های اضافه‌شده فقط در `core.json` دامنه را گسترش دهد.
+- تمام ۲۸ سری هدف فعلی باید از همین Registry قابل مدیریت و پردازش باشند. این عدد فقط اندازه دامنه فعلی است، نه سقف فنی یا محدودیت محصول.
+- معماری باید از ابتدا افزودن بیش از ۱۰۰ سری را بدون تغییر ساختار Core، Rule Engine یا Dashboard پشتیبانی کند؛ هیچ شرط، آرایه، enum، سقف تعداد، صفحه ثابت یا mapping تکراری مبتنی بر تعداد/نام سری‌های فعلی مجاز نیست.
 - Shad و Rubika در شاخص ترافیک یک جریان واحدند: فقط `SHAD_RUBIKA_TRAFFIC`. `SHAD_RUBIKA_SESSIONS` شاخص جداست و نباید با ترافیک ادغام شود.
 - هر سری فعال باید دقیقاً یک `series_id` و یک `bus_table` معتبر داشته باشد. نام جدول نامعتبر، Registry ناقص یا تکرار `series_id` باید startup را fail کند؛ fallback به `points` و ادامه ظاهراً سالم ممنوع است.
+- تعداد سری‌ها از طول Registry به دست می‌آید؛ `28` یا `100` نباید در منطق اجرایی به‌عنوان حد ثابت استفاده شود. اضافه‌کردن سری جدید باید فقط با تعریف کامل آن در Registry و تنظیمات صریح موردنیاز انجام شود.
 - احراز هویت/Login/RBAC و CI در Scope فعلی نیستند. مسیر اصلی باید روی جریان داده، Rule و Evaluation متمرکز بماند.
 
 ---
@@ -176,7 +181,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A1.1 — ثبت schema و مسیر واقعی Bus
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 - مسیر و schema واقعی Bus را از کد و دیتابیس موجود فقط بخوان.
 - ستون‌ها، primary key، و نام جدول مؤثر را ثبت کن.
@@ -184,7 +189,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A1.2 — مقایسه تنظیمات Collector و Core
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 - `config/collector.json` و `config/core.json` را از نظر مسیر DB و نام جدول مقایسه کن.
 - مسیر مطلق مؤثر هر سرویس را ثبت کن.
@@ -192,7 +197,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A1.3 — inventory فقط‌خواندنی Queue و Baseline
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 - تعداد/بازه رکوردهای Queue را در صورت دسترسی ثبت کن.
 - فهرست نسخه‌های Baseline و گزارش‌های موجود را فقط بخوان.
@@ -200,7 +205,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A1.4 — گزارش کوتاه موانع A1
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 - خروجی: گزارش کوتاه schema، مسیرها و موانع واقعی پیاده‌سازی.
 - این مرحله نباید به ممیزی مجدد کل مخزن تبدیل شود.
@@ -209,7 +214,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A2.1 — بازبینی phase=60 و نبود snap در Collector
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 فایل‌ها: `collector/time_normalize.py`, `config/collector.json`
 
@@ -219,7 +224,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A2.2 — جداسازی Poll از فاز نمونه
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 فایل‌ها: `collector/schedule.py`, `config/collector.json`
 
@@ -228,7 +233,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A2.3 — ثبت collected_at و source_lag
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 فایل‌ها: `collector/runner.py`, `collector/schema.py`, `collector/bus.py`.
 
@@ -238,7 +243,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A2.4 — تفکیک وضعیت‌های freshness
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 فایل‌ها: `collector/runner.py`, `collector/schedule.py`, Event Store فعلی Collector.
 
@@ -251,7 +256,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A3.1 — اعتبارسنجی Grid در Core قبل از slot
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 فایل: `core/features.py` و helperهای مرتبط
 
@@ -260,7 +265,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A3.2 — حذف snap در آماده‌سازی تاریخی
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 فایل: `src/prepare_historical.py`
 
@@ -271,7 +276,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A3.3 — یکسان‌سازی weekday و slot در همه مسیرها
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 - یک منطق مشترک موجود را استفاده کن؛ فقط در صورت نبود، یک helper کوچک بساز.
 - یک timestamp معتبر در Collector، Historical و Core به یک weekday و slot برسد.
@@ -281,7 +286,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A4.1 — یک مسیر Bus برای Collector و Core
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 فایل‌ها: `config/collector.json`, `config/core.json`, `collector/bus.py`, `core/config.py`, `core/bus_consumer.py`.
 
@@ -291,21 +296,23 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A4.2 — Series Registry واحد
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 فایل‌ها: `config/collector.json`, `config/core.json`, `history_collector/config.json`, `history_collector/config.py`, `history_collector/runner.py`, `core/catalog.py`, `src/baseline_creator.py`.
 
-- canonical: `series[]` در `config/collector.json` (`series_id`, `bus_table`, endpoint/query). Core باید همین Registry را بخواند و برای هر سری فعال از همان `bus_table` مصرف کند؛ مسیر فعلی `core.catalog.build_series_catalog` نباید سری‌های مستقل فقط‌موجود در `core.json` را اضافه کند.
-- `history_collector/config.json` اکنون فهرست تکراری `source.panel_files` و `source.series_catalog` دارد؛ هر دو باید از Registry Collector مشتق شوند و مرجع مستقل نباشند. `history_collector` فقط تنظیمات اختصاصی تاریخچه مثل Grafana، بازه، query directory و output را نگه دارد.
-- در `main` فعلی، `collector.json` دارای ۴۰ ورودی (۲۸ enabled)، `history_collector/config.json` دارای ۲۸ `panel_files`/`series_catalog` و `core.json` دارای ۲۸ سری است؛ شناسه‌ها پس از normalize کردن مسیر query هم‌راستا هستند، اما سه فهرست مستقل‌اند و در آینده می‌توانند drift کنند.
+- مرجع یگانه: `series[]` در `config/collector.json`. هر ورودی باید حداقل هویت پایدار `series_id`، وضعیت `enabled`، `bus_table`، مشخصات query/source و metadata نمایشی لازم را داشته باشد. مسیر پوشه Baseline نیز باید در همین Registry یا از یک قرارداد قطعی و یکتا مشتق شود؛ نگاشت تکراری در Core ممنوع است.
+- Core باید همین Registry را در زمان startup بخواند و برای هر سری فعال دقیقاً از Bus table ثبت‌شده استفاده کند؛ `core.catalog.build_series_catalog` نباید سری مستقل از Registry بسازد.
+- `history_collector/config.json` اکنون فهرست تکراری `source.panel_files` و `source.series_catalog` دارد؛ هر دو باید در Runtime از Registry Collector مشتق شوند و مرجع مستقل نباشند. این فایل فقط تنظیمات اختصاصی تاریخچه مثل Grafana، بازه، query directory و output را نگه دارد.
+- وضعیت فعلی مخزن در زمان ممیزی: `collector.json` دارای ۴۰ تعریف است که ۲۸ مورد enabled هستند؛ فایل تاریخی و Core نیز فهرست‌های تکراری ۲۸تایی دارند. این snapshot فقط برای مهاجرت فعلی است؛ عددها نباید در کد یا قراردادهای دائمی hardcode شوند.
+- هدف مرحله فعلی پشتیبانی از همین ۲۸ سری است؛ معماری نهایی باید با افزودن سری‌های جدید، از جمله بیش از ۱۰۰ سری، بدون تغییر کد مصرف‌کننده کار کند. هیچ سقف ثابت، فهرست ثابت در UI، switch/case بر اساس نام سری، آرایه ثابت ۲۸تایی، جدول سری‌های دستی یا fallback به سری پیش‌فرض مجاز نیست.
 - `query_file` در Registry مسیر repository-relative است؛ Historical Collector باید آن را با resolve امن به فایل داخل `config/queries/` تبدیل کند. `series_id`, `panel_title`, `axis_name` و `query_file` را دوباره در config تاریخی کپی نکن.
-- `config/core.json.series` فقط overrideهای Rule به تفکیک `series_id` را نگه دارد؛ metadata سری و auto-discovery از آن حذف شود. `baseline.panel_map` فقط نگاشت پوشه Baseline است و باید برای تمام سری‌های enabled کامل و یکتا باشد.
-- `config/core.json` فقط Rule و نگاشت Baseline. اطلاعات نمایشی/زمان‌بندی/endpoint/جدول سری از Registry Collector می‌آید؛ پارامترهای Rule می‌توانند override سری‌محور داشته باشند، اما نباید Registry دوم بسازند.
-- تاریخچه/Dashboard تعریف متناقض نسازند.
+- metadata سری و نگاشت پوشه Baseline از Registry واحد خوانده شود. `config/core.json` فقط Ruleها و overrideهای پارامتر به تفکیک `series_id` را نگه دارد؛ Registry، metadata یا mapping موازی نسازد.
+- Ruleهای جدید فقط برای سری‌هایی اجرا شوند که در `series_ids` به‌صراحت scope شده‌اند؛ افزودن سری جدید نباید آستانه ساختگی یا Rule فعال با پارامتر حدسی ایجاد کند. فعال‌سازی Rule برای سری جدید باید از طریق تنظیم صریح و معتبر انجام شود.
+- دریافت تاریخی، Baseline Builder، Core و Dashboard باید همه از همان Registry استفاده کنند و در صورت نبود/تکرار metadata لازم، خطای روشن بدهند؛ حدس‌زدن یا انتخاب سری مشابه ممنوع است.
 
 #### A4.3 — هویت نقطه و سیاست conflict
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 فایل‌ها: `collector/bus.py`, `core/bus_consumer.py`, `core/worker.py`.
 
@@ -315,7 +322,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A4.4 — ACK بعد از ذخیره durable
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 فایل‌ها: `core/bus_consumer.py`, `core/worker.py`, `core/stores.py`.
 
@@ -323,9 +330,21 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - خطای موقت → retry؛ خطای دائمی پس از سقف تلاش → quarantine با دلیل.
 - retry نباید Evaluation موفق قبلی را دوباره بسازد.
 
+#### A4.6 — پشتیبانی پویا از تعداد سری‌ها
+
+**Status:** `TODO`
+
+فایل‌ها: `config/collector.json`, `core/catalog.py`, `core/config.py`, `core/bus_consumer.py`, `src/baseline_creator.py`, API و UI مربوط به انتخاب سری.
+
+- تعداد سری‌ها فقط از Registry خوانده شود؛ هیچ سقف ثابت یا فرض ۲۸تایی/۱۰۰تایی در کد نباشد.
+- startup باید Registry را validate کند: `series_id` یکتا، `bus_table` معتبر و امن، query/source قابل resolve، metadata لازم و baseline folder یکتا.
+- Core، Historical Collector و Baseline Creator روی همه ورودی‌های enabled به‌صورت data-driven کار کنند؛ افزودن سری جدید نباید به تغییر کد یا ثبت دستی در چند فایل نیاز داشته باشد.
+- هر سری در جدول Bus، Baseline، Evaluation و API با `series_id` دقیق ایزوله بماند؛ هیچ داده یا آمار بین سری‌ها ادغام نشود.
+- این تسک مجوز ساخت microservice، database جدید، queue جدید یا framework مقیاس‌پذیری نیست؛ از ساختار موجود استفاده کن.
+
 #### A4.5 — مهاجرت سازگار schema نقطه (RawPoint)
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 فایل‌ها: `collector/schema.py`, `collector/runner.py`, `collector/bus.py`, `core/bus_consumer.py`.
 
@@ -342,7 +361,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### B1.1 — حفظ تاریخچه خام immutable
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 فایل‌ها: `history_collector/config.json`, `history_collector/config.py`, `history_collector/runner.py`, `history_collector/query_loader.py`, `history_collector/storage.py`, `src/baseline_creator.py`.
 
@@ -352,7 +371,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### B1.2 — آماده‌سازی بدون دستکاری خام
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 فایل‌ها: `src/prepare_historical.py`, `src/baseline.py`.
 
@@ -363,7 +382,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### B1.3 — عدم ساخت لایه تاریخی جدید بدون نیاز
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 - مسیر و Collector تاریخی فعلی حفظ شوند.
 - HistoricalStore/abstraction جدید فقط با نیاز اثبات‌شده Dashboard/Core.
@@ -372,7 +391,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### B2.1 — pipeline مشترک Manual و Automatic
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 فایل‌ها: `main.py`, `src/prepare_historical.py`, `src/baseline.py`, `src/baseline_creator.py`.
 
@@ -387,7 +406,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### B2.2 — حذف adaptive min_samples
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 - مسیر adaptive در `src/baseline_creator.py` حذف شود. متن گمراه‌کننده `note_short_history` در `config/baseline_creator.json` که وعده کاهش خودکار min_samples می‌دهد نیز حذف/اصلاح شود؛ مقدار مؤثر فقط از `config/baseline.json.min_samples_ready` می‌آید.
 - تاریخچه کوتاه → READY کمتر/INSUFFICIENT و گزارش؛ نه کاهش پنهان حداقل.
@@ -395,7 +414,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### B2.3 — آمار فقط فیلدهای مصرف‌شده
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 فایل‌ها: `src/baseline.py`, `config/baseline.json`, مصرف‌کنندگان Baseline در Core و Dashboard.
 
@@ -408,14 +427,14 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### B3.1 — Manifest حداقلی نسخه Baseline
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 حداقل فیلدها:
 `baseline_id`, `series_id`, builder/schema version, `created_at_utc`, query identity/hash, بازه ورودی, timezone و Grid contract version, effective min_samples, سیاست gap/interpolation, روش median دقیق و سیاست rounding (باید بدون گردکردن median باشد), hash ورودی, تعداد READY/INSUFFICIENT، تعداد invalid/duplicate/conflict/interpolated-excluded، نام artifact + SHA-256
 
 #### B3.2 — انتشار اتمیک و rollback
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 1. ساخت در پوشه موقت/نسخه مستقل  
 2. کامل شدن Artifact + Manifest  
@@ -431,7 +450,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### B4.1 — Core فقط از BaselineStore فعال
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 - active pointer یک مرجع صریح per-series. `core/baseline_store.py` نباید auto-discover یا global CSV/Parquet fallback را برای انتخاب نسخه فعال انجام دهد؛ pointer/Manifest/Artifact مفقود یا ناسازگار یعنی Baseline unavailable و Evaluation برابر `SKIPPED` با reason مشخص.
 - Core در هر چرخه pointer را بررسی کند؛ اگر `baseline_id` تغییر کرد، Artifact جدید را کامل validate و سپس index همان سری را atomic swap کند. تا زمان load موفق، Baseline جدید قابل استفاده نیست و Evaluation باید `SKIPPED` با reason `baseline_version_unavailable` باشد؛ نسخه قبلی در حافظه خراب/نیمه‌بارگذاری نشود.
@@ -440,7 +459,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### B4.2 — حذف CSV/legacy از مسیر تصمیم
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 - Dashboard metadata همان نسخه فعال را از API/Core بخواند.
 - CSV fallback و مسیر legacy برای Rule استفاده نشود.
@@ -455,7 +474,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### C1.1 — Rule LIVE: value_threshold
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 فایل‌ها: `core/pipeline.py`, `core/worker.py`, Rule config در `config/core.json`.
 
@@ -465,7 +484,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### C1.2 — Rule LIVE: change_pct_from_previous
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 فایل‌ها: `core/ops_monitor.py`, `core/worker.py`, `core/pipeline.py`, `config/core.json`.
 
@@ -476,7 +495,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### C1.3 — Rule BASELINE: median و مرز inclusive
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 فایل‌ها: `core/pipeline.py`, `core/baseline_store.py`, `core/features.py`, `config/core.json`, `config/baseline.json`.
 
@@ -490,28 +509,28 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### C1.4.1 — ممیزی وابستگی detectorهای قدیمی
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 - فایل‌های `core/pipeline.py`, `core/worker.py`, `core/runner.py`, `core/detectors/registry.py`, `core/policy.py` و `config/core.json` را از نظر import/caller بررسی کن.
 - L2/L3/L4، رأی‌گیری، min_methods_agree، confidence، consensus، hard، drift و multi-window را فهرست کن؛ هیچ فایل یا config را قبل از مشخص‌شدن مصرف‌کننده حذف نکن.
 
 #### C1.4.2 — ساده‌سازی Baseline به median
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 - فقط median Rule نهایی در مسیر تصمیم باقی بماند؛ آمار MAD/percentile/IQR و ستون‌های صرفاً مصرف‌شده توسط L2/L3/L4 از مسیر تصمیم خارج شوند.
 - خروجی Baseline فقط `count`, `median`, `status` و metadata لازم را نگه دارد؛ فایل‌های قدیمی تا پایان مهاجرت حفظ شوند.
 
 #### C1.4.3 — حذف موتورهای موازی از مسیر Runtime
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 - پس از انتقال رفتارهای مجاز در C1.1 تا C1.3 و نگاشت System Status در C3.3، مسیرهای L2/L3/L4، policy consensus، hard، drift، multi-window و priority از اجرای زنده Core خارج شوند.
 - آمار/Config قدیمی فقط پس از بررسی وابستگی Runtime کنار گذاشته شود؛ داده‌های SQLite قدیمی حذف نشوند.
 
 #### C1.4.4 — Registry نهایی Ruleها
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 - سه Rule پایه با شناسه ثابت: `live.value_threshold`، `live.change_pct_from_previous` و `baseline.median_deviation`. برای هر Rule، `rule_id`, `name`, `family`, `type`, `enabled`, `series_ids`, `parameters`, `rule_version` ثبت شود.
 - ساختار پارامتر: `parameters.default` برای مقدار عمومی و `parameters.by_series[series_id]` برای override سری؛ merge به‌صورت field-by-field و مقدار سری بر default اولویت دارد. `series_ids` فقط از Registry فعال می‌آید؛ wildcard یا سری ناشناخته ممنوع.
@@ -521,7 +540,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### C2.1 — چهار وضعیت نتیجه
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 - `MATCH` / `NO_MATCH` / `SKIPPED` / `ERROR` — دقیقاً یکی.
 - `SKIPPED` هرگز `NO_MATCH` نیست؛ reason اجباری.
@@ -529,7 +548,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### C2.2 — فیلدها و کلید یکتای Evaluation
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 فایل‌ها: `core/stores.py`, `core/pipeline.py`, `core/worker.py`.
 
@@ -539,7 +558,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### C2.3 — قواعد SKIPPED و دامنه اجرا
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 - نبود Baseline/slot، READY نبودن، نبود previous معتبر یا median صفر → reason صریح. نقطه off-grid/invalid در Collector رد و در Event Store ثبت می‌شود و نباید به Core برسد؛ فقط رکورد legacy نامعتبر در Bus قدیمی با reason `invalid_legacy_point` به SKIPPED تبدیل شود.
 - فقط Ruleهای enabled و داخل scope اجرا شوند. Rule غیرفعال یا بدون threshold صریح اصلاً Evaluation مصنوعی تولید نمی‌کند؛ Rule فعال برای هر نقطه معتبر دقیقاً یک نتیجه نهایی MATCH/NO_MATCH/SKIPPED می‌دهد؛ ERROR نیز باید با error code و retryability پیش از ACK یا Quarantine به‌صورت durable ثبت شود.
@@ -549,7 +568,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### C3.1 — ذخیره durable قبل از ACK
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 فایل‌ها: `core/stores.py`, `core/bus_consumer.py`, `core/worker.py`.
 
@@ -557,13 +576,13 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### C3.2 — عدم ایجاد چرخه عمر Alert در محصول پایه
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 - محصول پایه Alert lifecycle، severity ladder، cooldown، warning/critical hit-streak یا resolve-on-ok ندارد؛ این‌ها در Scope نیستند. Dashboard فقط Evaluationهای ماندگار را نمایش می‌دهد. `NO_MATCH` رکورد همان نقطه است و قرار نیست Alert مستقلی را ببندد؛ `SKIPPED`/`ERROR` نیز نتیجه anomaly نیستند.
 
 #### C3.3 — نگاشت ops_monitor قبل از حذف
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 فایل‌ها: `core/ops_monitor.py`, `core/worker.py`, `config/core.json`.
 
@@ -582,14 +601,15 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 #### D0.1 — قرارداد API واحد Dashboard
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 فایل‌های تکمیلی: `web-dashboard/dashboard_api/shad_rubika.py`, `web-dashboard/dashboard_api/historical.py`.
 
 فایل‌های Backend: `web-dashboard/server.py`, `web-dashboard/dashboard_api/core.py`, `web-dashboard/dashboard_api/core_services.py`, `web-dashboard/dashboard_api/collector.py`, `web-dashboard/dashboard_api/monitor.py`.
 
 قرارداد routeها:
-- `GET /api/points?series_id=...&limit=...`: فقط نقاط خام Bus برای exact `series_id`؛ بدون Baseline یا Detection محلی. صفحه Live باید همه سری‌های enabled را قابل انتخاب کند و هر درخواست فقط یک `series_id` دقیق را بخواند.
+- `GET /api/series`: فهرست پویا و کامل سری‌ها از Registry واحد با حداقل `series_id`, `display_name`, `enabled`, `status` و metadata لازم برای انتخاب؛ هیچ فهرست hardcodeشده در Frontend مجاز نیست.
+- `GET /api/points?series_id=...&limit=...`: فقط نقاط خام Bus برای exact `series_id`؛ بدون Baseline یا Detection محلی. صفحه Live باید همه سری‌های enabled را از `GET /api/series` دریافت کند و هر درخواست فقط یک `series_id` دقیق را بخواند.
 - `GET /api/core/evaluations?series_id=...&from_ms=...&to_ms=...&rule_id=...&result=...&limit=...&cursor=...`: فقط Evaluationهای durable از Core Store؛ فیلتر و pagination واقعی؛ پاسخ `{items, next_cursor}`.
 - `GET /api/core/baselines?series_id=...`: Manifest و active pointer معتبر هر سری؛ هر آیتم حداقل `{series_id, baseline_id, status, window_start, window_end, min_samples_ready, ready_slots, insufficient_slots, artifact_sha256}`.
 - `POST /api/core/baselines/build`: ساخت از Builder مشترک؛ Manual body برابر `{mode:"manual", series_id, start_date, end_date}` و از فایل‌های خام موجود (با اجرای همان HistoricalDataPreparer)؛ Automatic body برابر `{mode:"automatic"}` برای تمام سری‌های enabled با پنجره تنظیم‌شده ۱۲۰روزه و دریافت تاریخی فعلی. تاریخ‌ها ISO `YYYY-MM-DD` باشند. درخواست هم‌زمان ساخت برای یک سری رد شود؛ پاسخ `{ok, mode, results[], errors[]}`.
@@ -598,22 +618,23 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 - `GET /api/core/monitor-status`: فقط سلامت سرویس/سری و freshness؛ نه Alert history یا severity.
 - `/api/core/detections`, `/api/core/alerts`, `/api/core/alert-history`, `/api/shad-rubika/dashboard`, feedback، notify، maintenance و endpointهای engine قدیمی پس از انتقال UI از مسیر فعال حذف شوند.
 - routeها در allowlist و dispatch هر دو سمت `web-dashboard/server.py` و `dashboard_api/core.py` یکسان ثبت شوند.
+- API و UI نباید به ۲۸ سری فعلی وابسته باشند؛ انتخاب سری باید از Registry پویا تغذیه شود و با افزودن بیش از ۱۰۰ سری، بدون تغییر کد صفحه/کامپوننت کار کند. صفحه‌بندی/جست‌وجوی سبک فقط در صورت نیاز واقعی برای نمایش فهرست بزرگ استفاده شود؛ سیستم پیچیده مدیریت کاتالوگ نساز.
 - Baseline build در request handler موجود به‌صورت synchronous از Builder مشترک اجرا و نتیجه کامل همان درخواست برگردانده شود؛ Job Queue، worker یا سرویس پس‌زمینه جدید نساز. Manual بدون فایل خام/بازه معتبر باید با خطای روشن برگردد. Automatic هر سری را مستقل پردازش کند؛ شکست یک سری باید نسخه فعال همان سری را دست‌نخورده نگه دارد، بقیه سری‌های سالم را متوقف نکند و در پاسخ نهایی به‌صورت partial failure گزارش شود.
 
 #### D1.1 — نمایش Live Data واقعی
 
-**Status:** `TODO` | `DONE` | `REVIEW`
-فایل‌های اصلی: `web-dashboard/src/App.tsx`, `web-dashboard/src/ShadRubikaDashboard.tsx`, `web-dashboard/src/CollectorStatusPage.tsx`, `web-dashboard/dashboard_api/shad_rubika.py`, `web-dashboard/src/api/client.ts`.
+**Status:** `TODO`
+فایل‌های اصلی: `web-dashboard/src/App.tsx`, `web-dashboard/src/SeriesDashboard.tsx`, `web-dashboard/src/CollectorStatusPage.tsx`, `web-dashboard/dashboard_api/shad_rubika.py`, `web-dashboard/src/api/client.ts`.
 
 
 نمایش: value خام، زمان نمونه، زمان دریافت، source lag، freshness، آخرین چرخه Collector.
 
 #### D1.2 — حذف Detection مستقل از مسیر Live
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 - حذف `_live_detection` و هر محاسبه anomaly مستقل.
-- `ShadRubikaDashboard.tsx` فقط Live points و Evaluationهای ذخیره‌شده Core را مصرف کند؛ `_live_detection`، بازسازی L1/L2/L3، توافق detectorها، severity/alert محلی، و baseline CSV lookup حذف شوند.
+- کامپوننت صفحه عمومی سری‌ها فقط Live points و Evaluationهای ذخیره‌شده Core را مصرف کند؛ `_live_detection`، بازسازی L1/L2/L3، توافق detectorها، severity/alert محلی، و baseline CSV lookup حذف شوند.
 - نمودار اصلی فقط مقدار واقعی و median Baseline همان slot را نمایش دهد؛ P10/P90، weekday-twin scoring و هر envelope/decision مستقل از Evaluation در مسیر تصمیم محصول پایه نیست.
 - تمام داده‌های نمایش‌داده‌شده باید از یک API/Store معتبر و exact `series_id` بیایند؛ `/api/points` و endpoint اختصاصی نباید دو منبع متناقض برای یک نقطه بسازند.
 
@@ -621,13 +642,13 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 #### D2.1 — صفحه/بخش Baseline
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 نمایش: سری، بازه، کیفیت READY/INSUFFICIENT، min_samples مؤثر، ساخت دستی/خودکار، نسخه فعال، rollback.
 
 #### D2.2 — ساخت Baseline فقط از مسیر رسمی
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 - از API/Creator موجود؛ Dashboard محاسبه‌گر جدا نشود. فقط series، بازه تاریخچه، پنجره Baseline دستی (در صورت override مجاز) و حالت Manual/Automatic به Creator مشترک ارسال شوند؛ min_samples از Config/Manifest خوانده و در UI فقط نمایش داده شود. نتیجه ساخت synchronous و قابل مشاهده باشد؛ Job Queue یا پردازش Baseline در UI نساز.
 - CSV فقط export؛ منبع تصمیم نباشد.
@@ -636,7 +657,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 #### D3.1 — فهرست و تنظیم Rule
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 فایل‌ها: `web-dashboard/src/CoreConfigPage.tsx`, `web-dashboard/dashboard_api/core_services.py`, `web-dashboard/dashboard_api/core.py`.
 
@@ -648,7 +669,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 #### D4.1 — نمایش Evaluation
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 - MATCH/NO_MATCH/SKIPPED/ERROR، actual، previous/baseline ref، threshold، reason، نسخه Rule/Baseline.
 - فقط از Store واقعی Core. API و TypeScript interfaceهای `App.tsx`/`ShadRubikaDashboard.tsx` باید دقیقاً با schema Evaluation یکسان باشند؛ `label/severity/agree` قدیمی جایگزین چهار وضعیت نهایی نشود.
@@ -657,44 +678,45 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 #### D5.1 — System Status
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 فایل‌ها: `web-dashboard/src/CollectorStatusPage.tsx`, `web-dashboard/dashboard_api/monitor.py`, `web-dashboard/dashboard_api/collector.py`.
 
 وضعیت Collector، Core، Bus/backlog، Baseline Store/نسخه فعال، SQLite، Dashboard API. سلامت هر سری شامل آخرین source timestamp، آخرین collected time، lag، زمان مورد انتظار نمونه بعدی و freshness status باشد؛ سلامت سرویس با anomaly ترافیک یکی نشود.
 - `CollectorStatusPage.tsx` فقط heartbeat، دسترسی Store، backlog و freshness را نشان دهد؛ بازنمایی Core alert/severity/ops-actions قدیمی به‌عنوان سلامت سرویس حذف شود.
 
-#### D5.2.1 — حذف تشخیص محلی از صفحه SHAD/RUBIKA
+#### D5.2.1 — یکپارچه‌سازی صفحه عمومی سری‌ها
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
-فایل‌ها: `web-dashboard/src/ShadRubikaDashboard.tsx`, `web-dashboard/dashboard_api/shad_rubika.py`, `web-dashboard/dashboard_api/historical.py`.
+فایل‌ها: `web-dashboard/src/App.tsx`, `web-dashboard/src/SeriesDashboard.tsx`, `web-dashboard/src/api/client.ts`.
 
-- `_live_detection`، بازسازی L1/L2/L3، توافق detectorها، severity/alert محلی، baseline CSV lookup و weekday-twin scoring حذف شوند.
-- نمودار اصلی فقط مقدار واقعی و median Baseline همان slot را نمایش دهد؛ P10/P90 و envelope مستقل از Evaluation در مسیر محصول پایه نیست.
-- فقط Live points و Evaluationهای ذخیره‌شده Core مصرف شوند.
+- منطق صفحه اختصاصی SHAD/RUBIKA به یک صفحه عمومی مبتنی بر `series_id` تبدیل شود؛ نام نمایشی از Registry بیاید.
+- جزئیات حذف Detection محلی فقط در D1.2 انجام شود؛ این تسک آن منطق را دوباره پیاده‌سازی/حذف نکند.
+- صفحه عمومی باید برای هر سری enabled با همان کامپوننت و داده API کار کند؛ شرط‌های مخصوص ۲۸ سری فعلی حذف شوند.
 
 #### D5.2.2 — ساده‌سازی Navigation و صفحات
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 فایل: `web-dashboard/src/App.tsx`.
 
 - فقط مسیرهای Live Data، Baseline، Rule، Evaluation و System Status در Navigation باقی بمانند.
 - صفحات/کامپوننت‌های legacy مربوط به alert history، feedback، replay، regression، shadow، notification و engineهای حذف‌شده از مسیر اصلی خارج شوند.
 
-#### D5.2.3 — محدودکردن Configuration UI
+#### D5.2.3 — یکپارچه‌سازی تنظیم Rule برای همه سری‌ها
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
-فایل: `web-dashboard/src/CoreConfigPage.tsx`.
+فایل‌ها: `web-dashboard/src/CoreConfigPage.tsx`, `web-dashboard/dashboard_api/core_services.py`.
 
-- فقط سه Rule نهایی و پارامترهای مجاز آن‌ها قابل مشاهده/ویرایش باشند.
-- تب‌های feedback، notify/webhook، profiles، hard/drift/multi-window و policyهای حذف‌شده از مسیر اصلی UI خارج شوند.
+- جزئیات محدودسازی UI به سه Rule پایه در D3.1 انجام شود؛ این تسک آن را تکرار نکند.
+- انتخاب سری‌ها و نمایش Effective Config باید از Registry پویا تغذیه شود؛ برای سری‌های جدید فهرست دستی اضافه نشود.
+- پارامترهای هر سری فقط با override صریح و معتبر قابل تنظیم باشند؛ مقدار حدسی یا auto-enable ایجاد نشود.
 
 #### D5.2.4 — حذف fallback و endpointهای قدیمی
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 فایل‌ها: `web-dashboard/server.py`, `web-dashboard/dashboard_api/core.py`, `web-dashboard/dashboard_api/collector.py`, `web-dashboard/dashboard_api/core_services.py`, `web-dashboard/dashboard_api/shad_rubika.py`, `web-dashboard/dashboard_api/historical.py`.
 
@@ -702,14 +724,14 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 - تبدیل مقدار نامعتبر به صفر ممنوع؛ missing series باید empty/unavailable برگردد.
 - routeهای detections/alerts/alert-history/`/api/shad-rubika/dashboard`/feedback/notify/maintenance و APIهای engine قدیمی پس از انتقال UI از مسیر فعال خارج شوند؛ Live raw فقط از `/api/points` و Evaluation فقط از `/api/core/evaluations` خوانده شود.
 
-#### D5.2.5 — تثبیت System Status بدون Alert Engine
+#### D5.2.5 — نمایش وضعیت همه سری‌های فعال
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 فایل‌ها: `web-dashboard/src/CollectorStatusPage.tsx`, `web-dashboard/dashboard_api/monitor.py`.
 
-- فقط heartbeat، دسترسی Store، backlog، Baseline active pointer و freshness نشان داده شوند.
-- بازنمایی Core alert/severity/ops-actions قدیمی به‌عنوان سلامت سرویس حذف شود.
+- سلامت هر سری فعال از Registry و داده واقعی Collector/Core خوانده شود؛ هیچ فهرست ثابت از سری‌ها وجود نداشته باشد.
+- جزئیات حذف Alert Engine و معیارهای سلامت فقط در D5.1 انجام شود؛ این تسک صرفاً پوشش پویا و کامل سری‌ها را تضمین کند.
 
 **پایان PHASE D:** Dashboard فقط داده و Evaluation واقعی را نشان می‌دهد.
 
@@ -719,14 +741,14 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 #### E1.1 — اصلاح launcher Core
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 - `scripts/run_core.bat` باید `run_core.py loop` را اجرا کند نه `main.py`.
 - بدون آرگومان، `run_core.py` فقط status است.
 
 #### E1.2 — سه فرمان مستقل سرویس
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 - Collector: `run_collector.py`
 - Core: `run_core.py loop`
@@ -738,7 +760,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 #### E2.1 — فهرست entry pointهای خارج از Scope
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 موارد در مسیر اجرا/UI/API: feedback/tuning، replay/regression/shadow، profiles، multi-window/priority/drift/hard/consensus، notification/webhook/ticketing، detector موازی، صفحات تکراری، maintenance/retention/purge خودکار. منوی `main.py` نیز گزینه Fix Time Anomalies (۳) را از مسیر تولید حذف و در صورت نیاز فقط diagnostic کند؛ Fill Gaps (۴) صرفاً ابزار آماده‌سازی نمایشی/گزارشی بماند و خروجی interpolated وارد Baseline نشود. Quick Test (۷ و ۸) و Lab smooth-5 (۹ و ۱۰) نیز از مسیر اصلی Creator خارج شوند؛ فایل‌های تست/ابزار قدیمی را در این مأموریت پاک نکن.
 
@@ -746,7 +768,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 #### E2.2 — جداسازی از مسیر اصلی سپس حذف امن
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 1. وابستگی مفید را به Rule/Evaluation ساده منتقل کن (در صورت نیاز).  
 2. از entry point خارج کن.  
@@ -760,7 +782,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 #### E3.1 — به‌روزرسانی README و راهنمای اجرا
 
-**Status:** `TODO` | `DONE` | `REVIEW`
+**Status:** `TODO`
 
 - README ریشه و `web-dashboard/README.md` با فرمان‌های build/run و قرارداد API واقعی؛ lint/test جدید به‌عنوان شرط تحویل اضافه نشود.
 - ارجاع‌های مانده به اسناد Phase حذف‌شده در commentها/READMEهای مخزن اصلاح شوند؛ دو سند `docs-new/PURPOSE.md` و `docs-new/task-all.md` تنها مرجع رسمی باقی بمانند.
@@ -775,7 +797,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 1. A1.1 → A1.4 (وضعیت واقعی)  
 2. A2.1 → A2.4 (Collector)  
 3. A3.1 → A3.3 (Grid مشترک)  
-4. A4.1 → A4.5 (Bus و تحویل)  
+4. A4.1 → A4.6 (Bus، Registry پویا و تحویل)  
 5. B1.1 → B1.3  
 6. B2.1 → B2.3  
 7. B3.1 → B3.2 و B4.1 → B4.2  
@@ -803,7 +825,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 - [ ] Ruleهای BASELINE فقط از نسخه فعال معتبر و slot متناظر استفاده کنند.
 - [ ] Evaluation با وضعیت و دلیل مشخص و کلید idempotent ذخیره شود.
 - [ ] ACK فنی صف بعد از ذخیره durable نتیجه لازم انجام شود؛ ACK انسانی وجود نداشته باشد.
-- [ ] Dashboard هیچ Detection یا Baseline decision مستقلی اجرا نکند؛ `ShadRubikaDashboard.tsx` فقط Evaluation ذخیره‌شده Core را نشان دهد.
+- [ ] Dashboard هیچ Detection یا Baseline decision مستقلی اجرا نکند؛ کامپوننت صفحه عمومی سری‌ها فقط Evaluation ذخیره‌شده Core را نشان دهد.
 - [ ] هر Evaluation با کلید مرکب `(series_id, source_timestamp_ms, rule_id, rule_version)` یکتا باشد و به ID داخلی جدول Bus وابسته نباشد.
 - [ ] Median Baseline دقیق و بدون گردکردن محاسبه شود؛ interpolated و timestamp/value conflict وارد آمار نشوند.
 - [ ] SHAD و RUBIKA در ترافیک فقط یک سری `SHAD_RUBIKA_TRAFFIC` باشند؛ Sessions و سایر سری‌ها با آن مخلوط نشوند.
@@ -816,6 +838,8 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 - [ ] conflict مقدار متفاوت برای timestamp تکراری آشکار و قابل پیگیری باشد؛ overwrite خاموش رخ ندهد.
 - [ ] Bus contract زمان، مقدار خام، collected time، source lag، query identity و schema version را بدون از دست‌دادن داده قبلی حفظ کند.
 - [ ] Series Registry و Bus path مرجع واحد داشته باشند و Core/Collector روی همان DB/table سری کار کنند.
+- [ ] هر ۲۸ سری هدف فعلی از Registry واحد قابل مدیریت باشند؛ تعداد سری‌ها در کد ثابت نشده باشد و افزودن بیش از ۱۰۰ سری جدید به تغییر کد Core/Rule/Dashboard نیاز نداشته باشد.
+- [ ] Dashboard فهرست سری‌ها را پویا از API بگیرد؛ هیچ صفحه یا انتخاب‌گر محدود به نام/تعداد سری‌های فعلی نباشد.
 - [ ] هیچ کاهش تطبیقی و پنهان `min_samples` در Manual یا Automatic Creator وجود نداشته باشد.
 - [ ] رفتارهای فعال `ops_monitor` پیش از حذف، به LIVE Rules یا System Status/Freshness منتقل شده باشند.
 - [ ] قابلیت‌های خارج از Scope در مسیر اصلی محصول حضور نداشته باشند.
@@ -825,6 +849,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 ## ۶. مواردی که صریحاً نباید به برنامه اضافه شوند
 
 - ساخت یا اجرای تست خودکار و CI؛
+- hardcode کردن تعداد ۲۸ یا سقف ۱۰۰ سری؛ ساخت فهرست‌های موازی یا ثبت دستی یک سری در چند Registry؛
 - تست‌های fake-clock، unit، integration، regression و benchmark؛
 - بازنویسی کامل Collector یا پروژه از صفر؛
 - ML، پیش‌بینی، feedback learning و auto-tuning؛
@@ -838,3 +863,5 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 - حذف فایل یا دیتابیس صرفاً به‌خاطر قدیمی‌بودن.
 
 **قاعده نهایی:** هر تغییر باید یکی از هفت هدف محصول را محقق کند یا مانع مشخصی را از مسیر اجرای آن بردارد. در غیر این صورت انجام نشود.
+
+**قاعده توسعه دامنه:** ۲۸ سری، دامنه فعلی محصول است؛ بیش از ۱۰۰ سری، دامنه رشد آینده است. این رشد باید با داده و Registry مدیریت شود، نه با تکثیر کد یا افزودن استثناهای نام‌محور.
