@@ -230,6 +230,8 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
 
+فایل‌ها: `collector/runner.py`, `collector/schema.py`, `collector/bus.py`.
+
 - `collected_at_utc` در زمان دریافت واقعی ثبت شود.
 - `source_lag_seconds = collected_at_utc - source_timestamp_utc` و می‌تواند منفی باشد؛ منفی بودن به‌عنوان clock skew ثبت شود، نه اینکه به صفر clamp شود.
 - سه زمان نمونه / دریافت / lag از هم جدا و قابل مشاهده باشند.
@@ -237,6 +239,8 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 #### A2.4 — تفکیک وضعیت‌های freshness
 
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+
+فایل‌ها: `collector/runner.py`, `collector/schedule.py`, Event Store فعلی Collector.
 
 - وضعیت‌های `new/fresh`، `duplicate/no_new_sample`، `stale`، `off_grid/invalid`، `transport_failure` از هم تفکیک شوند.
 - نبود نمونه جدید را مقدار صفر جدید فرض نکن.
@@ -277,6 +281,8 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
 
+فایل‌ها: `config/collector.json`, `config/core.json`, `collector/bus.py`, `core/config.py`, `core/bus_consumer.py`.
+
 - مسیر SQLite از `config/collector.json -> bus.sqlite_path` مرجع واحد باشد.
 - Core با مسیر مستقل به DB دیگر وصل نشود.
 - mismatch در startup ناموفق/ناآماده باشد، نه سرویس ظاهراً سالم.
@@ -293,6 +299,8 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
 
+فایل‌ها: `collector/bus.py`, `core/bus_consumer.py`, `core/worker.py`.
+
 - هویت منطقی: `(series_id, source_timestamp_ms)` نه فقط autoincrement. شناسه ردیف SQLite فقط داخلی و table-local است؛ برای Evaluation و idempotency از کلید مرکب سری+timestamp استفاده کن. کلید Evaluation نباید به `id` جدول Bus وابسته باشد.
 - همان مقدار دوباره → duplicate بی‌اثر.
 - مقدار متفاوت برای همان timestamp → conflict ثبت شود؛ overwrite خاموش ممنوع.
@@ -301,6 +309,8 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
 
+فایل‌ها: `core/bus_consumer.py`, `core/worker.py`, `core/stores.py`.
+
 - ACK صف فقط پس از ذخیره ماندگار تمام Evaluationهای الزامی همان نقطه. Evaluationها در یک تراکنش DB مقصد commit شوند؛ سپس `processed=1` در Bus. Crash پس از commit و قبل از ACK باید با unique key همان Evaluationها را بی‌اثر تکرار کند.
 - خطای موقت → retry؛ خطای دائمی پس از سقف تلاش → quarantine با دلیل.
 - retry نباید Evaluation موفق قبلی را دوباره بسازد.
@@ -308,6 +318,8 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 #### A4.5 — مهاجرت سازگار schema نقطه (RawPoint)
 
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+
+فایل‌ها: `collector/schema.py`, `collector/runner.py`, `collector/bus.py`, `core/bus_consumer.py`.
 
 - قرارداد هدف: `source_timestamp_ms`, `value_raw`, `collected_at_utc`, `source_lag_seconds`, `query_identity`/`query_hash`, `grid_status`, `schema_version`.
 - Queryهای فعلی SHAD/RUBIKA از `zabbix.history_uint` مقدار صحیح unsigned می‌گیرند؛ برای این سری‌ها integer منبع بدون تغییر حفظ شود. برای هر سری دیگر، نوع داده واقعی Query تعیین‌کننده است: تبدیل مقدار اعشاری به int یا float با اتلاف دقت ممنوع است. اگر نوع منبع integer است، ذخیره integer دقیق مجاز است.
@@ -350,6 +362,8 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
 
+فایل‌ها: `main.py`, `src/prepare_historical.py`, `src/baseline.py`, `src/baseline_creator.py`.
+
 ترتیب مشترک:
 انتخاب سری/بازه → تاریخچه → آماده‌سازی و Grid → کیفیت → آمار → Manifest → انتشار
 
@@ -368,6 +382,8 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 #### B2.3 — آمار فقط فیلدهای مصرف‌شده
 
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+
+فایل‌ها: `src/baseline.py`, `config/baseline.json`, مصرف‌کنندگان Baseline در Core و Dashboard.
 
 - حداقل: `count`, `median`, `status`. median باید median ریاضی مقادیر خام معتبر باشد؛ `config/baseline.json.value_policy.round_to_integer` باید false باشد تا مقدار median در Rule گرد نشود. هیچ گردکردنی روی value خام مجاز نیست.
 - آمار اضافه فقط اگر Rule فعال واقعاً مصرف می‌کند.
@@ -427,6 +443,8 @@ CSV منبع تصمیم Core نیست؛ فقط export/report در صورت نی�
 
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
 
+فایل‌ها: `core/pipeline.py`, `core/worker.py`, Rule config در `config/core.json`.
+
 - مستقل از Baseline.
 - comparatorهای مجاز: `gt`, `gte`, `lt`, `lte`, `between` (between inclusive). در Config فعلی برای این Rule آستانه مطلق معتبر تعریف نشده؛ بنابراین تا وقتی کاربر مقدار threshold را صریحاً برای سری تعیین نکرده، Rule غیرفعال بماند. threshold پیش‌فرض یا نمونه‌ای اختراع نکن.
 - پارامتر، scope و enablement در Config صریح باشند.
@@ -435,6 +453,8 @@ CSV منبع تصمیم Core نیست؛ فقط export/report در صورت نی�
 
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
 
+فایل‌ها: `core/ops_monitor.py`, `core/worker.py`, `core/pipeline.py`, `config/core.json`.
+
 - فرمول: `((current - previous) / abs(previous)) * 100`
 - previous از همان series و آخرین نقطه معتبر قدیمی‌تر؛ فاصله مجاز از تنظیم موجود. برای هر timestamp فقط نقطه‌ای از همان `series_id` با `source_timestamp_ms` کوچک‌تر انتخاب شود؛ از سری دیگر یا timestamp برابر استفاده نکن. تنظیم از `ops_monitor.series_overrides.<series_id>.point_change` و در نبود override از `ops_monitor.point_change` منتقل شود؛ `high_pct`, `low_pct`, `zero_epsilon`, `alert_zero_transition`, `max_comparison_gap_slots` و `enabled` حفظ شوند. برای سری‌های فعلی مقدارها را تغییر نده.
 - semantics صفر دقیقاً مطابق کد فعلی است: اگر `abs(previous) <= zero_epsilon` و `abs(current) > zero_epsilon` و `alert_zero_transition=true` باشد، نتیجه صفر-به-غیرصفر MATCH است و درصد محاسبه نمی‌شود؛ اگر هر دو نزدیک صفر باشند NO_MATCH. اگر previous غیرصفر و current صفر باشد، فرمول عادی درصد (معمولاً ‎-100%) اعمال می‌شود. فاصله بیش از `interval_seconds * max_comparison_gap_slots` یا نبود previous معتبر → SKIPPED؛ هیچ مقایسه‌ای از روی gap انجام نشود.
@@ -442,6 +462,8 @@ CSV منبع تصمیم Core نیست؛ فقط export/report در صورت نی�
 #### C1.3 — Rule BASELINE: median و مرز inclusive
 
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+
+فایل‌ها: `core/pipeline.py`, `core/baseline_store.py`, `core/features.py`, `config/core.json`, `config/baseline.json`.
 
 - فقط با Baseline فعال، معتبر و READY.
 - کلید: `(series_id, weekday_index, slot_index)` — شنبه=۰ تا جمعه=۶.
@@ -473,6 +495,8 @@ CSV منبع تصمیم Core نیست؛ فقط export/report در صورت نی�
 
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
 
+فایل‌ها: `core/stores.py`, `core/pipeline.py`, `core/worker.py`.
+
 حداقل فیلدها: evaluation_id، series_id، source_timestamp_ms، collected_at_utc، value_raw، rule_id/family/type/version، result، actual_value، previous_value/previous_timestamp (LIVE)، baseline_id (BASELINE)، threshold/effective params، deviation_pct در صورت تعریف‌پذیری، reason_code/text، config_revision، evaluated_at_utc
 
 کلید منطقی یکتا: `(series_id, source_timestamp_ms, rule_id, rule_version)`؛ از autoincrement Bus ID یا point_id وابسته به جدول استفاده نکن. هر سری+timestamp برای هر Rule version دقیقاً یک Evaluation دارد.
@@ -491,6 +515,8 @@ CSV منبع تصمیم Core نیست؛ فقط export/report در صورت نی�
 
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
 
+فایل‌ها: `core/stores.py`, `core/bus_consumer.py`, `core/worker.py`.
+
 - Evaluation پیش از ACK فنی Bus durable شود. جدول مقصد در فایل موجود `data/core/detections.sqlite` به‌عنوان جدول جدید `evaluations` ایجاد/استفاده شود؛ جدول قدیمی `detections` و فایل `alerts.sqlite` حذف یا بازنویسی نشوند. Unique constraint جدول جدید همان کلید مرکب سری+timestamp+rule_id+rule_version است.
 
 #### C3.2 — چرخه عمر وضعیت فعال از Evaluation
@@ -502,6 +528,8 @@ CSV منبع تصمیم Core نیست؛ فقط export/report در صورت نی�
 #### C3.3 — نگاشت ops_monitor قبل از حذف
 
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+
+فایل‌ها: `core/ops_monitor.py`, `core/worker.py`, `config/core.json`.
 
 - رفتار فعال SPIKE/FLAT/MISSING را از config و UI ثبت کن. نگاشت قطعی: `point_change` به Rule LIVE `change_pct_from_previous`؛ `missing_data` به System Status/Freshness (نه Rule anomaly) با آستانه‌های missed-slot فعلی صرفاً برای نمایش سلامت؛ `flatline` در Config فعلی disabled است و باید disabled بماند، نه اینکه به‌عنوان Rule جدید فعال شود.
 - برای `missing_data`: حفظ تنظیم فعلی per-series در System Status، نه تولید anomaly Evaluation؛ وضعیت DEGRADED پس از `warn_after_missed_slots` و UNAVAILABLE پس از `critical_after_missed_slots`، و برای سری never-seen از ۶۰۰/۹۰۰ ثانیه فعلی استفاده شود. با رسیدن نقطه معتبر جدید وضعیت به حالت عادی برگردد. این وضعیت باید از transport failure و source stale قابل تفکیک باشد.
@@ -520,19 +548,26 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
 
+فایل‌های تکمیلی: `web-dashboard/dashboard_api/shad_rubika.py`, `web-dashboard/dashboard_api/historical.py`.
+
 فایل‌های Backend: `web-dashboard/server.py`, `web-dashboard/dashboard_api/core.py`, `web-dashboard/dashboard_api/core_services.py`, `web-dashboard/dashboard_api/collector.py`, `web-dashboard/dashboard_api/monitor.py`.
 
 قرارداد routeها:
 - `GET /api/points?series_id=...&limit=...`: فقط نقاط خام Bus برای exact `series_id`؛ بدون Baseline یا Detection محلی.
 - `GET /api/core/evaluations?series_id=...&from_ms=...&to_ms=...&rule_id=...&result=...&limit=...&cursor=...`: فقط Evaluationهای durable از Core Store؛ فیلتر و pagination واقعی.
+- `GET /api/core/evaluations?series_id=...&from_ms=...&to_ms=...&rule_id=...&result=...&limit=...&cursor=...`: فقط Evaluationهای durable از Core Store؛ فیلتر و pagination واقعی؛ پاسخ {items, next_cursor}.
 - `GET /api/core/baselines?series_id=...`: Manifest و active pointer معتبر هر سری.
+- `GET /api/core/baselines?series_id=...`: Manifest و active pointer معتبر هر سری؛ هر آیتم حداقل {series_id, baseline_id, status, window_start, window_end, min_samples_ready, ready_slots, insufficient_slots, artifact_sha256}.
 - `POST /api/core/baselines/build`: ساخت از Builder مشترک؛ Manual برای یک سری با بازه صریح، Automatic برای تمام سری‌های enabled با پنجره تنظیم‌شده ۱۲۰روزه. درخواست هم‌زمان ساخت برای یک سری رد شود.
+- `POST /api/core/baselines/build`: ساخت از Builder مشترک؛ Manual برای یک سری با بازه صریح از فایل‌های خام موجود، Automatic برای تمام سری‌های enabled با پنجره تنظیم‌شده ۱۲۰روزه و دریافت تاریخی فعلی. درخواست هم‌زمان ساخت برای یک سری رد شود؛ پاسخ {ok, mode, results[], errors[]}.
 - `POST /api/core/baselines/activate`: فعال‌سازی/rollback نسخه موجود با `series_id` و `baseline_id`؛ فقط پس از اعتبارسنجی Manifest و checksum.
 - `GET /api/core/config` و `POST /api/core/config`: فقط Ruleهای نهایی و `config_revision` را بخوانند/ذخیره کنند؛ POST باید `expected_revision` داشته باشد.
+- `GET /api/core/config` و `POST /api/core/config`: فقط Ruleهای نهایی و `config_revision` را بخوانند/ذخیره کنند؛ POST باید `expected_revision` داشته باشد و در تعارض revision پاسخ 409 بدهد.
 - `GET /api/core/monitor-status`: فقط سلامت سرویس/سری و freshness؛ نه Alert history یا severity.
 - `/api/core/detections`, `/api/core/alerts`, `/api/core/alert-history`, feedback، notify، maintenance و endpointهای engine قدیمی پس از انتقال UI از مسیر فعال حذف شوند.
 - routeها در allowlist و dispatch هر دو سمت `web-dashboard/server.py` و `dashboard_api/core.py` یکسان ثبت شوند.
 - Baseline build در request handler موجود به‌صورت synchronous از Builder مشترک اجرا و نتیجه کامل همان درخواست برگردانده شود؛ Job Queue، worker یا سرویس پس‌زمینه جدید نساز.
+- Baseline build در request handler موجود به‌صورت synchronous از Builder مشترک اجرا و نتیجه کامل همان درخواست برگردانده شود؛ Job Queue، worker یا سرویس پس‌زمینه جدید نساز. Manual بدون فایل خام/بازه معتبر باید با خطای روشن برگردد و Automatic نباید با داده ناقص، نسخه فعال قبلی را جایگزین کند.
 
 #### D1.1 — نمایش Live Data واقعی
 
@@ -572,6 +607,8 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
 
+فایل‌ها: `web-dashboard/src/CoreConfigPage.tsx`, `web-dashboard/dashboard_api/core_services.py`, `web-dashboard/dashboard_api/core.py`.
+
 - فهرست LIVE/BASELINE، enablement، scope، parameters، Effective Config. نوشتن Config باید validate شود و با write-temp + atomic replace انجام شود؛ هر update باید config revision/hash قبلی را شرط کند تا دو ذخیره هم‌زمان تغییر یکدیگر را بی‌صدا overwrite نکنند. فقط Rule config قابل ویرایش باشد، نه کل config عملیاتی Collector/Core.
 - فایل `web-dashboard/src/CoreConfigPage.tsx` از ویرایشگر تمام موتورهای قدیمی به تنظیم Ruleهای `value_threshold`, `change_pct_from_previous`, `baseline_median_deviation` محدود شود؛ تب‌های feedback، notify/webhook، profiles، hard/drift/multi-window و policyهای حذف‌شده از مسیر اصلی UI خارج شوند.
 - تغییر فقط از API/Core معتبر.
@@ -591,12 +628,16 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
 
+فایل‌ها: `web-dashboard/src/CollectorStatusPage.tsx`, `web-dashboard/dashboard_api/monitor.py`, `web-dashboard/dashboard_api/collector.py`.
+
 وضعیت Collector، Core، Bus/backlog، Baseline Store/نسخه فعال، SQLite، Dashboard API. سلامت هر سری شامل آخرین source timestamp، آخرین collected time، lag، زمان مورد انتظار نمونه بعدی و freshness status باشد؛ سلامت سرویس با anomaly ترافیک یکی نشود.
 - `CollectorStatusPage.tsx` فقط heartbeat، دسترسی Store، backlog و freshness را نشان دهد؛ بازنمایی Core alert/severity/ops-actions قدیمی به‌عنوان سلامت سرویس حذف شود.
 
 #### D5.2 — پاک‌سازی UI/API خارج از Scope در Dashboard
 
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+
+فایل‌ها: `web-dashboard/src/App.tsx`, `web-dashboard/src/ShadRubikaDashboard.tsx`, `web-dashboard/src/CoreConfigPage.tsx`, `web-dashboard/src/CollectorStatusPage.tsx`, `web-dashboard/dashboard_api/shad_rubika.py`, `web-dashboard/dashboard_api/historical.py`, `web-dashboard/dashboard_api/core.py`, `web-dashboard/server.py`.
 
 - حذف fallback LIKE/table_latest/سری دیگر؛ فقط exact `series_id`.
 - حذف تبدیل مقدار نامعتبر به صفر.
