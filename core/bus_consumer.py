@@ -100,7 +100,7 @@ class BusConsumer:
                         continue
                     row = conn.execute(
                         f"""SELECT id, series_id, timestamp_ms, value, source,
-                                   collected_at_utc, created_at_utc
+                                   collected_at_utc, source_lag_seconds, created_at_utc
                             FROM {table}
                             WHERE processed = 0 AND id > ?
                             ORDER BY id ASC LIMIT 1""",
@@ -146,7 +146,7 @@ class BusConsumer:
                     rows = conn.execute(
                         f"""
                         SELECT id, series_id, timestamp_ms, value, source,
-                               collected_at_utc, created_at_utc, processed
+                               collected_at_utc, source_lag_seconds, created_at_utc, processed
                         FROM {table}
                         WHERE series_id = ?
                         ORDER BY timestamp_ms DESC, id DESC
