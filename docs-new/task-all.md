@@ -479,12 +479,31 @@ CSV منبع تصمیم Core نیست؛ فقط export/report در صورت نی�
 - median صفر/غیرعددی → `SKIPPED`؛ بدون epsilon.
 - آستانه‌های مؤثر فعلی `l1_pct` حفظ شوند و دقیقاً از `config/core.json.series.<series_id>.detectors.l1_pct` (با defaultهای فعلی فقط در صورت نبود override) به Rule BASELINE منتقل شوند؛ high/low هر سری تغییر نکند.
 
-#### C1.4 — حذف مسیر چند detector از محصول پایه
+#### C1.4.1 — ممیزی وابستگی detectorهای قدیمی
 
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
 
-- L2/L3/L4، رأی‌گیری، min_methods_agree، confidence، consensus از مسیر اصلی خارج شوند.
-- آمار/Config آن‌ها فقط پس از بررسی وابستگی Runtime کنار گذاشته شود.
+- فایل‌های `core/pipeline.py`, `core/worker.py`, `core/runner.py`, `core/detectors/registry.py`, `core/policy.py` و `config/core.json` را از نظر import/caller بررسی کن.
+- L2/L3/L4، رأی‌گیری، min_methods_agree، confidence، consensus، hard، drift و multi-window را فهرست کن؛ هیچ فایل یا config را قبل از مشخص‌شدن مصرف‌کننده حذف نکن.
+
+#### C1.4.2 — ساده‌سازی Baseline به median
+
+**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+
+- فقط median Rule نهایی در مسیر تصمیم باقی بماند؛ آمار MAD/percentile/IQR و ستون‌های صرفاً مصرف‌شده توسط L2/L3/L4 از مسیر تصمیم خارج شوند.
+- خروجی Baseline فقط `count`, `median`, `status` و metadata لازم را نگه دارد؛ فایل‌های قدیمی تا پایان مهاجرت حفظ شوند.
+
+#### C1.4.3 — حذف موتورهای موازی از مسیر Runtime
+
+**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+
+- پس از انتقال رفتارهای مجاز در C1.1 تا C1.3 و نگاشت System Status در C3.3، مسیرهای L2/L3/L4، policy consensus، hard، drift، multi-window و priority از اجرای زنده Core خارج شوند.
+- آمار/Config قدیمی فقط پس از بررسی وابستگی Runtime کنار گذاشته شود؛ داده‌های SQLite قدیمی حذف نشوند.
+
+#### C1.4.4 — Registry نهایی Ruleها
+
+**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+
 - سه Rule پایه با شناسه ثابت: `live.value_threshold`، `live.change_pct_from_previous` و `baseline.median_deviation`. برای هر Rule، `rule_id`, `name`, `family`, `type`, `enabled`, `series_ids`, `parameters`, `rule_version` ثبت شود.
 - تغییر semantics/parameters → افزایش `rule_version`؛ صرفاً تغییر timestamp یا داده، نسخه Rule را عوض نمی‌کند.
 
@@ -640,17 +659,52 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 وضعیت Collector، Core، Bus/backlog، Baseline Store/نسخه فعال، SQLite، Dashboard API. سلامت هر سری شامل آخرین source timestamp، آخرین collected time، lag، زمان مورد انتظار نمونه بعدی و freshness status باشد؛ سلامت سرویس با anomaly ترافیک یکی نشود.
 - `CollectorStatusPage.tsx` فقط heartbeat، دسترسی Store، backlog و freshness را نشان دهد؛ بازنمایی Core alert/severity/ops-actions قدیمی به‌عنوان سلامت سرویس حذف شود.
 
-#### D5.2 — پاک‌سازی UI/API خارج از Scope در Dashboard
+#### D5.2.1 — حذف تشخیص محلی از صفحه SHAD/RUBIKA
 
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
 
-فایل‌ها: `web-dashboard/src/App.tsx`, `web-dashboard/src/ShadRubikaDashboard.tsx`, `web-dashboard/src/CoreConfigPage.tsx`, `web-dashboard/src/CollectorStatusPage.tsx`, `web-dashboard/dashboard_api/shad_rubika.py`, `web-dashboard/dashboard_api/historical.py`, `web-dashboard/dashboard_api/core.py`, `web-dashboard/server.py`.
+فایل‌ها: `web-dashboard/src/ShadRubikaDashboard.tsx`, `web-dashboard/dashboard_api/shad_rubika.py`, `web-dashboard/dashboard_api/historical.py`.
 
-- حذف fallback LIKE/table_latest/سری دیگر؛ فقط exact `series_id`.
-- حذف تبدیل مقدار نامعتبر به صفر.
-- خارج کردن Feedback/TP-FP، ACK انسانی، Webhook، Ticket، Replay و پنل تکراری از مسیر اصلی.
-- در `App.tsx` فقط مسیرهای Dashboard لازم برای Live Data، Baseline، Rule، Evaluation و System Status باقی بمانند؛ صفحات/کامپوننت‌های legacy مربوط به alert history، feedback، replay، regression، shadow، notification و engineهای حذف‌شده از navigation و مسیر اصلی خارج شوند.
-- API پاسخ missing series را empty/unavailable بدهد؛ هرگز به LIKE، table_latest، سری دیگر یا مقدار صفر fallback نکند.
+- `_live_detection`، بازسازی L1/L2/L3، توافق detectorها، severity/alert محلی، baseline CSV lookup و weekday-twin scoring حذف شوند.
+- نمودار اصلی فقط مقدار واقعی و median Baseline همان slot را نمایش دهد؛ P10/P90 و envelope مستقل از Evaluation در مسیر محصول پایه نیست.
+- فقط Live points و Evaluationهای ذخیره‌شده Core مصرف شوند.
+
+#### D5.2.2 — ساده‌سازی Navigation و صفحات
+
+**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+
+فایل: `web-dashboard/src/App.tsx`.
+
+- فقط مسیرهای Live Data، Baseline، Rule، Evaluation و System Status در Navigation باقی بمانند.
+- صفحات/کامپوننت‌های legacy مربوط به alert history، feedback، replay، regression، shadow، notification و engineهای حذف‌شده از مسیر اصلی خارج شوند.
+
+#### D5.2.3 — محدودکردن Configuration UI
+
+**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+
+فایل: `web-dashboard/src/CoreConfigPage.tsx`.
+
+- فقط سه Rule نهایی و پارامترهای مجاز آن‌ها قابل مشاهده/ویرایش باشند.
+- تب‌های feedback، notify/webhook، profiles، hard/drift/multi-window و policyهای حذف‌شده از مسیر اصلی UI خارج شوند.
+
+#### D5.2.4 — حذف fallback و endpointهای قدیمی
+
+**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+
+فایل‌ها: `web-dashboard/server.py`, `web-dashboard/dashboard_api/core.py`, `web-dashboard/dashboard_api/collector.py`, `web-dashboard/dashboard_api/core_services.py`.
+
+- fallback LIKE/table_latest/سری دیگر حذف؛ فقط exact `series_id`.
+- تبدیل مقدار نامعتبر به صفر ممنوع؛ missing series باید empty/unavailable برگردد.
+- routeهای detections/alerts/alert-history/feedback/notify/maintenance و APIهای engine قدیمی پس از انتقال UI از مسیر فعال خارج شوند.
+
+#### D5.2.5 — تثبیت System Status بدون Alert Engine
+
+**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+
+فایل‌ها: `web-dashboard/src/CollectorStatusPage.tsx`, `web-dashboard/dashboard_api/monitor.py`.
+
+- فقط heartbeat، دسترسی Store، backlog، Baseline active pointer و freshness نشان داده شوند.
+- بازنمایی Core alert/severity/ops-actions قدیمی به‌عنوان سلامت سرویس حذف شود.
 
 **پایان PHASE D:** Dashboard فقط داده و Evaluation واقعی را نشان می‌دهد.
 
