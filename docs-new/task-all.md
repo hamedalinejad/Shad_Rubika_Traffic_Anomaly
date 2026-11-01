@@ -49,12 +49,12 @@ Grafana History → Historical Collector → Raw History → Preparation → Bas
 - **commit:** هر تسک پس از تحقق معیارش یک commit مستقل با پیام `<ID>: <خلاصه>` می‌گیرد و پیش از تسک بعدی push می‌شود. تغییر Status و `نتیجه` در `task-all.md` داخل همان commit می‌آید. حذف فایل‌ها: هر گروه یک commit جدا.
 - Status: `TODO` | `REVIEW` (بخشی انجام/نیازمند تأیید) | `DONE` (فقط وقتی معیار در Runtime واقعی برقرار شد). تسک بعدی با پیش‌نیاز ناتمام شروع نشود.
 
-### ۲.۶ تصمیم‌های باز مالک (تا زمان تصمیم، پیش‌فرض اجرا می‌شود)
+### ۲.۶ تصمیم‌های مرزی و پیش‌فرض قطعی اجرا
 
 | کد | موضوع | پیش‌فرض تا تصمیم |
 |---|---|---|
 | D-1 | در نسخه فعلی مخزن `tests/` شامل ۲۱ فایل Python، `history_collector/tests/` شامل یک فایل تست + `__init__.py` و `.github/workflows/` شامل دو workflow است. بخشی از تست‌ها رفتارهای داخل Scope مانند Grid/Freshness، دریافت تاریخچه و کنترل‌های امنیتی موجود را پوشش می‌دهند؛ بخشی دیگر فقط به detectorها/Alert/Feedback قدیمی وابسته‌اند. | هیچ تستی اجرا، بازنویسی یا توسعه داده نمی‌شود. در E2.1.3 تک‌تک فایل‌ها بر اساس هدف و import طبقه‌بندی می‌شوند: تست‌های کاملاً مربوط به هفت هدف حفظ؛ تست‌های صرفاً مربوط به قابلیت حذف‌شده حذف؛ فایل مختلط فقط وقتی حذف شود که وابستگی‌های حذف‌شده مانع استفاده از کل فایل شود و بخش قابل‌استفاده مستقلی نداشته باشد. دو workflow فعلی صرفاً CI هستند و در E2.3.9 حذف می‌شوند. |
-| D-2 | `launch_all.bat`، `run_tt_monitor.bat`، `run_tt_monitor.ps1` یک پروژه بیرونی (`e:\SDM_TT_Monitor`) را اجرا می‌کنند که جزو این محصول نیست. | در E1.3 از این مخزن حذف می‌شوند، مگر مالک صراحتاً بخواهد بماند. |
+| D-2 | `launch_all.bat`, `run_tt_monitor.bat`, `run_tt_monitor.ps1` پروژه بیرونی `e:\SDM_TT_Monitor` را اجرا می‌کنند که جزو این محصول نیست. | قطعی: هیچ launcher یا wrapperی در این مخزن TT Monitor خارجی را اجرا نمی‌کند؛ ارجاع از `launch_all.bat` قطع و هر دو wrapper حذف می‌شوند. استفاده از آن ابزار، در صورت نیاز مستقل از این مخزن و خارج از سه سرویس محصول است؛ هیچ وابستگی/قابلیت TT Monitor در معماری نهایی حفظ نمی‌شود. |
 | D-3 | ۱۲ سری غیرفعال WAF در Registry. | به‌عنوان داده Registry می‌مانند (`enabled=false`)؛ فقط query فایل‌های بدون ارجاع حذف می‌شوند. |
 | D-4 | `Other-Data/` در نسخه فعلی فقط `Fetch-Full.py` (استخراج‌کننده مستقل و قدیمی Selenium/Grafana)، سه dashboard JSON و `datasources.json` دارد؛ فایل خام نقطه‌ای CSV/Parquet/SQLite در آن نیست. | چون این extractor/exports در هیچ مسیر Runtime یا query config ارجاع ندارند و Historical Collector فعلی وظیفه دریافت تاریخچه را دارد، پس از تأیید inventory در E2.1.2 کل پوشه در E2.3.8 حذف شود؛ کد یا dashboard export قدیمی به‌عنوان قابلیت موازی نگه‌داری نشود. اگر در inventory نهایی فایل خام نقطه‌ای جدیدی پیدا شد، آن فایل استثناست و قبل از حذف باید به `data/raw/` منتقل و checksum کامل آن تطبیق شود. |
 
@@ -747,7 +747,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - پیش‌نیاز: E1.2
 - فایل هدف: `launch_all.bat` (متغیر `TT_SCRIPT=e:\SDM_TT_Monitor\...`), `run_tt_monitor.bat`, `run_tt_monitor.ps1`
 - اقدام: ارجاع به پروژه بیرونی از `launch_all.bat` حذف شود؛ حذف دو فایل در E2.3.6.
-- معیار پایان: `git grep -n "tt_monitor\|SDM_TT" ` خارج از فایل‌های علامت‌خورده صفر.
+- معیار پایان: `git grep -nE "tt_monitor|SDM_TT" -- '*.bat' '*.ps1' '*.py'` خروجی ندارد؛ متن inventory تاریخی در همین سند مجاز است.
 - اعتبارسنجی: همان grep.
 
 #### E2.1.1 — inventory کد، import و CLI `TODO` (read-only)
@@ -823,7 +823,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - فایل هدف: `run_core.cmd`, `scripts/start_core.ps1`, `run_dashboard.ps1`, `scripts/run_collector_once.bat`, `scripts/run_collector_status.bat`, `run_tt_monitor.bat`, `run_tt_monitor.ps1`
 - اقدام: پس از inventory و قطع ارجاع‌ها، تمام مسیرهای بالا را با commit حذف مستقل از فایل‌های canonical حذف کن. فقط `launch_all.bat`, `run_dashboard.bat`, `scripts/run_collector_loop.bat`, `scripts/run_core.bat` باقی بمانند. entrypointهای مستقیم Python حذف نشوند.
 - معیار پایان: allowlist launcherها دقیقاً چهار فایل canonical بالا است؛ TT Monitor خارجی از این مخزن فراخوانی نمی‌شود.
-- اعتبارسنجی: `git ls-files | grep -E "\\\\.(bat|cmd|ps1)$"` با allowlist بخش ۸ برابر باشد.
+- اعتبارسنجی: `git ls-files | grep -E "\\.(bat|cmd|ps1)$"` با allowlist بخش ۸ برابر باشد.
 
 #### E2.3.7 — حذف مستندات و READMEهای قدیمی `TODO`
 - پیش‌نیاز: E2.3.6
