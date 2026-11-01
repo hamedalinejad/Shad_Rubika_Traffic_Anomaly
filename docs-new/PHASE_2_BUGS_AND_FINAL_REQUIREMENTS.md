@@ -5,6 +5,8 @@
 **اصل:** اصلاح رفتار موجود و بازگرداندن پروژه به هدف اصلی؛ نه افزودن قابلیت‌های جدید و پیچیده.  
 **برنامه اجرایی:** `task-all.md`
 
+> **قانون تعارض:** در صورت تعارض جزئیات اجرایی (فرمول Rule، مرز MATCH، فرمان launcher، ترتیب تسک‌ها، schema و …) بین این سند و `task-all.md`، **`task-all.md` مرجع نهایی است.**
+
 ## بخش اول — باگ‌ها و ریسک‌های اولویت‌دار
 
 ### P0-01 — قرارداد زمان نمونه با کد موجود ناسازگار است
@@ -26,7 +28,7 @@
 Snap به نزدیک‌ترین نقطه فاز ۷۰ثانیه‌ای می‌تواند تا ۶۰ ثانیه زمان هویت نقطه را جابه‌جا کند و در نتیجه freshness و Slot تاریخی را تغییر دهد. نادیده گرفتن ثانیه نیز داده خارج از Grid را به یک Slot معتبر منتسب می‌کند.
 
 **نیازمندی**
-یک GridContract واحد شامل timezone، interval، phase، precision و policy نقاط خارج از Grid تعریف شود. Collector، Historical Preparation، Baseline Builder، Core و Dashboard باید از همان قرارداد پیروی کنند.
+یک GridContract واحد شامل timezone، interval، phase، precision و policy نقاط خارج از Grid تعریف شود. Collector، Historical Preparation، Baseline Builder، Core و Dashboard باید از همان قرارداد پیروی کنند. اصلاح Grid/Poll در Collector روی main اعمال شده؛ دوباره‌کاری نشود.
 
 ### P0-02 — زمان Poll با زمان نمونه اشتباه گرفته شده است
 
@@ -76,6 +78,7 @@ Creator می‌تواند min_samples مؤثر را تغییر دهد، اما C
 - READY با count ناکافی پذیرفته نشود.
 - کاهش آستانه فقط وقتی مجاز است که صریحاً در تنظیمات ساخت و Manifest منعکس شده باشد.
 - هیچ fallback پنهان به Global Constant وجود نداشته باشد.
+- مسیر adaptive min_samples در Creator باید حذف شود.
 
 ### P0-07 — انتشار چندفایلی Baseline مجموعه‌ای اتمیک نیست
 
@@ -105,13 +108,13 @@ SKIPPED به معنی NO_MATCH نیست. ERROR نیز نباید بی‌صدا �
 
 اطلاعات سری در collector.json، core.json، history config، panel_map و Query JSON تکرار می‌شود.
 
-**نیازمندی:** Canonical Series Registry با شناسه پایدار؛ تنظیمات اتصال/Query در Registry، Ruleها در Rule Config و mapping Baseline در یک مرجع واحد.
+**نیازمندی:** Canonical Series Registry با شناسه پایدار؛ مرجع canonical فهرست `series[]` در `config/collector.json` است. `config/core.json` فقط تنظیمات Rule و نگاشت Baseline را نگه دارد.
 
 ### P1-02 — Bus path دو بار تعریف شده است
 
 مسیر SQLite در Collector و Core جداگانه تنظیم می‌شود. اختلاف مسیر می‌تواند باعث شود Collector بنویسد و Core از DB دیگری بخواند.
 
-**نیازمندی:** یک مرجع مسیر؛ mismatch باید در وضعیت سرویس آشکار باشد و به اجرای ظاهراً سالم منجر نشود.
+**نیازمندی:** مسیر SQLite از `config/collector.json -> bus.sqlite_path` مرجع واحد باشد. هر mismatch باید startup را ناموفق/ناآماده کند.
 
 ### P1-03 — Historical Dashboard ساختار پوشه پنل را کامل دنبال نمی‌کند
 
@@ -123,7 +126,7 @@ Creator داده را در پوشه‌های per-panel می‌نویسد اما 
 
 برخی گزینه‌ها خوانده می‌شوند اما محاسبه با مقدار ثابت انجام می‌شود.
 
-**نیازمندی:** هر گزینه قابل تنظیم باید واقعاً اعمال شود؛ در غیر این صورت از Config و UI حذف شود. مقدار مؤثر در Manifest قابل مشاهده باشد.
+**نیازمندی:** هر گزینه قابل تنظیم باید واقعاً اعمال شود؛ در غیر این صورت از Config و UI حذف شود. مقدار مؤثر در Manifest قابل مشاهده باشد. آمار فقط فیلدهای مصرف‌شده در Rule پایه (حداقل count، median، status).
 
 ### P1-05 — Service binding مبتنی بر globals
 
@@ -141,7 +144,7 @@ Creator داده را در پوشه‌های per-panel می‌نویسد اما 
 
 Unique key فعلی `(series_id, timestamp_ms)` است و درج مجدد با مقدار متفاوت first-write-wins می‌شود.
 
-**نیازمندی:** سیاست منبع برای اصلاح نقطه مشخص شود؛ تا آن زمان conflict باید آشکار و قابل ردیابی باشد و مقدار قبلی بی‌صدا بازنویسی نشود.
+**نیازمندی:** اگر همان سری و timestamp دوباره با همان مقدار رسید، duplicate بی‌اثر است؛ اگر مقدار متفاوت رسید، conflict را با مقدار قبلی/جدید ثبت کن و بی‌صدا overwrite نکن. هویت منطقی نقطه: `(series_id, source_timestamp_ms)`.
 
 ### P1-08 — Queue و History نقش هم‌پوشان دارند
 
@@ -153,7 +156,11 @@ Bus هم صف و هم نگهداری نقطه‌های زنده را انجام 
 
 `scripts/run_core.bat` در وضعیت ممیزی‌شده `main.py` را اجرا می‌کند، در حالی که `main.py` ابزار Baseline Creator است.
 
-**نیازمندی:** launcher Core باید `run_core.py` را اجرا کند. سه سرویس اصلی فرمان روشن و مستقل داشته باشند.
+**نیازمندی:** launcher Core باید `run_core.py loop` را اجرا کند (بدون آرگومان، `run_core.py` فقط status است). سه سرویس اصلی فرمان روشن و مستقل داشته باشند:
+- Collector: `run_collector.py`
+- Core: `run_core.py loop`
+- Dashboard: `run_dashboard.py`
+- Baseline Creator: `main.py`
 
 ### P2-01 — اعتبارسنجی نام جدول SQLite دو قرارداد دارد
 
@@ -201,12 +208,20 @@ Grafana Historical
 **LIVE**
 - بر اساس نقطه جاری و در صورت نیاز نقطه قبلی همان سری؛
 - مستقل از Baseline؛
+- دو نوع شرط: `value_threshold` و `change_pct_from_previous`؛
 - دارای type، پارامتر، scope و enablement صریح.
 
 **BASELINE**
 - متکی به Baseline فعال و معتبر؛
 - مقایسه با weekday/slot متناظر در Asia/Tehran؛
-- فقط در صورت READY بودن Slot قابل ارزیابی.
+- فقط در صورت READY بودن Slot قابل ارزیابی؛
+- فقط از `median` همان slot استفاده می‌کند؛
+- فرمول مطابق منطق فعلی L1:
+  `deviation_pct = (actual_value - median) / abs(median) * 100`
+- مرزها **inclusive** برای حفظ رفتار فعلی:
+  - بالا: `deviation_pct >= high_pct`
+  - پایین: `deviation_pct <= low_pct`
+- اگر median صفر یا غیرعددی باشد → `SKIPPED` با reason (بدون epsilon).
 
 هر Rule شامل:
 - rule_id
@@ -217,7 +232,7 @@ Grafana Historical
 - scope
 - series_ids
 - parameters
-- config_version
+- config_version / rule_version
 
 ترتیب تقدم تنظیمات:
 1. System defaults
@@ -250,7 +265,7 @@ Effective Config باید قابل مشاهده باشد. لایه Legacy پنه
 - config_revision
 - evaluated_at_utc
 
-هویت منطقی Evaluation بر اساس point + rule + rule version است. Dashboard همین رکورد را نمایش می‌دهد و آن را بازتولید نمی‌کند.
+هویت منطقی Evaluation بر اساس `(point_id, rule_id, rule_version)` است. Dashboard همین رکورد را نمایش می‌دهد و آن را بازتولید نمی‌کند.
 
 ### ۴. قرارداد Baseline
 
@@ -297,6 +312,7 @@ Effective Config باید قابل مشاهده باشد. لایه Legacy پنه
 - grid/data-quality status
 - schema version
 
+هویت منطقی نقطه: `(series_id, source_timestamp_ms)`.  
 هیچ unit conversion یا normalization بدون شناخت واحد منبع مجاز نیست. timestamp خام با lag پنج‌دقیقه‌ای تغییر نمی‌کند. نقاط خارج از Grid نباید بی‌صدا Snap شوند.
 
 ### ۶. نیازمندی Dashboard
@@ -353,8 +369,9 @@ Effective Config باید قابل مشاهده باشد. لایه Legacy پنه
 - Poll در زمان دسترسی مورد انتظار انجام شود، نه بر اساس فاز نمونه.
 - Core تنها مرجع اجرای Rule باشد.
 - LIVE و BASELINE مستقل و قابل تنظیم باشند.
-- هر Evaluation دلیل و نسخه تنظیمات/ Baseline را ثبت کند.
+- هر Evaluation دلیل و نسخه تنظیمات/Baseline را ثبت کند.
 - Baseline یک نسخه فعال و Manifest معتبر داشته باشد.
 - Dashboard فقط داده و Evaluation واقعی Core را نمایش دهد.
 - داده خام، Queue و Baseline بدون مهاجرت و حفاظت حذف نشوند.
 - هیچ قابلیت خارج از Scope به هسته پایه بازنگردد.
+- فرمان Core برای اجرای پیوسته: `run_core.py loop`.
