@@ -47,6 +47,7 @@ Grafana History → Historical Collector → Raw History
 - این موارد از مسیر اصلی حذف شوند و وارد نشوند:  
   ML، Prediction، Feedback/TP-FP، ACK انسانی، Ticketing، Webhook، Replay، Regression/Shadow، Auto-tuning، Profile classification، Multi-window، consensus، confidence scoring و موتورهای مستقل Priority/Drift/Hard.
 - چند موتور تشخیص فعلی → یک Evaluator ساده با دو خانواده LIVE و BASELINE. منطق و آستانه‌های فعال فعلی بدون اجازه تغییر نکنند.
+- منظور از آستانه فعال، آستانه‌های تشخیص high/low در دو Rule نهایی است؛ مقادیر per-series آن‌ها باید بدون تغییر منتقل شوند. severity، critical_pct، hit-streak، cooldown و consensus موتور تشخیص نیستند و مطابق Scope حذف می‌شوند؛ این تغییر در semantics تشخیص high/low ایجاد نمی‌کند.
 - برای abstraction، framework، service layer یا فایل جدیدی که مشکل واقعی را حل نمی‌کند کد ساخته نشود.
 - کد و داده موجود صرفاً به دلیل نام یا قدیمی‌بودن حذف نشوند. حذف فقط پس از اثبات نبود وابستگی Runtime و حفاظت داده مجاز است.
 - CI و workflowها خارج از این کار هستند.
@@ -121,6 +122,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - آستانه‌ها از تنظیم سری در Collector خوانده شوند؛ برای تنظیم فعلی SHAD مقدار expected lag برابر ۳۰۰ ثانیه و retry tolerance برابر ۶۰ ثانیه است. stale warning/error از slackهای تنظیم‌شده همان سری به دست می‌آیند؛ عدد مستقل در Core یا Dashboard نساز.
 - `duplicate/no_new_sample` نتیجه یک چرخه Poll است، نه وضعیت نهایی سلامت. تا قبل از deadline انتشار بعدی، duplicate به‌تنهایی stale نیست.
 - `transport_failure` خطای درخواست است و از stale بودن داده جدا ثبت می‌شود؛ ممکن است هر دو هم‌زمان برقرار باشند.
+- Freshness نهایی هر سری: تا `expected_lag_seconds + stale_slack_seconds` وضعیت fresh؛ پس از آن stale-warning؛ پس از `expected_lag_seconds + stale_error_slack_seconds` stale-error. مقادیر slack از config سری می‌آیند. برای SHAD فعلی expected=300s، warning slack=120s و error slack=300s؛ در نتیجه مرزها 420s و 600s هستند.
 
 حداقل وضعیت‌های لازم:
 - `new/fresh`: نمونه جدید و در محدوده lag مورد انتظار.
@@ -530,6 +532,7 @@ CSV منبع تصمیم Core نیست؛ فقط export/report در صورت نی�
 - رفتار فعال SPIKE/FLAT/MISSING را از config و UI ثبت کن.
 - رفتار فعال SPIKE/FLAT/MISSING را از config و UI ثبت کن. نگاشت قطعی: `point_change` به Rule LIVE `change_pct_from_previous`؛ `missing_data` به System Status/Freshness (نه Rule anomaly) با آستانه‌های missed-slot فعلی صرفاً برای نمایش سلامت؛ `flatline` در Config فعلی disabled است و باید disabled بماند، نه اینکه به‌عنوان Rule جدید فعال شود.
 - point-change → LIVE با همان فرمول/پارامتر موجود.
+- برای `missing_data`: حفظ تنظیم فعلی per-series در System Status، نه تولید anomaly Evaluation؛ وضعیت DEGRADED پس از `warn_after_missed_slots` و UNAVAILABLE پس از `critical_after_missed_slots`، و برای سری never-seen از ۶۰۰/۹۰۰ ثانیه فعلی استفاده شود. با رسیدن نقطه معتبر جدید وضعیت به حالت عادی برگردد. این وضعیت باید از transport failure و source stale قابل تفکیک باشد.
 - flatline/missing → LIVE یا System Status/Freshness.
 - تا ثبت معادل، حذف/خاموش کردن ممنوع.
 - ACK در این سند فقط فنی صف است؛ ACK انسانی خارج از Scope.
@@ -545,6 +548,8 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 #### D1.1 — نمایش Live Data واقعی
 
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+فایل‌های اصلی: `web-dashboard/src/App.tsx`, `web-dashboard/src/ShadRubikaDashboard.tsx`, `web-dashboard/src/CollectorStatusPage.tsx`, `web-dashboard/dashboard_api/shad_rubika.py`, `web-dashboard/src/api/client.ts`.
+
 
 نمایش: value خام، زمان نمونه، زمان دریافت، source lag، freshness، آخرین چرخه Collector.
 
@@ -554,6 +559,10 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 - حذف `_live_detection` و هر محاسبه anomaly مستقل.
 - Alert تخمینی کنار Evaluation واقعی نیاید.
+- Alert تخمینی کنار Evaluation واقعی نیاید.
+- `ShadRubikaDashboard.tsx` فقط Live points و Evaluationهای ذخیره‌شده Core را مصرف کند؛ `_live_detection`، بازسازی L1/L2/L3، توافق detectorها، severity/alert محلی، و baseline CSV lookup حذف شوند.
+- نمودار اصلی فقط مقدار واقعی و median Baseline همان slot را نمایش دهد؛ P10/P90، weekday-twin scoring و هر envelope/decision مستقل از Evaluation در مسیر تصمیم محصول پایه نیست.
+- تمام داده‌های نمایش‌داده‌شده باید از یک API/Store معتبر و exact `series_id` بیایند؛ `/api/points` و endpoint اختصاصی نباید دو منبع متناقض برای یک نقطه بسازند.
 
 ---
 
@@ -568,6 +577,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
 
 - از API/Creator موجود؛ Dashboard محاسبه‌گر جدا نشود.
+- از API/Creator موجود؛ Dashboard محاسبه‌گر جدا نشود. فقط پارامترهای مجاز ساخت (series، بازه، min_samples مصوب و Manual/Automatic) به Creator موجود ارسال شوند؛ اجرای Baseline باید job/result قابل مشاهده داشته باشد و UI خودش داده را پردازش نکند.
 - CSV فقط export؛ منبع تصمیم نباشد.
 
 ---
@@ -578,6 +588,8 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 - فهرست LIVE/BASELINE، enablement، scope، parameters، Effective Config.
 - فهرست LIVE/BASELINE، enablement، scope، parameters، Effective Config. نوشتن Config باید validate شود و با write-temp + atomic replace انجام شود؛ هر update باید config revision/hash قبلی را شرط کند تا دو ذخیره هم‌زمان تغییر یکدیگر را بی‌صدا overwrite نکنند. فقط Rule config قابل ویرایش باشد، نه کل config عملیاتی Collector/Core.
+- فهرست LIVE/BASELINE، enablement، scope، parameters، Effective Config. نوشتن Config باید validate شود و با write-temp + atomic replace انجام شود؛ هر update باید config revision/hash قبلی را شرط کند تا دو ذخیره هم‌زمان تغییر یکدیگر را بی‌صدا overwrite نکنند. فقط Rule config قابل ویرایش باشد، نه کل config عملیاتی Collector/Core.
+- فایل `web-dashboard/src/CoreConfigPage.tsx` از ویرایشگر تمام موتورهای قدیمی به تنظیم Ruleهای `value_threshold`, `change_pct_from_previous`, `baseline_median_deviation` محدود شود؛ تب‌های feedback، notify/webhook، profiles، hard/drift/multi-window و policyهای حذف‌شده از مسیر اصلی UI خارج شوند.
 - تغییر فقط از API/Core معتبر.
 
 ---
@@ -588,6 +600,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 - MATCH/NO_MATCH/SKIPPED/ERROR، actual، previous/baseline ref، threshold، reason، نسخه Rule/Baseline.
 - فقط از Store واقعی Core.
+- فقط از Store واقعی Core. API و TypeScript interfaceهای `App.tsx`/`ShadRubikaDashboard.tsx` باید دقیقاً با schema Evaluation یکسان باشند؛ `label/severity/agree` قدیمی جایگزین چهار وضعیت نهایی نشود.
 
 ---
 
@@ -597,6 +610,8 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 وضعیت Collector، Core، Bus/backlog، Baseline Store/نسخه فعال، SQLite، Dashboard API.
 وضعیت Collector، Core، Bus/backlog، Baseline Store/نسخه فعال، SQLite، Dashboard API. سلامت هر سری شامل آخرین source timestamp، آخرین collected time، lag، زمان مورد انتظار نمونه بعدی و freshness status باشد؛ سلامت سرویس با anomaly ترافیک یکی نشود.
+وضعیت Collector، Core، Bus/backlog، Baseline Store/نسخه فعال، SQLite، Dashboard API. سلامت هر سری شامل آخرین source timestamp، آخرین collected time، lag، زمان مورد انتظار نمونه بعدی و freshness status باشد؛ سلامت سرویس با anomaly ترافیک یکی نشود.
+- `CollectorStatusPage.tsx` فقط heartbeat، دسترسی Store، backlog و freshness را نشان دهد؛ بازنمایی Core alert/severity/ops-actions قدیمی به‌عنوان سلامت سرویس حذف شود.
 
 #### D5.2 — پاک‌سازی UI/API خارج از Scope در Dashboard
 
@@ -606,6 +621,9 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 - حذف تبدیل مقدار نامعتبر به صفر.
 - خارج کردن Feedback/TP-FP، ACK انسانی، Webhook، Ticket، Replay و پنل تکراری از مسیر اصلی.
 - `globals().update` فقط اگر مانع مستقیم است با کوچک‌ترین اصلاح.
+- `globals().update` فقط اگر مانع مستقیم است با کوچک‌ترین اصلاح.
+- در `App.tsx` فقط مسیرهای Dashboard لازم برای Live Data، Baseline، Rule، Evaluation و System Status باقی بمانند؛ صفحات/کامپوننت‌های legacy مربوط به alert history، feedback، replay، regression، shadow، notification و engineهای حذف‌شده از navigation و مسیر اصلی خارج شوند.
+- API پاسخ missing series را empty/unavailable بدهد؛ هرگز به LIKE، table_latest، سری دیگر یا مقدار صفر fallback نکند.
 
 **پایان PHASE D:** Dashboard فقط داده و Evaluation واقعی را نشان می‌دهد.
 
@@ -701,6 +719,10 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 - [ ] Evaluation با وضعیت و دلیل مشخص و کلید idempotent ذخیره شود.
 - [ ] ACK فنی صف بعد از ذخیره durable نتیجه لازم انجام شود؛ ACK انسانی وجود نداشته باشد.
 - [ ] Dashboard هیچ Detection یا Baseline decision مستقلی اجرا نکند.
+- [ ] Dashboard هیچ Detection یا Baseline decision مستقلی اجرا نکند؛ `ShadRubikaDashboard.tsx` فقط Evaluation ذخیره‌شده Core را نشان دهد.
+- [ ] هر Evaluation با کلید مرکب `(series_id, source_timestamp_ms, rule_id, rule_version)` یکتا باشد و به ID داخلی جدول Bus وابسته نباشد.
+- [ ] Median Baseline دقیق و بدون گردکردن محاسبه شود؛ interpolated و timestamp/value conflict وارد آمار نشوند.
+- [ ] SHAD و RUBIKA در ترافیک فقط یک سری `SHAD_RUBIKA_TRAFFIC` باشند؛ Sessions و سایر سری‌ها با آن مخلوط نشوند.
 - [ ] Dashboard فقط Evaluation واقعی Core را نمایش دهد.
 - [ ] Dashboard مدیریت Baseline و Rule را از API رسمی انجام دهد.
 - [ ] سلامت سرویس از anomaly ترافیک تفکیک شده باشد.
