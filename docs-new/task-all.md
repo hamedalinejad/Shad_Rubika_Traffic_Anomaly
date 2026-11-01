@@ -56,7 +56,7 @@ Grafana History → Historical Collector → Raw History → Preparation → Bas
 | D-1 | در نسخه فعلی مخزن `tests/` شامل ۲۱ فایل Python، `history_collector/tests/` شامل یک فایل تست + `__init__.py` و `.github/workflows/` شامل دو workflow است. بخشی از تست‌ها رفتارهای داخل Scope مانند Grid/Freshness، دریافت تاریخچه و کنترل‌های امنیتی موجود را پوشش می‌دهند؛ بخشی دیگر فقط به detectorها/Alert/Feedback قدیمی وابسته‌اند. | هیچ تستی اجرا، بازنویسی یا توسعه داده نمی‌شود. در E2.1.3 تک‌تک فایل‌ها بر اساس هدف و import طبقه‌بندی می‌شوند: تست‌های کاملاً مربوط به هفت هدف حفظ؛ تست‌های صرفاً مربوط به قابلیت حذف‌شده حذف؛ فایل مختلط فقط وقتی حذف شود که وابستگی‌های حذف‌شده مانع استفاده از کل فایل شود و بخش قابل‌استفاده مستقلی نداشته باشد. دو workflow فعلی صرفاً CI هستند و در E2.3.9 حذف می‌شوند. |
 | D-2 | `launch_all.bat`، `run_tt_monitor.bat`، `run_tt_monitor.ps1` یک پروژه بیرونی (`e:\SDM_TT_Monitor`) را اجرا می‌کنند که جزو این محصول نیست. | در E1.3 از این مخزن حذف می‌شوند، مگر مالک صراحتاً بخواهد بماند. |
 | D-3 | ۱۲ سری غیرفعال WAF در Registry. | به‌عنوان داده Registry می‌مانند (`enabled=false`)؛ فقط query فایل‌های بدون ارجاع حذف می‌شوند. |
-| D-4 | `Other-Data/` شامل exportهای Grafana و `Fetch-Full.py` است؛ نبود import به‌تنهایی ثابت نمی‌کند فایل‌ها بی‌ارزش‌اند، چون ممکن است export تاریخیِ هنوز واردنشده داشته باشد. | ابتدا فایل‌ها را از نظر نوع، بازه زمانی، سری و hash با `data/raw/` تطبیق بده. اگر داده خام یکتا دارد، ابتدا بدون تغییر به مسیر canonical تاریخچه منتقل و تطبیق کامل آن را ثبت کن؛ فقط پس از تأیید انتقال یا اثبات duplicate بودن، فایل قدیمی حذف شود. اسکریپت فقط در نبود caller و نبود نقش عملیاتی حذف شود. |
+| D-4 | `Other-Data/` در نسخه فعلی فقط `Fetch-Full.py` (استخراج‌کننده مستقل و قدیمی Selenium/Grafana)، سه dashboard JSON و `datasources.json` دارد؛ فایل خام نقطه‌ای CSV/Parquet/SQLite در آن نیست. | چون این extractor/exports در هیچ مسیر Runtime یا query config ارجاع ندارند و Historical Collector فعلی وظیفه دریافت تاریخچه را دارد، پس از تأیید inventory در E2.1.2 کل پوشه در E2.3.8 حذف شود؛ کد یا dashboard export قدیمی به‌عنوان قابلیت موازی نگه‌داری نشود. اگر در inventory نهایی فایل خام نقطه‌ای جدیدی پیدا شد، آن فایل استثناست و قبل از حذف باید به `data/raw/` منتقل و checksum کامل آن تطبیق شود. |
 
 ---
 ## ۳. قرارداد قطعی زمان و داده
@@ -517,15 +517,16 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### C3.3.2 — انتقال missing_data به System Status با حفظ lag فعلی `TODO`
 - پیش‌نیاز: C3.3.1, A2.4
-- فایل هدف: `core/ops_monitor.py`, `core/health.py`, `core/worker.py`, `config/core.json` (`system_status`)
+- فایل هدف: `core/ops_monitor.py`, `core/health.py`, `core/worker.py`, `core/catalog.py`, `config/core.json` (`system_status`), `config/collector.json` (خواندن schedule سری)
 - اقدام:
   - `missing_data` از anomaly/Alert خارج و فقط به health state سری منتقل شود: `HEALTHY`, `DEGRADED`, `UNAVAILABLE`. با دریافت point معتبر جدید به `HEALTHY` برگردد؛ transport failure و Collector stale جدا بمانند.
-  - تنظیمات مؤثر فعلی را بدون تغییر معنایی به `core.json -> system_status` منتقل کن؛ فایل جدید نساز و Registry موازی ایجاد نکن. برای ۲۸ سری فعال فعلی: `expected_lag_seconds=360`, `lag_slack_seconds=120`, `warn_after_missed_slots=2`, `critical_after_missed_slots=3`. `never_seen_warn_after_seconds=600`, `never_seen_critical_after_seconds=900` از پیش‌فرض فعلی حفظ شوند. Default فعلی global برای سری بدون override نیز حفظ شود: warn=2، critical=2، lag_slack=120؛ expected lag از همان Registry سری می‌آید.
+  - تنظیمات مؤثر فعلی را بدون تغییر معنایی به `core.json -> system_status` منتقل کن؛ فایل جدید نساز و Registry موازی ایجاد نکن. برای ۲۸ سری فعال فعلی: `expected_lag_seconds=360`, `lag_slack_seconds=120`, `warn_after_missed_slots=2`, `critical_after_missed_slots=3`. `never_seen_warn_after_seconds=600`, `never_seen_critical_after_seconds=900` از default فعلی حفظ شوند. Default فعلی global برای سری بدون override نیز حفظ شود: warn=2، critical=2، lag_slack=120؛ expected lag از `series[].schedule` در همان Registry خوانده شود.
   - فرمول فعلی حفظ شود: `effective_age=max(0, raw_age-(expected_lag+lag_slack))` و `missed_slots=floor(effective_age/interval_seconds)`. وضعیت DEGRADED از warn و UNAVAILABLE از critical شروع شود؛ مقادیر per-series بر default اولویت دارند.
+  - تمام `expected_lag_seconds`های قدیمی از `ops_monitor`/Catalog به منطق جدید نشت نکنند؛ `core.health` با `series_id` از `system_status.series_overrides` مقدار بگیرد و در نبود override فقط از Registry schedule استفاده کند.
   - این منطق با Collector freshness یکی نیست: Collector از expected lag=300 و stale slackهای 120/300 (مرزهای 420/600) استفاده می‌کند؛ هیچ‌کدام را جایگزین دیگری نکن.
   - هیچ Alert open/resolve، severity، cooldown یا Evaluation برای missing_data نساز.
 - معیار پایان: همه ۲۸ سری با مقادیر مؤثر فعلی خود رفتار health دارند؛ سری جدید بدون override از schedule همان Registry و defaultهای موجود استفاده می‌کند؛ Collector freshness و Core missing-data دو سیگنال جدا و قابل توضیح‌اند.
-- اعتبارسنجی: `python -m py_compile core/health.py core/worker.py` و مقایسه کامل effective config قبل/بعد برای تمام سری‌های فعال.
+- اعتبارسنجی: `python -m py_compile core/health.py core/worker.py core/catalog.py` و مقایسه کامل effective config قبل/بعد برای تمام سری‌های فعال.
 
 #### C3.3.3 — حذف callerهای ops_monitor و flatline `TODO`
 - پیش‌نیاز: C3.3.1, C3.3.2
@@ -761,9 +762,9 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 #### E2.1.2 — inventory route، UI، config و فایل‌های بی‌ارجاع `TODO` (read-only)
 - پیش‌نیاز: E2.1.1
 - فایل هدف: `web-dashboard/`, `config/`, `Other-Data/`, `docs/`, ریشه
-- اقدام: برای هر مورد مسیر، نوع، اندازه، caller/reference و وضعیت keep/delete ثبت کن. کلیدهای Config خارج Scope از `core.json`، `config/detection.json` و `series.*.detectors` بررسی شوند. سه query candidate فعلی `shad_traffic_in_query.json`, `shad_traffic_out_query.json`, `shad_traffic_query_nomacro.json` باید با تمام `query_file`های Registry و ارجاع‌های کد تطبیق داده شوند؛ صرفاً از روی نام حذف نشوند. دارایی‌های template `hero.png/react.svg/vite.svg`، فایل‌های tracked تولیدی `src/__pycache__/*.pyc` و `logs/app.log`، تمام محتوای `Other-Data/` و اسناد legacy نیز inventory شوند. برای `Other-Data/` نوع داده، بازه زمانی، سری و hash را با `data/raw/` مقایسه کن تا raw history یکتا از بین نرود.
+- اقدام: برای هر مورد مسیر، نوع، اندازه، caller/reference و وضعیت keep/delete ثبت کن. کلیدهای Config خارج Scope از `core.json`, `config/detection.json` و `series.*.detectors` بررسی شوند. سه query candidate `shad_traffic_in_query.json`, `shad_traffic_out_query.json`, `shad_traffic_query_nomacro.json` با تمام `query_file`های Registry و ارجاع‌های کد تطبیق داده شوند؛ صرفاً از روی نام حذف نشوند. دارایی‌های template `hero.png/react.svg/vite.svg`، فایل‌های tracked تولیدی `src/__pycache__/*.pyc` و `logs/app.log` و کل محتوای `Other-Data/` inventory شوند. محتوای فعلی `Other-Data/` شامل یک extractor قدیمی Selenium و چهار JSON dashboard/datasource است، نه raw point history؛ هر تغییر در inventory نهایی باید جداگانه بررسی شود.
 - معیار پایان: برای هر فایل/کلید دلیل دقیق «مصرف‌کننده»، «داده یکتا»، «قابل‌بازتولید/بی‌ارجاع» و تصمیم keep/delete ثبت شده؛ هنوز چیزی حذف نشده است.
-- اعتبارسنجی: `git ls-files`، `git grep` و مقایسه read-only فهرست و hash داده‌ها.
+- اعتبارسنجی: `git ls-files`، `git grep` و تطبیق query_fileهای Registry.
 
 #### E2.1.3 — inventory تست‌های موجود و CI (read-only) `TODO`
 - پیش‌نیاز: E2.1.1, E2.1.2
@@ -836,11 +837,11 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - فایل هدف: `src/__pycache__/*.pyc`, `logs/app.log`, queryهای بی‌ارجاع `config/queries/shad_traffic_{in,out}_query.json` و `shad_traffic_query_nomacro.json`, `Other-Data/`, markerهای خالی data
 - اقدام:
   - سرویس‌های نویسنده log متوقف شوند؛ فایل‌های tracked ولی قابل‌بازتولید `.pyc` و `logs/app.log` با `git rm` حذف شوند تا هم از Git و هم از working tree خارج شوند؛ `.gitignore` جلوی track مجدد را بگیرد.
-  - query candidate فقط اگر در کل Registry (شامل enabled=false)، کد، CLI و اسناد عملیاتی هیچ ارجاعی ندارد حذف شود.
-  - `Other-Data/` فقط پس از تطبیق E2.1.2 حذف شود: داده خام یکتا باید ابتدا به مسیر canonical منتقل، از نظر تعداد/کلید/timestamp/value/hash تطبیق و سپس فایل منبع حذف شود؛ اگر duplicate یا بدون داده/مصرف‌کننده است، حذف فیزیکی شود.
+  - سه query candidate فقط پس از تطبیق کامل با تمام ۴۰ ورودی Registry (از جمله ۱۲ disabled)، کد، CLI و اسناد عملیاتی حذف شوند؛ در Registry فعلی این سه فایل query_file مرجع ندارند و در کد هم caller شناخته‌شده‌ای ندارند.
+  - `Other-Data/` پس از E2.1.2 حذف فیزیکی شود: محتوای فعلی آن extractor قدیمی و exportهای dashboard/datasource است، نه raw point history؛ مسیر Runtime یا query config به آن وابسته نیست.
   - `.gitkeep` فقط برای دایرکتوری خالی‌ای بماند که runtime خودش آن را نمی‌سازد و برای ساختار Git لازم است؛ markerهای اضافی حذف شوند.
-- معیار پایان: هیچ pyc/log tracked باقی نمانده؛ query/Other-Data فقط با دلیل اثبات‌شده حذف شده‌اند؛ داده خام یکتا از بین نرفته است.
-- اعتبارسنجی: `git ls-files | grep -E "__pycache__|\.pyc$|\.log$"` خروجی ندارد؛ گزارش hash انتقال داده در نتیجه ثبت شود.
+- معیار پایان: هیچ pyc/log tracked باقی نمانده؛ سه query بی‌ارجاع و `Other-Data/` از مخزن حذف شده‌اند؛ داده خام نقطه‌ای حذف نشده است.
+- اعتبارسنجی: `git ls-files | grep -E "__pycache__|\.pyc$|\.log$"` خروجی ندارد؛ `git grep -n "Other-Data"` فقط inventory/تاریخچه commit را برمی‌گرداند.
 
 #### E2.3.9 — حذف workflowهای CI خارج از Scope `TODO`
 - پیش‌نیاز: E2.3.8
