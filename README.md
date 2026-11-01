@@ -1,6 +1,8 @@
-# SHAD + RUBIKA — Traffic Anomaly
+# Intelligent Monitoring Platform
 
-سامانه محلی NOC برای دریافت داده واقعی Grafana، نگهداری تاریخچه خام، ساخت Baseline معتبر، اجرای Rule در Core و نمایش Evaluation در Dashboard.
+پلتفرم پایش هوشمند و خودکار داده‌های عملیاتی Grafana
+
+سامانه‌ای برای دریافت داده واقعی Grafana، نگهداری تاریخچه خام، ساخت Baseline معتبر، اجرای Rule در Core و نمایش Evaluation در Dashboard؛ با ۲۸ سری هدف فعلی و معماری آماده افزودن بیش از ۱۰۰ سری.
 
 > **مرجع قطعی هدف و پیاده‌سازی:** پوشه [`docs-new/`](docs-new/README.md). فایل‌های `docs/` اسناد تاریخی‌اند و در صورت اختلاف، مرجع اجرا نیستند.
 
@@ -21,6 +23,8 @@
 - Ruleهای BASELINE بر اساس median همان weekday/slot و نسخه فعال.
 - ثبت Evaluation واحد در Core با وضعیت‌های `MATCH`, `NO_MATCH`, `SKIPPED`, `ERROR`.
 - Dashboard فقط داده، Baseline، Rule، Evaluation و سلامت سرویس را نشان می‌دهد؛ Detection مستقل ندارد.
+
+**دامنه و توسعه‌پذیری:** ۲۸ سری، دامنه هدف فعلی‌اند؛ افزودن بیش از ۱۰۰ سری در آینده باید فقط از طریق Registry واحد و بدون hardcode تعداد/نام سری انجام شود.
 
 **هویت سری‌ها:** ترافیک Shad و Rubika یک جریان واحد با شناسه `SHAD_RUBIKA_TRAFFIC` است. `SHAD_RUBIKA_SESSIONS` شاخص مستقلی است و با ترافیک ادغام نمی‌شود. مرجع سری‌های فعال، `config/collector.json -> series[]` است؛ هر سری فعال Baseline و هویت مستقل خود را دارد.
 
@@ -84,7 +88,7 @@ npm run build
 
 | فایل | مسئولیت در معماری هدف |
 |---|---|
-| `config/collector.json` | Registry سری‌ها، endpoint/query، Grid، Poll، Bus و freshness |
+| `config/collector.json` | Registry واحد و توسعه‌پذیر سری‌ها، endpoint/query، Grid، Poll، Bus و freshness |
 | `config/core.json` | Ruleهای نهایی و نگاشت Baseline؛ نه Registry مستقل سری‌ها |
 | `history_collector/config.json` | تنظیمات اختصاصی دریافت تاریخچه؛ فهرست سری‌ها باید از Registry Collector مشتق شود |
 | `config/baseline.json` | حداقل نمونه، قرارداد آماری و تنظیم Manual Baseline |
