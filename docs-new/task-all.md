@@ -1038,7 +1038,7 @@ actual_launchers=$(git ls-files | grep -E '\.(bat|cmd|ps1)$' | LC_ALL=C sort)
 diff -u <(printf '%s\n' "$expected_launchers") <(printf '%s\n' "$actual_launchers")
 
 # allowlist دقیق Markdown
-expected_md=$(printf '%s\n' README.md docs-new/PURPOSE.md docs-new/README.md docs-new/task-all.md web-dashboard/README.md web-dashboard/public/fonts/README.md | LC_ALL=C sort)
+expected_md=$(printf '%s\n' README.md docs-new/PURPOSE.md docs-new/README.md docs-new/task-all.md docs-new/A1.1-RESULT.md web-dashboard/README.md web-dashboard/public/fonts/README.md | LC_ALL=C sort)
 actual_md=$(git ls-files '*.md' | LC_ALL=C sort)
 diff -u <(printf '%s\n' "$expected_md") <(printf '%s\n' "$actual_md")
 
