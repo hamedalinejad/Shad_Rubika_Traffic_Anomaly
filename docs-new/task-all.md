@@ -511,6 +511,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 **Status:** `TODO` | `DONE` | `REVIEW`
 
 - سه Rule پایه با شناسه ثابت: `live.value_threshold`، `live.change_pct_from_previous` و `baseline.median_deviation`. برای هر Rule، `rule_id`, `name`, `family`, `type`, `enabled`, `series_ids`, `parameters`, `rule_version` ثبت شود.
+- ساختار پارامتر: `parameters.default` برای مقدار عمومی و `parameters.by_series[series_id]` برای override سری؛ merge به‌صورت field-by-field و مقدار سری بر default اولویت دارد. `series_ids` فقط از Registry فعال می‌آید؛ wildcard یا سری ناشناخته ممنوع.
 - تغییر semantics/parameters → افزایش `rule_version`؛ صرفاً تغییر timestamp یا داده، نسخه Rule را عوض نمی‌کند.
 
 ---
@@ -585,14 +586,14 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 فایل‌های Backend: `web-dashboard/server.py`, `web-dashboard/dashboard_api/core.py`, `web-dashboard/dashboard_api/core_services.py`, `web-dashboard/dashboard_api/collector.py`, `web-dashboard/dashboard_api/monitor.py`.
 
 قرارداد routeها:
-- `GET /api/points?series_id=...&limit=...`: فقط نقاط خام Bus برای exact `series_id`؛ بدون Baseline یا Detection محلی.
+- `GET /api/points?series_id=...&limit=...`: فقط نقاط خام Bus برای exact `series_id`؛ بدون Baseline یا Detection محلی. صفحه Live باید همه سری‌های enabled را قابل انتخاب کند و هر درخواست فقط یک `series_id` دقیق را بخواند.
 - `GET /api/core/evaluations?series_id=...&from_ms=...&to_ms=...&rule_id=...&result=...&limit=...&cursor=...`: فقط Evaluationهای durable از Core Store؛ فیلتر و pagination واقعی؛ پاسخ `{items, next_cursor}`.
 - `GET /api/core/baselines?series_id=...`: Manifest و active pointer معتبر هر سری؛ هر آیتم حداقل `{series_id, baseline_id, status, window_start, window_end, min_samples_ready, ready_slots, insufficient_slots, artifact_sha256}`.
 - `POST /api/core/baselines/build`: ساخت از Builder مشترک؛ Manual body برابر `{mode:"manual", series_id, start_date, end_date}` و از فایل‌های خام موجود (با اجرای همان HistoricalDataPreparer)؛ Automatic body برابر `{mode:"automatic"}` برای تمام سری‌های enabled با پنجره تنظیم‌شده ۱۲۰روزه و دریافت تاریخی فعلی. تاریخ‌ها ISO `YYYY-MM-DD` باشند. درخواست هم‌زمان ساخت برای یک سری رد شود؛ پاسخ `{ok, mode, results[], errors[]}`.
 - `POST /api/core/baselines/activate`: body برابر `{series_id, baseline_id}`؛ فعال‌سازی/rollback نسخه موجود فقط پس از اعتبارسنجی تطبیق series، Manifest و checksum.
-- `GET /api/core/config`: پاسخ `{rules[], config_revision}`. `POST /api/core/config`: body برابر `{expected_revision, rules[]}`؛ فقط Ruleهای نهایی ذخیره شوند و در تعارض revision پاسخ 409 برگردد.
+- `GET /api/core/config`: پاسخ `{rules[], config_revision}`؛ هر Rule با `rule_id/family/type/enabled/series_ids/parameters.default/parameters.by_series/rule_version`. `POST /api/core/config`: body برابر `{expected_revision, rules[]}`؛ فقط Ruleهای نهایی ذخیره شوند و در تعارض revision پاسخ 409 برگردد.
 - `GET /api/core/monitor-status`: فقط سلامت سرویس/سری و freshness؛ نه Alert history یا severity.
-- `/api/core/detections`, `/api/core/alerts`, `/api/core/alert-history`, feedback، notify، maintenance و endpointهای engine قدیمی پس از انتقال UI از مسیر فعال حذف شوند.
+- `/api/core/detections`, `/api/core/alerts`, `/api/core/alert-history`, `/api/shad-rubika/dashboard`, feedback، notify، maintenance و endpointهای engine قدیمی پس از انتقال UI از مسیر فعال حذف شوند.
 - routeها در allowlist و dispatch هر دو سمت `web-dashboard/server.py` و `dashboard_api/core.py` یکسان ثبت شوند.
 - Baseline build در request handler موجود به‌صورت synchronous از Builder مشترک اجرا و نتیجه کامل همان درخواست برگردانده شود؛ Job Queue، worker یا سرویس پس‌زمینه جدید نساز. Manual بدون فایل خام/بازه معتبر باید با خطای روشن برگردد. Automatic هر سری را مستقل پردازش کند؛ شکست یک سری باید نسخه فعال همان سری را دست‌نخورده نگه دارد، بقیه سری‌های سالم را متوقف نکند و در پاسخ نهایی به‌صورت partial failure گزارش شود.
 
@@ -692,11 +693,11 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 **Status:** `TODO` | `DONE` | `REVIEW`
 
-فایل‌ها: `web-dashboard/server.py`, `web-dashboard/dashboard_api/core.py`, `web-dashboard/dashboard_api/collector.py`, `web-dashboard/dashboard_api/core_services.py`.
+فایل‌ها: `web-dashboard/server.py`, `web-dashboard/dashboard_api/core.py`, `web-dashboard/dashboard_api/collector.py`, `web-dashboard/dashboard_api/core_services.py`, `web-dashboard/dashboard_api/shad_rubika.py`, `web-dashboard/dashboard_api/historical.py`.
 
 - fallback LIKE/table_latest/سری دیگر حذف؛ فقط exact `series_id`.
 - تبدیل مقدار نامعتبر به صفر ممنوع؛ missing series باید empty/unavailable برگردد.
-- routeهای detections/alerts/alert-history/feedback/notify/maintenance و APIهای engine قدیمی پس از انتقال UI از مسیر فعال خارج شوند.
+- routeهای detections/alerts/alert-history/`/api/shad-rubika/dashboard`/feedback/notify/maintenance و APIهای engine قدیمی پس از انتقال UI از مسیر فعال خارج شوند؛ Live raw فقط از `/api/points` و Evaluation فقط از `/api/core/evaluations` خوانده شود.
 
 #### D5.2.5 — تثبیت System Status بدون Alert Engine
 
