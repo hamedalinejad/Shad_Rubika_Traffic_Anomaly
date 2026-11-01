@@ -6,7 +6,7 @@
 
 | فاز | سند | وضعیت |
 |---|---|---|
-| Phase 0 — ممیزی وضعیت موجود و تثبیت قراردادها | [PHASE_0_CURRENT_STATE_AUDIT.md](PHASE_0_CURRENT_STATE_AUDIT.md) | <badge color="success">تکمیل</badge> |
+| Phase 0 — ممیزی وضعیت موجود و تثبیت قراردادها | [PHASE_0_CURRENT_STATE_AUDIT.md](PHASE_0_CURRENT_STATE_AUDIT.md) | ✅ تکمیل |
 | Phase 1 — پاک‌سازی Scope و ساده‌سازی | [PHASE_1_SCOPE_CLEANUP.md](PHASE_1_SCOPE_CLEANUP.md) | سند دامنه و تصمیم‌ها؛ اجرای Runtime جداگانه |
 | Sign-off Phase 0 — شروط شروع Phase 1 | [PHASE_0_SIGN_OFF.md](PHASE_0_SIGN_OFF.md) | تأیید مالک و اثبات‌های باز |
 | Phase 2 — باگ‌ها و نیازمندی‌های نهایی | [PHASE_2_BUGS_AND_FINAL_REQUIREMENTS.md](PHASE_2_BUGS_AND_FINAL_REQUIREMENTS.md) | مرجع نیازمندی پیاده‌سازی |
@@ -21,7 +21,7 @@
 - زمان نمونه، زمان دریافت و source lag سه مفهوم مستقل‌اند.
 - زمان Poll باید بر اساس زمان دسترسی نمونه (حدود مرز دقیقه زوج + تأخیر کوتاه) تنظیم شود، نه فاز دقیقه فرد نمونه.
 
-کد فعلی در Collector و تنظیمات هنوز فرض قدیمی `:01:10` و `phase_sec=70` دارد. این مغایرت P0 و اولین اصلاح فنی در اولویت اجرای بعدی است.
+این قرارداد در Collector اعمال شده است (commit `70a4754`: `phase_sec=60`، حذف snap، Poll روی مرز دقیقه زوج). سایر بخش‌های کد (Core، Historical، Dashboard) هنوز باید با همین Grid همسان شوند (TASK-1.4).
 
 ## اسناد تکمیلی Phase 0
 
@@ -32,7 +32,20 @@
 - [نقشه تنظیمات و پایگاه‌داده](PHASE_0_CONFIG_AND_DATABASE_MAP.md)
 - [بازبینی عمیق فنی](PHASE_0_DEEP_TECHNICAL_REVIEW.md)
 - [یافته‌ها و شکاف‌ها](PHASE_0_FINDINGS_AND_GAPS.md)
-- [پوشش موجود و وضعیت CI](PHASE_0_TEST_COVERAGE_AND_CI.md)
+- [پوشش موجود و وضعیت CI](PHASE_0_TEST_COVERAGE_AND_CI.md) — *مرجع تاریخی؛ تست و CI خارج از هدف این بازطراحی است*
+- [برنامه اجرایی با اولویت‌بندی (task-all)](task-all.md)
+
+## هدف فقط این هفت مورد است
+
+1. دریافت زنده از Grafana.
+2. نگهداری تاریخچه خام.
+3. ساخت Baseline دستی و خودکار.
+4. Rule از نوع LIVE.
+5. Rule از نوع BASELINE.
+6. Evaluation قابل توضیح در Core.
+7. Dashboard برای نمایش و مدیریت، بدون تشخیص مستقل.
+
+هر کاری که مستقیماً یکی از این‌ها (یا اجرای درست سه سرویس) را ممکن نمی‌کند، خارج از هدف است.
 
 ## محدوده محصول هدف
 
@@ -48,8 +61,8 @@ ML/Prediction، Feedback/TP-FP، ACK انسانی، Ticketing، Replay/Regressio
 ## وضعیت این تغییر مستنداتی
 
 - اسناد Phase 0 (شامل ممیزی، قراردادها، نقشه‌ها، یافته‌ها و پوشش تست)، Phase 1 و Phase 2 به `docs-new/` منتقل و به‌روزرسانی شده‌اند.
-- فایل‌های اجرایی، تنظیمات، دیتابیس، Baseline و داده‌های پروژه تغییر نکرده‌اند.
-- هیچ تست یا CI در این کار اجرا یا تغییر داده نشده است.
+- در Phase 0 هیچ فایل اجرایی، تنظیمات، دیتابیس یا Baseline تغییر نکرد. تغییرات کد از Phase 1 شروع شده‌اند.
+- هیچ تست جدیدی ساخته نمی‌شود و CI خارج از گیت است.
 - شکست‌های CI بنا به درخواست مالک خارج از Scope هستند.
 - پروژه قبلاً داده دریافت می‌کرده و تست شده است؛ هدف، اصلاح انحراف از مأموریت اصلی است، نه ساخت مجدد Collector.
 - Phase 0 نهایی و تأیید شده است (جزئیات در `PHASE_0_SIGN_OFF.md`).

@@ -18,7 +18,7 @@ A collection cycle uses a bounded ThreadPoolExecutor rather than making Grafana 
 | schedule.expected_lag_seconds | 300 s | Expected source publication lag |
 | schedule.retry_lag_tolerance_seconds | 60 s | Extra lag tolerance before a freshness retry |
 
-The observed source grid is offset to :01:10, :03:10, :05:10, and so on (Iran time). Keep this aligned with the real Grafana/Zabbix timestamps; do not change the phase just to make the displayed time look round.
+The confirmed source grid is :01:00, :03:00, :05:00, and so on (Iran time), one sample every 120 seconds. Grafana shows each sample about 300 seconds late, so the poll fires on the even-minute availability boundary plus `collect_delay_seconds`. The sample timestamp is never shifted to compensate for that lag or for fetch delay. See `docs-new/` for the authoritative contract.
 
 ## Per-panel state machine
 
