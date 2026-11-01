@@ -73,6 +73,10 @@ class PointBus:
             )
             """
         )
+        columns = {str(row["name"]) for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if "source_lag_seconds" not in columns:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN source_lag_seconds REAL")
+
         conn.execute(
             f"""
             CREATE INDEX IF NOT EXISTS idx_{table}_pending
@@ -105,8 +109,8 @@ class PointBus:
                     conn.execute(
                         f"""
                         INSERT INTO {self.table}
-                        (series_id, timestamp_ms, value, source, collected_at_utc, processed)
-                        VALUES (?, ?, ?, ?, ?, 0)
+                        (series_id, timestamp_ms, value, source, collected_at_utc, source_lag_seconds, processed)
+                        VALUES (?, ?, ?, ?, ?, ?, 0)
                         """,
                         (
                             point.series_id,
@@ -114,6 +118,7 @@ class PointBus:
                             point.value,
                             point.source,
                             point.collected_at_utc,
+                            point.source_lag_seconds,
                         ),
                     )
                     conn.commit()
@@ -141,7 +146,7 @@ class PointBus:
             rows = conn.execute(
                 f"""
                 SELECT id, series_id, timestamp_ms, value, source,
-                       collected_at_utc, created_at_utc
+                       collected_at_utc, source_lag_seconds, created_at_utc
                 FROM {self.table}
                 WHERE processed = 0
                 ORDER BY id ASC
@@ -175,7 +180,7 @@ class PointBus:
             rows = conn.execute(
                 f"""
                 SELECT id, series_id, timestamp_ms, value, source,
-                       collected_at_utc, processed, created_at_utc
+                       collected_at_utc, source_lag_seconds, processed, created_at_utc
                 FROM {self.table}
                 ORDER BY id DESC
                 LIMIT ?
