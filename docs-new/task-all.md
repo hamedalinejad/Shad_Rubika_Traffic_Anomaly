@@ -22,6 +22,8 @@
 9. هر تغییر با بررسی دستی مطابق بخش ۱۱ (زمان و منطقه زمانی Asia/Tehran) همراه باشد.
 10. CI خارج از گیت این بازطراحی است (طبق درخواست مالک).
 11. **هیچ تست خودکاری ساخته یا نگه‌داشته نمی‌شود.** هر جا در این فایل «تست» آمده، منظور بررسی دستی روی سیستم خود طبق بخش ۱۱ است.
+12. **بسته شدن خودکار Alert** وقتی Rule دیگر MATCH نیست حفظ می‌شود؛ این با تأیید انسانی (ACK) فرق دارد و حذف نمی‌شود.
+13. **قابلیت‌های پایداری زیرساخت** (فهرست در بخش «حفظ‌شونده‌ها») جزو Scope اضافه نیستند و نباید حذف شوند.
 
 ### مأموریت نهایی محصول (Scope پایه)
 
@@ -36,6 +38,32 @@
 ### خارج از Scope پایه (نباید به هسته بازگردند)
 
 ML/Prediction، Feedback/TP-FP، ACK انسانی، Ticketing، Replay/Regression/Shadow، Auto-tuning، Webhook، موتورهای پیچیده موازی، Profile classification، Multi-window مستقل، Priority/Drift/Hard engineهای مستقل، صفحات و گزارش‌های تکراری.
+
+---
+
+## حفظ‌شونده‌ها (قبل از هر حذف یا بازنویسی بخوان)
+
+### اجزایی که باید بمانند (مصوب Phase 1)
+
+| جزء | مسیر | تصمیم |
+|---|---|---|
+| Live Collector، Grafana Client، Extractor | `collector/` | حفظ؛ فقط قرارداد زمان و Poll اصلاح شد |
+| Scheduler | `collector/schedule.py` | حفظ؛ sample phase جدا از availability phase |
+| Point Bus | `collector/bus.py` | حفظ؛ بدون Purge ناایمن |
+| Events و Resilience | `collector/events.py`, `resilience.py` | حفظ در حد سلامت و پایداری |
+| Historical Collector | `history_collector/` | حفظ |
+| Historical Preparation | `src/prepare_historical.py` | حفظ و همسان‌سازی Grid |
+| Baseline Builder و Automatic Creator | `src/baseline.py`, `src/baseline_creator.py` | حفظ؛ اصلاح انتشار نسخه |
+| Baseline Store | `core/baseline_store.py` | حفظ؛ تنها مرجع Core |
+| Core Worker و Consumer | `core/worker.py`, `core/bus_consumer.py` | حفظ و ساده‌سازی |
+| Evaluation/Alert persistence | `core/stores.py` یا Store مستقل | حفظ مفهوم؛ ساده‌سازی schema |
+| Dashboard API و React UI | `web-dashboard/dashboard_api/`, `web-dashboard/src/` | حفظ، ساده‌سازی، بازطراحی |
+| Launcherهای اصلی | `run_collector.py`, `run_core.py`, `run_dashboard.py` | حفظ و اصلاح |
+| گزارش کیفیت داده و گزارش ساخت Baseline | خروجی Baseline Builder | حفظ |
+
+### قابلیت‌های پایداری که حذف نمی‌شوند
+
+retry و timeout محدود؛ جلوگیری از درج تکراری و پردازش دوباره منطقی؛ کنترل Out-of-order؛ جداسازی خطای یک سری از سری‌های دیگر؛ کنترل هم‌زمانی Collector؛ قفل single-writer در Core؛ اعتبارسنجی تنظیمات و فایل Baseline؛ ذخیره اتمیک Config؛ ثبت رخدادهای عملیاتی ضروری؛ نگهداری داده خام و provenance؛ recovery و عدم ACK زودهنگام.
 
 ---
 
@@ -130,6 +158,28 @@ ML/Prediction، Feedback/TP-FP، ACK انسانی، Ticketing، Replay/Regressio
 ---
 
 
+### TASK-0.5 — جدول تصمیم تنظیمات و ذخیره‌سازی (مرجع کار)
+
+| مورد | وضعیت فعلی | تصمیم هدف |
+|---|---|---|
+| `config/collector.json` | ۴۰ سری (۲۸ فعال)، مسیر Bus، time_grid، Poll | منبع واحد Registry (TASK-2.1) |
+| `config/core.json` | Bus، baseline.panel_map، time، ۲۸ سری، و بخش‌های detectors | Bus path و panel_map از Registry؛ بخش‌های خارج از Scope کنار بروند (TASK-10.4) |
+| `config/baseline.json` | `min_samples_ready=7`، کلید گروه، `value_policy` | min_samples مؤثر داخل Manifest؛ گزینه‌های بی‌اثر یا اعمال شوند یا حذف (TASK-4.5) |
+| `config/baseline_creator.json` | بازه ۱۲۰ روز، حداکثر ۲ نقطه gap fill | حفظ؛ مقدار مؤثر در Manifest ثبت شود |
+| `config/detection.json` | تشخیص Legacy/مستقل | روشن شود در مسیر تولید استفاده می‌شود یا نه؛ اگر نه، کنار برود (TASK-10) |
+| `history_collector/config.json` | بازه تاریخ، فهرست سری و پنل‌ها | از Registry مشتق یا اعتبارسنجی شود |
+| `config/queries/*.json` | ۴۳ فایل Query | هر Query با query identity/hash به Registry وصل شود |
+| `data/bus/points.sqlite` | صف + آخرین نقاط | صف تحویل کار؛ بدون Purge بدون Archive (TASK-2.4) |
+| `data/events/collector_events.sqlite` | رخدادهای Collector | حفظ |
+| `data/core/detections.sqlite` و `alerts.sqlite` | تاریخچه تصمیم و وضعیت Alert | به دفتر Evaluation واحد تبدیل شوند (TASK-5.6) |
+| `data/core/alert_feedback.sqlite`، `shadow_decisions.sqlite`، `notify_log.sqlite` | Feedback، Shadow، Notification | خارج از Scope؛ داده نگه داشته شود، کد کنار برود (TASK-10) |
+| `data/baseline/<panel>/`، `data/reports/<panel>/` | Baseline و گزارش هر پنل | نسخه‌دار و immutable (TASK-4.3) |
+| `data/reports/core/baseline_runtime_status.json` | وضعیت Baseline در Core | از Manifest/active pointer بیاید |
+
+**معیار بررسی دستی:** هیچ ردیفی از این جدول بدون تصمیم مشخص نماند.
+
+---
+
 ## بخش ۱ — اصلاح قرارداد زمان و زمان‌بندی Poll (P0-01 و P0-02)
 
 ### TASK-1.1 — اصلاح `collector/time_normalize.py`
@@ -179,6 +229,27 @@ ML/Prediction، Feedback/TP-FP، ACK انسانی، Ticketing، Replay/Regressio
 - یک timestamp معتبر grid در Collector، Historical و Core به همان slot و weekday نگاشت شود.  
 - بررسی مشترک برای این قرارداد وجود داشته باشد.
 
+### TASK-1.4.1 — تکمیل TASK-1.4: فرمول Slot و حذف fallbackهای قدیمی
+- برای timestamp معتبر grid: `slot_index = (hour*60 + minute - 1) // 2` (برای دقیقه فرد، معادل `(hour*60 + minute)//2`). دقیقه زوج **باید رد شود** و نباید بی‌صدا در Slot قرار بگیرد.
+- منطق fallback فرد/زوج در `web-dashboard/dashboard_api/historical*` و نادیده‌گرفتن ثانیه در `core/features.py` حذف یا با `TimeGridContract` جایگزین شود.
+- `history_collector/config.json` فاصله بازه را با ثانیه صفر تعریف می‌کند؛ بازه‌ها باید با grid سازگار بمانند.
+
+### TASK-1.5 — حالت‌های freshness و staleness (C-03)
+**شرح:** وضعیت هر دریافت یکی از این‌ها باشد و جدا ثبت و نمایش داده شود:
+- نمونه جدید و تازه؛
+- تکراری / نمونه جدیدی نیست؛
+- منبع با تأخیر (stale)؛
+- خراب یا خارج از grid؛
+- خطای ارتباط (transport failure).
+
+قواعد:
+- timestamp تکراری وقتی نمونه بعدی هنوز موعدش نرسیده، قطعی منبع حساب نمی‌شود.
+- lag ساختاری ۳۰۰ ثانیه با زمان درخواست HTTP و تأخیر Scheduler اشتباه گرفته نشود.
+- آستانه stale = ۳۰۰ ثانیه + tolerance صریح، نسبت به مرز دسترسی مورد انتظار.
+- نبود نمونه جدید، نقطه صفر جدید نیست؛ نقطه قبلی نگه داشته می‌شود و freshness جدا گزارش می‌شود.
+
+**معیار بررسی دستی:** دو چرخه پشت‌سرهم بدون نمونه جدید → وضعیت «تکراری» نه «قطع منبع»؛ قطع شبکه → «transport failure».
+
 ---
 
 ## بخش ۲ — تثبیت Series Registry و Bus Path (P1-01 و P1-02)
@@ -211,6 +282,23 @@ ML/Prediction، Feedback/TP-FP، ACK انسانی، Ticketing، Replay/Regressio
 
 **معیار پذیرش:**  
 - نام جدولی که یکی قبول می‌کند، دیگری هم قبول کند.
+
+### TASK-2.4 — قرارداد Queue و History (P1-08، C-05)
+**شرح:**
+- Bus فقط صف تحویل کار است، نه تاریخچه بلندمدت. تحویل at-least-once و نوشتن Evaluation idempotent.
+- هیچ retention یا purge قبل از اثبات Archive و Restore فعال نشود.
+- در کد فعلی `core/maintenance.py` حذف روزانه دارد: `notify_log` و `shadow` پس از ۳۰ روز، و `detections` و `feedback` فقط اگر مدت نگهداری غیرصفر تنظیم شود. هر Purge روی داده تصمیم باید غیرفعال یا مشروط به Archive باشد.
+- قرارداد Archive/Restore قبل از هر کاهش retention نوشته و روی سیستم خودت یک‌بار بررسی شود.
+
+**معیار بررسی دستی:** retention تصمیم و Bus در حالت پیش‌فرض چیزی را حذف نکند؛ تعداد ردیف‌ها قبل و بعد یک چرخه maintenance برابر باشد.
+
+### TASK-2.5 — HistoricalStore واحد (F-010، P1-03، C-06)
+**شرح:**
+- یک API دسترسی به تاریخچه با کلید `series_id` (و Registry) تعریف شود؛ کشف مسیر فایل در سرویس‌های UI تکرار نشود.
+- Creator داده را در پوشه هر پنل می‌نویسد (`data/raw|historical|baseline/<panel>/`)؛ Dashboard باید همان ساختار را بخواند، نه فایل‌های سطح بالا یا fallback قدیمی.
+- استخراج‌های خام منبع immutable و با بازه و query hash ثبت شوند.
+
+**معیار بررسی دستی:** بعد از ساخت Baseline یک پنل، Dashboard تاریخچه تازه همان پنل را نشان دهد، نه فایل قدیمی سطح بالا.
 
 ---
 
@@ -250,6 +338,13 @@ ML/Prediction، Feedback/TP-FP، ACK انسانی، Ticketing، Replay/Regressio
 
 **معیار پذیرش:**  
 - درج مجدد با مقدار متفاوت → conflict log/event، بدون overwrite خاموش.
+
+### TASK-3.4 — واحد مقدار و سیاست نبود داده (C-15)
+- هیچ تبدیل یا normalization واحد قبل از تأیید و نسخه‌دار شدن واحد معیار منبع انجام نشود.
+- نبود نمونه جدید یا مقدار نامعتبر به صفر تبدیل نشود (ادامه TASK-3.2).
+- مقدار و واحد در Evaluation هم ثبت شود.
+
+**معیار بررسی دستی:** مقدار ذخیره‌شده در Bus با مقدار خام Grafana برابر باشد (بدون rounding).
 
 ---
 
@@ -317,6 +412,22 @@ ML/Prediction، Feedback/TP-FP، ACK انسانی، Ticketing، Replay/Regressio
 
 **معیار پذیرش:**  
 - تغییر config واقعاً روی آمار تأثیر بگذارد یا گزینه حذف شود.
+
+### TASK-4.6 — تکمیل Manifest و Provenance gate
+فیلدهای زیر به Manifest (TASK-4.1) اضافه شوند:
+- raw input hash و بازه درخواستی و بازه مؤثر؛
+- الگوریتم آمار و روش percentile؛
+- تعداد observed، interpolated، repaired و unknown؛
+- خلاصه اعتبارسنجی (validation summary).
+
+سیاست فعلی: Builder نمونه `interpolated` را حذف می‌کند ولی `unknown` و `repaired` را نگه می‌دارد؛ فایل‌های قدیمی بدون provenance `unknown` می‌شوند. باید یک gate کیفیت تعریف شود که Core فقط Baselineهای با provenance قابل‌قبول را بپذیرد، یا سیاست صریح در Manifest ثبت شود.
+
+**معیار بررسی دستی:** Manifest یک Baseline جدید همه فیلدهای بالا را دارد و تعداد هر نوع provenance با گزارش کیفیت یکی است.
+
+### TASK-4.7 — کلید گروه و مجموعه آمار
+- کلید گروه‌بندی: `series_id`, `weekday_index`, `slot_index` (شنبه=۰ تا جمعه=۶).
+- آمار فقط آنچه Ruleها مصرف می‌کنند: count، median، MAD، quantiles، IQR، min/max و status.
+- هر آماری که Rule مصرف نمی‌کند حذف شود.
 
 ---
 
@@ -396,6 +507,24 @@ Effective Config باید قابل مشاهده باشد.
 **معیار پذیرش:**  
 - بررسی crash بین evaluation و ACK: نقطه دوباره پردازش شود یا quarantine شود، نه اینکه گم شود.
 
+### TASK-5.5 — وضعیت Alert (C-12)
+- وضعیت Alert از Evaluationهای کامل و ماندگار Core مشتق شود؛ Dashboard وضعیت Alert را استنباط نمی‌کند.
+- Alert وقتی Rule دیگر MATCH نیست به‌صورت خودکار بسته شود (این رفتار حفظ می‌شود؛ ACK انسانی حذف می‌شود).
+
+### TASK-5.6 — دفتر Evaluation واحد و پایان اتمیک (F-023، C-11)
+**مشکل فعلی:** Bus، DetectionStore و AlertStore سه فایل SQLite جدا هستند و Worker نتیجه را در تراکنش‌های جدا ثبت و بعد ACK می‌کند؛ crash بین این مراحل ممکن است.
+
+**شرح:**
+- یک دفتر Evaluation با کلید یکتای `(point_id, rule_id, rule_version)`.
+- Evaluation و تغییر وضعیت Alert/Rule-state در یک تراکنش دیتابیس ثبت شود.
+- هر رکورد: effective config snapshot و hash، نسخه Baseline، مقدار و واحد، زمان ارزیابی، مدت اجرا، و جزئیات خطا.
+- ACK در Bus فقط بعد از ثبت ماندگار نتیجه نهایی.
+- marker فعلی تکمیل `DetectionStore` فقط برای state آشکارساز Baseline است؛ به‌عنوان «کامل بودن همه Ruleهای نقطه» استفاده نشود مگر معنایش گسترش یابد.
+- Rule غیرفعال یا اختیاری با وضعیت `SKIPPED` ثبت شود، نه «غایب».
+- خطای retryable → pending بماند؛ خطای دائمی → quarantine ماندگار با دلیل.
+
+**معیار بررسی دستی:** در یک نقطه، همه Ruleهای فعال رکورد دارند؛ قطع برنامه بین ثبت و ACK، نقطه را دوباره پردازش می‌کند و رکورد تکراری نمی‌سازد.
+
 ---
 
 ## بخش ۶ — حذف Detection مستقل از Dashboard (P0-04 و F-001, F-020)
@@ -427,6 +556,17 @@ Effective Config باید قابل مشاهده باشد.
 
 **معیار پذیرش:**  
 - بررسی دستی: جدول خالی یا سری اشتباه → پاسخ واضح missing، نه داده سری دیگر.
+
+### TASK-6.4 — Service Context به‌جای globals (P1-05، F-013)
+- `globals().update` در `dashboard_api/shad_rubika.py` و ماژول‌های تاریخچه حذف شود.
+- وابستگی‌ها از طریق یک Service Context صریح به توابع داده شوند، بدون شکستن قرارداد API موجود.
+- wrapperهای سازگاری `server.py` تا پایان مهاجرت بمانند.
+
+**معیار بررسی دستی:** همه endpointهای داشبورد بعد از تغییر همان پاسخ‌ها را می‌دهند.
+
+### TASK-6.5 — جداسازی Alert واقعی و Alert تخمینی
+- Dashboard نباید Alert محاسبه‌ای را کنار Alert ذخیره‌شده Core نشان دهد؛ فقط Alert و Evaluation ثبت‌شده Core.
+- هیچ سری دیگری نباید به‌جای سری SHAD نمایش داده شود (ادامه TASK-6.3).
 
 ---
 
@@ -497,6 +637,14 @@ Effective Config باید قابل مشاهده باشد.
 - گزارش‌هایی که Evaluationهای موجود را دوباره محاسبه می‌کنند  
 
 **معیار پذیرش:** منو و routeهای مربوطه حذف یا غیرفعال شده باشند.
+
+### TASK-7.7 — اصول نمایش (همه صفحات)
+- مقدار خام ذخیره‌شده بدون تبدیل واحد نمایش داده شود.
+- زمان نمونه و زمان دریافت جدا باشند؛ lag ساختاری freshness است، نه جابه‌جایی زمان نمونه.
+- «نبود Baseline» و `SKIPPED` از `NO_MATCH` جدا نمایش داده شوند.
+- خطای داده یا زیرساخت به‌عنوان anomaly ترافیک نمایش داده نشود.
+- تجمیع نمودار فقط برای نمایش مجاز است و نقطه خام نباید به‌عنوان anomaly برچسب بخورد.
+- حالت‌های freshness (TASK-1.5) در Live Data و System Status دیده شوند.
 
 ---
 
@@ -588,6 +736,12 @@ Effective Config باید قابل مشاهده باشد.
 - مسیر اصلی (Collector → Bus → Core → Evaluation → Dashboard) بدون هیچ وابستگی به قابلیت‌های خارج از Scope کار کند.  
 - هیچ import شکسته‌ای وجود نداشته باشد.
 
+### TASK-10.4 — فهرست مواردی که کنار می‌روند
+**بخش‌های `config/core.json`:** `shadow_mode`، `series_profiles`، `hard_rules`، `drift`، `multi_window`، `feedback`، `replay`، `alert_taxonomy`، و بخش‌های مرتبط در `baseline_detect` و `ops_monitor` که فقط به این قابلیت‌ها خدمت می‌کنند.
+**دستورهای `run_core.py`:** `profiles`، `feedback`، `snapshot`، `regress`، `apply-profiles`، `tune-feedback`، `replay`. دستورهای `loop`، `once`، `status`، `alerts`، `health` می‌مانند.
+**ذخیره‌سازی:** `alert_feedback.sqlite`، `shadow_decisions.sqlite`، `notify_log.sqlite` فقط نگه داشته شوند و تا تصمیم مهاجرت حذف نشوند.
+**قاعده:** قبل از هر حذف، importها، routeها، configها و CLIها بررسی شوند (TASK-10.1).
+
 ---
 
 ## بخش ۱۱ — بررسی دستی و معیارهای پایان (Definition of Done)
@@ -628,25 +782,79 @@ Effective Config باید قابل مشاهده باشد.
 - [ ] هیچ قابلیت خارج از Scope به هسته پایه بازنگردد.  
 - [ ] launcherهای سه سرویس اصلی صحیح کار کنند.  
 - [ ] پروژه آماده اجرا و استفاده باشد (Collector + Core + Dashboard).
+- [ ] دفتر Evaluation واحد با کلید `(point_id, rule_id, rule_version)` و ACK بعد از ثبت ماندگار وجود داشته باشد.
+- [ ] هیچ retention یا purge روی Bus و داده تصمیم بدون اثبات Archive فعال نباشد.
+- [ ] Dashboard تاریخچه را از ساختار پوشه هر پنل بخواند (HistoricalStore).
+- [ ] حالت‌های freshness (جدید، تکراری، stale، off-grid، transport failure) جدا ثبت و نمایش داده شوند.
+- [ ] قابلیت‌های پایداری زیرساخت (retry، قفل single-writer، کنترل out-of-order، ذخیره اتمیک Config و ...) دست‌نخورده مانده باشند.
+- [ ] سلامت Collector و Core از نتیجه Rule جدا باشد.
+- [ ] Manual و Automatic Baseline از یک مسیر مشترک ساخته شوند.
+- [ ] هر حذف اجرایی با وابستگی‌هایش ثبت و قابل ردیابی باشد.
+
+### TASK-11.6 — بررسی‌های دستی تسک‌های تکمیلی
+- **freshness (1.5):** دو چرخه بدون نمونه جدید → «تکراری»؛ قطع شبکه → «transport failure».
+- **Queue (2.4):** قبل و بعد از اجرای maintenance تعداد ردیف‌های Bus و detections برابر است.
+- **HistoricalStore (2.5):** تاریخچه تازه پنل در Dashboard دیده می‌شود.
+- **واحد/نبود داده (3.4):** مقدار Bus با Grafana یکی است و نبود نمونه صفر نمی‌شود.
+- **Manifest (4.6/4.7):** همه فیلدها و شمارش provenance موجود است.
+- **دفتر Evaluation (5.5/5.6):** قطع برنامه بین ثبت و ACK رکورد تکراری نمی‌سازد؛ Alert با پایان MATCH بسته می‌شود.
+- **Service Context (6.4):** همه endpointها همان پاسخ‌ها را می‌دهند.
+- **کنار رفتن قابلیت‌ها (10.4):** `python run_core.py help` فقط دستورهای مجاز را نشان می‌دهد.
 
 ---
 
 ## ترتیب پیشنهادی اجرای تسک‌ها (خلاصه)
 
-1. TASK-0.* (آماده‌سازی و بازرسی)  
-2. TASK-1.* (Grid و Poll)  
-3. TASK-2.* (Registry و Bus path)  
-4. TASK-3.* (RawPoint و کیفیت داده)  
-5. TASK-4.* (Baseline Manifest و انتشار اتمیک)  
-6. TASK-5.* (Rule و Evaluation)  
-7. TASK-6.* (حذف Detection مستقل Dashboard)  
-8. TASK-7.* (پنج صفحه Dashboard)  
-9. TASK-8.* (مسیر مشترک Baseline)  
-10. TASK-9.* (Launcherها)  
-11. TASK-10.* (پاک‌سازی خارج از Scope)  
+1. TASK-0.* (آماده‌سازی، بازرسی، قراردادها، جدول تصمیم تنظیمات)
+2. TASK-1.* (Grid، Poll، سه زمان، Slot، freshness)
+3. TASK-2.* (Registry، Bus path، نام جدول، Queue/History، HistoricalStore)
+4. TASK-3.* (RawPoint، مقدار نامعتبر، revision، واحد)
+5. TASK-4.* (Baseline: Manifest، readiness، انتشار اتمیک، یک منبع حقیقت، آمار، provenance)
+6. TASK-5.* (Rule، Evaluation، Evaluator واحد، semantics خطا، Alert، دفتر Evaluation)
+7. TASK-6.* (حذف Detection مستقل Dashboard، Service Context)
+8. TASK-7.* (پنج صفحه و اصول نمایش)
+9. TASK-8.* (مسیر مشترک Baseline)
+10. TASK-9.* (Launcherها)
+11. TASK-10.* (پاک‌سازی خارج از Scope)
 12. TASK-11.* (بررسی دستی و DoD)
 
 هر تسک باید با commit کوچک و قابل برگشت انجام شود. قبل از شروع تسک بعدی، بررسی دستی مربوط به تسک فعلی انجام و نتیجه‌اش ثبت شده باشد.
+
+---
+
+## جدول ردیابی: هر یافته و باگ به کدام تسک می‌رسد
+
+| مرجع | تسک |
+|---|---|
+| F-001، F-020، P0-04 | 6.1، 6.5 |
+| F-002، F-021، F-025، P0-01، C-01 | 1.1، 1.4 |
+| F-003، P0-05 | 4.4، 6.2 |
+| F-004، F-005، F-016، P0-06، C-08 | 4.2 |
+| F-006، F-027، P0-03، C-02 | 1.3، 3.1 |
+| F-007، P1-02 | 2.2 |
+| F-008، P1-01، C-04 | 2.1 |
+| F-009، P1-04 | 4.5، 4.7 |
+| F-010، P1-03، C-06 | 2.5 |
+| F-011، P1-09 | 9.1 |
+| F-012، P2-01 | 2.3 |
+| F-013، P1-05 | 6.4 |
+| F-014، F-024 | خارج از گیت (CI، تصمیم مالک) |
+| F-015، P0-08، C-10 | 5.2، 5.4 |
+| F-017، P0-07، C-07 | 4.3 |
+| F-018، T-007 | 6.3 |
+| F-019، P1-06 | 3.2 |
+| F-022، P1-07، T-008 | 3.3 |
+| F-023، C-05، C-11، T-005، T-006 | 5.4، 5.6 |
+| F-026، P0-02 | 1.2 |
+| P1-08 | 2.4 |
+| C-03 | 1.5 |
+| C-09، C-14 | 5.1 |
+| C-12 | 5.5 |
+| C-13 | بخش ۶ و ۷ |
+| C-15 | 3.4 |
+| T-001 | 11.1 |
+| T-002، T-003 | 11.2 |
+| T-004 | 11.3 |
 
 ---
 
