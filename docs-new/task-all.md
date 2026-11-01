@@ -96,7 +96,7 @@ Grafana History → Historical Collector → Raw History
 قواعد پیاده‌سازی:
 1. زمان منبع را با timezone-aware conversion به `Asia/Tehran` تبدیل و اعتبارسنجی کن.
 2. دقیقه باید فرد و ثانیه و میلی‌ثانیه باید صفر باشند.
-3. timestamp خارج از Grid را رد کن یا با وضعیت صریح `off_grid` نگه دار؛ هرگز snap، round یا shift نکن.
+3. timestamp خارج از Grid را از Bus پردازش رد کن و فقط در Event Store تشخیصی با value خام، query identity و reason ثبت کن؛ هرگز snap، round یا shift نکن.
 4. برای نمونه معتبر: `slot_index = (hour * 60 + minute - 1) // 2`
 5. روز هفته مطابق قرارداد فعلی: شنبه=۰ تا جمعه=۶.
 6. Grid در Collector، Historical Preparation، Baseline Builder و Core باید یکسان باشد. Dashboard زمان را دوباره تفسیر نمی‌کند.
@@ -301,7 +301,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
 
-- ACK صف فقط پس از ذخیره ماندگار تمام Evaluationهای الزامی همان نقطه و checkpoint لازم. Evaluationها در یک تراکنش DB مقصد commit شوند؛ سپس `processed=1` در Bus. Crash پس از commit و قبل از ACK باید با unique key همان Evaluationها را بی‌اثر تکرار کند.
+- ACK صف فقط پس از ذخیره ماندگار تمام Evaluationهای الزامی همان نقطه. Evaluationها در یک تراکنش DB مقصد commit شوند؛ سپس `processed=1` در Bus. Crash پس از commit و قبل از ACK باید با unique key همان Evaluationها را بی‌اثر تکرار کند.
 - خطای موقت → retry؛ خطای دائمی پس از سقف تلاش → quarantine با دلیل.
 - retry نباید Evaluation موفق قبلی را دوباره بسازد.
 
@@ -325,7 +325,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
 
 - دریافت تاریخی بر اساس series/panel و بازه حفظ شود.
-- فایل خام Grafana تغییر نکند. در آماده‌سازی، ردیف‌های null/non-finite/غیرقابل‌تبدیل باید شمارش و در گزارش کیفیت ثبت شوند؛ تبدیل آن‌ها به صفر ممنوع است.
+- فایل خام Grafana تغییر نکند.
 - query identity/hash و بازه درخواست در metadata ثبت شود.
 
 #### B1.2 — آماده‌سازی بدون دستکاری خام
@@ -333,6 +333,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
 
 - خروجی آماده‌سازی از خام جدا باشد.
+- ردیف‌های null/non-finite/غیرقابل‌تبدیل باید شمارش و در گزارش کیفیت ثبت شوند؛ تبدیل آن‌ها به صفر ممنوع است.
 - duplicate با مقدار یکسان قابل collapse در مشتق است؛ مقدار متفاوت → conflict. در وضعیت conflict هیچ‌کدام از مقادیر را با `keep=last` یا ترتیب فایل انتخاب نکن؛ timestamp متعارض را از خروجی مشتق‌شده Baseline کنار بگذار و ساخت آن سری را با گزارش conflict متوقف/نامعتبر کن تا منبع تعیین تکلیف شود.
 - gap fill فقط برای نمایش/گزارش کیفیت و طبق سقف موجود `max_fill_missing_points=2`؛ مقادیر interpolated هرگز در count، median یا READY Baseline شمرده نشوند. نبود داده واقعی با صفر پر نشود.
 
@@ -454,8 +455,8 @@ CSV منبع تصمیم Core نیست؛ فقط export/report در صورت نی�
 
 - L2/L3/L4، رأی‌گیری، min_methods_agree، confidence، consensus از مسیر اصلی خارج شوند.
 - آمار/Config آن‌ها فقط پس از بررسی وابستگی Runtime کنار گذاشته شود.
-- هر Rule: `rule_id`, `name`, `family`, `type`, `enabled`, `series_ids`, `parameters`, `rule_version`.
-- تغییر semantics/parameters → افزایش `rule_version`.
+- سه Rule پایه با شناسه ثابت: `live.value_threshold`، `live.change_pct_from_previous` و `baseline.median_deviation`. برای هر Rule، `rule_id`, `name`, `family`, `type`, `enabled`, `series_ids`, `parameters`, `rule_version` ثبت شود.
+- تغییر semantics/parameters → افزایش `rule_version`؛ صرفاً تغییر timestamp یا داده، نسخه Rule را عوض نمی‌کند.
 
 ---
 
@@ -465,7 +466,7 @@ CSV منبع تصمیم Core نیست؛ فقط export/report در صورت نی�
 
 - `MATCH` / `NO_MATCH` / `SKIPPED` / `ERROR` — دقیقاً یکی.
 - `SKIPPED` هرگز `NO_MATCH` نیست؛ reason اجباری.
-- `ERROR` با error code و retryability.
+- `ERROR` با error code و retryability؛ ERROR موقت retry می‌شود و ERROR دائمی پس از سقف تلاش در Quarantine پایدار می‌ماند.
 
 #### C2.2 — فیلدها و کلید یکتای Evaluation
 
@@ -552,7 +553,6 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
 
-- فهرست LIVE/BASELINE، enablement، scope، parameters، Effective Config.
 - فهرست LIVE/BASELINE، enablement، scope، parameters، Effective Config. نوشتن Config باید validate شود و با write-temp + atomic replace انجام شود؛ هر update باید config revision/hash قبلی را شرط کند تا دو ذخیره هم‌زمان تغییر یکدیگر را بی‌صدا overwrite نکنند. فقط Rule config قابل ویرایش باشد، نه کل config عملیاتی Collector/Core.
 - فایل `web-dashboard/src/CoreConfigPage.tsx` از ویرایشگر تمام موتورهای قدیمی به تنظیم Ruleهای `value_threshold`, `change_pct_from_previous`, `baseline_median_deviation` محدود شود؛ تب‌های feedback، notify/webhook، profiles، hard/drift/multi-window و policyهای حذف‌شده از مسیر اصلی UI خارج شوند.
 - تغییر فقط از API/Core معتبر.
@@ -572,7 +572,6 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
 
-وضعیت Collector، Core، Bus/backlog، Baseline Store/نسخه فعال، SQLite، Dashboard API.
 وضعیت Collector، Core، Bus/backlog، Baseline Store/نسخه فعال، SQLite، Dashboard API. سلامت هر سری شامل آخرین source timestamp، آخرین collected time، lag، زمان مورد انتظار نمونه بعدی و freshness status باشد؛ سلامت سرویس با anomaly ترافیک یکی نشود.
 - `CollectorStatusPage.tsx` فقط heartbeat، دسترسی Store، backlog و freshness را نشان دهد؛ بازنمایی Core alert/severity/ops-actions قدیمی به‌عنوان سلامت سرویس حذف شود.
 
@@ -638,6 +637,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
 
 - README ریشه و راهنمای Dashboard با فرمان‌ها و قرارداد واقعی.
+- ارجاع‌های مانده به اسناد Phase حذف‌شده در commentها/READMEهای مخزن اصلاح شوند؛ دو سند `docs-new/PURPOSE.md` و `docs-new/task-all.md` تنها مرجع رسمی باقی بمانند.
 - حذف فرض phase=70، `:01:10`، Poll روی دقیقه فرد.
 - فقط رفتار پیاده‌سازی‌شده ادعا شود.
 - `PURPOSE.md` = هدف؛ این فایل = اجرا.
