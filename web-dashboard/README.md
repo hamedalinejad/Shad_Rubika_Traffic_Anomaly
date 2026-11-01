@@ -1,4 +1,4 @@
-# Intelligent Monitoring Dashboard — Build and Runtime
+# AURVANTA Dashboard — Build and Runtime
 
 این راهنما فقط فرمان‌های build و اجرای Dashboard را توضیح می‌دهد. مرجع رفتار نهایی Dashboard و API، سند [docs-new/task-all.md](../docs-new/task-all.md) است؛ به‌خصوص بخش‌های D0.1 تا D5.2.
 
