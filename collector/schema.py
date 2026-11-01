@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 @dataclass
@@ -19,6 +19,7 @@ class TrafficPoint:
     value: int
     source: str = "collector"
     collected_at_utc: str = ""
+    source_lag_seconds: Optional[float] = None
     original_timestamp_ms: Optional[int] = None
     snapped: bool = False
 
@@ -29,6 +30,8 @@ class TrafficPoint:
             )
         self.timestamp_ms = int(self.timestamp_ms)
         self.value = int(self.value)
+        if self.source_lag_seconds is not None:
+            self.source_lag_seconds = float(self.source_lag_seconds)
         if self.original_timestamp_ms is not None:
             self.original_timestamp_ms = int(self.original_timestamp_ms)
         if not self.series_id:
@@ -49,6 +52,7 @@ class TrafficPoint:
             value=int(data["value"]),
             source=str(data.get("source") or "collector"),
             collected_at_utc=str(data.get("collected_at_utc") or ""),
+            source_lag_seconds=(float(data["source_lag_seconds"]) if data.get("source_lag_seconds") is not None else None),
             original_timestamp_ms=(
                 int(data["original_timestamp_ms"])
                 if data.get("original_timestamp_ms") is not None
