@@ -176,7 +176,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A1.1 — ثبت schema و مسیر واقعی Bus
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 - مسیر و schema واقعی Bus را از کد و دیتابیس موجود فقط بخوان.
 - ستون‌ها، primary key، و نام جدول مؤثر را ثبت کن.
@@ -184,7 +184,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A1.2 — مقایسه تنظیمات Collector و Core
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 - `config/collector.json` و `config/core.json` را از نظر مسیر DB و نام جدول مقایسه کن.
 - مسیر مطلق مؤثر هر سرویس را ثبت کن.
@@ -192,7 +192,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A1.3 — inventory فقط‌خواندنی Queue و Baseline
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 - تعداد/بازه رکوردهای Queue را در صورت دسترسی ثبت کن.
 - فهرست نسخه‌های Baseline و گزارش‌های موجود را فقط بخوان.
@@ -200,7 +200,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A1.4 — گزارش کوتاه موانع A1
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 - خروجی: گزارش کوتاه schema، مسیرها و موانع واقعی پیاده‌سازی.
 - این مرحله نباید به ممیزی مجدد کل مخزن تبدیل شود.
@@ -209,7 +209,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A2.1 — بازبینی phase=60 و نبود snap در Collector
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 فایل‌ها: `collector/time_normalize.py`, `config/collector.json`
 
@@ -219,7 +219,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A2.2 — جداسازی Poll از فاز نمونه
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 فایل‌ها: `collector/schedule.py`, `config/collector.json`
 
@@ -228,7 +228,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A2.3 — ثبت collected_at و source_lag
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 فایل‌ها: `collector/runner.py`, `collector/schema.py`, `collector/bus.py`.
 
@@ -238,7 +238,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A2.4 — تفکیک وضعیت‌های freshness
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 فایل‌ها: `collector/runner.py`, `collector/schedule.py`, Event Store فعلی Collector.
 
@@ -251,7 +251,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A3.1 — اعتبارسنجی Grid در Core قبل از slot
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 فایل: `core/features.py` و helperهای مرتبط
 
@@ -260,7 +260,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A3.2 — حذف snap در آماده‌سازی تاریخی
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 فایل: `src/prepare_historical.py`
 
@@ -269,7 +269,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A3.3 — یکسان‌سازی weekday و slot در همه مسیرها
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 - یک منطق مشترک موجود را استفاده کن؛ فقط در صورت نبود، یک helper کوچک بساز.
 - یک timestamp معتبر در Collector، Historical و Core به یک weekday و slot برسد.
@@ -279,7 +279,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A4.1 — یک مسیر Bus برای Collector و Core
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 فایل‌ها: `config/collector.json`, `config/core.json`, `collector/bus.py`, `core/config.py`, `core/bus_consumer.py`.
 
@@ -289,7 +289,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A4.2 — Series Registry واحد
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 فایل‌ها: `config/collector.json`, `config/core.json`, `history_collector/config.json`, `history_collector/config.py`, `history_collector/runner.py`, `core/catalog.py`, `src/baseline_creator.py`.
 
@@ -302,7 +302,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A4.3 — هویت نقطه و سیاست conflict
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 فایل‌ها: `collector/bus.py`, `core/bus_consumer.py`, `core/worker.py`.
 
@@ -312,7 +312,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A4.4 — ACK بعد از ذخیره durable
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 فایل‌ها: `core/bus_consumer.py`, `core/worker.py`, `core/stores.py`.
 
@@ -322,7 +322,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A4.5 — مهاجرت سازگار schema نقطه (RawPoint)
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 فایل‌ها: `collector/schema.py`, `collector/runner.py`, `collector/bus.py`, `core/bus_consumer.py`.
 
@@ -339,7 +339,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### B1.1 — حفظ تاریخچه خام immutable
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 فایل‌ها: `history_collector/config.json`, `history_collector/config.py`, `history_collector/runner.py`, `history_collector/query_loader.py`, `history_collector/storage.py`, `src/baseline_creator.py`.
 
@@ -349,7 +349,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### B1.2 — آماده‌سازی بدون دستکاری خام
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 - خروجی آماده‌سازی از خام جدا باشد.
 - ردیف‌های null/non-finite/غیرقابل‌تبدیل باید شمارش و در گزارش کیفیت ثبت شوند؛ تبدیل آن‌ها به صفر ممنوع است.
@@ -358,7 +358,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### B1.3 — عدم ساخت لایه تاریخی جدید بدون نیاز
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 - مسیر و Collector تاریخی فعلی حفظ شوند.
 - HistoricalStore/abstraction جدید فقط با نیاز اثبات‌شده Dashboard/Core.
@@ -367,7 +367,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### B2.1 — pipeline مشترک Manual و Automatic
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 فایل‌ها: `main.py`, `src/prepare_historical.py`, `src/baseline.py`, `src/baseline_creator.py`.
 
@@ -380,7 +380,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### B2.2 — حذف adaptive min_samples
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 - مسیر adaptive در `src/baseline_creator.py` حذف شود. متن گمراه‌کننده `note_short_history` در `config/baseline_creator.json` که وعده کاهش خودکار min_samples می‌دهد نیز حذف/اصلاح شود؛ مقدار مؤثر فقط از `config/baseline.json.min_samples_ready` می‌آید.
 - تاریخچه کوتاه → READY کمتر/INSUFFICIENT و گزارش؛ نه کاهش پنهان حداقل.
@@ -388,7 +388,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### B2.3 — آمار فقط فیلدهای مصرف‌شده
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 فایل‌ها: `src/baseline.py`, `config/baseline.json`, مصرف‌کنندگان Baseline در Core و Dashboard.
 
@@ -400,14 +400,14 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### B3.1 — Manifest حداقلی نسخه Baseline
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 حداقل فیلدها:
 `baseline_id`, `series_id`, builder/schema version, `created_at_utc`, query identity/hash, بازه ورودی, timezone و Grid contract version, effective min_samples, سیاست gap/interpolation, روش median دقیق و سیاست rounding (باید بدون گردکردن median باشد), hash ورودی, تعداد READY/INSUFFICIENT، تعداد invalid/duplicate/conflict/interpolated-excluded، نام artifact + SHA-256
 
 #### B3.2 — انتشار اتمیک و rollback
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 1. ساخت در پوشه موقت/نسخه مستقل  
 2. کامل شدن Artifact + Manifest  
@@ -423,7 +423,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### B4.1 — Core فقط از BaselineStore فعال
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 - active pointer یک مرجع صریح per-series. `core/baseline_store.py` نباید auto-discover یا global CSV/Parquet fallback را برای انتخاب نسخه فعال انجام دهد؛ pointer/Manifest/Artifact مفقود یا ناسازگار یعنی Baseline unavailable و Evaluation برابر `SKIPPED` با reason مشخص.
 - Core در هر چرخه pointer را بررسی کند؛ اگر `baseline_id` تغییر کرد، Artifact جدید را کامل validate و سپس index همان سری را atomic swap کند. تا زمان load موفق، Baseline جدید قابل استفاده نیست و Evaluation باید `SKIPPED` با reason `baseline_version_unavailable` باشد؛ نسخه قبلی در حافظه خراب/نیمه‌بارگذاری نشود.
@@ -432,7 +432,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### B4.2 — حذف CSV/legacy از مسیر تصمیم
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 - Dashboard metadata همان نسخه فعال را از API/Core بخواند.
 - CSV fallback و مسیر legacy برای Rule استفاده نشود.
@@ -447,7 +447,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### C1.1 — Rule LIVE: value_threshold
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 فایل‌ها: `core/pipeline.py`, `core/worker.py`, Rule config در `config/core.json`.
 
@@ -457,7 +457,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### C1.2 — Rule LIVE: change_pct_from_previous
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 فایل‌ها: `core/ops_monitor.py`, `core/worker.py`, `core/pipeline.py`, `config/core.json`.
 
@@ -467,7 +467,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### C1.3 — Rule BASELINE: median و مرز inclusive
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 فایل‌ها: `core/pipeline.py`, `core/baseline_store.py`, `core/features.py`, `config/core.json`, `config/baseline.json`.
 
@@ -480,28 +480,28 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### C1.4.1 — ممیزی وابستگی detectorهای قدیمی
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 - فایل‌های `core/pipeline.py`, `core/worker.py`, `core/runner.py`, `core/detectors/registry.py`, `core/policy.py` و `config/core.json` را از نظر import/caller بررسی کن.
 - L2/L3/L4، رأی‌گیری، min_methods_agree، confidence، consensus، hard، drift و multi-window را فهرست کن؛ هیچ فایل یا config را قبل از مشخص‌شدن مصرف‌کننده حذف نکن.
 
 #### C1.4.2 — ساده‌سازی Baseline به median
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 - فقط median Rule نهایی در مسیر تصمیم باقی بماند؛ آمار MAD/percentile/IQR و ستون‌های صرفاً مصرف‌شده توسط L2/L3/L4 از مسیر تصمیم خارج شوند.
 - خروجی Baseline فقط `count`, `median`, `status` و metadata لازم را نگه دارد؛ فایل‌های قدیمی تا پایان مهاجرت حفظ شوند.
 
 #### C1.4.3 — حذف موتورهای موازی از مسیر Runtime
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 - پس از انتقال رفتارهای مجاز در C1.1 تا C1.3 و نگاشت System Status در C3.3، مسیرهای L2/L3/L4، policy consensus، hard، drift، multi-window و priority از اجرای زنده Core خارج شوند.
 - آمار/Config قدیمی فقط پس از بررسی وابستگی Runtime کنار گذاشته شود؛ داده‌های SQLite قدیمی حذف نشوند.
 
 #### C1.4.4 — Registry نهایی Ruleها
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 - سه Rule پایه با شناسه ثابت: `live.value_threshold`، `live.change_pct_from_previous` و `baseline.median_deviation`. برای هر Rule، `rule_id`, `name`, `family`, `type`, `enabled`, `series_ids`, `parameters`, `rule_version` ثبت شود.
 - تغییر semantics/parameters → افزایش `rule_version`؛ صرفاً تغییر timestamp یا داده، نسخه Rule را عوض نمی‌کند.
@@ -510,7 +510,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### C2.1 — چهار وضعیت نتیجه
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 - `MATCH` / `NO_MATCH` / `SKIPPED` / `ERROR` — دقیقاً یکی.
 - `SKIPPED` هرگز `NO_MATCH` نیست؛ reason اجباری.
@@ -518,7 +518,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### C2.2 — فیلدها و کلید یکتای Evaluation
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 فایل‌ها: `core/stores.py`, `core/pipeline.py`, `core/worker.py`.
 
@@ -528,7 +528,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### C2.3 — قواعد SKIPPED و دامنه اجرا
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 - نبود Baseline/slot، READY نبودن، نبود previous معتبر یا median صفر → reason صریح. نقطه off-grid/invalid در Collector رد و در Event Store ثبت می‌شود و نباید به Core برسد؛ فقط رکورد legacy نامعتبر در Bus قدیمی با reason `invalid_legacy_point` به SKIPPED تبدیل شود.
 - فقط Ruleهای enabled و داخل scope اجرا شوند. Rule غیرفعال یا بدون threshold صریح اصلاً Evaluation مصنوعی تولید نمی‌کند؛ Rule فعال برای هر نقطه معتبر دقیقاً یک نتیجه نهایی MATCH/NO_MATCH/SKIPPED می‌دهد؛ ERROR نیز باید با error code و retryability پیش از ACK یا Quarantine به‌صورت durable ثبت شود.
@@ -538,7 +538,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### C3.1 — ذخیره durable قبل از ACK
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 فایل‌ها: `core/stores.py`, `core/bus_consumer.py`, `core/worker.py`.
 
@@ -546,13 +546,13 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### C3.2 — عدم ایجاد چرخه عمر Alert در محصول پایه
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 - محصول پایه Alert lifecycle، severity ladder، cooldown، warning/critical hit-streak یا resolve-on-ok ندارد؛ این‌ها در Scope نیستند. Dashboard فقط Evaluationهای ماندگار را نمایش می‌دهد. `NO_MATCH` رکورد همان نقطه است و قرار نیست Alert مستقلی را ببندد؛ `SKIPPED`/`ERROR` نیز نتیجه anomaly نیستند.
 
 #### C3.3 — نگاشت ops_monitor قبل از حذف
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 فایل‌ها: `core/ops_monitor.py`, `core/worker.py`, `config/core.json`.
 
@@ -571,7 +571,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 #### D0.1 — قرارداد API واحد Dashboard
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 فایل‌های تکمیلی: `web-dashboard/dashboard_api/shad_rubika.py`, `web-dashboard/dashboard_api/historical.py`.
 
@@ -591,7 +591,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 #### D1.1 — نمایش Live Data واقعی
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 فایل‌های اصلی: `web-dashboard/src/App.tsx`, `web-dashboard/src/ShadRubikaDashboard.tsx`, `web-dashboard/src/CollectorStatusPage.tsx`, `web-dashboard/dashboard_api/shad_rubika.py`, `web-dashboard/src/api/client.ts`.
 
 
@@ -599,7 +599,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 #### D1.2 — حذف Detection مستقل از مسیر Live
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 - حذف `_live_detection` و هر محاسبه anomaly مستقل.
 - `ShadRubikaDashboard.tsx` فقط Live points و Evaluationهای ذخیره‌شده Core را مصرف کند؛ `_live_detection`، بازسازی L1/L2/L3، توافق detectorها، severity/alert محلی، و baseline CSV lookup حذف شوند.
@@ -610,13 +610,13 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 #### D2.1 — صفحه/بخش Baseline
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 نمایش: سری، بازه، کیفیت READY/INSUFFICIENT، min_samples مؤثر، ساخت دستی/خودکار، نسخه فعال، rollback.
 
 #### D2.2 — ساخت Baseline فقط از مسیر رسمی
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 - از API/Creator موجود؛ Dashboard محاسبه‌گر جدا نشود. فقط series، بازه و حالت Manual/Automatic به Creator مشترک ارسال شوند؛ min_samples از Config/Manifest خوانده و در UI فقط نمایش داده شود. نتیجه ساخت synchronous و قابل مشاهده باشد؛ Job Queue یا پردازش Baseline در UI نساز.
 - CSV فقط export؛ منبع تصمیم نباشد.
@@ -625,7 +625,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 #### D3.1 — فهرست و تنظیم Rule
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 فایل‌ها: `web-dashboard/src/CoreConfigPage.tsx`, `web-dashboard/dashboard_api/core_services.py`, `web-dashboard/dashboard_api/core.py`.
 
@@ -637,7 +637,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 #### D4.1 — نمایش Evaluation
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 - MATCH/NO_MATCH/SKIPPED/ERROR، actual، previous/baseline ref، threshold، reason، نسخه Rule/Baseline.
 - فقط از Store واقعی Core. API و TypeScript interfaceهای `App.tsx`/`ShadRubikaDashboard.tsx` باید دقیقاً با schema Evaluation یکسان باشند؛ `label/severity/agree` قدیمی جایگزین چهار وضعیت نهایی نشود.
@@ -646,7 +646,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 #### D5.1 — System Status
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 فایل‌ها: `web-dashboard/src/CollectorStatusPage.tsx`, `web-dashboard/dashboard_api/monitor.py`, `web-dashboard/dashboard_api/collector.py`.
 
@@ -655,7 +655,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 #### D5.2.1 — حذف تشخیص محلی از صفحه SHAD/RUBIKA
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 فایل‌ها: `web-dashboard/src/ShadRubikaDashboard.tsx`, `web-dashboard/dashboard_api/shad_rubika.py`, `web-dashboard/dashboard_api/historical.py`.
 
@@ -665,7 +665,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 #### D5.2.2 — ساده‌سازی Navigation و صفحات
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 فایل: `web-dashboard/src/App.tsx`.
 
@@ -674,7 +674,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 #### D5.2.3 — محدودکردن Configuration UI
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 فایل: `web-dashboard/src/CoreConfigPage.tsx`.
 
@@ -683,7 +683,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 #### D5.2.4 — حذف fallback و endpointهای قدیمی
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 فایل‌ها: `web-dashboard/server.py`, `web-dashboard/dashboard_api/core.py`, `web-dashboard/dashboard_api/collector.py`, `web-dashboard/dashboard_api/core_services.py`.
 
@@ -693,7 +693,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 #### D5.2.5 — تثبیت System Status بدون Alert Engine
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 فایل‌ها: `web-dashboard/src/CollectorStatusPage.tsx`, `web-dashboard/dashboard_api/monitor.py`.
 
@@ -708,14 +708,14 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 #### E1.1 — اصلاح launcher Core
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 - `scripts/run_core.bat` باید `run_core.py loop` را اجرا کند نه `main.py`.
 - بدون آرگومان، `run_core.py` فقط status است.
 
 #### E1.2 — سه فرمان مستقل سرویس
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 - Collector: `run_collector.py`
 - Core: `run_core.py loop`
@@ -727,7 +727,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 #### E2.1 — فهرست entry pointهای خارج از Scope
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 موارد در مسیر اجرا/UI/API: feedback/tuning، replay/regression/shadow، profiles، multi-window/priority/drift/hard/consensus، notification/webhook/ticketing، detector موازی، صفحات تکراری، maintenance/retention/purge خودکار. منوی `main.py` نیز گزینه‌های Quick Test (۷ و ۸) و Lab smooth-5 (۹ و ۱۰) را از مسیر اصلی Creator خارج کند؛ فایل‌های تست/ابزار قدیمی را در این مأموریت پاک نکن.
 
@@ -735,7 +735,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 #### E2.2 — جداسازی از مسیر اصلی سپس حذف امن
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 1. وابستگی مفید را به Rule/Evaluation ساده منتقل کن (در صورت نیاز).  
 2. از entry point خارج کن.  
@@ -749,7 +749,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 #### E3.1 — به‌روزرسانی README و راهنمای اجرا
 
-**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+**Status:** `TODO` | `DONE` | `REVIEW`
 
 - README ریشه و راهنمای Dashboard با فرمان‌ها و قرارداد واقعی.
 - ارجاع‌های مانده به اسناد Phase حذف‌شده در commentها/READMEهای مخزن اصلاح شوند؛ دو سند `docs-new/PURPOSE.md` و `docs-new/task-all.md` تنها مرجع رسمی باقی بمانند.
