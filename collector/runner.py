@@ -45,6 +45,7 @@ _duplicate_streak: dict[str, int] = {}
 _last_point_ts: dict[str, int] = {}
 _last_stale_signature: dict[str, tuple[int, str]] = {}
 _last_value_conflict_signature = {}
+_last_status_by_series: dict[tuple[str, str], str] = {}
 
 HEARTBEAT_SCHEMA_VERSION = 1
 
@@ -329,15 +330,10 @@ def _lag_seconds(timestamp_ms: int) -> float:
 def _stale_thresholds(
     cfg: dict[str, Any], series: dict[str, Any]
 ) -> tuple[float, float]:
-    """Return the same warning/error thresholds for reporting and retry."""
-    policy = _policy(cfg)
-    if policy.get("use_schedule_stale_thresholds", True):
-        schedule = SeriesSchedule.from_cfg(cfg, series)
-        return schedule.stale_warn_seconds(), schedule.stale_error_seconds()
-    return (
-        float(policy.get("stale_lag_seconds", 300)),
-        float(policy.get("stale_lag_error_seconds", 600)),
-    )
+    """Freshness warning/error thresholds come only from this series schedule."""
+    schedule = SeriesSchedule.from_cfg(cfg, series)
+    return schedule.stale_warn_seconds(), schedule.stale_error_seconds()
+
 
 def _retry_lag_threshold(cfg: dict[str, Any], series: dict[str, Any]) -> float:
     """
@@ -494,6 +490,26 @@ def cmd_ping() -> None:
             logger.error("ping failed: %s", e)
 
 
+
+def _emit_status_transition(
+    events: EventStore,
+    series_id: str,
+    channel: str,
+    status: str,
+    event_type: str,
+    level: str,
+    message: str,
+    detail: dict[str, Any] | None = None,
+) -> bool:
+    """Persist meaningful status transitions, not one event per poll/retry."""
+    key = (str(series_id), str(channel))
+    if _last_status_by_series.get(key) == status:
+        return False
+    _last_status_by_series[key] = status
+    _safe_emit(events, level, event_type, message, series_id=series_id, detail=detail)
+    return True
+
+
 def _collect_series_once(
     cfg: dict[str, Any],
     client: GrafanaClient,
@@ -511,20 +527,16 @@ def _collect_series_once(
 
     try:
         payload = client.query(body)
+        _last_status_by_series.pop((series_id, "transport"), None)
         collected_at = datetime.now(timezone.utc)
         collected_at_utc = collected_at.isoformat(timespec="milliseconds").replace("+00:00", "Z")
     except GrafanaClientError as e:
         et = _event_kind_from_error(e)
-        _safe_emit(events, 
-            "error",
-            et,
-            str(e),
-            series_id=series_id,
-            detail={
-                "kind": e.kind,
-                "status": e.status,
-                "endpoint": client.endpoint_name,
-            },
+        transport_detail = {"kind": e.kind, "status": e.status, "endpoint": client.endpoint_name}
+        _safe_emit(events, "error", et, str(e), series_id=series_id, detail=transport_detail)
+        _emit_status_transition(
+            events, series_id, "transport", "failed", "transport_failure", "error",
+            "Grafana request failed; no source observation was accepted.", transport_detail,
         )
         # GrafanaClient uses a fresh urllib request per call (Connection: close),
         # so there is no persistent session/socket pool to rebuild here. The
@@ -551,13 +563,10 @@ def _collect_series_once(
     # Source timestamps are validated, never snapped. The 5-minute Grafana lag is not a correction.
     grid = check_grid_timestamp_ms(ts_raw, phase_sec=phase_sec)
     if not grid.on_grid:
-        _safe_emit(
-            events,
-            "error",
-            "off_grid_sample",
-            f"source sample is off the grid by {grid.offset_ms} ms; not stored",
-            series_id=series_id,
-            detail={
+        _emit_status_transition(
+            events, series_id, "sample", "off_grid", "off_grid_sample", "error",
+            f"Source sample is off the fixed grid by {grid.offset_ms} ms; point was not stored.",
+            {
                 "timestamp_ms": int(ts_raw),
                 "value_raw": val,
                 "offset_ms": int(grid.offset_ms),
@@ -585,23 +594,17 @@ def _collect_series_once(
     stale_warn, stale_err = _stale_thresholds(cfg, series)
     stale_level = "error" if lag >= stale_err else "warn" if lag >= stale_warn else ""
     if stale_level:
-        signature = (ts_raw, stale_level)
-        if _last_stale_signature.get(series_id) != signature:
-            threshold = stale_err if stale_level == "error" else stale_warn
-            _safe_emit(events, 
-                stale_level,
-                "stale_data",
-                f"point lag {lag/60:.1f} min (>= {threshold/60:.0f} min)",
-                series_id=series_id,
-                detail={
-                    "lag_seconds": lag,
-                    "timestamp_ms": ts_raw,
-                    "threshold_seconds": threshold,
-                },
-            )
-            _last_stale_signature[series_id] = signature
+        threshold = stale_err if stale_level == "error" else stale_warn
+        event_type = "stale_error" if stale_level == "error" else "stale_warning"
+        _emit_status_transition(
+            events, series_id, "lag", stale_level, event_type, stale_level,
+            f"Point lag {lag/60:.1f} min (>= {threshold/60:.0f} min).",
+            {"lag_seconds": lag, "timestamp_ms": int(ts_raw), "threshold_seconds": threshold},
+        )
+        _last_stale_signature[series_id] = (ts_raw, stale_level)
     else:
         _last_stale_signature.pop(series_id, None)
+        _last_status_by_series.pop((series_id, "lag"), None)
 
     source_lag_seconds = (collected_at.timestamp() * 1000.0 - int(ts_raw)) / 1000.0
     point = TrafficPoint(
@@ -623,6 +626,12 @@ def _collect_series_once(
         inserted = bus.publish(point)
 
     if inserted:
+        if not stale_level:
+            _emit_status_transition(
+                events, series_id, "sample", "new_fresh", "new_fresh", "info",
+                "A new on-grid source sample was stored within the configured freshness window.",
+                {"timestamp_ms": int(ts_raw), "lag_seconds": lag},
+            )
         # Success path: no per-point event spam; progress UI and app.log show the write.
         logger.info(
             "collect %s ts=%s value=%s lag=%.0fs",
@@ -632,6 +641,11 @@ def _collect_series_once(
             lag,
         )
     elif value_conflict:
+        _emit_status_transition(
+            events, series_id, "sample", "duplicate", "duplicate_no_new_sample", "warn",
+            "Poll returned an already stored source timestamp; no new point was inserted.",
+            {"timestamp_ms": int(ts_raw), "lag_seconds": lag, "value_conflict": True},
+        )
         signature = (point.timestamp_ms, int(point.value), int(stored_value))
         if _last_value_conflict_signature.get(series_id) != signature:
             _safe_emit(
@@ -649,6 +663,11 @@ def _collect_series_once(
             )
             _last_value_conflict_signature[series_id] = signature
     else:
+        _emit_status_transition(
+            events, series_id, "sample", "duplicate", "duplicate_no_new_sample", "info",
+            "Poll returned no new source timestamp; the previous point remains unchanged.",
+            {"timestamp_ms": int(ts_raw), "lag_seconds": lag},
+        )
         _last_value_conflict_signature.pop(series_id, None)
 
     return client, {
