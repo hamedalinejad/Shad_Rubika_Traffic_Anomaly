@@ -297,6 +297,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 - canonical: `series[]` در `config/collector.json` (`series_id`, `bus_table`, endpoint/query). Core باید همین Registry را بخواند و برای هر سری فعال از همان `bus_table` مصرف کند؛ مسیر فعلی `core.catalog.build_series_catalog` نباید سری‌های مستقل فقط‌موجود در `core.json` را اضافه کند.
 - `history_collector/config.json` اکنون فهرست تکراری `source.panel_files` و `source.series_catalog` دارد؛ هر دو باید از Registry Collector مشتق شوند و مرجع مستقل نباشند. `history_collector` فقط تنظیمات اختصاصی تاریخچه مثل Grafana، بازه، query directory و output را نگه دارد.
+- در `main` فعلی، `collector.json` دارای ۴۰ ورودی (۲۸ enabled)، `history_collector/config.json` دارای ۲۸ `panel_files`/`series_catalog` و `core.json` دارای ۲۸ سری است؛ شناسه‌ها پس از normalize کردن مسیر query هم‌راستا هستند، اما سه فهرست مستقل‌اند و در آینده می‌توانند drift کنند.
 - `query_file` در Registry مسیر repository-relative است؛ Historical Collector باید آن را با resolve امن به فایل داخل `config/queries/` تبدیل کند. `series_id`, `panel_title`, `axis_name` و `query_file` را دوباره در config تاریخی کپی نکن.
 - `config/core.json.series` فقط overrideهای Rule به تفکیک `series_id` را نگه دارد؛ metadata سری و auto-discovery از آن حذف شود. `baseline.panel_map` فقط نگاشت پوشه Baseline است و باید برای تمام سری‌های enabled کامل و یکتا باشد.
 - `config/core.json` فقط Rule و نگاشت Baseline. اطلاعات نمایشی/زمان‌بندی/endpoint/جدول سری از Registry Collector می‌آید؛ پارامترهای Rule می‌توانند override سری‌محور داشته باشند، اما نباید Registry دوم بسازند.
