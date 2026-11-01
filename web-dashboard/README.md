@@ -1,96 +1,99 @@
-# Web Dashboard — Offline Build and Windows Deployment
+# Web Dashboard — Offline Build and Runtime
 
-Node.js/npm are build-time tools only. The production Windows server needs Python and the built `dist/` assets, not Node.js.
+این راهنما فقط فرمان‌های build و اجرای Dashboard را توضیح می‌دهد. مرجع رفتار نهایی Dashboard و API، سند [docs-new/task-all.md](../docs-new/task-all.md) است؛ به‌خصوص بخش‌های D0.1 تا D5.2.
 
-## 1. Build on the development workstation
+## 1. Build روی ماشین توسعه
 
-From the repository root:
+از ریشه مخزن:
 
-```powershell
+~~~powershell
 cd .\web-dashboard
 npm ci
-npm run lint
 npm run build
 Test-Path .\dist\index.html
-```
+~~~
 
-The final command must return `True`. Transfer the contents of `web-dashboard/dist/` and `web-dashboard/server.py` through the approved file-transfer path. Do not copy `node_modules/`, production SQLite databases or secrets.
+فرمان آخر باید True برگرداند. در این فرایند تست خودکار جدید ساخته یا اجرا نمی‌شود؛ فقط bundle تولیدی Vite ساخته می‌شود.
 
-Optional ZIP:
+Node.js/npm ابزار زمان build هستند. ماشین اجرای Dashboard به Node.js نیاز ندارد و فقط Python و خروجی web-dashboard/dist/ را لازم دارد.
 
-```powershell
-Compress-Archive -Path .\dist\* -DestinationPath .\dashboard-dist.zip -Force
-```
+## 2. انتقال Build به ماشین اجرا
 
-## 2. Update the offline server
+از ریشه مخزن روی ماشین توسعه:
 
-Current project root:
-
-```powershell
-$ProjectRoot = "C:\Users\ext.h.alinejad\H\Shad_Rubika_Traffic_Anomaly"
+~~~powershell
+$ProjectRoot = "C:\Path\To\Shad_Rubika_Traffic_Anomaly"
 $WebDir = Join-Path $ProjectRoot "web-dashboard"
-$ZipPath = "C:\Temp\dashboard-dist.zip"
-Test-Path (Join-Path $ProjectRoot "config\collector.json")
-Test-Path (Join-Path $WebDir "server.py")
-Test-Path $ZipPath
-```
+$ZipPath = Join-Path $env:TEMP "dashboard-dist.zip"
+Compress-Archive -Path (Join-Path $WebDir "dist\*") -DestinationPath $ZipPath -Force
+~~~
 
-All three checks must return `True`. Back up the current build and extract the new build:
+فقط فایل ZIP خروجی dist/ و در صورت تغییر، فایل‌های Python لازم از web-dashboard/ را منتقل کن. node_modules/، دیتابیس‌های عملیاتی SQLite و secrets را منتقل یا overwrite نکن.
 
-```powershell
+روی ماشین اجرا، از ریشه پروژه:
+
+~~~powershell
+$ProjectRoot = "C:\Path\To\Shad_Rubika_Traffic_Anomaly"
+$WebDir = Join-Path $ProjectRoot "web-dashboard"
+$ZipPath = Join-Path $env:TEMP "dashboard-dist.zip"
 $Stamp = Get-Date -Format "yyyyMMdd_HHmmss"
+
 if (Test-Path (Join-Path $WebDir "dist")) {
     Rename-Item -Path (Join-Path $WebDir "dist") -NewName "dist_backup_$Stamp"
 }
 New-Item -ItemType Directory -Path (Join-Path $WebDir "dist") -Force
 Expand-Archive -Path $ZipPath -DestinationPath (Join-Path $WebDir "dist") -Force
 Test-Path (Join-Path $WebDir "dist\index.html")
-```
+~~~
 
-Keep the last known-good backup until the new version passes smoke tests.
+نسخه قبلی dist_backup_* را تا زمان اطمینان از اجرای نسخه جدید نگه دار. دیتابیس، Baseline، فایل خام و Config را با این فرایند جایگزین نکن.
 
-## 3. Manual smoke test
+## 3. اجرای Dashboard
 
-Stop any previous dashboard process using port 8765. From the project root on the server:
+از ریشه مخزن:
 
-```powershell
-cd C:\Users\ext.h.alinejad\H\Shad_Rubika_Traffic_Anomaly
+~~~powershell
+python run_dashboard.py
+~~~
+
+یا برای اجرای مستقیم:
+
+~~~powershell
 python .\web-dashboard\server.py
-```
+~~~
 
-Open `http://127.0.0.1:8765/` on the same server. In another PowerShell window:
+آدرس پیش‌فرض محلی:
 
-```powershell
-Invoke-RestMethod "http://127.0.0.1:8765/api/health" | ConvertTo-Json -Depth 6
-Invoke-RestMethod "http://127.0.0.1:8765/api/events?limit=10" | ConvertTo-Json -Depth 6
-Invoke-RestMethod "http://127.0.0.1:8765/api/points?limit=10" | ConvertTo-Json -Depth 6
-Invoke-RestMethod "http://127.0.0.1:8765/api/collector/status" | ConvertTo-Json -Depth 8
-```
+http://127.0.0.1:8765/
 
-The health response checks the events and points SQLite stores independently. Inspect `events.error` and `points.error` if a store is missing or unreadable. The **SHAD + RUBIKA** page reads `/api/shad-rubika/dashboard` and compares the live line to historical values from `data/historical/shad_rubika_traffic_historical.parquet` at the same Iran-local weekday and 2-minute slot. Every live point is aligned to the latest *earlier* historical value, so current-day history is never used as its own reference. The baseline median and detector assessment remain separate from that historical reference line. Make sure `data/baseline/baseline_current.csv` exists on the runtime host (or change `baseline.csv_fallback` in `config/core.json`).
+برای تغییر پورت از launcher استفاده کن:
 
-The new **Collector live** navigation reads `/api/collector/status` every few seconds and shows the latest timestamps saved in the point store, per-series freshness, queue counts, data-store readability and recent collector events. For operational honesty, this is inferred from persisted telemetry: the current Collector does not expose an OS-process heartbeat, so the UI explicitly reports that process liveness is not instrumented. The UI does not control, restart or pause the Collector. All these APIs are read-only. Never delete SQLite `-wal`/`-shm` files while the Collector is running. After an update, use Ctrl+F5 in the browser.
+~~~powershell
+python run_dashboard.py --port 8766
+~~~
 
-## 4. Automatic startup
+در اجرای عملیاتی، Collector و Core باید جداگانه و طبق ترتیب مستندات ریشه اجرا شده باشند. Dashboard جایگزین هیچ‌یک از آن‌ها نیست.
 
-For a first implementation, use Windows Task Scheduler:
+## 4. قرارداد Dashboard در معماری هدف
 
-1. Create a task named `Traffic Monitor Dashboard`.
-2. Trigger: **At startup**.
-3. Run as an approved account with read access to the config and SQLite databases.
-4. Action: **Start a program**.
-   - Program/script: full path to the actual `python.exe` (find it using `where.exe python`).
-   - Arguments: `"C:\Users\ext.h.alinejad\H\Shad_Rubika_Traffic_Anomaly\web-dashboard\server.py"`
-   - Start in: `C:\Users\ext.h.alinejad\H\Shad_Rubika_Traffic_Anomaly`
-5. Configure a bounded restart-on-failure policy, save, run the task manually and verify `/api/health`.
+- Live points فقط از GET /api/points و با series_id دقیق خوانده می‌شوند.
+- Evaluation فقط از GET /api/core/evaluations و Core Store خوانده می‌شود.
+- Baseline فقط از GET /api/core/baselines و active pointer/Manifest معتبر نمایش داده می‌شود.
+- Ruleها از GET/POST /api/core/config مدیریت می‌شوند؛ ذخیره باید revision-aware باشد.
+- ساخت و rollback Baseline فقط از APIهای تعریف‌شده در D0.1 و Builder مشترک انجام می‌شود.
+- صفحه SHAD/RUBIKA نباید _live_detection، L1/L2/L3 محلی، consensus، P10/P90، baseline CSV fallback یا مسیر مستقل Alert داشته باشد.
+- System Status فقط سلامت سرویس، Store، backlog و freshness را نشان می‌دهد؛ Alert/severity قدیمی معیار سلامت نیست.
 
-Stop any manually launched copy before testing the scheduled task; a second instance cannot bind to an occupied port. Check Task Scheduler's **Last Run Result** if startup fails. A Windows service wrapper is a later option for more formal process supervision and log rotation.
+**وضعیت مهاجرت:** کد فعلی هنوز بخشی از API و Dashboard قدیمی را دارد؛ از جمله مسیر /api/shad-rubika/dashboard و محاسبه نمایشی قدیمی. این‌ها قرارداد هدف نیستند و تا تکمیل D0.1 تا D5.2 باید مطابق ریزتسک‌ها جایگزین شوند. این راهنما ادعا نمی‌کند endpointهای هدف از قبل پیاده‌سازی شده‌اند.
 
-## 5. Security boundary
+## 5. مرز امنیت و شبکه
 
-The server binds to `127.0.0.1` by default, so it is reachable only on the Windows server. This is intentional. Do not change it to `0.0.0.0` without an approved network/authentication design. The current dashboard is read-only; configuration editing and alert-management actions must wait for validated API contracts, authorization and audit logging.
+- Bind پیش‌فرض روی 127.0.0.1 باقی بماند.
+- بدون تصمیم صریح، آن را به 0.0.0.0 تغییر نده.
+- در Scope فعلی Login، RBAC یا سامانه کاربری جدید اضافه نمی‌شود؛ کنترل‌های موجود API و دسترسی منبع Grafana بی‌دلیل حذف نشوند.
+- هیچ secret یا credential در Git یا bundle فرانت‌اند قرار نگیرد.
+- فایل‌های SQLite از جمله -wal و -shm را هنگام اجرای سرویس حذف نکن.
 
+## Typography آفلاین
 
-## Typography (offline deployment)
-
-The updated UI prefers the Inter Variable web font if `web-dashboard/public/fonts/InterVariable.woff2` is present during the build. The file is optional; when it is absent, a compatible local system font is used and no remote font is fetched. See [`public/fonts/README.md`](public/fonts/README.md) for the offline acquisition and build steps. Static assets in `public/` are copied to `dist/` by Vite, so a font placed there before `npm run build` is included in the deployment bundle.
+UI در صورت وجود web-dashboard/public/fonts/InterVariable.woff2 از فونت محلی Inter Variable استفاده می‌کند؛ در نبود آن از فونت سیستم استفاده می‌شود و درخواست remote انجام نمی‌دهد. راهنمای فونت در [public/fonts/README.md](public/fonts/README.md) است. فایل‌های public/ هنگام npm run build به dist/ منتقل می‌شوند.
