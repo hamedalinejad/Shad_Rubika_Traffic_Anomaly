@@ -511,6 +511,8 @@ def _collect_series_once(
 
     try:
         payload = client.query(body)
+        collected_at = datetime.now(timezone.utc)
+        collected_at_utc = collected_at.isoformat(timespec="milliseconds").replace("+00:00", "Z")
     except GrafanaClientError as e:
         et = _event_kind_from_error(e)
         _safe_emit(events, 
@@ -601,11 +603,14 @@ def _collect_series_once(
     else:
         _last_stale_signature.pop(series_id, None)
 
+    source_lag_seconds = (collected_at.timestamp() * 1000.0 - int(ts_raw)) / 1000.0
     point = TrafficPoint(
         series_id=series_id,
         timestamp_ms=ts_raw,
         value=val,
         source="grafana_ds_query",
+        collected_at_utc=collected_at_utc,
+        source_lag_seconds=source_lag_seconds,
         original_timestamp_ms=None,
         snapped=False,
     )
@@ -656,6 +661,8 @@ def _collect_series_once(
         "snapped": point.snapped,
         "offset_sec": 0.0,
         "lag_seconds": lag,
+        "collected_at_utc": point.collected_at_utc,
+        "source_lag_seconds": point.source_lag_seconds,
     }
 
 
