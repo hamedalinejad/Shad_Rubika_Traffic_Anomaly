@@ -980,7 +980,8 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 ```bash
 # 1) فایل‌های تولیدی غیرقابل‌ردیابی در Git
-git ls-files | grep -E '__pycache__|\.py[co]$|\.log$|(^|/)node_modules'
+transient=$(git ls-files | grep -E '__pycache__|\.py[co]$|\.log$|(^|/)node_modules' || true)
+test -z "$transient" || { printf '%s\n' "$transient"; exit 1; }
 # SQLite/DB فقط inventory؛ حذف خودکار ممنوع
 git ls-files | grep -E '\.(sqlite|db)$'
 # dist فقط با تضمین deployment جایگزین قابل حذف است
