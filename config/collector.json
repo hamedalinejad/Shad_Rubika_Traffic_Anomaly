@@ -1390,7 +1390,7 @@
       "query_fail": "Other query/network/HTTP failure",
       "extract_fail": "Cannot parse last point",
       "empty_data": "No usable points in response",
-      "off_grid_sample": "Source timestamp off grid; point not written to Bus"
+      "off_grid_sample": "Source timestamp off grid; point not written to Bus",
       "stale_data": "Point lag behind wall clock beyond threshold",
       "duplicate_streak": "Same point returned N times in a row (no new data)",
       "collect_failed": "Series failed after all retries",
