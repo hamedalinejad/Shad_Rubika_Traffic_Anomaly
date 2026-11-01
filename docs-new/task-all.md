@@ -247,7 +247,8 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - اقدام:
   - Core و History فقط از `config/collector.json -> series[]` سری‌ها را بخوانند؛ هیچ سری جدیدی از `core_cfg.series`, `baseline_detect.series`, `baseline.panel_map` یا config تاریخی اضافه نشود.
   - در `core/worker.py` مجموعه سری‌ها فقط از catalog معتبر Registry ساخته شود؛ union کردن کلیدهای configهای legacy ممنوع.
-  - `core/catalog.py` flag `auto_discover_collector_series` و fallback به catalog مستقل Core را حذف کند. `core.json` فقط Ruleها، override پارامتر Rule و بخش سلامت `system_status` را نگه دارد؛ شناسه/عنوان/query سری را کپی نکند.
+  - `core/catalog.py` flag `auto_discover_collector_series` و fallback به catalog مستقل Core را حذف کند. `core.json` فقط تنظیمات Runtime ضروری Core، Ruleها و `system_status` را نگه دارد؛ شناسه/عنوان/query سری را کپی نکند.
+  - `system_status.series_overrides[series_id]` فقط override پارامتر سلامت برای یک سری تعریف‌شده در Registry است؛ اجازه تعریف، فعال‌سازی یا ایجاد سری جدید نمی‌دهد و Registry دوم محسوب نمی‌شود.
   - `history_collector/config.json` فقط تنظیمات مشترک دریافت تاریخچه را نگه دارد؛ فهرست سری یا query موازی نداشته باشد. `query_file` فقط repository-relative و امن داخل `config/queries/` resolve شود.
 - معیار پایان: افزودن/غیرفعال‌کردن سری فقط در Registry انجام می‌شود؛ هیچ منبع موازی نمی‌تواند سری دیگری به Core/History اضافه کند.
 - اعتبارسنجی: `python -m py_compile core/catalog.py core/worker.py history_collector/*.py` و `git grep -nE "baseline_detect.*series|baseline\.panel_map|auto_discover_collector_series" -- core config history_collector`.
@@ -520,9 +521,10 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - فایل هدف: `core/ops_monitor.py`, `core/health.py`, `core/worker.py`, `core/catalog.py`, `config/core.json` (`system_status`), `config/collector.json` (خواندن schedule سری)
 - اقدام:
   - `missing_data` از anomaly/Alert خارج و فقط به health state سری منتقل شود: `HEALTHY`, `DEGRADED`, `UNAVAILABLE`. با دریافت point معتبر جدید به `HEALTHY` برگردد؛ transport failure و Collector stale جدا بمانند.
-  - تنظیمات مؤثر فعلی را بدون تغییر معنایی به `core.json -> system_status` منتقل کن؛ فایل جدید نساز و Registry موازی ایجاد نکن. برای ۲۸ سری فعال فعلی: `expected_lag_seconds=360`, `lag_slack_seconds=120`, `warn_after_missed_slots=2`, `critical_after_missed_slots=3`. `never_seen_warn_after_seconds=600`, `never_seen_critical_after_seconds=900` از default فعلی حفظ شوند. Default فعلی global برای سری بدون override نیز حفظ شود: warn=2، critical=2، lag_slack=120؛ expected lag از `series[].schedule` در همان Registry خوانده شود.
-  - فرمول فعلی حفظ شود: `effective_age=max(0, raw_age-(expected_lag+lag_slack))` و `missed_slots=floor(effective_age/interval_seconds)`. وضعیت DEGRADED از warn و UNAVAILABLE از critical شروع شود؛ مقادیر per-series بر default اولویت دارند.
-  - تمام `expected_lag_seconds`های قدیمی از `ops_monitor`/Catalog به منطق جدید نشت نکنند؛ `core.health` با `series_id` از `system_status.series_overrides` مقدار بگیرد و در نبود override فقط از Registry schedule استفاده کند.
+  - در همان `config/core.json` ساختار `system_status.defaults` و `system_status.series_overrides[series_id]` را بساز؛ فایل جدید و Registry موازی نساز. این overrideها فقط threshold هستند و سری تعریف/فعال نمی‌کنند.
+  - `defaults`: `lag_slack_seconds=120`, `warn_after_missed_slots=2`, `critical_after_missed_slots=2`, `never_seen_warn_after_seconds=600`, `never_seen_critical_after_seconds=900`. expected lag پیش‌فرض از `series[].schedule.expected_lag_seconds` در Registry خوانده شود.
+  - در `series_overrides` برای هر ۲۸ سری فعال فعلی مقدارهای مؤثر Core حفظ شوند: `expected_lag_seconds=360`, `warn_after_missed_slots=2`, `critical_after_missed_slots=3`. مقدارهای فعال به‌صورت صریح منتقل شوند؛ نام سری یا query metadata کپی نشود.
+  - فرمول فعلی حفظ شود: `effective_age=max(0, raw_age-(expected_lag+lag_slack))` و `missed_slots=floor(effective_age/interval_seconds)`. وضعیت DEGRADED از warn و UNAVAILABLE از critical شروع شود؛ override سری بر defaults اولویت دارد.
   - این منطق با Collector freshness یکی نیست: Collector از expected lag=300 و stale slackهای 120/300 (مرزهای 420/600) استفاده می‌کند؛ هیچ‌کدام را جایگزین دیگری نکن.
   - هیچ Alert open/resolve، severity، cooldown یا Evaluation برای missing_data نساز.
 - معیار پایان: همه ۲۸ سری با مقادیر مؤثر فعلی خود رفتار health دارند؛ سری جدید بدون override از schedule همان Registry و defaultهای موجود استفاده می‌کند؛ Collector freshness و Core missing-data دو سیگنال جدا و قابل توضیح‌اند.
@@ -877,14 +879,15 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### F1 — پذیرش Runtime در محیط ایزوله `TODO`
 - پیش‌نیاز: E3.1
-- فایل هدف: کپی موقت/ایزوله مخزن، Configها، SQLite/Bus Event Store و Baselineهای لازم؛ محیط واقعی دست‌نخورده بماند.
+- فایل هدف: کپی موقت/ایزوله مخزن، Configها، SQLite/Bus/Event Store و Baselineهای لازم؛ محیط عملیاتی دست‌نخورده بماند.
 - اقدام:
-  1. کپی ایزوله بساز و مسیر Bus، Evaluation Store، Event Store و Baseline را به مسیرهای کپی‌شده/موقت هدایت کن؛ هیچ سرویس دومی به DB/Baseline عملیاتی وصل نشود.
-  2. فقط کد برنامه را کامپایل کن؛ فایل‌های تست مستثنی‌اند. pytest، تست خودکار و CI اجرا نشود.
-  3. با credential محیطی موجود Collector، Core و Dashboard را در پورت/مسیر ایزوله اجرا کن؛ ورودی فقط Grafana واقعی باشد؛ داده ساختگی ممنوع.
-  4. روی یک سری فعال دارای Rule صریح، Baseline واقعی را در کپی دو نسخه بساز؛ نسخه دوم را activate، سپس به نسخه اول rollback کن. مسیر مشاهده: Source Point → Evaluation Store → Dashboard.
-  5. کپی را کنار بگذار؛ هیچ فایل/DB/Baseline به مسیر عملیاتی کپی نشود.
-- معیار پایان: سه سرویس ایزوله بالا می‌آیند؛ Evaluation واقعی در Dashboard دیده می‌شود؛ activate/rollback کار می‌کند؛ مسیر عملیاتی دست‌نخورده است.
+  1. کپی ایزوله بساز. برای SQLite در حال استفاده از SQLite Online Backup API/snapshot سازگار استفاده کن؛ فقط فایل `.sqlite` را بدون درنظرگرفتن WAL/SHM کپی نکن. هیچ مسیر عملیاتی در Config کپی‌شده باقی نماند.
+  2. مسیر Bus، Evaluation Store، Event Store و Baseline را به مسیرهای کپی‌شده/موقت هدایت کن؛ هیچ سرویس ایزوله‌ای به DB/Baseline عملیاتی وصل نشود.
+  3. فقط کد برنامه را کامپایل کن؛ فایل‌های تست مستثنی‌اند. pytest، تست خودکار و CI اجرا نشود.
+  4. با credential محیطی موجود Collector، Core و Dashboard را در پورت/مسیر ایزوله اجرا کن؛ ورودی فقط Grafana واقعی باشد؛ داده ساختگی ممنوع.
+  5. روی یک سری فعال دارای Rule صریح، Baseline واقعی را در کپی دو نسخه بساز؛ نسخه دوم را activate، سپس به نسخه اول rollback کن. اگر تاریخچه معتبر کافی یا دسترسی Grafana وجود ندارد، هیچ‌چیز را حدس نزن و F1 را REVIEW نگه دار.
+  6. مسیر مشاهده: Source Point → Evaluation Store → Dashboard؛ پس از بررسی کپی ایزوله را کنار بگذار و هیچ فایل/DB/Baseline تولیدی را به مسیر عملیاتی کپی نکن.
+- معیار پایان: سه سرویس ایزوله بالا می‌آیند؛ Evaluation واقعی در Dashboard دیده می‌شود؛ activate/rollback کار می‌کند؛ مسیرهای عملیاتی اصلی دست‌نخورده‌اند.
 - اعتبارسنجی: `python -m py_compile $(git ls-files '*.py' | grep -vE '(^|/)tests/')` در کپی و مشاهده API/UI و `active.json`.
 
 #### F2 — پذیرش افزودن سری بدون تغییر کد `TODO`
