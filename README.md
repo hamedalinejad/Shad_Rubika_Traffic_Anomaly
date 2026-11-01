@@ -91,7 +91,7 @@ npm run build
 | فایل | مسئولیت در معماری هدف |
 |---|---|
 | `config/collector.json` | Registry واحد و توسعه‌پذیر سری‌ها، endpoint/query، Grid، Poll، Bus و freshness |
-| `config/core.json` | Ruleهای نهایی و نگاشت Baseline؛ نه Registry مستقل سری‌ها |
+| `config/core.json` | تنظیمات Runtime ضروری Core، Ruleهای نهایی و آستانه‌های `system_status`؛ نه Registry مستقل سری‌ها |
 | `history_collector/config.json` | تنظیمات اختصاصی دریافت تاریخچه؛ فهرست سری‌ها باید از Registry Collector مشتق شود |
 | `config/baseline.json` | حداقل نمونه، قرارداد آماری و تنظیم Manual Baseline |
 | `config/baseline_creator.json` | پنجره و تنظیمات Automatic Baseline |
