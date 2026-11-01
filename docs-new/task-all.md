@@ -292,14 +292,21 @@ Parquet/CSV/Report فقط به اندازه نیاز مصرف‌کننده فع�
 **LIVE**
 - بدون نیاز به Baseline اجرا می‌شود.
 - ورودی آن نقطه جاری و در صورت نیاز نقطه قبلی معتبر همان سری است.
-- فقط شرط‌های ساده و صریح مبتنی بر مقدار جاری یا تغییر نسبت به نقطه قبل مجازند.
+- فقط دو نوع شرط ساده مجاز است:
+  1. `value_threshold`: مقایسه مقدار جاری با threshold مطلق تنظیم‌شده؛
+  2. `change_pct_from_previous`: مقایسه درصد تغییر مقدار جاری نسبت به آخرین نقطه معتبر قبلی همان سری.
+- مقایسه‌گرهای مجاز برای `value_threshold`: `gt`، `gte`، `lt`، `lte` و `between`. برای تغییر نسبت به نقطه قبل، جهت و درصد حدی صریحاً در parameters ثبت شود.
+- اگر نقطه قبلی موجود/معتبر نیست، یا محاسبه درصد به علت مقدار قبلی صفر تعریف‌پذیر نیست، نتیجه `SKIPPED` با reason مشخص است؛ مقدار ساختگی یا تقسیم بر صفر مجاز نیست.
+- هیچ LIVE Rule با threshold پیش‌فرض اختراعی فعال نشود. Rule فقط وقتی اجرا شود که در Config صریحاً تعریف و enable شده باشد.
 - پارامتر، مقایسه‌گر، series scope و enablement در Config مشخص باشند.
 
 **BASELINE**
 - فقط با Baseline فعال، معتبر و READY اجرا می‌شود.
-- نقطه جاری با slot متناظر همان weekday و همان series مقایسه می‌شود.
-- Rule پایه از انحراف درصدی نسبت به median استفاده می‌کند؛ high/low threshold از تنظیمات فعال و موجود همان سری حفظ شود.
-- برای انتقال، مقادیر مؤثر فعلی `l1_pct.high_pct/low_pct` مبنا هستند؛ در صورت نبود override، default موجود استفاده شود. مقدار جدید از طرف برنامه‌نویس اختراع یا آستانه‌ها بی‌اجازه تغییر نکنند.
+- کلید Baseline برابر `(series_id, weekday_index, slot_index)` است؛ weekday از شنبه=۰ تا جمعه=۶ و slot فقط از timestamp معتبر Grid ساخته می‌شود.
+- Rule پایه فقط از median همان slot استفاده می‌کند. برای `high_pct > 0` شرط بالا دقیقاً `actual_value > median * (1 + high_pct / 100)` است. برای `low_pct < 0` شرط پایین دقیقاً `actual_value < median * (1 + low_pct / 100)` است. مرز برابر به‌تنهایی MATCH نیست.
+- مقادیر مؤثر فعلی `l1_pct.high_pct/low_pct` برای هر سری حفظ شوند؛ اگر override سری وجود ندارد، default فعلی استفاده شود. آستانه جدید اختراع یا مقدار موجود بی‌اجازه تغییر نکند.
+- اگر median صفر یا غیرعددی باشد و محاسبه درصد تعریف‌پذیر نباشد، نتیجه `SKIPPED` با reason مشخص است؛ از تقسیم بر صفر یا جایگزینی median با epsilon استفاده نکن.
+- یک slot فقط وقتی READY است که count مشاهدات معتبر و غیر-interpolated به effective min_samples همان نسخه برسد.
 - L2 robust-z، L3 quantile، L4 IQR، رأی‌گیری چند detector، min_methods_agree، confidence و consensus از مسیر اصلی حذف شوند؛ آمار و Config آن‌ها نیز فقط پس از بررسی وابستگی Runtime کنار گذاشته شوند.
 
 قواعد مشترک:
@@ -336,7 +343,8 @@ Parquet/CSV/Report فقط به اندازه نیاز مصرف‌کننده فع�
 
 رفتار:
 - Dashboard فقط همین رکوردها را نمایش می‌دهد.
-- `SKIPPED` هرگز `NO_MATCH` نیست.
+- `SKIPPED` هرگز `NO_MATCH` نیست. نبودن Baseline/slot، READY نبودن slot، داده off-grid/invalid، نبود previous point برای Rule وابسته و median صفر برای Rule درصدی باید reason صریح داشته باشند.
+- برای هر نقطه، فقط Ruleهای enabled و داخل scope ارزیابی شوند؛ هر Rule مستقل از بقیه نتیجه خود را دارد.
 - خطای موقت به‌عنوان پردازش موفق ACK نشود.
 - retry مجدد یک نقطه نباید Evaluation تکراری بسازد.
 - از ساخت Event Bus یا workflow پیچیده جدید برای این کار خودداری شود.
