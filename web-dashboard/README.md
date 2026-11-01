@@ -1,6 +1,6 @@
 # داشبورد سیستم مانیتورینگ هوشمند Grafana — Build و اجرا
 
-این راهنما فقط فرمان‌های build و اجرای Dashboard را توضیح می‌دهد. مرجع رفتار نهایی Dashboard و API، سند [docs-new/task-all.md](../docs-new/task-all.md) است؛ به‌خصوص بخش‌های D0.1 تا D5.2.
+این راهنما فقط فرمان‌های build و اجرای Dashboard را توضیح می‌دهد. مرجع رفتار نهایی Dashboard و API، سند [docs-new/task-all.md](../docs-new/task-all.md) است؛ به‌خصوص بخش‌های D0.1 تا D6.2.
 
 ## 1. Build روی ماشین توسعه
 
@@ -83,11 +83,11 @@ python run_dashboard.py --port 8766
 - Evaluation فقط از GET /api/core/evaluations و Core Store خوانده می‌شود.
 - Baseline فقط از GET /api/core/baselines و active pointer/Manifest معتبر نمایش داده می‌شود.
 - Ruleها از GET/POST /api/core/config مدیریت می‌شوند؛ ذخیره باید revision-aware باشد.
-- ساخت و rollback Baseline فقط از APIهای تعریف‌شده در D0.1 و Builder مشترک انجام می‌شود.
+- ساخت و rollback Baseline فقط از APIهای تعریف‌شده در D0.4.2 و Builder مشترک انجام می‌شود.
 - صفحه عمومی سری‌ها نباید _live_detection، L1/L2/L3 محلی، consensus، P10/P90، baseline CSV fallback یا مسیر مستقل Alert داشته باشد.
 - System Status فقط سلامت سرویس، Store، backlog و freshness را نشان می‌دهد؛ Alert/severity قدیمی معیار سلامت نیست.
 
-**وضعیت مهاجرت:** کد فعلی هنوز بخشی از API و Dashboard قدیمی را دارد؛ از جمله مسیر /api/shad-rubika/dashboard و محاسبه نمایشی قدیمی. این‌ها قرارداد هدف نیستند و تا تکمیل D0.1 تا D5.2 باید مطابق ریزتسک‌ها جایگزین شوند. این راهنما ادعا نمی‌کند endpointهای هدف از قبل پیاده‌سازی شده‌اند.
+**وضعیت مهاجرت:** کد فعلی هنوز بخشی از API و Dashboard قدیمی را دارد؛ از جمله مسیر /api/shad-rubika/dashboard و محاسبه نمایشی قدیمی. این‌ها قرارداد هدف نیستند و تا تکمیل D0.1 تا D6.2 باید مطابق ریزتسک‌ها جایگزین شوند. این راهنما ادعا نمی‌کند endpointهای هدف از قبل پیاده‌سازی شده‌اند.
 
 ## 5. مرز امنیت و شبکه
 
