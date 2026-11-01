@@ -327,17 +327,17 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### B2.1 — pipeline مشترک Manual و Automatic `TODO`
 - پیش‌نیاز: B1.2.3
-- فایل هدف: `src/baseline_creator.py`, `main.py`
-- اقدام: ترتیب واحد: سری/بازه → تاریخچه → آماده‌سازی و Grid → کیفیت → آمار → Manifest → انتشار؛ Manual و Automatic فقط دو ورودی همان تابع‌اند. (حذف منوهای آزمایشی در E2.2.2.)
-- معیار پایان: یک مسیر کد برای هر دو حالت.
-- اعتبارسنجی: `python -m py_compile main.py src/*.py`
+- فایل هدف: `src/baseline_creator.py`, `main.py`, `config/baseline.json`, `config/baseline_creator.json`
+- اقدام: ترتیب واحد: سری/بازه → دریافت تاریخچه → آماده‌سازی و Grid → کیفیت → آمار → Manifest → انتشار؛ Manual و Automatic فقط دو ورودی همان pipeline باشند. پنجره فعلی Manual برابر `config/baseline.json -> window.default_days=60` و پنجره Automatic برابر `config/baseline_creator.json -> baseline_window_days=120` است؛ این دو مقدار بدون تغییر معنایی حفظ شوند و فقط محل خواندنشان متفاوت باشد. هیچ pipeline آماری دوم یا الگوریتم جدا نساز. حذف منوهای آزمایشی در E2.2.2.
+- معیار پایان: هر دو روش از یک مسیر محاسباتی استفاده می‌کنند؛ Manual=60 روز و Automatic=120 روز؛ تنها تفاوت آن‌ها ورودی سری/بازه است.
+- اعتبارسنجی: `python -m py_compile main.py src/*.py` و بازبینی مقادیر مؤثر config.
 
 #### B2.2 — حذف adaptive min_samples `TODO`
 - پیش‌نیاز: B2.1
 - فایل هدف: `src/baseline_creator.py`, `config/baseline_creator.json`
-- اقدام: مسیر adaptive حذف شود؛ تاریخچه کوتاه → INSUFFICIENT؛ پیش‌فرض `min_samples_ready=7` مگر تنظیم صریح ثبت‌شده در Manifest.
-- معیار پایان: grep `adaptive` صفر.
-- اعتبارسنجی: `git grep -n "adaptive" -- src config`
+- اقدام: مسیر adaptive حذف شود؛ تاریخچه کوتاه → INSUFFICIENT؛ حداقل پیش‌فرض `min_samples_ready=7` برای هر `(series_id,weekday_index,slot_index)` حفظ شود و فقط تغییر صریح config مجاز است؛ مقدار مؤثر حتماً در Manifest ثبت شود. یادداشت/کلید تنظیماتی که وعده کاهش خودکار min_samples می‌دهد حذف شود.
+- معیار پایان: هیچ مسیر کدی یا متن Config حداقل نمونه را خودکار پایین نمی‌آورد؛ ۷ مشاهده واقعی برای هر slot شرط READY است.
+- اعتبارسنجی: `git grep -n "adaptive\|lowered automatically\|min_samples" -- src config`.
 
 #### B2.3 — آمار فقط فیلدهای مصرف‌شده `TODO`
 - پیش‌نیاز: B2.2
@@ -370,9 +370,9 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 #### B3.2.2 — اعتبارسنجی Artifact و Manifest قبل از انتشار `TODO`
 - پیش‌نیاز: B3.2.1
 - فایل هدف: `core/baseline_store.py`
-- اقدام: وجود فایل، schema، تعداد ردیف، تطابق `series_id` و SHA-256؛ نسخه ناقص/ناسازگار قابل activate نباشد.
-- معیار پایان: artifact دست‌کاری‌شده رد می‌شود.
-- اعتبارسنجی: دستکاری یک بایت در کپی artifact و دیدن رد شدن.
+- اقدام: پیش از activate، وجود Artifact، schema مورد انتظار، تعداد ردیف، تطابق `series_id` و SHA-256 محاسبه‌شده را با Manifest مقایسه کن؛ نسخه ناقص/ناسازگار قابل activate نباشد. هیچ Artifact واقعی را برای بررسی خراب یا overwrite نکن.
+- معیار پایان: Core/Store فقط Artifactی را می‌پذیرد که همه مشخصات و checksum آن با Manifest همان `baseline_id` تطبیق کند.
+- اعتبارسنجی: روی یک Baseline واقعی در کپی ایزوله، checksum کامل Artifact را محاسبه و با مقدار ثبت‌شده در Manifest مقایسه کن؛ مسیر رد Artifact نامعتبر را فقط از روی شرط‌های کد بازبینی کن، داده‌ای را عمداً دست‌کاری نکن.
 
 #### B3.2.3 — فعال‌سازی اتمیک و rollback `TODO`
 - پیش‌نیاز: B3.2.2
@@ -809,9 +809,11 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - اقدام:
   - تمام کلیدهای retired فهرست‌شده در E2.1.2 حذف شوند؛ `ops_monitor`, `baseline_detect`, catalog/seriesهای مستقل، hard/drift/multi-window، feedback/replay/shadow/notify/maintenance/taxonomy حذف شوند.
   - `core.json` فقط تنظیمات Runtime ضروری Core، Ruleهای نهایی و `system_status` (health thresholds منتقل‌شده در C3.3.2) را نگه دارد؛ شناسه/نام/query سری یا Registry موازی در آن نماند.
-  - `config/detection.json` پس از حذف آخرین caller در E2.3.3 حذف شود؛ فایل config موازی فقط با وابستگی Runtime اثبات‌شده بماند.
-- معیار پایان: هیچ کلید retired در config فعال نیست؛ `system_status` تنها محل تنظیم missing-data health باقی‌مانده است.
-- اعتبارسنجی: `python -m py_compile core/*.py main.py src/*.py` و `git grep -nE '"(ops_monitor|baseline_detect|hard_rules|drift|multi_window|feedback|replay|shadow_mode|notify|maintenance|alert_taxonomy)"' -- config core`.
+  - `config/detection.json` پس از حذف آخرین caller در E2.3.3 حذف شود.
+  - در `baseline_creator.json` کلید `max_fill_missing_points` و یادداشت adaptive حذف شود، چون interpolation نباید ورودی Baseline باشد و Fill Gaps از منوی تولید خارج می‌شود؛ فقط تنظیمی بماند که pipeline نهایی واقعاً مصرف می‌کند.
+  - در `baseline.json` ستون‌ها/آمار اضافه و تنظیمات بی‌اثر حذف شوند؛ `window.default_days=60`, `min_samples_ready=7`, `round_to_integer=false` حفظ شوند. Manual window 60 روز و Automatic window 120 روز در فایل جداگانه خود باقی می‌مانند.
+- معیار پایان: هیچ کلید retired یا بلااستفاده در config فعال نیست؛ `system_status` تنها محل تنظیم missing-data health است؛ تنظیمات 60/120 روز و min_samples=7 حفظ شده‌اند.
+- اعتبارسنجی: `python -m py_compile core/*.py main.py src/*.py` و `git grep -nE '"(ops_monitor|baseline_detect|hard_rules|drift|multi_window|feedback|replay|shadow_mode|notify|maintenance|alert_taxonomy|max_fill_missing_points)"' -- config core src`.
 
 #### E2.3.5 — حذف legacy Dashboard و دارایی‌های template `TODO`
 - پیش‌نیاز: D6.2, E2.3.4
