@@ -440,7 +440,7 @@ def cmd_status() -> None:
         ("Events warn", levels.get("warn", 0)),
         ("Stale lag warn", f"{pol.get('stale_lag_seconds', 300)}s"),
         ("Interval", f"{poll.get('interval_seconds', 120)}s"),
-        ("Offset", f"{poll.get('slot_offset_seconds', 45)}s"),
+        ("Collect delay", f"{SeriesSchedule.from_cfg(cfg, (series[0] if series else None)).collect_delay_seconds}s"),
     ])
 
     ep_rows = [(name, ep.get("base_url", "-")) for name, ep in endpoints.items()]
@@ -555,7 +555,15 @@ def _collect_series_once(
             "off_grid_sample",
             f"source sample is off the grid by {grid.offset_ms} ms; not stored",
             series_id=series_id,
-            detail={"timestamp_ms": grid.timestamp_ms, "offset_ms": grid.offset_ms},
+            detail={
+                "timestamp_ms": int(ts_raw),
+                "value_raw": val,
+                "offset_ms": int(grid.offset_ms),
+                "phase_sec": int(phase_sec),
+                "reason": "off_grid",
+                "query_file": str(series.get("query_file") or ""),
+                "endpoint": str((resolve_endpoint(cfg, series) or {}).get("_endpoint_name") or series.get("endpoint") or ""),
+            },
         )
         return client, {
             "series_id": series_id,
