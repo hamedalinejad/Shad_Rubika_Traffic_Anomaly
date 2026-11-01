@@ -1,7 +1,8 @@
 # task-all.md — برنامه کامل پیاده‌سازی بازطراحی Core و Dashboard
 
 **پروژه:** Shad_Rubika_Traffic_Anomaly  
-**مرجع اسناد:** `docs-new/` (commit `70a47541fa6e2384483f6fc4caaeda3f92ea24d3`)  
+**کد پایه:** commit `70a47541fa6e2384483f6fc4caaeda3f92ea24d3` (`main`)  
+**مرجع اسناد:** `docs-new/` (این فایل در commit `docs-new` آخر قرار دارد)  
 **هدف:** هر برنامه‌نویس بتواند از صفر (یا از وضعیت فعلی کد) تا پایان، پروژه را به‌صورت آماده اجرا و استفاده پیاده‌سازی کند.  
 **اصل کلی:** اصلاح رفتار موجود و بازگرداندن محصول به مأموریت اصلی؛ نه افزودن قابلیت جدید پیچیده.  
 **زمان آماده شدن مهم نیست** — فقط دقت و ریزبه‌ریز بودن مهم است.
@@ -18,8 +19,9 @@
 6. **Baseline نسخه immutable با Manifest و checksum دارد.** انتشار اتمیک است.
 7. **داده خام، صف و Baselineهای موجود بدون تصمیم مهاجرت و حفاظت حذف نمی‌شوند.**
 8. **قابلیت‌های خارج از Scope پایه حذف یا از مسیر اصلی خارج می‌شوند** (بعد از بررسی وابستگی).
-9. هر تغییر با تست deterministic (fake-clock، مرز ساعت/روز/هفته، Asia/Tehran) همراه باشد.
+9. هر تغییر با بررسی دستی مطابق بخش ۱۱ (زمان و منطقه زمانی Asia/Tehran) همراه باشد.
 10. CI خارج از گیت این بازطراحی است (طبق درخواست مالک).
+11. **هیچ تست خودکاری ساخته یا نگه‌داشته نمی‌شود.** هر جا در این فایل «تست» آمده، منظور بررسی دستی روی سیستم خود طبق بخش ۱۱ است.
 
 ### مأموریت نهایی محصول (Scope پایه)
 
@@ -36,6 +38,32 @@
 ML/Prediction، Feedback/TP-FP، ACK انسانی، Ticketing، Replay/Regression/Shadow، Auto-tuning، Webhook، موتورهای پیچیده موازی، Profile classification، Multi-window مستقل، Priority/Drift/Hard engineهای مستقل، صفحات و گزارش‌های تکراری.
 
 ---
+
+## پیش‌نیاز و راه‌اندازی محلی (قبل از همه تسک‌ها)
+
+۱. **Python:** نسخه ۳.۱۲ پیشنهاد می‌شود. نصب وابستگی‌ها از ریشه پروژه:
+   `python -m pip install -r requirements.txt`
+   (روی نسخه portable ویندوز: `bin\python\python.exe -m pip install -r requirements.txt`)
+۲. **Node.js (LTS):** فقط برای ساخت داشبورد. از پوشه `web-dashboard`:
+   `npm ci` سپس `npm run build`. خروجی در `web-dashboard/dist` ساخته می‌شود. بدون این پوشه، `run_dashboard.py` اجرا نمی‌شود.
+۳. **اعتبار Grafana:** فایل `config/secrets.example.json` را به `config/secrets.json` کپی کن و مقدار `grafana_user` و `grafana_password` را پر کن. یا متغیرهای محیطی `GRAFANA_USER` و `GRAFANA_PASSWORD` را تنظیم کن. فایل `secrets.json` نباید وارد Git شود (TASK-0.4).
+۴. **پوشه‌های داده:** `data/bus`، `data/core`، `data/events`، `data/baseline`، `data/reports`، `data/inbox` و `logs` در ریپو هستند. اگر پوشه‌ای نبود، آن را بساز.
+
+### ترتیب اجرای محلی (سه پنجره جدا)
+
+| پنجره | دستور | توضیح |
+|---|---|---|
+| ۰ (یک‌بار) | `python run_collector.py init` | ساخت/بررسی ساختار صف |
+| ۰ | `python run_collector.py status` | بررسی اتصال به Grafana |
+| ۱ | `python run_collector.py loop` | دریافت زنده و نوشتن در صف |
+| ۲ | `python run_core.py loop` | اجرای Worker (دقت: بدون `loop` فقط یک Snapshot گرفته می‌شود و Worker اجرا نمی‌شود) |
+| ۳ | `python run_dashboard.py` | داشبورد روی `http://127.0.0.1:8765` (پورت با `DASHBOARD_PORT` تغییر می‌کند) |
+| جدا | `python main.py` | Baseline Creator؛ گزینه ۱۱ = ساخت خودکار |
+
+ترتیب پیشنهادی: Collector، سپس Core، سپس Dashboard.
+
+---
+
 
 ## بخش ۰ — آماده‌سازی و تثبیت قراردادها (قبل از هر تغییر کد)
 
@@ -58,6 +86,7 @@ ML/Prediction، Feedback/TP-FP، ACK انسانی، Ticketing، Replay/Regressio
 **اقدامات:**
 1. خروجی خام Grafana برای سری `SHAD_RUBIKA_TRAFFIC` (حداقل ۲–۳ روز): تأیید کن که همه نمونه‌ها دقیقه فرد + ثانیه صفر دارند و فاصله متوالی دقیقاً ۱۲۰٬۰۰۰ میلی‌ثانیه است. در ساعت `:10` آخرین نمونه `:05` و در `:12` آخرین نمونه `:07` باشد.
 2. کوئری‌های read-only روی `data/bus/points.sqlite`:
+   > روی ویندوز اگر `sqlite3` نصب نیست، از پایتون استفاده کن: `python -c "import sqlite3; c=sqlite3.connect('file:data/bus/points.sqlite?mode=ro', uri=True); print(c.execute('<SQL>').fetchall())"`. حالت `mode=ro` تضمین می‌کند فقط خواندن انجام شود.
    ```sql
    -- تعداد نمونه‌های خارج از grid (باید صفر باشد)
    SELECT COUNT(*) FROM points
@@ -84,31 +113,40 @@ ML/Prediction، Feedback/TP-FP، ACK انسانی، Ticketing، Replay/Regressio
 **شرح:** یک ماژول مشترک برای قراردادها ایجاد کن که همه بخش‌ها از آن استفاده کنند.  
 **فایل پیشنهادی:** `src/contracts/` یا `core/contracts/`  
 **محتوا:**
-- `TimeGridContract`: timezone=`Asia/Tehran`, interval_ms=120000, phase_sec=60 (modulo 120), labels = odd-minute + second=0, off_grid_policy = reject یا quality-flag (بدون snap خاموش).
+- `TimeGridContract`: timezone=`Asia/Tehran`, interval_ms=120000, phase_sec=60 (modulo 120), labels = odd-minute + second=0, off_grid_policy = reject یا quality-flag (بدون snap).
 - `RawPointContract`: فیلدهای اجباری `series_id`, `source_timestamp_ms`, `value_raw`, `collected_at_utc`, `source_lag_seconds`, `query_identity`, `grid_status`, `schema_version`.
 - `SeriesRegistryContract`: شناسه پایدار، enabled، query identity/hash.
 - `BaselineManifestContract`: تمام فیلدهای الزامی Manifest.
 - `RuleContract` و `EvaluationContract`: MATCH / NO_MATCH / SKIPPED / ERROR.
 
-**معیار پذیرش:** تست واحد برای هر قرارداد (محاسبه slot، اعتبارسنجی timestamp، ساخت Manifest نمونه).
+**معیار پذیرش:** بررسی واحد برای هر قرارداد (محاسبه slot، اعتبارسنجی timestamp، ساخت Manifest نمونه).
 
 ---
+
+### TASK-0.4 — جلوگیری از commit شدن اسرار
+**شرح:** به `.gitignore` اضافه شود: `config/secrets.json` و `config/secrets.local.json`. اگر قبلاً commit شده، از ریپو حذف و رمز تغییر داده شود.
+**معیار بررسی دستی:** `git check-ignore -v config/secrets.json` مسیر را نشان دهد.
+
+---
+
 
 ## بخش ۱ — اصلاح قرارداد زمان و زمان‌بندی Poll (P0-01 و P0-02)
 
 ### TASK-1.1 — اصلاح `collector/time_normalize.py`
+**وضعیت:** ✅ انجام شد در commit `70a4754`: snap حذف شد، فاز ۶۰ ثانیه‌ای فعال است، و نمونه‌های خارج از grid گزارش می‌شوند.
 **شرح:**  
 - `DEFAULT_PHASE_SEC` را از ۷۰ به ۶۰ تغییر بده.  
 - تابع `check_grid_timestamp_ms` (یا معادل) را طوری بنویس که نمونه‌های روی grid را بدون تغییر بپذیرد و نمونه خارج از grid را گزارش کند (بدون انتقال به slot دیگر).  
 - snap خاموش حذف شود.  
-- تست‌های قدیمی که فرض `:01:10` دارند را به‌روز کن یا حذف کن و تست‌های جدید برای grid واقعی بنویس.
+- فرض قدیمی `:01:10` از کد و کامنت‌ها حذف شود (انجام شد در کد).
 
 **معیار پذیرش:**  
 - timestamp روی `:01:00, :03:00, ...` بدون تغییر پذیرفته شود.  
 - timestamp با ثانیه غیرصفر یا دقیقه زوج رد یا با `grid_status=off_grid` علامت‌گذاری شود.  
-- تست‌های `tests/test_collector_freshness.py` و تست‌های جدید grid پاس شوند.
+- بررسی دستی: نمونه `:01:00` پذیرفته و `:01:10` رد شود (بخش ۱۱، TASK-11.1).
 
 ### TASK-1.2 — اصلاح زمان‌بندی Poll در `collector/schedule.py` و `config/collector.json`
+**وضعیت:** ✅ انجام شد در commit `70a4754`: `phase_minute_mod = 0` و Poll روی دقیقه زوج.
 **شرح:**  
 - `phase_minute_mod` از ۱ (دقیقه فرد) به ۰ (دقیقه زوج) تغییر کند.  
 - Poll روی مرز دقیقه زوج + `collect_delay_seconds` (مثلاً ۲۲ ثانیه) اجرا شود.  
@@ -117,7 +155,7 @@ ML/Prediction، Feedback/TP-FP، ACK انسانی، Ticketing، Replay/Regressio
 
 **معیار پذیرش:**  
 - با fake-clock، Poll بعد از مرز دسترسی مورد انتظار اجرا شود.  
-- تست‌های deterministic برای مرز ساعت، روز و هفته + Asia/Tehran پاس شوند.
+- بررسی‌های deterministic برای مرز ساعت، روز و هفته + Asia/Tehran تأیید شوند.
 
 ### TASK-1.3 — جداسازی سه زمان در Collector و Bus
 **شرح:**  
@@ -139,7 +177,7 @@ ML/Prediction، Feedback/TP-FP، ACK انسانی، Ticketing، Replay/Regressio
 
 **معیار پذیرش:**  
 - یک timestamp معتبر grid در Collector، Historical و Core به همان slot و weekday نگاشت شود.  
-- تست مشترک برای این قرارداد وجود داشته باشد.
+- بررسی مشترک برای این قرارداد وجود داشته باشد.
 
 ---
 
@@ -153,7 +191,7 @@ ML/Prediction، Feedback/TP-FP، ACK انسانی، Ticketing، Replay/Regressio
 
 **معیار پذیرش:**  
 - اضافه/حذف/تغییر نام یک سری فقط در یک جا انجام شود و بقیه با اسکریپت یا validation هماهنگ شوند.  
-- تست consistency بین registryها پاس شود.
+- بررسی دستی: Registry و Bus path در Collector و Core یکی باشند.
 
 ### TASK-2.2 — یکسان‌سازی مسیر Bus
 **شرح:**  
@@ -164,7 +202,7 @@ ML/Prediction، Feedback/TP-FP، ACK انسانی، Ticketing، Replay/Regressio
 
 **معیار پذیرش:**  
 - تغییر مسیر در یک کانفیگ، هر دو طرف را تحت تأثیر قرار دهد.  
-- تست یا health-check mismatch را تشخیص دهد.
+- بررسی یا health-check mismatch را تشخیص دهد.
 
 ### TASK-2.3 — اعتبارسنجی یکسان نام جدول SQLite
 **شرح:**  
@@ -201,7 +239,7 @@ ML/Prediction، Feedback/TP-FP، ACK انسانی، Ticketing، Replay/Regressio
 - در Evaluation و نمایش، وضعیت invalid/missing حفظ شود.
 
 **معیار پذیرش:**  
-- تست واحد: ورودی غیرعددی → invalid، نه صفر.  
+- بررسی واحد: ورودی غیرعددی → invalid، نه صفر.  
 - Dashboard و Core مقدار invalid را به‌عنوان ترافیک صفر نمایش ندهند.
 
 ### TASK-3.3 — سیاست revision برای timestamp تکراری
@@ -270,7 +308,7 @@ ML/Prediction، Feedback/TP-FP، ACK انسانی، Ticketing، Replay/Regressio
 
 **معیار پذیرش:**  
 - هیچ مسیر CSV fallback برای تصمیم‌گیری در Dashboard باقی نماند.  
-- تست parity: Core و Dashboard همان نسخه را می‌بینند.
+- بررسی parity: Core و Dashboard همان نسخه را می‌بینند.
 
 ### TASK-4.5 — اعمال واقعی تنظیمات آماری Baseline
 **شرح:**  
@@ -347,7 +385,7 @@ Effective Config باید قابل مشاهده باشد.
 
 **معیار پذیرش:**  
 - مسیر اصلی `core/worker.py` و `process_point` فقط از Evaluator واحد استفاده کند.  
-- تست‌های واحد برای هر نوع Rule (LIVE و BASELINE) وجود داشته باشد.
+- بررسی‌های واحد برای هر نوع Rule (LIVE و BASELINE) وجود داشته باشد.
 
 ### TASK-5.4 — اصلاح semantics خطا و پردازش صف
 **شرح:**  
@@ -356,7 +394,7 @@ Effective Config باید قابل مشاهده باشد.
 - Retryable failures باقی بمانند؛ permanent failures به quarantine بروند.
 
 **معیار پذیرش:**  
-- تست crash بین evaluation و ACK: نقطه دوباره پردازش شود یا quarantine شود، نه اینکه گم شود.
+- بررسی crash بین evaluation و ACK: نقطه دوباره پردازش شود یا quarantine شود، نه اینکه گم شود.
 
 ---
 
@@ -370,9 +408,10 @@ Effective Config باید قابل مشاهده باشد.
 
 **معیار پذیرش:**  
 - هیچ کد محاسبه MATCH/NO_MATCH در سمت Dashboard باقی نماند.  
-- تست واحد Dashboard دیگر detection را صدا نزند.
+- بررسی واحد Dashboard دیگر detection را صدا نزند.
 
 ### TASK-6.2 — حذف CSV decision fallback
+**فایل‌ها:** تعریف `_load_baseline_csv` در `web-dashboard/dashboard_api/core_services.py` و مصرف آن برای تصمیم‌گیری در `web-dashboard/dashboard_api/shad_rubika.py`.
 **شرح:**  
 - `_load_baseline_csv()` و هر مسیر مشابه که برای تصمیم‌گیری استفاده می‌شود حذف یا فقط برای نمایش/Export نگه داشته شود.  
 - Dashboard از BaselineStore یا metadata نسخه فعال Core استفاده کند.
@@ -387,7 +426,7 @@ Effective Config باید قابل مشاهده باشد.
 - مقدار نامعتبر به ۰ تبدیل نشود.
 
 **معیار پذیرش:**  
-- تست: جدول خالی یا سری اشتباه → پاسخ واضح missing، نه داده سری دیگر.
+- بررسی دستی: جدول خالی یا سری اشتباه → پاسخ واضح missing، نه داده سری دیگر.
 
 ---
 
@@ -495,6 +534,7 @@ Effective Config باید قابل مشاهده باشد.
 ## بخش ۹ — اصلاح Launcherها و اسناد عملیاتی
 
 ### TASK-9.1 — اصلاح launcher Core
+**وضعیت فعلی (تأییدشده):** `scripts/run_core.bat` هنوز `main.py` را اجرا می‌کند؛ باید `run_core.py` شود. `scripts/run_collector_*.bat`، `scripts/start_core.ps1` و `run_core.cmd` درست هستند.
 **شرح:**  
 - `scripts/run_core.bat` (و معادل‌های دیگر) باید `run_core.py` را اجرا کند، نه `main.py`.  
 - سه سرویس اصلی فرمان روشن و مستقل داشته باشند:  
@@ -504,7 +544,7 @@ Effective Config باید قابل مشاهده باشد.
 
 **معیار پذیرش:**  
 - اجرای اسکریپت Core واقعاً Worker را بالا بیاورد.  
-- تست smoke برای entrypointها.
+- بررسی دستی: هر سه launcher (Core، Collector، Dashboard) اجرا شوند و در خروجی نام سرویس درست نمایش داده شود.
 
 ### TASK-9.2 — به‌روزرسانی اسناد عملیاتی
 **شرح:**  
@@ -531,6 +571,8 @@ Effective Config باید قابل مشاهده باشد.
 - `src/detect.py`, `baseline_smooth.py`  
 - API routes و React components مربوط به قابلیت‌های خارج از Scope  
 - launcherها و پوشه‌های archive/Other-Data  
+- `launch_all.bat` (شامل مسیر ثابت `e:\SDM_TT_Monitor` و `run_tt_monitor.bat/.ps1`)، پوشه `raw_collector/`
+- `data/core/shadow_decisions.sqlite` (داده Shadow؛ فقط نگه داشته شود تا تصمیم مهاجرت گرفته شود)
 - queryهای غیرفعال یا بدون مرجع  
 
 ### TASK-10.2 — خارج کردن از مسیر اصلی (بدون حذف فوری داده)
@@ -539,7 +581,7 @@ Effective Config باید قابل مشاهده باشد.
 - داده موجود (feedback sqlite و ...) را نگه دار تا تصمیم مهاجرت نهایی گرفته شود.
 
 ### TASK-10.3 — حذف نهایی فقط پس از تأیید
-- پس از اینکه هیچ runtime dependency باقی نماند و تست‌های اصلی پاس شوند، فایل‌ها را حذف یا به پوشه archive منتقل کن.  
+- پس از اینکه هیچ runtime dependency باقی نماند و بررسی‌های اصلی تأیید شوند، فایل‌ها را حذف یا به پوشه archive منتقل کن.  
 - commit جداگانه با پیام واضح.
 
 **معیار پذیرش:**  
@@ -548,34 +590,30 @@ Effective Config باید قابل مشاهده باشد.
 
 ---
 
-## بخش ۱۱ — تست‌ها و معیارهای پایان (Definition of Done)
+## بخش ۱۱ — بررسی دستی و معیارهای پایان (Definition of Done)
 
-### TASK-11.1 — تست‌های قرارداد زمان
-- fake-clock برای Poll روی مرز دسترسی  
-- اعتبارسنجی grid برای `:01:00, :03:00, ...`  
-- رد یا علامت‌گذاری off-grid  
-- محاسبه lag از timestamp خام  
-- مرز ساعت، روز، هفته و DST احتمالی در Asia/Tehran  
+**قاعده:** هیچ بررسی خودکار ساخته یا نگه‌داشته نمی‌شود. هر بررسی زیر روی سیستم خودتان انجام می‌شود و نتیجه (تاریخ، خروجی کوئری یا اسکرین‌شات از داشبورد) ثبت می‌شود.
 
-### TASK-11.2 — تست‌های Baseline
-- ساخت نسخه جدید بدون خراب کردن نسخه فعال  
-- Manifest و checksum  
-- rollback  
-- Core و Dashboard همان نسخه را می‌بینند  
-- effective min_samples از Manifest  
+### TASK-11.1 — بررسی دستی قرارداد زمان
+- در ساعت‌های `:01` تا `:12` اجرا کن و تأیید کن: با ساعت `:10` آخرین نمونه `:05` و با ساعت `:12` آخرین نمونه `:07` است.
+- کوئری TASK-0.2 (خارج از grid = ۰) را بعد از یک ساعت اجرا کن.
+- در داشبورد Live، سه زمان (`source_timestamp_ms`، `collected_at_utc`، `source_lag_seconds`) جدا و معقول دیده شوند.
 
-### TASK-11.3 — تست‌های Rule و Evaluation
-- LIVE بدون Baseline → کار می‌کند  
-- BASELINE بدون Baseline معتبر → SKIPPED  
-- ERROR ضروری → ACK نمی‌شود یا quarantine می‌شود  
-- هویت `(point_id, rule_id, rule_version)` یکتا است  
-- Dashboard فقط Evaluation ذخیره‌شده را نشان می‌دهد  
+### TASK-11.2 — بررسی دستی Baseline
+- یک Baseline جدید از `main.py` بساز و فعال کن؛ Core و Dashboard باید همان نسخه (ID و checksum) را نشان دهند.
+- نسخه قبلی را به‌صورت دستی برگردان (Rollback) و تأیید کن که Core و Dashboard نسخه قبلی را نشان می‌دهند.
+- فایل‌های CSV و Parquet و Manifest همان نسخه باشند.
 
-### TASK-11.4 — تست‌های end-to-end حداقلی
-1. Collector یک نقطه واقعی (یا mock) را دریافت و در Bus می‌نویسد.  
-2. Core نقطه را مصرف، Ruleها را اجرا و Evaluation را ثبت می‌کند.  
-3. Dashboard Evaluation و Live Data را صحیح نمایش می‌دهد.  
-4. Baseline جدید ساخته و active می‌شود و Rule BASELINE از آن استفاده می‌کند.
+### TASK-11.3 — بررسی دستی Rule و Evaluation
+- یک Rule از نوع LIVE بدون Baseline اجرا شود.
+- یک Rule از نوع BASELINE بدون Baseline معتبر، وضعیت `SKIPPED` با دلیل نشان دهد (نه `NO_MATCH`).
+- Dashboard فقط رکوردهای ذخیره‌شده Core را نشان دهد.
+
+### TASK-11.4 — بررسی دستی End-to-End
+1. Collector یک نمونه واقعی را در صف بنویسد.
+2. Core آن را مصرف کند (`processed = 1`) و Evaluation ثبت کند.
+3. Dashboard Evaluation و Live Data را درست نشان دهد.
+4. یک Baseline جدید ساخته و فعال شود و Rule BASELINE از آن استفاده کند.
 
 ### TASK-11.5 — معیارهای نهایی معماری هدف (DoD)
 - [ ] Collector زمان نمونه واقعی را بدون جابه‌جایی حفظ کند.  
@@ -606,9 +644,9 @@ Effective Config باید قابل مشاهده باشد.
 9. TASK-8.* (مسیر مشترک Baseline)  
 10. TASK-9.* (Launcherها)  
 11. TASK-10.* (پاک‌سازی خارج از Scope)  
-12. TASK-11.* (تست‌ها و DoD)
+12. TASK-11.* (بررسی دستی و DoD)
 
-هر تسک باید با commit کوچک و قابل برگشت انجام شود. قبل از شروع تسک بعدی، تست‌های مربوط به تسک فعلی پاس باشند.
+هر تسک باید با commit کوچک و قابل برگشت انجام شود. قبل از شروع تسک بعدی، بررسی دستی مربوط به تسک فعلی انجام و نتیجه‌اش ثبت شده باشد.
 
 ---
 
