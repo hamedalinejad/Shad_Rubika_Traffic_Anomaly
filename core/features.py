@@ -28,7 +28,10 @@ def grid_timestamp_error(timestamp_ms: int) -> str | None:
     if ts <= 0:
         return "timestamp_not_positive"
     seconds, milliseconds = divmod(ts, 1000)
-    dt = datetime.fromtimestamp(seconds, tz=IRAN)
+    try:
+        dt = datetime.fromtimestamp(seconds, tz=IRAN)
+    except (OverflowError, OSError, ValueError):
+        return "timestamp_out_of_range"
     if dt.minute % 2 != 1:
         return "minute_not_odd"
     if dt.second != 0:
