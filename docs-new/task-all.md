@@ -155,33 +155,41 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - اعتبارسنجی: `sqlite3 -readonly data/bus/points.sqlite ".schema"`
 - **نتیجه:** inventory کد و DDL ثبت شده است؛ مسیر Bus، جدول‌ها، PK/UNIQUE/INDEX و جدایی Event Store در [A1.1-RESULT.md](A1.1-RESULT.md) مستند شده‌اند. فایل عملیاتی `points.sqlite` در Git موجود نبود و محدودیت دسترسی مستقیم به DB ثبت شده است؛ شمارش رکوردهای Runtime در A1.3 انجام می‌شود.
 
-#### A1.2 — مقایسه مسیر DB در Collector و Core `TODO` (read-only)
+#### A1.2 — مقایسه مسیر DB در Collector و Core `DONE` (read-only)
 - پیش‌نیاز: A1.1
 - فایل هدف: `config/collector.json` (`bus`, `series[].bus_table`), `config/core.json` (`bus`), `core/config.py`
 - اقدام: مسیر مطلق مؤثر و نام جدول هر سرویس را ثبت کن؛ هر mismatch = مانع.
 - معیار پایان: جدول «سرویس ← مسیر ← جدول» و فهرست موانع در `نتیجه`.
 - اعتبارسنجی: `git grep -n "sqlite_path\|bus_table" -- config core collector`
 
-#### A1.3 — inventory فقط‌خواندنی Queue و Baseline `TODO` (read-only)
+- **نتیجه:** مسیر Collector و Core یکسان است (`data/bus/points.sqlite`)؛ تفاوتی در مسیر فایل نیست. جزئیات جدول‌ها و موانع در [A1.2-RESULT.md](A1.2-RESULT.md).
+
+#### A1.3 — inventory فقط‌خواندنی Queue و Baseline `DONE` (read-only)
 - پیش‌نیاز: A1.1
 - فایل هدف: `data/bus/`, `data/core/`, `data/baseline/` (مسیرهای Runtime)
 - اقدام: تعداد/بازه رکوردهای هر جدول Bus و فهرست نسخه‌های Baseline را ثبت کن؛ موانع A1.1–A1.3 را در یک بند کوتاه جمع کن.
 - معیار پایان: اعداد واقعی یا محدودیت دقیق؛ بدون جعل داده.
 - اعتبارسنجی: `ls -R data/baseline | head`, `sqlite3 -readonly ... "select count(*) ..."`
 
-#### A2.1 — بازبینی phase=60 و نبود snap در Collector `REVIEW`
+- **نتیجه:** inventory فقط‌خواندنی انجام شد؛ DB عملیاتی و Baseline در Git موجود نیستند، بنابراین COUNT/بازه واقعی قابل اندازه‌گیری نبود و این محدودیت صریح ثبت شد. جزئیات در [A1.3-RESULT.md](A1.3-RESULT.md).
+
+#### A2.1 — بازبینی phase=60 و نبود snap در Collector `DONE`
 - پیش‌نیاز: A1.2
 - فایل هدف: `collector/time_normalize.py`, `collector/runner.py`, `config/collector.json` (`time_grid`, `events.policy.snap_event_min_offset_sec`, `events.catalog.ts_snapped`)
 - اقدام: phase=60 مطابق کد فعلی (دوباره‌کاری نکن). تأیید کن هیچ مسیری timestamp را جابه‌جا نمی‌کند. نقطه off-grid: وارد Bus نشود و در Event Store موجود با value خام، `series_id`، query identity، offset و reason ثبت شود. کلید/event با نام `snap` در config فقط اگر هیچ مصرف‌کننده‌ای ندارد حذف یا به `off_grid` تغییر نام یابد.
 - معیار پایان: grep نشان می‌دهد هیچ جابه‌جایی timestamp نیست؛ off-grid فقط در Event Store است.
 - اعتبارسنجی: `python -m py_compile collector/*.py`; `git grep -n "snap" -- collector config`
 
-#### A2.2 — جداسازی Poll از فاز نمونه `REVIEW`
+- **نتیجه:** phase=60 حفظ شد؛ timestamp هیچ‌جا snap نمی‌شود؛ off-grid در Bus نوشته نمی‌شود و Event Store با raw value، query identity، endpoint، offset و reason ثبت می‌شود. جزئیات در [A2.1-RESULT.md](A2.1-RESULT.md).
+
+#### A2.2 — جداسازی Poll از فاز نمونه `DONE`
 - پیش‌نیاز: A2.1
 - فایل هدف: `collector/schedule.py`, `collector/runner.py` (خط نمایش `Offset`), `config/collector.json` (`poll.slot_offset_seconds`, `schedule.collect_delay_seconds`)
 - اقدام: Poll روی دقیقه زوج + `schedule.collect_delay_seconds` (فعلاً ۲۲) باشد. `poll.slot_offset_seconds=45` فقط در متن نمایش runner خوانده می‌شود و با تأخیر مؤثر تناقض دارد؛ آن را حذف یا نمایش را به مقدار مؤثر وصل کن. بدون شاهد، ۲۲ را تغییر نده.
 - معیار پایان: یک تنظیم تأخیر Poll در config و نمایش runner همان را نشان می‌دهد.
 - اعتبارسنجی: `python -m py_compile collector/*.py`; `git grep -n "slot_offset_seconds"`
+
+- **نتیجه:** `poll.slot_offset_seconds` حذف شد؛ `cmd_status` تأخیر مؤثر را از `SeriesSchedule` نمایش می‌دهد؛ `collect_delay_seconds=22` بدون تغییر باقی ماند. جزئیات در [A2.2-RESULT.md](A2.2-RESULT.md).
 
 #### A2.3 — ثبت collected_at_utc و source_lag_seconds `TODO`
 - پیش‌نیاز: A2.2
