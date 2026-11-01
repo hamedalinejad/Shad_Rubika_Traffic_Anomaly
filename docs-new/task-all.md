@@ -760,7 +760,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 **Status:** `TODO` | `DONE` | `REVIEW`
 
-- README ریشه و راهنمای Dashboard با فرمان‌ها و قرارداد واقعی.
+- README ریشه و `web-dashboard/README.md` با فرمان‌های build/run و قرارداد API واقعی؛ lint/test جدید به‌عنوان شرط تحویل اضافه نشود.
 - ارجاع‌های مانده به اسناد Phase حذف‌شده در commentها/READMEهای مخزن اصلاح شوند؛ دو سند `docs-new/PURPOSE.md` و `docs-new/task-all.md` تنها مرجع رسمی باقی بمانند.
 - حذف فرض phase=70، `:01:10`، Poll روی دقیقه فرد.
 - فقط رفتار پیاده‌سازی‌شده ادعا شود.
