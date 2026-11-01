@@ -369,7 +369,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
 
-- حداقل: `count`, `median`, `status`. median باید median ریاضی مقادیر خام معتبر باشد؛ `round_to_integer=true` فعلی که median را گرد می‌کند، برای محاسبه Rule دقت را کم می‌کند و باید در خروجی تصمیم به median دقیق تغییر کند. هیچ گردکردنی روی value خام مجاز نیست.
+- حداقل: `count`, `median`, `status`. median باید median ریاضی مقادیر خام معتبر باشد؛ `config/baseline.json.value_policy.round_to_integer` باید false باشد تا مقدار median در Rule گرد نشود. هیچ گردکردنی روی value خام مجاز نیست.
 - آمار اضافه فقط اگر Rule فعال واقعاً مصرف می‌کند.
 - تنظیم بی‌اثر از Config/UI حذف شود.
 
@@ -380,7 +380,6 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
 
 حداقل فیلدها:
-`baseline_id`, `series_id`, builder/schema version, `created_at_utc`, query identity/hash, بازه ورودی, timezone و Grid contract version, effective min_samples, سیاست gap/interpolation, روش آمار/`percentile_method`/`value_policy`, hash ورودی, تعداد READY/INSUFFICIENT, نام artifact + SHA-256
 `baseline_id`, `series_id`, builder/schema version, `created_at_utc`, query identity/hash, بازه ورودی, timezone و Grid contract version, effective min_samples, سیاست gap/interpolation, روش median دقیق و سیاست rounding (باید بدون گردکردن median باشد), hash ورودی, تعداد READY/INSUFFICIENT، تعداد invalid/duplicate/conflict/interpolated-excluded، نام artifact + SHA-256
 
 #### B3.2 — انتشار اتمیک و rollback
@@ -398,6 +397,8 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 CSV منبع تصمیم Core نیست؛ فقط export/report در صورت نیاز.
 
 ---
+
+- `active.json` فقط شامل `baseline_id`, `artifact_path`, `manifest_path`, `artifact_sha256` باشد؛ مسیرها relative به پوشه همان سری و پس از resolve باید داخل همان پوشه بمانند. Core پیش از load، Manifest و SHA-256 Artifact را تطبیق دهد.
 
 #### B4.1 — Core فقط از BaselineStore فعال
 
@@ -435,7 +436,7 @@ CSV منبع تصمیم Core نیست؛ فقط export/report در صورت نی�
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
 
 - فرمول: `((current - previous) / abs(previous)) * 100`
-- previous از همان series و آخرین نقطه معتبر قدیمی‌تر؛ فاصله مجاز از تنظیم موجود. تنظیم از `ops_monitor.series_overrides.<series_id>.point_change` و در نبود override از `ops_monitor.point_change` منتقل شود؛ `high_pct`, `low_pct`, `zero_epsilon`, `alert_zero_transition`, `max_comparison_gap_slots` و `enabled` حفظ شوند. برای سری‌های فعلی مقدارها را تغییر نده.
+- previous از همان series و آخرین نقطه معتبر قدیمی‌تر؛ فاصله مجاز از تنظیم موجود. برای هر timestamp فقط نقطه‌ای از همان `series_id` با `source_timestamp_ms` کوچک‌تر انتخاب شود؛ از سری دیگر یا timestamp برابر استفاده نکن. تنظیم از `ops_monitor.series_overrides.<series_id>.point_change` و در نبود override از `ops_monitor.point_change` منتقل شود؛ `high_pct`, `low_pct`, `zero_epsilon`, `alert_zero_transition`, `max_comparison_gap_slots` و `enabled` حفظ شوند. برای سری‌های فعلی مقدارها را تغییر نده.
 - semantics صفر دقیقاً مطابق کد فعلی است: اگر `abs(previous) <= zero_epsilon` و `abs(current) > zero_epsilon` و `alert_zero_transition=true` باشد، نتیجه صفر-به-غیرصفر MATCH است و درصد محاسبه نمی‌شود؛ اگر هر دو نزدیک صفر باشند NO_MATCH. اگر previous غیرصفر و current صفر باشد، فرمول عادی درصد (معمولاً ‎-100%) اعمال می‌شود. فاصله بیش از `interval_seconds * max_comparison_gap_slots` یا نبود previous معتبر → SKIPPED؛ هیچ مقایسه‌ای از روی gap انجام نشود.
 
 #### C1.3 — Rule BASELINE: median و مرز inclusive
@@ -481,7 +482,7 @@ CSV منبع تصمیم Core نیست؛ فقط export/report در صورت نی�
 **وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
 
 - نبود Baseline/slot، READY نبودن، off-grid/invalid، نبود previous، median صفر → reason صریح.
-- فقط Ruleهای enabled و داخل scope اجرا شوند. Rule غیرفعال یا بدون threshold صریح اصلاً Evaluation مصنوعی تولید نمی‌کند؛ Rule فعال برای هر نقطه معتبر دقیقاً یک نتیجه نهایی MATCH/NO_MATCH/SKIPPED می‌دهد و خطای اجرایی ERROR با retryability.
+- فقط Ruleهای enabled و داخل scope اجرا شوند. Rule غیرفعال یا بدون threshold صریح اصلاً Evaluation مصنوعی تولید نمی‌کند؛ Rule فعال برای هر نقطه معتبر دقیقاً یک نتیجه نهایی MATCH/NO_MATCH/SKIPPED می‌دهد؛ ERROR نیز باید با error code و retryability پیش از ACK یا Quarantine به‌صورت durable ثبت شود.
 - Dashboard فقط همین رکوردها را نشان دهد؛ بازتولید نکند.
 
 ---
@@ -514,6 +515,24 @@ CSV منبع تصمیم Core نیست؛ فقط export/report در صورت نی�
 ### PHASE D — Dashboard
 
 Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر بخش معماری صفحه جدید ساخته شود اگر tab/section فعلی کافی است.
+
+#### D0.1 — قرارداد API واحد Dashboard
+
+**وضعیت:** ☐ انجام نشده ☐ تکمیل شده ☐ نیازمند تکمیل و بررسی مجدد
+
+فایل‌های Backend: `web-dashboard/server.py`, `web-dashboard/dashboard_api/core.py`, `web-dashboard/dashboard_api/core_services.py`, `web-dashboard/dashboard_api/collector.py`, `web-dashboard/dashboard_api/monitor.py`.
+
+قرارداد routeها:
+- `GET /api/points?series_id=...&limit=...`: فقط نقاط خام Bus برای exact `series_id`؛ بدون Baseline یا Detection محلی.
+- `GET /api/core/evaluations?series_id=...&from_ms=...&to_ms=...&rule_id=...&result=...&limit=...&cursor=...`: فقط Evaluationهای durable از Core Store؛ فیلتر و pagination واقعی.
+- `GET /api/core/baselines?series_id=...`: Manifest و active pointer معتبر هر سری.
+- `POST /api/core/baselines/build`: ساخت از Builder مشترک؛ Manual برای یک سری با بازه صریح، Automatic برای تمام سری‌های enabled با پنجره تنظیم‌شده ۱۲۰روزه. درخواست هم‌زمان ساخت برای یک سری رد شود.
+- `POST /api/core/baselines/activate`: فعال‌سازی/rollback نسخه موجود با `series_id` و `baseline_id`؛ فقط پس از اعتبارسنجی Manifest و checksum.
+- `GET /api/core/config` و `POST /api/core/config`: فقط Ruleهای نهایی و `config_revision` را بخوانند/ذخیره کنند؛ POST باید `expected_revision` داشته باشد.
+- `GET /api/core/monitor-status`: فقط سلامت سرویس/سری و freshness؛ نه Alert history یا severity.
+- `/api/core/detections`, `/api/core/alerts`, `/api/core/alert-history`, feedback، notify، maintenance و endpointهای engine قدیمی پس از انتقال UI از مسیر فعال حذف شوند.
+- routeها در allowlist و dispatch هر دو سمت `web-dashboard/server.py` و `dashboard_api/core.py` یکسان ثبت شوند.
+- Baseline build در request handler موجود به‌صورت synchronous از Builder مشترک اجرا و نتیجه کامل همان درخواست برگردانده شود؛ Job Queue، worker یا سرویس پس‌زمینه جدید نساز.
 
 #### D1.1 — نمایش Live Data واقعی
 
