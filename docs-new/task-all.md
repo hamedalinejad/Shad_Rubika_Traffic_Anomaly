@@ -56,7 +56,7 @@ Grafana History → Historical Collector → Raw History → Preparation → Bas
 | D-1 | در نسخه فعلی مخزن `tests/` شامل ۲۱ فایل Python، `history_collector/tests/` شامل یک فایل تست + `__init__.py` و `.github/workflows/` شامل دو workflow است. بخشی از تست‌ها رفتارهای داخل Scope مانند Grid/Freshness، دریافت تاریخچه و کنترل‌های امنیتی موجود را پوشش می‌دهند؛ بخشی دیگر فقط به detectorها/Alert/Feedback قدیمی وابسته‌اند. | هیچ تستی اجرا، بازنویسی یا توسعه داده نمی‌شود. در E2.1.3 تک‌تک فایل‌ها بر اساس هدف و import طبقه‌بندی می‌شوند: تست‌های کاملاً مربوط به هفت هدف حفظ؛ تست‌های صرفاً مربوط به قابلیت حذف‌شده حذف؛ فایل مختلط فقط وقتی حذف شود که وابستگی‌های حذف‌شده مانع استفاده از کل فایل شود و بخش قابل‌استفاده مستقلی نداشته باشد. دو workflow فعلی صرفاً CI هستند و در E2.3.9 حذف می‌شوند. |
 | D-2 | `launch_all.bat`، `run_tt_monitor.bat`، `run_tt_monitor.ps1` یک پروژه بیرونی (`e:\SDM_TT_Monitor`) را اجرا می‌کنند که جزو این محصول نیست. | در E1.3 از این مخزن حذف می‌شوند، مگر مالک صراحتاً بخواهد بماند. |
 | D-3 | ۱۲ سری غیرفعال WAF در Registry. | به‌عنوان داده Registry می‌مانند (`enabled=false`)؛ فقط query فایل‌های بدون ارجاع حذف می‌شوند. |
-| D-4 | پوشه `Other-Data/` (export داشبوردهای Grafana و `Fetch-Full.py`). | اگر هیچ import/مسیری در کد فعال به آن ارجاع ندارد، در E2.3 حذف می‌شود. |
+| D-4 | `Other-Data/` شامل exportهای Grafana و `Fetch-Full.py` است؛ نبود import به‌تنهایی ثابت نمی‌کند فایل‌ها بی‌ارزش‌اند، چون ممکن است export تاریخیِ هنوز واردنشده داشته باشد. | ابتدا فایل‌ها را از نظر نوع، بازه زمانی، سری و hash با `data/raw/` تطبیق بده. اگر داده خام یکتا دارد، ابتدا بدون تغییر به مسیر canonical تاریخچه منتقل و تطبیق کامل آن را ثبت کن؛ فقط پس از تأیید انتقال یا اثبات duplicate بودن، فایل قدیمی حذف شود. اسکریپت فقط در نبود caller و نبود نقش عملیاتی حذف شود. |
 
 ---
 ## ۳. قرارداد قطعی زمان و داده
@@ -761,9 +761,9 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 #### E2.1.2 — inventory route، UI، config و فایل‌های بی‌ارجاع `TODO` (read-only)
 - پیش‌نیاز: E2.1.1
 - فایل هدف: `web-dashboard/`, `config/`, `Other-Data/`, `docs/`, ریشه
-- اقدام: فهرست کلیدهای config خارج Scope (`core.json`: `baseline_detect, ops_monitor, core_engine_version, alert_taxonomy, shadow_mode, series_profiles, hard_rules, drift, multi_window, feedback, replay, regression, shadow_store, feedback_tune, notify, maintenance`؛ `config/detection.json`؛ `series.*.detectors`)، queryهای بی‌ارجاع (`shad_traffic_in_query.json`, `shad_traffic_out_query.json`, `shad_traffic_query_nomacro.json`)، دارایی‌های template (`web-dashboard/src/assets/{hero.png,react.svg,vite.svg}`)، فایل‌های ردیابی‌شده تولیدی (`src/__pycache__/*.pyc`, `logs/app.log`)، docها و `Other-Data/`.
-- معیار پایان: هر مورد با دلیل «بی‌ارجاع» یا «وابستگی».
-- اعتبارسنجی: `git ls-files | grep -E "__pycache__|\.log$|\.pyc$"`
+- اقدام: برای هر مورد مسیر، نوع، اندازه، caller/reference و وضعیت keep/delete ثبت کن. کلیدهای Config خارج Scope از `core.json`، `config/detection.json` و `series.*.detectors` بررسی شوند. سه query candidate فعلی `shad_traffic_in_query.json`, `shad_traffic_out_query.json`, `shad_traffic_query_nomacro.json` باید با تمام `query_file`های Registry و ارجاع‌های کد تطبیق داده شوند؛ صرفاً از روی نام حذف نشوند. دارایی‌های template `hero.png/react.svg/vite.svg`، فایل‌های tracked تولیدی `src/__pycache__/*.pyc` و `logs/app.log`، تمام محتوای `Other-Data/` و اسناد legacy نیز inventory شوند. برای `Other-Data/` نوع داده، بازه زمانی، سری و hash را با `data/raw/` مقایسه کن تا raw history یکتا از بین نرود.
+- معیار پایان: برای هر فایل/کلید دلیل دقیق «مصرف‌کننده»، «داده یکتا»، «قابل‌بازتولید/بی‌ارجاع» و تصمیم keep/delete ثبت شده؛ هنوز چیزی حذف نشده است.
+- اعتبارسنجی: `git ls-files`، `git grep` و مقایسه read-only فهرست و hash داده‌ها.
 
 #### E2.1.3 — inventory تست‌های موجود و CI (read-only) `TODO`
 - پیش‌نیاز: E2.1.1, E2.1.2
@@ -826,17 +826,21 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### E2.3.7 — حذف مستندات و READMEهای قدیمی `TODO`
 - پیش‌نیاز: E2.3.6
-- فایل هدف: `docs/*.md` (۹ فایل)، `core/CORE_ARCHITECTURE.md`، `history_collector/README.md`، `web-dashboard/DEPLOY.txt`
-- اقدام: نکته اجرایی لازم از این‌ها را (در صورت وجود) در README ریشه یا `web-dashboard/README.md` بیاور، سپس `git rm`. پوشه `docs/` فقط پس از استخراج محتوا و نبود ارجاع حذف شود. `web-dashboard/public/fonts/README.md` حفظ شود چون README Dashboard به آن ارجاع دارد؛ allowlist دقیق شش Markdown در بخش ۸ آمده است.
-- معیار پایان: `git ls-files '*.md'` فقط شامل README ریشه، دو سند رسمی `docs-new/`، README Dashboard و `web-dashboard/public/fonts/README.md`؛ فایل `.txt` فقط `requirements.txt`.
-- اعتبارسنجی: همان `git ls-files`.
+- فایل هدف: `docs/*.md` (۹ فایل)، `core/CORE_ARCHITECTURE.md`, `history_collector/README.md`, `web-dashboard/DEPLOY.txt`
+- اقدام: نکات اجرایی‌ای که هنوز برای هفت هدف لازم‌اند ابتدا در README ریشه یا Dashboard README منتقل شوند؛ سپس فقط اسناد منسوخ و بدون ارجاع `git rm` شوند. پوشه `docs/` پس از استخراج همه موارد لازم و نبود ارجاع حذف شود. `web-dashboard/public/fonts/README.md` حتماً حفظ شود چون README Dashboard به آن ارجاع دارد.
+- معیار پایان: Markdown دقیقاً شامل `README.md`, `docs-new/PURPOSE.md`, `docs-new/README.md`, `docs-new/task-all.md`, `web-dashboard/README.md`, `web-dashboard/public/fonts/README.md` است؛ فایل متنی غیرداکیومنتی فقط `requirements.txt` است.
+- اعتبارسنجی: مقایسه خروجی `git ls-files '*.md'` و `git ls-files '*.txt'` با allowlist بالا.
 
 #### E2.3.8 — حذف فایل‌های تولیدی و بی‌ارجاع از Git `TODO`
 - پیش‌نیاز: E2.3.7
-- فایل هدف: `src/__pycache__/*.pyc`, `logs/app.log`, queryهای بی‌ارجاع `config/queries/shad_traffic_{in,out}_query.json` و `shad_traffic_query_nomacro.json`, `Other-Data/` (D-4)
-- اقدام: `git rm --cached` برای pyc و log (فایل‌ها در `.gitignore` هستند ولی قبلاً ردیابی شده‌اند)؛ `git rm` برای queryهای بی‌ارجاع؛ `Other-Data/` فقط اگر هیچ ارجاعی نیست. `.gitkeep` پوشه‌های `data/*` برای ساختار می‌مانند؛ `raw_collector/.gitkeep` فقط اگر کد به آن ارجاع ندارد حذف شود.
-- معیار پایان: خروجی `git ls-files | grep -E "__pycache__|\.pyc$|\.log$"` خالی.
-- اعتبارسنجی: همان grep و `git grep -n "Other-Data"`.
+- فایل هدف: `src/__pycache__/*.pyc`, `logs/app.log`, queryهای بی‌ارجاع `config/queries/shad_traffic_{in,out}_query.json` و `shad_traffic_query_nomacro.json`, `Other-Data/`, markerهای خالی data
+- اقدام:
+  - سرویس‌های نویسنده log متوقف شوند؛ فایل‌های tracked ولی قابل‌بازتولید `.pyc` و `logs/app.log` با `git rm` حذف شوند تا هم از Git و هم از working tree خارج شوند؛ `.gitignore` جلوی track مجدد را بگیرد.
+  - query candidate فقط اگر در کل Registry (شامل enabled=false)، کد، CLI و اسناد عملیاتی هیچ ارجاعی ندارد حذف شود.
+  - `Other-Data/` فقط پس از تطبیق E2.1.2 حذف شود: داده خام یکتا باید ابتدا به مسیر canonical منتقل، از نظر تعداد/کلید/timestamp/value/hash تطبیق و سپس فایل منبع حذف شود؛ اگر duplicate یا بدون داده/مصرف‌کننده است، حذف فیزیکی شود.
+  - `.gitkeep` فقط برای دایرکتوری خالی‌ای بماند که runtime خودش آن را نمی‌سازد و برای ساختار Git لازم است؛ markerهای اضافی حذف شوند.
+- معیار پایان: هیچ pyc/log tracked باقی نمانده؛ query/Other-Data فقط با دلیل اثبات‌شده حذف شده‌اند؛ داده خام یکتا از بین نرفته است.
+- اعتبارسنجی: `git ls-files | grep -E "__pycache__|\.pyc$|\.log$"` خروجی ندارد؛ گزارش hash انتقال داده در نتیجه ثبت شود.
 
 #### E2.3.9 — حذف workflowهای CI خارج از Scope `TODO`
 - پیش‌نیاز: E2.3.8
