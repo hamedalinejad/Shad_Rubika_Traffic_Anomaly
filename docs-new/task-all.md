@@ -624,7 +624,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 #### D1.1 — نمایش Live Data واقعی
 
 **Status:** `TODO`
-فایل‌های اصلی: `web-dashboard/src/App.tsx`, `web-dashboard/src/SeriesDashboard.tsx`, `web-dashboard/src/CollectorStatusPage.tsx`, `web-dashboard/dashboard_api/shad_rubika.py`, `web-dashboard/src/api/client.ts`.
+فایل‌های اصلی: `web-dashboard/src/App.tsx`, `web-dashboard/src/SeriesDashboard.tsx`, `web-dashboard/src/CollectorStatusPage.tsx`, `web-dashboard/dashboard_api/collector.py`, `web-dashboard/dashboard_api/core.py`, `web-dashboard/src/api/client.ts`.
 
 
 نمایش: value خام، زمان نمونه، زمان دریافت، source lag، freshness، آخرین چرخه Collector.
@@ -672,7 +672,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 **Status:** `TODO`
 
 - MATCH/NO_MATCH/SKIPPED/ERROR، actual، previous/baseline ref، threshold، reason، نسخه Rule/Baseline.
-- فقط از Store واقعی Core. API و TypeScript interfaceهای `App.tsx`/`ShadRubikaDashboard.tsx` باید دقیقاً با schema Evaluation یکسان باشند؛ `label/severity/agree` قدیمی جایگزین چهار وضعیت نهایی نشود.
+- فقط از Store واقعی Core. API و TypeScript interfaceهای `App.tsx`/`SeriesDashboard.tsx` باید دقیقاً با schema Evaluation یکسان باشند؛ `label/severity/agree` قدیمی جایگزین چهار وضعیت نهایی نشود.
 
 ---
 
