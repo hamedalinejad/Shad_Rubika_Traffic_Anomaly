@@ -384,7 +384,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 - مسیر adaptive در `src/baseline_creator.py` حذف شود. متن گمراه‌کننده `note_short_history` در `config/baseline_creator.json` که وعده کاهش خودکار min_samples می‌دهد نیز حذف/اصلاح شود؛ مقدار مؤثر فقط از `config/baseline.json.min_samples_ready` می‌آید.
 - تاریخچه کوتاه → READY کمتر/INSUFFICIENT و گزارش؛ نه کاهش پنهان حداقل.
-- پیش‌فرض `min_samples_ready=7` حفظ شود مگر تنظیم صریح + ثبت در Manifest.
+- پیش‌فرض `min_samples_ready=7` حفظ شود مگر تنظیم صریح + ثبت در Manifest. این حداقل برای هر گروه `(series_id, weekday_index, slot_index)` است؛ یعنی هر slot برای READY شدن به ۷ مشاهده واقعی از همان weekday/time در هفته‌های مختلف نیاز دارد (تقریباً ۷ هفته تاریخچه کامل)، نه ۷ نقطه در کل سری.
 
 #### B2.3 — آمار فقط فیلدهای مصرف‌شده
 
@@ -566,10 +566,10 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 - `GET /api/core/baselines?series_id=...`: Manifest و active pointer معتبر هر سری.
 - `GET /api/core/baselines?series_id=...`: Manifest و active pointer معتبر هر سری؛ هر آیتم حداقل {series_id, baseline_id, status, window_start, window_end, min_samples_ready, ready_slots, insufficient_slots, artifact_sha256}.
 - `POST /api/core/baselines/build`: ساخت از Builder مشترک؛ Manual برای یک سری با بازه صریح، Automatic برای تمام سری‌های enabled با پنجره تنظیم‌شده ۱۲۰روزه. درخواست هم‌زمان ساخت برای یک سری رد شود.
-- `POST /api/core/baselines/build`: ساخت از Builder مشترک؛ Manual برای یک سری با بازه صریح از فایل‌های خام موجود، Automatic برای تمام سری‌های enabled با پنجره تنظیم‌شده ۱۲۰روزه و دریافت تاریخی فعلی. درخواست هم‌زمان ساخت برای یک سری رد شود؛ پاسخ {ok, mode, results[], errors[]}.
-- `POST /api/core/baselines/activate`: فعال‌سازی/rollback نسخه موجود با `series_id` و `baseline_id`؛ فقط پس از اعتبارسنجی Manifest و checksum.
+- `POST /api/core/baselines/build`: ساخت از Builder مشترک؛ Manual body برابر `{mode:"manual", series_id, start_date, end_date}` و فقط از فایل‌های خام موجود، Automatic body برابر `{mode:"automatic"}` برای تمام سری‌های enabled با پنجره تنظیم‌شده ۱۲۰روزه و دریافت تاریخی فعلی. تاریخ‌ها ISO `YYYY-MM-DD` باشند. درخواست هم‌زمان ساخت برای یک سری رد شود؛ پاسخ `{ok, mode, results[], errors[]}`.
+- `POST /api/core/baselines/activate`: body برابر `{series_id, baseline_id}`؛ فعال‌سازی/rollback نسخه موجود فقط پس از اعتبارسنجی تطبیق series، Manifest و checksum.
 - `GET /api/core/config` و `POST /api/core/config`: فقط Ruleهای نهایی و `config_revision` را بخوانند/ذخیره کنند؛ POST باید `expected_revision` داشته باشد.
-- `GET /api/core/config` و `POST /api/core/config`: فقط Ruleهای نهایی و `config_revision` را بخوانند/ذخیره کنند؛ POST باید `expected_revision` داشته باشد و در تعارض revision پاسخ 409 بدهد.
+- `GET /api/core/config`: پاسخ `{rules[], config_revision}`. `POST /api/core/config`: body برابر `{expected_revision, rules[]}`؛ فقط Ruleهای نهایی ذخیره شوند و در تعارض revision پاسخ 409 برگردد.
 - `GET /api/core/monitor-status`: فقط سلامت سرویس/سری و freshness؛ نه Alert history یا severity.
 - `/api/core/detections`, `/api/core/alerts`, `/api/core/alert-history`, feedback، notify، maintenance و endpointهای engine قدیمی پس از انتقال UI از مسیر فعال حذف شوند.
 - routeها در allowlist و dispatch هر دو سمت `web-dashboard/server.py` و `dashboard_api/core.py` یکسان ثبت شوند.
