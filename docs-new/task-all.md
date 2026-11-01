@@ -330,18 +330,6 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - خطای موقت → retry؛ خطای دائمی پس از سقف تلاش → quarantine با دلیل.
 - retry نباید Evaluation موفق قبلی را دوباره بسازد.
 
-#### A4.6 — پشتیبانی پویا از تعداد سری‌ها
-
-**Status:** `TODO`
-
-فایل‌ها: `config/collector.json`, `core/catalog.py`, `core/config.py`, `core/bus_consumer.py`, `src/baseline_creator.py`, API و UI مربوط به انتخاب سری.
-
-- تعداد سری‌ها فقط از Registry خوانده شود؛ هیچ سقف ثابت یا فرض ۲۸تایی/۱۰۰تایی در کد نباشد.
-- startup باید Registry را validate کند: `series_id` یکتا، `bus_table` معتبر و امن، query/source قابل resolve، metadata لازم و baseline folder یکتا.
-- Core، Historical Collector و Baseline Creator روی همه ورودی‌های enabled به‌صورت data-driven کار کنند؛ افزودن سری جدید نباید به تغییر کد یا ثبت دستی در چند فایل نیاز داشته باشد.
-- هر سری در جدول Bus، Baseline، Evaluation و API با `series_id` دقیق ایزوله بماند؛ هیچ داده یا آمار بین سری‌ها ادغام نشود.
-- این تسک مجوز ساخت microservice، database جدید، queue جدید یا framework مقیاس‌پذیری نیست؛ از ساختار موجود استفاده کن.
-
 #### A4.5 — مهاجرت سازگار schema نقطه (RawPoint)
 
 **Status:** `TODO`
@@ -353,6 +341,18 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - ستون/داده قبلی با mapping صریح حفظ شود؛ حذف/بازنویسی خام ممنوع.
 - هیچ purge یا retention جدید اضافه نشود.
 
+
+#### A4.6 — پشتیبانی پویا از تعداد سری‌ها
+
+**Status:** `TODO`
+
+فایل‌ها: `config/collector.json`, `core/catalog.py`, `core/config.py`, `core/bus_consumer.py`, `src/baseline_creator.py`, API و UI مربوط به انتخاب سری.
+
+- تعداد سری‌ها فقط از Registry خوانده شود؛ هیچ سقف ثابت یا فرض ۲۸تایی/۱۰۰تایی در کد نباشد.
+- startup باید Registry را validate کند: `series_id` یکتا، `bus_table` معتبر و امن، query/source قابل resolve، metadata لازم و baseline folder یکتا.
+- Core، Historical Collector و Baseline Creator روی همه ورودی‌های enabled به‌صورت data-driven کار کنند؛ افزودن سری جدید نباید به تغییر کد یا ثبت دستی در چند فایل نیاز داشته باشد.
+- هر سری در جدول Bus، Baseline، Evaluation و API با `series_id` دقیق ایزوله بماند؛ هیچ داده یا آمار بین سری‌ها ادغام نشود.
+- این تسک مجوز ساخت microservice، database جدید، queue جدید یا framework مقیاس‌پذیری نیست؛ از ساختار موجود استفاده کن.
 **پایان PHASE A:** نقطه از Collector به Core برسد و خطای Core نقطه را خاموش گم نکند.
 
 ---
