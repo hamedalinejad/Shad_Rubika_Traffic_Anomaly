@@ -626,7 +626,7 @@ Dashboard پنج بخش مفهومی دارد. لازم نیست برای هر �
 
 **Status:** `TODO` | `DONE` | `REVIEW`
 
-- از API/Creator موجود؛ Dashboard محاسبه‌گر جدا نشود. فقط series، بازه و حالت Manual/Automatic به Creator مشترک ارسال شوند؛ min_samples از Config/Manifest خوانده و در UI فقط نمایش داده شود. نتیجه ساخت synchronous و قابل مشاهده باشد؛ Job Queue یا پردازش Baseline در UI نساز.
+- از API/Creator موجود؛ Dashboard محاسبه‌گر جدا نشود. فقط series، بازه تاریخچه، پنجره Baseline دستی (در صورت override مجاز) و حالت Manual/Automatic به Creator مشترک ارسال شوند؛ min_samples از Config/Manifest خوانده و در UI فقط نمایش داده شود. نتیجه ساخت synchronous و قابل مشاهده باشد؛ Job Queue یا پردازش Baseline در UI نساز.
 - CSV فقط export؛ منبع تصمیم نباشد.
 
 ---
