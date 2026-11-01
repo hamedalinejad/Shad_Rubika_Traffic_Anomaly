@@ -529,6 +529,7 @@ def _collect_series_once(
         payload = client.query(body)
         _last_status_by_series.pop((series_id, "transport"), None)
         collected_at = datetime.now(timezone.utc)
+        collected_at = collected_at.replace(microsecond=(collected_at.microsecond // 1000) * 1000)
         collected_at_utc = collected_at.isoformat(timespec="milliseconds").replace("+00:00", "Z")
     except GrafanaClientError as e:
         et = _event_kind_from_error(e)
@@ -563,10 +564,13 @@ def _collect_series_once(
     # Source timestamps are validated, never snapped. The 5-minute Grafana lag is not a correction.
     grid = check_grid_timestamp_ms(ts_raw, phase_sec=phase_sec)
     if not grid.on_grid:
-        _emit_status_transition(
-            events, series_id, "sample", "off_grid", "off_grid_sample", "error",
+        _safe_emit(
+            events,
+            "error",
+            "off_grid_sample",
             f"Source sample is off the fixed grid by {grid.offset_ms} ms; point was not stored.",
-            {
+            series_id=series_id,
+            detail={
                 "timestamp_ms": int(ts_raw),
                 "value_raw": val,
                 "offset_ms": int(grid.offset_ms),
