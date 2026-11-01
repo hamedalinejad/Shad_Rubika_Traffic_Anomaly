@@ -4,6 +4,8 @@
 **شاخه اجرا:** `main`  
 **مرجع تصمیم:** اسناد تأییدشده `docs-new/PHASE_0_*`، `PHASE_1_SCOPE_CLEANUP.md` و `PHASE_2_BUGS_AND_FINAL_REQUIREMENTS.md`  
 **هدف سند:** دستورالعمل روشن برای اصلاح کد موجود؛ نه بازنویسی از صفر و نه توسعه قابلیت‌های تازه.
+**مرجع اجرا:** این فایل در تعارض‌های اجرایی، مرجع نهایی ترتیب و Scope است؛ اما قراردادهای مالک‌تأییدشده Phase 0 و نیازمندی‌های Phase 2 باید حفظ شوند. هر عبارت قدیمی در اسناد Phase 0 درباره ساخت/اجرای تست یا تغییر CI، با دستور صریح مالک و بخش ۲.۲ این سند بی‌اثر است.
+**مبنای بازبینی:** شاخه `main`؛ وضعیت کد باید پیش از هر تغییر دوباره از همان شاخه خوانده شود. مواردی که در کد از قبل اعمال شده‌اند، فقط بازبینی و تکمیل شوند و دوباره‌کاری یا بازنویسی نشوند.
 
 > این سند بر هدف محصول اولویت دارد. اگر یک کار مستقیماً برای یکی از هفت هدف لازم نیست، انجام نشود.
 
@@ -143,11 +145,13 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - تنظیمات Collector و Core را مقایسه کن و مسیر مطلق DB و نام جدول مؤثر را مشخص کن.
 - اگر داده عملیاتی و دسترسی Grafana موجود است، چند نمونه خام و زمان دریافت را فقط بخوان؛ هیچ UPDATE/DELETE انجام نده.
 - اگر داده عملیاتی/اعتبار Grafana در محیط توسعه موجود نیست، این محدودیت را ثبت کن و داده یا نتیجه‌ای جعل نکن؛ قرارداد تأییدشده مالک مرجع زمان باقی می‌ماند.
-- وضعیت فعلی جدول‌ها، ستون‌ها و فایل‌های داده را قبل از migration ثبت کن.
+- وضعیت فعلی جدول‌ها، ستون‌ها، تعداد/بازه رکوردهای Queue، فایل‌های خام تاریخی و تمام نسخه‌های Baseline را قبل از migration ثبت کن.
+- اسناد Phase 0 هنوز سه مدرک عملیاتی را باز اعلام کرده‌اند: export خام Grafana با timestamp و timezone، inventory فقط‌خواندنی SQLite عملیاتی، و inventory فقط‌خواندنی Baselineها و گزارش‌هایشان. پیش از هر تغییر مخرب/مهاجرتی در Grid، schema داده، Baseline یا Queue، این شواهد باید ثبت شوند. نبود دسترسی مجوز حدس‌زدن یا جایگزین‌کردن داده نیست؛ کار وابسته متوقف و مانع دقیق گزارش شود.
+- Grid و Poll در `collector/time_normalize.py`، `collector/schedule.py` و `config/collector.json` در وضعیت فعلی main قبلاً به phase=60 و availability روی دقیقه زوج تغییر کرده‌اند. این‌ها را از نو پیاده‌سازی نکن؛ فقط انطباقشان با قرارداد و نبود snap را بازبینی کن.
 
 **خروجی:** گزارش کوتاه وضعیت واقعی، schema و مواردی که واقعاً مانع پیاده‌سازی هستند. این مرحله نباید به ممیزی مجدد همه مخزن تبدیل شود.
 
-#### A2 — اصلاح Grid و زمان‌بندی Collector
+#### A2 — تثبیت و تکمیل Grid و زمان‌بندی Collector
 
 فایل‌های اصلی:
 - `collector/time_normalize.py`
@@ -156,9 +160,9 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - `config/collector.json`
 
 اقدامات:
-- phase نمونه را ۶۰ ثانیه modulo ۱۲۰ ثانیه نگه دار.
-- phase زمان Poll را از phase نمونه جدا کن؛ Poll در دقیقه زوج و پس از تأخیر قابل تنظیم باشد.
-- هر نوع snap یا تغییر timestamp خام حذف شود.
+- phase نمونه را ۶۰ ثانیه modulo ۱۲۰ ثانیه نگه دار؛ این اصلاح در کد فعلی Collector اعمال شده و نباید دوباره‌کاری شود.
+- phase زمان Poll را از phase نمونه جدا کن؛ Poll در دقیقه زوج و پس از تأخیر قابل تنظیم باشد؛ تنظیم فعلی سری SHAD برابر ۲۲ ثانیه است و بدون شواهد عملیاتی تغییر نکند.
+- هر نوع snap یا تغییر timestamp خام حذف شود؛ timestamp خارج از Grid باید طبق رفتار فعلی صریحاً `off_grid` ثبت و از Bus رد شود، نه اینکه اصلاح یا جابه‌جا شود.
 - lag فقط از timestamp خام منبع محاسبه شود.
 - `collected_at_utc` و `source_lag_seconds` در زمان واقعی دریافت ثبت شوند.
 - وضعیت duplicate، stale، off-grid و transport failure از هم تفکیک شود.
@@ -175,7 +179,8 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 اقدامات:
 - یک منطق مشترک موجود را استفاده کن؛ اگر واقعاً وجود ندارد، فقط یک helper کوچک و مشترک بساز.
-- ثانیه و میلی‌ثانیه پیش از محاسبه slot اعتبارسنجی شوند.
+- ثانیه و میلی‌ثانیه پیش از محاسبه slot اعتبارسنجی شوند؛ `core/features.py` فعلی صرفاً slot را محاسبه می‌کند و Grid را اعتبارسنجی نمی‌کند، بنابراین Core نباید timestamp زوج/خارج از Grid را بی‌صدا به slot معتبر تبدیل کند.
+- `src/prepare_historical.py` نباید phase غالب داده را به‌عنوان Grid معتبر کشف و timestampها را بر اساس آن جابه‌جا کند. Grid تاریخی همان قرارداد ثابت مالک است؛ داده خارج از آن باید رد/علامت‌گذاری شود و خام تغییر نکند.
 - دقیقه زوج یا timestamp خارج از Grid وارد slot معتبر نشود.
 - weekday و slot در همه مسیرها یک نتیجه داشته باشند.
 - fallbackهای قدیمی که timestamp را به slot مجاور می‌برند حذف شوند.
@@ -191,14 +196,21 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - تنظیمات Bus در Collector و Core
 
 اقدامات:
-- Collector و Core باید قطعاً از یک DB و جدول واحد استفاده کنند.
+- Collector و Core باید قطعاً از یک DB و جدول واحد برای هر سری استفاده کنند؛ مسیر و table واقعی باید برای هر `series_id` یکسان باشد.
+- مرجع canonical سری‌ها، فهرست `series[]` در `config/collector.json` باشد: `series_id`، `bus_table`، endpoint و شناسه/مسیر Query از همان‌جا خوانده شوند. `config/core.json` فقط تنظیمات Rule و نگاشت لازم Baseline را نگه دارد؛ تاریخچه و Dashboard نباید تعریف مستقل و متناقضی از همان سری بسازند.
 - مسیر مؤثر به‌صورت absolute در startup گزارش شود.
-- منبع تنظیم مسیر واحد باشد؛ تنظیم تکراری و قابل‌اختلاف حذف یا صرفاً از مرجع اصلی مشتق شود.
+- مسیر SQLite از `config/collector.json -> bus.sqlite_path` مرجع واحد باشد؛ Core نباید با مسیر مستقل در `config/core.json` به DB دیگری متصل شود. هر mismatch باید startup را ناموفق/نا‌آماده کند، نه اینکه سرویس ظاهراً سالم ادامه دهد.
+- اعتبارسنجی نام جدول SQLite در Collector و Core باید دقیقاً یکسان باشد؛ از helper موجود استفاده کن یا کوچک‌ترین helper مشترک بساز.
 - تحویل صف at-least-once باشد؛ پردازش تکراری با کلید پایدار Evaluation بی‌اثر شود.
-- ACK صف فقط پس از ذخیره ماندگار نتیجه لازم انجام شود؛ این ACK فنی صف است و هیچ ارتباطی با تأیید انسانی ندارد.
-- خطای موقت باعث باقی‌ماندن کار برای retry شود؛ خطای دائمی باید با دلیل قابل مشاهده بماند.
+- هویت نقطه را فقط `id` افزایشی SQLite ندان؛ چون ID در جدول‌های جداگانه می‌تواند تکراری باشد. هویت منطقی نقطه باید از زوج `(series_id, source_timestamp_ms)` ساخته شود و در تمام Storeها یکسان بماند. اگر `point_id` نگهداری می‌شود، باید همین زوج را به‌شکل deterministic و بدون وابستگی به ترتیب درج نمایندگی کند.
+- کلید فعلی Bus یعنی `(series_id, timestamp_ms)` حفظ معنای source timestamp را داشته باشد. اگر همان سری و timestamp دوباره با همان مقدار رسید، duplicate بی‌اثر است؛ اگر مقدار متفاوت رسید، first-write-wins فعلی را بی‌صدا overwrite نکن، conflict را با مقدار قبلی/جدید و query identity ثبت کن و آن را برای تصمیم‌گیری پنهان نکن. سیاست اصلاح رسمی نمونه فقط با شواهد منبع و تصمیم صریح قابل تغییر است.
+- ACK صف فقط پس از ذخیره ماندگار تمام خروجی‌های الزامی Ruleهای آن نقطه، state لازم و completion marker انجام شود؛ این ACK فنی صف است و هیچ ارتباطی با تأیید انسانی ندارد.
+- خطای موقت باعث باقی‌ماندن کار برای retry شود؛ خطای دائمی پس از سقف تلاش صریح و موجود باید در ledger پایدار quarantine شود و دلیل/تعداد تلاش/شناسه نقطه را نگه دارد.
+- اگر چند Rule برای یک نقطه وجود دارد، نتیجه‌های durable و موفق قبلی در retry دوباره ساخته نشوند؛ فقط Ruleهای فاقد نتیجه نهایی یا نتیجه‌های retryable دوباره پردازش شوند. یک ERROR موقت نباید با موفقیت Ruleهای دیگر پنهان شود.
 - retry، timeout محدود، کنترل out-of-order، جلوگیری از درج تکراری، جداسازی خطای یک سری و single-writer حفظ شوند.
 - هیچ purge یا retention جدیدی به Bus اضافه نشود.
+
+**قرارداد RawPoint و مهاجرت schema:** جدول فعلی Bus فقط `timestamp_ms`, `value`, `source`, `collected_at_utc` را نگه می‌دارد و `TrafficPoint` فعلی `value` را با `int()` تبدیل می‌کند. قرارداد نهایی باید `source_timestamp_ms` دقیق، `value_raw` بدون truncation/rounding، `collected_at_utc` به‌صورت UTC timezone-aware، `source_lag_seconds`، `query_identity`/`query_hash`، `grid_status` و `schema_version` را حفظ کند. اگر منبع مقدار صحیح می‌دهد، همان integer ذخیره شود؛ اگر مقدار اعشاری می‌دهد، تبدیل `int()` که بخش اعشاری را حذف می‌کند ممنوع است. migration باید ستون‌های قدیمی را با mapping صریح نگه دارد و رکوردهای قبلی را حذف یا بازنویسی نکند.
 
 **پایان این مرحله:** نقطه از Collector به Core برسد و خطای Core باعث گم‌شدن خاموش نقطه نشود.
 
@@ -218,6 +230,8 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - دریافت تاریخی بر اساس series/panel و بازه زمانی فعلی حفظ شود.
 - فایل خام Grafana immutable بماند.
 - query identity/hash، بازه درخواست و زمان دریافت در metadata یا گزارش موجود ثبت شود.
+- آماده‌سازی تاریخی حق ندارد timestamp یا value خام را اصلاح کند. duplicate با مقدار یکسان قابل collapse در خروجی مشتق‌شده است؛ duplicate timestamp با مقدار متفاوت باید conflict گزارش شود، نه اینکه با `keep=last` بی‌صدا یکی انتخاب شود.
+- phase discovery و `fix_time_anomalies` فقط می‌توانند برای گزارش تشخیصی استفاده شوند؛ حق ندارند Grid ثابت مالک را با phase غالب فایل جایگزین کنند یا timestampها را snap کنند.
 - داده آماده‌سازی‌شده از خام جدا باشد.
 - gap fill فقط طبق سیاست فعلی و محدود انجام شود؛ مقدار interpolated جایگزین داده خام نشود و وارد آمار Baseline نشود، مگر سیاست صریح و ثبت‌شده اجازه دهد.
 - Historical Collector و مسیر فعلی فایل‌ها حفظ شوند؛ ساخت HistoricalStore یا لایه انتزاعی جدید فقط در صورت اثبات نیاز واقعی Dashboard/Core مجاز است.
@@ -237,8 +251,8 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - Manual و Automatic فقط دو ورودی به یک pipeline مشترک باشند.
 - ترتیب مشترک: انتخاب سری/بازه → دریافت تاریخچه → آماده‌سازی و Grid validation → کنترل کیفیت → ساخت آمار → Manifest → انتشار.
 - منوهای آزمایشگاهی و ابزارهای تشخیص سریع که جزو ساخت Baseline نیستند از مسیر اصلی Creator خارج شوند؛ حذف فایل فیزیکی آن‌ها فقط بعد از بررسی وابستگی.
-- min_samples به‌صورت پنهان کاهش پیدا نکند. مقدار مؤثر از تنظیمات صریح بیاید و در Manifest ثبت شود.
-- مقدار پیش‌فرض فعلی `min_samples_ready=7` حفظ شود، مگر مالک مقدار دیگری را صریحاً در تنظیمات ساخت انتخاب کند.
+- min_samples به‌صورت پنهان یا تطبیقی کاهش پیدا نکند. در `src/baseline_creator.py` فعلی مسیر adaptive min_samples وجود دارد و باید حذف شود؛ تاریخچه کوتاه باید به READY کمتر/INSUFFICIENT و گزارش دقیق منجر شود، نه کاهش خودکار حداقل.
+- مقدار پیش‌فرض فعلی `min_samples_ready=7` حفظ شود. تغییر آن فقط با تنظیم صریح و ثبت مقدار مؤثر در Manifest همان نسخه مجاز است.
 - READY فقط وقتی مجاز است که count به min_samples مؤثر برسد.
 - آمار فقط شامل فیلدهای مصرف‌شده در Rule پایه باشد: حداقل `count`، `median` و `status`. آمار اضافه فقط اگر Rule فعال واقعاً مصرفش می‌کند نگه داشته شود.
 - تنظیمی که اثر واقعی ندارد از Config/UI حذف شود؛ تنظیم نمایشی و بی‌اثر باقی نماند.
@@ -254,6 +268,8 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - timezone و Grid contract version؛
 - effective min_samples؛
 - سیاست gap/interpolation و provenance؛
+- روش محاسبه آمار و `percentile_method`؛ سیاست `round_to_integer` و سایر تنظیمات مؤثر `value_policy`؛
+- hash ورودی خام/آماده‌سازی‌شده و نسخه Grid contract؛
 - تعداد slotهای READY و INSUFFICIENT؛
 - نام artifactهای لازم و SHA-256 آن‌ها.
 
@@ -302,11 +318,13 @@ Parquet/CSV/Report فقط به اندازه نیاز مصرف‌کننده فع�
 - Rule پایه فقط از median همان slot استفاده می‌کند. برای `high_pct > 0` شرط بالا دقیقاً `actual_value > median * (1 + high_pct / 100)` است. برای `low_pct < 0` شرط پایین دقیقاً `actual_value < median * (1 + low_pct / 100)` است. مرز برابر به‌تنهایی MATCH نیست.
 - مقادیر مؤثر فعلی `l1_pct.high_pct/low_pct` برای هر سری حفظ شوند؛ اگر override سری وجود ندارد، default فعلی استفاده شود. آستانه جدید اختراع یا مقدار موجود بی‌اجازه تغییر نکند.
 - اگر median صفر یا غیرعددی باشد و محاسبه درصد تعریف‌پذیر نباشد، نتیجه `SKIPPED` با reason مشخص است؛ از تقسیم بر صفر یا جایگزینی median با epsilon استفاده نکن.
+- در LIVE `change_pct_from_previous` فرمول دقیق `((current_value - previous_value) / abs(previous_value)) * 100` است. previous باید از همان `series_id` و از آخرین نقطه معتبرِ قدیمی‌تر باشد؛ فاصله مجاز مقایسه باید از تنظیم موجود سری خوانده شود. اگر previous وجود ندارد، خارج از فاصله مجاز است، یا مقدار قبلی صفر/نزدیک صفر است، رفتار باید مطابق تنظیم صریح zero-transition موجود باشد؛ در غیر این صورت `SKIPPED` ثبت شود، نه عدد ساختگی.
 - یک slot فقط وقتی READY است که count مشاهدات معتبر و غیر-interpolated به effective min_samples همان نسخه برسد.
 - L2 robust-z، L3 quantile، L4 IQR، رأی‌گیری چند detector، min_methods_agree، confidence و consensus از مسیر اصلی حذف شوند؛ آمار و Config آن‌ها نیز فقط پس از بررسی وابستگی Runtime کنار گذاشته شوند.
 
 قواعد مشترک:
 - هر Rule دارای `rule_id`، `name`، `family`، `type`، `enabled`، `series_ids`، `parameters` و `rule_version/config_version` باشد.
+- هر تغییر مؤثر در semantics یا parameters باید `rule_version` را افزایش دهد؛ صرف تغییر hash فایل config بدون تغییر version نباید باعث شود Evaluation قدیمی با تنظیم جدید هم‌هویت تلقی شود.
 - تقدم تنظیمات: system defaults → global Rule config → series override.
 - Effective Config دقیقاً همان چیزی باشد که Evaluator مصرف می‌کند و در Evaluation ثبت شود.
 - Rule غیرفعال یا خارج از scope اجرا نشود و وضعیتش در صورت نیاز عملیاتی `SKIPPED` با reason باشد.
@@ -340,6 +358,8 @@ Parquet/CSV/Report فقط به اندازه نیاز مصرف‌کننده فع�
 رفتار:
 - Dashboard فقط همین رکوردها را نمایش می‌دهد.
 - `SKIPPED` هرگز `NO_MATCH` نیست. نبودن Baseline/slot، READY نبودن slot، داده off-grid/invalid، نبود previous point برای Rule وابسته و median صفر برای Rule درصدی باید reason صریح داشته باشند.
+- هر Rule فعال برای هر نقطه دقیقاً یک نتیجه نهایی یا یک وضعیت retryable روشن دارد. ACK فقط وقتی مجاز است که همه Ruleهای الزامی به نتیجه durable رسیده باشند؛ نتیجه‌های اختیاری غیرفعال/خارج از scope در شمارش required قرار نمی‌گیرند.
+- اگر Storeهای فعلی Evaluation/Detection، Alert و state در SQLiteهای جدا هستند، ترتیب commit و recovery باید صریح باشد: ابتدا رکوردهای idempotent و completion/state snapshot پایدار شوند، سپس ACK Bus؛ crash بین هر دو مرحله نباید باعث duplicate یا از دست‌رفتن transition شود. تراکنش اتمیک بین دو فایل SQLite فرض نشود.
 - برای هر نقطه، فقط Ruleهای enabled و داخل scope ارزیابی شوند؛ هر Rule مستقل از بقیه نتیجه خود را دارد.
 - خطای موقت به‌عنوان پردازش موفق ACK نشود.
 - retry مجدد یک نقطه نباید Evaluation تکراری بسازد.
@@ -350,8 +370,9 @@ Parquet/CSV/Report فقط به اندازه نیاز مصرف‌کننده فع�
 - Evaluation باید پیش از ACK فنی Bus به‌شکل durable ذخیره شود.
 - درج Evaluation با کلید یکتا idempotent باشد تا اگر برنامه بعد از ذخیره و قبل از ACK متوقف شد، پردازش مجدد رکورد تکراری نسازد.
 - اگر Alert/وضعیت فعال فعلی برای UI لازم است، آن را از Evaluationهای ماندگار Core مشتق کن؛ موتور severity، consensus، cooldown و taxonomy جدید نساز.
-- `NO_MATCH` می‌تواند وضعیت فعال قبلی همان Rule/Series را ببندد.
+- `NO_MATCH` می‌تواند وضعیت فعال قبلی همان Rule/Series را ببندد؛ فقط اگر همان Rule/Series با ورودی معتبر ارزیابی شده باشد.
 - `SKIPPED` و `ERROR` به‌تنهایی اثبات رفع anomaly نیستند و نباید Alert قبلی را ببندند.
+- رفتار فعلی `core/ops_monitor.py` را کورکورانه حذف نکن. پیش از ساده‌سازی، `point_change`/SPIKE، `flatline`/FLAT و `missing_data`/MISSING را از نظر فعال‌بودن در config و مصرف UI/API ثبت کن. point-change باید در صورت انتقال، در خانواده LIVE با همان فرمول، حد مقایسه، zero-transition و پارامترهای موجود نمایندگی شود؛ flatline و missing-data باید به‌ترتیب به Rule LIVE یا System Status/Freshness نگاشت شوند. تا وقتی رفتار فعال معادل در مقصد ثبت نشده، حذف یا خاموش‌کردن آن مجاز نیست. این بند مجوز افزودن threshold، severity، cooldown یا موتور جدید نیست.
 - ACK انسانی، دکمه تأیید و TP/FP حذف از Scope هستند. عبارت ACK در این سند فقط به معنی تأیید فنی پردازش صف است.
 
 **پایان این مرحله:** Core برای Ruleهای فعال Evaluation قابل توضیح و idempotent تولید می‌کند و نتیجه با خطای داده/زیرساخت اشتباه نمی‌شود.
@@ -409,7 +430,7 @@ Dashboard فقط پنج بخش مفهومی لازم دارد؛ لازم نیس�
 اقدامات حذف/اصلاح:
 - تابع `_live_detection` و هر منطق مستقل محاسبه anomaly در Dashboard حذف شود.
 - CSV یا فایل محلی Baseline برای تصمیم‌گیری حذف شود؛ صرفاً export مجاز است.
-- fallback به table_latest، LIKE مبهم یا سری دیگر حذف شود.
+- fallback به table_latest، LIKE مبهم یا سری دیگر حذف شود؛ فقط تطبیق exact با `series_id` معتبر باشد و نبود سری باید empty/unavailable برگردد، نه داده سری دیگر.
 - تبدیل مقدار نامعتبر به صفر حذف شود.
 - Alert تخمینی یا anomaly محاسبه‌شده در UI کنار Evaluation واقعی نمایش داده نشود.
 - Feedback/TP-FP، ACK انسانی، Webhook، Ticket، Replay و پنل‌های تکراری از منو و مسیر اصلی خارج شوند.
@@ -425,7 +446,7 @@ Dashboard فقط پنج بخش مفهومی لازم دارد؛ لازم نیس�
 
 فرمان‌های اصلی:
 - Collector: `run_collector.py`
-- Core: `run_core.py`
+- Core: `run_core.py loop` (بدون آرگومان، `run_core.py` فقط status اجرا می‌کند و سرویس پیوسته را راه نمی‌اندازد).
 - Dashboard: `run_dashboard.py`
 - Baseline Creator: `main.py`
 
@@ -481,7 +502,13 @@ Launcher با نام Core نباید `main.py` را اجرا کند. منو و �
 - [ ] Dashboard مدیریت Baseline و Rule را از API رسمی انجام دهد.
 - [ ] سلامت سرویس از anomaly ترافیک تفکیک شده باشد.
 - [ ] داده خام، Queue و Baseline قبلی بدون حفاظت حذف نشده باشند.
-- [ ] سه سرویس اصلی و Baseline Creator از Launcher درست اجرا شوند.
+- [ ] سه سرویس اصلی و Baseline Creator از Launcher درست اجرا شوند؛ فرمان Core برای اجرای پیوسته صریحاً `run_core.py loop` باشد.
+- [ ] هویت point مستقل از autoincrement ID جدول و بر پایه `(series_id, source_timestamp_ms)` باشد.
+- [ ] conflict مقدار متفاوت برای timestamp تکراری آشکار و قابل پیگیری باشد؛ overwrite خاموش رخ ندهد.
+- [ ] Bus contract زمان، مقدار خام، collected time، source lag، query identity و schema version را بدون از دست‌دادن داده قبلی حفظ کند.
+- [ ] Series Registry و Bus path مرجع واحد داشته باشند و Core/Collector روی همان DB/table سری کار کنند.
+- [ ] هیچ کاهش تطبیقی و پنهان `min_samples` در Manual یا Automatic Creator وجود نداشته باشد.
+- [ ] رفتارهای فعال `ops_monitor` پیش از حذف، به LIVE Rules یا System Status/Freshness منتقل شده باشند.
 - [ ] قابلیت‌های خارج از Scope در مسیر اصلی محصول حضور نداشته باشند.
 
 ---
