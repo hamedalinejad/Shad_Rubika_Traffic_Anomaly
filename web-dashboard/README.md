@@ -1,4 +1,4 @@
-# Web Dashboard — Offline Build and Runtime
+# Intelligent Monitoring Dashboard — Build and Runtime
 
 این راهنما فقط فرمان‌های build و اجرای Dashboard را توضیح می‌دهد. مرجع رفتار نهایی Dashboard و API، سند [docs-new/task-all.md](../docs-new/task-all.md) است؛ به‌خصوص بخش‌های D0.1 تا D5.2.
 
@@ -76,12 +76,15 @@ python run_dashboard.py --port 8766
 
 ## 4. قرارداد Dashboard در معماری هدف
 
+- فهرست سری‌ها فقط از `GET /api/series` دریافت می‌شود؛ Frontend هیچ فهرست یا تعداد ثابتی از سری‌ها ندارد.
+- یک صفحه عمومی سری‌ها با `series_id` انتخاب‌شده کار می‌کند؛ افزودن سری جدید نباید نیازمند ساخت صفحه/کامپوننت اختصاصی باشد.
+
 - Live points فقط از GET /api/points و با series_id دقیق خوانده می‌شوند.
 - Evaluation فقط از GET /api/core/evaluations و Core Store خوانده می‌شود.
 - Baseline فقط از GET /api/core/baselines و active pointer/Manifest معتبر نمایش داده می‌شود.
 - Ruleها از GET/POST /api/core/config مدیریت می‌شوند؛ ذخیره باید revision-aware باشد.
 - ساخت و rollback Baseline فقط از APIهای تعریف‌شده در D0.1 و Builder مشترک انجام می‌شود.
-- صفحه SHAD/RUBIKA نباید _live_detection، L1/L2/L3 محلی، consensus، P10/P90، baseline CSV fallback یا مسیر مستقل Alert داشته باشد.
+- صفحه عمومی سری‌ها نباید _live_detection، L1/L2/L3 محلی، consensus، P10/P90، baseline CSV fallback یا مسیر مستقل Alert داشته باشد.
 - System Status فقط سلامت سرویس، Store، backlog و freshness را نشان می‌دهد؛ Alert/severity قدیمی معیار سلامت نیست.
 
 **وضعیت مهاجرت:** کد فعلی هنوز بخشی از API و Dashboard قدیمی را دارد؛ از جمله مسیر /api/shad-rubika/dashboard و محاسبه نمایشی قدیمی. این‌ها قرارداد هدف نیستند و تا تکمیل D0.1 تا D5.2 باید مطابق ریزتسک‌ها جایگزین شوند. این راهنما ادعا نمی‌کند endpointهای هدف از قبل پیاده‌سازی شده‌اند.
