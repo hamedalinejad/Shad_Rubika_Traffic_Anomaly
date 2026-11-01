@@ -1,96 +1,63 @@
 # سیستم مانیتورینگ هوشمند Grafana — برنامه اجرایی نهایی
 
-**عنوان پروژه:** سیستم مانیتورینگ هوشمند Grafana.
-**قاعده نام‌گذاری:** نام توصیفی و فنی است؛ برند یا نام تجاری مستقل تعریف نمی‌شود.
-
-**مخزن:** `hamedalinejad/Shad_Rubika_Traffic_Anomaly`  
-**شاخه اجرا:** `main`  
-**هدف محصول:** `docs-new/PURPOSE.md`  
-**هدف این سند:** دستورالعمل روشن برای اصلاح کد موجود؛ نه بازنویسی از صفر و نه توسعه قابلیت‌های تازه.
-
-**مرجع اجرا:** این فایل در تعارض‌های اجرایی، مرجع نهایی ترتیب کار، Scope عملیاتی، فرمول‌ها و Definition of Done است.  
-**مبنای بازبینی:** شاخه `main`؛ وضعیت کد باید پیش از هر تغییر دوباره از همان شاخه خوانده شود. مواردی که در کد از قبل اعمال شده‌اند فقط بازبینی و تکمیل شوند؛ دوباره‌کاری نشوند.
-
-> اول `PURPOSE.md` را بخوان. این سند بر هدف محصول اولویت دارد. اگر یک کار مستقیماً برای یکی از هفت هدف لازم نیست، انجام نشود.
+**مخزن:** `hamedalinejad/Shad_Rubika_Traffic_Anomaly` — **شاخه:** `main`
+**هدف محصول:** `docs-new/PURPOSE.md` (اول آن را بخوان؛ بر این سند اولویت دارد).
+**ماهیت:** اصلاح و مهاجرت کد موجود؛ نه بازنویسی از صفر، نه قابلیت تازه. در تعارض اجرایی، این فایل مرجع نهایی است.
 
 ---
 
 ## ۱. هدف قطعی محصول
 
-فقط این هفت قابلیت باید در مسیر اصلی محصول وجود داشته باشند:
-
-1. دریافت زنده داده از Grafana و حفظ دقیق مقدار و زمان واقعی نمونه.
-2. دریافت و نگهداری تاریخچه خام.
-3. آماده‌سازی تاریخچه و ساخت Baseline به دو روش دستی و خودکار.
-4. تعریف و اجرای Ruleهای خانواده LIVE، مستقل از Baseline.
-5. تعریف و اجرای Ruleهای خانواده BASELINE، وابسته به Baseline معتبر.
-6. ثبت Evaluation قابل توضیح و ماندگار در Core.
-7. Dashboard برای مشاهده داده، مدیریت Baseline و Rule و نمایش Evaluation و سلامت سرویس‌ها؛ بدون Detection مستقل.
+فقط این هفت قابلیت در مسیر اصلی بمانند: (۱) دریافت زنده با حفظ مقدار/زمان واقعی؛ (۲) تاریخچه خام؛ (۳) Baseline دستی و خودکار؛ (۴) Rule های LIVE؛ (۵) Rule های BASELINE؛ (۶) Evaluation قابل توضیح و ماندگار در Core؛ (۷) Dashboard فقط‌نمایش/مدیریت.
 
 ```
-Grafana Live → Collector → Point Bus → Core → Evaluation Store
-                                              ↓
-                                         Dashboard API/UI
-
-Grafana History → Historical Collector → Raw History
-                                      → Preparation
-                                      → Manual/Automatic Baseline Builder
-                                      → Versioned Baseline Store
-                                      → Core BASELINE Rules
+Grafana Live → Collector → Point Bus → Core → Evaluation Store → Dashboard API/UI
+Grafana History → Historical Collector → Raw History → Preparation → Baseline Builder → Versioned Baseline Store → Core
 ```
 
-**قانون طلایی:** Core تنها محل اجرای Rule است. Dashboard و Baseline Builder حق محاسبه anomaly روی داده زنده را ندارند.
+**قانون طلایی:** Core تنها محل اجرای Rule است. Dashboard و Baseline Builder روی داده زنده anomaly محاسبه نمی‌کنند.
 
 ---
 
-## ۲. قوانین غیرقابل مذاکره اجرا
+## ۲. قوانین اجرا
 
-### ۲.۱ محدوده و سادگی
-- فقط قابلیت‌های لازم برای هفت هدف بالا پیاده‌سازی شوند.
-- این موارد از مسیر اصلی حذف شوند و وارد نشوند:  
-  ML، Prediction، Feedback/TP-FP، ACK انسانی، Ticketing، Webhook، Replay، Regression/Shadow، Auto-tuning، Profile classification، Multi-window، consensus، confidence scoring و موتورهای مستقل Priority/Drift/Hard.
-- چند موتور تشخیص فعلی → یک Evaluator ساده با دو خانواده LIVE و BASELINE. منطق و آستانه‌های فعال فعلی بدون اجازه تغییر نکنند.
-- منظور از آستانه فعال، آستانه‌های تشخیص high/low در دو Rule نهایی است؛ مقادیر per-series آن‌ها باید بدون تغییر منتقل شوند. severity، critical_pct، hit-streak، cooldown و consensus موتور تشخیص نیستند و مطابق Scope حذف می‌شوند؛ این تغییر در semantics تشخیص high/low ایجاد نمی‌کند.
-- برای abstraction، framework، service layer یا فایل جدیدی که مشکل واقعی را حل نمی‌کند کد ساخته نشود.
-- کد و داده موجود صرفاً به دلیل نام یا قدیمی‌بودن حذف نشوند. حذف فقط پس از اثبات نبود وابستگی Runtime و حفاظت داده مجاز است.
-- CI و workflowها خارج از این کار هستند.
+### ۲.۱ محدوده
+- فقط کاری که مستقیماً یکی از هفت هدف را ممکن می‌کند. abstraction/framework/فایل جدید بدون مصرف‌کننده ممنوع.
+- حذف‌شونده از مسیر اصلی: ML، Prediction، Feedback/TP-FP، ACK انسانی، Ticket/Webhook/Notify، Replay/Regression/Shadow، Auto-tuning، Profile classification، Multi-window، consensus، confidence، Priority/Drift/Hard، L2/L3/L4.
+- چند موتور تشخیص → یک Evaluator با دو خانواده LIVE و BASELINE. آستانه‌های high/low per-series فعلی بدون تغییر منتقل شوند. severity، critical_pct، hit-streak، cooldown و consensus جزو آستانه تشخیص نیستند و حذف می‌شوند.
+- AuthN/Login/RBAC و CI جدید در Scope نیست.
 
-### ۲.۲ تست و کنترل کیفیت
-- **تست خودکار جدید نساز.**
-- تست‌های موجود را اجرا، بازنویسی، تکمیل یا پاک‌سازی نکن؛ فایل‌های تست فعلی در این مأموریت خارج از Scope هستند و دست‌نخورده می‌مانند.
-- تست واحد، integration، fake-clock، regression suite، benchmark و CI به این برنامه اضافه نشود.
-- برای اطمینان از رفتار محصول، فقط بازبینی کد و بررسی عملیاتی محدود با اجرای خود سرویس و داده واقعی انجام شود. این بررسی فقط رفتار مسیر اصلی را با داده واقعی مشاهده می‌کند؛ اسکریپت، fixture، mock، harness یا چارچوب تست جدید نساز.
-- در گزارش هر تسک فقط رفتار تغییرکرده، فایل‌های تغییرکرده، اثر داده‌ای و نتیجه بازبینی عملیاتی لازم ثبت شود.
-- اگر بررسی عملیاتی بدون تغییر داده یا اجرای سرویس ممکن نیست، محدودیت را ثبت کن؛ برای اثبات کار، تست مصنوعی نساز.
+### ۲.۲ اعتبارسنجی (بدون تست‌سازی)
+- تست/fixture/mock/harness/CI جدید نساز.
+- اعتبارسنجی هر تسک فقط با این‌ها: `python -m py_compile <فایل‌های تغییرکرده>`، `grep`/`git grep` برای اثبات نبود caller، و در صورت امکان اجرای واقعی سرویس با داده واقعی. اگر اجرای واقعی ممکن نیست، محدودیت را در `نتیجه` ثبت کن؛ داده جعل نکن.
+- فایل‌های تست موجود در انجام تسک‌ها دست نمی‌خورند؛ سرنوشتشان فقط با تصمیم **D-1** (بخش ۲.۶) مشخص می‌شود.
 
 ### ۲.۳ حفاظت داده
-- داده خام Grafana، تاریخچه خام، Queue و Baselineهای موجود بدون برنامه مهاجرت و نسخه پشتیبان حذف یا بازنویسی نشوند.
-- هیچ پاک‌سازی، retention یا purge جدیدی روی داده صف یا تصمیم‌ها فعال نشود.
-- migration دیتابیس باید قابل برگشت یا دارای نسخه پشتیبان باشد؛ تغییر schema نباید باعث از دست رفتن داده قبلی شود.
-- مقدار خام و timestamp منبع immutable هستند؛ هر مقدار مشتق‌شده باید جدا و قابل ردیابی باشد.
+- داده خام Grafana، تاریخچه خام، Queue (Bus) و Baselineهای موجود بدون migration و backup حذف/بازنویسی نشوند. purge/retention جدید ممنوع.
+- migration باید برگشت‌پذیر یا دارای backup باشد. مقدار خام و timestamp منبع immutable‌اند.
 
-### ۲.۵ اندازه و قالب اجباری هر تسک
-- هر تسک باید فقط یک خروجی قابل تحویل داشته باشد و در یک نوبت کاری مستقل تمام شود.
-- هر تسک باید دقیقاً این چهار مورد را مشخص کند: **پیش‌نیاز، فایل/بخش هدف، اقدام محدود، معیار پایان**. اگر هر مورد از متن تسک قابل استخراج نیست، برنامه‌نویس باید قبل از تغییر کد همان مورد را در توضیح تسک تکمیل کند؛ اگر دو خروجی مستقل دارد، به دو تسک جدا تقسیم شود.
-- قالب تکمیل تسک: `پیش‌نیاز: ...` / `فایل هدف: ...` / `اقدام: ...` / `معیار پایان: ...`. عبارت‌هایی مثل «در صورت نیاز» فقط وقتی مجازند که شرط تصمیم‌گیری‌شان مشخص باشد.
-- قبل از تغییر، فقط فایل‌ها و callerهای مستقیم همان قابلیت را بخوان؛ بازبینی کل مخزن را تکرار نکن.
-- در هر تسک فقط همان محدوده را تغییر بده؛ refactor سلیقه‌ای، تغییر نام گسترده، فرمت‌کردن کل فایل‌ها و تغییر رفتار نامرتبط ممنوع است.
-- تسکی که فقط «بررسی»، «بهبود»، «ساده‌سازی» یا «پاک‌سازی» می‌گوید بدون خروجی و معیار قابل مشاهده کافی نیست؛ آن را به اقدام مشخص تبدیل کن.
-- پس از هر تسک، مسیرهای تغییرکرده و وابستگی مستقیم را دوباره مرور کن. اگر تسک بعدی به آن وابسته است، قبل از ادامه وضعیت را ثبت کن.
-- وضعیت DONE فقط وقتی مجاز است که معیار همان تسک برقرار باشد؛ انجام تغییر کد به‌تنهایی معادل DONE نیست.
-- تسک‌های صرفاً inventory فقط‌خواندنی‌اند و نباید با تسک پیاده‌سازی یا حذف فایل ترکیب شوند.
+### ۲.۴ هویت سری
+- مرجع Registry فقط `config/collector.json -> series[]`؛ فقط `enabled=true` پردازش می‌شود. وضعیت فعلی فایل: **۴۰ سری تعریف‌شده، ۲۸ فعال**؛ ۲۸ فقط وضعیت فعلی است نه سقف؛ ۱۰۰+ هدف رشد است.
+- ممنوع: `28`/`100` یا نام سری در منطق اجرایی؛ فهرست/mapping موازی؛ fallback به جدول `points`.
+- ترافیک Shad و Rubika فقط `SHAD_RUBIKA_TRAFFIC`؛ `SHAD_RUBIKA_SESSIONS` جدا و هرگز ادغام نشود.
+- هر سری فعال دقیقاً یک `series_id` و یک `bus_table` معتبر دارد؛ تخطی → startup fail.
 
-### ۲.۴ هویت سری و محدوده پردازش
-- مرجع Registry فقط `config/collector.json -> series[]` است؛ فقط ورودی‌های `enabled=true` پردازش می‌شوند. Core نباید با auto-discovery مستقل یا سری‌های اضافه‌شده فقط در `core.json` دامنه را گسترش دهد.
-- تمام ۲۸ سری هدف فعلی باید از همین Registry قابل مدیریت و پردازش باشند. این عدد فقط اندازه دامنه فعلی است، نه سقف فنی یا محدودیت محصول.
-- معماری باید از ابتدا افزودن بیش از ۱۰۰ سری را بدون تغییر ساختار Core، Rule Engine یا Dashboard پشتیبانی کند؛ هیچ شرط، آرایه، enum، سقف تعداد، صفحه ثابت یا mapping تکراری مبتنی بر تعداد/نام سری‌های فعلی مجاز نیست.
-- Shad و Rubika در شاخص ترافیک یک جریان واحدند: فقط `SHAD_RUBIKA_TRAFFIC`. `SHAD_RUBIKA_SESSIONS` شاخص جداست و نباید با ترافیک ادغام شود.
-- هر سری فعال باید دقیقاً یک `series_id` و یک `bus_table` معتبر داشته باشد. نام جدول نامعتبر، Registry ناقص یا تکرار `series_id` باید startup را fail کند؛ fallback به `points` و ادامه ظاهراً سالم ممنوع است.
-- تعداد سری‌ها از طول Registry به دست می‌آید؛ `28` یا `100` نباید در منطق اجرایی به‌عنوان حد ثابت استفاده شود. اضافه‌کردن سری جدید باید فقط با تعریف کامل آن در Registry و تنظیمات صریح موردنیاز انجام شود.
-- احراز هویت/Login/RBAC و CI در Scope فعلی نیستند. مسیر اصلی باید روی جریان داده، Rule و Evaluation متمرکز بماند.
+### ۲.۵ قالب هر تسک و قاعده commit
+- هر تسک یک خروجی و یک نوبت کار. قالب ثابت: **پیش‌نیاز / فایل هدف / اقدام / معیار پایان / اعتبارسنجی**. تسک‌های `read-only` فقط می‌خوانند و `نتیجه` را در همین فایل زیر تسک ثبت می‌کنند.
+- فقط فایل‌ها و callerهای مستقیم همان تسک را بخوان؛ refactor سلیقه‌ای، rename گسترده و format کل فایل ممنوع.
+- **commit:** هر تسک پس از تحقق معیارش یک commit مستقل با پیام `<ID>: <خلاصه>` می‌گیرد و پیش از تسک بعدی push می‌شود. تغییر Status و `نتیجه` در `task-all.md` داخل همان commit می‌آید. حذف فایل‌ها: هر گروه یک commit جدا.
+- Status: `TODO` | `REVIEW` (بخشی انجام/نیازمند تأیید) | `DONE` (فقط وقتی معیار در Runtime واقعی برقرار شد). تسک بعدی با پیش‌نیاز ناتمام شروع نشود.
+
+### ۲.۶ تصمیم‌های باز مالک (تا زمان تصمیم، پیش‌فرض اجرا می‌شود)
+
+| کد | موضوع | پیش‌فرض تا تصمیم |
+|---|---|---|
+| D-1 | `tests/` (20 فایل)، `history_collector/tests/` و `.github/workflows/*` (2 فایل CI) به ماژول‌هایی وابسته‌اند که حذف می‌شوند؛ پس از حذف، آن‌ها شکسته و بی‌مصرف می‌شوند. | دست‌نخورده می‌مانند. در E2.3 فهرست «تست‌های شکسته‌شده» ثبت می‌شود و مالک تصمیم می‌گیرد حذف کند یا نگه دارد. |
+| D-2 | `launch_all.bat`، `run_tt_monitor.bat`، `run_tt_monitor.ps1` یک پروژه بیرونی (`e:\SDM_TT_Monitor`) را اجرا می‌کنند که جزو این محصول نیست. | در E1.3 از این مخزن حذف می‌شوند، مگر مالک صراحتاً بخواهد بماند. |
+| D-3 | ۱۲ سری غیرفعال WAF در Registry. | به‌عنوان داده Registry می‌مانند (`enabled=false`)؛ فقط query فایل‌های بدون ارجاع حذف می‌شوند. |
+| D-4 | پوشه `Other-Data/` (export داشبوردهای Grafana و `Fetch-Full.py`). | اگر هیچ import/مسیری در کد فعال به آن ارجاع ندارد، در E2.3 حذف می‌شود. |
 
 ---
-
 ## ۳. قرارداد قطعی زمان و داده
 
 ### ۳.۱ TimeGrid منبع
@@ -170,1074 +137,816 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 مقدار نامعتبر، مقدار غایب و صفر واقعی سه حالت متفاوت‌اند. هیچ تبدیل خطایی به `0.0` مجاز نیست. هیچ تبدیل واحدی بدون تأیید واحد واقعی منبع انجام نشود.
 
----
-
-## ۴. برنامه اجرایی به ترتیب وابستگی
-
-### راهنمای وضعیت تسک‌ها
-
-قبل از هر تسک یکی از سه حالت زیر را علامت بزنید و هنگام اجرا به‌روز نگه دارید:
-
-| علامت | معنی |
-|---|---|
-| `TODO` | هنوز شروع نشده یا در صف است |
-| `DONE` | طبق این سند انجام و در runtime واقعی تأیید شده |
-| `REVIEW` | بخشی انجام شده ولی ناقص است یا نیاز به بازبینی دارد |
-
-برای هر تسک دقیقاً یکی از این سه مقدار را در ستون Status ثبت کن. پس از `DONE`، فایل‌های تغییرکرده و نتیجه بازبینی عملیاتی کوتاه ثبت شود.
-
-هر تسک باید کوچک و قابل اتمام در یک نوبت کار باشد. تسک بعدی را با پیش‌نیاز ناتمام شروع نکن.
 
 ---
 
-### PHASE A — تثبیت مسیر داده زنده
-
-#### A1.1 — ثبت schema و مسیر واقعی Bus
-
-**Status:** `TODO`
-
-- مسیر و schema واقعی Bus را از کد و دیتابیس موجود فقط بخوان.
-- ستون‌ها، primary key، و نام جدول مؤثر را ثبت کن.
-- هیچ UPDATE/DELETE انجام نده.
-
-#### A1.2 — مقایسه تنظیمات Collector و Core
-
-**Status:** `TODO`
-
-- `config/collector.json` و `config/core.json` را از نظر مسیر DB و نام جدول مقایسه کن.
-- مسیر مطلق مؤثر هر سرویس را ثبت کن.
-- هر mismatch را به‌عنوان مانع بنویس.
-
-#### A1.3 — inventory فقط‌خواندنی Queue و Baseline
-
-**Status:** `TODO`
-
-- تعداد/بازه رکوردهای Queue را در صورت دسترسی ثبت کن.
-- فهرست نسخه‌های Baseline و گزارش‌های موجود را فقط بخوان.
-- اگر دسترسی عملیاتی نیست، محدودیت را دقیق ثبت کن؛ داده جعل نکن.
-
-#### A1.4 — گزارش کوتاه موانع A1
-
-**Status:** `TODO`
-
-- خروجی: گزارش کوتاه schema، مسیرها و موانع واقعی پیاده‌سازی.
-- این مرحله نباید به ممیزی مجدد کل مخزن تبدیل شود.
-
----
-
-#### A2.1 — بازبینی phase=60 و نبود snap در Collector
-
-**Status:** `TODO`
-
-فایل‌ها: `collector/time_normalize.py`, `config/collector.json`
-
-- phase نمونه ۶۰ ثانیه modulo ۱۲۰ ثانیه باشد (در کد فعلی اعمال شده؛ دوباره‌کاری نکن).
-- هر snap یا جابه‌جایی timestamp خام حذف/غایب باشد.
-- timestamp خارج از Grid صریحاً `off_grid` شود و وارد Bus نشود؛ Event Store باید value خام و query identity را هم کنار timestamp و علت رد نگه دارد. وضعیت off-grid در Bus ثبت نمی‌شود، چون نقطه نامعتبر اصلاً وارد صف پردازش نیست.
-
-#### A2.2 — جداسازی Poll از فاز نمونه
-
-**Status:** `TODO`
-
-فایل‌ها: `collector/schedule.py`, `config/collector.json`
-
-- Poll روی دقیقه زوج + تأخیر قابل تنظیم باشد (سری SHAD فعلاً ۲۲ ثانیه؛ بدون شاهد تغییر نده).
-- Poll یا HTTP delay نباید timestamp نمونه را عوض کند.
-
-#### A2.3 — ثبت collected_at و source_lag
-
-**Status:** `TODO`
-
-- `collected_at_utc` در زمان دریافت واقعی ثبت شود.
-- `source_lag_seconds` فقط از timestamp خام منبع محاسبه شود.
-- سه زمان نمونه / دریافت / lag از هم جدا و قابل مشاهده باشند.
-
-#### A2.4 — تفکیک وضعیت‌های freshness
-
-**Status:** `TODO`
-
-- وضعیت‌های `new/fresh`، `duplicate/no_new_sample`، `stale_warning`، `stale_error`، `off_grid/invalid`، `transport_failure` از هم تفکیک شوند.
-- نبود نمونه جدید را مقدار صفر جدید فرض نکن.
-
-**پایان PHASE A2:** Collector نقطه واقعی Grafana را با timestamp و value خام وارد Bus کند.
-
----
-
-#### A3.1 — اعتبارسنجی Grid در Core قبل از slot
-
-**Status:** `TODO`
-
-فایل: `core/features.py` و helperهای مرتبط
-
-- ثانیه و میلی‌ثانیه پیش از محاسبه slot اعتبارسنجی شوند.
-- timestamp زوج/خارج از Grid بی‌صدا به slot معتبر تبدیل نشود.
-
-#### A3.2 — حذف snap در آماده‌سازی تاریخی
-
-**Status:** `TODO`
-
-فایل: `src/prepare_historical.py`
-
-- phase discovery حق ندارد Grid ثابت مالک را عوض کند یا timestamp را snap کند.
-- داده خارج از Grid رد/علامت شود؛ خام تغییر نکند.
-
-#### A3.3 — یکسان‌سازی weekday و slot در همه مسیرها
-
-**Status:** `TODO`
-
-- یک منطق مشترک موجود را استفاده کن؛ فقط در صورت نبود، یک helper کوچک بساز.
-- یک timestamp معتبر در Collector، Historical و Core به یک weekday و slot برسد.
-- fallback انتقال به slot مجاور حذف شود.
-
----
-
-#### A4.1 — یک مسیر Bus برای Collector و Core
-
-**Status:** `TODO`
-
-- مسیر SQLite از `config/collector.json -> bus.sqlite_path` مرجع واحد باشد.
-- Core با مسیر مستقل به DB دیگر وصل نشود.
-- mismatch در startup ناموفق/ناآماده باشد، نه سرویس ظاهراً سالم.
-
-#### A4.2.1 — تثبیت Registry واحد در collector.json
-
-**Status:** `TODO`
-
-فایل‌ها: `config/collector.json`
-
-- مرجع یگانه سری‌ها فقط `series[]` در `config/collector.json` باشد.
-- هر ورودی حداقل: `series_id` یکتا، `enabled`، `bus_table` معتبر، مشخصات query/source، metadata نمایشی لازم.
-- مسیر/قرارداد پوشه Baseline باید از همین Registry یا یک قاعده قطعی یکتا مشتق شود؛ mapping موازی ممنوع.
-- عدد ۲۸/۴۰/۱۰۰ را hardcode نکن؛ فقط وضعیت فعلی را در گزارش مهاجرت ذکر کن.
-
-#### A4.2.2 — حذف catalog موازی از Core و History
-
-**Status:** `TODO`
-
-فایل‌ها: `config/core.json`, `core/catalog.py`, `history_collector/config.json`, `history_collector/config.py`, `history_collector/runner.py`
-
-- Core در startup همان Registry را بخواند؛ `build_series_catalog` سری مستقل از Registry نسازد.
-- `source.panel_files` و `source.series_catalog` تاریخی در Runtime از Registry مشتق شوند؛ کپی تکراری `series_id`/`query_file`/`panel_title` در config تاریخی نگه ندار.
-- `config/core.json` فقط Rule و override پارامتر per-series؛ Registry موازی نسازد.
-- `query_file` مسیر repository-relative باشد و با resolve امن داخل `config/queries/` باز شود.
-
-#### A4.2.3 — اعمال Registry روی همه سری‌های enabled
-
-**Status:** `TODO`
-
-- همه سری‌های `enabled=true` از همان Registry برای Bus/Baseline/Evaluation پردازش شوند.
-- سری ناشناخته یا خارج Registry وارد پردازش نشود.
-- startup برای `series_id` تکراری، `bus_table` نامعتبر یا Registry ناقص fail کند؛ fallback به جدول `points` ممنوع است.
-
-#### A4.3 — هویت نقطه و سیاست conflict
-
-**Status:** `TODO`
-
-- هویت منطقی: `(series_id, source_timestamp_ms)` نه فقط autoincrement.
-- همان مقدار دوباره → duplicate بی‌اثر.
-- مقدار متفاوت برای همان timestamp → conflict ثبت شود؛ overwrite خاموش ممنوع.
-
-#### A4.4 — ACK بعد از ذخیره durable
-
-**Status:** `TODO`
-
-- ACK صف فقط پس از ذخیره ماندگار نتایج الزامی و state لازم.
-- خطای موقت → retry؛ خطای دائمی پس از سقف تلاش → quarantine با دلیل.
-- retry نباید Evaluation موفق قبلی را دوباره بسازد.
-
-#### A4.5.1 — تطبیق schema فعلی با قرارداد RawPoint
-
-**Status:** `TODO`
-
-- schema واقعی Bus را با فیلدهای قرارداد هدف تطبیق بده.
-- mapping صریح نام‌های قدیمی مانند `timestamp_ms` به `source_timestamp_ms` ثبت شود؛ دو نام با معنای متفاوت باقی نمانند.
-
-#### A4.5.2 — مهاجرت بدون اتلاف مقدار خام
-
-**Status:** `TODO`
-
-- مقدار اعشاری بدون `int()`، rounding یا تبدیل واحد حفظ شود.
-- migration فقط با backup و سازگاری داده موجود اجرا شود؛ raw value و source timestamp تغییر نکنند.
-
-#### A4.5 — مهاجرت سازگار schema نقطه (RawPoint)
-
-**Status:** `TODO`
-
-- قرارداد هدف: `source_timestamp_ms`, `value_raw`, `collected_at_utc`, `source_lag_seconds`, `query_identity`/`query_hash`, `grid_status`, `schema_version`.
-- `int()` که اعشار را می‌بُرد برای مقدار اعشاری ممنوع است.
-- ستون/داده قبلی با mapping صریح حفظ شود؛ حذف/بازنویسی خام ممنوع.
-- هیچ purge یا retention جدید اضافه نشود.
-
-#### A4.6.1 — اعتبارسنجی کامل Registry
-
-**Status:** `TODO`
-
-- فقط schema ورودی‌های `series[]` را validate کن: یکتایی `series_id`، `enabled` boolean، `bus_table` امن و معتبر، query قابل resolve و metadata لازم.
-- خطاها باید startup را با پیام شامل مسیر/شناسه سری متوقف کنند؛ مقدار پیش‌فرض حدسی نساز.
-
-#### A4.6.2 — حذف وابستگی مصرف‌کنندگان به تعداد ثابت
-
-**Status:** `TODO`
-
-- Core، Historical Collector و Baseline Creator فقط روی Registry معتبر loop بزنند.
-- هیچ slice، index ثابت، فهرست ۲۸تایی یا سقف ۱۰۰تایی باقی نماند.
-
-#### A4.6.3 — ایزوله‌سازی داده هر سری
-
-**Status:** `TODO`
-
-- Bus table، Baseline path، Evaluation و API هر سری فقط از `series_id` همان ورودی resolve شوند.
-- هیچ fallback یا ترکیب داده بین سری‌ها مجاز نیست.
-
-#### A4.6.4 — افزودن سری بدون تغییر کد
-
-**Status:** `TODO`
-
-- مسیر افزودن سری را فقط با Registry و تنظیمات صریح Rule/Baseline کامل کن.
-- افزودن سری نباید مستلزم تغییر کد Core، Rule Engine یا Frontend باشد؛ threshold یا واحد خودکار تولید نشود.
-
-#### A4.6 — پشتیبانی پویا از تعداد سری‌ها
-
-**Status:** `TODO`
-
-فایل‌ها: `config/collector.json`, `core/catalog.py`, `core/config.py`, `core/bus_consumer.py`, `src/baseline_creator.py`, API و UI مربوط به انتخاب سری.
-
-- تعداد سری‌ها فقط از Registry خوانده شود؛ هیچ سقف ثابت یا فرض ۲۸تایی/۱۰۰تایی در کد نباشد.
-- startup باید Registry را validate کند: `series_id` یکتا، `bus_table` معتبر و امن، query/source قابل resolve، metadata لازم و baseline folder یکتا.
-- Core، Historical Collector و Baseline Creator روی همه ورودی‌های enabled به‌صورت data-driven کار کنند؛ افزودن سری جدید نباید به تغییر کد یا ثبت دستی در چند فایل نیاز داشته باشد.
-- هر سری در جدول Bus، Baseline، Evaluation و API با `series_id` دقیق ایزوله بماند؛ هیچ داده یا آمار بین سری‌ها ادغام نشود.
-- این تسک مجوز ساخت microservice، database جدید، queue جدید یا framework مقیاس‌پذیری نیست؛ از ساختار موجود استفاده کن.
-
-**پایان PHASE A:** نقطه از Collector به Core برسد و خطای Core نقطه را خاموش گم نکند.
+## ۴. برنامه اجرایی (فقط تسک‌های برگ؛ ترتیب قطعی در بخش ۵)
+
+### PHASE A — مسیر داده زنده
+
+#### A1.1 — ثبت schema و مسیر واقعی Bus `TODO` (read-only)
+- پیش‌نیاز: —
+- فایل هدف: `collector/schema.py`, `collector/bus.py`, `data/bus/points.sqlite` (اگر موجود)
+- اقدام: نام جدول(ها)، ستون‌ها، primary key و ایندکس‌های مؤثر را در `نتیجه` ثبت کن. هیچ UPDATE/DELETE.
+- معیار پایان: چهار مورد ثبت شده است (یا محدودیت دسترسی دقیق ثبت شده).
+- اعتبارسنجی: `sqlite3 -readonly data/bus/points.sqlite ".schema"`
+
+#### A1.2 — مقایسه مسیر DB در Collector و Core `TODO` (read-only)
+- پیش‌نیاز: A1.1
+- فایل هدف: `config/collector.json` (`bus`, `series[].bus_table`), `config/core.json` (`bus`), `core/config.py`
+- اقدام: مسیر مطلق مؤثر و نام جدول هر سرویس را ثبت کن؛ هر mismatch = مانع.
+- معیار پایان: جدول «سرویس ← مسیر ← جدول» و فهرست موانع در `نتیجه`.
+- اعتبارسنجی: `git grep -n "sqlite_path\|bus_table" -- config core collector`
+
+#### A1.3 — inventory فقط‌خواندنی Queue و Baseline `TODO` (read-only)
+- پیش‌نیاز: A1.1
+- فایل هدف: `data/bus/`, `data/core/`, `data/baseline/` (مسیرهای Runtime)
+- اقدام: تعداد/بازه رکوردهای هر جدول Bus و فهرست نسخه‌های Baseline را ثبت کن؛ موانع A1.1–A1.3 را در یک بند کوتاه جمع کن.
+- معیار پایان: اعداد واقعی یا محدودیت دقیق؛ بدون جعل داده.
+- اعتبارسنجی: `ls -R data/baseline | head`, `sqlite3 -readonly ... "select count(*) ..."`
+
+#### A2.1 — بازبینی phase=60 و نبود snap در Collector `REVIEW`
+- پیش‌نیاز: A1.2
+- فایل هدف: `collector/time_normalize.py`, `collector/runner.py`, `config/collector.json` (`time_grid`, `events.policy.snap_event_min_offset_sec`, `events.catalog.ts_snapped`)
+- اقدام: phase=60 مطابق کد فعلی (دوباره‌کاری نکن). تأیید کن هیچ مسیری timestamp را جابه‌جا نمی‌کند. نقطه off-grid: وارد Bus نشود و در Event Store موجود با value خام، `series_id`، query identity، offset و reason ثبت شود. کلید/event با نام `snap` در config فقط اگر هیچ مصرف‌کننده‌ای ندارد حذف یا به `off_grid` تغییر نام یابد.
+- معیار پایان: grep نشان می‌دهد هیچ جابه‌جایی timestamp نیست؛ off-grid فقط در Event Store است.
+- اعتبارسنجی: `python -m py_compile collector/*.py`; `git grep -n "snap" -- collector config`
+
+#### A2.2 — جداسازی Poll از فاز نمونه `REVIEW`
+- پیش‌نیاز: A2.1
+- فایل هدف: `collector/schedule.py`, `collector/runner.py` (خط نمایش `Offset`), `config/collector.json` (`poll.slot_offset_seconds`, `schedule.collect_delay_seconds`)
+- اقدام: Poll روی دقیقه زوج + `schedule.collect_delay_seconds` (فعلاً ۲۲) باشد. `poll.slot_offset_seconds=45` فقط در متن نمایش runner خوانده می‌شود و با تأخیر مؤثر تناقض دارد؛ آن را حذف یا نمایش را به مقدار مؤثر وصل کن. بدون شاهد، ۲۲ را تغییر نده.
+- معیار پایان: یک تنظیم تأخیر Poll در config و نمایش runner همان را نشان می‌دهد.
+- اعتبارسنجی: `python -m py_compile collector/*.py`; `git grep -n "slot_offset_seconds"`
+
+#### A2.3 — ثبت collected_at_utc و source_lag_seconds `TODO`
+- پیش‌نیاز: A2.2
+- فایل هدف: `collector/runner.py`, `collector/bus.py`
+- اقدام: `collected_at_utc` در لحظه دریافت واقعی و `source_lag_seconds = collected_at - source_timestamp` فقط یک‌بار هنگام دریافت ثبت شود و بعداً بازنویسی نشود.
+- معیار پایان: سه زمان نمونه/دریافت/lag مستقل در رکورد Bus.
+- اعتبارسنجی: `python -m py_compile collector/*.py`; اجرای یک چرخه واقعی و خواندن آخرین ردیف.
+
+#### A2.4 — تفکیک وضعیت‌های freshness `TODO`
+- پیش‌نیاز: A2.3
+- فایل هدف: `collector/runner.py`, `collector/events.py`, `config/collector.json` (`schedule`, `events.policy`)
+- اقدام: شش وضعیت بخش ۳.۳ (new/fresh، duplicate، stale_warning، stale_error، off_grid، transport_failure) جدا ثبت شوند. آستانه‌ها فقط از `schedule` سری. کلیدهای تکراری `events.policy.stale_lag_seconds/stale_lag_error_seconds` فقط وقتی `use_schedule_stale_thresholds=true` بی‌اثرند؛ اگر بی‌اثر شدند حذف شوند. نبود نمونه جدید = صفر جدید نیست.
+- معیار پایان: هر وضعیت یک کد/رویداد مجزا دارد.
+- اعتبارسنجی: `python -m py_compile collector/*.py`; `git grep -n "stale_lag"`
+
+#### A3.1 — اعتبارسنجی Grid در Core قبل از slot `TODO`
+- پیش‌نیاز: A2.1
+- فایل هدف: `core/features.py`
+- اقدام: قبل از محاسبه slot، دقیقه فرد و ثانیه/میلی‌ثانیه صفر بررسی شود؛ نمونه خارج Grid به slot تبدیل نشود (ریشه: SKIPPED با reason).
+- معیار پایان: هیچ مسیر بی‌صدا از timestamp نامعتبر به slot نیست.
+- اعتبارسنجی: `python -m py_compile core/features.py`
+
+#### A3.2 — حذف snap در آماده‌سازی تاریخی `TODO`
+- پیش‌نیاز: A2.1
+- فایل هدف: `src/prepare_historical.py` (بخش `FIX TIME ANOMALIES`، حدود خطوط 570–600)
+- اقدام: محاسبه `snapped = phase + n*EXPECTED_DELTA_MS` و نوشتن آن در `timestamp_ms` حذف شود؛ phase discovery نباید Grid ثابت را عوض کند؛ داده off-grid فقط علامت/رد شود (در خروجی مشتق، نه خام).
+- معیار پایان: grep عبارت snap/snapped در این فایل صفر؛ منوی مرتبط در E2.1 تعیین تکلیف می‌شود.
+- اعتبارسنجی: `python -m py_compile src/prepare_historical.py`; `git grep -n "snap" src/prepare_historical.py`
+
+#### A3.3 — یک helper مشترک weekday/slot `TODO`
+- پیش‌نیاز: A3.1, A3.2
+- فایل هدف: `core/features.py` (مرجع)، `src/prepare_historical.py`, `collector/time_normalize.py`
+- اقدام: همه مسیرها از یک تابع موجود weekday (شنبه=۰) و slot (`(h*60+m-1)//2`) استفاده کنند؛ fallback انتقال به slot مجاور حذف شود. helper جدید فقط اگر هیچ تابع قابل‌استفاده نیست.
+- معیار پایان: یک timestamp معتبر در سه مسیر به یک (weekday, slot) می‌رسد.
+- اعتبارسنجی: `python -m py_compile`؛ مقایسه دستی خروجی سه مسیر روی یک timestamp واقعی.
+
+#### A4.1 — یک مسیر Bus برای Collector و Core `TODO`
+- پیش‌نیاز: A1.2
+- فایل هدف: `core/config.py`, `core/bus_consumer.py`, `config/core.json` (`bus`)
+- اقدام: مسیر SQLite فقط از `config/collector.json -> bus.sqlite_path`؛ کلید مسیر مستقل در `core.json` حذف شود؛ mismatch → startup fail.
+- معیار پایان: Core بدون مسیر مستقل بالا می‌آید؛ مسیر اشتباه fail می‌دهد.
+- اعتبارسنجی: `python -m py_compile core/*.py`; `python run_core.py` (status).
+
+#### A4.2.1 — Registry واحد در collector.json `TODO`
+- پیش‌نیاز: A4.1
+- فایل هدف: `config/collector.json`
+- اقدام: `series[]` تنها مرجع؛ هر ورودی: `series_id` یکتا، `enabled`، `bus_table`، `query_file`، metadata نمایشی (`panel_title` و ...). مسیر پوشه Baseline از همین ورودی یا یک قاعده یکتا مشتق شود (جایگزین `core.json -> baseline.panel_map`). `query_file` فقط repository-relative داخل `config/queries/`.
+- معیار پایان: هیچ اطلاعات هویتی سری خارج از این فایل لازم نیست.
+- اعتبارسنجی: `python -c "import json;json.load(open('config/collector.json'))"`
+
+#### A4.6.1 — اعتبارسنجی Registry در startup `TODO`
+- پیش‌نیاز: A4.2.1
+- فایل هدف: `collector/config_loader.py`, `core/catalog.py`
+- اقدام: `series_id` تکراری، `enabled` غیر boolean، `bus_table` ناامن/نامعتبر، `query_file` غیرقابل resolve یا baseline folder تکراری → startup با پیام شامل شناسه سری fail شود. fallback به `points` حذف شود.
+- معیار پایان: هر خطا با پیام مشخص متوقف می‌کند؛ مقدار حدسی ساخته نمی‌شود.
+- اعتبارسنجی: `python -m py_compile collector/config_loader.py core/catalog.py`
+
+#### A4.2.2 — حذف catalog موازی از Core و History `TODO`
+- پیش‌نیاز: A4.6.1
+- فایل هدف: `config/core.json` (`series`, `baseline.panel_map`), `core/catalog.py`, `history_collector/config.json`, `history_collector/config.py`, `history_collector/runner.py`
+- اقدام: Core و History فقط از Registry بخوانند؛ کپی `series_id/query_file/panel_title` از configهای Core/History حذف شود. `core.json` فقط Rule و override پارامتر per-series.
+- معیار پایان: افزودن/غیرفعال‌کردن سری فقط در `collector.json` کافی است؛ grep کپی‌ها صفر.
+- اعتبارسنجی: `python -m py_compile core/*.py history_collector/*.py`
+
+#### A4.6.2 — حذف وابستگی به تعداد/فهرست ثابت `TODO`
+- پیش‌نیاز: A4.2.2
+- فایل هدف: `core/catalog.py`, `core/bus_consumer.py`, `history_collector/runner.py`, `src/baseline_creator.py`
+- اقدام: همه مصرف‌کننده‌ها فقط روی Registry معتبر (`enabled=true`) loop بزنند؛ سری ناشناخته پردازش نشود؛ slice/index ثابت، فهرست ۲۸تایی و سقف ۱۰۰تایی حذف شود.
+- معیار پایان: grep عدد/نام سری در منطق اجرایی صفر.
+- اعتبارسنجی: `git grep -nE "\b(28|100)\b|SHAD_RUBIKA" -- core collector history_collector src`
+
+#### A4.6.3 — ایزوله‌سازی داده هر سری `TODO`
+- پیش‌نیاز: A4.6.2
+- فایل هدف: `core/bus_consumer.py`, `core/baseline_store.py`, `core/stores.py`
+- اقدام: Bus table، مسیر Baseline و Evaluation هر سری فقط از `series_id` همان ورودی resolve شود؛ بدون fallback یا ترکیب بین سری‌ها.
+- معیار پایان: هر query/path شامل `series_id` دقیق است.
+- اعتبارسنجی: بازبینی کد + `python -m py_compile`.
+
+#### A4.5.1 — mapping schema فعلی به RawPoint `TODO`
+- پیش‌نیاز: A1.1, A4.6.3
+- فایل هدف: `collector/schema.py`, `collector/bus.py`, `core/bus_consumer.py`
+- اقدام: mapping صریح `timestamp_ms → source_timestamp_ms` و فیلدهای قرارداد ۳.۴ (`value_raw`, `collected_at_utc`, `source_lag_seconds`, `query_identity/query_hash`, `grid_status`, `schema_version`) ثبت و در کد اعمال شود؛ دو نام با دو معنا نماند.
+- معیار پایان: یک نام برای هر مفهوم در Collector و Core.
+- اعتبارسنجی: `git grep -n "timestamp_ms" -- collector core`
+
+#### A4.5.2 — مهاجرت بدون اتلاف مقدار خام `TODO`
+- پیش‌نیاز: A4.5.1
+- فایل هدف: `collector/schema.py`, `collector/sqlite_support.py`
+- اقدام: قبل از هر تغییر schema backup از SQLite بگیر. مقدار اعشاری بدون `int()`/rounding/تبدیل واحد ذخیره شود. ستون قدیمی حذف نشود. purge/retention اضافه نشود.
+- معیار پایان: migration روی کپی DB واقعی بی‌اتلاف؛ تعداد ردیف و مقدار قبل/بعد برابر.
+- اعتبارسنجی: مقایسه `count(*)` و چند مقدار اعشاری قبل/بعد.
+
+#### A4.3 — هویت نقطه و سیاست conflict `TODO`
+- پیش‌نیاز: A4.5.2
+- فایل هدف: `collector/bus.py`, `collector/schema.py`
+- اقدام: unique `(series_id, source_timestamp_ms)`؛ همان مقدار → duplicate بی‌اثر؛ مقدار متفاوت → conflict در Event Store، بدون overwrite.
+- معیار پایان: درج تکراری بی‌اثر؛ conflict ثبت و قابل پیگیری.
+- اعتبارسنجی: اجرای دو بار درج روی کپی DB و مشاهده نتیجه.
+
+**پایان PHASE A:** نقطه از Collector به Core می‌رسد و خطای Core نقطه را خاموش گم نمی‌کند (ACK در C3.1.3).
 
 ---
 
 ### PHASE B — تاریخچه و Baseline
 
-#### B1.1 — حفظ تاریخچه خام immutable
+#### B1.1 — حفظ تاریخچه خام immutable `TODO`
+- پیش‌نیاز: A4.6.2
+- فایل هدف: `history_collector/runner.py`, `history_collector/storage.py`, `history_collector/query_loader.py`
+- اقدام: دریافت بر اساس series/بازه؛ فایل خام پس از نوشتن تغییر نکند؛ query identity/hash و بازه درخواست در metadata ثبت شود.
+- معیار پایان: فایل خام دو بار دریافت‌شده بایت‌به‌بایت تغییر نمی‌کند.
+- اعتبارسنجی: `python -m py_compile history_collector/*.py`; مقایسه hash فایل.
 
-**Status:** `TODO`
+#### B1.2.1 — جداسازی خروجی مشتق‌شده از خام `TODO`
+- پیش‌نیاز: B1.1, A3.2
+- فایل هدف: `src/prepare_historical.py`
+- اقدام: فایل خام فقط خوانده شود؛ همه clean/transform در خروجی مشتق جدا نوشته شود.
+- معیار پایان: هیچ `write` روی مسیر خام.
+- اعتبارسنجی: `git grep -n "to_csv\|to_parquet\|open(.*['\"]w" src/prepare_historical.py`
 
-- دریافت تاریخی بر اساس series/panel و بازه حفظ شود.
-- فایل خام Grafana تغییر نکند.
-- query identity/hash و بازه درخواست در metadata ثبت شود.
+#### B1.2.2 — duplicate و conflict `TODO`
+- پیش‌نیاز: B1.2.1
+- فایل هدف: `src/prepare_historical.py`
+- اقدام: duplicate با value یکسان فقط در مشتق collapse؛ همان timestamp با value متفاوت = conflict، بی‌صدا حذف/overwrite نشود و از آمار Baseline کنار بماند.
+- معیار پایان: تعداد conflict در گزارش آماده‌سازی دیده می‌شود.
+- اعتبارسنجی: `python -m py_compile src/prepare_historical.py`
 
-#### B1.2.1 — جداسازی خروجی مشتق‌شده از فایل خام
+#### B1.2.3 — سیاست gap و interpolation `TODO`
+- پیش‌نیاز: B1.2.2
+- فایل هدف: `src/prepare_historical.py`
+- اقدام: gap/interpolated فقط برای نمایش/گزارش علامت‌گذاری شود (`point_source`)؛ وارد آمار Baseline نشود؛ timestamp خام snap نشود.
+- معیار پایان: ستون `point_source` در خروجی مشتق.
+- اعتبارسنجی: `python -m py_compile src/prepare_historical.py`
 
-**Status:** `TODO`
+#### B2.1 — pipeline مشترک Manual و Automatic `TODO`
+- پیش‌نیاز: B1.2.3
+- فایل هدف: `src/baseline_creator.py`, `main.py`
+- اقدام: ترتیب واحد: سری/بازه → تاریخچه → آماده‌سازی و Grid → کیفیت → آمار → Manifest → انتشار؛ Manual و Automatic فقط دو ورودی همان تابع‌اند. (حذف منوهای آزمایشی در E2.2.2.)
+- معیار پایان: یک مسیر کد برای هر دو حالت.
+- اعتبارسنجی: `python -m py_compile main.py src/*.py`
 
-- فایل خام Grafana فقط خوانده شود؛ تمام clean/transform در خروجی مشتق‌شده مستقل انجام شود.
+#### B2.2 — حذف adaptive min_samples `TODO`
+- پیش‌نیاز: B2.1
+- فایل هدف: `src/baseline_creator.py`, `config/baseline_creator.json`
+- اقدام: مسیر adaptive حذف شود؛ تاریخچه کوتاه → INSUFFICIENT؛ پیش‌فرض `min_samples_ready=7` مگر تنظیم صریح ثبت‌شده در Manifest.
+- معیار پایان: grep `adaptive` صفر.
+- اعتبارسنجی: `git grep -n "adaptive" -- src config`
 
-#### B1.2.2 — تعیین تکلیف duplicate و conflict
+#### B2.3 — آمار فقط فیلدهای مصرف‌شده `TODO`
+- پیش‌نیاز: B2.2
+- فایل هدف: `src/baseline.py`, `src/baseline_creator.py`, `config/baseline.json`
+- اقدام: فقط `count`, `median`, `status` + metadata ضروری. فقط نقاط `is_valid`، روی Grid، `point_source=observed`؛ median دقیق بدون گرد کردن (`round_to_integer=false`)؛ کلیدهای بی‌اثر config حذف شود.
+- معیار پایان: هیچ ستون آماری بدون مصرف‌کننده نیست.
+- اعتبارسنجی: `python -m py_compile src/*.py`; `git grep -n "mad\|iqr\|percentile" -- src`
 
-**Status:** `TODO`
+#### B3.1.1 — فیلدهای هویتی Manifest `TODO`
+- پیش‌نیاز: B2.3
+- فایل هدف: `core/baseline_contract.py`, `src/baseline_creator.py`
+- اقدام: `baseline_id`, `series_id`, builder/schema version, `created_at_utc`, query identity/hash, بازه ورودی, timezone, Grid contract version.
+- معیار پایان: Manifest نمونه شامل همه فیلدها.
+- اعتبارسنجی: `python -m py_compile core/baseline_contract.py`
 
-- duplicate با timestamp و value یکسان فقط در خروجی مشتق‌شده collapse شود.
-- timestamp تکراری با value متفاوت conflict است؛ هیچ‌کدام بی‌صدا حذف یا overwrite نشوند و از آمار Baseline کنار گذاشته شوند.
+#### B3.1.2 — فیلدهای کیفیت و Artifact Manifest `TODO`
+- پیش‌نیاز: B3.1.1
+- فایل هدف: `core/baseline_contract.py`, `src/baseline_creator.py`
+- اقدام: effective `min_samples`، سیاست gap/interpolation، `value_policy`، input hash، تعداد READY/INSUFFICIENT، نام artifact و SHA-256. فیلد بدون مصرف‌کننده اضافه نشود.
+- معیار پایان: هر فیلد Manifest مصرف‌کننده‌ای دارد.
+- اعتبارسنجی: `python -m py_compile core/baseline_contract.py`
 
-#### B1.2.3 — سیاست gap و interpolation
+#### B3.2.1 — ساخت نسخه در مسیر موقت `TODO`
+- پیش‌نیاز: B3.1.2
+- فایل هدف: `src/baseline_creator.py`, `core/baseline_store.py`
+- اقدام: هر build در پوشه نسخه مستقل/موقت همان `series_id`؛ نسخه فعال دست نمی‌خورد.
+- معیار پایان: build ناموفق اثری روی نسخه فعال ندارد.
+- اعتبارسنجی: `python -m py_compile`؛ اجرای build روی یک سری و مقایسه pointer.
 
-**Status:** `TODO`
+#### B3.2.2 — اعتبارسنجی Artifact و Manifest قبل از انتشار `TODO`
+- پیش‌نیاز: B3.2.1
+- فایل هدف: `core/baseline_store.py`
+- اقدام: وجود فایل، schema، تعداد ردیف، تطابق `series_id` و SHA-256؛ نسخه ناقص/ناسازگار قابل activate نباشد.
+- معیار پایان: artifact دست‌کاری‌شده رد می‌شود.
+- اعتبارسنجی: دستکاری یک بایت در کپی artifact و دیدن رد شدن.
 
-- gap و interpolated point فقط برای نمایش/گزارش علامت‌گذاری شوند.
-- interpolated، repaired یا unknown وارد آمار Baseline نشود؛ Grid ثابت مرجع است و timestamp خام snap نشود.
+#### B3.2.3 — فعال‌سازی اتمیک و rollback `TODO`
+- پیش‌نیاز: B3.2.2
+- فایل هدف: `core/baseline_store.py`
+- اقدام: active pointer با atomic replace؛ نسخه قبلی برای rollback حفظ؛ شکست، pointer قبلی را تغییر ندهد. CSV فقط export.
+- معیار پایان: activate و rollback روی یک سری واقعی کار می‌کند.
+- اعتبارسنجی: اجرای activate/rollback و خواندن pointer.
 
-#### B1.2 — آماده‌سازی بدون دستکاری خام
+#### B4.1 — Core فقط از BaselineStore فعال `TODO`
+- پیش‌نیاز: B3.2.3, A4.6.3
+- فایل هدف: `core/baseline_store.py`, `core/features.py`, `core/worker.py`
+- اقدام: active pointer مرجع صریح per-series؛ بدون scan/حدس پوشه؛ `min_samples_ready` از Manifest همان نسخه.
+- معیار پایان: grep scan/glob نسخه در مسیر تصمیم صفر.
+- اعتبارسنجی: `git grep -n "glob\|listdir\|scandir" -- core`
 
-**Status:** `TODO`
+#### B4.2 — حذف CSV/legacy از مسیر تصمیم `TODO`
+- پیش‌نیاز: B4.1
+- فایل هدف: `core/baseline_store.py`, `core/worker.py`, `web-dashboard/dashboard_api/shad_rubika.py`
+- اقدام: CSV fallback و مسیر legacy برای Rule حذف شود؛ Manifest/Artifact ناسازگار → SKIPPED با reason نه NO_MATCH؛ Evaluation خانواده BASELINE همیشه `baseline_id` را ثبت کند.
+- معیار پایان: grep `csv` در مسیر تصمیم صفر.
+- اعتبارسنجی: `git grep -n "\.csv\|read_csv" -- core`
 
-- خروجی آماده‌سازی از خام جدا باشد.
-- duplicate با مقدار یکسان قابل collapse در مشتق است؛ مقدار متفاوت → conflict.
-- gap fill فقط طبق سیاست محدود؛ interpolated جایگزین خام نشود و بدون سیاست صریح وارد آمار Baseline نشود.
-
-#### B1.3 — عدم ساخت لایه تاریخی جدید بدون نیاز
-
-**Status:** `TODO`
-
-- مسیر و Collector تاریخی فعلی حفظ شوند.
-- HistoricalStore/abstraction جدید فقط با نیاز اثبات‌شده Dashboard/Core.
-
----
-
-#### B2.1 — pipeline مشترک Manual و Automatic
-
-**Status:** `TODO`
-
-ترتیب مشترک:
-انتخاب سری/بازه → تاریخچه → آماده‌سازی و Grid → کیفیت → آمار → Manifest → انتشار
-
-- Manual و Automatic فقط دو ورودی به همین pipeline باشند.
-- منو/ابزار آزمایشگاهی غیرضروری از مسیر اصلی Creator خارج شود (حذف فیزیکی بعد از بررسی وابستگی).
-
-#### B2.2 — حذف adaptive min_samples
-
-**Status:** `TODO`
-
-- مسیر adaptive در `src/baseline_creator.py` حذف شود.
-- تاریخچه کوتاه → READY کمتر/INSUFFICIENT و گزارش؛ نه کاهش پنهان حداقل.
-- پیش‌فرض `min_samples_ready=7` حفظ شود مگر تنظیم صریح + ثبت در Manifest.
-
-#### B2.3 — آمار فقط فیلدهای مصرف‌شده
-
-**Status:** `TODO`
-
-- فقط `count`, `median`, `status` و metadata ضروری تولید شود.
-- Baseline فقط از نقاط `is_valid=true`، روی Grid ثابت و با `point_source=observed` ساخته شود. `interpolated`, `repaired` و `unknown` وارد آمار نشوند؛ `unknown` فقط اگر با raw immutable به‌صورت دقیق تطبیق داده شد می‌تواند observed محسوب شود.
-- `min_samples_ready=7` برای هر `(series_id, weekday_index, slot_index)` است؛ کمبود داده باید INSUFFICIENT بماند، نه اینکه حداقل تطبیقی کاهش یابد.
-- `round_to_integer=false`؛ median نباید به عدد صحیح گرد شود.
-- آمار اضافه فقط اگر Rule فعال واقعاً مصرف می‌کند.
-- تنظیم بی‌اثر از Config/UI حذف شود.
-
----
-
-#### B3.1.1 — تعریف فیلدهای هویتی و ورودی Manifest
-
-**Status:** `TODO`
-
-- `baseline_id`, `series_id`, builder/schema version, `created_at_utc`, query identity/hash، بازه ورودی، timezone و Grid contract version ثبت شوند.
-
-#### B3.1.2 — تعریف کیفیت و اعتبار Artifact در Manifest
-
-**Status:** `TODO`
-
-- effective `min_samples`، سیاست gap/interpolation، روش آمار، value policy، input hash، تعداد READY/INSUFFICIENT، نام artifact و SHA-256 ثبت شوند.
-- فقط فیلدهایی بمانند که Builder، Core یا Dashboard واقعاً مصرف می‌کنند؛ metadata آماری مربوط به الگوریتم‌های خارج Scope اضافه نشود.
-
-#### B3.1 — Manifest حداقلی نسخه Baseline
-
-**Status:** `TODO`
-
-حداقل فیلدها:
-`baseline_id`, `series_id`, builder/schema version, `created_at_utc`, query identity/hash, بازه ورودی, timezone و Grid contract version, effective min_samples, سیاست gap/interpolation, روش آمار/`value_policy`, hash ورودی, تعداد READY/INSUFFICIENT, نام artifact + SHA-256
-
-#### B3.2.1 — ساخت نسخه در مسیر موقت
-
-**Status:** `TODO`
-
-- هر build در پوشه نسخه مستقل و موقت همان `series_id` نوشته شود؛ نسخه فعال فعلی دست‌نخورده بماند.
-
-#### B3.2.2 — اعتبارسنجی Artifact و Manifest
-
-**Status:** `TODO`
-
-- وجود فایل، schema، تعداد ردیف، تطابق `series_id` و SHA-256 قبل از انتشار بررسی شود.
-- نسخه ناقص یا ناسازگار هرگز قابل activate نباشد.
-
-#### B3.2.3 — فعال‌سازی اتمیک و rollback
-
-**Status:** `TODO`
-
-- فقط پس از اعتبارسنجی، active pointer با atomic replace تغییر کند.
-- نسخه قبلی برای rollback حفظ شود؛ شکست build/activate pointer قبلی را تغییر ندهد.
-
-#### B3.2 — انتشار اتمیک و rollback
-
-**Status:** `TODO`
-
-1. ساخت در پوشه موقت/نسخه مستقل  
-2. کامل شدن Artifact + Manifest  
-3. بررسی checksum  
-4. تغییر اتمیک active pointer  
-5. شکست ساخت نسخه فعال قبلی را خراب نکند  
-6. نسخه قبلی برای rollback بماند  
-
-CSV منبع تصمیم Core نیست؛ فقط export/report در صورت نیاز.
-
----
-
-#### B4.1 — Core فقط از BaselineStore فعال
-
-**Status:** `TODO`
-
-- active pointer یک مرجع صریح per-series.
-- بدون scan مبهم پوشه‌ها یا auto-discovery برای حدس نسخه فعال.
-- `min_samples_ready` از Manifest همان نسخه؛ نه constant سراسری پنهان.
-
-#### B4.2 — حذف CSV/legacy از مسیر تصمیم
-
-**Status:** `TODO`
-
-- Dashboard metadata همان نسخه فعال را از API/Core بخواند.
-- CSV fallback و مسیر legacy برای Rule استفاده نشود.
-- Evaluation خانواده BASELINE حتماً `baseline_id` نسخه مصرف‌شده را ثبت کند.
-- Manifest/Artifact ناسازگار → `SKIPPED` با reason نه `NO_MATCH`.
-
-**پایان PHASE B:** یک نسخه فعال واحد برای Core و Dashboard؛ انتشار ناقص نسخه قبلی را خراب نکند.
+**پایان PHASE B:** یک نسخه فعال واحد برای Core و Dashboard؛ انتشار ناقص نسخه قبلی را خراب نمی‌کند.
 
 ---
 
 ### PHASE C — Rule و Evaluation در Core
 
-#### C1.1 — Rule LIVE: value_threshold
-
-**Status:** `TODO`
-
-- مستقل از Baseline.
-- comparatorهای مجاز: `gt`, `gte`, `lt`, `lte`, `between` (between inclusive).
-- پارامتر، scope و enablement در Config صریح باشند.
-- تا وقتی threshold معتبر و صریح برای یک سری تعریف نشده، این Rule برای همان سری disabled بماند؛ threshold حدسی یا global ساختگی نساز.
-- مقدار پیش‌فرض Rule در صورت نبود threshold صریح `enabled=false` است.
-
-#### C1.2 — Rule LIVE: change_pct_from_previous
-
-**Status:** `TODO`
-
-- فرمول: `((current - previous) / abs(previous)) * 100`
-- previous از همان series و آخرین نقطه معتبر قدیمی‌تر؛ فاصله مجاز از تنظیم موجود.
-- فقط آخرین نقطه معتبرِ قدیمی‌تر از همان `series_id` مبناست؛ نقطه آینده، سری دیگر یا نقطه نامعتبر هرگز previous نیست.
-- فرمول دقیق: `((current - previous) / abs(previous)) * 100`.
-- اگر previous تقریباً صفر و current غیرصفر است، فقط در صورت `alert_zero_transition=true` نتیجه MATCH؛ در غیر این صورت NO_MATCH. اگر هر دو تقریباً صفرند NO_MATCH. آستانه تشخیص صفر باید همان مقدار موجود در Config/کد فعلی باشد؛ اگر چنین مقداری وجود ندارد، فقط صفر دقیق ملاک است و epsilon جدید نساز. اگر previous غیرصفر و current صفر است، مقدار تغییر `-100%` است.
-- previous مفقود یا فاصله بیشتر از `max_comparison_gap_slots * interval_seconds` → SKIPPED با reason؛ عدد جایگزین نساز.
-- مرزهای high/low inclusive هستند و آستانه‌های فعال per-series فعلی بدون تغییر منتقل شوند.
-
-#### C1.3 — Rule BASELINE: median و مرز inclusive
-
-**Status:** `TODO`
-
-- فقط با Baseline فعال، معتبر و READY.
-- کلید: `(series_id, weekday_index, slot_index)` — شنبه=۰ تا جمعه=۶.
-- فرمول: `deviation_pct = (actual_value - median) / abs(median) * 100`
-- مرز inclusive: `>= high_pct` و `<= low_pct`
-- median صفر/غیرعددی → `SKIPPED`؛ بدون epsilon.
-- آستانه‌های مؤثر فعلی `l1_pct` به‌صورت per-series حفظ شوند؛ median صفر یا slot غیر READY → SKIPPED با reason روشن.
-- محاسبه median دقیق و بدون rounding به عدد صحیح انجام شود؛ epsilon یا threshold جایگزین نساز.
-
-#### C1.4.1 — ممیزی وابستگی detectorهای قدیمی
-
-**Status:** `TODO`
-
-- فایل‌های `core/pipeline.py`, `core/worker.py`, `core/runner.py`, `core/detectors/registry.py`, `core/policy.py` و `config/core.json` را از نظر import/caller بررسی کن.
-- L2/L3/L4، رأی‌گیری، min_methods_agree، confidence، consensus، hard، drift و multi-window را فهرست کن؛ هیچ فایل یا config را قبل از مشخص‌شدن مصرف‌کننده حذف نکن.
-
-#### C1.4.2 — ساده‌سازی Baseline به median
-
-**Status:** `TODO`
-
-- فقط median Rule نهایی در مسیر تصمیم باقی بماند؛ آمار MAD/percentile/IQR و ستون‌های صرفاً مصرف‌شده توسط L2/L3/L4 از مسیر تصمیم خارج شوند.
-- خروجی Baseline فقط `count`, `median`, `status` و metadata لازم را نگه دارد؛ فایل‌های قدیمی تا پایان مهاجرت حفظ شوند.
-
-#### C1.4.3 — حذف موتورهای موازی از مسیر Runtime
-
-**Status:** `TODO`
-
-- پس از انتقال رفتارهای مجاز در C1.1 تا C1.3 و نگاشت System Status در C3.3، مسیرهای L2/L3/L4، policy consensus، hard، drift، multi-window و priority از اجرای زنده Core خارج شوند.
-- آمار/Config قدیمی فقط پس از بررسی وابستگی Runtime کنار گذاشته شود؛ داده‌های SQLite قدیمی حذف نشوند.
-
-#### C1.4.4.1 — تثبیت schema و شناسه Ruleها
-
-**Status:** `TODO`
-
-- فقط سه شناسه canonical تعریف شوند: `live.value_threshold`، `live.change_pct_from_previous`، `baseline.median_deviation`.
-- schema هر Rule شامل `rule_id,name,family,type,enabled,series_ids,parameters,rule_version` باشد.
-
-#### C1.4.4.2 — ادغام پارامترهای عمومی و per-series
-
-**Status:** `TODO`
-
-- `parameters.default` و `parameters.by_series[series_id]` با merge فیلدبه‌فیلد پیاده شود.
-- سری ناشناخته، wildcard و مقدار نامعتبر رد شود؛ تنظیم سری بر default اولویت دارد.
-
-#### C1.4.4.3 — versioning و پیش‌فرض امن
-
-**Status:** `TODO`
-
-- تغییر semantics/parameters باعث افزایش `rule_version` شود.
-- `live.value_threshold` بدون threshold صریح per-series غیرفعال بماند؛ نسخه یا threshold حدسی تولید نشود.
-
-#### C1.4.4 — Registry نهایی Ruleها
-
-**Status:** `TODO`
-
-- سه Rule پایه با شناسه ثابت: `live.value_threshold`، `live.change_pct_from_previous` و `baseline.median_deviation`. برای هر Rule، `rule_id`, `name`, `family`, `type`, `enabled`, `series_ids`, `parameters`, `rule_version` ثبت شود.
-- ساختار پارامتر: `parameters.default` برای مقدار عمومی و `parameters.by_series[series_id]` برای override سری؛ merge به‌صورت field-by-field و مقدار سری بر default اولویت دارد. `series_ids` فقط از Registry فعال می‌آید؛ wildcard یا سری ناشناخته ممنوع.
-- تغییر semantics/parameters → افزایش `rule_version`؛ صرفاً تغییر timestamp یا داده، نسخه Rule را عوض نمی‌کند.
-
----
-
-#### C2.1 — چهار وضعیت نتیجه
-
-**Status:** `TODO`
-
-- `MATCH` / `NO_MATCH` / `SKIPPED` / `ERROR` — دقیقاً یکی.
-- `SKIPPED` هرگز `NO_MATCH` نیست؛ reason اجباری.
-- `ERROR` با error code و retryability.
-
-#### C2.2.1 — تعیین schema حداقلی Evaluation
-
-**Status:** `TODO`
-
-- فیلدهای لازم: `evaluation_id`, `series_id`, `source_timestamp_ms`, `collected_at_utc`, `rule_id`, `family`, `rule_version`, `result`, `actual_value`, `threshold/effective_params`, `reason_code/text`, `config_revision`, `evaluated_at_utc`.
-- `previous_value` فقط برای LIVE و `baseline_id` فقط برای BASELINE ثبت شود.
-- `point_id` در صورت نیاز صرفاً metadata ردیابی است؛ فیلد الزامی یا کلید یکتا نیست.
-
-#### C2.2.2 — تثبیت کلید منطقی و idempotency
-
-**Status:** `TODO`
-
-- کلید یکتا دقیقاً `(series_id, source_timestamp_ms, rule_id, rule_version)` باشد.
-- Evaluation به autoincrement ID جدول Bus وابسته نباشد؛ retry همان نتیجه را duplicate نکند.
-
-#### C2.2 — فیلدها و کلید یکتای Evaluation
-
-**Status:** `TODO`
-
-حداقل فیلدها: evaluation_id, point_id, series_id, source_timestamp_ms, collected_at_utc, rule_id/family/version, result, actual_value, previous (LIVE), baseline_id (BASELINE), threshold/effective params, reason_code/text, config revision, evaluated_at_utc
-
-کلید منطقی: `(series_id, source_timestamp_ms, rule_id, rule_version)`
-
-#### C2.3 — قواعد SKIPPED و دامنه اجرا
-
-**Status:** `TODO`
-
-- نبود Baseline/slot، READY نبودن، off-grid/invalid، نبود previous، median صفر → reason صریح.
-- فقط Ruleهای enabled و داخل scope اجرا شوند.
-- Dashboard فقط همین رکوردها را نشان دهد؛ بازتولید نکند.
-
----
-
-#### C3.1.1 — تعیین Evaluation Store مقصد
-
-**Status:** `TODO`
-
-- جدول `evaluations` در Store موجود `data/core/detections.sqlite` ایجاد/استفاده شود.
-- `data/core/alerts.sqlite` legacy حفظ شود و در مسیر write جدید استفاده نشود.
-
-#### C3.1.2 — ذخیره اتمیک همه نتایج یک Point
-
-**Status:** `TODO`
-
-- همه Evaluationهای Ruleهای یک point در یک transaction durable ثبت شوند.
-- unique key و retry از درج تکراری جلوگیری کنند.
-
-#### C3.1.3 — ترتیب ACK، retry و quarantine
-
-**Status:** `TODO`
-
-- Bus فقط بعد از commit موفق Evaluationهای لازم ACK شود.
-- خطای موقت retry شود؛ خطای دائمی با reason پایدار ثبت و سپس quarantine شود.
-- crash بین commit و ACK نباید باعث گم‌شدن Evaluation یا تکرار اثر جانبی شود.
-
-#### C3.1 — ذخیره durable قبل از ACK
-
-**Status:** `TODO`
-
-- Evaluation پیش از ACK فنی Bus durable شود.
-- درج با کلید یکتا `(series_id, source_timestamp_ms, rule_id, rule_version)` idempotent باشد؛ `point_id` به‌تنهایی کلید نیست.
-- تمام Evaluationهای یک point باید در یک transaction durable ثبت شوند؛ سپس Bus ACK شود.
-- اگر Storeها جدا هستند، ترتیب commit و بازیابی crash باید دقیقاً مشخص باشد؛ تا وقتی امکان اثبات نبود lost evaluation وجود ندارد، ACK انجام نشود.
-- retry همان Evaluation را تکرار نکند؛ خطای دائمی با reason پایدار ثبت و سپس quarantine شود.
-
-#### C3.2 — حذف چرخه عمر Alert از محصول پایه
-
-**Status:** `TODO`
-
-- هیچ Alert entity، open/close state، ACK انسانی، severity lifecycle، cooldown یا hit-streak در مسیر نهایی باقی نماند.
-- UI فقط Evaluationهای مستقل و ماندگار را به ترتیب زمان نمایش دهد؛ وضعیت Alert تجمیعی نسازد.
-- `NO_MATCH` فقط نتیجه همان ارزیابی است و هیچ رکورد قبلی را نمی‌بندد یا تغییر نمی‌دهد.
-- `SKIPPED` و `ERROR` نیز فقط نتیجه ارزیابی‌اند و هرگز به‌عنوان رفع یا تأیید anomaly تفسیر نمی‌شوند.
-- اگر API یا UI فعلی برای نمایش از مدل Alert استفاده می‌کند، آن وابستگی در D0/D1/D4 حذف شود؛ Store قدیمی تا تصمیم مهاجرت داده دست‌نخورده بماند.
-
-#### C3.3.1 — نگاشت point_change به Rule LIVE
-
-**Status:** `TODO`
-
-- رفتار و threshold فعال `point_change` را از Config فعلی استخراج کن.
-- همان semantics به `live.change_pct_from_previous` منتقل شود؛ پس از تطبیق، detector قدیمی از مسیر اجرا خارج شود.
-
-#### C3.3.2 — نگاشت missing_data به System Status
-
-**Status:** `TODO`
-
-- `missing_data` فقط سلامت/Freshness را تعیین کند، نه anomaly Evaluation.
-- آستانه‌های فعلی `warn_after_missed_slots` و `critical_after_missed_slots` برای DEGRADED/UNAVAILABLE حفظ شوند؛ never-seen فعلی ۶۰۰/۹۰۰ ثانیه.
-- وضعیت منبع، transport failure و stale از هم قابل تشخیص باشند.
-
-#### C3.3.3 — حفظ وضعیت flatline غیرفعال و حذف امن Monitor
-
-**Status:** `TODO`
-
-- `flatline` چون در Config فعلی disabled است، disabled بماند و Rule جدید نشود.
-- فقط پس از انتقال point_change و missing_data، callerهای `ops_monitor` را حذف کن؛ تا آن زمان حذف ممنوع.
-
-#### C3.3 — نگاشت ops_monitor قبل از حذف
-
-**Status:** `TODO`
-
-فایل‌ها: `core/ops_monitor.py`, `core/worker.py`, `config/core.json`.
-
-- رفتار فعال SPIKE/FLAT/MISSING را از config و UI ثبت کن. نگاشت قطعی: `point_change` به Rule LIVE `change_pct_from_previous`؛ `missing_data` به System Status/Freshness (نه Rule anomaly) با آستانه‌های missed-slot فعلی صرفاً برای نمایش سلامت؛ `flatline` در Config فعلی disabled است و باید disabled بماند، نه اینکه به‌عنوان Rule جدید فعال شود.
-- برای `missing_data`: حفظ تنظیم فعلی per-series در System Status، نه تولید anomaly Evaluation؛ وضعیت DEGRADED پس از `warn_after_missed_slots` و UNAVAILABLE پس از `critical_after_missed_slots`، و برای سری never-seen از ۶۰۰/۹۰۰ ثانیه فعلی استفاده شود. با رسیدن نقطه معتبر جدید وضعیت به حالت عادی برگردد. این وضعیت باید از transport failure و source stale قابل تفکیک باشد.
-- تا ثبت معادل، حذف/خاموش کردن ممنوع.
-- ACK در این سند فقط فنی صف است؛ ACK انسانی خارج از Scope.
-
-**پایان PHASE C:** Core Evaluation قابل توضیح و idempotent می‌سازد.
+#### C1.1 — Rule LIVE: value_threshold `TODO`
+- پیش‌نیاز: A3.3
+- فایل هدف: `core/worker.py` (یا Evaluator موجود)، `config/core.json`
+- اقدام: comparatorهای `gt,gte,lt,lte,between` (between inclusive)؛ بدون threshold صریح per-series → `enabled=false`؛ threshold حدسی/global ساختگی ممنوع.
+- معیار پایان: سری بدون threshold اجرا نمی‌شود.
+- اعتبارسنجی: `python -m py_compile core/*.py`
+
+#### C1.2 — Rule LIVE: change_pct_from_previous `TODO`
+- پیش‌نیاز: C1.1
+- فایل هدف: `core/worker.py`, `config/core.json`
+- اقدام: `((current - previous)/abs(previous))*100`. previous = آخرین نقطه معتبر قدیمی‌تر همان `series_id`. previous صفر و current غیرصفر: MATCH فقط با `alert_zero_transition=true`؛ هر دو صفر: NO_MATCH؛ previous غیرصفر و current صفر: `-100%`. previous مفقود یا فاصله > `max_comparison_gap_slots*interval_seconds` → SKIPPED. آستانه صفر همان مقدار موجود؛ epsilon جدید نساز. مرزهای high/low inclusive، آستانه‌های per-series بدون تغییر.
+- معیار پایان: همه شاخه‌های بالا reason مشخص دارند.
+- اعتبارسنجی: `python -m py_compile core/*.py`
+
+#### C1.3 — Rule BASELINE: median و مرز inclusive `TODO`
+- پیش‌نیاز: B4.2, C1.2
+- فایل هدف: `core/worker.py`, `core/features.py`
+- اقدام: فقط Baseline فعال و slot READY؛ کلید `(series_id, weekday_index, slot_index)`؛ `deviation_pct=(actual-median)/abs(median)*100`؛ `>= high_pct` و `<= low_pct`؛ median صفر/غیرعددی/slot غیر READY → SKIPPED؛ آستانه‌های `l1_pct` per-series حفظ.
+- معیار پایان: مرز inclusive و SKIPPED با reason.
+- اعتبارسنجی: `python -m py_compile core/*.py`
+
+#### C1.4.4.1 — شناسه و schema Ruleها `TODO`
+- پیش‌نیاز: C1.3
+- فایل هدف: `core/config.py`, `config/core.json`
+- اقدام: فقط سه شناسه: `live.value_threshold`, `live.change_pct_from_previous`, `baseline.median_deviation`؛ schema: `rule_id,name,family,type,enabled,series_ids,parameters,rule_version`.
+- معیار پایان: Rule دیگری load نمی‌شود.
+- اعتبارسنجی: `python -m py_compile core/config.py`
+
+#### C1.4.4.2 — merge پارامتر عمومی و per-series `TODO`
+- پیش‌نیاز: C1.4.4.1, A4.6.1
+- فایل هدف: `core/config.py`
+- اقدام: `parameters.default` + `parameters.by_series[series_id]` با merge فیلدبه‌فیلد؛ سری ناشناخته، wildcard و مقدار نامعتبر رد شود؛ `series_ids` فقط از Registry فعال.
+- معیار پایان: config نامعتبر startup را fail می‌کند.
+- اعتبارسنجی: `python -m py_compile core/config.py`
+
+#### C1.4.4.3 — versioning و پیش‌فرض امن `TODO`
+- پیش‌نیاز: C1.4.4.2
+- فایل هدف: `core/config.py`, `config/core.json`
+- اقدام: تغییر semantics/parameters ⇒ افزایش `rule_version`؛ تغییر داده یا زمان نسخه را عوض نمی‌کند؛ `live.value_threshold` بدون threshold صریح غیرفعال.
+- معیار پایان: `rule_version` در هر Rule ثبت و در Evaluation استفاده می‌شود.
+- اعتبارسنجی: `python -m py_compile core/config.py`
+
+#### C1.4.1 — ممیزی وابستگی detectorهای قدیمی `TODO` (read-only)
+- پیش‌نیاز: C1.4.4.3
+- فایل هدف: `core/pipeline.py`, `core/worker.py`, `core/runner.py`, `core/detectors/registry.py`, `core/policy.py`, `config/core.json`
+- اقدام: فهرست L2/L3/L4، رأی‌گیری، min_methods_agree، confidence، consensus، hard، drift، multi-window و caller هر کدام؛ چیزی حذف نشود.
+- معیار پایان: جدول «ماژول ← caller ← وضعیت» در `نتیجه`.
+- اعتبارسنجی: `git grep -nE "l2_robust_z|l3_quantile|l4_iqr|policy|multi_window|drift|hard" -- core web-dashboard`
+
+#### C2.1 — چهار وضعیت نتیجه `TODO`
+- پیش‌نیاز: C1.3
+- فایل هدف: `core/worker.py`, `core/constants.py`
+- اقدام: دقیقاً `MATCH/NO_MATCH/SKIPPED/ERROR`؛ SKIPPED هرگز NO_MATCH نیست و reason اجباری؛ ERROR با error code و retryability.
+- معیار پایان: هیچ مقدار وضعیت چهارمی در کد.
+- اعتبارسنجی: `git grep -nE "NO_MATCH|SKIPPED" -- core`
+
+#### C2.2.1 — schema حداقلی Evaluation `TODO`
+- پیش‌نیاز: C2.1
+- فایل هدف: `core/stores.py`
+- اقدام: فیلدها: `evaluation_id, series_id, source_timestamp_ms, collected_at_utc, rule_id, family, rule_version, result, actual_value, threshold/effective_params, reason_code/text, config_revision, evaluated_at_utc`؛ `previous_value` فقط LIVE، `baseline_id` فقط BASELINE؛ `point_id` فقط metadata اختیاری (نه کلید).
+- معیار پایان: DDL مطابق فهرست.
+- اعتبارسنجی: `python -m py_compile core/stores.py`
+
+#### C2.2.2 — کلید منطقی و idempotency `TODO`
+- پیش‌نیاز: C2.2.1
+- فایل هدف: `core/stores.py`
+- اقدام: unique دقیقاً `(series_id, source_timestamp_ms, rule_id, rule_version)`؛ INSERT idempotent؛ بدون وابستگی به autoincrement Bus.
+- معیار پایان: درج دوباره همان Evaluation رکورد جدید نمی‌سازد.
+- اعتبارسنجی: درج دوباره روی کپی DB.
+
+#### C2.3 — قواعد SKIPPED و دامنه اجرا `TODO`
+- پیش‌نیاز: C2.2.2
+- فایل هدف: `core/worker.py`
+- اقدام: نبود Baseline/slot، غیر READY، off-grid/invalid، نبود previous، median صفر → reason صریح؛ فقط Ruleهای enabled و داخل scope اجرا شوند.
+- معیار پایان: هر مسیر SKIPPED reason_code دارد.
+- اعتبارسنجی: `python -m py_compile core/worker.py`
+
+#### C3.1.1 — Evaluation Store مقصد `TODO`
+- پیش‌نیاز: C2.2.2
+- فایل هدف: `core/stores.py`, `config/core.json` (`stores`)
+- اقدام: جدول `evaluations` در `data/core/detections.sqlite`؛ `data/core/alerts.sqlite` فقط خوانده شود و در مسیر write جدید نباشد (حذف داده نه).
+- معیار پایان: هیچ write به alerts.sqlite در مسیر جدید.
+- اعتبارسنجی: `git grep -n "alerts.sqlite" -- core`
+
+#### C3.1.2 — ذخیره اتمیک نتایج یک Point `TODO`
+- پیش‌نیاز: C3.1.1
+- فایل هدف: `core/stores.py`, `core/worker.py`
+- اقدام: همه Evaluationهای یک point در یک transaction.
+- معیار پایان: خرابی میانه، هیچ نتیجه نیمه‌کاره نمی‌گذارد.
+- اعتبارسنجی: `python -m py_compile core/*.py`
+
+#### C3.1.3 — ترتیب ACK، retry و quarantine `TODO`
+- پیش‌نیاز: C3.1.2
+- فایل هدف: `core/bus_consumer.py`, `core/worker.py`
+- اقدام: ACK فنی فقط پس از commit موفق؛ خطای موقت retry؛ خطای دائمی با reason پایدار → quarantine؛ crash بین commit و ACK نتیجه را گم یا دوباره‌سازی نکند.
+- معیار پایان: خطای Core هیچ نقطه‌ای را بی‌صدا گم نمی‌کند.
+- اعتبارسنجی: `python -m py_compile core/*.py`; شبیه‌سازی خطا فقط با کد/داده واقعی، نه تست‌سازی.
+
+#### C3.3.1 — نگاشت point_change به Rule LIVE `TODO`
+- پیش‌نیاز: C1.2, C1.4.1
+- فایل هدف: `core/ops_monitor.py`, `config/core.json` (`ops_monitor`)
+- اقدام: semantics و threshold فعال `point_change` به `live.change_pct_from_previous` منتقل شود؛ سپس detector قدیمی از مسیر اجرا خارج شود.
+- معیار پایان: معادل ثبت‌شده؛ مقادیر فعلی بدون تغییر.
+- اعتبارسنجی: مقایسه مقادیر config قبل/بعد.
+
+#### C3.3.2 — نگاشت missing_data به System Status `TODO`
+- پیش‌نیاز: C3.3.1, A2.4
+- فایل هدف: `core/ops_monitor.py`, `core/health.py`
+- اقدام: `missing_data` فقط سلامت/freshness تعیین کند (نه Evaluation anomaly): DEGRADED بعد از `warn_after_missed_slots`، UNAVAILABLE بعد از `critical_after_missed_slots`، never-seen ۶۰۰/۹۰۰ ثانیه؛ با نقطه معتبر جدید به عادی برگردد؛ از transport failure و stale قابل تفکیک.
+- معیار پایان: سه وضعیت جدا در خروجی سلامت.
+- اعتبارسنجی: `python -m py_compile core/*.py`
+
+#### C3.3.3 — حذف callerهای ops_monitor و flatline `TODO`
+- پیش‌نیاز: C3.3.2
+- فایل هدف: `core/ops_monitor.py`, `core/worker.py`, `web-dashboard/dashboard_api/core_services.py`
+- اقدام: `flatline` (در config فعلی disabled) Rule جدید نشود و حذف شود؛ callerهای `ops_monitor` قطع شوند (فایل در E2.3 حذف می‌شود).
+- معیار پایان: grep import `ops_monitor` در مسیر Runtime صفر.
+- اعتبارسنجی: `git grep -n "ops_monitor" -- core web-dashboard`
+
+#### C1.4.2 — ساده‌سازی Baseline به median `TODO`
+- پیش‌نیاز: C1.3, C1.4.1
+- فایل هدف: `core/baseline_store.py`, `core/baseline_contract.py`, `src/baseline.py`
+- اقدام: آمار MAD/percentile/IQR و ستون‌های مصرف‌شده فقط توسط L2/L3/L4 از مسیر تصمیم خارج شود؛ خروجی `count, median, status`؛ فایل‌های Baseline قدیمی حذف نشود.
+- معیار پایان: Core فقط median را می‌خواند.
+- اعتبارسنجی: `git grep -nE "mad|iqr|percentile|q_low|q_high" -- core`
+
+#### C1.4.3 — حذف موتورهای موازی از Runtime `TODO`
+- پیش‌نیاز: C3.3.3, C1.4.2, C3.1.3
+- فایل هدف: `core/pipeline.py`, `core/worker.py`, `core/runner.py`, `core/detectors/registry.py`, `core/policy.py`
+- اقدام: L2/L3/L4، policy consensus، hard، drift، multi-window، priority، profiles از اجرای زنده خارج شوند (import، فراخوانی، CLI). فایل‌ها هنوز حذف نمی‌شوند (E2.3). داده SQLite قدیمی دست نخورد.
+- معیار پایان: `python run_core.py loop` بدون import این ماژول‌ها بالا می‌آید.
+- اعتبارسنجی: `python -X importtime run_core.py 2>&1 | grep -E "detectors.l[234]|rules\.|profiles|policy"` خالی؛ `python -m py_compile core/*.py`
+
+#### C3.2 — حذف چرخه عمر Alert از محصول پایه `TODO`
+- پیش‌نیاز: C1.4.3
+- فایل هدف: `core/worker.py`, `core/stores.py`, `core/runner.py`
+- اقدام: Alert entity، open/close، ACK انسانی، severity lifecycle، cooldown، hit-streak از مسیر نهایی خارج شود؛ NO_MATCH/SKIPPED/ERROR هرگز رکورد قبلی را نمی‌بندد؛ Store قدیمی دست‌نخورده.
+- معیار پایان: هیچ write به جدول Alert.
+- اعتبارسنجی: `git grep -nE "alert_history|open_alert|close_alert|cooldown|hit_streak" -- core`
+
+**پایان PHASE C:** Core Evaluation قابل‌توضیح و idempotent می‌سازد.
 
 ---
 
 ### PHASE D — Dashboard
 
-#### D0.1.1 — فهرست routeها و handlerها
-
-**Status:** `TODO`
-
-- تمام routeهای mount شده در server و فایل‌های dashboard_api را فهرست کن؛ routeهای غیر فعال را با فعال اشتباه نگیر.
-
-#### D0.1.2 — ردیابی callerهای UI و طبقه‌بندی
-
-**Status:** `TODO`
-
-- برای هر route، callerهای Frontend را ثبت و آن را به Core/Bus، legacy detection، alert، feedback یا maintenance طبقه‌بندی کن.
-- در این مرحله هیچ route یا فایل حذف/بازنویسی نشود.
-
-#### D0.1 — ممیزی routeهای فعال Dashboard API
-
-**Status:** `TODO`
-
-فایل‌ها: `web-dashboard/server.py`, `web-dashboard/dashboard_api/*.py`
-
-- فهرست routeهای فعلی و callerهای UI را ثبت کن.
-- مشخص کن کدام endpoint داده واقعی Core/Bus می‌دهد و کدام Detection/legacy/feedback است.
-- هنوز route حذف یا بازنویسی نکن؛ فقط نقشه وابستگی.
-
-#### D0.2 — API سری و نقاط خام
-
-**Status:** `TODO`
-
-- `GET /api/series`: فهرست پویا از Registry با `series_id`, `display_name`, `enabled`, `status` و metadata لازم؛ بدون hardcode در Frontend.
-- `GET /api/points?series_id=...&limit=...`: فقط نقاط خام Bus برای exact `series_id`؛ بدون Baseline/Detection محلی.
-- نبود سری → empty/unavailable؛ نه fallback به سری دیگر.
-
-#### D0.3 — API Evaluation و System Status
-
-**Status:** `TODO`
-
-- `GET /api/core/evaluations` با فیلتر `series_id/from_ms/to_ms/rule_id/result` و pagination واقعی `{items, next_cursor}`؛ فقط Store durable Core.
-- `GET /api/core/monitor-status`: فقط سلامت سرویس/سری و freshness؛ نه Alert history/severity.
-
-#### D0.4.1 — API خواندن Baseline فعال
-
-**Status:** `TODO`
-
-- `GET /api/core/baselines?series_id=...` فقط Manifest و active pointer معتبر را برگرداند.
-- artifact ناموجود/ناسازگار به‌عنوان unavailable گزارش شود؛ CSV fallback ممنوع.
-
-#### D0.4.2 — API ساخت و فعال‌سازی Baseline
-
-**Status:** `TODO`
-
-- `POST /api/core/baselines/build` فقط Builder رسمی را فراخوانی کند.
-- `POST /api/core/baselines/activate` فقط نسخه معتبر همان سری را فعال کند؛ درخواست هم‌زمان برای یک سری رد شود.
-
-#### D0.4.3 — API خواندن/نوشتن Rule Config
-
-**Status:** `TODO`
-
-- `GET/POST /api/core/config` فقط Ruleهای نهایی را مدیریت کند.
-- نوشتن با `expected_revision` انجام شود؛ mismatch پاسخ 409 بدهد و config قبلی حفظ شود.
-
-#### D0.4 — API Baseline و Config Rule
-
-**Status:** `TODO`
-
-- `GET /api/core/baselines?series_id=...`: Manifest + active pointer؛ فیلدهای حداقلی Manifest.
-- `POST /api/core/baselines/build` و `activate` فقط از Builder/Store رسمی؛ Manual/Automatic طبق قرارداد موجود؛ تعارض هم‌زمان برای یک سری رد شود.
-- `GET/POST /api/core/config` برای Ruleهای نهایی با `config_revision` و پاسخ 409 در تعارض revision.
-
-#### D0.5.1 — قطع mount و مصرف endpointهای قدیمی
-
-**Status:** `TODO`
-
-- پس از انتقال UI، endpointهای detections/alerts/alert-history/shad-rubika/feedback/notify/maintenance و engineهای قدیمی از mount فعال خارج شوند.
-- ابتدا نبود caller در UI و ابزار عملیاتی تأیید شود.
-
-#### D0.5.2 — حذف handlerهای بلااستفاده
-
-**Status:** `TODO`
-
-- پس از قطع mount و اثبات نبود import/caller، handler و ماژول legacy حذف شوند.
-- فایل‌های `shad_rubika.py` و `historical.py` فقط اگر مصرف‌کننده واقعی ندارند حذف شوند؛ دریافت تاریخچه موردنیاز Baseline باید حفظ شود.
-
-#### D0.5 — خروج endpointهای قدیمی از مسیر فعال
-
-**Status:** `TODO`
-
-- `/api/core/detections`, `/api/core/alerts`, `/api/core/alert-history`, `/api/shad-rubika/dashboard`, feedback، notify، maintenance و endpointهای engine قدیمی پس از انتقال UI از مسیر فعال خارج شوند.
-- فایل‌های `shad_rubika.py` / `historical.py` اگر فقط legacy هستند از mount فعال جدا شوند؛ حذف فیزیکی فقط بعد از E2 و نبود caller.
-
-#### D1.1.1 — اتصال صفحه به API نقاط خام
-
-**Status:** `TODO`
-
-- صفحه فقط از API رسمی، نقاط همان `series_id` را بخواند.
-- value خام و `source_timestamp_ms` بدون محاسبه یا تغییر نمایش داده شوند.
-
-#### D1.1.2 — نمایش زمان دریافت و سلامت Collector
-
-**Status:** `TODO`
-
-- `collected_at_utc`، source lag، freshness و آخرین چرخه Collector از داده سلامت/API نمایش داده شوند.
-- نبود نمونه جدید به‌صورت صفر یا نقطه ساختگی نمایش داده نشود.
-
-#### D1.1 — نمایش Live Data واقعی
-
-**Status:** `TODO`
-
-نمایش: value خام، زمان نمونه، زمان دریافت، source lag، freshness، آخرین چرخه Collector.
-
-#### D1.2 — حذف Detection مستقل از مسیر Live
-
-**Status:** `TODO`
-
-- حذف `_live_detection` و هر محاسبه anomaly مستقل.
-- Alert تخمینی کنار Evaluation واقعی نیاید.
-
-#### D2.1.1 — نمایش نسخه و کیفیت Baseline
-
-**Status:** `TODO`
-
-- سری، بازه، READY/INSUFFICIENT، count و min_samples مؤثر، baseline_id و active version نمایش داده شوند.
-- metadata از API رسمی باشد؛ محاسبه Frontend ممنوع.
-
-#### D2.1.2 — کنترل ساخت و rollback Baseline
-
-**Status:** `TODO`
-
-- انتخاب Manual/Automatic و درخواست build/activate فقط به API رسمی وصل شود.
-- نتیجه عملیات و خطای unavailable/conflict به کاربر نمایش داده شود.
-
-#### D2.1 — صفحه/بخش Baseline
-
-**Status:** `TODO`
-
-نمایش: سری، بازه، کیفیت READY/INSUFFICIENT، min_samples مؤثر، ساخت دستی/خودکار، نسخه فعال، rollback.
-
-#### D2.2 — ساخت Baseline فقط از مسیر رسمی
-
-**Status:** `TODO`
-
-- از API/Creator موجود؛ Dashboard محاسبه‌گر جدا نشود.
-- CSV فقط export؛ منبع تصمیم نباشد.
-
-#### D3.1.1 — نمایش Rule و Effective Config
-
-**Status:** `TODO`
-
-- فهرست LIVE/BASELINE، enablement، scope، parameters و Effective Config از API Core نمایش داده شود.
-
-#### D3.1.2 — ویرایش امن Rule Config
-
-**Status:** `TODO`
-
-- تغییرات فقط با `expected_revision` به Core ارسال شوند.
-- پاسخ 409 نباید config محلی را به‌عنوان ذخیره موفق نشان دهد؛ مقدار تازه از API دوباره خوانده شود.
-
-#### D3.1 — فهرست و تنظیم Rule
-
-**Status:** `TODO`
-
-- فهرست LIVE/BASELINE، enablement، scope، parameters، Effective Config.
-- تغییر فقط از API/Core معتبر.
-
-#### D4.1.1 — فهرست Evaluationهای ذخیره‌شده
-
-**Status:** `TODO`
-
-- جدول نتایج فقط از Core Store و با فیلترهای API نمایش داده شود.
-- pagination واقعی استفاده شود؛ همه نتایج در حافظه Frontend بارگذاری نشوند.
-
-#### D4.1.2 — جزئیات و توضیح Evaluation
-
-**Status:** `TODO`
-
-- actual، previous یا baseline reference، threshold/effective params، reason، rule_version و baseline_id نمایش داده شوند.
-- UI نباید نتیجه یا توضیح anomaly را خودش دوباره محاسبه کند.
-
-#### D4.1 — نمایش Evaluation
-
-**Status:** `TODO`
-
-- MATCH/NO_MATCH/SKIPPED/ERROR، actual، previous/baseline ref، threshold، reason، نسخه Rule/Baseline.
-- فقط از Store واقعی Core.
-
-#### D5.1.1 — نمایش سلامت سرویس‌ها و Storeها
-
-**Status:** `TODO`
-
-- وضعیت Collector، Core، Dashboard API، Bus/backlog، SQLite و Baseline Store از منبع سلامت واقعی نمایش داده شود.
-
-#### D5.1.2 — نمایش سلامت هر سری و freshness
-
-**Status:** `TODO`
-
-- همه سری‌های enabled با freshness و وضعیت مستقل نمایش داده شوند.
-- anomaly ترافیک با سلامت سرویس یکی نشود؛ status از API بیاید، نه محاسبه UI.
-
-#### D5.1 — System Status
-
-**Status:** `TODO`
-
-وضعیت Collector، Core، Bus/backlog، Baseline Store/نسخه فعال، SQLite، Dashboard API.
-
-#### D5.2.1 — یکپارچه‌سازی صفحه عمومی سری‌ها
-
-**Status:** `TODO`
-
-فایل‌ها: `web-dashboard/src/App.tsx`, `web-dashboard/src/SeriesDashboard.tsx`, `web-dashboard/src/api/client.ts`.
-
-- منطق صفحه اختصاصی SHAD/RUBIKA به یک صفحه عمومی مبتنی بر `series_id` تبدیل شود؛ نام نمایشی از Registry بیاید.
-- جزئیات حذف Detection محلی فقط در D1.2 انجام شود؛ این تسک آن منطق را دوباره پیاده‌سازی/حذف نکند.
-
-#### D5.2.2 — ساده‌سازی Navigation و صفحات
-
-**Status:** `TODO`
-
-- منو و routeهای تکراری/legacy را به مسیر عمومی سری‌ها یا System Status منتقل/حذف کن.
-- صفحه جدا برای هر سرویس به‌عنوان مسیر اصلی نماند.
-
-#### D5.2.3 — یکپارچه‌سازی تنظیم Rule برای همه سری‌ها
-
-**Status:** `TODO`
-
-- UI تنظیم Rule از API رسمی Config برای همه سری‌های enabled کار کند؛ hardcode نام سری در UI نباشد.
-
-#### D5.2.4 — حذف fallback و endpointهای قدیمی از UI
-
-**Status:** `TODO`
-
-- client دیگر endpointهای detections/alerts/feedback/shad-rubika اختصاصی را صدا نزند.
-- fallback LIKE یا سری دیگر در client حذف شود.
-
-#### D5.2.5 — نمایش وضعیت همه سری‌های فعال
-
-**Status:** `TODO`
-
-- System Status و فهرست سری‌ها همه `enabled=true` را از API نشان دهند؛ صفحه به تعداد ثابت ۲۸ محدود نباشد.
-
-**پایان PHASE D:** Dashboard فقط داده و Evaluation واقعی را نشان می‌دهد.
+#### D0.1 — نقشه routeها و callerها `TODO` (read-only)
+- پیش‌نیاز: C3.2
+- فایل هدف: `web-dashboard/server.py`, `web-dashboard/dashboard_api/*.py`, `web-dashboard/src/**/*.tsx`, `web-dashboard/src/api/client.ts`
+- اقدام: فهرست routeهای mount‌شده (نه فقط تعریف‌شده)، callerهای Frontend هر route و طبقه‌بندی: Core/Bus، legacy detection، alert، feedback، maintenance. هیچ حذف/بازنویسی.
+- معیار پایان: جدول «route ← handler ← caller UI ← کلاس» در `نتیجه`.
+- اعتبارسنجی: `git grep -nE "add_route|@app|route\(|fetch\(|client\." -- web-dashboard`
+
+#### D0.2 — API سری و نقاط خام `TODO`
+- پیش‌نیاز: D0.1
+- فایل هدف: `web-dashboard/server.py`, `web-dashboard/dashboard_api/collector.py`, `web-dashboard/dashboard_api/collector_services.py`
+- اقدام: `GET /api/series` (پویا از Registry: `series_id, display_name, enabled, status`) و `GET /api/points?series_id&limit` (نقاط خام Bus همان سری). سری ناموجود → empty/unavailable، نه سری دیگر. بدون Baseline/Detection محلی و بدون سقف تعداد.
+- معیار پایان: هر دو endpoint با داده واقعی پاسخ می‌دهند.
+- اعتبارسنجی: `python -m py_compile web-dashboard/server.py web-dashboard/dashboard_api/*.py`; `curl` به endpoint.
+
+#### D0.3 — API Evaluation و System Status `TODO`
+- پیش‌نیاز: D0.2, C3.1.3
+- فایل هدف: `web-dashboard/dashboard_api/core.py`, `web-dashboard/dashboard_api/core_services.py`
+- اقدام: `GET /api/core/evaluations` (فیلتر `series_id/from_ms/to_ms/rule_id/result`، pagination `{items,next_cursor}` از Store Core) و `GET /api/core/monitor-status` (فقط سلامت سرویس/سری و freshness؛ بدون Alert history/severity).
+- معیار پایان: pagination واقعی؛ هیچ محاسبه anomaly در API.
+- اعتبارسنجی: `python -m py_compile`; `curl`.
+
+#### D0.4.1 — API خواندن Baseline فعال `TODO`
+- پیش‌نیاز: B3.2.3, D0.2
+- فایل هدف: `web-dashboard/dashboard_api/core.py`
+- اقدام: `GET /api/core/baselines?series_id=` فقط Manifest و active pointer معتبر؛ artifact ناموجود/ناسازگار → unavailable؛ CSV fallback ممنوع.
+- معیار پایان: پاسخ شامل حداقل فیلدهای Manifest.
+- اعتبارسنجی: `curl`.
+
+#### D0.4.2 — API ساخت و فعال‌سازی Baseline `TODO`
+- پیش‌نیاز: D0.4.1, B2.1
+- فایل هدف: `web-dashboard/dashboard_api/core.py`, `web-dashboard/dashboard_api/core_services.py`
+- اقدام: `POST /api/core/baselines/build` فقط Builder رسمی (Manual/Automatic)؛ `POST .../activate` فقط نسخه معتبر همان سری؛ درخواست هم‌زمان برای یک سری رد شود.
+- معیار پایان: build/activate/rollback از API روی یک سری واقعی.
+- اعتبارسنجی: `python -m py_compile`; `curl -X POST`.
+
+#### D0.4.3 — API خواندن/نوشتن Rule Config `TODO`
+- پیش‌نیاز: C1.4.4.3, D0.4.1
+- فایل هدف: `web-dashboard/dashboard_api/core.py`, `web-dashboard/dashboard_api/validation.py`
+- اقدام: `GET/POST /api/core/config` فقط سه Rule نهایی؛ نوشتن با `expected_revision`؛ mismatch → 409 و config قبلی حفظ.
+- معیار پایان: 409 در تعارض revision.
+- اعتبارسنجی: `curl` با revision اشتباه.
+
+#### D1.1.1 — اتصال صفحه به API نقاط خام `TODO`
+- پیش‌نیاز: D0.2
+- فایل هدف: `web-dashboard/src/ShadRubikaDashboard.tsx` (بعد D5.2.1: `SeriesDashboard.tsx`), `web-dashboard/src/api/client.ts`
+- اقدام: نقاط همان `series_id` فقط از API رسمی؛ value خام و `source_timestamp_ms` بدون محاسبه.
+- معیار پایان: نمودار از `/api/points`.
+- اعتبارسنجی: `cd web-dashboard && npx tsc -b --noEmit`
+
+#### D1.1.2 — نمایش زمان دریافت و سلامت Collector `TODO`
+- پیش‌نیاز: D1.1.1, D0.3
+- فایل هدف: همان صفحه، `web-dashboard/src/CollectorStatusPage.tsx`
+- اقدام: `collected_at_utc`، source lag، freshness، آخرین چرخه Collector از API؛ نبود نمونه جدید = صفر/نقطه ساختگی نباشد.
+- معیار پایان: پنج مورد (value، زمان نمونه، دریافت، lag، freshness) نمایش داده می‌شود.
+- اعتبارسنجی: `npx tsc -b --noEmit`
+
+#### D1.2 — حذف Detection مستقل از Live `TODO`
+- پیش‌نیاز: D1.1.2, D4.1.1
+- فایل هدف: `web-dashboard/dashboard_api/shad_rubika.py` (`_live_detection`), صفحه Live
+- اقدام: حذف `_live_detection` و هر anomaly محاسبه‌شده؛ Alert تخمینی کنار Evaluation واقعی نباشد.
+- معیار پایان: `git grep -n "_live_detection"` صفر.
+- اعتبارسنجی: `python -m py_compile web-dashboard/dashboard_api/*.py`
+
+#### D2.1.1 — نمایش نسخه و کیفیت Baseline `TODO`
+- پیش‌نیاز: D0.4.1
+- فایل هدف: صفحه Baseline (`web-dashboard/src/`، بخش جدید در App یا کامپوننت موجود)
+- اقدام: سری، بازه، READY/INSUFFICIENT، count، min_samples مؤثر، `baseline_id`، نسخه فعال از API؛ بدون محاسبه Frontend.
+- معیار پایان: همه موارد از API.
+- اعتبارسنجی: `npx tsc -b --noEmit`
+
+#### D2.1.2 — کنترل ساخت، activate و rollback `TODO`
+- پیش‌نیاز: D2.1.1, D0.4.2
+- فایل هدف: همان صفحه، `client.ts`
+- اقدام: انتخاب Manual/Automatic و build/activate/rollback فقط به API رسمی؛ نتیجه و خطای unavailable/conflict نمایش داده شود؛ CSV فقط export.
+- معیار پایان: یک چرخه build→activate→rollback از UI.
+- اعتبارسنجی: اجرای دستی روی یک سری.
+
+#### D3.1.1 — نمایش Rule و Effective Config `TODO`
+- پیش‌نیاز: D0.4.3
+- فایل هدف: `web-dashboard/src/CoreConfigPage.tsx`
+- اقدام: فهرست LIVE/BASELINE، enablement، scope، parameters، effective config از `/api/core/config`.
+- معیار پایان: فقط سه Rule نهایی دیده می‌شود.
+- اعتبارسنجی: `npx tsc -b --noEmit`
+
+#### D3.1.2 — ویرایش امن Rule Config `TODO`
+- پیش‌نیاز: D3.1.1
+- فایل هدف: `web-dashboard/src/CoreConfigPage.tsx`, `client.ts`
+- اقدام: ارسال با `expected_revision`؛ پاسخ 409 به‌عنوان ذخیره موفق نمایش داده نشود و مقدار تازه دوباره خوانده شود.
+- معیار پایان: رفتار 409 درست.
+- اعتبارسنجی: اجرای دستی با دو تب.
+
+#### D4.1.1 — فهرست Evaluationهای ذخیره‌شده `TODO`
+- پیش‌نیاز: D0.3
+- فایل هدف: صفحه Evaluation (`App.tsx` یا کامپوننت جدا)
+- اقدام: جدول فقط از `/api/core/evaluations` با فیلتر و pagination واقعی؛ همه نتایج در حافظه Frontend بارگذاری نشود.
+- معیار پایان: صفحه‌بندی با `next_cursor`.
+- اعتبارسنجی: `npx tsc -b --noEmit`
+
+#### D4.1.2 — جزئیات و توضیح Evaluation `TODO`
+- پیش‌نیاز: D4.1.1
+- فایل هدف: همان صفحه
+- اقدام: actual، previous یا baseline ref، threshold/effective params، reason، `rule_version`، `baseline_id`؛ UI نتیجه را دوباره محاسبه نکند.
+- معیار پایان: هر چهار وضعیت نمایش داده می‌شوند.
+- اعتبارسنجی: اجرای دستی.
+
+#### D5.1.1 — سلامت سرویس‌ها و Storeها `TODO`
+- پیش‌نیاز: D0.3
+- فایل هدف: `web-dashboard/src/CollectorStatusPage.tsx` (به‌عنوان صفحه System Status)
+- اقدام: Collector، Core، Dashboard API، Bus/backlog، SQLite، Baseline Store از `/api/core/monitor-status`.
+- معیار پایان: همه از منبع سلامت واقعی.
+- اعتبارسنجی: `npx tsc -b --noEmit`
+
+#### D5.1.2 — سلامت هر سری و freshness `TODO`
+- پیش‌نیاز: D5.1.1, D0.2
+- فایل هدف: همان صفحه
+- اقدام: همه `enabled=true` با freshness مستقل (بدون سقف ۲۸)؛ سلامت سرویس با anomaly ترافیک یکی نشود؛ status از API.
+- معیار پایان: تعداد ردیف‌ها = تعداد Registry فعال.
+- اعتبارسنجی: مقایسه تعداد UI با `/api/series`.
+
+#### D5.2.1 — صفحه عمومی سری‌ها `TODO`
+- پیش‌نیاز: D1.2, D4.1.2
+- فایل هدف: `web-dashboard/src/ShadRubikaDashboard.tsx` → تغییر نام به `SeriesDashboard.tsx` (این فایل هنوز وجود ندارد)، `App.tsx`
+- اقدام: منطق اختصاصی SHAD/RUBIKA به صفحه عمومی مبتنی بر `series_id` تبدیل شود؛ نام نمایشی از Registry؛ `ShadRubikaDashboard.css` هم هم‌نام شود.
+- معیار پایان: `git grep -in "shad\|rubika" web-dashboard/src` صفر (جز داده).
+- اعتبارسنجی: `npx tsc -b --noEmit`
+
+#### D5.2.2 — ساده‌سازی Navigation `TODO`
+- پیش‌نیاز: D5.2.1
+- فایل هدف: `web-dashboard/src/App.tsx`
+- اقدام: منو فقط: سری‌ها، Baseline، Rule، Evaluation، System Status؛ routeهای تکراری/legacy حذف (نه صرفاً پنهان).
+- معیار پایان: پنج مقصد.
+- اعتبارسنجی: `npx tsc -b --noEmit`
+
+#### D5.2.3 — کاهش صفحه Rule به سه Rule نهایی `TODO`
+- پیش‌نیاز: D3.1.2
+- فایل هدف: `web-dashboard/src/CoreConfigPage.tsx` (۲۱۶۸ خط؛ بخش‌های detection/feedback/profile/consensus حذف)
+- اقدام: UI فقط Ruleهای بخش C1.4.4 برای همه سری‌های enabled؛ بدون hardcode نام سری.
+- معیار پایان: grep واژه‌های خارج Scope در فایل صفر.
+- اعتبارسنجی: `git grep -inE "feedback|consensus|profile|drift|shadow|replay" web-dashboard/src`
+
+#### D5.2.4 — حذف fallback و endpointهای قدیمی از client `TODO`
+- پیش‌نیاز: D5.2.2, D5.2.3
+- فایل هدف: `web-dashboard/src/api/client.ts`, `web-dashboard/src/App.tsx`, `web-dashboard/src/components/SimpleLineChart.tsx` (فقط اگر مصرف ندارد)
+- اقدام: client دیگر detections/alerts/alert-history/feedback/shad-rubika/maintenance را صدا نزند؛ fallback LIKE یا سری دیگر حذف.
+- معیار پایان: grep آن endpointها در `src/` صفر.
+- اعتبارسنجی: `git grep -nE "detections|alert-history|feedback|shad-rubika|maintenance" -- web-dashboard/src`
+
+#### D6.1 — قطع mount endpointهای قدیمی `TODO`
+- پیش‌نیاز: D5.2.4
+- فایل هدف: `web-dashboard/server.py`, `web-dashboard/dashboard_api/core.py`
+- اقدام: `/api/core/detections`, `/alerts`, `/alert-history`, `/api/shad-rubika/dashboard`, feedback، notify، maintenance و engineهای قدیمی از mount خارج شوند (پس از اثبات نبود caller در UI و ابزار عملیاتی).
+- معیار پایان: نقشه D0.1 هیچ route legacy فعالی ندارد.
+- اعتبارسنجی: `python -m py_compile web-dashboard/server.py`; `curl` به route قدیمی = 404.
+
+#### D6.2 — حذف handlerهای بلااستفاده `TODO`
+- پیش‌نیاز: D6.1
+- فایل هدف: `web-dashboard/dashboard_api/shad_rubika.py`, `historical.py`, `monitor.py`, بخش‌های legacy در `core_services.py`
+- اقدام: handler/ماژولی که هیچ import/caller ندارد حذف شود (دریافت تاریخچه لازم Baseline حفظ). این حذف همان‌جا انجام می‌شود، نه در E2.
+- معیار پایان: grep import ماژول‌های حذف‌شده صفر؛ Dashboard بالا می‌آید.
+- اعتبارسنجی: `python web-dashboard/server.py` (راه‌اندازی) و `git grep -n "shad_rubika\|historical" -- web-dashboard`
 
 ---
 
-### PHASE E — Launcher و پاک‌سازی محدود
+### PHASE E — Launcher و پاک‌سازی
 
-#### E1.1 — اصلاح launcher Core
+#### E1.1 — اصلاح launcher Core `TODO`
+- پیش‌نیاز: C1.4.3
+- فایل هدف: `scripts/run_core.bat`
+- اقدام: `main.py` → `run_core.py loop`. (بدون آرگومان، `run_core.py` فقط status است.)
+- معیار پایان: فایل `run_core.py loop` را صدا می‌زند.
+- اعتبارسنجی: `git grep -n "main.py" -- scripts *.bat *.cmd *.ps1`
 
-**Status:** `TODO`
+#### E1.2 — چهار فرمان قطعی و حذف launcher تکراری `TODO`
+- پیش‌نیاز: E1.1
+- فایل هدف: `run_core.cmd`, `scripts/run_core.bat`, `scripts/start_core.ps1`, `scripts/run_collector_*.bat`, `run_dashboard.{bat,ps1,py}`, `launch_all.bat`
+- اقدام: فرمان‌های قطعی: Collector `run_collector.py`؛ Core `run_core.py loop`؛ Dashboard `run_dashboard.py`؛ Baseline Creator `main.py`. برای Core سه launcher (`run_core.cmd`, `scripts/run_core.bat`, `scripts/start_core.ps1`) وجود دارد؛ یکی نگه‌دار (پیشنهاد: `scripts/run_core.bat`) و بقیه را برای حذف در E2.3.6 علامت بزن. `launch_all.bat` فقط همین سرویس‌ها را اجرا کند.
+- معیار پایان: برای هر سرویس دقیقاً یک launcher.
+- اعتبارسنجی: بازبینی فایل‌ها + اجرای واقعی هر launcher.
 
-- `scripts/run_core.bat` باید `run_core.py loop` را اجرا کند نه `main.py`.
-- بدون آرگومان، `run_core.py` فقط status است.
+#### E1.3 — جداسازی TT Monitor بیرونی (D-2) `TODO`
+- پیش‌نیاز: E1.2
+- فایل هدف: `launch_all.bat` (متغیر `TT_SCRIPT=e:\SDM_TT_Monitor\...`), `run_tt_monitor.bat`, `run_tt_monitor.ps1`
+- اقدام: ارجاع به پروژه بیرونی از `launch_all.bat` حذف شود؛ حذف دو فایل در E2.3.6.
+- معیار پایان: `git grep -n "tt_monitor\|SDM_TT" ` خارج از فایل‌های علامت‌خورده صفر.
+- اعتبارسنجی: همان grep.
 
-#### E1.2 — سه فرمان مستقل سرویس
+#### E2.1.1 — inventory کد، import و CLI `TODO` (read-only)
+- پیش‌نیاز: C1.4.3, D6.2
+- فایل هدف: کل `core/`, `src/`, `collector/`, `history_collector/`
+- اقدام: برای هر ماژول خارج Scope ثبت کن: مسیر، importerها، CLI، reference در config. فهرست اولیه (باید اثبات شود): `core/{feedback,feedback_tune,notify,maintenance,regression,replay,shadow,taxonomy,policy,pipeline,reports,ops_monitor}.py`، `core/detectors/{l2_robust_z,l3_quantile,l4_iqr}.py`، `core/rules/*`، `core/profiles/*`، `core/processors/*`، `src/{detect,baseline_smooth}.py`.
+- معیار پایان: جدول «ماژول ← importer ← قابل‌حذف؟» در `نتیجه`.
+- اعتبارسنجی: `git grep -nE "^(from|import) .*<module>"` برای هر ماژول.
 
-**Status:** `TODO`
+#### E2.1.2 — inventory route، UI، config و فایل‌های بی‌ارجاع `TODO` (read-only)
+- پیش‌نیاز: E2.1.1
+- فایل هدف: `web-dashboard/`, `config/`, `Other-Data/`, `docs/`, ریشه
+- اقدام: فهرست کلیدهای config خارج Scope (`core.json`: `baseline_detect, ops_monitor, core_engine_version, alert_taxonomy, shadow_mode, series_profiles, hard_rules, drift, multi_window, feedback, replay, regression, shadow_store, feedback_tune, notify, maintenance`؛ `config/detection.json`؛ `series.*.detectors`)، queryهای بی‌ارجاع (`shad_traffic_in_query.json`, `shad_traffic_out_query.json`, `shad_traffic_query_nomacro.json`)، دارایی‌های template (`web-dashboard/src/assets/{hero.png,react.svg,vite.svg}`)، فایل‌های ردیابی‌شده تولیدی (`src/__pycache__/*.pyc`, `logs/app.log`)، docها و `Other-Data/`.
+- معیار پایان: هر مورد با دلیل «بی‌ارجاع» یا «وابستگی».
+- اعتبارسنجی: `git ls-files | grep -E "__pycache__|\.log$|\.pyc$"`
 
-- Collector: `run_collector.py`
-- Core: `run_core.py loop`
-- Dashboard: `run_dashboard.py`
-- Baseline Creator: `main.py`
-- منوهای خارج از Scope از CLI اصلی کنار بروند؛ حذف فایل بعد از بررسی وابستگی.
+#### E2.2 — قطع import، route، منو و launcher خارج Scope `TODO`
+- پیش‌نیاز: E2.1.2
+- فایل هدف: `main.py`, `core/runner.py`, `core/__main__.py`, `core/main.py`
+- اقدام: منوی `main.py`: **Fix Time Anomalies** از مسیر تولید خارج؛ **Fill Gaps** فقط آماده‌سازی نمایشی بدون ورود interpolated به Baseline؛ **Quick Test** و **Lab smooth** حذف. importهای اجباری ماژول‌های E2.1.1 قطع شود. فایل‌ها هنوز می‌مانند.
+- معیار پایان: سه سرویس و `main.py` بدون load ماژول‌های علامت‌خورده بالا می‌آیند.
+- اعتبارسنجی: `python -X importtime run_core.py 2>&1 | grep -E "feedback|shadow|replay|regression|notify|maintenance"` خالی؛ `python -m py_compile main.py core/*.py`
 
----
+#### E2.3.1 — حذف موتورهای Core `TODO`
+- پیش‌نیاز: E2.2
+- فایل هدف: `core/detectors/{l2_robust_z,l3_quantile,l4_iqr}.py`, `core/rules/*`, `core/profiles/*`, `core/taxonomy.py`, `core/policy.py`, `core/processors/*` (فقط موارد بی‌caller طبق E2.1.1)
+- اقدام: `git rm` + commit مستقل؛ `l1_pct.py/base.py/registry.py` فقط اگر Rule نهایی مصرف نمی‌کند.
+- معیار پایان: import و startup سه سرویس سالم.
+- اعتبارسنجی: `python -m py_compile` همه `.py` باقی‌مانده؛ اجرای `run_core.py`.
 
-#### E2.1.1 — inventory کد، import و CLI
+#### E2.3.2 — حذف feedback/replay/notify و ops_monitor `TODO`
+- پیش‌نیاز: E2.3.1
+- فایل هدف: `core/{feedback,feedback_tune,notify,maintenance,regression,replay,shadow,reports,ops_monitor}.py` (طبق E2.1.1)
+- اقدام: `git rm` + commit مستقل. `core/pipeline.py` اگر فقط مسیر قدیمی بود.
+- معیار پایان: همان.
+- اعتبارسنجی: همان.
 
-**Status:** `TODO`
+#### E2.3.3 — حذف Detection قدیمی `src/` `TODO`
+- پیش‌نیاز: E2.3.2
+- فایل هدف: `src/detect.py`, `config/detection.json`, `src/baseline_smooth.py`, و `src/{cli_ui,colors,panel_context}.py` فقط اگر بی‌caller
+- اقدام: `git rm` + commit؛ `src/config.py` را از خواندن `detection.json` پاک کن.
+- معیار پایان: `main.py` بالا می‌آید.
+- اعتبارسنجی: `python -m py_compile main.py src/*.py`
 
-- detectorها، engineها، CLIها و launcherهای خارج Scope و caller/import مستقیم آن‌ها فهرست شوند.
+#### E2.3.4 — حذف کلیدهای خارج Scope از config `TODO`
+- پیش‌نیاز: E2.3.3
+- فایل هدف: `config/core.json`, `config/baseline.json`, `config/baseline_creator.json`
+- اقدام: کلیدهای فهرست‌شده در E2.1.2 حذف؛ فایل config موازی فقط با دلیل Runtime بماند.
+- معیار پایان: `core.json` فقط `bus/baseline/stores/time/worker/defaults/rules` (نام‌ها طبق کد).
+- اعتبارسنجی: بالا آمدن Core و Creator با config جدید.
 
-#### E2.1.2 — inventory route، UI و Config
+#### E2.3.5 — حذف legacy Dashboard و دارایی‌های template `TODO`
+- پیش‌نیاز: D6.2, E2.3.4
+- فایل هدف: `web-dashboard/src/assets/{hero.png,react.svg,vite.svg}` (اگر بی‌مصرف)، `web-dashboard/copy-server.cjs`/`DEPLOY.txt` (طبق مصرف)، کامپوننت/hook/CSS بی‌استفاده
+- اقدام: `git rm` فقط موارد بی‌ارجاع؛ `web-dashboard/dist` در Git نیست و باقی بماند.
+- معیار پایان: `npm run build` موفق.
+- اعتبارسنجی: `cd web-dashboard && npm run build`
 
-**Status:** `TODO`
+#### E2.3.6 — حذف launcherهای تکراری و TT Monitor `TODO`
+- پیش‌نیاز: E1.3, E2.3.5
+- فایل هدف: دو launcher اضافی Core (E1.2)، `run_tt_monitor.bat`, `run_tt_monitor.ps1`
+- اقدام: `git rm` + commit مستقل.
+- معیار پایان: هر سرویس یک launcher.
+- اعتبارسنجی: `git ls-files | grep -E "\.(bat|cmd|ps1)$"`
 
-- routeها، صفحه‌ها، componentها، feature configها و مستندات مربوط به قابلیت‌های خارج Scope فهرست شوند.
-- این مرحله فقط‌خواندنی است؛ چیزی حذف نشود.
+#### E2.3.7 — حذف مستندات و READMEهای قدیمی `TODO`
+- پیش‌نیاز: E2.3.6
+- فایل هدف: `docs/*.md` (۹ فایل)، `core/CORE_ARCHITECTURE.md`، `history_collector/README.md`، `web-dashboard/DEPLOY.txt`
+- اقدام: نکته اجرایی لازم از این‌ها را (در صورت وجود) در README ریشه یا `web-dashboard/README.md` بیاور، سپس `git rm`. پوشه `docs/` کلاً حذف شود. فقط `docs-new/PURPOSE.md` و `task-all.md` اسناد رسمی‌اند.
+- معیار پایان: `git ls-files '*.md' '*.txt'` فقط شامل README ریشه، README Dashboard و دو سند رسمی (+ `docs-new/README.md`).
+- اعتبارسنجی: همان `git ls-files`.
 
-#### E2.1 — فهرست entry pointهای خارج از Scope
+#### E2.3.8 — حذف فایل‌های تولیدی و بی‌ارجاع از Git `TODO`
+- پیش‌نیاز: E2.3.7
+- فایل هدف: `src/__pycache__/*.pyc`, `logs/app.log`, queryهای بی‌ارجاع `config/queries/shad_traffic_{in,out}_query.json` و `shad_traffic_query_nomacro.json`, `Other-Data/` (D-4)
+- اقدام: `git rm --cached` برای pyc و log (فایل‌ها در `.gitignore` هستند ولی قبلاً ردیابی شده‌اند)؛ `git rm` برای queryهای بی‌ارجاع؛ `Other-Data/` فقط اگر هیچ ارجاعی نیست. `.gitkeep` پوشه‌های `data/*` برای ساختار می‌مانند؛ `raw_collector/.gitkeep` فقط اگر کد به آن ارجاع ندارد حذف شود.
+- معیار پایان: خروجی `git ls-files | grep -E "__pycache__|\.pyc$|\.log$"` خالی.
+- اعتبارسنجی: همان grep و `git grep -n "Other-Data"`.
 
-**Status:** `TODO`
+#### E2.3.9 — گزارش نهایی حذف‌ها `TODO`
+- پیش‌نیاز: E2.3.8
+- فایل هدف: انتهای همین فایل، بخش «گزارش E2»
+- اقدام: سه فهرست: حذف‌شده + دلیل + commit؛ نگه‌داشته‌شده + دلیل؛ هنوز غیرقابل‌حذف + وابستگی و شرط حذف بعدی. فهرست تست‌های شکسته‌شده (D-1) هم ثبت شود.
+- معیار پایان: سه فهرست کامل.
+- اعتبارسنجی: `git log --diff-filter=D --name-only --oneline`
 
-موارد در مسیر اجرا/UI/API: feedback/tuning، replay/regression/shadow، profiles، multi-window/priority/drift/hard/consensus، notification/webhook/ticketing، detector موازی، صفحات تکراری، maintenance/retention/purge خودکار.
+#### E2.4 — قفل عدم بازگشت `TODO`
+- پیش‌نیاز: E2.3.9
+- فایل هدف: README ریشه، `web-dashboard/README.md`, `config/*.json`
+- اقدام: لینک به قابلیت حذف‌شده یا feature-flag بازگرداندن feedback/consensus/webhook/detection مستقل وجود ندارد. کد مرده فقط با وابستگی اثبات‌شده و شرط حذف بعدی می‌ماند.
+- معیار پایان: grep واژه‌های خارج Scope (F3) پاک.
+- اعتبارسنجی: دستور F3.
 
-منوی `main.py`: گزینه Fix Time Anomalies از مسیر تولید خارج و فقط diagnostic؛ Fill Gaps صرفاً آماده‌سازی نمایشی/گزارشی و بدون ورود interpolated به Baseline؛ Quick Test و Lab smooth از مسیر اصلی Creator خارج شوند.
-
-برای هر مورد ثبت کن: مسیر فایل، import/caller، route، CLI، Config. در این تسک فایل را پاک نکن.
-
-#### E2.2.1 — انتقال وابستگی‌های لازم به مسیر نهایی
-
-**Status:** `TODO`
-
-- فقط رفتار موردنیاز محصول را به Rule/Evaluation/System Status منتقل کن؛ منطق خارج Scope را بازنویسی یا توسعه نده.
-
-#### E2.2.2 — قطع import، route و launcherهای خارج Scope
-
-**Status:** `TODO`
-
-- import اجباری، route mount، منوی CLI و launcherهای قابلیت‌های خارج Scope را از مسیر Runtime حذف کن.
-- سه سرویس اصلی باید بدون load کردن ماژول‌های حذف‌شونده قابل اجرا باشند؛ فایل‌ها تا پایان E2.3 باقی بمانند.
-
-#### E2.2 — جداسازی از مسیر Runtime
-
-**Status:** `TODO`
-
-1. وابستگی مفید را فقط در صورت نیاز به Rule/Evaluation/System Status منتقل کن (طبق C1/C3).
-2. از entry point اجرا، import اجباری، route و منوی اصلی خارج کن تا سرویس‌های سه‌گانه بدون آن ماژول‌ها بالا بیایند.
-3. داده SQLite/خام/Baseline را حذف نکن.
-4. `ops_monitor` تا تکمیل C3.3 از حذف/قطع کامل خارج است.
-
-خروجی: فهرست «جدا شده از Runtime» با دلیل.
-
-#### E2.3.1 — حذف فایل‌های غیرضروری Runtime
-
-**Status:** `TODO`
-
-- پس از اثبات نبود caller، فایل‌های کد و configهای خارج Scope را در گروه‌های کوچک حذف کن.
-- پس از هر گروه، import و startup مسیر اصلی را بررسی کن.
-
-#### E2.3.2 — حذف مستندات و دارایی‌های تکراری
-
-**Status:** `TODO`
-
-- سند، تصویر، خروجی build، نمونه config یا فایل راهنمای تکراری که هیچ ارجاع یا مصرف‌کننده‌ای ندارد حذف شود.
-- اسناد رسمی فقط PURPOSE و task-all هستند؛ READMEها صرفاً راهنمای اجرا/معرفی کوتاه‌اند.
-- داده خام، SQLite، Queue، Baseline، فایل‌های تست و secrets را در این تسک حذف نکن.
-
-#### E2.3.3 — گزارش نهایی حذف‌ها
-
-**Status:** `TODO`
-
-- برای هر مسیر حذف‌شده، دلیل نبود وابستگی و commit حذف ثبت شود.
-- فهرست فایل‌های نگه‌داشته‌شده فقط در صورت داشتن دلیل مشخص (داده، وابستگی Runtime یا سند تاریخی لازم) ثبت شود.
-
-#### E2.3 — حذف امن فایل‌های بدون وابستگی
-
-**Status:** `TODO`
-
-- فقط فایل/ماژول‌هایی که در E2.1/E2.2 هیچ وابستگی اجرایی، import، route، CLI، config reference یا نیاز داده‌ای ندارند، حذف فیزیکی شوند.
-- آرشیو کردن کد مرده در مخزن، پوشه legacy یا نام‌هایی مثل `old/`, `backup/`, `deprecated/` راه‌حل پیش‌فرض نیست؛ فقط اگر فایل حاوی داده/سند تاریخیِ لازم برای ممیزی باشد نگه‌داری شود.
-- حذف هر گروه کوچک در commit مستقل انجام شود تا rollback دقیق باشد؛ فایل‌های لازم را فقط برای احتیاط نگه ندار.
-- فایل تست موجود را در این مأموریت پاک یا بازنویسی نکن.
-- پس از هر گروه حذف، فقط import مسیر اصلی و startup سه سرویس را به‌صورت عملیاتی بررسی کن؛ تست خودکار نساز یا اجرا نکن.
-- لیست فایل‌های حذف‌شده را در گزارش تسک بنویس تا بعداً دوباره وارد مسیر اصلی نشوند.
-
-#### E2.4 — قفل عدم بازگشت قابلیت خارج از Scope
-
-**Status:** `TODO`
-
-- README/docs فقط PURPOSE و task-all را مرجع بدانند؛ لینک به قابلیت حذف‌شده نده.
-- در Config/UI هیچ feature-flag برای بازگرداندن feedback/consensus/webhook/detection مستقل نگذار.
-- کد مرده‌ای که دیگر هدف یا مصرف‌کننده ندارد نباید صرفاً برای احتمال استفاده آینده نگه داشته شود؛ اگر حذف آن به‌علت وابستگی اثبات‌شده فعلاً ممکن نیست، دقیقاً همان وابستگی و شرط حذف بعدی ثبت شود.
-
-#### E3.1 — به‌روزرسانی README و راهنمای اجرا
-
-**Status:** `TODO`
-
-- README ریشه و `web-dashboard/README.md` با فرمان‌های build/run و قرارداد API واقعی؛ lint/test جدید به‌عنوان شرط تحویل اضافه نشود.
-- ارجاع‌های مانده به اسناد Phase حذف‌شده در commentها/READMEهای مخزن اصلاح شوند؛ دو سند `docs-new/PURPOSE.md` و `docs-new/task-all.md` تنها مرجع رسمی باقی بمانند.
-- حذف فرض phase=70، `:01:10`، Poll روی دقیقه فرد.
-- فقط رفتار پیاده‌سازی‌شده ادعا شود.
-- `PURPOSE.md` = هدف؛ این فایل = اجرا.
-
----
-
-## ترتیب پیشنهادی اجرا (خلاصه)
-
-1. A1.1 → A1.4 — وضعیت واقعی (read-only)
-2. A2.1 → A2.4 — Collector
-3. A3.1 → A3.3 — Grid مشترک
-4. A4.1 → A4.2.1 → A4.2.2 → A4.2.3 → A4.3 → A4.4 → A4.5.1 → A4.5.2 → A4.6.1 → A4.6.4 — Bus و Registry
-5. B1.1 → B1.3 — تاریخچه خام
-6. B2.1 → B2.3 — pipeline Baseline
-7. B3.1.1 → B3.1.2 → B3.2.1 → B3.2.3 و B4.1 → B4.2 — انتشار و منبع حقیقت
-8. C1.1 → C1.3 → C1.4.1 → C1.4.3 → C1.4.4.1 → C1.4.4.3 — Ruleها
-9. C2.1 → C2.3 — Evaluation
-10. C3.1.1 → C3.1.3 → C3.2 → C3.3.1 → C3.3.3 — ذخیره و ops_monitor
-11. D0.1.1 → D0.1.2 → D0.2 → D0.3 → D0.4.1 → D0.4.3 → D0.5.1 → D0.5.2 — قرارداد API
-12. D1.1.1 → D1.1.2 → D1.2 → D2.1.1 → D2.1.2 → D3.1.1 → D3.1.2 → D4.1.1 → D4.1.2 → D5.1.1 → D5.1.2 → D5.2.5 — UI
-13. E1.1 → E1.2 — launcher
-14. E2.1.1 → E2.1.2 → E2.2.1 → E2.2.2 → E2.3.1 → E2.3.3 → E2.4 — جداسازی و حذف امن اضافی‌ها
-15. E3.1 — مستندات
-16. بررسی Definition of Done با اجرای عملی سه سرویس
+#### E3.1 — README و راهنمای اجرا `TODO`
+- پیش‌نیاز: E2.4
+- فایل هدف: `README.md`, `web-dashboard/README.md`, `docs-new/README.md`
+- اقدام: فرمان‌های واقعی build/run و قرارداد API؛ حذف فرض phase=70، `:01:10`، Poll روی دقیقه فرد؛ فقط رفتار پیاده‌شده؛ در `docs-new/README.md` جمله «سایر فایل‌های Phase حذف شده‌اند» با واقعیت مخزن همخوان شود.
+- معیار پایان: هیچ ارجاعی به سند یا قابلیت حذف‌شده.
+- اعتبارسنجی: `git grep -n "docs/\|PHASE" -- '*.md'`
 
 ---
 
-## ۵. معیار پایان محصول (Definition of Done)
+### PHASE F — پذیرش نهایی
 
-محصول زمانی آماده است که همه موارد زیر در Runtime واقعی برقرار باشند:
+#### F1 — اجرای واقعی سه سرویس و Creator `TODO`
+- پیش‌نیاز: E3.1
+- اقدام: `python -m py_compile $(git ls-files '*.py')`؛ اجرای `run_collector.py`، `run_core.py loop`، `run_dashboard.py` و یک build+activate Baseline روی یک سری؛ مشاهده نقطه → Evaluation → Dashboard.
+- معیار پایان: تمام موارد DoD بخش ۶ که در Runtime قابل مشاهده‌اند تأیید.
 
-- [ ] Collector timestamp و value خام Grafana را بدون تغییر ذخیره کند.
-- [ ] نمونه‌ها روی Grid دقیقه فرد/ثانیه صفر اعتبارسنجی شوند.
-- [ ] Poll روی زمان دسترس‌پذیری دقیقه زوج انجام شود.
-- [ ] زمان نمونه، زمان دریافت و source lag مستقل و قابل مشاهده باشند.
-- [ ] duplicate، stale، off-grid و transport failure از هم تفکیک شوند.
-- [ ] داده تاریخی خام حفظ و از داده آماده‌سازی‌شده جدا باشد.
-- [ ] Manual و Automatic Baseline از یک pipeline مشترک استفاده کنند.
-- [ ] Baseline Manifest و نسخه فعال معتبر داشته باشد؛ انتشار ناقص نسخه قبلی را خراب نکند.
-- [ ] Core تنها محل اجرای Rule باشد.
-- [ ] Ruleهای LIVE بدون Baseline قابل اجرا باشند.
-- [ ] Ruleهای BASELINE فقط از نسخه فعال معتبر و slot متناظر استفاده کنند.
-- [ ] Evaluation با وضعیت و دلیل مشخص و کلید idempotent ذخیره شود.
-- [ ] ACK فنی صف بعد از ذخیره durable نتیجه لازم انجام شود؛ ACK انسانی وجود نداشته باشد.
-- [ ] Dashboard هیچ Detection یا Baseline decision مستقلی اجرا نکند؛ کامپوننت صفحه عمومی سری‌ها فقط Evaluation ذخیره‌شده Core را نشان دهد.
-- [ ] هر Evaluation با کلید مرکب `(series_id, source_timestamp_ms, rule_id, rule_version)` یکتا باشد و به ID داخلی جدول Bus وابسته نباشد.
-- [ ] Median Baseline دقیق و بدون گردکردن محاسبه شود؛ interpolated و timestamp/value conflict وارد آمار نشوند.
-- [ ] SHAD و RUBIKA در ترافیک فقط یک سری `SHAD_RUBIKA_TRAFFIC` باشند؛ Sessions و سایر سری‌ها با آن مخلوط نشوند.
-- [ ] Dashboard فقط Evaluation واقعی Core را نمایش دهد.
-- [ ] Dashboard مدیریت Baseline و Rule را از API رسمی انجام دهد.
-- [ ] سلامت سرویس از anomaly ترافیک تفکیک شده باشد.
-- [ ] داده خام، Queue و Baseline قبلی بدون حفاظت حذف نشده باشند.
-- [ ] سه سرویس اصلی و Baseline Creator از Launcher درست اجرا شوند؛ فرمان Core برای اجرای پیوسته صریحاً `run_core.py loop` باشد.
-- [ ] هویت point مستقل از autoincrement ID جدول و بر پایه `(series_id, source_timestamp_ms)` باشد.
-- [ ] conflict مقدار متفاوت برای timestamp تکراری آشکار و قابل پیگیری باشد؛ overwrite خاموش رخ ندهد.
-- [ ] Bus contract زمان، مقدار خام، collected time، source lag، query identity و schema version را بدون از دست‌دادن داده قبلی حفظ کند.
-- [ ] Series Registry و Bus path مرجع واحد داشته باشند و Core/Collector روی همان DB/table سری کار کنند.
-- [ ] هر ۲۸ سری هدف فعلی از Registry واحد قابل مدیریت باشند؛ تعداد سری‌ها در کد ثابت نشده باشد و افزودن بیش از ۱۰۰ سری جدید به تغییر کد Core/Rule/Dashboard نیاز نداشته باشد.
-- [ ] Dashboard فهرست سری‌ها را پویا از API بگیرد؛ هیچ صفحه یا انتخاب‌گر محدود به نام/تعداد سری‌های فعلی نباشد.
-- [ ] هیچ کاهش تطبیقی و پنهان `min_samples` در Manual یا Automatic Creator وجود نداشته باشد.
-- [ ] رفتارهای فعال `ops_monitor` پیش از حذف، به LIVE Rules یا System Status/Freshness منتقل شده باشند.
-- [ ] قابلیت‌های خارج از Scope در مسیر اصلی محصول حضور نداشته باشند.
-- [ ] ماژول‌های feedback/replay/shadow/consensus/webhook/detection مستقل از launcher و server mount فراخوانی نشوند.
-- [ ] فهرست فایل‌های جداشده/حذف‌شده در گزارش E2 ثبت شده باشد و دوباره به مسیر اصلی برنگشته باشند.
-- [ ] Frontend فهرست سری را فقط از API پویا می‌گیرد؛ صفحه اختصاصی hardcode برای یک سرویس به‌عنوان مسیر اصلی نمانده باشد.
+#### F2 — پذیرش «افزودن سری بدون تغییر کد» `TODO`
+- پیش‌نیاز: F1
+- اقدام: یکی از ۱۲ سری غیرفعال را در کپی محلی `collector.json` فعال کن (فقط `enabled`، بدون تغییر کد)؛ مشاهده Bus table، Evaluation و ردیف Dashboard؛ سپس تغییر را برگردان.
+- معیار پایان: هیچ فایل کدی تغییر نکرد.
+- اعتبارسنجی: `git diff --stat` فقط config.
+
+#### F3 — ممیزی نهایی پاک‌سازی `TODO`
+- پیش‌نیاز: F2
+- اقدام: دستورهای بخش ۸ را اجرا کن؛ هر خروجی غیرخالی = تسک باز.
+- معیار پایان: همه خالی یا با دلیل ثبت‌شده.
 
 ---
 
-## ۶. مواردی که صریحاً نباید به برنامه اضافه شوند
+## ۵. ترتیب اجرای قطعی
 
-- ساخت یا اجرای تست خودکار و CI؛
-- hardcode کردن تعداد ۲۸ یا سقف ۱۰۰ سری؛ ساخت فهرست‌های موازی یا ثبت دستی یک سری در چند Registry؛
-- تست‌های fake-clock، unit، integration، regression و benchmark؛
-- بازنویسی کامل Collector یا پروژه از صفر؛
-- ML، پیش‌بینی، feedback learning و auto-tuning؛
-- چند detector و رأی‌گیری برای یک تصمیم؛
-- severity taxonomy، priority engine، confidence و consensus؛
-- سیستم ACK انسانی، TP/FP، ticket و webhook؛
-- Replay، Shadow و Regression framework؛
-- HistoricalStore یا Service Context جدید بدون نیاز اثبات‌شده؛
-- Archive/restore platform جدید؛ فقط حفاظت از داده و ممنوعیت purge کافی است؛
-- abstraction، framework، لایه یا فایل جدید بدون مصرف مستقیم؛
-- حذف فایل یا دیتابیس صرفاً به‌خاطر قدیمی‌بودن.
+وابستگی‌ها در فیلد «پیش‌نیاز» هر تسک است؛ این ترتیب با آن‌ها سازگار است. تسک خارج از این فهرست وجود ندارد.
 
-**قاعده نهایی:** هر تغییر باید یکی از هفت هدف محصول را محقق کند یا مانع مشخصی را از مسیر اجرای آن بردارد. در غیر این صورت انجام نشود.
-
-**قاعده فایل و کد مرده:** جداسازی از Runtime بر حذف عجولانه اولویت دارد. حذف فیزیکی فقط پس از اثبات نبود caller. کد مرده نباید از launcher، import اجباری یا route فعال زنده بماند. قابلیت خارج از Scope را با flag برای آینده در مسیر اصلی نگه ندار.
-
-**قاعده توسعه دامنه:** ۲۸ سری، دامنه فعلی محصول است؛ بیش از ۱۰۰ سری، دامنه رشد آینده است. این رشد باید با داده و Registry مدیریت شود، نه با تکثیر کد یا افزودن استثناهای نام‌محور.
-
+1. **A1:** A1.1 → A1.2 → A1.3
+2. **A2:** A2.1 → A2.2 → A2.3 → A2.4
+3. **A3:** A3.1 → A3.2 → A3.3
+4. **Bus/Registry:** A4.1 → A4.2.1 → A4.6.1 → A4.2.2 → A4.6.2 → A4.6.3 → A4.5.1 → A4.5.2 → A4.3
+5. **B:** B1.1 → B1.2.1 → B1.2.2 → B1.2.3 → B2.1 → B2.2 → B2.3 → B3.1.1 → B3.1.2 → B3.2.1 → B3.2.2 → B3.2.3 → B4.1 → B4.2
+6. **C:** C1.1 → C1.2 → C1.3 → C1.4.4.1 → C1.4.4.2 → C1.4.4.3 → C1.4.1 → C2.1 → C2.2.1 → C2.2.2 → C2.3 → C3.1.1 → C3.1.2 → C3.1.3 → C3.3.1 → C3.3.2 → C3.3.3 → C1.4.2 → C1.4.3 → C3.2
+7. **API:** D0.1 → D0.2 → D0.3 → D0.4.1 → D0.4.2 → D0.4.3
+8. **UI:** D1.1.1 → D1.1.2 → D4.1.1 → D4.1.2 → D1.2 → D2.1.1 → D2.1.2 → D3.1.1 → D3.1.2 → D5.1.1 → D5.1.2 → D5.2.1 → D5.2.2 → D5.2.3 → D5.2.4
+9. **قطع legacy Dashboard:** D6.1 → D6.2
+10. **Launcher:** E1.1 → E1.2 → E1.3
+11. **پاک‌سازی:** E2.1.1 → E2.1.2 → E2.2 → E2.3.1 → E2.3.2 → E2.3.3 → E2.3.4 → E2.3.5 → E2.3.6 → E2.3.7 → E2.3.8 → E2.3.9 → E2.4
+12. **مستندات و پذیرش:** E3.1 → F1 → F2 → F3
 
 ---
 
-## ۷. قفل نهایی پاک‌سازی مخزن
+## ۶. معیار پایان محصول (Definition of Done)
 
-این بخش برای جلوگیری از باقی‌ماندن فایل‌ها و قابلیت‌های بی‌مصرف است و اجرای آن بخشی از مهاجرت است:
+همه موارد باید در Runtime واقعی برقرار باشند:
 
-1. **کد خارج از Scope:** پس از حذف تمام callerها، routeها، importها، CLIها و config referenceها، فایل کد مرده فیزیکی حذف شود؛ پوشه legacy یا archive برای نگهداری کد بلااستفاده نساز.
-2. **Config خارج از Scope:** کلیدهای مربوط به detectorها و قابلیت‌های حذف‌شده از config فعال حذف شوند؛ فایل config موازی/قدیمی فقط با دلیل Runtime یا مهاجرت داده باقی بماند.
-3. **Frontend:** صفحه، route، component، hook، API client و asset بلااستفاده حذف شوند؛ صرفاً پنهان‌کردن منو کافی نیست.
-4. **Backend/API:** route و handler خارج Scope از mount و سپس از کد حذف شوند؛ endpoint سازگاری قدیمی فقط اگر مصرف‌کننده واقعی و ضروری اثبات شد موقتاً نگه داشته شود و تاریخ حذف داشته باشد.
-5. **مستندات:** اسناد Phase قدیمی، دستورهای منسوخ، نام برند و توضیحات قابلیت‌های حذف‌شده از اسناد جاری حذف شوند. فقط PURPOSE و task-all اسناد رسمی‌اند؛ READMEهای ریشه و Dashboard راهنمای مختصر اجرا باقی می‌مانند.
-6. **فایل‌های تولیدی:** cache، log موقت و خروجی آزمایشیِ بدون مصرف‌کننده در Git نگه‌داری نشوند. `web-dashboard/dist` فقط وقتی حذف یا از Git خارج شود که build/deploy جایگزین آن قطعی و مستند باشد؛ فایل لازم برای اجرای فعلی را حذف نکن. داده عملیاتی یا baseline artifact حذف نشود.
-7. **فایل‌های تست موجود:** طبق Scope این مأموریت دست‌نخورده بمانند؛ حذف یا بازنویسی آن‌ها جزو پاک‌سازی نیست.
-8. **داده عملیاتی:** SQLite، WAL/SHM در حال استفاده، raw history، Point Bus، Event Store و Baselineهای قبلی فقط با migration و backup صریح قابل تغییرند؛ پاک‌سازی سلیقه‌ای ممنوع است.
-9. **گزارش تحویل:** در انتها سه فهرست کوتاه بده: فایل‌های حذف‌شده + دلیل، فایل‌های نگه‌داشته‌شده با دلیل، و مواردی که به علت وابستگی اثبات‌شده هنوز قابل حذف نیستند.
-10. **شرط پایان:** هیچ فایل/ماژول خارج Scope نباید از مسیر فعال اجرا شود و هیچ فایل مرده‌ای نباید صرفاً «شاید بعداً لازم شود» در مخزن باقی بماند.
+**داده و زمان**
+- [ ] Collector timestamp و value خام را بدون تغییر ذخیره می‌کند؛ نمونه‌ها روی Grid دقیقه فرد/ثانیه صفر اعتبارسنجی می‌شوند.
+- [ ] Poll روی دقیقه زوج + تأخیر قابل تنظیم؛ زمان نمونه، دریافت و source lag مستقل‌اند.
+- [ ] duplicate، stale، off-grid و transport failure تفکیک شده‌اند.
+- [ ] هویت point = `(series_id, source_timestamp_ms)`؛ conflict آشکار؛ overwrite خاموش نیست؛ Bus contract بدون اتلاف داده قبلی.
+- [ ] Registry واحد؛ Core/Collector روی همان DB/table؛ هیچ عدد/نام سری hardcode نیست؛ سری جدید فقط با Registry و تنظیم صریح اضافه می‌شود.
+- [ ] `SHAD_RUBIKA_TRAFFIC` یک سری است؛ Sessions مخلوط نمی‌شود.
 
-**مرز مهم:** این قفل به معنی پاک‌سازی داده‌های عملیاتی، حذف فایل تست موجود یا بازنویسی پروژه از صفر نیست.
+**Baseline**
+- [ ] تاریخچه خام immutable و جدا از آماده‌سازی؛ Manual و Automatic یک pipeline.
+- [ ] Median دقیق و بدون گرد کردن؛ interpolated و conflict وارد آمار نمی‌شوند؛ هیچ کاهش پنهان `min_samples`.
+- [ ] Manifest و نسخه فعال معتبر؛ انتشار ناقص نسخه قبلی را خراب نمی‌کند؛ CSV منبع تصمیم نیست.
+
+**Core**
+- [ ] Core تنها محل اجرای Rule؛ LIVE بدون Baseline؛ BASELINE فقط از نسخه فعال و slot متناظر.
+- [ ] Evaluation با وضعیت، دلیل و کلید `(series_id, source_timestamp_ms, rule_id, rule_version)`؛ مستقل از ID داخلی Bus.
+- [ ] ACK فنی فقط پس از ذخیره durable؛ ACK انسانی وجود ندارد.
+- [ ] رفتارهای فعال `ops_monitor` به LIVE Rule یا System Status منتقل شده‌اند.
+
+**Dashboard**
+- [ ] فقط Evaluation واقعی Core؛ بدون Detection/Baseline decision مستقل؛ Baseline و Rule از API رسمی.
+- [ ] فهرست سری‌ها پویا از API؛ هیچ صفحه/انتخاب‌گر وابسته به نام یا تعداد سری؛ سلامت سرویس از anomaly تفکیک شده.
+
+**اجرا و پاک‌سازی**
+- [ ] سه سرویس و Creator از launcher درست اجرا می‌شوند؛ Core دقیقاً `run_core.py loop`.
+- [ ] داده خام، Queue و Baseline قبلی بدون حفاظت حذف نشده‌اند.
+- [ ] قابلیت خارج Scope در مسیر اصلی و در مخزن فعال نیست؛ خروجی بخش ۸ خالی است؛ گزارش E2 کامل است.
+
+---
+
+## ۷. مواردی که نباید به برنامه اضافه شوند
+
+- تست خودکار/CI/fake-clock/benchmark جدید؛ بازنویسی کامل پروژه؛
+- hardcode ۲۸ یا ۱۰۰ سری؛ فهرست یا Registry موازی؛
+- ML، پیش‌بینی، feedback/auto-tuning، چند detector و رأی‌گیری، severity/priority/confidence/consensus؛
+- ACK انسانی، TP/FP، ticket، webhook؛ Replay/Shadow/Regression؛
+- HistoricalStore/Service Context/Archive-restore جدید بدون نیاز اثبات‌شده؛
+- abstraction یا فایل جدید بدون مصرف مستقیم؛ حذف داده صرفاً به‌خاطر قدیمی بودن.
+
+**قاعده نهایی:** هر تغییر باید یکی از هفت هدف را محقق کند یا مانع مشخصی را بردارد. **قاعده کد مرده:** جداسازی از Runtime بر حذف عجولانه مقدم است؛ حذف فیزیکی فقط پس از اثبات نبود caller؛ ولی پس از E2 هیچ فایل «شاید بعداً لازم شود» نماند و پوشه `legacy/old/backup/deprecated` ساخته نشود.
+
+---
+
+## ۸. ممیزی نهایی پاک‌سازی (دستورهای اجرایی؛ فایل جدید نساز)
+
+هر خروجی غیرخالی یعنی تسک باز است.
+
+```bash
+# 1) فایل تولیدی در Git
+git ls-files | grep -E '__pycache__|\.py[co]$|\.log$|\.sqlite|\.db$|(^|/)dist/|node_modules'
+
+# 2) قابلیت خارج Scope در کد/config فعال (D-1: tests و CI تا تصمیم مالک مستثنی)
+git grep -inE 'feedback|replay|regression|shadow|webhook|notify|consensus|multi_window|drift|taxonomy|series_profiles|robust_z|iqr|hit_streak|cooldown|alert_history' \
+  -- ':!docs-new' ':!tests' ':!history_collector/tests' ':!.github'
+
+# 3) عدد/نام سری hardcode در کد (هر مورد را دستی بررسی کن)
+git grep -niE '\b(28|100)\b|shad|rubika' -- core collector history_collector src web-dashboard/src web-dashboard/dashboard_api ':!*.json'
+
+# 4) ماژول Python بدون هیچ caller
+for f in $(git ls-files 'core/*.py' 'src/*.py' 'collector/*.py' 'history_collector/*.py' 'web-dashboard/dashboard_api/*.py'); do
+  m=$(basename "$f" .py); [ "$m" = "__init__" ] || [ "$m" = "__main__" ] && continue
+  git grep -qw "$m" -- ":!$f" ':!tests' ':!docs-new' ':!history_collector/tests' || echo "NO-CALLER $f"
+done
+
+# 5) query_file بی‌ارجاع در config/queries
+python - <<'PY'
+import json, os
+used = {s['query_file'] for s in json.load(open('config/collector.json'))['series']}
+for f in sorted(os.listdir('config/queries')):
+    if 'config/queries/' + f not in used: print('ORPHAN-QUERY', f)
+PY
+
+# 6) launcher و سند باقی‌مانده
+git ls-files | grep -E '\.(bat|cmd|ps1)$'
+git ls-files '*.md' '*.txt'
+
+# 7) کامپایل کل کد
+python -m py_compile $(git ls-files '*.py')
+```
+
+---
+
+## گزارش E2 (در E2.3.9 پر شود)
+
+**حذف‌شده + دلیل + commit:** —
+**نگه‌داشته‌شده + دلیل:** —
+**هنوز غیرقابل‌حذف (وابستگی و شرط حذف بعدی):** —
+**تست‌های شکسته‌شده برای تصمیم D-1:** —
