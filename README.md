@@ -1,6 +1,8 @@
-# Intelligent Monitoring Platform
+# AURVANTA
 
-پلتفرم پایش هوشمند و خودکار داده‌های عملیاتی Grafana
+**Intelligent Operations Platform**
+
+پلتفرم هوشمند پایش و عملیات داده
 
 سامانه‌ای برای دریافت داده واقعی Grafana، نگهداری تاریخچه خام، ساخت Baseline معتبر، اجرای Rule در Core و نمایش Evaluation در Dashboard؛ با ۲۸ سری هدف فعلی و معماری آماده افزودن بیش از ۱۰۰ سری.
 
