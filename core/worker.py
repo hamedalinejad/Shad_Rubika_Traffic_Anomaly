@@ -25,6 +25,7 @@ from core.rules.hard import HardRulesEngine
 from core.rules.drift import DriftEngine
 from core.rules.multi_window import MultiWindowGate
 from core.pipeline import BaselineDecisionError, BaselinePersistenceError, process_point
+from core.features import grid_timestamp_error
 from core.stores import AlertStore, DetectionStore
 
 log = get_logger("core.worker")
@@ -572,6 +573,38 @@ class CoreWorker:
                 log.warning(
                     "Core invalid sample skipped table=%s id=%s series=%s value=%r",
                     table, point_id, sid, point.get("value"),
+                )
+                done.append((table, point_id))
+                stats["processed"] += 1
+                continue
+
+            # Reject invalid source time before any Ops/HARD/DRIFT/Baseline path
+            # can derive a weekday or slot from it.
+            grid_reason = grid_timestamp_error(point.get("timestamp_ms"))
+            if grid_reason:
+                skip_detail = {
+                    "skip_reason": "off_grid_timestamp",
+                    "grid_reason": grid_reason,
+                    "timestamp_ms": point.get("timestamp_ms"),
+                    "grid": "Asia/Tehran odd-minute :00, fixed 120-second cadence",
+                }
+                self.detections.save({
+                    "bus_id": point_id,
+                    "series_id": sid,
+                    "timestamp_ms": int(point["timestamp_ms"]),
+                    "value": point_value,
+                    "weekday_index": None,
+                    "slot_index": None,
+                    "label": "SKIPPED",
+                    "severity": "none",
+                    "agree": 0,
+                    "baseline_status": "INVALID_GRID",
+                    "detail": skip_detail,
+                })
+                stats["invalid_samples"] += 1
+                log.warning(
+                    "Core off-grid point skipped before slot calculation table=%s id=%s series=%s ts=%r reason=%s",
+                    table, point_id, sid, point.get("timestamp_ms"), grid_reason,
                 )
                 done.append((table, point_id))
                 stats["processed"] += 1
