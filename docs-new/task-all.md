@@ -344,6 +344,20 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - خطای موقت → retry؛ خطای دائمی پس از سقف تلاش → quarantine با دلیل.
 - retry نباید Evaluation موفق قبلی را دوباره بسازد.
 
+#### A4.5.1 — تطبیق schema فعلی با قرارداد RawPoint
+
+**Status:** `TODO`
+
+- schema واقعی Bus را با فیلدهای قرارداد هدف تطبیق بده.
+- mapping صریح نام‌های قدیمی مانند `timestamp_ms` به `source_timestamp_ms` ثبت شود؛ دو نام با معنای متفاوت باقی نمانند.
+
+#### A4.5.2 — مهاجرت بدون اتلاف مقدار خام
+
+**Status:** `TODO`
+
+- مقدار اعشاری بدون `int()`، rounding یا تبدیل واحد حفظ شود.
+- migration فقط با backup و سازگاری داده موجود اجرا شود؛ raw value و source timestamp تغییر نکنند.
+
 #### A4.5 — مهاجرت سازگار schema نقطه (RawPoint)
 
 **Status:** `TODO`
@@ -466,18 +480,34 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 **Status:** `TODO`
 
-- حداقل: `count`, `median`, `status`.
+- فقط `count`, `median`, `status` و metadata ضروری تولید شود.
+- Baseline فقط از نقاط `is_valid=true`، روی Grid ثابت و با `point_source=observed` ساخته شود. `interpolated`, `repaired` و `unknown` وارد آمار نشوند؛ `unknown` فقط اگر با raw immutable به‌صورت دقیق تطبیق داده شد می‌تواند observed محسوب شود.
+- `min_samples_ready=7` برای هر `(series_id, weekday_index, slot_index)` است؛ کمبود داده باید INSUFFICIENT بماند، نه اینکه حداقل تطبیقی کاهش یابد.
+- `round_to_integer=false`؛ median نباید به عدد صحیح گرد شود.
 - آمار اضافه فقط اگر Rule فعال واقعاً مصرف می‌کند.
 - تنظیم بی‌اثر از Config/UI حذف شود.
 
 ---
+
+#### B3.1.1 — تعریف فیلدهای هویتی و ورودی Manifest
+
+**Status:** `TODO`
+
+- `baseline_id`, `series_id`, builder/schema version, `created_at_utc`, query identity/hash، بازه ورودی، timezone و Grid contract version ثبت شوند.
+
+#### B3.1.2 — تعریف کیفیت و اعتبار Artifact در Manifest
+
+**Status:** `TODO`
+
+- effective `min_samples`، سیاست gap/interpolation، روش آمار، value policy، input hash، تعداد READY/INSUFFICIENT، نام artifact و SHA-256 ثبت شوند.
+- فقط فیلدهایی بمانند که Builder، Core یا Dashboard واقعاً مصرف می‌کنند؛ `percentile_method` در صورت نبود محاسبه percentile حذف شود.
 
 #### B3.1 — Manifest حداقلی نسخه Baseline
 
 **Status:** `TODO`
 
 حداقل فیلدها:
-`baseline_id`, `series_id`, builder/schema version, `created_at_utc`, query identity/hash, بازه ورودی, timezone و Grid contract version, effective min_samples, سیاست gap/interpolation, روش آمار/`percentile_method`/`value_policy`, hash ورودی, تعداد READY/INSUFFICIENT, نام artifact + SHA-256
+`baseline_id`, `series_id`, builder/schema version, `created_at_utc`, query identity/hash, بازه ورودی, timezone و Grid contract version, effective min_samples, سیاست gap/interpolation, روش آمار/`value_policy`, hash ورودی, تعداد READY/INSUFFICIENT, نام artifact + SHA-256
 
 #### B3.2.1 — ساخت نسخه در مسیر موقت
 
@@ -555,7 +585,7 @@ CSV منبع تصمیم Core نیست؛ فقط export/report در صورت نی�
 - previous از همان series و آخرین نقطه معتبر قدیمی‌تر؛ فاصله مجاز از تنظیم موجود.
 - فقط آخرین نقطه معتبرِ قدیمی‌تر از همان `series_id` مبناست؛ نقطه آینده، سری دیگر یا نقطه نامعتبر هرگز previous نیست.
 - فرمول دقیق: `((current - previous) / abs(previous)) * 100`.
-- اگر previous تقریباً صفر و current غیرصفر است، فقط در صورت `alert_zero_transition=true` نتیجه MATCH؛ در غیر این صورت NO_MATCH. اگر هر دو تقریباً صفرند NO_MATCH. اگر previous غیرصفر و current صفر است، مقدار تغییر `-100%` است.
+- اگر previous تقریباً صفر و current غیرصفر است، فقط در صورت `alert_zero_transition=true` نتیجه MATCH؛ در غیر این صورت NO_MATCH. اگر هر دو تقریباً صفرند NO_MATCH. آستانه تشخیص صفر باید همان مقدار موجود در Config/کد فعلی باشد؛ اگر چنین مقداری وجود ندارد، فقط صفر دقیق ملاک است و epsilon جدید نساز. اگر previous غیرصفر و current صفر است، مقدار تغییر `-100%` است.
 - previous مفقود یا فاصله بیشتر از `max_comparison_gap_slots * interval_seconds` → SKIPPED با reason؛ عدد جایگزین نساز.
 - مرزهای high/low inclusive هستند و آستانه‌های فعال per-series فعلی بدون تغییر منتقل شوند.
 
@@ -631,6 +661,21 @@ CSV منبع تصمیم Core نیست؛ فقط export/report در صورت نی�
 - `SKIPPED` هرگز `NO_MATCH` نیست؛ reason اجباری.
 - `ERROR` با error code و retryability.
 
+#### C2.2.1 — تعیین schema حداقلی Evaluation
+
+**Status:** `TODO`
+
+- فیلدهای لازم: `evaluation_id`, `series_id`, `source_timestamp_ms`, `collected_at_utc`, `rule_id`, `family`, `rule_version`, `result`, `actual_value`, `threshold/effective_params`, `reason_code/text`, `config_revision`, `evaluated_at_utc`.
+- `previous_value` فقط برای LIVE و `baseline_id` فقط برای BASELINE ثبت شود.
+- `point_id` در صورت نیاز صرفاً metadata ردیابی است؛ فیلد الزامی یا کلید یکتا نیست.
+
+#### C2.2.2 — تثبیت کلید منطقی و idempotency
+
+**Status:** `TODO`
+
+- کلید یکتا دقیقاً `(series_id, source_timestamp_ms, rule_id, rule_version)` باشد.
+- Evaluation به autoincrement ID جدول Bus وابسته نباشد؛ retry همان نتیجه را duplicate نکند.
+
 #### C2.2 — فیلدها و کلید یکتای Evaluation
 
 **Status:** `TODO`
@@ -648,6 +693,28 @@ CSV منبع تصمیم Core نیست؛ فقط export/report در صورت نی�
 - Dashboard فقط همین رکوردها را نشان دهد؛ بازتولید نکند.
 
 ---
+
+#### C3.1.1 — تعیین Evaluation Store مقصد
+
+**Status:** `TODO`
+
+- جدول `evaluations` در Store موجود `data/core/detections.sqlite` ایجاد/استفاده شود.
+- `data/core/alerts.sqlite` legacy حفظ شود و در مسیر write جدید استفاده نشود.
+
+#### C3.1.2 — ذخیره اتمیک همه نتایج یک Point
+
+**Status:** `TODO`
+
+- همه Evaluationهای Ruleهای یک point در یک transaction durable ثبت شوند.
+- unique key و retry از درج تکراری جلوگیری کنند.
+
+#### C3.1.3 — ترتیب ACK، retry و quarantine
+
+**Status:** `TODO`
+
+- Bus فقط بعد از commit موفق Evaluationهای لازم ACK شود.
+- خطای موقت retry شود؛ خطای دائمی با reason پایدار ثبت و سپس quarantine شود.
+- crash بین commit و ACK نباید باعث گم‌شدن Evaluation یا تکرار اثر جانبی شود.
 
 #### C3.1 — ذخیره durable قبل از ACK
 
@@ -669,6 +736,28 @@ CSV منبع تصمیم Core نیست؛ فقط export/report در صورت نی�
 - `SKIPPED` و `ERROR` نیز فقط نتیجه ارزیابی‌اند و هرگز به‌عنوان رفع یا تأیید anomaly تفسیر نمی‌شوند.
 - اگر API یا UI فعلی برای نمایش از مدل Alert استفاده می‌کند، آن وابستگی در D0/D1/D4 حذف شود؛ Store قدیمی تا تصمیم مهاجرت داده دست‌نخورده بماند.
 
+#### C3.3.1 — نگاشت point_change به Rule LIVE
+
+**Status:** `TODO`
+
+- رفتار و threshold فعال `point_change` را از Config فعلی استخراج کن.
+- همان semantics به `live.change_pct_from_previous` منتقل شود؛ پس از تطبیق، detector قدیمی از مسیر اجرا خارج شود.
+
+#### C3.3.2 — نگاشت missing_data به System Status
+
+**Status:** `TODO`
+
+- `missing_data` فقط سلامت/Freshness را تعیین کند، نه anomaly Evaluation.
+- آستانه‌های فعلی `warn_after_missed_slots` و `critical_after_missed_slots` برای DEGRADED/UNAVAILABLE حفظ شوند؛ never-seen فعلی ۶۰۰/۹۰۰ ثانیه.
+- وضعیت منبع، transport failure و stale از هم قابل تشخیص باشند.
+
+#### C3.3.3 — حفظ وضعیت flatline غیرفعال و حذف امن Monitor
+
+**Status:** `TODO`
+
+- `flatline` چون در Config فعلی disabled است، disabled بماند و Rule جدید نشود.
+- فقط پس از انتقال point_change و missing_data، callerهای `ops_monitor` را حذف کن؛ تا آن زمان حذف ممنوع.
+
 #### C3.3 — نگاشت ops_monitor قبل از حذف
 
 **Status:** `TODO`
@@ -685,6 +774,19 @@ CSV منبع تصمیم Core نیست؛ فقط export/report در صورت نی�
 ---
 
 ### PHASE D — Dashboard
+
+#### D0.1.1 — فهرست routeها و handlerها
+
+**Status:** `TODO`
+
+- تمام routeهای mount شده در server و فایل‌های dashboard_api را فهرست کن؛ routeهای غیر فعال را با فعال اشتباه نگیر.
+
+#### D0.1.2 — ردیابی callerهای UI و طبقه‌بندی
+
+**Status:** `TODO`
+
+- برای هر route، callerهای Frontend را ثبت و آن را به Core/Bus، legacy detection، alert، feedback یا maintenance طبقه‌بندی کن.
+- در این مرحله هیچ route یا فایل حذف/بازنویسی نشود.
 
 #### D0.1 — ممیزی routeهای فعال Dashboard API
 
@@ -740,12 +842,40 @@ CSV منبع تصمیم Core نیست؛ فقط export/report در صورت نی�
 - `POST /api/core/baselines/build` و `activate` فقط از Builder/Store رسمی؛ Manual/Automatic طبق قرارداد موجود؛ تعارض هم‌زمان برای یک سری رد شود.
 - `GET/POST /api/core/config` برای Ruleهای نهایی با `config_revision` و پاسخ 409 در تعارض revision.
 
+#### D0.5.1 — قطع mount و مصرف endpointهای قدیمی
+
+**Status:** `TODO`
+
+- پس از انتقال UI، endpointهای detections/alerts/alert-history/shad-rubika/feedback/notify/maintenance و engineهای قدیمی از mount فعال خارج شوند.
+- ابتدا نبود caller در UI و ابزار عملیاتی تأیید شود.
+
+#### D0.5.2 — حذف handlerهای بلااستفاده
+
+**Status:** `TODO`
+
+- پس از قطع mount و اثبات نبود import/caller، handler و ماژول legacy حذف شوند.
+- فایل‌های `shad_rubika.py` و `historical.py` فقط اگر مصرف‌کننده واقعی ندارند حذف شوند؛ دریافت تاریخچه موردنیاز Baseline باید حفظ شود.
+
 #### D0.5 — خروج endpointهای قدیمی از مسیر فعال
 
 **Status:** `TODO`
 
 - `/api/core/detections`, `/api/core/alerts`, `/api/core/alert-history`, `/api/shad-rubika/dashboard`, feedback، notify، maintenance و endpointهای engine قدیمی پس از انتقال UI از مسیر فعال خارج شوند.
 - فایل‌های `shad_rubika.py` / `historical.py` اگر فقط legacy هستند از mount فعال جدا شوند؛ حذف فیزیکی فقط بعد از E2 و نبود caller.
+
+#### D1.1.1 — اتصال صفحه به API نقاط خام
+
+**Status:** `TODO`
+
+- صفحه فقط از API رسمی، نقاط همان `series_id` را بخواند.
+- value خام و `source_timestamp_ms` بدون محاسبه یا تغییر نمایش داده شوند.
+
+#### D1.1.2 — نمایش زمان دریافت و سلامت Collector
+
+**Status:** `TODO`
+
+- `collected_at_utc`، source lag، freshness و آخرین چرخه Collector از داده سلامت/API نمایش داده شوند.
+- نبود نمونه جدید به‌صورت صفر یا نقطه ساختگی نمایش داده نشود.
 
 #### D1.1 — نمایش Live Data واقعی
 
@@ -760,6 +890,20 @@ CSV منبع تصمیم Core نیست؛ فقط export/report در صورت نی�
 - حذف `_live_detection` و هر محاسبه anomaly مستقل.
 - Alert تخمینی کنار Evaluation واقعی نیاید.
 
+#### D2.1.1 — نمایش نسخه و کیفیت Baseline
+
+**Status:** `TODO`
+
+- سری، بازه، READY/INSUFFICIENT، count و min_samples مؤثر، baseline_id و active version نمایش داده شوند.
+- metadata از API رسمی باشد؛ محاسبه Frontend ممنوع.
+
+#### D2.1.2 — کنترل ساخت و rollback Baseline
+
+**Status:** `TODO`
+
+- انتخاب Manual/Automatic و درخواست build/activate فقط به API رسمی وصل شود.
+- نتیجه عملیات و خطای unavailable/conflict به کاربر نمایش داده شود.
+
 #### D2.1 — صفحه/بخش Baseline
 
 **Status:** `TODO`
@@ -773,6 +917,19 @@ CSV منبع تصمیم Core نیست؛ فقط export/report در صورت نی�
 - از API/Creator موجود؛ Dashboard محاسبه‌گر جدا نشود.
 - CSV فقط export؛ منبع تصمیم نباشد.
 
+#### D3.1.1 — نمایش Rule و Effective Config
+
+**Status:** `TODO`
+
+- فهرست LIVE/BASELINE، enablement، scope، parameters و Effective Config از API Core نمایش داده شود.
+
+#### D3.1.2 — ویرایش امن Rule Config
+
+**Status:** `TODO`
+
+- تغییرات فقط با `expected_revision` به Core ارسال شوند.
+- پاسخ 409 نباید config محلی را به‌عنوان ذخیره موفق نشان دهد؛ مقدار تازه از API دوباره خوانده شود.
+
 #### D3.1 — فهرست و تنظیم Rule
 
 **Status:** `TODO`
@@ -780,12 +937,39 @@ CSV منبع تصمیم Core نیست؛ فقط export/report در صورت نی�
 - فهرست LIVE/BASELINE، enablement، scope، parameters، Effective Config.
 - تغییر فقط از API/Core معتبر.
 
+#### D4.1.1 — فهرست Evaluationهای ذخیره‌شده
+
+**Status:** `TODO`
+
+- جدول نتایج فقط از Core Store و با فیلترهای API نمایش داده شود.
+- pagination واقعی استفاده شود؛ همه نتایج در حافظه Frontend بارگذاری نشوند.
+
+#### D4.1.2 — جزئیات و توضیح Evaluation
+
+**Status:** `TODO`
+
+- actual، previous یا baseline reference، threshold/effective params، reason، rule_version و baseline_id نمایش داده شوند.
+- UI نباید نتیجه یا توضیح anomaly را خودش دوباره محاسبه کند.
+
 #### D4.1 — نمایش Evaluation
 
 **Status:** `TODO`
 
 - MATCH/NO_MATCH/SKIPPED/ERROR، actual، previous/baseline ref، threshold، reason، نسخه Rule/Baseline.
 - فقط از Store واقعی Core.
+
+#### D5.1.1 — نمایش سلامت سرویس‌ها و Storeها
+
+**Status:** `TODO`
+
+- وضعیت Collector، Core، Dashboard API، Bus/backlog، SQLite و Baseline Store از منبع سلامت واقعی نمایش داده شود.
+
+#### D5.1.2 — نمایش سلامت هر سری و freshness
+
+**Status:** `TODO`
+
+- همه سری‌های enabled با freshness و وضعیت مستقل نمایش داده شوند.
+- anomaly ترافیک با سلامت سرویس یکی نشود؛ status از API بیاید، نه محاسبه UI.
 
 #### D5.1 — System Status
 
@@ -853,6 +1037,19 @@ CSV منبع تصمیم Core نیست؛ فقط export/report در صورت نی�
 
 ---
 
+#### E2.1.1 — inventory کد، import و CLI
+
+**Status:** `TODO`
+
+- detectorها، engineها، CLIها و launcherهای خارج Scope و caller/import مستقیم آن‌ها فهرست شوند.
+
+#### E2.1.2 — inventory route، UI و Config
+
+**Status:** `TODO`
+
+- routeها، صفحه‌ها، componentها، feature configها و مستندات مربوط به قابلیت‌های خارج Scope فهرست شوند.
+- این مرحله فقط‌خواندنی است؛ چیزی حذف نشود.
+
 #### E2.1 — فهرست entry pointهای خارج از Scope
 
 **Status:** `TODO`
@@ -862,6 +1059,19 @@ CSV منبع تصمیم Core نیست؛ فقط export/report در صورت نی�
 منوی `main.py`: گزینه Fix Time Anomalies از مسیر تولید خارج و فقط diagnostic؛ Fill Gaps صرفاً آماده‌سازی نمایشی/گزارشی و بدون ورود interpolated به Baseline؛ Quick Test و Lab smooth از مسیر اصلی Creator خارج شوند.
 
 برای هر مورد ثبت کن: مسیر فایل، import/caller، route، CLI، Config. در این تسک فایل را پاک نکن.
+
+#### E2.2.1 — انتقال وابستگی‌های لازم به مسیر نهایی
+
+**Status:** `TODO`
+
+- فقط رفتار موردنیاز محصول را به Rule/Evaluation/System Status منتقل کن؛ منطق خارج Scope را بازنویسی یا توسعه نده.
+
+#### E2.2.2 — قطع import، route و launcherهای خارج Scope
+
+**Status:** `TODO`
+
+- import اجباری، route mount، منوی CLI و launcherهای قابلیت‌های خارج Scope را از مسیر Runtime حذف کن.
+- سه سرویس اصلی باید بدون load کردن ماژول‌های حذف‌شونده قابل اجرا باشند؛ فایل‌ها تا پایان E2.3 باقی بمانند.
 
 #### E2.2 — جداسازی از مسیر Runtime
 
@@ -932,17 +1142,17 @@ CSV منبع تصمیم Core نیست؛ فقط export/report در صورت نی�
 1. A1.1 → A1.4 — وضعیت واقعی (read-only)
 2. A2.1 → A2.4 — Collector
 3. A3.1 → A3.3 — Grid مشترک
-4. A4.1 → A4.2.1 → A4.2.2 → A4.2.3 → A4.3 → A4.4 → A4.5 → A4.6.1 → A4.6.4 — Bus و Registry
+4. A4.1 → A4.2.1 → A4.2.2 → A4.2.3 → A4.3 → A4.4 → A4.5.1 → A4.5.2 → A4.6.1 → A4.6.4 — Bus و Registry
 5. B1.1 → B1.3 — تاریخچه خام
 6. B2.1 → B2.3 — pipeline Baseline
-7. B3.1 → B3.2.1 → B3.2.3 و B4.1 → B4.2 — انتشار و منبع حقیقت
+7. B3.1.1 → B3.1.2 → B3.2.1 → B3.2.3 و B4.1 → B4.2 — انتشار و منبع حقیقت
 8. C1.1 → C1.3 → C1.4.1 → C1.4.3 → C1.4.4.1 → C1.4.4.3 — Ruleها
 9. C2.1 → C2.3 — Evaluation
-10. C3.1 → C3.3 — ذخیره و ops_monitor
-11. D0.1 → D0.2 → D0.3 → D0.4.1 → D0.4.3 → D0.5 — قرارداد API
-12. D1.1 → D5.2.5 — UI
+10. C3.1.1 → C3.1.3 → C3.2 → C3.3.1 → C3.3.3 — ذخیره و ops_monitor
+11. D0.1.1 → D0.1.2 → D0.2 → D0.3 → D0.4.1 → D0.4.3 → D0.5.1 → D0.5.2 — قرارداد API
+12. D1.1.1 → D1.1.2 → D1.2 → D2.1.1 → D2.1.2 → D3.1.1 → D3.1.2 → D4.1.1 → D4.1.2 → D5.1.1 → D5.1.2 → D5.2.5 — UI
 13. E1.1 → E1.2 — launcher
-14. E2.1 → E2.2 → E2.3.1 → E2.3.3 → E2.4 — جداسازی و حذف امن اضافی‌ها
+14. E2.1.1 → E2.1.2 → E2.2.1 → E2.2.2 → E2.3.1 → E2.3.3 → E2.4 — جداسازی و حذف امن اضافی‌ها
 15. E3.1 — مستندات
 16. بررسی Definition of Done با اجرای عملی سه سرویس
 
@@ -1023,7 +1233,7 @@ CSV منبع تصمیم Core نیست؛ فقط export/report در صورت نی�
 3. **Frontend:** صفحه، route، component، hook، API client و asset بلااستفاده حذف شوند؛ صرفاً پنهان‌کردن منو کافی نیست.
 4. **Backend/API:** route و handler خارج Scope از mount و سپس از کد حذف شوند؛ endpoint سازگاری قدیمی فقط اگر مصرف‌کننده واقعی و ضروری اثبات شد موقتاً نگه داشته شود و تاریخ حذف داشته باشد.
 5. **مستندات:** اسناد Phase قدیمی، دستورهای منسوخ، نام برند و توضیحات قابلیت‌های حذف‌شده از اسناد جاری حذف شوند. فقط PURPOSE و task-all اسناد رسمی‌اند؛ READMEهای ریشه و Dashboard راهنمای مختصر اجرا باقی می‌مانند.
-6. **فایل‌های تولیدی:** cache، build output قابل بازتولید، log موقت و فایل‌های خروجی آزمایشی در Git نگه‌داری نشوند؛ اما حذف داده عملیاتی یا baseline artifact مجاز نیست.
+6. **فایل‌های تولیدی:** cache، log موقت و خروجی آزمایشیِ بدون مصرف‌کننده در Git نگه‌داری نشوند. `web-dashboard/dist` فقط وقتی حذف یا از Git خارج شود که build/deploy جایگزین آن قطعی و مستند باشد؛ فایل لازم برای اجرای فعلی را حذف نکن. داده عملیاتی یا baseline artifact حذف نشود.
 7. **فایل‌های تست موجود:** طبق Scope این مأموریت دست‌نخورده بمانند؛ حذف یا بازنویسی آن‌ها جزو پاک‌سازی نیست.
 8. **داده عملیاتی:** SQLite، WAL/SHM در حال استفاده، raw history، Point Bus، Event Store و Baselineهای قبلی فقط با migration و backup صریح قابل تغییرند؛ پاک‌سازی سلیقه‌ای ممنوع است.
 9. **گزارش تحویل:** در انتها سه فهرست کوتاه بده: فایل‌های حذف‌شده + دلیل، فایل‌های نگه‌داشته‌شده با دلیل، و مواردی که به علت وابستگی اثبات‌شده هنوز قابل حذف نیستند.
