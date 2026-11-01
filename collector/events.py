@@ -22,7 +22,7 @@ EVENT_TYPES = [
     "query_fail",
     "extract_fail",
     "empty_data",
-    "ts_snapped",
+    "off_grid_sample",
     "stale_data",
     "duplicate_streak",
     "collect_failed",
@@ -84,7 +84,7 @@ class EventStore:
                     INSERT INTO {self.table}
                     (level, event_type, series_id, message, detail_json)
                     VALUES (?, ?, ?, ?, ?)
-                    """,
+                    "",
                     (
                         level,
                         event_type,
