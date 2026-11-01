@@ -217,12 +217,12 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: یک timestamp معتبر در سه مسیر به یک (weekday, slot) می‌رسد.
 - اعتبارسنجی: `python -m py_compile`؛ مقایسه دستی خروجی سه مسیر روی یک timestamp واقعی.
 
-#### A4.1 — یک مسیر Bus برای Collector و Core `TODO`
+#### A4.1 — یک مسیر Bus برای Collector و Core \`TODO\`
 - پیش‌نیاز: A1.2
-- فایل هدف: `core/config.py`, `core/bus_consumer.py`, `config/core.json` (`bus`)
-- اقدام: مسیر SQLite فقط از `config/collector.json -> bus.sqlite_path`؛ کلید مسیر مستقل در `core.json` حذف شود؛ mismatch → startup fail.
-- معیار پایان: Core بدون مسیر مستقل بالا می‌آید؛ مسیر اشتباه fail می‌دهد.
-- اعتبارسنجی: `python -m py_compile core/*.py`; `python run_core.py` (status).
+- فایل هدف: \`core/config.py\`, \`core/bus_consumer.py\`, \`config/core.json\` (\`bus\`)
+- اقدام: مسیر SQLite فقط از \`config/collector.json -> bus.sqlite_path\` خوانده شود. جدول هر سری فقط از \`series[].bus_table\` در همان Registry resolve شود. کلیدهای مستقل \`core.json -> bus.sqlite_path\` و \`core.json -> bus.table\` حذف شوند؛ فقط تنظیمات عملیاتی مصرف‌کننده مانند \`batch_size\`/polling در صورت نیاز باقی بمانند. mismatch/مسیر یا جدول نامعتبر → startup fail؛ fallback به DB/table دیگر ممنوع.
+- معیار پایان: Core و Collector روی همان SQLite و جدول مخصوص همان \`series_id\` کار می‌کنند؛ Core هیچ مسیر یا جدول داده‌ای موازی تعریف نمی‌کند.
+- اعتبارسنجی: \`python -m py_compile core/config.py core/bus_consumer.py\` و بازبینی مقدار مؤثر مسیر/جدول از Registry.
 
 #### A4.2.1 — Registry واحد در collector.json `TODO`
 - پیش‌نیاز: A4.1
@@ -395,12 +395,12 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: پس از activate از مسیر رسمی، Core نسخه جدید را بدون restart و فقط پس از validation مصرف می‌کند؛ نسخه مصرف‌شده در هر Evaluation با `baseline_id` ثبت می‌شود.
 - اعتبارسنجی: activate و rollback در کپی ایزوله و مشاهده `baseline_id` نسخه مصرف‌شده.
 
-#### B4.2 — حذف CSV/legacy از مسیر تصمیم `TODO`
+#### B4.2 — حذف CSV/legacy از مسیر تصمیم \`TODO\`
 - پیش‌نیاز: B4.3
-- فایل هدف: `core/baseline_store.py`, `core/worker.py`, `web-dashboard/dashboard_api/shad_rubika.py`
-- اقدام: CSV fallback و مسیر legacy برای Rule حذف شود؛ Manifest/Artifact ناسازگار → SKIPPED با reason نه NO_MATCH؛ Evaluation خانواده BASELINE همیشه `baseline_id` نسخه مصرف‌شده را ثبت کند.
+- فایل هدف: \`core/baseline_store.py\`, \`core/worker.py\`
+- اقدام: CSV fallback و مسیر legacy برای Rule حذف شود؛ Manifest/Artifact ناسازگار → SKIPPED با reason نه NO_MATCH؛ Evaluation خانواده BASELINE همیشه \`baseline_id\` نسخه مصرف‌شده را ثبت کند. حذف handlerهای قدیمی Dashboard در D6.1/D6.2 انجام می‌شود و این تسک به آن فایل‌ها دست نمی‌زند.
 - معیار پایان: هیچ CSV یا Baseline legacy منبع تصمیم Core نیست.
-- اعتبارسنجی: `git grep -n "\\.csv\\|read_csv" -- core`.
+- اعتبارسنجی: \`git grep -n "\\\\.csv\\\\|read_csv" -- core\`.
 
 ---
 
@@ -736,16 +736,12 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: فایل `run_core.py loop` را صدا می‌زند.
 - اعتبارسنجی: `git grep -n "main.py" -- scripts *.bat *.cmd *.ps1`
 
-#### E1.2 — تثبیت launcherهای اصلی و حذف wrapperهای تکراری `TODO`
+#### E1.2 — تثبیت launcherهای canonical \`TODO\`
 - پیش‌نیاز: E1.1
-- فایل هدف: `scripts/run_collector_loop.bat`, `scripts/run_core.bat`, `run_dashboard.bat`, `launch_all.bat` و wrapperهای موازی موجود
-- اقدام:
-  - سه wrapper دائمی canonical فقط این‌ها باشند: Collector = `scripts/run_collector_loop.bat`؛ Core = `scripts/run_core.bat`؛ Dashboard = `run_dashboard.bat`.
-  - `launch_all.bat` فقط همین سه سرویس را اجرا کند؛ TT Monitor بیرونی در E1.3 جدا می‌شود.
-  - entrypointهای مستقیم Python حفظ شوند: `run_collector.py loop`, `run_core.py loop`, `run_dashboard.py` و Baseline Creator یعنی `main.py`.
-  - wrapperهای موازی `run_core.cmd`, `scripts/start_core.ps1`, `run_dashboard.ps1`, `scripts/run_collector_once.bat`, `scripts/run_collector_status.bat` حذف شوند؛ پیش از حذف، فقط reference داخل مخزن و runbookهای tracked را بررسی کن. قابلیت لازم فقط در صورت وجود subcommand مستقیم Python حفظ شود؛ wrapper موازی دیگری نساز.
-- معیار پایان: allowlist launcherها دقیقاً `launch_all.bat`, `run_dashboard.bat`, `scripts/run_collector_loop.bat`, `scripts/run_core.bat` است؛ هر سرویس یک wrapper و یک launcher تجمیعی وجود دارد.
-- اعتبارسنجی: `git ls-files | grep -E '\\.(bat|cmd|ps1)$'` با allowlist بخش ۸ برابر باشد.
+- فایل هدف: \`scripts/run_collector_loop.bat\`, \`scripts/run_core.bat\`, \`run_dashboard.bat\`, \`launch_all.bat\`
+- اقدام: محتوای سه wrapper canonical طوری اصلاح شود که به‌ترتیب \`run_collector.py loop\`، \`run_core.py loop\` و \`run_dashboard.py\` را با working directory صحیح اجرا کنند. \`launch_all.bat\` فقط همین سه wrapper را اجرا کند؛ TT Monitor بیرونی در E1.3 جدا می‌شود. این تسک wrapperهای غیرcanonical را هنوز حذف نمی‌کند؛ حذف فیزیکی همه wrapperهای زائد در E2.3.6 انجام می‌شود.
+- معیار پایان: سه wrapper canonical درست اجرا می‌شوند؛ launcher تجمیعی فقط همین سه سرویس را اجرا می‌کند؛ ورودی‌های مستقیم Python و Baseline Creator یعنی \`main.py\` حفظ‌اند.
+- اعتبارسنجی: بازبینی محتوای چهار launcher و اجرای آن‌ها در کپی ایزوله.
 
 #### E1.3 — جداسازی TT Monitor بیرونی (D-2) `TODO`
 - پیش‌نیاز: E1.2
@@ -803,17 +799,17 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: `main.py` بالا می‌آید.
 - اعتبارسنجی: `python -m py_compile main.py src/*.py`
 
-#### E2.3.4 — حذف کلیدهای خارج Scope از config `TODO`
+#### E2.3.4 — حذف کلیدهای خارج Scope از config \`TODO\`
 - پیش‌نیاز: E2.3.3
-- فایل هدف: `config/core.json`, `config/baseline.json`, `config/baseline_creator.json`
+- فایل هدف: \`config/core.json\`, \`config/baseline.json\`, \`config/baseline_creator.json\`
 - اقدام:
-  - تمام کلیدهای retired فهرست‌شده در E2.1.2 حذف شوند؛ `ops_monitor`, `baseline_detect`, catalog/seriesهای مستقل، hard/drift/multi-window، feedback/replay/shadow/notify/maintenance/taxonomy حذف شوند.
-  - `core.json` فقط تنظیمات Runtime ضروری Core، Ruleهای نهایی و `system_status` (health thresholds منتقل‌شده در C3.3.2) را نگه دارد؛ شناسه/نام/query سری یا Registry موازی در آن نماند.
-  - `config/detection.json` پس از حذف آخرین caller در E2.3.3 حذف شود.
-  - در `baseline_creator.json` کلید `max_fill_missing_points` و یادداشت adaptive حذف شود، چون interpolation نباید ورودی Baseline باشد و Fill Gaps از منوی تولید خارج می‌شود؛ فقط تنظیمی بماند که pipeline نهایی واقعاً مصرف می‌کند.
-  - در `baseline.json` ستون‌ها/آمار اضافه و تنظیمات بی‌اثر حذف شوند؛ `window.default_days=60`, `min_samples_ready=7`, `round_to_integer=false` حفظ شوند. Manual window 60 روز و Automatic window 120 روز در فایل جداگانه خود باقی می‌مانند.
-- معیار پایان: هیچ کلید retired یا بلااستفاده در config فعال نیست؛ `system_status` تنها محل تنظیم missing-data health است؛ تنظیمات 60/120 روز و min_samples=7 حفظ شده‌اند.
-- اعتبارسنجی: `python -m py_compile core/*.py main.py src/*.py` و `git grep -nE '"(ops_monitor|baseline_detect|hard_rules|drift|multi_window|feedback|replay|shadow_mode|notify|maintenance|alert_taxonomy|max_fill_missing_points)"' -- config core src`.
+  - تمام کلیدهای retired فهرست‌شده در E2.1.2 حذف شوند؛ \`ops_monitor\`, \`baseline_detect\`, catalog/seriesهای مستقل، hard/drift/multi-window، feedback/replay/shadow/notify/maintenance/taxonomy حذف شوند.
+  - \`core.json\` فقط تنظیمات Runtime ضروری Core، Ruleهای نهایی و \`system_status\` (health thresholds منتقل‌شده در C3.3.2) را نگه دارد؛ کلیدهای داده‌ای موازی \`bus.sqlite_path\`, \`bus.table\`, شناسه/نام/query سری و Registry موازی در آن نماند.
+  - \`config/detection.json\` پس از حذف آخرین caller در E2.3.3 حذف شود.
+  - در \`baseline_creator.json\` کلید \`max_fill_missing_points\` و یادداشت adaptive حذف شود، چون interpolation نباید ورودی Baseline باشد و Fill Gaps از منوی تولید خارج می‌شود؛ فقط تنظیمی بماند که pipeline نهایی واقعاً مصرف می‌کند.
+  - در \`baseline.json\` ستون‌ها/آمار اضافه و تنظیمات بی‌اثر حذف شوند؛ \`window.default_days=60\`, \`min_samples_ready=7\`, \`round_to_integer=false\` حفظ شوند. Manual window 60 روز و Automatic window 120 روز در فایل جداگانه خود باقی می‌مانند.
+- معیار پایان: هیچ کلید retired یا بلااستفاده در config فعال نیست؛ \`system_status\` تنها محل تنظیم missing-data health باقی‌مانده است؛ تنظیمات 60/120 روز و min_samples=7 حفظ شده‌اند.
+- اعتبارسنجی: \`python -m py_compile core/*.py main.py src/*.py\` و \`git grep -nE '"(ops_monitor|baseline_detect|hard_rules|drift|multi_window|feedback|replay|shadow_mode|notify|maintenance|alert_taxonomy|max_fill_missing_points|sqlite_path|table)"' -- config/core.json\`.
 
 #### E2.3.5 — حذف legacy Dashboard و دارایی‌های template `TODO`
 - پیش‌نیاز: D6.2, E2.3.4
@@ -822,12 +818,12 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: `npm run build` موفق.
 - اعتبارسنجی: `cd web-dashboard && npm run build`
 
-#### E2.3.6 — حذف launcherهای تکراری و TT Monitor `TODO`
+#### E2.3.6 — حذف launcherهای غیرcanonical و TT Monitor \`TODO\`
 - پیش‌نیاز: E1.3, E2.3.5
-- فایل هدف: دو launcher اضافی Core (E1.2)، `run_tt_monitor.bat`, `run_tt_monitor.ps1`
-- اقدام: `git rm` + commit مستقل.
-- معیار پایان: هر سرویس یک launcher.
-- اعتبارسنجی: `git ls-files | grep -E "\.(bat|cmd|ps1)$"`
+- فایل هدف: \`run_core.cmd\`, \`scripts/start_core.ps1\`, \`run_dashboard.ps1\`, \`scripts/run_collector_once.bat\`, \`scripts/run_collector_status.bat\`, \`run_tt_monitor.bat\`, \`run_tt_monitor.ps1\`
+- اقدام: پس از inventory و قطع ارجاع‌ها، تمام مسیرهای بالا را با commit حذف مستقل از فایل‌های canonical حذف کن. فقط \`launch_all.bat\`, \`run_dashboard.bat\`, \`scripts/run_collector_loop.bat\`, \`scripts/run_core.bat\` باقی بمانند. entrypointهای مستقیم Python حذف نشوند.
+- معیار پایان: allowlist launcherها دقیقاً چهار فایل canonical بالا است؛ TT Monitor خارجی از این مخزن فراخوانی نمی‌شود.
+- اعتبارسنجی: \`git ls-files | grep -E "\\\\.(bat|cmd|ps1)$"\` با allowlist بخش ۸ برابر باشد.
 
 #### E2.3.7 — حذف مستندات و READMEهای قدیمی `TODO`
 - پیش‌نیاز: E2.3.6
