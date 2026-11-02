@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any
 
 RULE_VALUE_THRESHOLD = "live.value_threshold"
 RULE_CHANGE_PCT = "live.change_pct_from_previous"
@@ -98,7 +98,6 @@ def evaluate_value_threshold(
             return RuleResult(rid, STATUS_SKIPPED, "no_explicit_threshold", rule_version=rule_version)
         # inclusive bounds
         matched = low <= observed <= high
-        # between MATCH means inside band is "match" for threshold rule?
         # Spec: comparators gt,gte,lt,lte,between — MATCH when condition holds.
         return RuleResult(
             rid,
