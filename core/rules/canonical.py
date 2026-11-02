@@ -63,6 +63,9 @@ class RuleResult:
 
 
 def _finite(value: Any) -> float | None:
+    # bool is an int subclass in Python, but it is never a valid traffic value.
+    if isinstance(value, bool):
+        return None
     try:
         number = float(value)
     except (TypeError, ValueError, OverflowError):
