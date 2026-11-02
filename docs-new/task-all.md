@@ -218,12 +218,14 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 - **نتیجه:** Core پیش از محاسبه slot، دقیقه فرد و ثانیه/میلی‌ثانیه صفر را اعتبارسنجی می‌کند؛ نمونه نامعتبر بدون ورود به Ruleها با SKIPPED و reason ثبت می‌شود. جزئیات: [A3.1-RESULT.md](A3.1-RESULT.md).
 
-#### A3.2 — حذف snap در آماده‌سازی تاریخی `TODO`
+#### A3.2 — حذف اصلاح timestamp در آماده‌سازی تاریخی `REVIEW`
 - پیش‌نیاز: A2.1
-- فایل هدف: `src/prepare_historical.py` (بخش `FIX TIME ANOMALIES`، حدود خطوط 570–600)
-- اقدام: محاسبه `snapped = phase + n*EXPECTED_DELTA_MS` و نوشتن آن در `timestamp_ms` حذف شود؛ phase discovery نباید Grid ثابت را عوض کند؛ داده off-grid فقط علامت/رد شود (در خروجی مشتق، نه خام).
-- معیار پایان: grep عبارت snap/snapped در این فایل صفر؛ منوی مرتبط در E2.1 تعیین تکلیف می‌شود.
-- اعتبارسنجی: `python -m py_compile src/prepare_historical.py`; `git grep -n "snap" src/prepare_historical.py`
+- فایل هدف: `src/prepare_historical.py` و مصرف‌کننده مستقیم Baseline در `src/baseline.py`
+- اقدام: timestamp منبع هرگز تغییر نمی‌کند؛ phase ثابت ۶۰٬۰۰۰ میلی‌ثانیه است؛ off-grid فقط با is_valid=false در خروجی مشتق علامت‌گذاری می‌شود. Baseline فقط ردیف‌های معتبر را مصرف می‌کند.
+- معیار پایان: timestamp/value خام تغییر نکند؛ off-grid وارد Baseline نشود؛ رشته‌های snap/snapped در فایل آماده‌سازی تاریخی صفر.
+- اعتبارسنجی: بازبینی مسیر آماده‌سازی و مصرف Baseline. اجرای Runtime روی داده تاریخی واقعی در این محیط ممکن نبود.
+
+- **نتیجه:** گزینه ۳ timestamp/value را حفظ می‌کند، Grid ثابت epoch phase=60s را می‌سنجد و ردیف خارج Grid را نامعتبر علامت می‌زند. BaselineBuilder ردیف‌های نامعتبر را پیش از آمار کنار می‌گذارد. جزئیات: [A3.2-RESULT.md](A3.2-RESULT.md).
 
 #### A3.3 — یک helper مشترک weekday/slot `TODO`
 - پیش‌نیاز: A3.1, A3.2

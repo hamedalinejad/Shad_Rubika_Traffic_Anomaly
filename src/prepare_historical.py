@@ -15,6 +15,7 @@ import pandas as pd
 
 from src.colors import title, dim, ok, warn, info
 from src.panel_context import PanelContext
+from core.features import grid_timestamp_error
 from src.utils import (
     DATA_RAW,
     DATA_HISTORICAL,
@@ -181,7 +182,8 @@ class HistoricalDataPreparer:
         py_weekday = df["datetime_iran"].dt.weekday
         df["weekday_index"] = py_weekday.map(WEEKDAY_MAP)
         df["weekday"] = df["weekday_index"].map(WEEKDAY_NAMES)
-        df["slot_index"] = (df["hour"] * 60 + df["minute"]) // 2
+        df["slot_index"] = (df["hour"] * 60 + df["minute"] - 1) // 2
+        df["is_valid"] = df["timestamp_ms"].map(grid_timestamp_error).isna()
 
         invalid_slots = df[~df["slot_index"].between(0, 719)]
         if len(invalid_slots) > 0:
@@ -405,25 +407,6 @@ class HistoricalDataPreparer:
     # ------------------------------------------------------------------
     # Time-grid analysis & fix (exact 2-minute alignment)
     # ------------------------------------------------------------------
-    def _discover_grid_phase(self, ts: pd.Series) -> int:
-        """
-        Most common residue of timestamp_ms mod 120000.
-        That residue is the phase of the dominant 2-minute grid.
-        """
-        phases = (ts.astype("int64") % EXPECTED_DELTA_MS).to_numpy()
-        # Mode via bincount (phase is 0..119999)
-        # For speed, round phase to nearest second first
-        phases_sec = (phases // 1000).astype(np.int64)
-        counts = np.bincount(phases_sec, minlength=120)
-        mode_sec = int(np.argmax(counts))
-        # Prefer exact ms mode within that second bucket
-        mask = phases_sec == mode_sec
-        if mask.any():
-            sub = phases[mask]
-            # median within dominant second is stable
-            return int(np.median(sub))
-        return mode_sec * 1000
-
     def _rebuild_time_columns(self, df: pd.DataFrame) -> pd.DataFrame:
         df = df.copy()
         df["datetime_iran"] = (
@@ -440,9 +423,9 @@ class HistoricalDataPreparer:
         py_weekday = df["datetime_iran"].dt.weekday
         df["weekday_index"] = py_weekday.map(WEEKDAY_MAP)
         df["weekday"] = df["weekday_index"].map(WEEKDAY_NAMES)
-        df["slot_index"] = (df["hour"] * 60 + df["minute"]) // 2
+        df["slot_index"] = (df["hour"] * 60 + df["minute"] - 1) // 2
         df["series_id"] = self.series_id
-        df["is_valid"] = True
+        df["is_valid"] = df["timestamp_ms"].map(grid_timestamp_error).isna()
         return df
 
     def load_saved_historical(self) -> pd.DataFrame:
@@ -466,7 +449,7 @@ class HistoricalDataPreparer:
         """
         df = self.load_saved_historical()
         ts = df["timestamp_ms"].astype("int64")
-        phase = self._discover_grid_phase(ts)
+        phase = 60_000
         offset_ms = ((ts - phase) % EXPECTED_DELTA_MS).to_numpy()
         # distance to nearest grid point on this phase
         dist = np.minimum(offset_ms, EXPECTED_DELTA_MS - offset_ms)
@@ -567,84 +550,35 @@ class HistoricalDataPreparer:
         return report
 
     def fix_time_anomalies(self) -> pd.DataFrame:
-        """
-        Snap every timestamp to the dominant 2-minute grid phase.
-        Recalculate all time features. Drop duplicate timestamps (keep last).
-        """
-        print()
-        print("=" * 65)
-        print("  FIX TIME ANOMALIES  (snap to 2-minute grid)")
-        print("=" * 65)
-
+        """Validate the fixed source grid without changing source timestamps or values."""
         df = self.load_saved_historical()
         ts = df["timestamp_ms"].astype("int64").to_numpy()
-        phase = self._discover_grid_phase(df["timestamp_ms"])
-
-        # Snap to nearest grid point with this phase
-        # n = round((ts - phase) / 120000); snapped = phase + n * 120000
-        n = np.rint((ts - phase) / EXPECTED_DELTA_MS).astype(np.int64)
-        snapped = phase + n * EXPECTED_DELTA_MS
-
-        offset_before = np.abs(ts - snapped)
-        changed = int((offset_before > 0).sum())
-        max_abs_offset = int(offset_before.max()) if len(offset_before) else 0
-
+        phase = 60_000
+        offset = (ts - phase) % EXPECTED_DELTA_MS
+        distance = np.minimum(offset, EXPECTED_DELTA_MS - offset)
         df = df.copy()
-        df["timestamp_ms"] = snapped.astype(np.int64)
-        before = len(df)
-        df = df.drop_duplicates(subset=["timestamp_ms"], keep="last")
-        removed_dup = before - len(df)
+        df["is_valid"] = df["timestamp_ms"].map(grid_timestamp_error).isna()
+        rejected = int((~df["is_valid"]).sum())
+        max_abs_offset = int(distance.max()) if len(distance) else 0
         df = df.sort_values("timestamp_ms").reset_index(drop=True)
-
         df = self._rebuild_time_columns(df)
         self.df = df
-
-        # Save
         self.historical_dir.mkdir(parents=True, exist_ok=True)
-        out_cols = [
-            "series_id", "timestamp_ms", "value",
-            "date", "time", "year", "month",
-            "weekday", "weekday_index", "hour", "minute",
-            "slot_index", "is_valid",
-        ]
-        # keep only existing
-        out_cols = [c for c in out_cols if c in df.columns]
-        out = df[out_cols].copy()
+        out_cols = ["series_id", "timestamp_ms", "value", "date", "time", "year", "month", "weekday", "weekday_index", "hour", "minute", "slot_index", "is_valid"]
+        out = df[[col for col in out_cols if col in df.columns]].copy()
         parquet_path = self.historical_dir / f"{self.series_id.lower()}_historical.parquet"
         csv_path = self.historical_dir / f"{self.series_id.lower()}_historical.csv"
         out.to_parquet(parquet_path, index=False)
         out.to_csv(csv_path, index=False)
-
-        report = {
-            "report_type": "fix_time_anomalies",
-            "series_id": self.series_id,
-            "grid_phase_ms": int(phase),
-            "timestamps_adjusted": int(changed),
-            "max_abs_offset_ms": int(max_abs_offset),
-            "duplicates_removed": int(removed_dup),
-            "rows_after_fix": int(len(out)),
-            "files": {
-                "parquet": short_path(parquet_path),
-                "csv": short_path(csv_path),
-            },
-        }
+        report = {"report_type": "validate_time_grid", "series_id": self.series_id, "grid_phase_ms": phase, "timestamps_adjusted": 0, "off_grid_rejected": rejected, "max_abs_offset_ms": max_abs_offset, "rows_preserved": int(len(out)), "files": {"parquet": short_path(parquet_path), "csv": short_path(csv_path)}}
         report_path = _save_json_report("fix_time_anomalies_report", report, reports_dir=self.reports_dir)
-
-        print(f"  Grid phase           : {phase} ms")
-        print(f"  Timestamps adjusted  : {changed:,}")
-        print(f"  Max |offset| fixed   : {max_abs_offset} ms ({max_abs_offset/1000:.3f}s)")
-        print(f"  Duplicates removed   : {removed_dup:,}")
-        print(f"  Rows after fix       : {len(out):,}")
-        print(f"  Saved                : {short_path(parquet_path)}")
-        print(f"  Report               : {short_path(report_path)}")
-        print("=" * 65)
-        print("  Re-run option 2 to verify. Then option 4 for gaps if needed.")
-        print("=" * 65)
-
-        logger.info(
-            f"Time fix: adjusted={changed}, max_offset_ms={max_abs_offset}, "
-            f"dups={removed_dup}, report={short_path(report_path)}"
-        )
+        print(f"  Fixed grid phase    : {phase} ms")
+        print("  Timestamps changed  : 0")
+        print(f"  Off-grid rejected   : {rejected:,}")
+        print(f"  Rows preserved      : {len(out):,}")
+        print(f"  Saved               : {short_path(parquet_path)}")
+        print(f"  Report              : {short_path(report_path)}")
+        logger.info("Time-grid validation: rejected=%s, rows_preserved=%s, report=%s", rejected, len(out), short_path(report_path))
         return out
 
     # ------------------------------------------------------------------
@@ -961,8 +895,10 @@ class HistoricalDataPreparer:
         offset_ms = ((ts.to_numpy() - phase) % EXPECTED_DELTA_MS)
         dist = np.minimum(offset_ms, EXPECTED_DELTA_MS - offset_ms)
         off_grid = int((dist > 0).sum())
-        add("exact_2min_grid", off_grid == 0,
-            f"off_grid={off_grid}, phase_ms={phase}")
+        valid_mask = df["is_valid"].fillna(False).astype(bool) if "is_valid" in df.columns else pd.Series(offset_ms == 0, index=df.index)
+        rejected_rows = int((~valid_mask).sum())
+        add("exact_2min_grid", int((offset_ms[valid_mask.to_numpy()] != 0).sum()) == 0,
+            f"valid_rows={int(valid_mask.sum())}, rejected_off_grid_rows={rejected_rows}, phase_ms={phase}")
 
         # Real gaps
         gaps = []
