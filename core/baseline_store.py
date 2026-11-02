@@ -17,6 +17,13 @@ import math
 import pandas as pd
 
 from core.baseline_contract import DEFAULT_MIN_SAMPLES_READY, minimum_ready_samples_from_config
+from core.baseline_versions import (
+    activate as activate_baseline_version,
+    read_active,
+    resolve_active_artifact,
+    rollback as rollback_baseline_version,
+    active_path,
+)
 from core.config import resolve_path
 from core.logging_util import get_logger
 
@@ -128,90 +135,94 @@ class BaselineStore:
         self.parquet_path = resolve_path(parquet_path) if parquet_path else None
         self.csv_fallback = resolve_path(csv_fallback) if csv_fallback else None
         self.root = resolve_path(root) if root else (resolve_path("data/baseline"))
-        self.auto_discover = bool(auto_discover)
+        self.auto_discover = bool(auto_discover) and not (panel_map or {})
         # collector series_id → panel folder name
         self.panel_map = {str(k): str(v) for k, v in (panel_map or {}).items()}
         self._index: dict[tuple[str, int, int], dict[str, Any]] = {}
         self._sources: list[dict[str, Any]] = []
         self._loaded = False
         self._load_errors = 0
+        self._active_pointers: dict[str, dict] = {}
+        self._manifest_by_series: dict[str, dict] = {}
 
     def load(self) -> None:
+        """Load baselines only from active pointers (B4.1).
+
+        For each Registry panel_map entry:
+          active.json → versions/{id}/baseline.parquet (validated)
+        Legacy baseline_current.parquet is accepted only when active.json is absent.
+        When panel_map is empty, legacy single-file paths may still load (compat).
+        """
         if self._loaded:
             return
         self._index.clear()
         self._sources.clear()
         self._load_errors = 0
+        self._active_pointers: dict[str, dict] = {}
+        self._manifest_by_series: dict[str, dict] = {}
 
         loaded_any = False
 
-        # 1) Explicit panel_map (preferred for multi-panel)
-        for series_id, folder in self.panel_map.items():
-            path = self.root / folder / "baseline_current.parquet"
-            csv_path = self.root / folder / "baseline_current.csv"
-            if path.is_file():
-                ok = self._ingest_file(path, series_id_override=series_id, kind="parquet")
-                loaded_any = loaded_any or ok
-            elif csv_path.is_file():
-                ok = self._ingest_file(csv_path, series_id_override=series_id, kind="csv")
-                loaded_any = loaded_any or ok
-            else:
-                log.warning(
-                    "baseline missing for series=%s folder=%s (expected %s)",
-                    series_id,
-                    folder,
-                    path,
+        if self.panel_map:
+            for series_id, folder in self.panel_map.items():
+                resolved = resolve_active_artifact(
+                    self.root, folder, expected_series_id=series_id
                 )
-
-        # 2) Auto-discover other folders under root (not already mapped)
-        mapped_folders = {v.casefold() for v in self.panel_map.values()}
-        if self.auto_discover and self.root.is_dir() and not self.panel_map:  # A4.6.3 isolation
-            for child in sorted(self.root.iterdir(), key=lambda p: p.name.casefold()):
-                if not child.is_dir() or child.name.startswith("."):
+                if not resolved.get("ok"):
+                    self._load_errors += 1
+                    log.warning(
+                        "baseline unavailable series=%s folder=%s errors=%s",
+                        series_id,
+                        folder,
+                        resolved.get("errors"),
+                    )
                     continue
-                if child.name.casefold() in mapped_folders:
-                    continue
-                path = child / "baseline_current.parquet"
-                csv_path = child / "baseline_current.csv"
-                # Infer series_id from folder name (uppercase) — works when preparer used same key
-                inferred = child.name.upper().replace("-", "_")
-                if path.is_file():
-                    ok = self._ingest_file(path, series_id_override=inferred, kind="parquet")
-                    loaded_any = loaded_any or ok
-                elif csv_path.is_file():
-                    ok = self._ingest_file(csv_path, series_id_override=inferred, kind="csv")
-                    loaded_any = loaded_any or ok
-
-        # 3) Legacy single-file baseline at root (only when no panel_map)
-        if not self.panel_map and self.parquet_path and self.parquet_path.is_file():
-            ok = self._ingest_file(self.parquet_path, series_id_override=None, kind="parquet")
-            loaded_any = loaded_any or ok
-        elif not self.panel_map and self.csv_fallback and self.csv_fallback.is_file():
-            ok = self._ingest_file(self.csv_fallback, series_id_override=None, kind="csv")
-            loaded_any = loaded_any or ok
-
-        # Root baseline_current only when no per-series map (A4.6.3)
-        root_pq = self.root / "baseline_current.parquet"
-        root_csv = self.root / "baseline_current.csv"
-        if not self.panel_map and root_pq.is_file() and (not self.parquet_path or root_pq.resolve() != self.parquet_path.resolve()):
-            ok = self._ingest_file(root_pq, series_id_override=None, kind="parquet")
-            loaded_any = loaded_any or ok
-        elif root_csv.is_file() and (not self.csv_fallback or root_csv.resolve() != self.csv_fallback.resolve()):
-            ok = self._ingest_file(root_csv, series_id_override=None, kind="csv")
-            loaded_any = loaded_any or ok
+                path = Path(resolved["artifact"])
+                ok = self._ingest_file(
+                    path, series_id_override=series_id, kind="parquet"
+                )
+                loaded_any = loaded_any or ok
+                if ok:
+                    self._active_pointers[series_id] = {
+                        "panel_folder": folder,
+                        "baseline_id": resolved.get("baseline_id"),
+                        "legacy": bool(resolved.get("legacy")),
+                        "artifact": str(path),
+                    }
+                    if resolved.get("manifest"):
+                        self._manifest_by_series[series_id] = resolved["manifest"]
+                        # Prefer min_samples_ready from manifest when present
+                        try:
+                            ms = int((resolved["manifest"] or {}).get("min_samples_ready") or 0)
+                            if ms >= 1:
+                                self._manifest_by_series[series_id]["_min_samples_ready"] = ms
+                        except (TypeError, ValueError):
+                            pass
+        else:
+            # Compat path without Registry map: explicit parquet/csv only (no folder scan).
+            if self.parquet_path and self.parquet_path.is_file():
+                ok = self._ingest_file(self.parquet_path, series_id_override=None, kind="parquet")
+                loaded_any = loaded_any or ok
+            elif self.csv_fallback and self.csv_fallback.is_file():
+                # B4.2: CSV is export-only; log and skip for decision index when parquet exists policy.
+                log.warning("CSV baseline fallback is deprecated for Core decision path: %s", self.csv_fallback)
+                ok = self._ingest_file(self.csv_fallback, series_id_override=None, kind="csv")
+                loaded_any = loaded_any or ok
 
         self._loaded = True
         series_ids = sorted({k[0] for k in self._index})
         log.info(
-            "baseline index ready slots=%s series=%s sources=%s",
+            "baseline index ready slots=%s series=%s sources=%s errors=%s",
             len(self._index),
             len(series_ids),
             len(self._sources),
+            self._load_errors,
         )
         if series_ids:
             log.info("baseline series: %s", ", ".join(series_ids[:20]) + ("..." if len(series_ids) > 20 else ""))
         if not loaded_any:
             log.warning("no baseline files loaded — baseline detectors will return NO_BASELINE")
+
 
     def reload(self) -> bool:
         """Build a replacement index and swap it in only when parsing is usable.
@@ -387,6 +398,69 @@ class BaselineStore:
         if not self._loaded:
             self.load()
         return list(self._sources)
+
+    def active_signature(self) -> tuple[tuple[str, str | None, int, int], ...]:
+        """Fingerprint active.json (or legacy artifact) per mapped series for hot-reload."""
+        items: list[tuple[str, str | None, int, int]] = []
+        for series_id, folder in sorted(self.panel_map.items()):
+            path = active_path(self.root, folder)
+            if path.is_file():
+                st = path.stat()
+                active = read_active(self.root, folder) or {}
+                items.append((series_id, str(active.get("baseline_id") or ""), int(st.st_mtime_ns), int(st.st_size)))
+            else:
+                legacy = self.root / folder / "baseline_current.parquet"
+                if legacy.is_file():
+                    st = legacy.stat()
+                    items.append((series_id, "legacy", int(st.st_mtime_ns), int(st.st_size)))
+                else:
+                    items.append((series_id, None, 0, 0))
+        return tuple(items)
+
+    def reload_if_active_changed(self, previous: tuple | None = None) -> tuple[bool, tuple]:
+        """Reload index when any active pointer changes (B4.3). Returns (changed, new_sig)."""
+        sig = self.active_signature()
+        if previous is not None and sig == previous:
+            return False, sig
+        # Rebuild index from active pointers only
+        self._loaded = False
+        self.load()
+        return True, sig
+
+    def activate_version(self, series_id: str, baseline_id: str) -> dict:
+        folder = self.panel_map.get(str(series_id))
+        if not folder:
+            return {"activated": False, "errors": [f"series not in panel_map: {series_id}"]}
+        result = activate_baseline_version(
+            self.root, folder, baseline_id, expected_series_id=str(series_id)
+        )
+        if result.get("activated"):
+            self._loaded = False
+            self.load()
+        return result
+
+    def rollback_version(self, series_id: str) -> dict:
+        folder = self.panel_map.get(str(series_id))
+        if not folder:
+            return {"rolled_back": False, "errors": [f"series not in panel_map: {series_id}"]}
+        result = rollback_baseline_version(
+            self.root, folder, expected_series_id=str(series_id)
+        )
+        if result.get("rolled_back"):
+            self._loaded = False
+            self.load()
+        return result
+
+    def min_samples_for_series(self, series_id: str) -> int:
+        man = self._manifest_by_series.get(str(series_id)) or {}
+        try:
+            ms = int(man.get("min_samples_ready") or man.get("_min_samples_ready") or 0)
+            if ms >= 1:
+                return ms
+        except (TypeError, ValueError):
+            pass
+        return int(MIN_BASELINE_READY_SAMPLES)
+
 
     def runtime_status(self) -> dict[str, Any]:
         """Return low-cost per-series counters for the Core heartbeat file."""

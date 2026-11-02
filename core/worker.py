@@ -259,50 +259,26 @@ class CoreWorker:
         except Exception as exc:
             log.warning("stateful detector checkpoint could not be restored: %s", exc)
 
-    def _baseline_file_signature(self) -> tuple[tuple[str, int, int], ...]:
-        """Fingerprint all candidate baseline files, including files added after startup."""
-        bl = self.cfg.get("baseline") if isinstance(self.cfg.get("baseline"), dict) else {}
-        root = resolve_path(str(bl.get("root") or "data/baseline"))
-        candidates: set[Path] = {
-            root / "baseline_current.parquet",
-            root / "baseline_current.csv",
-        }
-        for key in ("path", "csv_fallback"):
-            configured = bl.get(key)
-            if configured:
-                candidates.add(resolve_path(str(configured)))
-        if root.is_dir():
-            try:
-                for pattern in ("baseline_current.parquet", "baseline_current.csv"):
-                    candidates.update(root.rglob(pattern))
-            except OSError as exc:
-                log.warning("baseline file scan failed under %s: %s", root, exc)
-
-        signature = []
-        for path in candidates:
-            try:
-                stat = path.stat()
-                signature.append((str(path), int(stat.st_size), int(stat.st_mtime_ns)))
-            except OSError:
-                signature.append((str(path), -1, -1))
-        return tuple(sorted(signature))
+    def _baseline_file_signature(self):
+        """Fingerprint active.json pointers per series (B4.1/B4.3) — no directory scan."""
+        try:
+            return self.baseline.active_signature()
+        except Exception as exc:
+            log.warning("baseline active signature failed: %s", exc)
+            return tuple()
 
     def reload_baseline_if_changed(self) -> bool:
-        """Reload the baseline index when files change, without requiring core.json edits."""
-        current = self._baseline_file_signature()
-        if current == getattr(self, "_baseline_signature", None):
-            return False
+        """Reload when any series active.json pointer changes (B4.3)."""
+        previous = getattr(self, "_baseline_signature", None)
         try:
-            accepted = self.baseline.reload()
+            changed, current = self.baseline.reload_if_active_changed(previous)
         except Exception as exc:
-            log.warning("baseline file refresh failed; keeping previous index: %s", exc)
-            return False
-        if accepted is False:
-            # Keep the old signature so the invalid replacement is retried next cycle.
+            log.warning("baseline active refresh failed; keeping previous index: %s", exc)
             return False
         self._baseline_signature = current
-        log.info("baseline index refreshed because a configured/discovered baseline file changed")
-        return True
+        if changed:
+            log.info("baseline index refreshed from active.json pointers")
+        return bool(changed)
 
     def reload_config_if_changed(self) -> bool:
         """Hot-reload config/core.json when file mtime changes. Keeps bus + alert DB open."""

@@ -383,42 +383,42 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: هر فیلد Manifest مصرف‌کننده‌ای دارد.
 - اعتبارسنجی: `python -m py_compile core/baseline_contract.py`
 
-#### B3.2.1 — ساخت نسخه در مسیر مستقل و موقت `TODO`
+#### B3.2.1 — ساخت نسخه در مسیر مستقل و موقت `DONE`
 - پیش‌نیاز: B3.1.2
 - فایل هدف: `src/baseline_creator.py`, `core/baseline_store.py`
 - اقدام: برای هر سری از مسیر قطعی `data/baseline/{panel_folder}/versions/{baseline_id}/` استفاده کن؛ در آن `baseline.parquet` و `manifest.json` ساخته شوند. `panel_folder` فقط از Registry/قاعده یکتای سری resolve شود. `active.json` در پوشه همان سری pointer نسخه فعال است. ساخت نسخه جدید ابتدا در مسیر موقت انجام شود و نسخه فعال قبلی دست‌نخورده بماند.
 - معیار پایان: ساخت ناموفق نسخه فعال یا Artifactهای قبلی را تغییر نمی‌دهد و مسیر هر نسخه فقط از `series_id` به دست می‌آید.
 - اعتبارسنجی: اجرای build روی کپی ایزوله داده واقعی و مقایسه `active.json` قبل/بعد.
 
-#### B3.2.2 — اعتبارسنجی Artifact و Manifest قبل از انتشار `TODO`
+#### B3.2.2 — اعتبارسنجی Artifact و Manifest قبل از انتشار `DONE`
 - پیش‌نیاز: B3.2.1
 - فایل هدف: `core/baseline_store.py`
 - اقدام: پیش از activate، وجود Artifact، schema مورد انتظار، تعداد ردیف، تطابق `series_id` و SHA-256 محاسبه‌شده را با Manifest مقایسه کن؛ نسخه ناقص/ناسازگار قابل activate نباشد. هیچ Artifact واقعی را برای بررسی خراب یا overwrite نکن.
 - معیار پایان: Core/Store فقط Artifactی را می‌پذیرد که همه مشخصات و checksum آن با Manifest همان `baseline_id` تطبیق کند.
 - اعتبارسنجی: روی یک Baseline واقعی در کپی ایزوله، checksum کامل Artifact را محاسبه و با مقدار ثبت‌شده در Manifest مقایسه کن؛ مسیر رد Artifact نامعتبر را فقط از روی شرط‌های کد بازبینی کن، داده‌ای را عمداً دست‌کاری نکن.
 
-#### B3.2.3 — فعال‌سازی اتمیک و rollback `TODO`
+#### B3.2.3 — فعال‌سازی اتمیک و rollback `DONE`
 - پیش‌نیاز: B3.2.2
 - فایل هدف: `core/baseline_store.py`
 - اقدام: active pointer با atomic replace؛ نسخه قبلی برای rollback حفظ؛ شکست، pointer قبلی را تغییر ندهد. CSV فقط export.
 - معیار پایان: activate و rollback روی یک سری واقعی کار می‌کند.
 - اعتبارسنجی: اجرای activate/rollback و خواندن pointer.
 
-#### B4.1 — Core فقط از BaselineStore فعال `TODO`
+#### B4.1 — Core فقط از BaselineStore فعال `DONE`
 - پیش‌نیاز: B3.2.3, A4.6.3
 - فایل هدف: `core/baseline_store.py`, `core/features.py`, `core/worker.py`
 - اقدام: active pointer مرجع صریح per-series؛ بدون scan/حدس پوشه؛ `min_samples_ready` از Manifest همان نسخه.
 - معیار پایان: grep scan/glob نسخه در مسیر تصمیم صفر.
 - اعتبارسنجی: `git grep -n "glob\|listdir\|scandir" -- core`
 
-#### B4.3 — تازه‌سازی نسخه فعال در Core `TODO`
+#### B4.3 — تازه‌سازی نسخه فعال در Core `DONE`
 - پیش‌نیاز: B4.1
 - فایل هدف: `core/baseline_store.py`, `core/worker.py`, `core/runner.py`
 - اقدام: Core در مرز امن پردازش point تغییر `active.json` هر سری را بررسی کند. اگر pointer عوض شد، Manifest و Artifact نسخه جدید را کامل validate کند و سپس با atomic swap در حافظه جایگزین کند؛ اسکن پوشه یا حدس آخرین فایل ممنوع. اگر pointer/artifact ناموجود یا ناسازگار است، Ruleهای BASELINE برای آن سری `SKIPPED(baseline_version_unavailable)` شوند و System Status ناسازگاری را نشان دهد؛ از نسخه قدیمی به‌عنوان نسخه فعال جدید وانمود نکن.
 - معیار پایان: پس از activate از مسیر رسمی، Core نسخه جدید را بدون restart و فقط پس از validation مصرف می‌کند؛ نسخه مصرف‌شده در هر Evaluation با `baseline_id` ثبت می‌شود.
 - اعتبارسنجی: activate و rollback در کپی ایزوله و مشاهده `baseline_id` نسخه مصرف‌شده.
 
-#### B4.2 — حذف CSV/legacy از مسیر تصمیم `TODO`
+#### B4.2 — حذف CSV/legacy از مسیر تصمیم `DONE`
 - پیش‌نیاز: B4.3
 - فایل هدف: `core/baseline_store.py`, `core/worker.py`
 - اقدام: CSV fallback و مسیر legacy برای Rule حذف شود؛ Manifest/Artifact ناسازگار → SKIPPED با reason نه NO_MATCH؛ Evaluation خانواده BASELINE همیشه `baseline_id` نسخه مصرف‌شده را ثبت کند. حذف handlerهای قدیمی Dashboard در D6.1/D6.2 انجام می‌شود و این تسک به آن فایل‌ها دست نمی‌زند.

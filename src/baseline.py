@@ -399,73 +399,92 @@ class BaselineBuilder:
 
     # ------------------------------------------------------------------
     def save(self) -> Path:
-        if self.baseline is None:
-            raise RuntimeError("Baseline not computed.")
+        """Publish a versioned baseline under panel folder and activate it.
 
-        self.baseline_dir.mkdir(parents=True, exist_ok=True)
-        self.reports_dir.mkdir(parents=True, exist_ok=True)
+        Layout: data/baseline/{panel}/versions/{baseline_id}/baseline.parquet
+                + manifest.json, then atomic active.json pointer.
+        """
+        if self.baseline is None or self.baseline.empty:
+            raise RuntimeError("No baseline to save.")
 
-        version = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        parquet_path = self.baseline_dir / "baseline_current.parquet"
-        csv_path = self.baseline_dir / "baseline_current.csv"
-        report_path = self.reports_dir / "baseline_report.json"
-        token = f"{os.getpid()}.{time.time_ns()}.{uuid.uuid4().hex[:8]}"
-        parquet_tmp = parquet_path.with_name(f".{parquet_path.name}.{token}.tmp")
-        csv_tmp = csv_path.with_name(f".{csv_path.name}.{token}.tmp")
-        report_tmp = report_path.with_name(f".{report_path.name}.{token}.tmp")
+        import time
+        from core.baseline_contract import build_manifest_identity, build_manifest_quality
+        from core.baseline_versions import publish_version_from_dataframe
+        from src.utils import DATA_BASELINE, short_path
 
+        version = time.strftime("%Y%m%d_%H%M%S")
         self.meta["baseline_version"] = version
-        try:
-            from core.baseline_contract import build_manifest_identity, build_manifest_quality
-            identity = build_manifest_identity(
-                baseline_id=str(version),
-                series_id=str(self.series_id),
-                window_start=str(self.meta.get("window_start") or ""),
-                window_end=str(self.meta.get("window_end") or ""),
-                min_samples_ready=int(self.min_samples),
-                pipeline_mode=str(self.meta.get("pipeline_mode") or "manual"),
-            )
-            quality = build_manifest_quality(
-                ready_slots=int(self.meta.get("ready_slots") or 0),
-                total_slots=int(self.meta.get("total_slots") or 0),
-                rows_in_window=int(self.meta.get("rows_in_window") or 0),
-                rows_excluded_interpolated=int(self.meta.get("rows_excluded_interpolated") or 0),
-                rows_excluded_conflict=int(self.meta.get("rows_excluded_conflict") or 0),
-                artifact_parquet=str(parquet_path),
-            )
-            self.meta["manifest"] = {**identity, **quality}
-        except Exception as exc:
-            self.meta["manifest_error"] = f"{type(exc).__name__}: {exc}"
         self.meta["series_id"] = self.series_id
         self.meta["columns"] = list(BASELINE_COLUMNS)
-        self.meta["files"] = {
-            "parquet": short_path(parquet_path),
-            "csv": short_path(csv_path),
-            "report": short_path(report_path),
-        }
+        self.meta["min_samples_ready"] = int(self.min_samples)
 
+        panel_folder = None
+        if self.panel is not None:
+            panel_folder = self.panel.panel_key
+            baseline_root = self.panel.baseline_dir.parent  # data/baseline
+        else:
+            # Single-series fallback: use series_id lowercased as folder
+            panel_folder = str(self.series_id).lower()
+            baseline_root = DATA_BASELINE
+
+        identity = build_manifest_identity(
+            baseline_id=str(version),
+            series_id=str(self.series_id),
+            window_start=str(self.meta.get("window_start") or ""),
+            window_end=str(self.meta.get("window_end") or ""),
+            min_samples_ready=int(self.min_samples),
+            pipeline_mode=str(self.meta.get("pipeline_mode") or "manual"),
+        )
+        quality = build_manifest_quality(
+            ready_slots=int(self.meta.get("ready_slots") or 0),
+            total_slots=int(self.meta.get("total_slots") or 0),
+            rows_in_window=int(self.meta.get("rows_in_window") or 0),
+            rows_excluded_interpolated=int(self.meta.get("rows_excluded_interpolated") or 0),
+            rows_excluded_conflict=int(self.meta.get("rows_excluded_conflict") or 0),
+        )
+        manifest = {**identity, **quality, **{k: self.meta.get(k) for k in (
+            "window_days", "window_start", "window_end", "group_key", "columns"
+        )}}
+        self.meta["manifest"] = manifest
+
+        result = publish_version_from_dataframe(
+            root=baseline_root,
+            panel_folder=panel_folder,
+            baseline_id=str(version),
+            frame=self.baseline,
+            manifest=manifest,
+            activate_after=True,
+            expected_series_id=str(self.series_id),
+            export_current_mirror=True,
+        )
+        if not result.get("published"):
+            raise RuntimeError(f"Baseline publish failed: {result.get('errors') or result}")
+
+        art = (
+            baseline_root / panel_folder / "versions" / str(version) / "baseline.parquet"
+        )
+        self.meta["files"] = {
+            "parquet": short_path(art),
+            "manifest": short_path(
+                baseline_root / panel_folder / "versions" / str(version) / "manifest.json"
+            ),
+            "active": short_path(baseline_root / panel_folder / "active.json"),
+            "publish": result,
+        }
+        # Also write report under panel reports if available
         try:
-            # Write complete siblings first. Publish Parquet last because Core
-            # prefers it and uses its signature to reload the live baseline index.
-            self.baseline.to_parquet(parquet_tmp, index=False)
-            self.baseline.to_csv(csv_tmp, index=False)
-            with report_tmp.open("w", encoding="utf-8") as handle:
+            report_path = self.reports_dir / "baseline_report.json"
+            report_path.parent.mkdir(parents=True, exist_ok=True)
+            import json
+            with report_path.open("w", encoding="utf-8") as handle:
                 json.dump(self.meta, handle, ensure_ascii=False, indent=2)
                 handle.write("\n")
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(csv_tmp, csv_path)
-            os.replace(parquet_tmp, parquet_path)
-            os.replace(report_tmp, report_path)
-        finally:
-            for temporary in (parquet_tmp, csv_tmp, report_tmp):
-                try:
-                    temporary.unlink(missing_ok=True)
-                except OSError:
-                    pass
+            self.meta["files"]["report"] = short_path(report_path)
+        except OSError:
+            pass
+        return art
 
-        return parquet_path
-    # ------------------------------------------------------------------
+
     def print_report(self) -> None:
         b = self.baseline
         m = self.meta

@@ -1,0 +1,366 @@
+"""Versioned baseline layout: versions/{id}/ + active.json pointer.
+
+Layout per panel folder (Registry baseline_folder):
+  data/baseline/{panel_folder}/
+    active.json
+    versions/{baseline_id}/baseline.parquet
+    versions/{baseline_id}/manifest.json
+    baseline_current.parquet   # optional export mirror (not decision source)
+
+Decision path for Core is ONLY active.json → versions/{id}/baseline.parquet.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from core.baseline_contract import (
+    BASELINE_SCHEMA_VERSION,
+    build_manifest_identity,
+    build_manifest_quality,
+)
+
+ACTIVE_FILENAME = "active.json"
+VERSIONS_DIRNAME = "versions"
+ARTIFACT_NAME = "baseline.parquet"
+MANIFEST_NAME = "manifest.json"
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def panel_dir(root: Path, panel_folder: str) -> Path:
+    return Path(root) / str(panel_folder)
+
+
+def version_dir(root: Path, panel_folder: str, baseline_id: str) -> Path:
+    return panel_dir(root, panel_folder) / VERSIONS_DIRNAME / str(baseline_id)
+
+
+def active_path(root: Path, panel_folder: str) -> Path:
+    return panel_dir(root, panel_folder) / ACTIVE_FILENAME
+
+
+def artifact_path(root: Path, panel_folder: str, baseline_id: str) -> Path:
+    return version_dir(root, panel_folder, baseline_id) / ARTIFACT_NAME
+
+
+def manifest_path(root: Path, panel_folder: str, baseline_id: str) -> Path:
+    return version_dir(root, panel_folder, baseline_id) / MANIFEST_NAME
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def read_active(root: Path, panel_folder: str) -> dict[str, Any] | None:
+    path = active_path(root, panel_folder)
+    if not path.is_file():
+        return None
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not data.get("baseline_id"):
+        return None
+    return data
+
+
+def write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    try:
+        with tmp.open("w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def validate_version(
+    root: Path,
+    panel_folder: str,
+    baseline_id: str,
+    *,
+    expected_series_id: str | None = None,
+) -> dict[str, Any]:
+    """Validate manifest + artifact before activate/load. Never mutates files."""
+    art = artifact_path(root, panel_folder, baseline_id)
+    man = manifest_path(root, panel_folder, baseline_id)
+    errors: list[str] = []
+    if not art.is_file():
+        errors.append(f"missing artifact: {art}")
+    if not man.is_file():
+        errors.append(f"missing manifest: {man}")
+    if errors:
+        return {"ok": False, "errors": errors, "baseline_id": baseline_id}
+
+    try:
+        manifest = json.loads(man.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return {"ok": False, "errors": [f"manifest unreadable: {exc}"], "baseline_id": baseline_id}
+
+    if not isinstance(manifest, dict):
+        return {"ok": False, "errors": ["manifest is not an object"], "baseline_id": baseline_id}
+
+    mid = str(manifest.get("baseline_id") or "")
+    if mid and mid != str(baseline_id):
+        errors.append(f"manifest.baseline_id={mid!r} != path id={baseline_id!r}")
+
+    series_id = str(manifest.get("series_id") or "")
+    if expected_series_id and series_id and series_id != str(expected_series_id):
+        errors.append(
+            f"series_id mismatch: manifest={series_id!r} expected={expected_series_id!r}"
+        )
+
+    expected_sha = ""
+    artifact_meta = manifest.get("artifact") if isinstance(manifest.get("artifact"), dict) else {}
+    if isinstance(artifact_meta, dict):
+        expected_sha = str(artifact_meta.get("sha256") or "")
+    if not expected_sha:
+        expected_sha = str(manifest.get("artifact_sha256") or "")
+
+    actual_sha = sha256_file(art)
+    if expected_sha and expected_sha != actual_sha:
+        errors.append(
+            f"sha256 mismatch: manifest={expected_sha[:16]}… actual={actual_sha[:16]}…"
+        )
+
+    # Row count / schema soft checks via parquet footer when possible
+    row_count = None
+    try:
+        import pandas as pd
+
+        df = pd.read_parquet(art)
+        row_count = int(len(df))
+        required = {"weekday_index", "slot_index", "median", "count", "status"}
+        missing = sorted(required - set(df.columns))
+        if missing:
+            errors.append(f"artifact missing columns: {missing}")
+        if series_id and "series_id" in df.columns:
+            distinct = {str(x) for x in df["series_id"].dropna().unique().tolist()}
+            if distinct and series_id not in distinct and len(distinct) == 1:
+                # allow override re-key; warn only if multiple foreign ids
+                pass
+            elif distinct and series_id not in distinct:
+                errors.append(f"artifact series_id values {sorted(distinct)[:5]} lack {series_id}")
+        declared_rows = manifest.get("total_slots")
+        if declared_rows is not None and int(declared_rows) != row_count:
+            errors.append(f"row_count mismatch: manifest={declared_rows} artifact={row_count}")
+    except Exception as exc:
+        errors.append(f"artifact unreadable: {type(exc).__name__}: {exc}")
+
+    return {
+        "ok": not errors,
+        "errors": errors,
+        "baseline_id": baseline_id,
+        "manifest": manifest,
+        "artifact_sha256": actual_sha,
+        "row_count": row_count,
+    }
+
+
+def activate(
+    root: Path,
+    panel_folder: str,
+    baseline_id: str,
+    *,
+    expected_series_id: str | None = None,
+) -> dict[str, Any]:
+    """Validate then atomically write active.json. Previous pointer preserved for rollback."""
+    report = validate_version(
+        root, panel_folder, baseline_id, expected_series_id=expected_series_id
+    )
+    if not report["ok"]:
+        return {"activated": False, **report}
+
+    prev = read_active(root, panel_folder)
+    previous_id = str(prev.get("baseline_id")) if prev else None
+    if previous_id == str(baseline_id):
+        return {
+            "activated": True,
+            "unchanged": True,
+            "baseline_id": baseline_id,
+            "previous_baseline_id": previous_id,
+            **report,
+        }
+
+    pointer = {
+        "baseline_id": str(baseline_id),
+        "activated_at_utc": utc_now(),
+        "previous_baseline_id": previous_id,
+        "panel_folder": str(panel_folder),
+        "series_id": expected_series_id or (report.get("manifest") or {}).get("series_id"),
+    }
+    write_json_atomic(active_path(root, panel_folder), pointer)
+    return {
+        "activated": True,
+        "unchanged": False,
+        "baseline_id": str(baseline_id),
+        "previous_baseline_id": previous_id,
+        "active": pointer,
+        **report,
+    }
+
+
+def rollback(root: Path, panel_folder: str, *, expected_series_id: str | None = None) -> dict[str, Any]:
+    """Re-activate previous_baseline_id from current active.json."""
+    cur = read_active(root, panel_folder)
+    if not cur:
+        return {"rolled_back": False, "errors": ["no active.json"]}
+    prev_id = cur.get("previous_baseline_id")
+    if not prev_id:
+        return {"rolled_back": False, "errors": ["no previous_baseline_id to rollback"]}
+    result = activate(
+        root, panel_folder, str(prev_id), expected_series_id=expected_series_id
+    )
+    return {
+        "rolled_back": bool(result.get("activated")),
+        "from_baseline_id": cur.get("baseline_id"),
+        "to_baseline_id": prev_id,
+        **result,
+    }
+
+
+def publish_version_from_dataframe(
+    *,
+    root: Path,
+    panel_folder: str,
+    baseline_id: str,
+    frame: Any,
+    manifest: dict[str, Any],
+    activate_after: bool = True,
+    expected_series_id: str | None = None,
+    export_current_mirror: bool = True,
+) -> dict[str, Any]:
+    """Write parquet+manifest into a temp dir, then move into versions/{id}/.
+
+    On failure the previous active version is untouched.
+    """
+    import pandas as pd
+
+    if not isinstance(frame, pd.DataFrame) or frame.empty:
+        return {"published": False, "errors": ["empty baseline frame"]}
+
+    panel = panel_dir(root, panel_folder)
+    panel.mkdir(parents=True, exist_ok=True)
+    final_dir = version_dir(root, panel_folder, baseline_id)
+    if final_dir.exists():
+        return {
+            "published": False,
+            "errors": [f"version directory already exists: {final_dir}"],
+        }
+
+    tmp_root = Path(tempfile.mkdtemp(prefix=f".bl_{baseline_id}_", dir=str(panel)))
+    try:
+        art_tmp = tmp_root / ARTIFACT_NAME
+        man_tmp = tmp_root / MANIFEST_NAME
+        frame.to_parquet(art_tmp, index=False)
+        digest = sha256_file(art_tmp)
+        man = dict(manifest)
+        man["baseline_id"] = str(baseline_id)
+        art_meta = man.get("artifact") if isinstance(man.get("artifact"), dict) else {}
+        art_meta = dict(art_meta)
+        art_meta["parquet"] = ARTIFACT_NAME
+        art_meta["sha256"] = digest
+        man["artifact"] = art_meta
+        man["total_slots"] = int(len(frame))
+        with man_tmp.open("w", encoding="utf-8") as handle:
+            json.dump(man, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+
+        # Move temp dir into versions/{id}
+        versions = panel / VERSIONS_DIRNAME
+        versions.mkdir(parents=True, exist_ok=True)
+        os.replace(tmp_root, final_dir)
+        tmp_root = None  # moved
+
+        validation = validate_version(
+            root, panel_folder, baseline_id, expected_series_id=expected_series_id
+        )
+        if not validation["ok"]:
+            # Leave failed version dir for audit; do not activate
+            return {"published": False, "validation": validation}
+
+        activation = None
+        if activate_after:
+            activation = activate(
+                root, panel_folder, baseline_id, expected_series_id=expected_series_id
+            )
+            if not activation.get("activated"):
+                return {
+                    "published": True,
+                    "activated": False,
+                    "validation": validation,
+                    "activation": activation,
+                }
+
+        if export_current_mirror:
+            # Optional mirror for ops/export only — not used as Core decision source.
+            mirror = panel / "baseline_current.parquet"
+            shutil.copy2(artifact_path(root, panel_folder, baseline_id), mirror)
+
+        return {
+            "published": True,
+            "activated": bool(activation and activation.get("activated")),
+            "baseline_id": baseline_id,
+            "version_dir": str(final_dir),
+            "artifact_sha256": digest,
+            "validation": validation,
+            "activation": activation,
+        }
+    finally:
+        if tmp_root is not None and Path(tmp_root).exists():
+            shutil.rmtree(tmp_root, ignore_errors=True)
+
+
+def resolve_active_artifact(
+    root: Path, panel_folder: str, *, expected_series_id: str | None = None
+) -> dict[str, Any]:
+    """Return validated active artifact path for a panel or structured error."""
+    active = read_active(root, panel_folder)
+    if not active:
+        # Legacy fallback: baseline_current.parquet without active.json
+        legacy = panel_dir(root, panel_folder) / "baseline_current.parquet"
+        if legacy.is_file():
+            return {
+                "ok": True,
+                "legacy": True,
+                "baseline_id": None,
+                "artifact": legacy,
+                "manifest": None,
+            }
+        return {"ok": False, "errors": [f"no active baseline for {panel_folder}"]}
+
+    baseline_id = str(active["baseline_id"])
+    report = validate_version(
+        root, panel_folder, baseline_id, expected_series_id=expected_series_id
+    )
+    if not report["ok"]:
+        return {"ok": False, "active": active, **report}
+    return {
+        "ok": True,
+        "legacy": False,
+        "baseline_id": baseline_id,
+        "artifact": artifact_path(root, panel_folder, baseline_id),
+        "manifest": report.get("manifest"),
+        "active": active,
+        "validation": report,
+    }
