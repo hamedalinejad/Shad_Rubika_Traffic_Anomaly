@@ -26,13 +26,11 @@ from core.config import (
 from core.logging_util import get_logger
 from core.system_status import SeriesHealthTracker
 
-from core.pipeline import BaselineDecisionError, BaselinePersistenceError, process_point
+from core.pipeline import process_point
 from core.features import grid_timestamp_error
 from core.stores import AlertStore, EvaluationStore
 
 log = get_logger("core.worker")
-
-ROOT = Path(__file__).resolve().parent.parent
 
 
 
