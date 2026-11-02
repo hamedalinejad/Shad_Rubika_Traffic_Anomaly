@@ -927,8 +927,8 @@ class CoreWorker:
             )
             log.warning("aggregate alert counts unavailable; using bounded fallback: %s", exc)
         stats["cycle_seconds"] = round(max(0.0, time.monotonic() - cycle_started), 6)
-        # Back-compat key used by older CLI printers
-        stats["anomalies"] = int(stats.get("baseline_anomalies") or 0) + int(stats.get("ops_actions") or 0)
+        # Compatibility summary now reflects canonical Rule matches only.
+        stats["anomalies"] = int(stats.get("rule_matches") or 0)
         try:
             from core.reports import write_core_cycle_report
             stats["report_path"] = str(write_core_cycle_report(self.cfg, self.alerts, stats) or "")
