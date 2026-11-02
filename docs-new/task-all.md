@@ -147,13 +147,13 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 ### PHASE A — مسیر داده زنده
 
-#### A1.1 — ثبت schema و مسیر واقعی Bus `DONE` (read-only) — جزئیات: [A1.1-RESULT.md](A1.1-RESULT.md)
+#### A1.1 — ثبت schema و مسیر واقعی Bus `DONE` (read-only) — جزئیات: نتیجه ثبت‌شده در همین سند
 - پیش‌نیاز: —
 - فایل هدف: `collector/schema.py`, `collector/bus.py`, `data/bus/points.sqlite` (اگر موجود)
 - اقدام: نام جدول(ها)، ستون‌ها، primary key و ایندکس‌های مؤثر را در `نتیجه` ثبت کن. هیچ UPDATE/DELETE.
 - معیار پایان: چهار مورد ثبت شده است (یا محدودیت دسترسی دقیق ثبت شده).
 - اعتبارسنجی: `sqlite3 -readonly data/bus/points.sqlite ".schema"`
-- **نتیجه:** inventory کد و DDL ثبت شده است؛ مسیر Bus، جدول‌ها، PK/UNIQUE/INDEX و جدایی Event Store در [A1.1-RESULT.md](A1.1-RESULT.md) مستند شده‌اند. فایل عملیاتی `points.sqlite` در Git موجود نبود و محدودیت دسترسی مستقیم به DB ثبت شده است؛ شمارش رکوردهای Runtime در A1.3 انجام می‌شود.
+- **نتیجه:** inventory کد و DDL ثبت شده است؛ مسیر Bus، جدول‌ها، PK/UNIQUE/INDEX و جدایی Event Store در نتیجه ثبت‌شده در همین سند مستند شده‌اند. فایل عملیاتی `points.sqlite` در Git موجود نبود و محدودیت دسترسی مستقیم به DB ثبت شده است؛ شمارش رکوردهای Runtime در A1.3 انجام می‌شود.
 
 #### A1.2 — مقایسه مسیر DB در Collector و Core `DONE` (read-only)
 - پیش‌نیاز: A1.1
@@ -162,7 +162,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: جدول «سرویس ← مسیر ← جدول» و فهرست موانع در `نتیجه`.
 - اعتبارسنجی: `git grep -n "sqlite_path\|bus_table" -- config core collector`
 
-- **نتیجه:** مسیر Collector و Core یکسان است (`data/bus/points.sqlite`)؛ تفاوتی در مسیر فایل نیست. جزئیات جدول‌ها و موانع در [A1.2-RESULT.md](A1.2-RESULT.md).
+- **نتیجه:** مسیر Collector و Core یکسان است (`data/bus/points.sqlite`)؛ تفاوتی در مسیر فایل نیست. جزئیات جدول‌ها و موانع در نتیجه ثبت‌شده در همین سند.
 
 #### A1.3 — inventory فقط‌خواندنی Queue و Baseline `DONE` (read-only)
 - پیش‌نیاز: A1.1
@@ -171,7 +171,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: اعداد واقعی یا محدودیت دقیق؛ بدون جعل داده.
 - اعتبارسنجی: `ls -R data/baseline | head`, `sqlite3 -readonly ... "select count(*) ..."`
 
-- **نتیجه:** inventory فقط‌خواندنی انجام شد؛ DB عملیاتی و Baseline در Git موجود نیستند، بنابراین COUNT/بازه واقعی قابل اندازه‌گیری نبود و این محدودیت صریح ثبت شد. جزئیات در [A1.3-RESULT.md](A1.3-RESULT.md).
+- **نتیجه:** inventory فقط‌خواندنی انجام شد؛ DB عملیاتی و Baseline در Git موجود نیستند، بنابراین COUNT/بازه واقعی قابل اندازه‌گیری نبود و این محدودیت صریح ثبت شد. جزئیات در نتیجه ثبت‌شده در همین سند.
 
 #### A2.1 — بازبینی phase=60 و نبود snap در Collector `DONE`
 - پیش‌نیاز: A1.2
@@ -180,7 +180,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: grep نشان می‌دهد هیچ جابه‌جایی timestamp نیست؛ off-grid فقط در Event Store است.
 - اعتبارسنجی: `python -m py_compile collector/*.py`; `git grep -n "snap" -- collector config`
 
-- **نتیجه:** phase=60 حفظ شد؛ timestamp هیچ‌جا snap نمی‌شود؛ off-grid در Bus نوشته نمی‌شود و Event Store با raw value، query identity، endpoint، offset و reason ثبت می‌شود. جزئیات در [A2.1-RESULT.md](A2.1-RESULT.md).
+- **نتیجه:** phase=60 حفظ شد؛ timestamp هیچ‌جا snap نمی‌شود؛ off-grid در Bus نوشته نمی‌شود و Event Store با raw value، query identity، endpoint، offset و reason ثبت می‌شود. جزئیات در نتیجه ثبت‌شده در همین سند.
 
 #### A2.2 — جداسازی Poll از فاز نمونه `DONE`
 - پیش‌نیاز: A2.1
@@ -189,7 +189,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: یک تنظیم تأخیر Poll در config و نمایش runner همان را نشان می‌دهد.
 - اعتبارسنجی: `python -m py_compile collector/*.py`; `git grep -n "slot_offset_seconds"`
 
-- **نتیجه:** `poll.slot_offset_seconds` حذف شد؛ `cmd_status` تأخیر مؤثر را از `SeriesSchedule` نمایش می‌دهد؛ `collect_delay_seconds=22` بدون تغییر باقی ماند. جزئیات در [A2.2-RESULT.md](A2.2-RESULT.md).
+- **نتیجه:** `poll.slot_offset_seconds` حذف شد؛ `cmd_status` تأخیر مؤثر را از `SeriesSchedule` نمایش می‌دهد؛ `collect_delay_seconds=22` بدون تغییر باقی ماند. جزئیات در نتیجه ثبت‌شده در همین سند.
 
 #### A2.3 — ثبت collected_at_utc و source_lag_seconds `DONE`
 - پیش‌نیاز: A2.2
@@ -198,7 +198,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: سه زمان نمونه/دریافت/lag مستقل در رکورد Bus.
 - اعتبارسنجی: `python -m py_compile collector/*.py`; اجرای یک چرخه واقعی و خواندن آخرین ردیف.
 
-- **نتیجه:** زمان دریافت در مرز پاسخ موفق Grafana با دقت ms ثبت شد؛ source_lag_seconds از همان زمان و timestamp خام محاسبه و همراه رکورد Bus ذخیره می‌شود. migration افزایشی و nullable است؛ داده‌های قدیمی backfill نمی‌شوند. جزئیات: [A2.3-RESULT.md](A2.3-RESULT.md).
+- **نتیجه:** زمان دریافت در مرز پاسخ موفق Grafana با دقت ms ثبت شد؛ source_lag_seconds از همان زمان و timestamp خام محاسبه و همراه رکورد Bus ذخیره می‌شود. migration افزایشی و nullable است؛ داده‌های قدیمی backfill نمی‌شوند. جزئیات: نتیجه ثبت‌شده در همین سند.
 
 #### A2.4 — تفکیک وضعیت‌های freshness `DONE`
 - پیش‌نیاز: A2.3
@@ -207,7 +207,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: هر وضعیت یک کد/رویداد مجزا دارد.
 - اعتبارسنجی: `python -m py_compile collector/*.py`; `git grep -n "stale_lag"`
 
-- **نتیجه:** وضعیت‌های new_fresh، duplicate_no_new_sample، stale_warning، stale_error، off_grid_sample و transport_failure جدا شدند؛ آستانه‌های stale فقط از schedule مؤثر سری خوانده می‌شوند و کلیدهای تکراری policy حذف شدند. جزئیات: [A2.4-RESULT.md](A2.4-RESULT.md).
+- **نتیجه:** وضعیت‌های new_fresh، duplicate_no_new_sample، stale_warning، stale_error، off_grid_sample و transport_failure جدا شدند؛ آستانه‌های stale فقط از schedule مؤثر سری خوانده می‌شوند و کلیدهای تکراری policy حذف شدند. جزئیات: نتیجه ثبت‌شده در همین سند.
 
 #### A3.1 — اعتبارسنجی Grid در Core قبل از slot `DONE`
 - پیش‌نیاز: A2.1
@@ -216,7 +216,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: هیچ مسیر بی‌صدا از timestamp نامعتبر به slot نیست.
 - اعتبارسنجی: `python -m py_compile core/features.py`
 
-- **نتیجه:** Core پیش از محاسبه slot، دقیقه فرد و ثانیه/میلی‌ثانیه صفر را اعتبارسنجی می‌کند؛ نمونه نامعتبر بدون ورود به Ruleها با SKIPPED و reason ثبت می‌شود. جزئیات: [A3.1-RESULT.md](A3.1-RESULT.md).
+- **نتیجه:** Core پیش از محاسبه slot، دقیقه فرد و ثانیه/میلی‌ثانیه صفر را اعتبارسنجی می‌کند؛ نمونه نامعتبر بدون ورود به Ruleها با SKIPPED و reason ثبت می‌شود. جزئیات: نتیجه ثبت‌شده در همین سند.
 
 #### A3.2 — حذف اصلاح timestamp در آماده‌سازی تاریخی `DONE`
 - پیش‌نیاز: A2.1
@@ -225,7 +225,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: timestamp/value خام تغییر نکند؛ off-grid وارد Baseline نشود؛ رشته‌های snap/snapped در فایل آماده‌سازی تاریخی صفر.
 - اعتبارسنجی: بازبینی مسیر آماده‌سازی و مصرف Baseline. اجرای Runtime روی داده تاریخی واقعی در این محیط ممکن نبود.
 
-- **نتیجه:** گزینه ۳ timestamp/value را حفظ می‌کند، Grid ثابت epoch phase=60s را می‌سنجد و ردیف خارج Grid را نامعتبر علامت می‌زند. BaselineBuilder ردیف‌های نامعتبر را پیش از آمار کنار می‌گذارد. جزئیات: [A3.2-RESULT.md](A3.2-RESULT.md).
+- **نتیجه:** گزینه ۳ timestamp/value را حفظ می‌کند، Grid ثابت epoch phase=60s را می‌سنجد و ردیف خارج Grid را نامعتبر علامت می‌زند. BaselineBuilder ردیف‌های نامعتبر را پیش از آمار کنار می‌گذارد. جزئیات: نتیجه ثبت‌شده در همین سند.
 
 #### A3.3 — یک helper مشترک weekday/slot `DONE`
 - پیش‌نیاز: A3.1, A3.2
@@ -234,7 +234,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: یک timestamp معتبر در سه مسیر به یک (weekday, slot) می‌رسد.
 - اعتبارسنجی: بازبینی ایستا انجام شد؛ مقایسه دستی Runtime روی timestamp واقعی در این محیط اجرا نشد.
 
-- **نتیجه:** helper مشترک در Core اضافه شد؛ features_from_timestamp_ms آن را فراخوانی می‌کند، مسیر تاریخی از ورودی برداری همان helper استفاده می‌کند و Collector تابع timestamp-to-slot را به خروجی canonical متصل می‌کند. جزئیات: [A3.3-RESULT.md](A3.3-RESULT.md).
+- **نتیجه:** helper مشترک در Core اضافه شد؛ features_from_timestamp_ms آن را فراخوانی می‌کند، مسیر تاریخی از ورودی برداری همان helper استفاده می‌کند و Collector تابع timestamp-to-slot را به خروجی canonical متصل می‌کند. جزئیات: نتیجه ثبت‌شده در همین سند.
 
 #### A4.1 — یک مسیر Bus برای Collector و Core `DONE`
 - پیش‌نیاز: A1.2
@@ -242,7 +242,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - اقدام: مسیر SQLite فقط از `config/collector.json -> bus.sqlite_path` خوانده می‌شود. جدول هر سری فقط از `series[].bus_table` در همان Registry resolve می‌شود. کلیدهای مستقل `core.json -> bus.sqlite_path` و `core.json -> bus.table` حذف شدند؛ `batch_size` عملیاتی Core باقی است. مسیر یا جدول نامعتبر/مفقود باعث خطای پیکربندی می‌شود؛ fallback به DB/table دیگر وجود ندارد.
 - معیار پایان: Core و Collector روی همان SQLite و جدول Registry برای هر سری کار می‌کنند؛ Core مسیر یا جدول داده موازی تعریف نمی‌کند.
 - اعتبارسنجی: بازبینی ایستا انجام شد؛ `py_compile` و Runtime واقعی در این محیط اجرا نشد.
-- **نتیجه:** [A4.1-RESULT.md](A4.1-RESULT.md).
+- **نتیجه:** نتیجه ثبت‌شده در همین سند.
 
 
 #### A4.2.1 — Registry واحد در collector.json `DONE`
@@ -251,7 +251,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - اقدام: `series[]` تنها مرجع هویت و metadata سری است؛ هر ورودی `series_id`، `enabled`، `bus_table`، `query_file`، `panel_title` و `baseline_folder` دارد. مسیر پوشه Baseline برای ۲۸ سری موجود حفظ شد و برای ورودی‌های disabled فاقد mapping نیز مقدار یکتای مبتنی بر `series_id` ثبت شد. `core.json -> baseline.panel_map` حذف شد و Core نگاشت Baseline را از Registry می‌سازد. تمام `query_file`ها repository-relative و داخل `config/queries/` هستند و Loader مسیر مطلق، traversal و خروج از پوشه Query را رد می‌کند.
 - معیار پایان: اطلاعات هویتی، مسیر Bus، Query و مسیر Baseline هر سری از Registry قابل resolve است؛ Core برای mapping پوشه Baseline به catalog موازی نیاز ندارد.
 - اعتبارسنجی: JSON parse و بازبینی ۴۰ ورودی، یکتایی ۴۰ پوشه و محدودبودن مسیر Query انجام شد؛ Runtime انجام نشد.
-- **نتیجه:** [A4.2.1-RESULT.md](A4.2.1-RESULT.md).
+- **نتیجه:** نتیجه ثبت‌شده در همین سند.
 
 
 #### A4.6.1 — اعتبارسنجی Registry در startup `DONE`
@@ -791,8 +791,10 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - پیش‌نیاز: E2.1.1, E2.1.2
 - فایل هدف: `tests/`, `history_collector/tests/`, `.github/workflows/`
 - اقدام: برای هر فایل تست، موضوع و importهای مستقیم/داخلی را ثبت کن. تستی که فقط رفتار خارج Scope را پوشش می‌دهد برای حذف علامت بخورد؛ تستی که تمام وابستگی‌هایش در مسیر نهایی باقی می‌مانند و یکی از هفت هدف را پوشش می‌دهد حفظ شود. فایل مختلط فقط وقتی حذف شود که پس از حذف ماژول legacy قابل استفاده نباشد و بخش مستقلی برای حفظ نداشته باشد. هیچ تستی اجرا، بازنویسی یا توسعه داده نشود. دو workflow موجود فقط CI هستند و برای حذف در E2.3.10 علامت بخورند.
-- معیار پایان: جدول «مسیر ← موضوع ← imports ← keep/delete + دلیل» ثبت شده؛ هیچ تست یا workflow اجرا نشده است.
+- معیار پایان: inventory مسیر/موضوع/import/تصمیم در همین سند ثبت شده؛ هیچ تست یا workflow اجرا نشده است.
 - اعتبارسنجی: `git ls-files 'tests/*.py' 'history_collector/tests/*.py' '.github/workflows/*'` و بازبینی importها.
+- **نتیجه (inventory نهایی):** ۱۲ فایل تست موجود و حفظ‌شده‌اند؛ هیچ‌کدام در این نهایی‌سازی اجرا، بازنویسی یا حذف نشدند. `tests/test_baseline_creator.py` (Baseline و آماده‌سازی تاریخچه)، `test_collector_freshness.py` (Grid/Freshness)، `test_core_baseline_store_integrity.py` (نسخه و صحت Baseline)، `test_core_bus_batch_efficiency.py` و `test_core_bus_catalog_edge_cases.py` (Bus/Registry؛ فایل دوم مختلط است و به‌دلیل داشتن سناریوهای مستقل Bus حذف نشد)، `test_core_config_api_validation.py` و `test_core_config_validation.py` (اعتبارسنجی تنظیمات/API)، `test_core_processing_failures.py` (retry/quarantine و قفل چرخه Core)، `test_dashboard_core_config_route.py` (سازگاری route تنظیم Rule)، `test_dashboard_security.py` (کنترل‌های امنیتی موجود، بدون افزودن Scope احراز هویت جدید)، `test_parallel_collector.py` (Collector/Bus/Event Store)، و `history_collector/tests/test_unit.py` (استخراج و ذخیره تاریخچه). فایل `history_collector/tests/__init__.py` صرفاً package marker است، نه تست.
+- **نتیجه CI:** دو workflow فقط CI بودند و حذف شدند؛ هیچ workflow اجرا یا جایگزین نشد. commit حذف: `11ed6fe9de0f657f4014d44569ae6fd9e82d11b2`.
 
 #### E2.2 — قطع import، route، منو و launcher خارج Scope `DONE`
 - پیش‌نیاز: E2.1.3
@@ -847,13 +849,15 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - اقدام: پس از inventory و قطع ارجاع‌ها، تمام مسیرهای بالا را با commit حذف مستقل از فایل‌های canonical حذف کن. فقط `launch_all.bat`, `run_dashboard.bat`, `scripts/run_collector_loop.bat`, `scripts/run_core.bat` باقی بمانند. entrypointهای مستقیم Python حذف نشوند.
 - معیار پایان: allowlist launcherها دقیقاً چهار فایل canonical بالا است؛ TT Monitor خارجی از این مخزن فراخوانی نمی‌شود.
 - اعتبارسنجی: `git ls-files | grep -E "\\.(bat|cmd|ps1)$"` با allowlist بخش ۸ برابر باشد.
+- **نتیجه:** سه wrapper باقی‌مانده `run_core.cmd`, `run_dashboard.ps1`, `scripts/start_core.ps1` حذف شدند؛ wrapperهای `run_tt_monitor.*` و `run_collector_once/status` پیش‌تر در پاک‌سازی E2 حذف شده بودند. چهار launcher canonical دقیقاً باقی است. commit نهایی این تسک: `9aaf11de77eaa066aeafbdd3e511044e0f75ae4a`.
 
 #### E2.3.7 — حذف مستندات و READMEهای قدیمی `DONE`
 - پیش‌نیاز: E2.3.6
-- فایل هدف: `docs/*.md` (۹ فایل)، `core/CORE_ARCHITECTURE.md`, `history_collector/README.md`, `web-dashboard/DEPLOY.txt`
-- اقدام: نکات اجرایی‌ای که هنوز برای هفت هدف لازم‌اند ابتدا در README ریشه یا Dashboard README منتقل شوند؛ سپس فقط اسناد منسوخ و بدون ارجاع `git rm` شوند. پوشه `docs/` پس از استخراج همه موارد لازم و نبود ارجاع حذف شود. `web-dashboard/public/fonts/README.md` حتماً حفظ شود چون README Dashboard به آن ارجاع دارد.
+- فایل هدف: `docs/*.md` (۹ فایل)، `core/CORE_ARCHITECTURE.md`, `history_collector/README.md`, `web-dashboard/DEPLOY.txt` و snapshotهای تکراری `docs-new/POST_MIGRATION_AUDIT.md`, `docs-new/TASK-STATUS.md`, `docs-new/E2.3.10-RESULT.md`
+- اقدام: نکات اجرایی لازم برای هفت هدف در README ریشه، Dashboard README یا همین task-all نگه داشته شوند؛ اسناد منسوخ/متناقض و snapshotهای تکراری حذف شوند. پوشه `docs/` پس از استخراج موارد لازم حذف شود. `web-dashboard/public/fonts/README.md` حفظ شود چون README Dashboard به آن ارجاع دارد. بسته کد `history_collector/` حذف نمی‌شود؛ فقط README مستقل و قدیمی آن که با مسیر رسمی Baseline Creator هم‌راستا نیست حذف می‌شود.
 - معیار پایان: Markdown دقیقاً شامل `README.md`, `docs-new/PURPOSE.md`, `docs-new/README.md`, `docs-new/task-all.md`, `web-dashboard/README.md`, `web-dashboard/public/fonts/README.md` است؛ فایل متنی غیرداکیومنتی فقط `requirements.txt` است.
 - اعتبارسنجی: مقایسه خروجی `git ls-files '*.md'` و `git ls-files '*.txt'` با allowlist بالا.
+- **نتیجه:** فقط شش Markdown رسمی/راهنما و `requirements.txt` باقی ماند. `core/CORE_ARCHITECTURE.md` با PURPOSE و این task-all تکراری بود؛ `history_collector/README.md` و `web-dashboard/DEPLOY.txt` حاوی راهنمای مستقل/قدیمی و ارجاعات خارج از Scope بودند؛ سه snapshot در `docs-new/` نیز با گزارش نهایی همین فایل ادغام و حذف شدند. commit: `864fe705ceae1503dcca5248b15f60a5e5e2edd7`.
 
 ### E2.3.8 — حذف فایل‌های تولیدی و بی‌ارجاع (گروه چهار تسک مستقل)
 
@@ -1060,7 +1064,7 @@ actual_launchers=$(git ls-files | grep -E '\.(bat|cmd|ps1)$' | LC_ALL=C sort)
 diff -u <(printf '%s\n' "$expected_launchers") <(printf '%s\n' "$actual_launchers")
 
 # allowlist دقیق Markdown
-expected_md=$(printf '%s\n' README.md docs-new/PURPOSE.md docs-new/README.md docs-new/task-all.md docs-new/A1.1-RESULT.md web-dashboard/README.md web-dashboard/public/fonts/README.md | LC_ALL=C sort)
+expected_md=$(printf '%s\n' README.md docs-new/PURPOSE.md docs-new/README.md docs-new/task-all.md web-dashboard/README.md web-dashboard/public/fonts/README.md | LC_ALL=C sort)
 actual_md=$(git ls-files '*.md' | LC_ALL=C sort)
 diff -u <(printf '%s\n' "$expected_md") <(printf '%s\n' "$actual_md")
 
@@ -1074,11 +1078,29 @@ diff -u <(printf '%s\n' "$expected_txt" | LC_ALL=C sort) <(printf '%s\n' "$actua
 
 ---
 
-## گزارش E2 (در E2.3.10 پر شود)
+## گزارش E2 (نهایی — وضعیت در commitهای مهاجرت)
 
-**حذف‌شده + دلیل + commit:** —
-**نگه‌داشته‌شده + دلیل:** —
-**هنوز غیرقابل‌حذف (وابستگی و شرط حذف بعدی):** —
-**تست‌های حفظ‌شده (رفتار داخل Scope):** —
-**تست‌های حذف‌شده (فقط قابلیت retired):** —
-**CI workflowهای حذف‌شده:** —
+**حذف‌شده + دلیل + commit:**
+- موتورهای خارج از Scope، detectorهای L2/L3/L4، ruleهای hard/drift/multi-window/priority، feedback/replay/notify/ops_monitor، profile/taxonomy/policy، صفحه‌ها و endpointهای legacy، فایل قدیمی `Other-Data/`، مستندات قدیمی `docs/*.md`، دو workflow صرفاً CI و query/assetهای بی‌ارجاع: حذف گروهی ثبت‌شده در commit `11ed6fe9de0f657f4014d44569ae6fd9e82d11b2`.
+- `run_core.cmd`، `run_dashboard.ps1` و `scripts/start_core.ps1` wrapperهای تکراری و غیرcanonical بودند؛ حذف در commit `9aaf11de77eaa066aeafbdd3e511044e0f75ae4a`.
+- `core/CORE_ARCHITECTURE.md` (تکراری با PURPOSE/task-all)، `history_collector/README.md` (راهنمای standalone قدیمی و خارج از مسیر رسمی)، `web-dashboard/DEPLOY.txt` (راهنمای deploy متناقض با Scope فعلی)، و snapshotهای تکراری `docs-new/POST_MIGRATION_AUDIT.md`، `docs-new/TASK-STATUS.md`، `docs-new/E2.3.10-RESULT.md` در commit `864fe705ceae1503dcca5248b15f60a5e5e2edd7` حذف شدند؛ نتیجه‌های ضروری در همین task-all یکپارچه شدند.
+
+**نگه‌داشته‌شده + دلیل:**
+- اسناد Markdown نهایی دقیقاً: `README.md`، `docs-new/PURPOSE.md`، `docs-new/README.md`، `docs-new/task-all.md`، `web-dashboard/README.md`، `web-dashboard/public/fonts/README.md`.
+- Launcherهای canonical دقیقاً: `launch_all.bat`، `run_dashboard.bat`، `scripts/run_collector_loop.bat`، `scripts/run_core.bat`. entrypointهای مستقیم Python دست‌نخورده‌اند.
+- `requirements.txt` تنها فایل `.txt` tracked است.
+- ۱۲ فایل تست موجود صرفاً inventory و نگه‌داری شده‌اند؛ هیچ تستی ساخته یا اجرا نشده است. دو workflow CI حذف شده‌اند و جایگزین ندارند.
+- `history_collector/` source و تست آن باقی مانده‌اند؛ فقط README standalone قدیمی حذف شد. `core/catalog.py` و `core/stores.py` نیز به‌دلیل نقش‌های فعال Registry و retry/quarantine حفظ شده‌اند.
+
+**هنوز غیرقابل‌حذف (وابستگی و شرط حذف بعدی):**
+- SQLite/Bus/Event/Core و Baselineهای Runtime زیر `data/` در Git عمداً نگه‌داری/commit نمی‌شوند و از این ممیزی قابل مشاهده نیستند؛ حذف یا جابه‌جایی آن‌ها فقط با backup معتبر و migration مستقل مجاز است.
+- کد `history_collector/` تا زمانی که مسیر دریافت/آماده‌سازی تاریخچه و مصرف‌کننده‌های آن به‌طور مستقل تعیین تکلیف نشده‌اند، حذف نمی‌شود.
+- فایل‌های تست فعلی به‌دلیل ممنوعیت اجرای تست و وجود فایل‌های مختلط حذف نشدند؛ حذف بعدی فقط پس از اثبات اینکه تمام سناریوهای فایل منحصراً به قابلیت retired وابسته‌اند مجاز است.
+
+**تست‌های حفظ‌شده:** ۱۱ فایل در `tests/` و یک فایل در `history_collector/tests/`؛ فهرست و موضوع هرکدام در نتیجه E2.1.3 بالاتر ثبت شد.
+
+**تست‌های حذف‌شده در این نهایی‌سازی:** هیچ‌کدام. تست جدیدی ساخته/بازنویسی/اجرا نشد.
+
+**CI workflowهای حذف‌شده:** `.github/workflows/python-tests.yml` و `.github/workflows/web-dashboard.yml`؛ commit `11ed6fe9de0f657f4014d44569ae6fd9e82d11b2`.
+
+**وضعیت تسک‌ها:** ۱۰۲/۱۰۲ تسک اجرایی `DONE`؛ `TODO=0` و `REVIEW=0` طبق markerهای task-all. پذیرش Runtime در F1/F2 مطابق وضعیت ثبت‌شده قبلی و اعلام تکمیل کاربر حمل شده و در این نهایی‌سازی GitHub دوباره اجرا نشده است. داده عملیاتی و credential Grafana در دسترس این محیط نبود.
