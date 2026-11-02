@@ -8,7 +8,7 @@ from typing import Any
 
 from core.baseline_store import MIN_BASELINE_READY_SAMPLES, BaselineStore, decision_fields
 from core.features import GridTimestampError, features_from_timestamp_ms
-from core.rules.canonical import evaluate_all_canonical
+from core.rules.canonical import CANONICAL_RULE_IDS, evaluate_all_canonical
 from core.rules.config_rules import resolve_rules_for_series
 from core.stores import AlertStore, DetectionStore, EvaluationStore
 
@@ -213,13 +213,18 @@ def process_point(
             state["last_timestamp_ms"] = int(ts)
             state["latest_accepted_timestamp_ms"] = int(ts)
     except Exception as exc:
-        canonical_results = [{
-            "rule_id": "_engine",
-            "status": "ERROR",
-            "reason": f"{type(exc).__name__}: {exc}",
-            "detail": {},
-            "rule_version": 0,
-        }]
+        # An engine failure is an ERROR decision, never a false NO_MATCH.
+        error_reason = f"evaluation_engine_error:{type(exc).__name__}:{exc}"
+        canonical_results = [
+            {
+                "rule_id": rule_id,
+                "status": "ERROR",
+                "reason": error_reason,
+                "detail": {"error_type": type(exc).__name__},
+                "rule_version": 1,
+            }
+            for rule_id in CANONICAL_RULE_IDS
+        ]
 
 
     if evaluations is not None and canonical_results:
@@ -267,12 +272,17 @@ def process_point(
         r for r in (canonical_results or [])
         if isinstance(r, dict) and str(r.get("status")) == "MATCH"
     ]
-    if match_rules:
+    error_rules = [
+        r for r in (canonical_results or [])
+        if isinstance(r, dict) and str(r.get("status")) == "ERROR"
+    ]
+    if error_rules:
+        label = "ERROR"
+    elif match_rules:
         label = "MATCH"
-        severity = "none"  # C3.2: no alert lifecycle severity ladder
     else:
         label = "NO_MATCH"
-        severity = "none"
+    severity = "none"  # The product has no Alert severity lifecycle.
 
     # Persist a lightweight detection row for audit (not alert open/close).
     detection_record = {
