@@ -30,7 +30,7 @@ run_dashboard.bat
 ```bat
 python run_collector.py loop
 python run_core.py loop
-python run_dashboard.py --host 0.0.0.0 --port 8765
+python run_dashboard.py --host 127.0.0.1 --port 8765
 ```
 
 ساخت frontend:
@@ -41,6 +41,17 @@ npm ci
 npm run build
 cd ..
 ```
+
+دسترسی شبکه‌ای به Dashboard عمداً fail-closed است. برای اتصال از بیرون، فقط پشت HTTPS reverse proxy و با تنظیم هر دو مقدار زیر اجرا کنید:
+
+```bat
+set DASHBOARD_HOST=0.0.0.0
+set DASHBOARD_API_TOKEN=<random-secret-at-least-32-characters>
+set DASHBOARD_ALLOWED_ORIGINS=https://dashboard.example.com
+python run_dashboard.py --host 0.0.0.0 --port 8765
+```
+
+برای تست روی همان سرور، مقدار پیش‌فرض `127.0.0.1` مناسب است. مقدار Token را در Git یا فایل عمومی قرار ندهید.
 
 ساخت تاریخچه و Baseline ابزار درخواستی است، نه سرویس دائمی:
 
