@@ -841,30 +841,19 @@ def main(argv: list[str] | None = None) -> None:
         "alerts": cmd_alerts,
         "history": cmd_history,
         "failures": lambda: cmd_failures(argv[1:]),
-        "profiles": cmd_profiles,
-        "profile": cmd_profiles,
-        "series-profiles": cmd_profiles,
-        "feedback": lambda: cmd_feedback(argv[1:]),
-        "replay": lambda: cmd_replay(argv[1:]),
         "health": cmd_health,
-        "snapshot": lambda: cmd_snapshot(argv[1:]),
-        "regress": lambda: cmd_regress(argv[1:]),
-        "apply-profiles": lambda: cmd_apply_profiles(argv[1:]),
-        "apply_profiles": lambda: cmd_apply_profiles(argv[1:]),
-        "tune-feedback": lambda: cmd_tune_feedback(argv[1:]),
-        "tune_feedback": lambda: cmd_tune_feedback(argv[1:]),
-        "feedback-tune": lambda: cmd_tune_feedback(argv[1:]),
-        "webhook-test": cmd_webhook_test,
-        "webhook_test": cmd_webhook_test,
-        "maintenance": lambda: cmd_maintenance(argv[1:]),
     }
+    retired = {
+        "feedback", "replay", "snapshot", "regress", "profiles", "profile",
+        "series-profiles", "apply-profiles", "apply_profiles", "tune-feedback",
+        "tune_feedback", "feedback-tune", "webhook-test", "webhook_test", "maintenance",
+    }
+    if cmd in retired:
+        print(f"Command '{cmd}' was removed from product scope (E2.2). Use status|once|loop|health.")
+        raise SystemExit(2)
     action = actions.get(cmd)
     if action is None:
-        print(
-            "Usage: python run_core.py "
-            "[status|once|loop|alerts|history|failures|profiles|feedback|replay|health|"
-            "snapshot|regress|apply-profiles|tune-feedback]"
-        )
+        print("Usage: run_core.py [status|once|loop|alerts|history|failures|health]")
         raise SystemExit(2)
     action()
 

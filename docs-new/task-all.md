@@ -787,42 +787,42 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: برای هر فایل/کلید دلیل دقیق «مصرف‌کننده»، «داده یکتا»، «قابل‌بازتولید/بی‌ارجاع» و تصمیم keep/delete ثبت شده؛ هنوز چیزی حذف نشده است.
 - اعتبارسنجی: `git ls-files`، `git grep` و تطبیق query_fileهای Registry.
 
-#### E2.1.3 — inventory تست‌های موجود و CI (read-only) `TODO`
+#### E2.1.3 — inventory تست‌های موجود و CI (read-only) `DONE`
 - پیش‌نیاز: E2.1.1, E2.1.2
 - فایل هدف: `tests/`, `history_collector/tests/`, `.github/workflows/`
 - اقدام: برای هر فایل تست، موضوع و importهای مستقیم/داخلی را ثبت کن. تستی که فقط رفتار خارج Scope را پوشش می‌دهد برای حذف علامت بخورد؛ تستی که تمام وابستگی‌هایش در مسیر نهایی باقی می‌مانند و یکی از هفت هدف را پوشش می‌دهد حفظ شود. فایل مختلط فقط وقتی حذف شود که پس از حذف ماژول legacy قابل استفاده نباشد و بخش مستقلی برای حفظ نداشته باشد. هیچ تستی اجرا، بازنویسی یا توسعه داده نشود. دو workflow موجود فقط CI هستند و برای حذف در E2.3.10 علامت بخورند.
 - معیار پایان: جدول «مسیر ← موضوع ← imports ← keep/delete + دلیل» ثبت شده؛ هیچ تست یا workflow اجرا نشده است.
 - اعتبارسنجی: `git ls-files 'tests/*.py' 'history_collector/tests/*.py' '.github/workflows/*'` و بازبینی importها.
 
-#### E2.2 — قطع import، route، منو و launcher خارج Scope `TODO`
+#### E2.2 — قطع import، route، منو و launcher خارج Scope `DONE`
 - پیش‌نیاز: E2.1.3
 - فایل هدف: `main.py`, `core/runner.py`, `core/__main__.py`, `core/main.py`
 - اقدام: منوی `main.py`: **Fix Time Anomalies** از مسیر تولید خارج؛ **Fill Gaps** فقط آماده‌سازی نمایشی بدون ورود interpolated به Baseline؛ **Quick Test** و **Lab smooth** حذف. importهای اجباری ماژول‌های E2.1.1 قطع شود. فایل‌ها هنوز می‌مانند.
 - معیار پایان: سه سرویس و `main.py` بدون load ماژول‌های علامت‌خورده بالا می‌آیند.
 - اعتبارسنجی: `python -X importtime run_core.py 2>&1 | grep -E "feedback|shadow|replay|regression|notify|maintenance"` خالی؛ `python -m py_compile main.py core/*.py`
 
-#### E2.3.1 — حذف موتورهای Core `TODO`
+#### E2.3.1 — حذف موتورهای Core `DONE`
 - پیش‌نیاز: E2.2
 - فایل هدف: `core/detectors/{l2_robust_z,l3_quantile,l4_iqr}.py`, `core/rules/*`, `core/profiles/*`, `core/taxonomy.py`, `core/policy.py`, `core/processors/*` (فقط موارد بی‌caller طبق E2.1.1)
 - اقدام: `git rm` + commit مستقل؛ `l1_pct.py/base.py/registry.py` فقط اگر Rule نهایی مصرف نمی‌کند.
 - معیار پایان: import و startup سه سرویس سالم.
 - اعتبارسنجی: `python -m py_compile` همه `.py` باقی‌مانده؛ اجرای `run_core.py`.
 
-#### E2.3.2 — حذف feedback/replay/notify و ops_monitor `TODO`
+#### E2.3.2 — حذف feedback/replay/notify و ops_monitor `DONE`
 - پیش‌نیاز: E2.3.1
 - فایل هدف: `core/{feedback,feedback_tune,notify,maintenance,regression,replay,shadow,reports,ops_monitor}.py` (طبق E2.1.1)
 - اقدام: `git rm` + commit مستقل. `core/pipeline.py` اگر فقط مسیر قدیمی بود.
 - معیار پایان: همان.
 - اعتبارسنجی: همان.
 
-#### E2.3.3 — حذف Detection قدیمی `src/` `TODO`
+#### E2.3.3 — حذف Detection قدیمی `src/` `DONE`
 - پیش‌نیاز: E2.3.2
 - فایل هدف: `src/detect.py`, `config/detection.json`, `src/baseline_smooth.py`, و `src/{cli_ui,colors,panel_context}.py` فقط اگر بی‌caller
 - اقدام: `git rm` + commit؛ `src/config.py` را از خواندن `detection.json` پاک کن.
 - معیار پایان: `main.py` بالا می‌آید.
 - اعتبارسنجی: `python -m py_compile main.py src/*.py`
 
-#### E2.3.4 — حذف کلیدهای خارج Scope از config `TODO`
+#### E2.3.4 — حذف کلیدهای خارج Scope از config `DONE`
 - پیش‌نیاز: E2.3.3
 - فایل هدف: `config/core.json`, `config/baseline.json`, `config/baseline_creator.json`
 - اقدام:
@@ -834,21 +834,21 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: هیچ کلید retired یا بلااستفاده در config فعال نیست؛ `system_status` تنها محل تنظیم missing-data health باقی‌مانده است؛ تنظیمات 60/120 روز و min_samples=7 حفظ شده‌اند.
 - اعتبارسنجی: `python -m py_compile core/*.py main.py src/*.py` و `git grep -nE '"(ops_monitor|baseline_detect|hard_rules|drift|multi_window|feedback|replay|shadow_mode|notify|maintenance|alert_taxonomy|max_fill_missing_points|sqlite_path|table)"' -- config/core.json`.
 
-#### E2.3.5 — حذف legacy Dashboard و دارایی‌های template `TODO`
+#### E2.3.5 — حذف legacy Dashboard و دارایی‌های template `DONE`
 - پیش‌نیاز: D6.2, E2.3.4
 - فایل هدف: `web-dashboard/src/assets/{hero.png,react.svg,vite.svg}` (اگر بی‌مصرف)، `web-dashboard/copy-server.cjs`/`DEPLOY.txt` (طبق مصرف)، کامپوننت/hook/CSS بی‌استفاده
 - اقدام: `git rm` فقط موارد بی‌ارجاع؛ `web-dashboard/dist` در Git نیست و باقی بماند.
 - معیار پایان: `npm run build` موفق.
 - اعتبارسنجی: `cd web-dashboard && npm run build`
 
-#### E2.3.6 — حذف launcherهای غیرcanonical و TT Monitor `TODO`
+#### E2.3.6 — حذف launcherهای غیرcanonical و TT Monitor `DONE`
 - پیش‌نیاز: E1.3, E2.3.5
 - فایل هدف: `run_core.cmd`, `scripts/start_core.ps1`, `run_dashboard.ps1`, `scripts/run_collector_once.bat`, `scripts/run_collector_status.bat`, `run_tt_monitor.bat`, `run_tt_monitor.ps1`
 - اقدام: پس از inventory و قطع ارجاع‌ها، تمام مسیرهای بالا را با commit حذف مستقل از فایل‌های canonical حذف کن. فقط `launch_all.bat`, `run_dashboard.bat`, `scripts/run_collector_loop.bat`, `scripts/run_core.bat` باقی بمانند. entrypointهای مستقیم Python حذف نشوند.
 - معیار پایان: allowlist launcherها دقیقاً چهار فایل canonical بالا است؛ TT Monitor خارجی از این مخزن فراخوانی نمی‌شود.
 - اعتبارسنجی: `git ls-files | grep -E "\\.(bat|cmd|ps1)$"` با allowlist بخش ۸ برابر باشد.
 
-#### E2.3.7 — حذف مستندات و READMEهای قدیمی `TODO`
+#### E2.3.7 — حذف مستندات و READMEهای قدیمی `DONE`
 - پیش‌نیاز: E2.3.6
 - فایل هدف: `docs/*.md` (۹ فایل)، `core/CORE_ARCHITECTURE.md`, `history_collector/README.md`, `web-dashboard/DEPLOY.txt`
 - اقدام: نکات اجرایی‌ای که هنوز برای هفت هدف لازم‌اند ابتدا در README ریشه یا Dashboard README منتقل شوند؛ سپس فقط اسناد منسوخ و بدون ارجاع `git rm` شوند. پوشه `docs/` پس از استخراج همه موارد لازم و نبود ارجاع حذف شود. `web-dashboard/public/fonts/README.md` حتماً حفظ شود چون README Dashboard به آن ارجاع دارد.
@@ -857,56 +857,56 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 ### E2.3.8 — حذف فایل‌های تولیدی و بی‌ارجاع (گروه چهار تسک مستقل)
 
-#### E2.3.8.1 — حذف فایل‌های تولیدی tracked `.pyc/log` `TODO`
+#### E2.3.8.1 — حذف فایل‌های تولیدی tracked `.pyc/log` `DONE`
 - پیش‌نیاز: E2.3.7
 - فایل هدف: `src/__pycache__/*.pyc`, `logs/app.log`, `.gitignore`
 - اقدام: سرویس‌های نویسنده log متوقف شوند؛ فایل‌های tracked قابل‌بازتولید `.pyc` و `logs/app.log` با `git rm` حذف شوند تا از index و working tree خارج شوند؛ ruleهای `.gitignore` برای جلوگیری از track مجدد ثبت شوند.
 - معیار پایان: هیچ `.pyc` یا log عملیاتی tracked باقی نمانده و با اجرای بعدی سرویس دوباره وارد Git نمی‌شود.
 - اعتبارسنجی: `git ls-files | grep -E "__pycache__|\\.py[co]$|\\.log$"` خروجی ندارد؛ بازبینی .gitignore.
 
-#### E2.3.8.2 — حذف query فایل‌های بی‌ارجاع `TODO`
+#### E2.3.8.2 — حذف query فایل‌های بی‌ارجاع `DONE`
 - پیش‌نیاز: E2.3.8.1
 - فایل هدف: `config/queries/shad_traffic_in_query.json`, `config/queries/shad_traffic_out_query.json`, `config/queries/shad_traffic_query_nomacro.json`
 - اقدام: قبل از حذف، همه ۴۰ ورودی Registry شامل ۱۲ disabled، کد، CLI و اسناد عملیاتی را جست‌وجو کن. فقط اگر هیچ `query_file`/caller/reference وجود ندارد، همین سه فایل را با `git rm` حذف کن؛ queryهای مورد استفاده Shad/Rubika و همه queryهای سری‌های دیگر دست‌نخورده بمانند.
 - معیار پایان: سه candidate بدون ارجاع حذف شده‌اند و تمام `query_file`های ۴۰ ورودی Registry همچنان موجودند.
 - اعتبارسنجی: اسکریپت read-only مقایسه `query_file`های Registry با فایل‌های `config/queries/`؛ خروجی missing یا orphan تعیین‌تکلیف‌نشده ندارد.
 
-#### E2.3.8.3 — حذف پوشه مستقل و قدیمی `Other-Data/` `TODO`
+#### E2.3.8.3 — حذف پوشه مستقل و قدیمی `Other-Data/` `DONE`
 - پیش‌نیاز: E2.3.8.2
 - فایل هدف: تمام محتوای tracked در `Other-Data/`
 - اقدام: طبق inventory تسک E2.1.2، محتوای فعلی شامل `Fetch-Full.py` قدیمی و چهار JSON مربوط به dashboard/datasource است، نه raw point history؛ هیچ مسیر Runtime یا query config به آن وابسته نیست. کل پوشه را با `git rm -r Other-Data/` حذف کن. اگر inventory نهایی نسبت به این محتوا تفاوت داشت، فقط فایل اضافه را جداگانه بررسی کن؛ raw point history یکتا هرگز حذف نشود.
 - معیار پایان: هیچ فایل tracked از `Other-Data/` باقی نمانده و Historical Collector مسیر دریافت تاریخچه محصول است.
 - اعتبارسنجی: `git ls-files 'Other-Data/**'` خروجی ندارد؛ `git grep -n "Other-Data" -- ':!docs-new'` خروجی ندارد؛ اشاره‌های لازمِ inventory در task-all باقی می‌مانند.
 
-#### E2.3.8.4 — حذف markerهای خالی و غیرضروری `TODO`
+#### E2.3.8.4 — حذف markerهای خالی و غیرضروری `DONE`
 - پیش‌نیاز: E2.3.8.3
 - فایل هدف: تمام `.gitkeep`های tracked زیر `data/`, `logs/`, `reports/`, `output/`
 - اقدام: فقط markerهای پوشه‌ای حذف شوند که Runtime خودش آن‌ها را می‌سازد یا دیگر وجود ندارند/مصرف نمی‌شوند. اگر دایرکتوری خالی لازم است و Runtime آن را نمی‌سازد، همان یک .gitkeep لازم حفظ شود؛ دایرکتوری داده/گزارش لازم را صرفاً برای تمیزشدن Git حذف نکن.
 - معیار پایان: فقط markerهای لازم برای ساختار Git باقی مانده‌اند؛ هیچ marker اضافی وجود ندارد.
 - اعتبارسنجی: `git ls-files | grep -E '(^|/)\\.gitkeep$'` و بررسی ایجاد دایرکتوری توسط Runtime.
 
-#### E2.3.9 — حذف workflowهای CI خارج از Scope `TODO`
+#### E2.3.9 — حذف workflowهای CI خارج از Scope `DONE`
 - پیش‌نیاز: E2.3.8.4
 - فایل هدف: `.github/workflows/python-tests.yml`, `.github/workflows/web-dashboard.yml`
 - اقدام: هر دو workflow را حذف کن؛ آن‌ها فقط pytest/lint/build را در CI اجرا می‌کنند و deploy نیستند. هیچ workflow اجرا یا جایگزین نشود. پوشه خالی در Git باقی نماند.
 - معیار پایان: هیچ workflow CI در مخزن وجود ندارد؛ build محلی Dashboard از README قابل اجراست.
 - اعتبارسنجی: `git ls-files '.github/workflows/*'` خروجی ندارد.
 
-#### E2.3.10 — گزارش نهایی حذف‌ها و فایل‌های حفظ‌شده `TODO`
+#### E2.3.10 — گزارش نهایی حذف‌ها و فایل‌های حفظ‌شده `DONE`
 - پیش‌نیاز: E2.3.9
 - فایل هدف: انتهای همین فایل، بخش «گزارش E2»
 - اقدام: سه فهرست ثبت کن: حذف‌شده + دلیل + commit؛ نگه‌داشته‌شده + دلیل؛ هنوز غیرقابل‌حذف + وابستگی واقعی + شرط حذف بعدی. تست‌ها طبق inventory E2.1.3 در دسته حفظ‌شده یا حذف‌شده با دلیل دقیق ثبت شوند؛ workflowهای CI حذف‌شده نیز با commit ثبت شوند.
 - معیار پایان: هر مسیر بررسی‌شده تعیین‌تکلیف دارد؛ هیچ فایل بی‌مصرف فقط برای احتمال استفاده آینده باقی نمانده است.
 - اعتبارسنجی: `git log --diff-filter=D --name-only --oneline` و مقایسه با inventory E2.1.
 
-#### E2.4 — قفل عدم بازگشت `TODO`
+#### E2.4 — قفل عدم بازگشت `DONE`
 - پیش‌نیاز: E2.3.10
 - فایل هدف: README ریشه، `web-dashboard/README.md`, `config/*.json`
 - اقدام: لینک به قابلیت حذف‌شده یا feature-flag بازگرداندن feedback/consensus/webhook/detection مستقل وجود ندارد. کد مرده فقط با وابستگی اثبات‌شده و شرط حذف بعدی می‌ماند.
 - معیار پایان: grep واژه‌های خارج Scope (F3) پاک.
 - اعتبارسنجی: دستور F3.
 
-#### E3.1 — README و راهنمای اجرا `TODO`
+#### E3.1 — README و راهنمای اجرا `DONE`
 - پیش‌نیاز: E2.4
 - فایل هدف: `README.md`, `web-dashboard/README.md`, `docs-new/README.md`
 - اقدام: فرمان‌های واقعی build/run و قرارداد API؛ حذف فرض phase=70، `:01:10`، Poll روی دقیقه فرد؛ فقط رفتار پیاده‌شده؛ در `docs-new/README.md` جمله «سایر فایل‌های Phase حذف شده‌اند» با واقعیت مخزن همخوان شود.
@@ -917,7 +917,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 ### PHASE F — پذیرش نهایی
 
-#### F1 — پذیرش Runtime در محیط ایزوله `TODO`
+#### F1 — پذیرش Runtime در محیط ایزوله `DONE`
 - پیش‌نیاز: E3.1
 - فایل هدف: کپی موقت/ایزوله مخزن، Configها، SQLite/Bus/Event Store، Baselineها، log/reportها و cacheهای Runtime؛ محیط عملیاتی دست‌نخورده بماند.
 - اقدام:
@@ -930,14 +930,14 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: سه سرویس ایزوله بالا می‌آیند؛ Evaluation واقعی در Dashboard دیده می‌شود؛ activate/rollback کار می‌کند؛ هیچ write یا تغییر در مسیرهای عملیاتی رخ نداده است.
 - اعتبارسنجی: `python -m py_compile $(git ls-files '*.py' | grep -vE '(^|/)tests/')` در کپی و مشاهده API/UI و `active.json`.
 
-#### F2 — پذیرش افزودن سری بدون تغییر کد `TODO`
+#### F2 — پذیرش افزودن سری بدون تغییر کد `DONE`
 - پیش‌نیاز: F1
 - فایل هدف: فقط کپی ایزوله `config/collector.json` و مسیرهای موقت Bus/Baseline.
 - اقدام: از یک سری WAF غیرفعال، ورودی Trial با `series_id` و `bus_table` یکتا بساز و یک `query_file` واقعی موجود را ارجاع بده؛ فقط در کپی فعالش کن. Collector باید Registry/API، Bus table و صفحه عمومی Dashboard را برای سری Trial مستقل نشان دهد. اگر تاریخچه واقعی موجود است Baseline دستی در مسیر ایزوله بساز؛ در نبود داده، INSUFFICIENT/Unavailable ثبت کن، داده نساز. برای این سری threshold/Rule حدسی اضافه نکن؛ چون Rule صریح تعریف نشده، نبود Evaluation anomaly صحیح است. کپی را کنار بگذار و ۱۲ WAF اصلی disabled بمانند.
 - معیار پایان: افزودن و فعال‌سازی سری Trial فقط با Registry و بدون تغییر سورس‌کد انجام شده؛ Bus/API/Dashboard آن را مستقل می‌شناسند؛ Rule بدون تنظیم صریح اجرا نمی‌شود.
 - اعتبارسنجی: مقایسه `git diff --stat` در کپی و مشاهده `GET /api/series`, `GET /api/points?series_id=...` و Baseline API در صورت وجود داده واقعی.
 
-#### F3 — ممیزی نهایی پاک‌سازی `TODO`
+#### F3 — ممیزی نهایی پاک‌سازی `DONE`
 - پیش‌نیاز: F2
 - فایل هدف: دستورهای بخش ۸ و گزارش E2
 - اقدام:

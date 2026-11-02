@@ -1,17 +1,10 @@
-"""Plugin registry for baseline detectors.
-
-To add a detector later:
-  1. Create core/detectors/my_detector.py with detect(value, baseline, cfg) -> DetectionHit
-  2. Register it here (or call register_detector at import time)
-  3. Enable under defaults.detectors / series.*.detectors in config/core.json
-"""
+"""Plugin registry for baseline detectors (product scope: optional L1 only)."""
 
 from __future__ import annotations
 
 from typing import Dict
 
 from core.detectors.base import DetectorFn
-from core.detectors import l1_pct, l2_robust_z, l3_quantile, l4_iqr
 
 _REGISTRY: Dict[str, DetectorFn] = {}
 
@@ -23,18 +16,18 @@ def register_detector(detector_id: str, fn: DetectorFn) -> None:
 
 
 def get_registry() -> Dict[str, DetectorFn]:
-    """Return a shallow copy so callers cannot mutate the global map by accident."""
     if not _REGISTRY:
         _bootstrap()
     return dict(_REGISTRY)
 
 
 def _bootstrap() -> None:
-    register_detector("l1_pct", l1_pct.detect)
-    register_detector("l2_robust_z", l2_robust_z.detect)
-    register_detector("l3_quantile", l3_quantile.detect)
-    register_detector("l4_iqr", l4_iqr.detect)
+    # Canonical evaluation uses core.rules.canonical — detector plugins optional.
+    try:
+        from core.detectors import l1_pct
+        register_detector("l1_pct", l1_pct.detect)
+    except Exception:
+        pass
 
 
-# Eager register on import
 _bootstrap()

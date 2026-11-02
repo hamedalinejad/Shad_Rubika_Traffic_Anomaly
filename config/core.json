@@ -66,26 +66,6 @@
   "series": {
     "SHAD_RUBIKA_TRAFFIC": {
       "enabled": true,
-      "detectors": {
-        "l1_pct": {
-          "enabled": true,
-          "high_pct": 15,
-          "low_pct": -20
-        },
-        "l2_robust_z": {
-          "enabled": true,
-          "z_threshold": 2.5
-        },
-        "l3_quantile": {
-          "enabled": true,
-          "low_field": "p10",
-          "high_field": "p90"
-        },
-        "l4_iqr": {
-          "enabled": false,
-          "k": 1.5
-        }
-      },
       "alert_policy": {
         "enabled": true,
         "min_methods_agree": 2,
@@ -96,26 +76,6 @@
     },
     "SHAD_RUBIKA_SESSIONS": {
       "enabled": true,
-      "detectors": {
-        "l1_pct": {
-          "enabled": true,
-          "high_pct": 25,
-          "low_pct": -25
-        },
-        "l2_robust_z": {
-          "enabled": true,
-          "z_threshold": 2.8
-        },
-        "l3_quantile": {
-          "enabled": true,
-          "low_field": "p10",
-          "high_field": "p90"
-        },
-        "l4_iqr": {
-          "enabled": false,
-          "k": 1.5
-        }
-      },
       "alert_policy": {
         "enabled": true,
         "min_methods_agree": 2,
@@ -126,26 +86,6 @@
     },
     "MCI_TOHID_FG_SESSIONS_RE608": {
       "enabled": true,
-      "detectors": {
-        "l1_pct": {
-          "enabled": true,
-          "high_pct": 25,
-          "low_pct": -25
-        },
-        "l2_robust_z": {
-          "enabled": true,
-          "z_threshold": 2.8
-        },
-        "l3_quantile": {
-          "enabled": true,
-          "low_field": "p10",
-          "high_field": "p90"
-        },
-        "l4_iqr": {
-          "enabled": false,
-          "k": 1.5
-        }
-      },
       "alert_policy": {
         "enabled": true,
         "min_methods_agree": 2,
@@ -156,26 +96,6 @@
     },
     "MCI_TOHID_FG_SESSIONS_RE607": {
       "enabled": true,
-      "detectors": {
-        "l1_pct": {
-          "enabled": true,
-          "high_pct": 25,
-          "low_pct": -25
-        },
-        "l2_robust_z": {
-          "enabled": true,
-          "z_threshold": 2.8
-        },
-        "l3_quantile": {
-          "enabled": true,
-          "low_field": "p10",
-          "high_field": "p90"
-        },
-        "l4_iqr": {
-          "enabled": false,
-          "k": 1.5
-        }
-      },
       "alert_policy": {
         "enabled": true,
         "min_methods_agree": 2,
@@ -186,26 +106,6 @@
     },
     "MCI_TDC_EDGE_SESSIONS_INT": {
       "enabled": true,
-      "detectors": {
-        "l1_pct": {
-          "enabled": true,
-          "high_pct": 25,
-          "low_pct": -25
-        },
-        "l2_robust_z": {
-          "enabled": true,
-          "z_threshold": 2.8
-        },
-        "l3_quantile": {
-          "enabled": true,
-          "low_field": "p10",
-          "high_field": "p90"
-        },
-        "l4_iqr": {
-          "enabled": false,
-          "k": 1.5
-        }
-      },
       "alert_policy": {
         "enabled": true,
         "min_methods_agree": 2,
@@ -216,26 +116,6 @@
     },
     "MCI_TDC_EDGE_SESSIONS_WAN": {
       "enabled": true,
-      "detectors": {
-        "l1_pct": {
-          "enabled": true,
-          "high_pct": 25,
-          "low_pct": -25
-        },
-        "l2_robust_z": {
-          "enabled": true,
-          "z_threshold": 2.8
-        },
-        "l3_quantile": {
-          "enabled": true,
-          "low_field": "p10",
-          "high_field": "p90"
-        },
-        "l4_iqr": {
-          "enabled": false,
-          "k": 1.5
-        }
-      },
       "alert_policy": {
         "enabled": true,
         "min_methods_agree": 2,
@@ -246,26 +126,6 @@
     },
     "MCI_TDC_EDGE_SESSIONS_GSM": {
       "enabled": true,
-      "detectors": {
-        "l1_pct": {
-          "enabled": true,
-          "high_pct": 25,
-          "low_pct": -25
-        },
-        "l2_robust_z": {
-          "enabled": true,
-          "z_threshold": 2.8
-        },
-        "l3_quantile": {
-          "enabled": true,
-          "low_field": "p10",
-          "high_field": "p90"
-        },
-        "l4_iqr": {
-          "enabled": false,
-          "k": 1.5
-        }
-      },
       "alert_policy": {
         "enabled": true,
         "min_methods_agree": 2,
@@ -276,26 +136,6 @@
     },
     "MCI_BABAI_FG_SESSIONS_RE228": {
       "enabled": true,
-      "detectors": {
-        "l1_pct": {
-          "enabled": true,
-          "high_pct": 25,
-          "low_pct": -25
-        },
-        "l2_robust_z": {
-          "enabled": true,
-          "z_threshold": 2.8
-        },
-        "l3_quantile": {
-          "enabled": true,
-          "low_field": "p10",
-          "high_field": "p90"
-        },
-        "l4_iqr": {
-          "enabled": false,
-          "k": 1.5
-        }
-      },
       "alert_policy": {
         "enabled": true,
         "min_methods_agree": 2,
@@ -306,26 +146,6 @@
     },
     "MCI_BDC_EDGE_SESSIONS_INT": {
       "enabled": true,
-      "detectors": {
-        "l1_pct": {
-          "enabled": true,
-          "high_pct": 25,
-          "low_pct": -25
-        },
-        "l2_robust_z": {
-          "enabled": true,
-          "z_threshold": 2.8
-        },
-        "l3_quantile": {
-          "enabled": true,
-          "low_field": "p10",
-          "high_field": "p90"
-        },
-        "l4_iqr": {
-          "enabled": false,
-          "k": 1.5
-        }
-      },
       "alert_policy": {
         "enabled": true,
         "min_methods_agree": 2,
@@ -336,26 +156,6 @@
     },
     "MCI_BDC_EDGE_SESSIONS_WAN": {
       "enabled": true,
-      "detectors": {
-        "l1_pct": {
-          "enabled": true,
-          "high_pct": 25,
-          "low_pct": -25
-        },
-        "l2_robust_z": {
-          "enabled": true,
-          "z_threshold": 2.8
-        },
-        "l3_quantile": {
-          "enabled": true,
-          "low_field": "p10",
-          "high_field": "p90"
-        },
-        "l4_iqr": {
-          "enabled": false,
-          "k": 1.5
-        }
-      },
       "alert_policy": {
         "enabled": true,
         "min_methods_agree": 2,
@@ -366,26 +166,6 @@
     },
     "MCI_BDC_EDGE_SESSIONS_GSM": {
       "enabled": true,
-      "detectors": {
-        "l1_pct": {
-          "enabled": true,
-          "high_pct": 25,
-          "low_pct": -25
-        },
-        "l2_robust_z": {
-          "enabled": true,
-          "z_threshold": 2.8
-        },
-        "l3_quantile": {
-          "enabled": true,
-          "low_field": "p10",
-          "high_field": "p90"
-        },
-        "l4_iqr": {
-          "enabled": false,
-          "k": 1.5
-        }
-      },
       "alert_policy": {
         "enabled": true,
         "min_methods_agree": 2,
@@ -396,26 +176,6 @@
     },
     "MCI_TOHID_FW_SESSIONS_RE506": {
       "enabled": true,
-      "detectors": {
-        "l1_pct": {
-          "enabled": true,
-          "high_pct": 25,
-          "low_pct": -25
-        },
-        "l2_robust_z": {
-          "enabled": true,
-          "z_threshold": 2.8
-        },
-        "l3_quantile": {
-          "enabled": true,
-          "low_field": "p10",
-          "high_field": "p90"
-        },
-        "l4_iqr": {
-          "enabled": false,
-          "k": 1.5
-        }
-      },
       "alert_policy": {
         "enabled": true,
         "min_methods_agree": 2,
@@ -426,26 +186,6 @@
     },
     "MCI_BABAI_FW_SESSIONS_R129": {
       "enabled": true,
-      "detectors": {
-        "l1_pct": {
-          "enabled": true,
-          "high_pct": 25,
-          "low_pct": -25
-        },
-        "l2_robust_z": {
-          "enabled": true,
-          "z_threshold": 2.8
-        },
-        "l3_quantile": {
-          "enabled": true,
-          "low_field": "p10",
-          "high_field": "p90"
-        },
-        "l4_iqr": {
-          "enabled": false,
-          "k": 1.5
-        }
-      },
       "alert_policy": {
         "enabled": true,
         "min_methods_agree": 2,
@@ -456,26 +196,6 @@
     },
     "MCI_BABAI_FW_SESSIONS_R228": {
       "enabled": true,
-      "detectors": {
-        "l1_pct": {
-          "enabled": true,
-          "high_pct": 25,
-          "low_pct": -25
-        },
-        "l2_robust_z": {
-          "enabled": true,
-          "z_threshold": 2.8
-        },
-        "l3_quantile": {
-          "enabled": true,
-          "low_field": "p10",
-          "high_field": "p90"
-        },
-        "l4_iqr": {
-          "enabled": false,
-          "k": 1.5
-        }
-      },
       "alert_policy": {
         "enabled": true,
         "min_methods_agree": 2,
@@ -486,26 +206,6 @@
     },
     "MCI_TOHID_E806_ASR1013L_RX_IG": {
       "enabled": true,
-      "detectors": {
-        "l1_pct": {
-          "enabled": true,
-          "high_pct": 20,
-          "low_pct": -20
-        },
-        "l2_robust_z": {
-          "enabled": true,
-          "z_threshold": 2.5
-        },
-        "l3_quantile": {
-          "enabled": true,
-          "low_field": "p10",
-          "high_field": "p90"
-        },
-        "l4_iqr": {
-          "enabled": false,
-          "k": 1.5
-        }
-      },
       "alert_policy": {
         "enabled": true,
         "min_methods_agree": 2,
@@ -516,26 +216,6 @@
     },
     "MCI_TOHID_E806_ASR1013L_TX_IG": {
       "enabled": true,
-      "detectors": {
-        "l1_pct": {
-          "enabled": true,
-          "high_pct": 20,
-          "low_pct": -20
-        },
-        "l2_robust_z": {
-          "enabled": true,
-          "z_threshold": 2.5
-        },
-        "l3_quantile": {
-          "enabled": true,
-          "low_field": "p10",
-          "high_field": "p90"
-        },
-        "l4_iqr": {
-          "enabled": false,
-          "k": 1.5
-        }
-      },
       "alert_policy": {
         "enabled": true,
         "min_methods_agree": 2,
@@ -546,26 +226,6 @@
     },
     "MCI_TOHID_E806_ASR1013L_RX_IP": {
       "enabled": true,
-      "detectors": {
-        "l1_pct": {
-          "enabled": true,
-          "high_pct": 20,
-          "low_pct": -20
-        },
-        "l2_robust_z": {
-          "enabled": true,
-          "z_threshold": 2.5
-        },
-        "l3_quantile": {
-          "enabled": true,
-          "low_field": "p10",
-          "high_field": "p90"
-        },
-        "l4_iqr": {
-          "enabled": false,
-          "k": 1.5
-        }
-      },
       "alert_policy": {
         "enabled": true,
         "min_methods_agree": 2,
@@ -576,26 +236,6 @@
     },
     "MCI_TOHID_E806_ASR1013L_TX_IP": {
       "enabled": true,
-      "detectors": {
-        "l1_pct": {
-          "enabled": true,
-          "high_pct": 20,
-          "low_pct": -20
-        },
-        "l2_robust_z": {
-          "enabled": true,
-          "z_threshold": 2.5
-        },
-        "l3_quantile": {
-          "enabled": true,
-          "low_field": "p10",
-          "high_field": "p90"
-        },
-        "l4_iqr": {
-          "enabled": false,
-          "k": 1.5
-        }
-      },
       "alert_policy": {
         "enabled": true,
         "min_methods_agree": 2,
@@ -606,26 +246,6 @@
     },
     "MCI_TOHID_E805_ASR1013R_RX_IP": {
       "enabled": true,
-      "detectors": {
-        "l1_pct": {
-          "enabled": true,
-          "high_pct": 20,
-          "low_pct": -20
-        },
-        "l2_robust_z": {
-          "enabled": true,
-          "z_threshold": 2.5
-        },
-        "l3_quantile": {
-          "enabled": true,
-          "low_field": "p10",
-          "high_field": "p90"
-        },
-        "l4_iqr": {
-          "enabled": false,
-          "k": 1.5
-        }
-      },
       "alert_policy": {
         "enabled": true,
         "min_methods_agree": 2,
@@ -636,26 +256,6 @@
     },
     "MCI_TOHID_E805_ASR1013R_TX_IP": {
       "enabled": true,
-      "detectors": {
-        "l1_pct": {
-          "enabled": true,
-          "high_pct": 20,
-          "low_pct": -20
-        },
-        "l2_robust_z": {
-          "enabled": true,
-          "z_threshold": 2.5
-        },
-        "l3_quantile": {
-          "enabled": true,
-          "low_field": "p10",
-          "high_field": "p90"
-        },
-        "l4_iqr": {
-          "enabled": false,
-          "k": 1.5
-        }
-      },
       "alert_policy": {
         "enabled": true,
         "min_methods_agree": 2,
@@ -666,26 +266,6 @@
     },
     "MCI_BABAI_RE230_ASR1013_RX_IG": {
       "enabled": true,
-      "detectors": {
-        "l1_pct": {
-          "enabled": true,
-          "high_pct": 20,
-          "low_pct": -20
-        },
-        "l2_robust_z": {
-          "enabled": true,
-          "z_threshold": 2.5
-        },
-        "l3_quantile": {
-          "enabled": true,
-          "low_field": "p10",
-          "high_field": "p90"
-        },
-        "l4_iqr": {
-          "enabled": false,
-          "k": 1.5
-        }
-      },
       "alert_policy": {
         "enabled": true,
         "min_methods_agree": 2,
@@ -696,26 +276,6 @@
     },
     "MCI_BABAI_RE230_ASR1013_TX_IG": {
       "enabled": true,
-      "detectors": {
-        "l1_pct": {
-          "enabled": true,
-          "high_pct": 20,
-          "low_pct": -20
-        },
-        "l2_robust_z": {
-          "enabled": true,
-          "z_threshold": 2.5
-        },
-        "l3_quantile": {
-          "enabled": true,
-          "low_field": "p10",
-          "high_field": "p90"
-        },
-        "l4_iqr": {
-          "enabled": false,
-          "k": 1.5
-        }
-      },
       "alert_policy": {
         "enabled": true,
         "min_methods_agree": 2,
@@ -726,26 +286,6 @@
     },
     "MCI_BABAI_RE230_ASR1013_RX_IP": {
       "enabled": true,
-      "detectors": {
-        "l1_pct": {
-          "enabled": true,
-          "high_pct": 20,
-          "low_pct": -20
-        },
-        "l2_robust_z": {
-          "enabled": true,
-          "z_threshold": 2.5
-        },
-        "l3_quantile": {
-          "enabled": true,
-          "low_field": "p10",
-          "high_field": "p90"
-        },
-        "l4_iqr": {
-          "enabled": false,
-          "k": 1.5
-        }
-      },
       "alert_policy": {
         "enabled": true,
         "min_methods_agree": 2,
@@ -756,26 +296,6 @@
     },
     "MCI_BABAI_RE230_ASR1013_TX_IP": {
       "enabled": true,
-      "detectors": {
-        "l1_pct": {
-          "enabled": true,
-          "high_pct": 20,
-          "low_pct": -20
-        },
-        "l2_robust_z": {
-          "enabled": true,
-          "z_threshold": 2.5
-        },
-        "l3_quantile": {
-          "enabled": true,
-          "low_field": "p10",
-          "high_field": "p90"
-        },
-        "l4_iqr": {
-          "enabled": false,
-          "k": 1.5
-        }
-      },
       "alert_policy": {
         "enabled": true,
         "min_methods_agree": 2,
@@ -786,26 +306,6 @@
     },
     "MCI_BABAI_RE130_ASR1013_RX_IG": {
       "enabled": true,
-      "detectors": {
-        "l1_pct": {
-          "enabled": true,
-          "high_pct": 20,
-          "low_pct": -20
-        },
-        "l2_robust_z": {
-          "enabled": true,
-          "z_threshold": 2.5
-        },
-        "l3_quantile": {
-          "enabled": true,
-          "low_field": "p10",
-          "high_field": "p90"
-        },
-        "l4_iqr": {
-          "enabled": false,
-          "k": 1.5
-        }
-      },
       "alert_policy": {
         "enabled": true,
         "min_methods_agree": 2,
@@ -816,26 +316,6 @@
     },
     "MCI_BABAI_RE130_ASR1013_TX_IG": {
       "enabled": true,
-      "detectors": {
-        "l1_pct": {
-          "enabled": true,
-          "high_pct": 20,
-          "low_pct": -20
-        },
-        "l2_robust_z": {
-          "enabled": true,
-          "z_threshold": 2.5
-        },
-        "l3_quantile": {
-          "enabled": true,
-          "low_field": "p10",
-          "high_field": "p90"
-        },
-        "l4_iqr": {
-          "enabled": false,
-          "k": 1.5
-        }
-      },
       "alert_policy": {
         "enabled": true,
         "min_methods_agree": 2,
@@ -846,26 +326,6 @@
     },
     "MCI_BABAI_RE130_ASR1013_RX_IP": {
       "enabled": true,
-      "detectors": {
-        "l1_pct": {
-          "enabled": true,
-          "high_pct": 20,
-          "low_pct": -20
-        },
-        "l2_robust_z": {
-          "enabled": true,
-          "z_threshold": 2.5
-        },
-        "l3_quantile": {
-          "enabled": true,
-          "low_field": "p10",
-          "high_field": "p90"
-        },
-        "l4_iqr": {
-          "enabled": false,
-          "k": 1.5
-        }
-      },
       "alert_policy": {
         "enabled": true,
         "min_methods_agree": 2,
@@ -876,26 +336,6 @@
     },
     "MCI_BABAI_RE130_ASR1013_TX_IP": {
       "enabled": true,
-      "detectors": {
-        "l1_pct": {
-          "enabled": true,
-          "high_pct": 20,
-          "low_pct": -20
-        },
-        "l2_robust_z": {
-          "enabled": true,
-          "z_threshold": 2.5
-        },
-        "l3_quantile": {
-          "enabled": true,
-          "low_field": "p10",
-          "high_field": "p90"
-        },
-        "l4_iqr": {
-          "enabled": false,
-          "k": 1.5
-        }
-      },
       "alert_policy": {
         "enabled": true,
         "min_methods_agree": 2,
@@ -1016,125 +456,11 @@
     },
     "apply_description": "Suggestions are NEVER applied silently. Use: python run_core.py apply-profiles --dry-run | --write [--series SID]"
   },
-  "hard_rules": {
-    "enabled": true,
-    "description": "Absolute conditions independent of percent thresholds.",
-    "zero": {
-      "enabled": true,
-      "abs_epsilon": 1,
-      "relative_to_median": 0.01,
-      "min_median": 100,
-      "severity": "critical"
-    },
-    "clip": {
-      "enabled": true,
-      "max_multiplier": 3,
-      "severity": "critical"
-    },
-    "series_overrides": {},
-    "note": "HARD alerts bypass multi_window demotion by design (absolute conditions)."
-  },
-  "drift": {
-    "enabled": true,
-    "description": "Phase 3 — slow trend vs baseline slot median (EWMA residual / optional CUSUM).",
-    "method": "ewma",
-    "alpha": 0.2,
-    "z_threshold": 3,
-    "cusum_k": 0.5,
-    "cusum_h": 5,
-    "warn_after_hits": 3,
-    "critical_after_hits": 6,
-    "resolve_after_ok_hits": 3,
-    "min_median": 100,
-    "scale_floor_ratio": 0.02,
-    "series_overrides": {}
-  },
-  "multi_window": {
-    "enabled": true,
-    "description": "Phase 4 — demote critical→warning until short AND long windows both show breach.",
-    "short_slots": 2,
-    "long_slots": 6,
-    "min_short_breaches": 2,
-    "min_long_breaches": 3,
-    "apply_to_severity": "critical",
-    "apply_to_directions": null,
-    "series_overrides": {}
-  },
-  "feedback": {
-    "enabled": true,
-    "description": "Phase 6 — operator feedback on alerts (true_positive / false_positive / expected / unknown).",
-    "store_path": "data/core/alert_feedback.sqlite",
-    "require_note_for_fp": true,
-    "labels": [
-      "true_positive",
-      "false_positive",
-      "expected",
-      "unknown"
-    ],
-    "resolve_on_fp_default": true
-  },
-  "replay": {
-    "enabled": true,
-    "description": "Phase 7 — dry-run replay of recent bus points through detectors.",
-    "default_limit": 200,
-    "report_dir": "data/reports/core"
-  },
-  "regression": {
-    "enabled": true,
-    "description": "Phase 7b — snapshot + regress dry-run detector behaviour.",
-    "dir": "data/reports/core/regression",
-    "default_tag": "gold",
-    "default_limit": 200,
-    "fail_on_new_ops_actions": false,
-    "max_new_ops_actions": 0
-  },
   "shadow_store": {
     "enabled": true,
     "description": "Phase 11 — separate SQLite for regression/what-if decisions (never touches live alerts).",
     "path": "data/core/shadow_decisions.sqlite",
     "retention_days": 30
-  },
-  "feedback_tune": {
-    "enabled": true,
-    "description": "Phase 12 — widen on FP + expected noise; report true FP and TP rates separately.",
-    "min_labels": 5,
-    "fp_rate_widen": 0.4,
-    "fp_rate_tighten": 0.1,
-    "tp_rate_tighten_min": 0.7,
-    "widen_factor": 1.25,
-    "tighten_factor": 0.9,
-    "min_high_pct": 10,
-    "max_high_pct": 200,
-    "min_low_pct": -80,
-    "max_low_pct": -10,
-    "min_critical_pct": 15,
-    "max_critical_pct": 300,
-    "also_bump_warn_hits_on_widen": true,
-    "report_path": "data/reports/core/feedback_tune_report.json"
-  },
-  "notify": {
-    "webhook": {
-      "enabled": false,
-      "url": "",
-      "method": "POST",
-      "timeout_seconds": 5,
-      "min_severity": "critical",
-      "include_detail": true,
-      "headers": {},
-      "description": "Phase 13 — POST JSON to URL when alert severity >= min_severity"
-    },
-    "log_path": "data/core/notify_log.sqlite"
-  },
-  "maintenance": {
-    "enabled": true,
-    "auto_run": true,
-    "interval_hours": 24,
-    "state_path": "data/core/maintenance_state.json",
-    "description": "Daily automatic retention: notify_log and shadow keep 30 days; feedback and detections are retained unless a non-zero keep period is configured.",
-    "notify_log_keep_days": 30,
-    "feedback_keep_days": 0,
-    "shadow_keep_days": 30,
-    "detections_keep_days": 0
   },
   "rules": {
     "rules": [

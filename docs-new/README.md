@@ -1,13 +1,7 @@
-# مستندات رسمی سیستم مانیتورینگ هوشمند Grafana
+# docs-new
 
-فقط دو سند رسمی وجود دارد:
+Product migration notes for the NOC local stack.
 
-1. **[PURPOSE.md](PURPOSE.md)** — هدف نهایی، کلیت پروژه و مرز محصول (اول بخوان)
-2. **[task-all.md](task-all.md)** — برنامه اجرایی تسک‌به‌تسک و قراردادهای پیاده‌سازی
-
-گزارش‌های نتیجه تسک‌ها سند مرجع جداگانه نیستند؛ برای نمونه، [A1.1-RESULT.md](A1.1-RESULT.md) نتیجه inventory فقط‌خواندنی Bus است و از داخل تسک A1.1 ارجاع داده شده است.
-
-اسناد دیگر مانند `docs/` و `core/CORE_ARCHITECTURE.md` مرجع رسمی هدف یا اجرا نیستند. در E2.3.7 محتوای عملیاتیِ هنوز لازم ابتدا استخراج و منتقل می‌شود؛ سپس فقط اسناد منسوخ و بدون مصرف حذف می‌شوند. راهنمای فونت `web-dashboard/public/fonts/README.md` به‌دلیل ارجاع Dashboard حفظ می‌شود.
-
-
-**دامنه محصول:** ۲۸ سری هدف فعلی؛ معماری باید افزودن بیش از ۱۰۰ سری در آینده را بدون hardcode یا Registry موازی پشتیبانی کند. جزئیات قطعی در PURPOSE و task-all آمده است.
+- `PURPOSE.md` — product goals
+- `task-all.md` — full task list (status markers)
+- Other Phase draft files were removed; this folder keeps only operational docs.

@@ -15,8 +15,6 @@ sys.path.insert(0, str(ROOT))
 
 from src.prepare_historical import HistoricalDataPreparer
 from src.baseline import BaselineBuilder, build_baseline_pipeline
-from src.baseline_smooth import SmoothBaselineBuilder
-from src.detect import QuickDetector, SmoothQuickDetector, NeighborhoodQuickDetector
 from src.utils import setup_logger, DATA_RAW
 from src.panel_context import prompt_panel_context
 from src.config import DEFAULT_WINDOW_DAYS
@@ -29,24 +27,16 @@ C.enable_windows()
 
 
 def menu() -> str:
-    ui.header("SHAD + RUBIKA  |  BASELINE CREATOR")
-    ui.dim(f"UI: {'rich' if ui.has_rich() else 'plain'}")
-    ui.section("Baseline Creator")
-    ui.item("11", "Automatic Baseline Creator (all active panels · 120 days)")
-    ui.section("Manual workflow")
-    ui.section("Data")
+    ui.menu_header("SHAD + RUBIKA  |  Historical & Baseline")
+    ui.section("Historical")
     ui.item("1", "Prepare Historical Data")
     ui.item("2", "Detect Time Issues & Gaps")
-    ui.item("3", "Fix Time Anomalies (2-min grid)")
-    ui.item("4", "Fill Missing Gaps")
+    ui.item("3", "Fix Time Anomalies (prep only — not production path)")
+    ui.item("4", "Fill Missing Gaps (display prep — not used in baseline production)")
     ui.item("5", "Validate Historical (pre-baseline)")
-    ui.section("Production baseline")
+    ui.section("Baseline")
     ui.item("6", "Build Baseline")
-    ui.item("7", "Quick Test (point methods)")
-    ui.item("8", "Quick Test (neighbors +/-3)")
-    ui.section("Lab only")
-    ui.item("9", "Lab: Build smooth-5 baseline")
-    ui.item("10", "Lab: Quick Test smooth-5")
+    ui.item("11", "Auto Build All Baselines")
     ui.section("System")
     ui.item("0", "Exit")
     ui.menu_footer()
@@ -178,63 +168,8 @@ def run_automatic_baseline() -> None:
 
 
 
-def run_quick_test_raw() -> None:
-    ui.header("[7] Quick Test — point methods (L1/L2/L3)")
-    try:
-        n_raw = input("  How many last points? [Enter=30]: ").strip()
-        n = int(n_raw) if n_raw else 30
-        n = max(1, min(n, 500))
-        QuickDetector().run_quick_test(n=n)
-    except Exception as e:
-        logger.exception("Error during quick test")
-        ui.err(str(e))
 
 
-def run_quick_test_neighbors() -> None:
-    ui.header("[8] Quick Test — neighbors +/-3 (alert gate)")
-    try:
-        ui.dim("Mode: 1=last only | 2=noon only | Enter=both")
-        mode = input("  Mode [Enter=both]: ").strip() or "both"
-        n_raw = input("  How many points per section? [Enter=60]: ").strip()
-        n = int(n_raw) if n_raw else 60
-        n = max(1, min(n, 500))
-        NeighborhoodQuickDetector().run_neighborhood_test(n=n, radius=3, mode=mode)
-    except Exception as e:
-        logger.exception("Error during neighborhood quick test")
-        ui.err(str(e))
-
-
-def run_lab_smooth_build() -> None:
-    ui.header("[9] LAB — Build smooth-5 baseline")
-    ui.warn("Lab only — not production path")
-    panel = prompt_panel_context(require_raw=False)
-    if panel is None:
-        return
-    ui.dim(f"Panel: {panel.panel_key}")
-    try:
-        SmoothBaselineBuilder(window=5, panel=panel).run(interactive_window=True)
-    except TypeError:
-        # Older constructor without panel kw
-        try:
-            SmoothBaselineBuilder(window=5).run(interactive_window=True)
-        except Exception as e:
-            logger.exception("Error during smooth baseline build")
-            ui.err(str(e))
-    except Exception as e:
-        logger.exception("Error during smooth baseline build")
-        ui.err(str(e))
-
-
-def run_lab_smooth_test() -> None:
-    ui.header("[10] LAB — Quick Test smooth-5")
-    try:
-        n_raw = input("  How many last points? [Enter=30]: ").strip()
-        n = int(n_raw) if n_raw else 30
-        n = max(1, min(n, 500))
-        SmoothQuickDetector(window=5).run_quick_test(n=n)
-    except Exception as e:
-        logger.exception("Error during smooth quick test")
-        ui.err(str(e))
 
 
 def main() -> None:
@@ -245,10 +180,6 @@ def main() -> None:
         "4": run_fill_gaps,
         "5": run_validate_historical,
         "6": run_build_baseline,
-        "7": run_quick_test_raw,
-        "8": run_quick_test_neighbors,
-        "9": run_lab_smooth_build,
-        "10": run_lab_smooth_test,
         "11": run_automatic_baseline,
     }
     while True:
