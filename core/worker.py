@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+from copy import deepcopy
 import hashlib
 import json
 import math
@@ -307,10 +308,6 @@ class CoreWorker:
             raise RuntimeError("Collector Registry has no enabled series tables for Core")
         return tables
 
-    def run_scheduled_maintenance(self) -> dict[str, Any]:
-        """Compatibility hook; scheduled retention maintenance is retired."""
-        return {"ran": False, "reason": "maintenance_retired"}
-
     @staticmethod
     def _pid_is_alive(pid: int) -> bool:
         if pid <= 0:
@@ -409,9 +406,6 @@ class CoreWorker:
         stats = {
             "fetched": len(pending),
             "processed": 0,
-            "ops_actions": 0,
-            "baseline_anomalies": 0,
-            "skipped_series": 0,
             "errors": 0,
             "retrying_points": 0,
             "quarantined_points": 0,
@@ -473,7 +467,7 @@ class CoreWorker:
                 # Every accepted point runs through the canonical Evaluator.
                 # LIVE rules must not depend on the presence/readiness of a Baseline.
                 bl_state = self._bl_states.setdefault(sid, {})
-                bl_state_before = dict(bl_state)
+                bl_state_before = deepcopy(bl_state)
                 try:
                     result = process_point(
                         point, self.baseline,
@@ -495,9 +489,8 @@ class CoreWorker:
                     bl_state.update(bl_state_before)
                     raise
 
-                # Persist state checkpoints before acknowledging the bus row. If the
-                # process restarts and receives the same row again, timestamp guards
-                # prevent drift streaks and multi-window histories from counting it twice.
+                # Persist state checkpoints before acknowledging the bus row. The
+                # per-series timestamp cursor prevents replay after a process restart.
                 self.alerts.save_engine_states({
                     "baseline_detector": self._bl_states,
                 })
@@ -560,8 +553,6 @@ class CoreWorker:
                     "Core points processed but retry recovery history could not be updated: %s: %s",
                     type(exc).__name__, exc,
                 )
-        stats["maintenance"] = self.run_scheduled_maintenance()
-
         try:
             stats["bus"] = self.bus.stats_many(tables, exact_total=False)
         except Exception as exc:
