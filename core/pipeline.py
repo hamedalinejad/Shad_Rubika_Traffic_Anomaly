@@ -167,14 +167,12 @@ def process_point(
             })
         try:
             evaluations.save_many(eval_rows)
-            decision_note = None
         except Exception as exc:
             # C3.1.3: do not ACK — raise so worker retries / quarantines
             raise BaselinePersistenceError(
                 f"evaluation batch commit failed: {type(exc).__name__}: {exc}"
             ) from exc
     else:
-        decision_note = None
 
     # C1.4.3: legacy L2/L3/L4 + policy consensus removed from runtime.
     # Canonical rule results already computed and persisted above.
