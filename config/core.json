@@ -15,7 +15,8 @@
   "stores": {
     "detections_sqlite": "data/core/detections.sqlite",
     "alerts_sqlite": "data/core/alerts.sqlite",
-    "reports_dir": "data/reports/core"
+    "reports_dir": "data/reports/core",
+    "evaluations_sqlite": "data/core/evaluations.sqlite"
   },
   "time": {
     "timezone": "Asia/Tehran",

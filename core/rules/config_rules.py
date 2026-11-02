@@ -12,6 +12,14 @@ from core.rules.canonical import (
 )
 
 
+# Bump when rule semantics/parameters meaning change (not when data/time changes).
+SAFE_DEFAULT_RULE_VERSION = {
+    "live.value_threshold": 1,
+    "live.change_pct_from_previous": 1,
+    "baseline.median_deviation": 1,
+}
+
+
 class RuleConfigError(ValueError):
     """Invalid rules section in core.json."""
 
@@ -172,7 +180,7 @@ def validate_rules_section(
         for mid in sorted(missing):
             normalized.append(defaults[mid])
 
-    return normalized
+    return enforce_safe_defaults(normalized)
 
 
 def merge_rule_params(rule: dict[str, Any], series_id: str) -> dict[str, Any]:
@@ -240,3 +248,44 @@ def migrate_l1_thresholds_into_rules(
         bl["parameters"] = params
         by_id[RULE_BASELINE_MEDIAN] = bl
     return [by_id[rid] for rid in CANONICAL_RULE_IDS if rid in by_id]
+
+
+def enforce_safe_defaults(rules: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """C1.4.4.3: value_threshold stays off unless explicit per-series threshold exists."""
+    out: list[dict[str, Any]] = []
+    for rule in rules:
+        r = dict(rule)
+        rid = r.get("rule_id")
+        # Ensure rule_version present
+        if int(r.get("rule_version") or 0) < 1:
+            r["rule_version"] = int(SAFE_DEFAULT_RULE_VERSION.get(str(rid), 1))
+        params = dict(r.get("parameters") or {})
+        default = dict(params.get("default") or {})
+        by_series = dict(params.get("by_series") or {})
+        if rid == "live.value_threshold":
+            # Global default: disabled without explicit threshold
+            default["enabled"] = False
+            cleaned_series = {}
+            for sid, ov in by_series.items():
+                if not isinstance(ov, dict):
+                    continue
+                o = dict(ov)
+                comparator = str(o.get("comparator") or "").strip().lower()
+                if comparator == "between":
+                    has_threshold = o.get("low") is not None and o.get("high") is not None
+                elif comparator in {"gt", "gte", "lt", "lte"}:
+                    has_threshold = o.get("threshold") is not None
+                else:
+                    has_threshold = False
+                if not has_threshold:
+                    o["enabled"] = False
+                cleaned_series[str(sid)] = o
+            by_series = cleaned_series
+            r["enabled"] = bool(r.get("enabled", False)) and any(
+                isinstance(v, dict) and v.get("enabled") for v in by_series.values()
+            )
+        params["default"] = default
+        params["by_series"] = by_series
+        r["parameters"] = params
+        out.append(r)
+    return out

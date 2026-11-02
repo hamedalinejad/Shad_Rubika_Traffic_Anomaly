@@ -30,7 +30,7 @@ from core.rules.drift import DriftEngine
 from core.rules.multi_window import MultiWindowGate
 from core.pipeline import BaselineDecisionError, BaselinePersistenceError, process_point
 from core.features import grid_timestamp_error
-from core.stores import AlertStore, DetectionStore
+from core.stores import AlertStore, DetectionStore, EvaluationStore
 
 log = get_logger("core.worker")
 
@@ -109,6 +109,9 @@ class CoreWorker:
         except Exception as exc:
             log.warning("baseline initial load: %s", exc)
 
+        self.evaluations = EvaluationStore(
+            resolve_path(str(stores.get("evaluations_sqlite") or "data/core/evaluations.sqlite"))
+        )
         self.detections = DetectionStore(
             resolve_path(str(stores.get("detections_sqlite") or "data/core/detections.sqlite"))
         )
@@ -765,6 +768,8 @@ class CoreWorker:
                                 point, sc, self.baseline, self.detections, self.alerts,
                                 bl_state=bl_state, multi_window=self.multi_window,
                                 core_cfg=self.cfg,
+                                evaluations=self.evaluations,
+                                config_revision=getattr(self, "_loaded_config_revision", None),
                             )
                             if isinstance(result.get("bl_state"), dict):
                                 self._bl_states[sid] = result["bl_state"]

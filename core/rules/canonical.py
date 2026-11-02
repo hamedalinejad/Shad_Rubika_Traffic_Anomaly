@@ -21,13 +21,24 @@ RULE_BASELINE_MEDIAN = "baseline.median_deviation"
 
 CANONICAL_RULE_IDS = (RULE_VALUE_THRESHOLD, RULE_CHANGE_PCT, RULE_BASELINE_MEDIAN)
 
-STATUS_MATCH = "MATCH"
-STATUS_NO_MATCH = "NO_MATCH"
-STATUS_SKIPPED = "SKIPPED"
-STATUS_ERROR = "ERROR"
+from core.constants import (
+    EVAL_ERROR as STATUS_ERROR,
+    EVAL_MATCH as STATUS_MATCH,
+    EVAL_NO_MATCH as STATUS_NO_MATCH,
+    EVAL_SKIPPED as STATUS_SKIPPED,
+    EVAL_STATUSES,
+)
 
 ZERO_EPSILON = 1e-12
 INTERVAL_SECONDS_DEFAULT = 120
+
+
+def normalize_status(status: str) -> str:
+    """C2.1: only MATCH/NO_MATCH/SKIPPED/ERROR allowed."""
+    s = str(status or "").strip().upper()
+    if s not in EVAL_STATUSES:
+        raise ValueError(f"invalid evaluation status {status!r}; allowed={sorted(EVAL_STATUSES)}")
+    return s
 
 
 @dataclass
@@ -39,9 +50,12 @@ class RuleResult:
     rule_version: int = 1
 
     def to_dict(self) -> dict[str, Any]:
+        status = normalize_status(self.status)
+        if status == STATUS_SKIPPED and not str(self.reason or "").strip():
+            raise ValueError(f"SKIPPED requires reason for rule_id={self.rule_id}")
         return {
             "rule_id": self.rule_id,
-            "status": self.status,
+            "status": status,
             "reason": self.reason,
             "detail": dict(self.detail),
             "rule_version": int(self.rule_version),

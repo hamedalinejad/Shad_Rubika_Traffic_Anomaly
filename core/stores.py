@@ -864,3 +864,137 @@ class AlertStore:
                 (int(limit),),
             ).fetchall()
         return [dict(row) for row in rows]
+
+
+
+class EvaluationStore:
+    """Canonical rule Evaluation rows (C2.2.1 / C2.2.2).
+
+    Logical unique key: (series_id, source_timestamp_ms, rule_id, rule_version)
+    INSERT is idempotent — duplicates do not create a new row.
+    """
+
+    def __init__(self, db_path: Path):
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=30)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        return conn
+
+    def _init(self) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS evaluations (
+                    evaluation_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    series_id TEXT NOT NULL,
+                    source_timestamp_ms INTEGER NOT NULL,
+                    collected_at_utc TEXT,
+                    rule_id TEXT NOT NULL,
+                    family TEXT,
+                    rule_version INTEGER NOT NULL,
+                    result TEXT NOT NULL,
+                    actual_value REAL,
+                    previous_value REAL,
+                    baseline_id TEXT,
+                    threshold_json TEXT,
+                    reason_code TEXT,
+                    reason_text TEXT,
+                    config_revision TEXT,
+                    evaluated_at_utc TEXT NOT NULL
+                        DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+                    point_id INTEGER,
+                    detail_json TEXT,
+                    UNIQUE(series_id, source_timestamp_ms, rule_id, rule_version)
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_eval_series_ts "
+                "ON evaluations(series_id, source_timestamp_ms)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_eval_rule "
+                "ON evaluations(rule_id, result)"
+            )
+            conn.commit()
+
+    def save(self, row: dict[str, Any]) -> bool:
+        """Insert one evaluation. Returns True if inserted, False if duplicate key."""
+        series_id = str(row["series_id"])
+        ts = int(row["source_timestamp_ms"])
+        rule_id = str(row["rule_id"])
+        rule_version = int(row.get("rule_version") or 1)
+        result = str(row["result"]).upper()
+        if result not in {"MATCH", "NO_MATCH", "SKIPPED", "ERROR"}:
+            raise ValueError(f"invalid evaluation result: {result}")
+        if result == "SKIPPED" and not (row.get("reason_code") or row.get("reason_text")):
+            raise ValueError("SKIPPED evaluation requires reason_code or reason_text")
+
+        threshold = row.get("threshold") if row.get("threshold") is not None else row.get("effective_params")
+        detail = row.get("detail")
+        with self._connect() as conn:
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO evaluations (
+                        series_id, source_timestamp_ms, collected_at_utc,
+                        rule_id, family, rule_version, result,
+                        actual_value, previous_value, baseline_id,
+                        threshold_json, reason_code, reason_text,
+                        config_revision, point_id, detail_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        series_id,
+                        ts,
+                        row.get("collected_at_utc"),
+                        rule_id,
+                        row.get("family"),
+                        rule_version,
+                        result,
+                        row.get("actual_value"),
+                        row.get("previous_value"),
+                        row.get("baseline_id"),
+                        json.dumps(threshold, ensure_ascii=False) if threshold is not None else None,
+                        row.get("reason_code") or row.get("reason"),
+                        row.get("reason_text") or row.get("reason"),
+                        row.get("config_revision"),
+                        row.get("point_id") or row.get("bus_id"),
+                        json.dumps(detail, ensure_ascii=False) if detail is not None else None,
+                    ),
+                )
+                conn.commit()
+                return True
+            except sqlite3.IntegrityError:
+                return False
+
+    def save_many(self, rows: list[dict[str, Any]]) -> dict[str, int]:
+        inserted = 0
+        duplicates = 0
+        for row in rows:
+            if self.save(row):
+                inserted += 1
+            else:
+                duplicates += 1
+        return {"inserted": inserted, "duplicates": duplicates}
+
+    def count(self) -> int:
+        with self._connect() as conn:
+            return int(conn.execute("SELECT COUNT(*) FROM evaluations").fetchone()[0])
+
+    def recent(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM evaluations
+                ORDER BY evaluation_id DESC
+                LIMIT ?
+                """,
+                (int(limit),),
+            ).fetchall()
+        return [dict(r) for r in rows]

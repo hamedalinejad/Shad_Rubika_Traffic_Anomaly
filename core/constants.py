@@ -60,3 +60,11 @@ PROFILE_COUNTER = "counter"
 PROFILE_UNKNOWN = "unknown"
 
 CORE_VERSION = "2.0.0"
+
+
+# Canonical rule evaluation results (PHASE C2.1) — exactly four values
+EVAL_MATCH = "MATCH"
+EVAL_NO_MATCH = "NO_MATCH"
+EVAL_SKIPPED = "SKIPPED"
+EVAL_ERROR = "ERROR"
+EVAL_STATUSES = frozenset({EVAL_MATCH, EVAL_NO_MATCH, EVAL_SKIPPED, EVAL_ERROR})

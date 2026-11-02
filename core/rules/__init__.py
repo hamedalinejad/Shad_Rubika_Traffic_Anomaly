@@ -1,28 +1,30 @@
-"""Rule engines: canonical PHASE C rules + legacy hard/drift/multi_window."""
-from core.rules.hard import HardRulesEngine
-from core.rules.drift import DriftEngine
-from core.rules.multi_window import MultiWindowGate
-from core.rules.canonical import (
-    CANONICAL_RULE_IDS,
-    evaluate_all_canonical,
-    RuleResult,
-)
-from core.rules.config_rules import (
-    RuleConfigError,
-    validate_rules_section,
-    resolve_rules_for_series,
-    default_rules_section,
-)
+"""Rule engines package.
+
+Import canonical helpers directly from submodules to avoid circular imports:
+  from core.rules.canonical import evaluate_all_canonical
+  from core.rules.config_rules import validate_rules_section
+
+Legacy engines (lazy):
+  from core.rules.hard import HardRulesEngine
+"""
+
+from __future__ import annotations
 
 __all__ = [
     "HardRulesEngine",
     "DriftEngine",
     "MultiWindowGate",
-    "CANONICAL_RULE_IDS",
-    "evaluate_all_canonical",
-    "RuleResult",
-    "RuleConfigError",
-    "validate_rules_section",
-    "resolve_rules_for_series",
-    "default_rules_section",
 ]
+
+
+def __getattr__(name: str):
+    if name == "HardRulesEngine":
+        from core.rules.hard import HardRulesEngine
+        return HardRulesEngine
+    if name == "DriftEngine":
+        from core.rules.drift import DriftEngine
+        return DriftEngine
+    if name == "MultiWindowGate":
+        from core.rules.multi_window import MultiWindowGate
+        return MultiWindowGate
+    raise AttributeError(name)

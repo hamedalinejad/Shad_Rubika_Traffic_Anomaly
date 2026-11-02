@@ -13,7 +13,7 @@ from core.features import GridTimestampError, features_from_timestamp_ms
 from core.policy import evaluate_policy
 from core.rules.canonical import evaluate_all_canonical
 from core.rules.config_rules import resolve_rules_for_series
-from core.stores import AlertStore, DetectionStore
+from core.stores import AlertStore, DetectionStore, EvaluationStore
 
 
 class BaselinePersistenceError(RuntimeError):
@@ -58,6 +58,8 @@ def process_point(
     bl_state: dict[str, Any] | None = None,
     multi_window: Any | None = None,
     core_cfg: dict[str, Any] | None = None,
+    evaluations: EvaluationStore | None = None,
+    config_revision: str | None = None,
 ) -> dict[str, Any]:
     series_id = str(point["series_id"])
     ts = int(point.get("source_timestamp_ms", point["timestamp_ms"]))
@@ -323,6 +325,45 @@ def process_point(
             "detail": {},
             "rule_version": 0,
         }]
+
+
+    if evaluations is not None and canonical_results:
+        eval_rows = []
+        for item in canonical_results:
+            if not isinstance(item, dict):
+                continue
+            rid = str(item.get("rule_id") or "")
+            if rid.startswith("_"):
+                continue
+            family = "live" if rid.startswith("live.") else ("baseline" if rid.startswith("baseline.") else "")
+            detail = item.get("detail") if isinstance(item.get("detail"), dict) else {}
+            eval_rows.append({
+                "series_id": series_id,
+                "source_timestamp_ms": int(ts),
+                "collected_at_utc": point.get("collected_at_utc"),
+                "rule_id": rid,
+                "family": family,
+                "rule_version": int(item.get("rule_version") or 1),
+                "result": str(item.get("status") or "ERROR"),
+                "actual_value": value if math.isfinite(value) else None,
+                "previous_value": detail.get("previous") if family == "live" else None,
+                "baseline_id": (ref or {}).get("baseline_id") if family == "baseline" and isinstance(ref, dict) else None,
+                "threshold": detail,
+                "reason_code": item.get("reason"),
+                "reason_text": item.get("reason"),
+                "config_revision": config_revision,
+                "point_id": point.get("id") or point.get("bus_id"),
+                "detail": detail,
+            })
+        try:
+            evaluations.save_many(eval_rows)
+        except Exception:
+            # Evaluation persistence must not drop the point; surface via decision
+            decision_note = "evaluation_persist_failed"
+        else:
+            decision_note = None
+    else:
+        decision_note = None
 
     hits = run_detectors(value, ref, series_cfg.get("detectors") or {}, get_registry())
     decision = evaluate_policy(hits, series_cfg.get("alert_policy") or {})

@@ -469,35 +469,35 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: config نامعتبر startup را fail می‌کند.
 - اعتبارسنجی: `python -m py_compile core/config.py`
 
-#### C1.4.4.3 — versioning و پیش‌فرض امن `TODO`
+#### C1.4.4.3 — versioning و پیش‌فرض امن `DONE`
 - پیش‌نیاز: C1.4.4.2
 - فایل هدف: `core/config.py`, `config/core.json`
 - اقدام: تغییر semantics/parameters ⇒ افزایش `rule_version`؛ تغییر داده یا زمان نسخه را عوض نمی‌کند؛ `live.value_threshold` بدون threshold صریح غیرفعال.
 - معیار پایان: `rule_version` در هر Rule ثبت و در Evaluation استفاده می‌شود.
 - اعتبارسنجی: `python -m py_compile core/config.py`
 
-#### C1.4.1 — ممیزی وابستگی detectorهای قدیمی `TODO` (read-only)
+#### C1.4.1 — ممیزی وابستگی detectorهای قدیمی `DONE` (read-only)
 - پیش‌نیاز: C1.4.4.3
 - فایل هدف: `core/pipeline.py`, `core/worker.py`, `core/runner.py`, `core/detectors/registry.py`, `core/policy.py`, `config/core.json`
 - اقدام: فهرست L2/L3/L4، رأی‌گیری، min_methods_agree، confidence، consensus، hard، drift، multi-window و caller هر کدام؛ چیزی حذف نشود.
 - معیار پایان: جدول «ماژول ← caller ← وضعیت» در `نتیجه`.
 - اعتبارسنجی: `git grep -nE "l2_robust_z|l3_quantile|l4_iqr|policy|multi_window|drift|hard" -- core web-dashboard`
 
-#### C2.1 — چهار وضعیت نتیجه `TODO`
+#### C2.1 — چهار وضعیت نتیجه `DONE`
 - پیش‌نیاز: C1.3
 - فایل هدف: `core/worker.py`, `core/constants.py`
 - اقدام: دقیقاً `MATCH/NO_MATCH/SKIPPED/ERROR`؛ SKIPPED هرگز NO_MATCH نیست و reason اجباری؛ ERROR با error code و retryability.
 - معیار پایان: هیچ مقدار وضعیت چهارمی در کد.
 - اعتبارسنجی: `git grep -nE "NO_MATCH|SKIPPED" -- core`
 
-#### C2.2.1 — schema حداقلی Evaluation `TODO`
+#### C2.2.1 — schema حداقلی Evaluation `DONE`
 - پیش‌نیاز: C2.1
 - فایل هدف: `core/stores.py`
 - اقدام: فیلدها: `evaluation_id, series_id, source_timestamp_ms, collected_at_utc, rule_id, family, rule_version, result, actual_value, threshold/effective_params, reason_code/text, config_revision, evaluated_at_utc`؛ `previous_value` فقط LIVE، `baseline_id` فقط BASELINE؛ `point_id` فقط metadata اختیاری (نه کلید).
 - معیار پایان: DDL مطابق فهرست.
 - اعتبارسنجی: `python -m py_compile core/stores.py`
 
-#### C2.2.2 — کلید منطقی و idempotency `TODO`
+#### C2.2.2 — کلید منطقی و idempotency `DONE`
 - پیش‌نیاز: C2.2.1
 - فایل هدف: `core/stores.py`
 - اقدام: unique دقیقاً `(series_id, source_timestamp_ms, rule_id, rule_version)`؛ INSERT idempotent؛ بدون وابستگی به autoincrement Bus.
