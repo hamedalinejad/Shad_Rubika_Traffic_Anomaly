@@ -18,7 +18,11 @@ from typing import Any, Iterator
 from core.baseline_store import BaselineStore
 from core.bus_consumer import BusConsumer
 from core.catalog import build_series_catalog
-from core.config import CONFIG_PATH, baseline_detect_enabled, effective_series_config, load_core_config, load_core_config_snapshot, resolve_path, series_config
+from core.config import (
+    CONFIG_PATH, baseline_detect_enabled, collector_bus_settings,
+    effective_series_config, load_collector_config_required,
+    load_core_config, load_core_config_snapshot, resolve_path, series_config,
+)
 from core.logging_util import get_logger
 from core.ops_monitor import OpsMonitor, apply_ops_actions
 from core.rules.hard import HardRulesEngine
@@ -34,9 +38,12 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 
-def _monitored_catalog(core_cfg: dict[str, Any]) -> list[dict[str, Any]]:
-    """Series list for ops monitor + multi-table bus routing (extensible catalog)."""
-    catalog = build_series_catalog(core_cfg)
+def _monitored_catalog(
+    core_cfg: dict[str, Any],
+    collector_cfg: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Series list and per-series Bus tables resolved from the shared Registry."""
+    catalog = build_series_catalog(core_cfg, collector_cfg)
     return sorted(
         catalog.values(),
         key=lambda item: (int(item.get("priority") or 100), str(item.get("series_id") or "")),
@@ -64,6 +71,9 @@ class CoreWorker:
         self._config_loaded_at_utc = datetime.now(timezone.utc).isoformat(timespec="seconds")
         bus = self.cfg.get("bus") or {}
         stores = self.cfg.get("stores") or {}
+        self._collector_cfg = load_collector_config_required()
+        collector_db_path, collector_tables = collector_bus_settings(self._collector_cfg)
+        self._collector_tables = collector_tables
         worker = self.cfg.get("worker") or {}
         bl = self.cfg.get("baseline") or {}
         self._worker_started_at_utc = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -72,8 +82,8 @@ class CoreWorker:
         ))
 
         self.bus = BusConsumer(
-            resolve_path(str(bus.get("sqlite_path") or "data/bus/points.sqlite")),
-            table=str(bus.get("table") or "points"),
+            collector_db_path,
+            table=next(iter(collector_tables.values())),
         )
         self.batch_size = max(1, int(worker.get("batch_size") or bus.get("batch_size") or 50))
         self.poll_seconds = max(1.0, float(worker.get("poll_seconds") or 30))
@@ -81,7 +91,12 @@ class CoreWorker:
         self._cycle_lock_depth = 0
         self._cycle_lock_owner_thread: int | None = None
 
-        panel_map = bl.get("panel_map") if isinstance(bl.get("panel_map"), dict) else {}
+        self._catalog = _monitored_catalog(self.cfg, self._collector_cfg)
+        panel_map = {
+            str(item["series_id"]): str(item["baseline_folder"])
+            for item in self._catalog
+            if item.get("series_id") and item.get("baseline_folder")
+        }
         self.baseline = BaselineStore(
             bl.get("path"),
             bl.get("csv_fallback"),
@@ -109,7 +124,6 @@ class CoreWorker:
         except Exception as exc:
             # Persisted monitor state is helpful, but corrupt state must not prevent Core startup.
             log.warning(f"operational monitor state could not be restored: {exc}")
-        self._catalog = _monitored_catalog(self.cfg)
         self._bl_states: dict[str, dict] = {}
         self._restore_engine_states()
         self._baseline_signature = self._baseline_file_signature()
@@ -182,7 +196,7 @@ class CoreWorker:
             # "all runtime resources applied".
             opened_resources = {
                 "bus.sqlite_path": str(self.bus.db_path.resolve()),
-                "bus.table": str(self.bus.table),
+                "bus.tables": sorted({str(item.get("bus_table")) for item in getattr(self, "_catalog", []) if item.get("bus_table")}),
                 "stores.detections_sqlite": str(self.detections.db_path.resolve()),
                 "stores.alerts_sqlite": str(self.alerts.db_path.resolve()),
             }
@@ -364,7 +378,12 @@ class CoreWorker:
         self._baseline_runtime_status_path = resolve_path(str(
             bl.get("runtime_status_path") or "data/reports/core/baseline_runtime_status.json"
         ))
-        panel_map = bl.get("panel_map") if isinstance(bl.get("panel_map"), dict) else {}
+        new_catalog = _monitored_catalog(self.cfg, self._collector_cfg)
+        panel_map = {
+            str(item["series_id"]): str(item["baseline_folder"])
+            for item in new_catalog
+            if item.get("series_id") and item.get("baseline_folder")
+        }
         self.baseline = BaselineStore(
             bl.get("path"),
             bl.get("csv_fallback"),
@@ -382,7 +401,7 @@ class CoreWorker:
         self.multi_window = MultiWindowGate(self.cfg)
         self._restore_engine_states()
 
-        self._catalog = _monitored_catalog(self.cfg)
+        self._catalog = new_catalog
         self._baseline_signature = self._baseline_file_signature()
         log.info(
             "config hot-reloaded from %s (ops+baseline+series thresholds active; no process restart)",
@@ -533,7 +552,7 @@ class CoreWorker:
         cycle_started = time.monotonic()
         reloaded = self.reload_config_if_changed()
         baseline_reloaded = self.reload_baseline_if_changed()
-        self._catalog = _monitored_catalog(self.cfg)
+        self._catalog = _monitored_catalog(self.cfg, self._collector_cfg)
         tables = self._tables()
         pending = self.bus.fetch_pending(self.batch_size, tables=tables)
         processing_started = time.monotonic()
