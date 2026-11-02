@@ -1,1 +1,436 @@
-PLACEHOLDER
+{
+  "version": "3.1",
+  "description": "Canonical Core config. Only three rules are evaluated at runtime: live.value_threshold, live.change_pct_from_previous, baseline.median_deviation. Legacy L1-L4 detectors and alert lifecycle have been removed from the product path.",
+  "bus": {
+    "batch_size": 50
+  },
+  "baseline": {
+    "root": "data/baseline",
+    "path": "data/baseline/baseline_current.parquet",
+    "csv_fallback": "data/baseline/baseline_current.csv",
+    "auto_discover": false,
+    "runtime_status_path": "data/reports/core/baseline_runtime_status.json",
+    "note": "Core loads only active.json pointers per series from collector.json baseline_folder. auto_discover is disabled."
+  },
+  "stores": {
+    "evaluations_sqlite": "data/core/detections.sqlite",
+    "alerts_sqlite": "data/core/alerts.sqlite",
+    "reports_dir": "data/reports/core",
+    "note": "evaluations_sqlite is the source of truth for Rule results. alerts_sqlite is retained only for operational state/ledger and exclusive writer lock; it is not an alert lifecycle engine."
+  },
+  "time": {
+    "timezone": "Asia/Tehran",
+    "slot_minutes": 2,
+    "weekday_start": "saturday"
+  },
+  "worker": {
+    "poll_seconds": 30,
+    "batch_size": 300,
+    "max_processing_attempts": 5
+  },
+  "rules": {
+    "rules": [
+      {
+        "rule_id": "live.value_threshold",
+        "name": "Live value threshold",
+        "family": "live",
+        "type": "value_threshold",
+        "enabled": false,
+        "series_ids": [],
+        "rule_version": 1,
+        "parameters": {
+          "default": {
+            "enabled": false
+          },
+          "by_series": {}
+        }
+      },
+      {
+        "rule_id": "live.change_pct_from_previous",
+        "name": "Live change percent from previous",
+        "family": "live",
+        "type": "change_pct_from_previous",
+        "enabled": true,
+        "series_ids": [],
+        "rule_version": 1,
+        "parameters": {
+          "default": {
+            "enabled": true,
+            "high_pct": 20,
+            "low_pct": -20,
+            "zero_epsilon": 1e-12,
+            "alert_zero_transition": true,
+            "max_comparison_gap_slots": 1
+          },
+          "by_series": {
+            "SHAD_RUBIKA_TRAFFIC": {
+              "enabled": true,
+              "high_pct": 20,
+              "low_pct": -20,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "SHAD_RUBIKA_SESSIONS": {
+              "enabled": true,
+              "high_pct": 30,
+              "low_pct": -30,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_TOHID_FG_SESSIONS_RE608": {
+              "enabled": true,
+              "high_pct": 30,
+              "low_pct": -30,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_TOHID_FG_SESSIONS_RE607": {
+              "enabled": true,
+              "high_pct": 30,
+              "low_pct": -30,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_TDC_EDGE_SESSIONS_INT": {
+              "enabled": true,
+              "high_pct": 30,
+              "low_pct": -30,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_TDC_EDGE_SESSIONS_WAN": {
+              "enabled": true,
+              "high_pct": 30,
+              "low_pct": -30,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_TDC_EDGE_SESSIONS_GSM": {
+              "enabled": true,
+              "high_pct": 30,
+              "low_pct": -30,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_BABAI_FG_SESSIONS_RE228": {
+              "enabled": true,
+              "high_pct": 30,
+              "low_pct": -30,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_BDC_EDGE_SESSIONS_INT": {
+              "enabled": true,
+              "high_pct": 30,
+              "low_pct": -30,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_BDC_EDGE_SESSIONS_WAN": {
+              "enabled": true,
+              "high_pct": 30,
+              "low_pct": -30,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_BDC_EDGE_SESSIONS_GSM": {
+              "enabled": true,
+              "high_pct": 30,
+              "low_pct": -30,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_TOHID_FW_SESSIONS_RE506": {
+              "enabled": true,
+              "high_pct": 30,
+              "low_pct": -30,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_BABAI_FW_SESSIONS_R129": {
+              "enabled": true,
+              "high_pct": 30,
+              "low_pct": -30,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_BABAI_FW_SESSIONS_R228": {
+              "enabled": true,
+              "high_pct": 30,
+              "low_pct": -30,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_TOHID_E806_ASR1013L_RX_IG": {
+              "enabled": true,
+              "high_pct": 25,
+              "low_pct": -25,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_TOHID_E806_ASR1013L_TX_IG": {
+              "enabled": true,
+              "high_pct": 25,
+              "low_pct": -25,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_TOHID_E806_ASR1013L_RX_IP": {
+              "enabled": true,
+              "high_pct": 25,
+              "low_pct": -25,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_TOHID_E806_ASR1013L_TX_IP": {
+              "enabled": true,
+              "high_pct": 25,
+              "low_pct": -25,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_TOHID_E805_ASR1013R_RX_IP": {
+              "enabled": true,
+              "high_pct": 25,
+              "low_pct": -25,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_TOHID_E805_ASR1013R_TX_IP": {
+              "enabled": true,
+              "high_pct": 25,
+              "low_pct": -25,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_BABAI_RE230_ASR1013_RX_IG": {
+              "enabled": true,
+              "high_pct": 25,
+              "low_pct": -25,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_BABAI_RE230_ASR1013_TX_IG": {
+              "enabled": true,
+              "high_pct": 25,
+              "low_pct": -25,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_BABAI_RE230_ASR1013_RX_IP": {
+              "enabled": true,
+              "high_pct": 25,
+              "low_pct": -25,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_BABAI_RE230_ASR1013_TX_IP": {
+              "enabled": true,
+              "high_pct": 25,
+              "low_pct": -25,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_BABAI_RE130_ASR1013_RX_IG": {
+              "enabled": true,
+              "high_pct": 25,
+              "low_pct": -25,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_BABAI_RE130_ASR1013_TX_IG": {
+              "enabled": true,
+              "high_pct": 25,
+              "low_pct": -25,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_BABAI_RE130_ASR1013_RX_IP": {
+              "enabled": true,
+              "high_pct": 25,
+              "low_pct": -25,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_BABAI_RE130_ASR1013_TX_IP": {
+              "enabled": true,
+              "high_pct": 25,
+              "low_pct": -25,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            }
+          }
+        }
+      },
+      {
+        "rule_id": "baseline.median_deviation",
+        "name": "Baseline median deviation",
+        "family": "baseline",
+        "type": "median_deviation",
+        "enabled": true,
+        "series_ids": [],
+        "rule_version": 1,
+        "parameters": {
+          "default": {
+            "enabled": true,
+            "high_pct": 15.0,
+            "low_pct": -20.0
+          },
+          "by_series": {}
+        }
+      }
+    ]
+  },
+  "system_status": {
+    "defaults": {
+      "lag_slack_seconds": 120,
+      "warn_after_missed_slots": 2,
+      "critical_after_missed_slots": 2,
+      "never_seen_warn_after_seconds": 600,
+      "never_seen_critical_after_seconds": 900
+    },
+    "series_overrides": {
+      "SHAD_RUBIKA_TRAFFIC": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "SHAD_RUBIKA_SESSIONS": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_TOHID_FG_SESSIONS_RE608": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_TOHID_FG_SESSIONS_RE607": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_TDC_EDGE_SESSIONS_INT": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_TDC_EDGE_SESSIONS_WAN": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_TDC_EDGE_SESSIONS_GSM": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_BABAI_FG_SESSIONS_RE228": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_BDC_EDGE_SESSIONS_INT": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_BDC_EDGE_SESSIONS_WAN": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_BDC_EDGE_SESSIONS_GSM": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_TOHID_FW_SESSIONS_RE506": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_BABAI_FW_SESSIONS_R129": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_BABAI_FW_SESSIONS_R228": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_TOHID_E806_ASR1013L_RX_IG": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_TOHID_E806_ASR1013L_TX_IG": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_TOHID_E806_ASR1013L_RX_IP": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_TOHID_E806_ASR1013L_TX_IP": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_TOHID_E805_ASR1013R_RX_IP": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_TOHID_E805_ASR1013R_TX_IP": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_BABAI_RE230_ASR1013_RX_IG": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_BABAI_RE230_ASR1013_TX_IG": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_BABAI_RE230_ASR1013_RX_IP": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_BABAI_RE230_ASR1013_TX_IP": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_BABAI_RE130_ASR1013_RX_IG": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_BABAI_RE130_ASR1013_TX_IG": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_BABAI_RE130_ASR1013_RX_IP": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_BABAI_RE130_ASR1013_TX_IP": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      }
+    }
+  },
+  "core_engine_version": "3.0.0"
+}
