@@ -3,6 +3,6 @@
   "start_datetime": "2026-01-01T00:00:00",
   "baseline_window_days": 120,
   "max_fill_missing_points": 2,
-  "description": "Overrides for menu option 11 (Automatic Baseline Creator). Interpolated gap fills are always excluded from baseline statistics.",
-  "note_short_history": "If a panel has fewer than ~7 weeks of data, min_samples is lowered automatically so a provisional baseline can still be built. Re-run after more history accumulates for stronger baselines."
+  "description": "Automatic baseline creator. Manual uses baseline.json window.default_days; Automatic uses baseline_window_days. Both use BaselineBuilder only.",
+  "min_samples_ready_source": "config/baseline.json -> min_samples_ready (no adaptive lowering)"
 }

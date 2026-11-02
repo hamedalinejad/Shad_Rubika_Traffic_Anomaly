@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 from src.prepare_historical import HistoricalDataPreparer
-from src.baseline import BaselineBuilder
+from src.baseline import BaselineBuilder, build_baseline_pipeline
 from src.baseline_smooth import SmoothBaselineBuilder
 from src.detect import QuickDetector, SmoothQuickDetector, NeighborhoodQuickDetector
 from src.utils import setup_logger, DATA_RAW
@@ -139,7 +139,13 @@ def run_build_baseline() -> None:
     ui.dim("Single table | weekday + slot | all stats as columns")
     ui.dim(f"Default window: {DEFAULT_WINDOW_DAYS} days")
     try:
-        BaselineBuilder(panel=panel).run(interactive_window=True)
+        from src.config import DEFAULT_WINDOW_DAYS
+        build_baseline_pipeline(
+            panel=panel,
+            window_days=DEFAULT_WINDOW_DAYS,
+            interactive_window=True,
+            mode="manual",
+        )
     except Exception as e:
         logger.exception("Error during baseline build")
         ui.err(str(e))

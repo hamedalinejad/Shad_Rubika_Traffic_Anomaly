@@ -2,21 +2,17 @@
   "version": "1.0",
   "description": "Production baseline configuration for SHAD + RUBIKA traffic",
   "series_id": "SHAD_RUBIKA_TRAFFIC",
-
   "window": {
     "default_days": 60,
     "min_days": 7,
     "allow_full_history": true
   },
-
   "group_key": [
     "series_id",
     "weekday_index",
     "slot_index"
   ],
-
   "min_samples_ready": 7,
-
   "columns": {
     "identity": [
       "series_id",
@@ -27,15 +23,8 @@
       "count",
       "median",
       "mad",
-      "mean",
-      "std",
       "p10",
-      "p25",
-      "p75",
-      "p90",
-      "iqr",
-      "min",
-      "max"
+      "p90"
     ],
     "status": [
       "status"
@@ -47,19 +36,11 @@
       "count",
       "median",
       "mad",
-      "mean",
-      "std",
       "p10",
-      "p25",
-      "p75",
       "p90",
-      "iqr",
-      "min",
-      "max",
       "status"
     ]
   },
-
   "column_roles": {
     "series_id": "Series identifier",
     "weekday_index": "Weekday index (Saturday=0 ... Friday=6)",
@@ -67,26 +48,17 @@
     "count": "Number of historical samples in the group",
     "median": "L1 reference — median traffic",
     "mad": "L2 reference — median absolute deviation",
-    "mean": "Arithmetic mean",
-    "std": "Sample standard deviation (ddof=1)",
     "p10": "L3 lower band — 10th percentile",
-    "p25": "25th percentile",
-    "p75": "75th percentile",
     "p90": "L3 upper band — 90th percentile",
-    "iqr": "Interquartile range (p75 - p25)",
-    "min": "Minimum sample in group",
-    "max": "Maximum sample in group",
     "status": "READY if count >= min_samples_ready, else INSUFFICIENT"
   },
-
   "output": {
     "parquet": "data/baseline/baseline_current.parquet",
     "csv": "data/baseline/baseline_current.csv",
     "report": "data/reports/baseline_report.json"
   },
-
   "value_policy": {
-    "round_to_integer": true,
+    "round_to_integer": false,
     "percentile_method": "linear"
   }
 }

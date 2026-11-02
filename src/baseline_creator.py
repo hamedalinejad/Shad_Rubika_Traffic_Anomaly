@@ -501,9 +501,7 @@ def _run_automatic_baseline_creator_locked() -> dict[str, Any]:
                     f"{spec['series_id']}"
                 )
                 window_days = int(settings["baseline_window_days"])
-                # Default min_samples from config (usually 7). Short Grafana
-                # history cannot reach 7 weeks of the same weekday+slot, so we
-                # adapt downward instead of failing the whole panel.
+                # B2.2: fixed min_samples from config — never lowered automatically.
                 from src.config import MIN_SAMPLES_READY
                 configured_min = int(MIN_SAMPLES_READY)
 
@@ -533,28 +531,7 @@ def _run_automatic_baseline_creator_locked() -> dict[str, Any]:
                     )
 
                 ready = int(builder.meta.get("ready_slots") or 0)
-                if ready <= 0 and builder.df is not None and not builder.df.empty:
-                    n_days = int(builder.df["date"].nunique()) if "date" in builder.df.columns else 0
-                    # Rough weeks of coverage from calendar span
-                    est_weeks = max(1, n_days // 7)
-                    # With < ~3 weeks of data, require fewer repeats per slot
-                    if n_days < 21:
-                        adaptive = max(1, min(configured_min, est_weeks))
-                    else:
-                        adaptive = max(2, min(configured_min, est_weeks))
-                    if adaptive < configured_min:
-                        print(
-                            f"  [{index}/{len(specs)}] Short history "
-                            f"({n_days} distinct days) — retry baseline with "
-                            f"min_samples={adaptive} (configured {configured_min})"
-                        )
-                        builder.min_samples = adaptive
-                        baseline_frame = builder.compute_baseline()
-                        ready = int(builder.meta.get("ready_slots") or 0)
-                        panel_result["min_samples_used"] = adaptive
-                        panel_result["adaptive_min_samples"] = adaptive
-                        panel_result["history_distinct_days"] = n_days
-
+                panel_result["min_samples_ready"] = configured_min
                 if ready <= 0:
                     raise RuntimeError(
                         f"Not enough history for READY slots "

@@ -64,42 +64,31 @@ def _fmt_num(x: float, digits: int = 0) -> str:
     return f"{x:,.{digits}f}"
 
 
-def _group_stats(values: np.ndarray, min_samples: int) -> dict[str, Any]:
-    """
-    One group of finite float64 values → full stats.
-    Uses mergesort for stable ordering on large numeric values.
-    """
+def _group_stats(
+    values: np.ndarray,
+    min_samples: int,
+    *,
+    round_to_integer: bool = False,
+) -> dict[str, Any]:
+    """Consumed baseline stats only (B2.3). median exact when round_to_integer=False."""
     n = int(values.size)
     if n == 0:
         return {}
-
     v = np.sort(values, kind="mergesort")
+    med_f = float(np.median(v))
+    mad_f = float(np.median(np.abs(v - med_f)))
+    p10_f = float(np.percentile(v, 10, method="linear"))
+    p90_f = float(np.percentile(v, 90, method="linear"))
 
-    # Traffic volumes are whole numbers — store stats as rounded integers
-    med = int(round(float(np.median(v))))
-    mad_val = int(round(float(np.median(np.abs(v - med)))))
-    mean_val = int(round(float(np.mean(v))))
-    std_val = int(round(float(np.std(v, ddof=1)))) if n > 1 else 0
-
-    p10 = int(round(float(np.percentile(v, 10, method="linear"))))
-    p25 = int(round(float(np.percentile(v, 25, method="linear"))))
-    p75 = int(round(float(np.percentile(v, 75, method="linear"))))
-    p90 = int(round(float(np.percentile(v, 90, method="linear"))))
-    iqr = int(p75 - p25)
+    def _store(x: float):
+        return int(round(x)) if round_to_integer else float(x)
 
     return {
         "count": n,
-        "median": med,
-        "mad": mad_val,
-        "mean": mean_val,
-        "std": std_val,
-        "p10": p10,
-        "p25": p25,
-        "p75": p75,
-        "p90": p90,
-        "iqr": iqr,
-        "min": int(round(float(v[0]))),
-        "max": int(round(float(v[-1]))),
+        "median": _store(med_f),
+        "mad": _store(mad_f),
+        "p10": _store(p10_f),
+        "p90": _store(p90_f),
         "status": "READY" if n >= min_samples else "INSUFFICIENT",
     }
 
@@ -118,6 +107,12 @@ class BaselineBuilder:
         self.series_id = panel.series_id if panel is not None else series_id
         self.window_days = window_days
         self.min_samples = min_samples
+        try:
+            from src.config import load_baseline_config
+            vp = (load_baseline_config().get("value_policy") or {})
+            self._round_to_integer = bool(vp.get("round_to_integer", False))
+        except Exception:
+            self._round_to_integer = False
         self.df: Optional[pd.DataFrame] = None
         self.baseline: Optional[pd.DataFrame] = None
         self.meta: dict[str, Any] = {}
@@ -316,7 +311,7 @@ class BaselineBuilder:
             if values.size == 0:
                 continue
 
-            stats = _group_stats(values, self.min_samples)
+            stats = _group_stats(values, self.min_samples, round_to_integer=self._round_to_integer)
             if not stats:
                 continue
 
@@ -420,6 +415,27 @@ class BaselineBuilder:
         report_tmp = report_path.with_name(f".{report_path.name}.{token}.tmp")
 
         self.meta["baseline_version"] = version
+        try:
+            from core.baseline_contract import build_manifest_identity, build_manifest_quality
+            identity = build_manifest_identity(
+                baseline_id=str(version),
+                series_id=str(self.series_id),
+                window_start=str(self.meta.get("window_start") or ""),
+                window_end=str(self.meta.get("window_end") or ""),
+                min_samples_ready=int(self.min_samples),
+                pipeline_mode=str(self.meta.get("pipeline_mode") or "manual"),
+            )
+            quality = build_manifest_quality(
+                ready_slots=int(self.meta.get("ready_slots") or 0),
+                total_slots=int(self.meta.get("total_slots") or 0),
+                rows_in_window=int(self.meta.get("rows_in_window") or 0),
+                rows_excluded_interpolated=int(self.meta.get("rows_excluded_interpolated") or 0),
+                rows_excluded_conflict=int(self.meta.get("rows_excluded_conflict") or 0),
+                artifact_parquet=str(parquet_path),
+            )
+            self.meta["manifest"] = {**identity, **quality}
+        except Exception as exc:
+            self.meta["manifest_error"] = f"{type(exc).__name__}: {exc}"
         self.meta["series_id"] = self.series_id
         self.meta["columns"] = list(BASELINE_COLUMNS)
         self.meta["files"] = {
@@ -585,3 +601,20 @@ class BaselineBuilder:
         self._step(5, total_steps, "Done.")
         self.print_report()
         return path
+
+
+def build_baseline_pipeline(
+    *,
+    panel,
+    window_days,
+    min_samples=None,
+    interactive_window: bool = False,
+    mode: str = "manual",
+):
+    """Shared Manual/Automatic baseline path (B2.1)."""
+    from src.config import MIN_SAMPLES_READY
+    ms = int(min_samples) if min_samples is not None else int(MIN_SAMPLES_READY)
+    builder = BaselineBuilder(panel=panel, window_days=window_days, min_samples=ms)
+    builder.meta["pipeline_mode"] = str(mode)
+    builder.meta["min_samples_ready"] = ms
+    return builder.run(window_days=window_days, interactive_window=interactive_window)

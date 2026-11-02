@@ -348,35 +348,35 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: ستون `point_source` در خروجی مشتق.
 - اعتبارسنجی: `python -m py_compile src/prepare_historical.py`
 
-#### B2.1 — pipeline مشترک Manual و Automatic `TODO`
+#### B2.1 — pipeline مشترک Manual و Automatic `DONE`
 - پیش‌نیاز: B1.2.3
 - فایل هدف: `src/baseline_creator.py`, `main.py`, `config/baseline.json`, `config/baseline_creator.json`
 - اقدام: ترتیب واحد: سری/بازه → دریافت تاریخچه → آماده‌سازی و Grid → کیفیت → آمار → Manifest → انتشار؛ Manual و Automatic فقط دو ورودی همان pipeline باشند. پنجره فعلی Manual برابر `config/baseline.json -> window.default_days=60` و پنجره Automatic برابر `config/baseline_creator.json -> baseline_window_days=120` است؛ این دو مقدار بدون تغییر معنایی حفظ شوند و فقط محل خواندنشان متفاوت باشد. هیچ pipeline آماری دوم یا الگوریتم جدا نساز. حذف منوهای آزمایشی در E2.2.2.
 - معیار پایان: هر دو روش از یک مسیر محاسباتی استفاده می‌کنند؛ Manual=60 روز و Automatic=120 روز؛ تنها تفاوت آن‌ها ورودی سری/بازه است.
 - اعتبارسنجی: `python -m py_compile main.py src/*.py` و بازبینی مقادیر مؤثر config.
 
-#### B2.2 — حذف adaptive min_samples `TODO`
+#### B2.2 — حذف adaptive min_samples `DONE`
 - پیش‌نیاز: B2.1
 - فایل هدف: `src/baseline_creator.py`, `config/baseline_creator.json`
 - اقدام: مسیر adaptive حذف شود؛ تاریخچه کوتاه → INSUFFICIENT؛ حداقل پیش‌فرض `min_samples_ready=7` برای هر `(series_id,weekday_index,slot_index)` حفظ شود و فقط تغییر صریح config مجاز است؛ مقدار مؤثر حتماً در Manifest ثبت شود. یادداشت/کلید تنظیماتی که وعده کاهش خودکار min_samples می‌دهد حذف شود.
 - معیار پایان: هیچ مسیر کدی یا متن Config حداقل نمونه را خودکار پایین نمی‌آورد؛ ۷ مشاهده واقعی برای هر slot شرط READY است.
 - اعتبارسنجی: `git grep -n "adaptive\|lowered automatically\|min_samples" -- src config`.
 
-#### B2.3 — آمار فقط فیلدهای مصرف‌شده `TODO`
+#### B2.3 — آمار فقط فیلدهای مصرف‌شده `DONE`
 - پیش‌نیاز: B2.2
 - فایل هدف: `src/baseline.py`, `src/baseline_creator.py`, `config/baseline.json`
 - اقدام: فقط `count`, `median`, `status` + metadata ضروری. فقط نقاط `is_valid`، روی Grid، `point_source=observed`؛ median دقیق بدون گرد کردن (`round_to_integer=false`)؛ کلیدهای بی‌اثر config حذف شود.
 - معیار پایان: هیچ ستون آماری بدون مصرف‌کننده نیست.
 - اعتبارسنجی: `python -m py_compile src/*.py`; `git grep -n "mad\|iqr\|percentile" -- src`
 
-#### B3.1.1 — فیلدهای هویتی Manifest `TODO`
+#### B3.1.1 — فیلدهای هویتی Manifest `DONE`
 - پیش‌نیاز: B2.3
 - فایل هدف: `core/baseline_contract.py`, `src/baseline_creator.py`
 - اقدام: `baseline_id`, `series_id`, builder/schema version, `created_at_utc`, query identity/hash, بازه ورودی, timezone, Grid contract version.
 - معیار پایان: Manifest نمونه شامل همه فیلدها.
 - اعتبارسنجی: `python -m py_compile core/baseline_contract.py`
 
-#### B3.1.2 — فیلدهای کیفیت و Artifact Manifest `TODO`
+#### B3.1.2 — فیلدهای کیفیت و Artifact Manifest `DONE`
 - پیش‌نیاز: B3.1.1
 - فایل هدف: `core/baseline_contract.py`, `src/baseline_creator.py`
 - اقدام: effective `min_samples`، سیاست gap/interpolation، `value_policy`، input hash، تعداد READY/INSUFFICIENT، نام artifact و SHA-256. فیلد بدون مصرف‌کننده اضافه نشود.
