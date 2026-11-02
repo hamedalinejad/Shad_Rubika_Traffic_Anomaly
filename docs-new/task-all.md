@@ -238,7 +238,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A4.1 — یک مسیر Bus برای Collector و Core `REVIEW`
 - پیش‌نیاز: A1.2
-- فایل هدف: `core/config.py`, `core/bus_consumer.py`, `core/catalog.py`, `core/worker.py`, `collector/config_loader.py`, `collector/runner.py`, `config/core.json`, `config/collector.json` (`bus`)
+- فایل هدف: `core/config.py`, `core/bus_consumer.py`, `core/catalog.py`, `core/worker.py`, `collector/bus.py`, `collector/config_loader.py`, `collector/runner.py`, `config/core.json`, `config/collector.json` (`bus`)
 - اقدام: مسیر SQLite فقط از `config/collector.json -> bus.sqlite_path` خوانده می‌شود. جدول هر سری فقط از `series[].bus_table` در همان Registry resolve می‌شود. کلیدهای مستقل `core.json -> bus.sqlite_path` و `core.json -> bus.table` حذف شدند؛ `batch_size` عملیاتی Core باقی است. مسیر یا جدول نامعتبر/مفقود باعث خطای پیکربندی می‌شود؛ fallback به DB/table دیگر وجود ندارد.
 - معیار پایان: Core و Collector روی همان SQLite و جدول Registry برای هر سری کار می‌کنند؛ Core مسیر یا جدول داده موازی تعریف نمی‌کند.
 - اعتبارسنجی: بازبینی ایستا انجام شد؛ `py_compile` و Runtime واقعی در این محیط اجرا نشد.
@@ -247,8 +247,8 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 #### A4.2.1 — Registry واحد در collector.json `REVIEW`
 - پیش‌نیاز: A4.1
-- فایل هدف: `config/collector.json`, `config/core.json`, `core/catalog.py`, `core/worker.py`
-- اقدام: `series[]` تنها مرجع هویت و metadata سری است؛ هر ورودی `series_id`، `enabled`، `bus_table`، `query_file`، `panel_title` و `baseline_folder` دارد. مسیر پوشه Baseline برای ۲۸ سری موجود حفظ شد و برای ورودی‌های disabled فاقد mapping نیز مقدار یکتای مبتنی بر `series_id` ثبت شد. `core.json -> baseline.panel_map` حذف شد و Core نگاشت Baseline را از Registry می‌سازد. تمام `query_file`ها repository-relative و داخل `config/queries/` هستند.
+- فایل هدف: `config/collector.json`, `config/core.json`, `core/catalog.py`, `core/worker.py`, `collector/grafana_client.py`
+- اقدام: `series[]` تنها مرجع هویت و metadata سری است؛ هر ورودی `series_id`، `enabled`، `bus_table`، `query_file`، `panel_title` و `baseline_folder` دارد. مسیر پوشه Baseline برای ۲۸ سری موجود حفظ شد و برای ورودی‌های disabled فاقد mapping نیز مقدار یکتای مبتنی بر `series_id` ثبت شد. `core.json -> baseline.panel_map` حذف شد و Core نگاشت Baseline را از Registry می‌سازد. تمام `query_file`ها repository-relative و داخل `config/queries/` هستند و Loader مسیر مطلق، traversal و خروج از پوشه Query را رد می‌کند.
 - معیار پایان: اطلاعات هویتی، مسیر Bus، Query و مسیر Baseline هر سری از Registry قابل resolve است؛ Core برای mapping پوشه Baseline به catalog موازی نیاز ندارد.
 - اعتبارسنجی: JSON parse و بازبینی ۴۰ ورودی، یکتایی ۴۰ پوشه و محدودبودن مسیر Query انجام شد؛ Runtime انجام نشد.
 - **نتیجه:** [A4.2.1-RESULT.md](A4.2.1-RESULT.md).
