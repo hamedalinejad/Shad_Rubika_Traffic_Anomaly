@@ -159,8 +159,8 @@ def load_collector_config_required(path: Path | None = None) -> dict[str, Any]:
         if isinstance(exc, _RE) or exc.__class__.__name__ == "RegistryError":
             raise ConfigurationError(str(exc)) from exc
         if not isinstance(data, dict):
-            raise ConfigurationError(f"Collector Registry must be a JSON object: {p}") from exp
-        raise ConfigurationError(f"Collector Registry validation failed: {exc}") from exc
+            raise ConfigurationError(f"Collector Registry must be a JSON object: {p}") from exc
+        raise ConfigurationError(f"Collector Registry validation failed: {exc}") from exp
 
 
 def collector_bus_settings(cfg: dict[str, Any]) -> tuple[Path, dict[str, str]]:
