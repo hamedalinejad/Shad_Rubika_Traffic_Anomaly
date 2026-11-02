@@ -25,72 +25,6 @@ from core.config import (
 from core.logging_util import get_logger
 from core.system_status import SeriesHealthTracker
 
-class _NoEngine:
-    def __init__(self, *a, **k):
-        pass
-    def evaluate(self, *a, **k):
-        return []
-    def on_point(self, *a, **k):
-        return []
-    def evaluate_silence(self, *a, **k):
-        return []
-    def filter_actions(self, actions, *a, **k):
-        return actions
-    def export_state(self, *a, **k):
-        return {}
-    def load_state(self, *a, **k):
-        return None
-    def load_states(self, *a, **k):
-        return None
-    def snapshot(self, *a, **k):
-        return None
-    def restore(self, *a, **k):
-        return None
-    def state_payload(self, *a, **k):
-        return {}
-    def window_signals(self, *a, **k):
-        return ()
-    def _rule_config(self, *a, **k):
-        return {}
-    def begin_observation(self, *a, **k):
-        return None
-    def record(self, *a, **k):
-        return None
-    def evaluate_point(self, *a, **k):
-        return []
-    def window_observation_valid(self, *a, **k):
-        return False
-    def export_series_state(self, *a, **k):
-        return {}
-    def restore_series_state(self, *a, **k):
-        return None
-    def _series_cfg(self, *a, **k):
-        return {}
-    def _series_params(self, *a, **k):
-        return {}
-    def _params_for(self, *a, **k):
-        return {}
-    def _policy_for(self, *a, **k):
-        return None, None
-    @property
-    def enabled(self):
-        return False
-    @classmethod
-    def from_core_config(cls, cfg):
-        return cls()
-
-
-HardRulesEngine = _NoEngine
-DriftEngine = _NoEngine
-MultiWindowGate = _NoEngine
-
-
-def _empty_ops_actions(*_a, **_k):
-    return []
-
-def _empty_ops_counts(*_a, **_k):
-    return {"opened": 0, "updated": 0, "resolved": 0, "critical": 0, "warning": 0}
-
 from core.pipeline import BaselineDecisionError, BaselinePersistenceError, process_point
 from core.features import grid_timestamp_error
 from core.stores import AlertStore, EvaluationStore
@@ -174,18 +108,12 @@ class CoreWorker:
 
         eval_path = stores.get("evaluations_sqlite") or stores.get("detections_sqlite") or "data/core/detections.sqlite"
         self.evaluations = EvaluationStore(resolve_path(str(eval_path)))
-        self.detections = None  # DetectionStore dual-write retired; EvaluationStore is SoT
         self.alerts = AlertStore(
             resolve_path(str(stores.get("alerts_sqlite") or "data/core/alerts.sqlite"))
         )
         self.health_tracker = SeriesHealthTracker()
-        self.hard = HardRulesEngine(self.cfg, baseline=self.baseline)
-        self.drift = DriftEngine(self.cfg, baseline=self.baseline)
-        self.multi_window = MultiWindowGate(self.cfg)
-
-        # Legacy detector interfaces remain inert; canonical rules are authoritative.
         self._bl_states: dict[str, dict] = {}
-        self._restore_engine_states()
+        self._restore_baseline_state()
         self._baseline_signature = self._baseline_file_signature()
         self._write_baseline_runtime_status("startup")
         # Config mtime_ns belongs to the same file snapshot as the loaded SHA-256.
@@ -209,44 +137,8 @@ class CoreWorker:
                 for item in getattr(self, "_catalog", [])
                 if item.get("series_id")
             }
+            # Retired detector families are not part of the canonical runtime.
             effective_engines: dict[str, Any] = {}
-            for sid in series_ids:
-                catalog_item = catalog_by_id.get(sid) or {}
-                try:
-                    ops_rules = {
-                        name: {}
-                        for name in ("point_change", "missing_data", "flatline")
-                    }
-                    ops_snapshot = {
-                        "enabled": False,
-                        "expected_lag_seconds": catalog_item.get("expected_lag_seconds"),
-                        "interval_seconds": catalog_item.get("interval_seconds"),
-                        **ops_rules,
-                    }
-                    hard_snapshot = {
-                        "enabled": bool(self.hard.enabled),
-                        **self.hard._series_cfg(sid),
-                    }
-                    drift_snapshot = {
-                        "enabled": bool(self.drift.enabled),
-                        "params": self.drift._series_params(sid),
-                    }
-                    mw_severity, mw_directions = self.multi_window._policy_for(sid)
-                    multi_window_snapshot = {
-                        "enabled": bool(self.multi_window.enabled),
-                        "params": self.multi_window._params_for(sid),
-                        "apply_to_severity": mw_severity,
-                        "apply_to_directions": sorted(mw_directions) if mw_directions is not None else None,
-                    }
-                    effective_engines[sid] = {
-                        "ops": ops_snapshot,
-                        "hard": hard_snapshot,
-                        "drift": drift_snapshot,
-                        "multi_window": multi_window_snapshot,
-                    }
-                except Exception as exc:
-                    log.warning("could not snapshot effective engine config for %s: %s", sid, exc)
-                    effective_engines[sid] = {"snapshot_error": f"{type(exc).__name__}: {exc}"}
 
             # These SQLite handles and the bus table are opened once in __init__.
             # A config revision can hot-reload thresholds while these resources
@@ -304,11 +196,9 @@ class CoreWorker:
         except Exception as exc:
             log.warning("baseline runtime status could not be published: %s", exc)
 
-    def _restore_engine_states(self) -> None:
-        """Restore stateful detector histories after startup/config reload."""
+    def _restore_baseline_state(self) -> None:
+        """Restore the canonical per-series LIVE rule state checkpoint."""
         try:
-            self.drift.load_state(self.alerts.load_engine_state("drift"))
-            self.multi_window.load_state(self.alerts.load_engine_state("multi_window"))
             baseline_state = self.alerts.load_engine_state("baseline_detector")
             if isinstance(baseline_state, dict):
                 self._bl_states = {
@@ -406,9 +296,6 @@ class CoreWorker:
         except Exception as exc:
             log.warning("baseline reload after config change: %s", exc)
 
-        self.hard = HardRulesEngine(self.cfg, baseline=self.baseline)
-        self.drift = DriftEngine(self.cfg, baseline=self.baseline)
-        self.multi_window = MultiWindowGate(self.cfg)
         self._restore_engine_states()
 
         self._catalog = new_catalog
@@ -608,8 +495,8 @@ class CoreWorker:
             except (KeyError, TypeError, ValueError, OverflowError):
                 point_value = math.nan
             if not math.isfinite(point_value):
-                # A malformed observation is acknowledged after validation, but
-                # never allowed to mutate Ops/HARD/DRIFT/baseline state.
+                # A malformed observation is acknowledged after validation and
+                # never reaches canonical rule or Baseline evaluation.
                 stats["invalid_samples"] += 1
                 log.warning(
                     "Core invalid sample skipped table=%s id=%s series=%s value=%r",
@@ -619,8 +506,7 @@ class CoreWorker:
                 stats["processed"] += 1
                 continue
 
-            # Reject invalid source time before any Ops/HARD/DRIFT/Baseline path
-            # can derive a weekday or slot from it.
+            # Reject invalid source time before deriving weekday/slot features.
             grid_reason = grid_timestamp_error(point.get("timestamp_ms"))
             if grid_reason:
                 stats["invalid_samples"] += 1
@@ -632,112 +518,15 @@ class CoreWorker:
                 stats["processed"] += 1
                 continue
             try:
-                # Retired operational engines are inert; canonical rules run below.
-                meta = catalog_by_id.get(sid, {"series_id": sid, "panel_title": sid})
-                multi_window_before = self.multi_window.export_state()
-                try:
-                    # Seed only the baseline-independent operational rule
-                    # families here. Baseline and Drift have their own validity
-                    # checks; HARD is an absolute guard and bypasses this gate.
-                    self.multi_window.begin_observation(
-                        sid, int(point["timestamp_ms"])
-                    )
-                    actions = _empty_ops_actions()
-                    actions = self.multi_window.filter_actions(
-                        actions, timestamp_ms=int(point["timestamp_ms"])
-                    )
-                    counts = _empty_ops_counts(
-                        self.alerts,
-                        actions,
-                        state_updates={sid: {}},
-                        core_cfg=self.cfg,
-                    )
-                except Exception:
-                    self.multi_window.load_state(multi_window_before)
-                    raise
-                stats["ops_actions"] += sum(counts.values())
-
-                # HARD rules (zero / clip) — detector failures are isolated, but
-                # alert-store/action failures must reach the point retry handler.
-                try:
-                    from core.features import features_from_timestamp_ms
-                    feat_h = features_from_timestamp_ms(int(point["timestamp_ms"]))
-                    hard_actions = self.hard.evaluate_point(
-                        series_id=sid,
-                        value=point_value,
-                        weekday_index=int(feat_h["weekday_index"]),
-                        slot_index=int(feat_h["slot_index"]),
-                        timestamp_ms=int(point["timestamp_ms"]),
-                        context=meta,
-                    )
-                except Exception as exc:
-                    hard_actions = []
-                    stats["hard_errors"] = stats.get("hard_errors", 0) + 1
-                    log.warning(f"hard detector failed for {sid}: {type(exc).__name__}: {exc}")
-                if hard_actions:
-                    hc = _empty_ops_counts(self.alerts, hard_actions, core_cfg=self.cfg)
-                    stats["ops_actions"] += sum(hc.values())
-                    stats["hard_actions"] = stats.get("hard_actions", 0) + sum(hc.values())
-
-                # DRIFT (slow trend) — stateful detector. Roll back its and the
-                # multi-window checkpoint if evaluation/routing/persistence fails.
-                drift_before = self.drift.export_state()
-                drift_multi_before = self.multi_window.export_state()
-                drift_actions = []
-                try:
-                    from core.features import features_from_timestamp_ms as _feat_ms
-                    feat_d = _feat_ms(int(point["timestamp_ms"]))
-                    drift_actions = self.drift.evaluate_point(
-                        series_id=sid,
-                        value=point_value,
-                        weekday_index=int(feat_d["weekday_index"]),
-                        slot_index=int(feat_d["slot_index"]),
-                        timestamp_ms=int(point["timestamp_ms"]),
-                        context=meta,
-                    )
-                    # Only a genuinely evaluated observation backed by a
-                    # READY Baseline may occupy the Drift confirmation windows.
-                    # A missing/insufficient reference or conflicting EWMA/CUSUM
-                    # direction is unknown evidence, not a normal vote.
-                    drift_timestamp = int(point["timestamp_ms"])
-                    if self.drift.window_observation_valid(sid):
-                        for drift_direction in ("DRIFT_UP", "DRIFT_DOWN"):
-                            self.multi_window.record(
-                                sid, drift_direction, False,
-                                timestamp_ms=drift_timestamp,
-                            )
-                        # Raw signals count during warn_after_hits warm-up.
-                        for signal_direction in self.drift.window_signals(sid):
-                            self.multi_window.record(
-                                sid, signal_direction, True,
-                                timestamp_ms=drift_timestamp,
-                            )
-                except Exception as exc:
-                    self.drift.load_state(drift_before)
-                    self.multi_window.load_state(drift_multi_before)
-                    stats["drift_errors"] = stats.get("drift_errors", 0) + 1
-                    log.warning(f"drift detector failed for {sid}: {type(exc).__name__}: {exc}")
-                if drift_actions:
-                    try:
-                        drift_actions = self.multi_window.filter_actions(
-                            drift_actions, timestamp_ms=int(point["timestamp_ms"])
-                        )
-                        dc = _empty_ops_counts(self.alerts, drift_actions, core_cfg=self.cfg)
-                    except Exception:
-                        self.drift.load_state(drift_before)
-                        self.multi_window.load_state(drift_multi_before)
-                        raise
-                    stats["drift_actions"] = stats.get("drift_actions", 0) + sum(dc.values())
-
-
+                # Canonical rule evaluation is the only point-decision path.
                 # Every accepted point runs through the canonical Evaluator.
                 # LIVE rules must not depend on the presence/readiness of a Baseline.
                 bl_state = self._bl_states.setdefault(sid, {})
                 bl_state_before = dict(bl_state)
                 try:
                     result = process_point(
-                        point, {}, self.baseline, self.detections, self.alerts,
-                        bl_state=bl_state, multi_window=self.multi_window,
+                        point, self.baseline,
+                        bl_state=bl_state,
                         core_cfg=self.cfg,
                         evaluations=self.evaluations,
                         config_revision=getattr(self, "_loaded_config_revision", None),
@@ -759,8 +548,6 @@ class CoreWorker:
                 # process restarts and receives the same row again, timestamp guards
                 # prevent drift streaks and multi-window histories from counting it twice.
                 self.alerts.save_engine_states({
-                    "drift": self.drift.export_state(),
-                    "multi_window": self.multi_window.export_state(),
                     "baseline_detector": self._bl_states,
                 })
                 done.append((table, point_id))
@@ -849,21 +636,6 @@ class CoreWorker:
                 if not batch_latest_ok:
                     latest = self.bus.latest_point(table, sid)
                 last_ts = int(latest["timestamp_ms"]) if latest else None
-                actions = _empty_ops_actions()
-
-                # Missing-data decisions are based on elapsed age, configured
-                # upstream publication lag and missed source intervals. They do
-                # not enter Multi-window: repeated polling is not a new source
-                # observation. When Multi-window is enabled, its action filter
-                # annotates MISSING with the explicit bypass reason.
-                actions = self.multi_window.filter_actions(actions)
-                counts = _empty_ops_counts(
-                    self.alerts,
-                    actions,
-                    state_updates={sid: {}},
-                    core_cfg=self.cfg,
-                )
-                stats["ops_actions"] += sum(counts.values())
                 stats["silence_checks"] += 1
             except Exception as exc:
                 stats["silence_errors"] += 1
