@@ -138,7 +138,6 @@ class CoreWorker:
             series_ids = sorted(
                 set((self.cfg.get("series") or {}).keys())
                 | set((self.cfg.get("baseline_detect") or {}).get("series", {}).keys())
-                | set((self.cfg.get("baseline") or {}).get("panel_map", {}).keys())
                 | {
                     str(item.get("series_id"))
                     for item in getattr(self, "_catalog", [])
