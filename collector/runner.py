@@ -172,18 +172,29 @@ def _cycle_budget_seconds(cfg: dict[str, Any]) -> float:
 
 
 def _series_bus(cfg: dict[str, Any], series: dict[str, Any]) -> PointBus:
-    """Points bus for a series — isolated table when series.bus_table is set."""
+    """Resolve the exact table declared by this series in the Registry."""
+    table = series.get("bus_table")
+    if not isinstance(table, str) or not table.strip():
+        raise ValueError(f"series {series.get('series_id')!r} has no Registry bus_table")
     base = _bus(cfg)
-    table = series.get("bus_table") or (cfg.get("bus") or {}).get("table") or "points"
     if table == base.table:
         return base
-    return base.for_table(str(table))
+    return base.for_table(table)
+
 
 def _bus(cfg: dict[str, Any]) -> PointBus:
-    return PointBus(
-        resolve_bus_path(cfg),
-        table=cfg.get("bus", {}).get("table", "points"),
+    """Open the shared SQLite file using a table declared in series[]."""
+    series = next(
+        (
+            item for item in (cfg.get("series") or [])
+            if isinstance(item, dict) and item.get("enabled") is True
+        ),
+        None,
     )
+    table = series.get("bus_table") if isinstance(series, dict) else None
+    if not isinstance(table, str) or not table.strip():
+        raise ValueError("Collector Registry has no enabled series with an explicit bus_table")
+    return PointBus(resolve_bus_path(cfg), table=table)
 
 
 def _events(cfg: dict[str, Any]) -> EventStore:
@@ -397,8 +408,10 @@ def cmd_init() -> None:
     ev_path = resolve_events_path(cfg)
     base_bus = PointBus(bus_path, table=cfg.get("bus", {}).get("table", "points"))
     for s in _enabled_series(cfg):
-        table = s.get("bus_table") or base_bus.table
-        base_bus.ensure_table(str(table))
+        table = s.get("bus_table")
+        if not isinstance(table, str) or not table.strip():
+            raise ValueError(f"series {s.get('series_id')!r} has no Registry bus_table")
+        base_bus.ensure_table(table)
     ev = EventStore(ev_path, table=resolve_events_table(cfg))
     ui.ok(f"Points bus : {bus_path}")
     ui.ok(f"Events DB  : {ev_path}")
@@ -451,7 +464,7 @@ def cmd_status() -> None:
     for s in series:
         ep = resolve_endpoint(cfg, s)
         ui.dim(
-            f"  {s.get('series_id')}  table={s.get('bus_table') or (cfg.get('bus') or {}).get('table')}  "
+            f"  {s.get('series_id')}  table={s.get('bus_table')}  "
             f"endpoint={ep.get('_endpoint_name')}  query={s.get('query_file') or 'inline'}"
         )
     ui.points_table(bus.recent(5))
@@ -807,7 +820,10 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                 if not isinstance(query_body, dict) or not isinstance(query_body.get("queries"), list) or not query_body.get("queries"):
                     raise GrafanaClientError(f"{sid}: query body must contain a non-empty 'queries' array", kind="config")
                 preflight_stage = "storage"
-                table = str(series.get("bus_table") or (cfg.get("bus") or {}).get("table") or "points")
+                table_value = series.get("bus_table")
+                if not isinstance(table_value, str) or not table_value.strip():
+                    raise ValueError(f"{sid}: Registry bus_table is missing")
+                table = table_value
                 if table not in bus_cache:
                     bus_cache[table] = base_bus.for_table(table)
                 preflight_stage = "credentials"
