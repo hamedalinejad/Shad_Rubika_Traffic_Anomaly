@@ -165,7 +165,7 @@ class BaselineStore:
 
         # 2) Auto-discover other folders under root (not already mapped)
         mapped_folders = {v.casefold() for v in self.panel_map.values()}
-        if self.auto_discover and self.root.is_dir():
+        if self.auto_discover and self.root.is_dir() and not self.panel_map:  # A4.6.3 isolation
             for child in sorted(self.root.iterdir(), key=lambda p: p.name.casefold()):
                 if not child.is_dir() or child.name.startswith("."):
                     continue
@@ -182,18 +182,18 @@ class BaselineStore:
                     ok = self._ingest_file(csv_path, series_id_override=inferred, kind="csv")
                     loaded_any = loaded_any or ok
 
-        # 3) Legacy single-file baseline at root (SHAD-era path)
-        if self.parquet_path and self.parquet_path.is_file():
+        # 3) Legacy single-file baseline at root (only when no panel_map)
+        if not self.panel_map and self.parquet_path and self.parquet_path.is_file():
             ok = self._ingest_file(self.parquet_path, series_id_override=None, kind="parquet")
             loaded_any = loaded_any or ok
-        elif self.csv_fallback and self.csv_fallback.is_file():
+        elif not self.panel_map and self.csv_fallback and self.csv_fallback.is_file():
             ok = self._ingest_file(self.csv_fallback, series_id_override=None, kind="csv")
             loaded_any = loaded_any or ok
 
-        # Also try root/baseline_current.parquet without explicit config path
+        # Root baseline_current only when no per-series map (A4.6.3)
         root_pq = self.root / "baseline_current.parquet"
         root_csv = self.root / "baseline_current.csv"
-        if root_pq.is_file() and (not self.parquet_path or root_pq.resolve() != self.parquet_path.resolve()):
+        if not self.panel_map and root_pq.is_file() and (not self.parquet_path or root_pq.resolve() != self.parquet_path.resolve()):
             ok = self._ingest_file(root_pq, series_id_override=None, kind="parquet")
             loaded_any = loaded_any or ok
         elif root_csv.is_file() and (not self.csv_fallback or root_csv.resolve() != self.csv_fallback.resolve()):

@@ -582,6 +582,16 @@ class CoreWorker:
             if not isinstance(table_value, str) or not table_value:
                 raise RuntimeError(f"Bus row {point.get('id')} has no resolved Registry table")
             table = table_value
+            # A4.6.3: series must be in Registry catalog and table must match Registry binding
+            expected_table = self._collector_tables.get(sid)
+            if expected_table is None:
+                raise RuntimeError(
+                    f"Bus row series_id={sid!r} is not an enabled Registry series; isolated reject"
+                )
+            if expected_table != table:
+                raise RuntimeError(
+                    f"Bus table mismatch for {sid}: row_table={table!r} registry_table={expected_table!r}"
+                )
             point_id = int(point["id"])
             try:
                 point_value = float(point["value"])

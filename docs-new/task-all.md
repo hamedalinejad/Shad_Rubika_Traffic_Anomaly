@@ -276,7 +276,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: افزودن/غیرفعال‌کردن سری فقط در Registry انجام می‌شود؛ هیچ منبع موازی نمی‌تواند سری دیگری به Core/History اضافه کند.
 - اعتبارسنجی: `python -m py_compile core/catalog.py core/worker.py history_collector/*.py` و `git grep -nE "baseline_detect.*series|baseline\.panel_map|auto_discover_collector_series" -- core config history_collector`.
 
-#### A4.6.2 — حذف وابستگی به تعداد و نام سری `TODO`
+#### A4.6.2 — حذف وابستگی به تعداد و نام سری `DONE`
 - پیش‌نیاز: A4.2.2
 - فایل هدف: `core/catalog.py`, `core/bus_consumer.py`, `history_collector/runner.py`, `src/baseline_creator.py`
 - اقدام:
@@ -286,14 +286,14 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: هیچ سری به‌دلیل نام یا تعداد hardcode حذف/اضافه نمی‌شود؛ Trial سری WAF فعال با Registry وارد catalog می‌شود.
 - اعتبارسنجی: `git grep -nE "_WAF_MARKERS|_is_excluded_series|\b(28|100)\b|SHAD_RUBIKA" -- core collector history_collector src`.
 
-#### A4.6.3 — ایزوله‌سازی داده هر سری `TODO`
+#### A4.6.3 — ایزوله‌سازی داده هر سری `DONE`
 - پیش‌نیاز: A4.6.2
 - فایل هدف: `core/bus_consumer.py`, `core/baseline_store.py`, `core/stores.py`
 - اقدام: Bus table، مسیر Baseline و Evaluation هر سری فقط از `series_id` همان ورودی resolve شود؛ بدون fallback یا ترکیب بین سری‌ها.
 - معیار پایان: هر query/path شامل `series_id` دقیق است.
 - اعتبارسنجی: بازبینی کد + `python -m py_compile`.
 
-#### A4.5.1 — mapping schema فعلی به RawPoint `TODO`
+#### A4.5.1 — mapping schema فعلی به RawPoint `DONE`
 - پیش‌نیاز: A1.1, A4.6.3
 - فایل هدف: `collector/schema.py`, `collector/bus.py`, `core/bus_consumer.py`
 - اقدام: mapping صریح `timestamp_ms → source_timestamp_ms` و فیلدهای قرارداد ۳.۴ (`value_raw`, `collected_at_utc`, `source_lag_seconds`, `query_identity/query_hash`, `grid_status`, `schema_version`) ثبت و در کد اعمال شود؛ دو نام با دو معنا نماند.

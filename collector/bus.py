@@ -9,8 +9,35 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Optional
 
-from collector.schema import TrafficPoint
+from collector.schema import SCHEMA_VERSION, TrafficPoint
 from collector.sqlite_support import write_lock_for
+
+
+def row_to_raw_point(row: dict[str, Any] | Any) -> dict[str, Any]:
+    """Map a Bus SQLite row to canonical RawPoint field names (A4.5.1)."""
+    data = dict(row)
+    ts = data.get("source_timestamp_ms", data.get("timestamp_ms"))
+    val = data.get("value_raw", data.get("value"))
+    out = {
+        "id": data.get("id"),
+        "series_id": str(data.get("series_id") or ""),
+        "source_timestamp_ms": int(ts) if ts is not None else None,
+        "timestamp_ms": int(ts) if ts is not None else None,  # alias
+        "value_raw": val,
+        "value": val,  # alias
+        "source": data.get("source"),
+        "collected_at_utc": data.get("collected_at_utc"),
+        "source_lag_seconds": data.get("source_lag_seconds"),
+        "query_identity": data.get("query_identity") or data.get("source") or "",
+        "query_hash": data.get("query_hash") or "",
+        "grid_status": data.get("grid_status") or "on_grid",
+        "schema_version": int(data.get("schema_version") or SCHEMA_VERSION),
+        "processed": data.get("processed"),
+        "created_at_utc": data.get("created_at_utc"),
+    }
+    if "_table" in data:
+        out["_table"] = data["_table"]
+    return out
 
 
 class PointBus:
@@ -154,7 +181,7 @@ class PointBus:
                 """,
                 (int(limit),),
             ).fetchall()
-        return [dict(r) for r in rows]
+        return [row_to_raw_point(r) for r in rows]
 
     def mark_processed(self, ids: list[int]) -> None:
         if not ids:
@@ -187,5 +214,5 @@ class PointBus:
                 """,
                 (int(limit),),
             ).fetchall()
-        return [dict(r) for r in rows]
+        return [row_to_raw_point(r) for r in rows]
 

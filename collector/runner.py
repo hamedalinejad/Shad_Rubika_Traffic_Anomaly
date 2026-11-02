@@ -628,13 +628,13 @@ def _collect_series_once(
     source_lag_seconds = (collected_at.timestamp() * 1000.0 - int(ts_raw)) / 1000.0
     point = TrafficPoint(
         series_id=series_id,
-        timestamp_ms=ts_raw,
-        value=val,
+        source_timestamp_ms=int(ts_raw),
+        value_raw=val,
         source="grafana_ds_query",
         collected_at_utc=collected_at_utc,
         source_lag_seconds=source_lag_seconds,
-        original_timestamp_ms=None,
-        snapped=False,
+        query_identity=str(series.get("query_file") or series_id),
+        grid_status="on_grid",
     )
     detailed_publish = getattr(bus, "publish_detailed", None)
     value_conflict = False

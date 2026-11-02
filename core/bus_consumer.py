@@ -10,6 +10,28 @@ from typing import Any
 _SAFE_TABLE = re.compile(r"^[A-Za-z0-9_]+$")
 
 
+
+def _normalize_point_row(row: dict[str, Any]) -> dict[str, Any]:
+    """Canonical RawPoint names for Core consumers (A4.5.1).
+
+    Physical SQLite columns may still be timestamp_ms/value until A4.5.2 migrates
+    storage; both names always refer to the same values.
+    """
+    data = dict(row)
+    ts = data.get("source_timestamp_ms", data.get("timestamp_ms"))
+    val = data.get("value_raw", data.get("value"))
+    if ts is not None:
+        data["source_timestamp_ms"] = int(ts)
+        data["timestamp_ms"] = int(ts)
+    if val is not None:
+        data["value_raw"] = val
+        data["value"] = val
+    data.setdefault("grid_status", data.get("grid_status") or "on_grid")
+    data.setdefault("query_identity", data.get("query_identity") or data.get("source") or "")
+    data.setdefault("query_hash", data.get("query_hash") or "")
+    return data
+
+
 class BusConsumer:
     def __init__(self, db_path: Path, table: str):
         self.db_path = Path(db_path)
@@ -108,8 +130,11 @@ class BusConsumer:
                     ).fetchone()
                     if row is None:
                         continue
-                    item = dict(row)
+                    item = _normalize_point_row(dict(row))
                     item["_table"] = table
+                    # Isolation: row series_id must be present (A4.6.3)
+                    if not item.get("series_id"):
+                        continue
                     out.append(item)
                     last_id_by_table[table] = int(item["id"])
                     progressed = True

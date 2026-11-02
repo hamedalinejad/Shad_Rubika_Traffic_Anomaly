@@ -58,7 +58,7 @@ def process_point(
     core_cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     series_id = str(point["series_id"])
-    ts = int(point["timestamp_ms"])
+    ts = int(point.get("source_timestamp_ms", point["timestamp_ms"]))
     try:
         value = float(point["value"])
     except (TypeError, ValueError, OverflowError):

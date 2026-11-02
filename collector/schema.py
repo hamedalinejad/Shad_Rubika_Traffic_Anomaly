@@ -1,62 +1,143 @@
 """
-Point contract between Collector and Core.
+RawPoint contract between Collector and Core (docs-new §3.4 / A4.5.1).
+
+Canonical field names (one meaning each):
+  series_id
+  source_timestamp_ms   — exact source sample time (ms)
+  value_raw             — exact numeric sample (no unit conversion)
+  collected_at_utc
+  source_lag_seconds
+  query_identity        — stable query/path identity when known
+  query_hash            — optional content hash
+  grid_status           — on_grid | off_grid | unknown
+  schema_version
+
+Compatibility aliases (same meaning, never a second concept):
+  timestamp_ms  == source_timestamp_ms
+  value         == value_raw
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, asdict
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+SCHEMA_VERSION = 4
 
-SCHEMA_VERSION = 3
+# Explicit legacy → canonical mapping for readers of older rows / dicts.
+FIELD_ALIASES = {
+    "timestamp_ms": "source_timestamp_ms",
+    "value": "value_raw",
+    "original_timestamp_ms": "source_timestamp_ms",  # historical rename; not a second clock
+}
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _coerce_number(value: Any, *, field: str) -> float:
+    if value is None:
+        raise ValueError(f"{field} is required")
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{field} must be numeric, got {value!r}") from exc
+    if number != number:  # NaN
+        raise ValueError(f"{field} must be finite")
+    return number
 
 
 @dataclass
 class TrafficPoint:
+    """On-grid point accepted into the Point Bus (canonical RawPoint fields)."""
+
     series_id: str
-    timestamp_ms: int
-    value: int
+    source_timestamp_ms: int
+    value_raw: float
     source: str = "collector"
     collected_at_utc: str = ""
     source_lag_seconds: Optional[float] = None
-    original_timestamp_ms: Optional[int] = None
-    snapped: bool = False
+    query_identity: str = ""
+    query_hash: str = ""
+    grid_status: str = "on_grid"
+    schema_version: int = SCHEMA_VERSION
 
     def __post_init__(self) -> None:
-        if not self.collected_at_utc:
-            self.collected_at_utc = datetime.now(timezone.utc).strftime(
-                "%Y-%m-%dT%H:%M:%SZ"
-            )
-        self.timestamp_ms = int(self.timestamp_ms)
-        self.value = int(self.value)
-        if self.source_lag_seconds is not None:
-            self.source_lag_seconds = float(self.source_lag_seconds)
-        if self.original_timestamp_ms is not None:
-            self.original_timestamp_ms = int(self.original_timestamp_ms)
         if not self.series_id:
             raise ValueError("series_id is required")
-        if self.timestamp_ms <= 0:
-            raise ValueError("timestamp_ms must be positive")
+        self.series_id = str(self.series_id)
+        self.source_timestamp_ms = int(self.source_timestamp_ms)
+        if self.source_timestamp_ms <= 0:
+            raise ValueError("source_timestamp_ms must be positive")
+        self.value_raw = _coerce_number(self.value_raw, field="value_raw")
+        if not self.collected_at_utc:
+            self.collected_at_utc = _utc_now()
+        if self.source_lag_seconds is not None:
+            self.source_lag_seconds = float(self.source_lag_seconds)
+        self.query_identity = str(self.query_identity or "")
+        self.query_hash = str(self.query_hash or "")
+        status = str(self.grid_status or "unknown").strip().lower()
+        if status not in {"on_grid", "off_grid", "unknown"}:
+            status = "unknown"
+        self.grid_status = status
+        self.schema_version = int(self.schema_version or SCHEMA_VERSION)
+        self.source = str(self.source or "collector")
+
+    # --- compatibility properties (aliases, not second clocks/values) ---
+    @property
+    def timestamp_ms(self) -> int:
+        return int(self.source_timestamp_ms)
+
+    @property
+    def value(self) -> float:
+        return float(self.value_raw)
 
     def to_dict(self) -> dict[str, Any]:
-        d = asdict(self)
-        d["schema_version"] = SCHEMA_VERSION
+        """Canonical dict plus compatibility aliases for transitional writers."""
+        d = {
+            "series_id": self.series_id,
+            "source_timestamp_ms": int(self.source_timestamp_ms),
+            "timestamp_ms": int(self.source_timestamp_ms),  # alias
+            "value_raw": self.value_raw,
+            "value": self.value_raw,  # alias
+            "source": self.source,
+            "collected_at_utc": self.collected_at_utc,
+            "source_lag_seconds": self.source_lag_seconds,
+            "query_identity": self.query_identity,
+            "query_hash": self.query_hash,
+            "grid_status": self.grid_status,
+            "schema_version": int(self.schema_version),
+        }
         return d
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "TrafficPoint":
+        if not isinstance(data, dict):
+            raise ValueError("TrafficPoint.from_dict expects a dict")
+        # Resolve canonical fields; aliases never override an explicit canonical key.
+        ts = data.get("source_timestamp_ms", data.get("timestamp_ms"))
+        if ts is None and data.get("original_timestamp_ms") is not None:
+            ts = data.get("original_timestamp_ms")
+        val = data.get("value_raw", data.get("value"))
         return cls(
-            series_id=str(data["series_id"]),
-            timestamp_ms=int(data["timestamp_ms"]),
-            value=int(data["value"]),
+            series_id=str(data.get("series_id") or ""),
+            source_timestamp_ms=int(ts),
+            value_raw=_coerce_number(val, field="value_raw"),
             source=str(data.get("source") or "collector"),
             collected_at_utc=str(data.get("collected_at_utc") or ""),
-            source_lag_seconds=(float(data["source_lag_seconds"]) if data.get("source_lag_seconds") is not None else None),
-            original_timestamp_ms=(
-                int(data["original_timestamp_ms"])
-                if data.get("original_timestamp_ms") is not None
+            source_lag_seconds=(
+                float(data["source_lag_seconds"])
+                if data.get("source_lag_seconds") is not None
                 else None
             ),
-            snapped=bool(data.get("snapped") or False),
+            query_identity=str(data.get("query_identity") or data.get("source") or ""),
+            query_hash=str(data.get("query_hash") or ""),
+            grid_status=str(data.get("grid_status") or ("on_grid" if not data.get("snapped") else "unknown")),
+            schema_version=int(data.get("schema_version") or SCHEMA_VERSION),
         )
+
+
+# Public alias name used in docs-new contracts.
+RawPoint = TrafficPoint
