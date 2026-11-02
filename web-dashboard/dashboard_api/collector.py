@@ -53,30 +53,6 @@ def handle_collector_get(handler, path: str, parsed, services: dict) -> bool:
         except DashboardError as exc:
             handler.send_json(503, {"error": str(exc)})
         return True
-    if path == "/api/points":
-        query = parse_qs(parsed.query)
-        try:
-            requested_limit = int(query.get("limit", [str(services["DEFAULT_POINTS"])])[0])
-        except (ValueError, TypeError):
-            handler.send_json(400, {"error": "The limit parameter must be an integer."})
-            return True
-        try:
-            handler.send_json(200, services["read_recent_points"](max(1, min(requested_limit, services["MAX_POINTS"]))))
-        except DashboardError as exc:
-            handler.send_json(503, {"error": str(exc)})
-        return True
-    if path == "/api/shad-rubika/dashboard":
-        query = parse_qs(parsed.query)
-        try:
-            requested_limit = int(query.get("limit", ["120"])[0])
-        except (ValueError, TypeError):
-            handler.send_json(400, {"error": "The limit parameter must be an integer."})
-            return True
-        try:
-            handler.send_json(200, services["read_shad_rubika_dashboard"](max(1, min(requested_limit, services["MAX_POINTS"]))))
-        except DashboardError as exc:
-            handler.send_json(503, {"error": str(exc)})
-        return True
     if path == "/api/collector/status":
         try:
             handler.send_json(200, services["_collector_status_payload"]())
