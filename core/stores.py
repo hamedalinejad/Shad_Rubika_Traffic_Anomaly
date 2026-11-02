@@ -868,7 +868,10 @@ class AlertStore:
 
 
 class EvaluationStore:
-    """Canonical rule Evaluation rows (C2.2.1 / C2.2.2).
+    """Canonical rule Evaluation rows (C2.2.1 / C2.2.2 / C3.1.x).
+
+    Destination: same SQLite file as detections (default data/core/detections.sqlite).
+    alerts.sqlite is never written by this store.
 
     Logical unique key: (series_id, source_timestamp_ms, rule_id, rule_version)
     INSERT is idempotent — duplicates do not create a new row.
@@ -974,13 +977,61 @@ class EvaluationStore:
                 return False
 
     def save_many(self, rows: list[dict[str, Any]]) -> dict[str, int]:
+        """C3.1.2: all evaluations for one point in a single transaction.
+
+        On mid-batch failure the transaction rolls back — no partial write.
+        Returns inserted/duplicates counts for the committed batch.
+        """
+        if not rows:
+            return {"inserted": 0, "duplicates": 0}
+
         inserted = 0
         duplicates = 0
-        for row in rows:
-            if self.save(row):
-                inserted += 1
-            else:
-                duplicates += 1
+        with self._connect() as conn:
+            try:
+                for row in rows:
+                    series_id = str(row["series_id"])
+                    ts = int(row["source_timestamp_ms"])
+                    rule_id = str(row["rule_id"])
+                    rule_version = int(row.get("rule_version") or 1)
+                    result = str(row["result"]).upper()
+                    if result not in {"MATCH", "NO_MATCH", "SKIPPED", "ERROR"}:
+                        raise ValueError(f"invalid evaluation result: {result}")
+                    if result == "SKIPPED" and not (row.get("reason_code") or row.get("reason_text") or row.get("reason")):
+                        raise ValueError("SKIPPED evaluation requires reason")
+                    threshold = row.get("threshold") if row.get("threshold") is not None else row.get("effective_params")
+                    detail = row.get("detail")
+                    try:
+                        conn.execute(
+                            """
+                            INSERT INTO evaluations (
+                                series_id, source_timestamp_ms, collected_at_utc,
+                                rule_id, family, rule_version, result,
+                                actual_value, previous_value, baseline_id,
+                                threshold_json, reason_code, reason_text,
+                                config_revision, point_id, detail_json
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                series_id, ts, row.get("collected_at_utc"),
+                                rule_id, row.get("family"), rule_version, result,
+                                row.get("actual_value"), row.get("previous_value"),
+                                row.get("baseline_id"),
+                                json.dumps(threshold, ensure_ascii=False) if threshold is not None else None,
+                                row.get("reason_code") or row.get("reason"),
+                                row.get("reason_text") or row.get("reason"),
+                                row.get("config_revision"),
+                                row.get("point_id") or row.get("bus_id"),
+                                json.dumps(detail, ensure_ascii=False) if detail is not None else None,
+                            ),
+                        )
+                        inserted += 1
+                    except sqlite3.IntegrityError:
+                        duplicates += 1
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
         return {"inserted": inserted, "duplicates": duplicates}
 
     def count(self) -> int:

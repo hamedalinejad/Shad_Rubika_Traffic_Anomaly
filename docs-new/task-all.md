@@ -504,42 +504,42 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: درج دوباره همان Evaluation رکورد جدید نمی‌سازد.
 - اعتبارسنجی: درج دوباره روی کپی DB.
 
-#### C2.3 — قواعد SKIPPED و دامنه اجرا `TODO`
+#### C2.3 — قواعد SKIPPED و دامنه اجرا `DONE`
 - پیش‌نیاز: C2.2.2
 - فایل هدف: `core/worker.py`
 - اقدام: نبود Baseline/slot، غیر READY، off-grid/invalid، نبود previous، median صفر → reason صریح؛ فقط Ruleهای enabled و داخل scope اجرا شوند.
 - معیار پایان: هر مسیر SKIPPED reason_code دارد.
 - اعتبارسنجی: `python -m py_compile core/worker.py`
 
-#### C3.1.1 — Evaluation Store مقصد `TODO`
+#### C3.1.1 — Evaluation Store مقصد `DONE`
 - پیش‌نیاز: C2.2.2
 - فایل هدف: `core/stores.py`, `config/core.json` (`stores`)
 - اقدام: جدول `evaluations` در `data/core/detections.sqlite`؛ `data/core/alerts.sqlite` فقط خوانده شود و در مسیر write جدید نباشد (حذف داده نه).
 - معیار پایان: هیچ write به alerts.sqlite در مسیر جدید.
 - اعتبارسنجی: `git grep -n "alerts.sqlite" -- core`
 
-#### C3.1.2 — ذخیره اتمیک نتایج یک Point `TODO`
+#### C3.1.2 — ذخیره اتمیک نتایج یک Point `DONE`
 - پیش‌نیاز: C3.1.1
 - فایل هدف: `core/stores.py`, `core/worker.py`
 - اقدام: همه Evaluationهای یک point در یک transaction.
 - معیار پایان: خرابی میانه، هیچ نتیجه نیمه‌کاره نمی‌گذارد.
 - اعتبارسنجی: `python -m py_compile core/*.py`
 
-#### C3.1.3 — ترتیب ACK، retry و quarantine `TODO`
+#### C3.1.3 — ترتیب ACK، retry و quarantine `DONE`
 - پیش‌نیاز: C3.1.2
 - فایل هدف: `core/bus_consumer.py`, `core/worker.py`, Event/Bus state موجود
 - اقدام: ACK فنی فقط پس از commit موفق همه Evaluationهای الزامی یک point؛ خطای موقت retry؛ خطای دائمی باید با reason پایدار در Store موجود ثبت و سپس از سازوکار quarantine/state موجود Bus خارج شود. برای quarantine هیچ SQLite، جدول، صف یا سرویس جدید نساز. اگر مسیر پایدار ثبت/قرنطینه در ساختار فعلی موجود نیست، نقطه را ACK نکن و مانع را گزارش کن.
 - معیار پایان: هیچ point به‌علت خطای Core بی‌صدا گم نمی‌شود؛ retry موجب Evaluation تکراری نمی‌شود؛ ACK زودهنگام وجود ندارد.
 - اعتبارسنجی: `python -m py_compile core/*.py`؛ بازبینی جریان commit→ACK و مسیر خطای دائمی بدون اجرای تست.
 
-#### C3.3.1 — نگاشت point_change به Rule LIVE `TODO`
+#### C3.3.1 — نگاشت point_change به Rule LIVE `DONE`
 - پیش‌نیاز: C1.2, C1.4.1
 - فایل هدف: `core/ops_monitor.py`, `config/core.json` (`ops_monitor`)
 - اقدام: semantics و threshold فعال `point_change` به `live.change_pct_from_previous` منتقل شود؛ سپس detector قدیمی از مسیر اجرا خارج شود.
 - معیار پایان: معادل ثبت‌شده؛ مقادیر فعلی بدون تغییر.
 - اعتبارسنجی: مقایسه مقادیر config قبل/بعد.
 
-#### C3.3.2 — انتقال missing_data به System Status با حفظ lag فعلی `TODO`
+#### C3.3.2 — انتقال missing_data به System Status با حفظ lag فعلی `DONE`
 - پیش‌نیاز: C3.3.1, A2.4
 - فایل هدف: `core/ops_monitor.py`, `core/health.py`, `core/worker.py`, `core/catalog.py`, `config/core.json` (`system_status`), `config/collector.json` (خواندن schedule سری)
 - اقدام:
@@ -553,14 +553,14 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: همه ۲۸ سری با مقادیر مؤثر فعلی خود رفتار health دارند؛ سری جدید بدون override از schedule همان Registry و defaultهای موجود استفاده می‌کند؛ Collector freshness و Core missing-data دو سیگنال جدا و قابل توضیح‌اند.
 - اعتبارسنجی: `python -m py_compile core/health.py core/worker.py core/catalog.py` و مقایسه کامل effective config قبل/بعد برای تمام سری‌های فعال.
 
-#### C3.3.3 — حذف callerهای ops_monitor و flatline `TODO`
+#### C3.3.3 — حذف callerهای ops_monitor و flatline `DONE`
 - پیش‌نیاز: C3.3.1, C3.3.2
 - فایل هدف: `core/ops_monitor.py`, `core/worker.py`, `core/catalog.py`, `web-dashboard/dashboard_api/core_services.py`, `config/core.json`
 - اقدام: تمام callerهای `ops_monitor` پس از انتقال point_change و missing_data قطع شوند؛ کلیدهای قدیمی `ops_monitor` شامل flatline (در Config فعلی disabled) دیگر load نشوند؛ هیچ Rule فعال جدید برای flatline نساز. مقدارهای منتقل‌شده فقط در Rule و `system_status` بمانند.
 - معیار پایان: هیچ import/call/Config read از `ops_monitor` در Runtime نیست؛ flatline اجرا نمی‌شود.
 - اعتبارسنجی: `git grep -n "ops_monitor" -- core collector history_collector src web-dashboard`؛ باقی‌ماندن صرفاً در inventory/نتیجه مجاز نیست.
 
-#### C1.4.2 — ساده‌سازی Baseline به median `TODO`
+#### C1.4.2 — ساده‌سازی Baseline به median `DONE`
 - پیش‌نیاز: C1.3, C1.4.1
 - فایل هدف: `core/baseline_store.py`, `core/baseline_contract.py`, `src/baseline.py`
 - اقدام: آمار MAD/percentile/IQR و ستون‌های مصرف‌شده فقط توسط L2/L3/L4 از مسیر تصمیم خارج شود؛ خروجی `count, median, status`؛ فایل‌های Baseline قدیمی حذف نشود.

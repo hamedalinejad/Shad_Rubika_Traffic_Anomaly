@@ -57,7 +57,7 @@ def build_series_catalog(
     Core may supply ops_monitor.series_overrides for health parameters of an
     already-registered series; it cannot create, enable, or route a series.
     """
-    ops_cfg = core_cfg.get("ops_monitor") if isinstance(core_cfg.get("ops_monitor"), dict) else {}
+    ops_cfg = core_cfg.get("system_status") if isinstance(core_cfg.get("system_status"), dict) else {}
     series_overrides = ops_cfg.get("series_overrides") or {}
     if not isinstance(series_overrides, dict):
         series_overrides = {}

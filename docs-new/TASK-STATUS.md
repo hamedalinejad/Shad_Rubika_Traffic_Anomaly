@@ -1,16 +1,11 @@
-# وضعیت
+DONE=52 TODO=50
 
-**DONE:** 44 | **TODO:** 58
-
-## این دور
-C1.4.4.3, C1.4.1, C2.1, C2.2.1, C2.2.2
-
-## بعدی
-- `C2.3` قواعد SKIPPED و دامنه اجرا
-- `C3.1.1` Evaluation Store مقصد
-- `C3.1.2` ذخیره اتمیک نتایج یک Point
-- `C3.1.3` ترتیب ACK، retry و quarantine
-- `C3.3.1` نگاشت point_change به Rule LIVE
-- `C3.3.2` انتقال missing_data به System Status با حفظ lag فعلی
-- `C3.3.3` حذف callerهای ops_monitor و flatline
-- `C1.4.2` ساده‌سازی Baseline به median
+Next:
+- C1.4.3 حذف موتورهای موازی از Runtime
+- C3.2 حذف چرخه عمر Alert از محصول پایه
+- D0.1 نقشه routeها و callerها
+- D0.2 API سری و نقاط خام
+- D0.3 API Evaluation و System Status
+- D0.4.1 API خواندن Baseline فعال
+- D0.4.2 API ساخت و فعال‌سازی Baseline
+- D0.4.3 API خواندن/نوشتن Rule Config

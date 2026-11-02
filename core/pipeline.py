@@ -6,7 +6,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from core.baseline_store import MIN_BASELINE_READY_SAMPLES, BaselineStore
+from core.baseline_store import MIN_BASELINE_READY_SAMPLES, BaselineStore, decision_fields
 from core.detectors.base import run_detectors
 from core.detectors.registry import get_registry
 from core.features import GridTimestampError, features_from_timestamp_ms
@@ -304,7 +304,7 @@ def process_point(
                 series_id=series_id,
                 value=value,
                 rules_by_id=rules_for_series,
-                baseline_row=ref if isinstance(ref, dict) else None,
+                baseline_row=decision_fields(ref) if isinstance(ref, dict) else None,
                 previous_value=float(prev_val) if prev_val is not None else None,
                 previous_ts_ms=int(prev_ts) if prev_ts is not None else None,
                 current_ts_ms=int(ts),
@@ -357,11 +357,12 @@ def process_point(
             })
         try:
             evaluations.save_many(eval_rows)
-        except Exception:
-            # Evaluation persistence must not drop the point; surface via decision
-            decision_note = "evaluation_persist_failed"
-        else:
             decision_note = None
+        except Exception as exc:
+            # C3.1.3: do not ACK — raise so worker retries / quarantines
+            raise BaselinePersistenceError(
+                f"evaluation batch commit failed: {type(exc).__name__}: {exc}"
+            ) from exc
     else:
         decision_note = None
 

@@ -57,6 +57,8 @@ def _load_min_samples_ready() -> int:
     return minimum_ready_samples_from_config(config)
 
 
+DECISION_COLUMNS = ("series_id", "weekday_index", "slot_index", "count", "median", "status")
+
 MIN_BASELINE_READY_SAMPLES = _load_min_samples_ready()
 
 
@@ -569,3 +571,14 @@ class BaselineStore:
             "series": series,
             "sources": self.sources(),
         }
+
+
+def decision_fields(row: dict) -> dict:
+    """C1.4.2: Core decision path only reads count/median/status (+ keys)."""
+    if not row:
+        return {}
+    out = {}
+    for key in ("series_id", "weekday_index", "slot_index", "count", "median", "status", "baseline_id"):
+        if key in row:
+            out[key] = row[key]
+    return out

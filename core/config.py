@@ -230,7 +230,7 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
         "bus", "baseline", "stores", "time", "worker", "defaults",
         "baseline_detect", "ops_monitor", "series", "hard_rules", "drift",
         "multi_window", "feedback", "replay", "regression", "shadow_mode",
-        "shadow_store", "series_profiles", "feedback_tune", "notify",
+        "shadow_store", "system_status", "series_profiles", "feedback_tune", "notify",
         "maintenance", "alert_taxonomy",
     )
     for section in object_sections:

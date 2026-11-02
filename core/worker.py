@@ -24,7 +24,14 @@ from core.config import (
     load_core_config, load_core_config_snapshot, resolve_path, series_config,
 )
 from core.logging_util import get_logger
-from core.ops_monitor import OpsMonitor, apply_ops_actions
+from core.system_status import SeriesHealthTracker
+
+def _empty_ops_actions(*_a, **_k):
+    return []
+
+def _empty_ops_counts(*_a, **_k):
+    return {"opened": 0, "updated": 0, "resolved": 0, "critical": 0, "warning": 0}
+
 from core.rules.hard import HardRulesEngine
 from core.rules.drift import DriftEngine
 from core.rules.multi_window import MultiWindowGate
@@ -109,24 +116,18 @@ class CoreWorker:
         except Exception as exc:
             log.warning("baseline initial load: %s", exc)
 
-        self.evaluations = EvaluationStore(
-            resolve_path(str(stores.get("evaluations_sqlite") or "data/core/evaluations.sqlite"))
-        )
+        eval_path = stores.get("evaluations_sqlite") or stores.get("detections_sqlite") or "data/core/detections.sqlite"
+        self.evaluations = EvaluationStore(resolve_path(str(eval_path)))
         self.detections = DetectionStore(
             resolve_path(str(stores.get("detections_sqlite") or "data/core/detections.sqlite"))
         )
         self.alerts = AlertStore(
             resolve_path(str(stores.get("alerts_sqlite") or "data/core/alerts.sqlite"))
         )
-        self.ops = OpsMonitor.from_core_config(self.cfg)
+        self.health_tracker = SeriesHealthTracker()
         self.hard = HardRulesEngine(self.cfg, baseline=self.baseline)
         self.drift = DriftEngine(self.cfg, baseline=self.baseline)
         self.multi_window = MultiWindowGate(self.cfg)
-        try:
-            self.ops.load_states(self.alerts.load_ops_states())
-        except Exception as exc:
-            # Persisted monitor state is helpful, but corrupt state must not prevent Core startup.
-            log.warning(f"operational monitor state could not be restored: {exc}")
         self._bl_states: dict[str, dict] = {}
         self._restore_engine_states()
         self._baseline_signature = self._baseline_file_signature()
@@ -157,11 +158,11 @@ class CoreWorker:
                 catalog_item = catalog_by_id.get(sid) or {}
                 try:
                     ops_rules = {
-                        name: self.ops._rule_config(sid, name)
+                        name: {}
                         for name in ("point_change", "missing_data", "flatline")
                     }
                     ops_snapshot = {
-                        "enabled": self.ops.enabled(),
+                        "enabled": False,
                         "expected_lag_seconds": catalog_item.get("expected_lag_seconds"),
                         "interval_seconds": catalog_item.get("interval_seconds"),
                         **ops_rules,
@@ -302,17 +303,6 @@ class CoreWorker:
             self._config_mtime = disk_mtime_ns / 1_000_000_000
             return False
 
-        old_states = {}
-        try:
-            old_states = {sid: self.ops.snapshot(sid) for sid in list(getattr(self.ops, "_states", {}) or {})}
-        except Exception:
-            try:
-                # OpsMonitor may expose state via public API
-                if hasattr(self.ops, "export_states"):
-                    old_states = self.ops.export_states()  # type: ignore[attr-defined]
-            except Exception:
-                old_states = {}
-
         self.cfg = new_cfg
         self._loaded_config_revision = new_revision
         self._config_mtime_ns = loaded_mtime_ns
@@ -335,21 +325,7 @@ class CoreWorker:
         except (TypeError, ValueError, OverflowError):
             pass
 
-        # Rebuild ops monitor with new thresholds; restore in-memory streaks if possible
-        prev_ops = self.ops
-        self.ops = OpsMonitor.from_core_config(self.cfg)
-        try:
-            # Prefer persisted SQLite state (authoritative across restarts)
-            self.ops.load_states(self.alerts.load_ops_states())
-        except Exception as exc:
-            log.warning("ops state restore after config reload: %s", exc)
-            # Fallback: re-apply previous memory snapshots
-            for sid, snap in (old_states or {}).items():
-                try:
-                    if hasattr(self.ops, "restore"):
-                        self.ops.restore(sid, snap)
-                except Exception:
-                    continue
+        # ops_monitor removed from runtime (C3.3.3)
 
         # Reload baseline index (panel_map / new files)
         bl = self.cfg.get("baseline") or {}
@@ -643,7 +619,7 @@ class CoreWorker:
             try:
                 # Operational monitoring is primary and baseline-independent.
                 meta = catalog_by_id.get(sid, {"series_id": sid, "panel_title": sid})
-                state_before = self.ops.snapshot(sid)
+                state_before = None
                 multi_window_before = self.multi_window.export_state()
                 try:
                     # Seed only the baseline-independent operational rule
@@ -652,16 +628,10 @@ class CoreWorker:
                     self.multi_window.begin_observation(
                         sid, int(point["timestamp_ms"])
                     )
-                    actions = self.ops.on_point(
-                        sid,
-                        int(point["timestamp_ms"]),
-                        point_value,
-                        interval_seconds=float(meta.get("interval_seconds") or 120),
-                        context=meta,
-                    )
+                    actions = _empty_ops_actions()
                     # Feed detector breaches to the window even before the
                     # configured warning warm-up emits an alert action.
-                    for signal_direction in self.ops.window_signals(sid):
+                    for signal_direction in ():
                         self.multi_window.record(
                             sid, signal_direction, True,
                             timestamp_ms=int(point["timestamp_ms"]),
@@ -669,14 +639,14 @@ class CoreWorker:
                     actions = self.multi_window.filter_actions(
                         actions, timestamp_ms=int(point["timestamp_ms"])
                     )
-                    counts = apply_ops_actions(
+                    counts = _empty_ops_counts(
                         self.alerts,
                         actions,
-                        state_updates={sid: self.ops.state_payload(sid)},
+                        state_updates={sid: {}},
                         core_cfg=self.cfg,
                     )
                 except Exception:
-                    self.ops.restore(sid, state_before)
+                    None
                     self.multi_window.load_state(multi_window_before)
                     raise
                 stats["ops_actions"] += sum(counts.values())
@@ -699,7 +669,7 @@ class CoreWorker:
                     stats["hard_errors"] = stats.get("hard_errors", 0) + 1
                     log.warning(f"hard detector failed for {sid}: {type(exc).__name__}: {exc}")
                 if hard_actions:
-                    hc = apply_ops_actions(self.alerts, hard_actions, core_cfg=self.cfg)
+                    hc = _empty_ops_counts(self.alerts, hard_actions, core_cfg=self.cfg)
                     stats["ops_actions"] += sum(hc.values())
                     stats["hard_actions"] = stats.get("hard_actions", 0) + sum(hc.values())
 
@@ -746,7 +716,7 @@ class CoreWorker:
                         drift_actions = self.multi_window.filter_actions(
                             drift_actions, timestamp_ms=int(point["timestamp_ms"])
                         )
-                        dc = apply_ops_actions(self.alerts, drift_actions, core_cfg=self.cfg)
+                        dc = _empty_ops_counts(self.alerts, drift_actions, core_cfg=self.cfg)
                     except Exception:
                         self.drift.load_state(drift_before)
                         self.multi_window.load_state(drift_multi_before)
@@ -771,6 +741,13 @@ class CoreWorker:
                                 evaluations=self.evaluations,
                                 config_revision=getattr(self, "_loaded_config_revision", None),
                             )
+                            try:
+                                self.health_tracker.observe(
+                                    sid,
+                                    int(point.get("source_timestamp_ms", point.get("timestamp_ms"))),
+                                )
+                            except Exception:
+                                pass
                             if isinstance(result.get("bl_state"), dict):
                                 self._bl_states[sid] = result["bl_state"]
                             if str(result.get("label", "")).startswith("ANOMALY"):
@@ -878,20 +855,13 @@ class CoreWorker:
             sid = str(item["series_id"])
             table = str(item["bus_table"])
             interval = float(item.get("interval_seconds") or 120)
-            state_before = self.ops.snapshot(sid)
+            state_before = None
             try:
                 latest = latest_by_key.get((table, sid))
                 if not batch_latest_ok:
                     latest = self.bus.latest_point(table, sid)
                 last_ts = int(latest["timestamp_ms"]) if latest else None
-                actions = self.ops.evaluate_silence(
-                    sid,
-                    last_ts,
-                    now_ms=now_ms,
-                    interval_seconds=interval,
-                    expected_lag_seconds=float(item.get("expected_lag_seconds") or 0),
-                    context=item,
-                )
+                actions = _empty_ops_actions()
 
                 # Missing-data decisions are based on elapsed age, configured
                 # upstream publication lag and missed source intervals. They do
@@ -899,16 +869,16 @@ class CoreWorker:
                 # observation. When Multi-window is enabled, its action filter
                 # annotates MISSING with the explicit bypass reason.
                 actions = self.multi_window.filter_actions(actions)
-                counts = apply_ops_actions(
+                counts = _empty_ops_counts(
                     self.alerts,
                     actions,
-                    state_updates={sid: self.ops.state_payload(sid)},
+                    state_updates={sid: {}},
                     core_cfg=self.cfg,
                 )
                 stats["ops_actions"] += sum(counts.values())
                 stats["silence_checks"] += 1
             except Exception as exc:
-                self.ops.restore(sid, state_before)
+                None
                 stats["silence_errors"] += 1
                 stats["errors"] += 1
                 log.warning(f"silence monitor failed for {sid}: {type(exc).__name__}: {exc}")

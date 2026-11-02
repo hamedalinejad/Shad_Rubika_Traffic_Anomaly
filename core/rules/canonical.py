@@ -300,36 +300,47 @@ def evaluate_all_canonical(
     latest_accepted_ts_ms: int | None = None,
     interval_seconds: int = INTERVAL_SECONDS_DEFAULT,
 ) -> list[RuleResult]:
-    """Run the three canonical rules with per-series resolved parameters."""
+    """Run the three canonical rules with per-series resolved parameters (C2.3).
+
+    Only enabled rules in series scope execute. Every SKIPPED has reason_code.
+    """
     results: list[RuleResult] = []
-    vt = rules_by_id.get(RULE_VALUE_THRESHOLD) or {}
-    results.append(
-        evaluate_value_threshold(
-            value,
-            vt.get("parameters") or vt,
-            rule_version=int(vt.get("rule_version") or 1),
+
+    def _params(rule_id: str) -> tuple[dict[str, Any], int]:
+        raw = rules_by_id.get(rule_id) or {}
+        params = dict(raw.get("parameters") or raw)
+        version = int(raw.get("rule_version") or 1)
+        return params, version
+
+    vt_params, vt_ver = _params(RULE_VALUE_THRESHOLD)
+    if not vt_params.get("enabled", False):
+        results.append(RuleResult(RULE_VALUE_THRESHOLD, STATUS_SKIPPED, "rule_disabled", rule_version=vt_ver))
+    else:
+        results.append(evaluate_value_threshold(value, vt_params, rule_version=vt_ver))
+
+    cp_params, cp_ver = _params(RULE_CHANGE_PCT)
+    if not cp_params.get("enabled", True):
+        results.append(RuleResult(RULE_CHANGE_PCT, STATUS_SKIPPED, "rule_disabled", rule_version=cp_ver))
+    else:
+        results.append(
+            evaluate_change_pct(
+                value,
+                previous_value,
+                cp_params,
+                current_ts_ms=current_ts_ms,
+                previous_ts_ms=previous_ts_ms,
+                latest_accepted_ts_ms=latest_accepted_ts_ms,
+                interval_seconds=interval_seconds,
+                rule_version=cp_ver,
+            )
         )
-    )
-    cp = rules_by_id.get(RULE_CHANGE_PCT) or {}
-    results.append(
-        evaluate_change_pct(
-            value,
-            previous_value,
-            cp.get("parameters") or cp,
-            current_ts_ms=current_ts_ms,
-            previous_ts_ms=previous_ts_ms,
-            latest_accepted_ts_ms=latest_accepted_ts_ms,
-            interval_seconds=interval_seconds,
-            rule_version=int(cp.get("rule_version") or 1),
-        )
-    )
-    bm = rules_by_id.get(RULE_BASELINE_MEDIAN) or {}
-    results.append(
-        evaluate_baseline_median(
-            value,
-            baseline_row,
-            bm.get("parameters") or bm,
-            rule_version=int(bm.get("rule_version") or 1),
-        )
-    )
+
+    bm_params, bm_ver = _params(RULE_BASELINE_MEDIAN)
+    if not bm_params.get("enabled", True):
+        results.append(RuleResult(RULE_BASELINE_MEDIAN, STATUS_SKIPPED, "rule_disabled", rule_version=bm_ver))
+    elif not baseline_row:
+        results.append(RuleResult(RULE_BASELINE_MEDIAN, STATUS_SKIPPED, "baseline_unavailable", rule_version=bm_ver))
+    else:
+        results.append(evaluate_baseline_median(value, baseline_row, bm_params, rule_version=bm_ver))
+
     return results

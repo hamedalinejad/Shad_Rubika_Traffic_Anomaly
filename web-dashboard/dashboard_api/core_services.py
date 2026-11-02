@@ -403,7 +403,7 @@ def _read_core_config_api_locked() -> dict:
             "path": str(CORE_CONFIG_PATH),
             "generated_at_utc": utc_now(),
         }
-    ops = cfg.get("ops_monitor") if isinstance(cfg.get("ops_monitor"), dict) else {}
+    ops = cfg.get("system_status") if isinstance(cfg.get("system_status"), dict) else (cfg.get("ops_monitor") if isinstance(cfg.get("ops_monitor"), dict) else {})
     defaults = cfg.get("defaults") if isinstance(cfg.get("defaults"), dict) else {}
     series = cfg.get("series") if isinstance(cfg.get("series"), dict) else {}
     baseline = cfg.get("baseline") if isinstance(cfg.get("baseline"), dict) else {}
@@ -518,12 +518,15 @@ def _read_core_config_api_locked() -> dict:
     # classes used by the live worker. The web page must not invent a second
     # precedence implementation for Ops/HARD/DRIFT/Multi-window.
     try:
-        from core.ops_monitor import OpsMonitor
+        try:
+            from core.ops_monitor import OpsMonitor
+        except Exception:
+            OpsMonitor = None  # type: ignore
         from core.rules.hard import HardRulesEngine
         from core.rules.drift import DriftEngine
         from core.rules.multi_window import MultiWindowGate
 
-        expected_ops_engine = OpsMonitor.from_core_config(cfg)
+        expected_ops_engine = OpsMonitor.from_core_config(cfg) if OpsMonitor else None
         expected_hard_engine = HardRulesEngine(cfg)
         expected_drift_engine = DriftEngine(cfg)
         expected_multi_window = MultiWindowGate(cfg)

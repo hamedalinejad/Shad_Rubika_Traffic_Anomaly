@@ -16,7 +16,7 @@
     "detections_sqlite": "data/core/detections.sqlite",
     "alerts_sqlite": "data/core/alerts.sqlite",
     "reports_dir": "data/reports/core",
-    "evaluations_sqlite": "data/core/evaluations.sqlite"
+    "evaluations_sqlite": "data/core/detections.sqlite"
   },
   "time": {
     "timezone": "Asia/Tehran",
@@ -909,600 +909,6 @@
     "enabled": true,
     "note": "Baseline world independent from ops_monitor. Config toggles L1-L4 and hit hysteresis; parquet supplies stats."
   },
-  "ops_monitor": {
-    "enabled": true,
-    "expected_lag_seconds": 360,
-    "point_change": {
-      "enabled": true,
-      "high_pct": 20,
-      "low_pct": -20,
-      "warn_after_hits": 1,
-      "critical_after_hits": 2,
-      "max_comparison_gap_slots": 1.5,
-      "alert_zero_transition": true,
-      "zero_epsilon": 1e-12,
-      "critical_pct": 30,
-      "resolve_after_ok_hits": 2,
-      "zero_transition_critical": false
-    },
-    "missing_data": {
-      "enabled": true,
-      "warn_after_missed_slots": 2,
-      "critical_after_missed_slots": 2,
-      "never_seen_warn_after_seconds": 600,
-      "never_seen_critical_after_seconds": 900,
-      "lag_slack_seconds": 120,
-      "resolve_on_new_point": true
-    },
-    "flatline": {
-      "enabled": false,
-      "warn_after_hits": 5,
-      "critical_after_hits": 10
-    },
-    "series_overrides": {
-      "SHAD_RUBIKA_TRAFFIC": {
-        "expected_lag_seconds": 360,
-        "point_change": {
-          "enabled": true,
-          "high_pct": 20,
-          "low_pct": -20,
-          "critical_pct": 30,
-          "warn_after_hits": 1,
-          "critical_after_hits": 2,
-          "resolve_after_ok_hits": 2,
-          "max_comparison_gap_slots": 1.5,
-          "alert_zero_transition": true
-        },
-        "missing_data": {
-          "enabled": true,
-          "warn_after_missed_slots": 2,
-          "critical_after_missed_slots": 3,
-          "lag_slack_seconds": 120
-        }
-      },
-      "SHAD_RUBIKA_SESSIONS": {
-        "expected_lag_seconds": 360,
-        "point_change": {
-          "enabled": true,
-          "high_pct": 30,
-          "low_pct": -30,
-          "critical_pct": 40,
-          "warn_after_hits": 1,
-          "critical_after_hits": 2,
-          "resolve_after_ok_hits": 2,
-          "max_comparison_gap_slots": 1.5,
-          "alert_zero_transition": true
-        },
-        "missing_data": {
-          "enabled": true,
-          "warn_after_missed_slots": 2,
-          "critical_after_missed_slots": 3,
-          "lag_slack_seconds": 120
-        }
-      },
-      "MCI_TOHID_FG_SESSIONS_RE608": {
-        "expected_lag_seconds": 360,
-        "point_change": {
-          "enabled": true,
-          "high_pct": 30,
-          "low_pct": -30,
-          "critical_pct": 40,
-          "warn_after_hits": 1,
-          "critical_after_hits": 2,
-          "resolve_after_ok_hits": 2,
-          "max_comparison_gap_slots": 1.5,
-          "alert_zero_transition": true
-        },
-        "missing_data": {
-          "enabled": true,
-          "warn_after_missed_slots": 2,
-          "critical_after_missed_slots": 3,
-          "lag_slack_seconds": 120
-        }
-      },
-      "MCI_TOHID_FG_SESSIONS_RE607": {
-        "expected_lag_seconds": 360,
-        "point_change": {
-          "enabled": true,
-          "high_pct": 30,
-          "low_pct": -30,
-          "critical_pct": 40,
-          "warn_after_hits": 1,
-          "critical_after_hits": 2,
-          "resolve_after_ok_hits": 2,
-          "max_comparison_gap_slots": 1.5,
-          "alert_zero_transition": true
-        },
-        "missing_data": {
-          "enabled": true,
-          "warn_after_missed_slots": 2,
-          "critical_after_missed_slots": 3,
-          "lag_slack_seconds": 120
-        }
-      },
-      "MCI_TDC_EDGE_SESSIONS_INT": {
-        "expected_lag_seconds": 360,
-        "point_change": {
-          "enabled": true,
-          "high_pct": 30,
-          "low_pct": -30,
-          "critical_pct": 40,
-          "warn_after_hits": 1,
-          "critical_after_hits": 2,
-          "resolve_after_ok_hits": 2,
-          "max_comparison_gap_slots": 1.5,
-          "alert_zero_transition": true
-        },
-        "missing_data": {
-          "enabled": true,
-          "warn_after_missed_slots": 2,
-          "critical_after_missed_slots": 3,
-          "lag_slack_seconds": 120
-        }
-      },
-      "MCI_TDC_EDGE_SESSIONS_WAN": {
-        "expected_lag_seconds": 360,
-        "point_change": {
-          "enabled": true,
-          "high_pct": 30,
-          "low_pct": -30,
-          "critical_pct": 40,
-          "warn_after_hits": 1,
-          "critical_after_hits": 2,
-          "resolve_after_ok_hits": 2,
-          "max_comparison_gap_slots": 1.5,
-          "alert_zero_transition": true
-        },
-        "missing_data": {
-          "enabled": true,
-          "warn_after_missed_slots": 2,
-          "critical_after_missed_slots": 3,
-          "lag_slack_seconds": 120
-        }
-      },
-      "MCI_TDC_EDGE_SESSIONS_GSM": {
-        "expected_lag_seconds": 360,
-        "point_change": {
-          "enabled": true,
-          "high_pct": 30,
-          "low_pct": -30,
-          "critical_pct": 40,
-          "warn_after_hits": 1,
-          "critical_after_hits": 2,
-          "resolve_after_ok_hits": 2,
-          "max_comparison_gap_slots": 1.5,
-          "alert_zero_transition": true
-        },
-        "missing_data": {
-          "enabled": true,
-          "warn_after_missed_slots": 2,
-          "critical_after_missed_slots": 3,
-          "lag_slack_seconds": 120
-        }
-      },
-      "MCI_BABAI_FG_SESSIONS_RE228": {
-        "expected_lag_seconds": 360,
-        "point_change": {
-          "enabled": true,
-          "high_pct": 30,
-          "low_pct": -30,
-          "critical_pct": 40,
-          "warn_after_hits": 1,
-          "critical_after_hits": 2,
-          "resolve_after_ok_hits": 2,
-          "max_comparison_gap_slots": 1.5,
-          "alert_zero_transition": true
-        },
-        "missing_data": {
-          "enabled": true,
-          "warn_after_missed_slots": 2,
-          "critical_after_missed_slots": 3,
-          "lag_slack_seconds": 120
-        }
-      },
-      "MCI_BDC_EDGE_SESSIONS_INT": {
-        "expected_lag_seconds": 360,
-        "point_change": {
-          "enabled": true,
-          "high_pct": 30,
-          "low_pct": -30,
-          "critical_pct": 40,
-          "warn_after_hits": 1,
-          "critical_after_hits": 2,
-          "resolve_after_ok_hits": 2,
-          "max_comparison_gap_slots": 1.5,
-          "alert_zero_transition": true
-        },
-        "missing_data": {
-          "enabled": true,
-          "warn_after_missed_slots": 2,
-          "critical_after_missed_slots": 3,
-          "lag_slack_seconds": 120
-        }
-      },
-      "MCI_BDC_EDGE_SESSIONS_WAN": {
-        "expected_lag_seconds": 360,
-        "point_change": {
-          "enabled": true,
-          "high_pct": 30,
-          "low_pct": -30,
-          "critical_pct": 40,
-          "warn_after_hits": 1,
-          "critical_after_hits": 2,
-          "resolve_after_ok_hits": 2,
-          "max_comparison_gap_slots": 1.5,
-          "alert_zero_transition": true
-        },
-        "missing_data": {
-          "enabled": true,
-          "warn_after_missed_slots": 2,
-          "critical_after_missed_slots": 3,
-          "lag_slack_seconds": 120
-        }
-      },
-      "MCI_BDC_EDGE_SESSIONS_GSM": {
-        "expected_lag_seconds": 360,
-        "point_change": {
-          "enabled": true,
-          "high_pct": 30,
-          "low_pct": -30,
-          "critical_pct": 40,
-          "warn_after_hits": 1,
-          "critical_after_hits": 2,
-          "resolve_after_ok_hits": 2,
-          "max_comparison_gap_slots": 1.5,
-          "alert_zero_transition": true
-        },
-        "missing_data": {
-          "enabled": true,
-          "warn_after_missed_slots": 2,
-          "critical_after_missed_slots": 3,
-          "lag_slack_seconds": 120
-        }
-      },
-      "MCI_TOHID_FW_SESSIONS_RE506": {
-        "expected_lag_seconds": 360,
-        "point_change": {
-          "enabled": true,
-          "high_pct": 30,
-          "low_pct": -30,
-          "critical_pct": 40,
-          "warn_after_hits": 1,
-          "critical_after_hits": 2,
-          "resolve_after_ok_hits": 2,
-          "max_comparison_gap_slots": 1.5,
-          "alert_zero_transition": true
-        },
-        "missing_data": {
-          "enabled": true,
-          "warn_after_missed_slots": 2,
-          "critical_after_missed_slots": 3,
-          "lag_slack_seconds": 120
-        }
-      },
-      "MCI_BABAI_FW_SESSIONS_R129": {
-        "expected_lag_seconds": 360,
-        "point_change": {
-          "enabled": true,
-          "high_pct": 30,
-          "low_pct": -30,
-          "critical_pct": 40,
-          "warn_after_hits": 1,
-          "critical_after_hits": 2,
-          "resolve_after_ok_hits": 2,
-          "max_comparison_gap_slots": 1.5,
-          "alert_zero_transition": true
-        },
-        "missing_data": {
-          "enabled": true,
-          "warn_after_missed_slots": 2,
-          "critical_after_missed_slots": 3,
-          "lag_slack_seconds": 120
-        }
-      },
-      "MCI_BABAI_FW_SESSIONS_R228": {
-        "expected_lag_seconds": 360,
-        "point_change": {
-          "enabled": true,
-          "high_pct": 30,
-          "low_pct": -30,
-          "critical_pct": 40,
-          "warn_after_hits": 1,
-          "critical_after_hits": 2,
-          "resolve_after_ok_hits": 2,
-          "max_comparison_gap_slots": 1.5,
-          "alert_zero_transition": true
-        },
-        "missing_data": {
-          "enabled": true,
-          "warn_after_missed_slots": 2,
-          "critical_after_missed_slots": 3,
-          "lag_slack_seconds": 120
-        }
-      },
-      "MCI_TOHID_E806_ASR1013L_RX_IG": {
-        "expected_lag_seconds": 360,
-        "point_change": {
-          "enabled": true,
-          "high_pct": 25,
-          "low_pct": -25,
-          "critical_pct": 35,
-          "warn_after_hits": 1,
-          "critical_after_hits": 2,
-          "resolve_after_ok_hits": 2,
-          "max_comparison_gap_slots": 1.5,
-          "alert_zero_transition": true
-        },
-        "missing_data": {
-          "enabled": true,
-          "warn_after_missed_slots": 2,
-          "critical_after_missed_slots": 3,
-          "lag_slack_seconds": 120
-        }
-      },
-      "MCI_TOHID_E806_ASR1013L_TX_IG": {
-        "expected_lag_seconds": 360,
-        "point_change": {
-          "enabled": true,
-          "high_pct": 25,
-          "low_pct": -25,
-          "critical_pct": 35,
-          "warn_after_hits": 1,
-          "critical_after_hits": 2,
-          "resolve_after_ok_hits": 2,
-          "max_comparison_gap_slots": 1.5,
-          "alert_zero_transition": true
-        },
-        "missing_data": {
-          "enabled": true,
-          "warn_after_missed_slots": 2,
-          "critical_after_missed_slots": 3,
-          "lag_slack_seconds": 120
-        }
-      },
-      "MCI_TOHID_E806_ASR1013L_RX_IP": {
-        "expected_lag_seconds": 360,
-        "point_change": {
-          "enabled": true,
-          "high_pct": 25,
-          "low_pct": -25,
-          "critical_pct": 35,
-          "warn_after_hits": 1,
-          "critical_after_hits": 2,
-          "resolve_after_ok_hits": 2,
-          "max_comparison_gap_slots": 1.5,
-          "alert_zero_transition": true
-        },
-        "missing_data": {
-          "enabled": true,
-          "warn_after_missed_slots": 2,
-          "critical_after_missed_slots": 3,
-          "lag_slack_seconds": 120
-        }
-      },
-      "MCI_TOHID_E806_ASR1013L_TX_IP": {
-        "expected_lag_seconds": 360,
-        "point_change": {
-          "enabled": true,
-          "high_pct": 25,
-          "low_pct": -25,
-          "critical_pct": 35,
-          "warn_after_hits": 1,
-          "critical_after_hits": 2,
-          "resolve_after_ok_hits": 2,
-          "max_comparison_gap_slots": 1.5,
-          "alert_zero_transition": true
-        },
-        "missing_data": {
-          "enabled": true,
-          "warn_after_missed_slots": 2,
-          "critical_after_missed_slots": 3,
-          "lag_slack_seconds": 120
-        }
-      },
-      "MCI_TOHID_E805_ASR1013R_RX_IP": {
-        "expected_lag_seconds": 360,
-        "point_change": {
-          "enabled": true,
-          "high_pct": 25,
-          "low_pct": -25,
-          "critical_pct": 35,
-          "warn_after_hits": 1,
-          "critical_after_hits": 2,
-          "resolve_after_ok_hits": 2,
-          "max_comparison_gap_slots": 1.5,
-          "alert_zero_transition": true
-        },
-        "missing_data": {
-          "enabled": true,
-          "warn_after_missed_slots": 2,
-          "critical_after_missed_slots": 3,
-          "lag_slack_seconds": 120
-        }
-      },
-      "MCI_TOHID_E805_ASR1013R_TX_IP": {
-        "expected_lag_seconds": 360,
-        "point_change": {
-          "enabled": true,
-          "high_pct": 25,
-          "low_pct": -25,
-          "critical_pct": 35,
-          "warn_after_hits": 1,
-          "critical_after_hits": 2,
-          "resolve_after_ok_hits": 2,
-          "max_comparison_gap_slots": 1.5,
-          "alert_zero_transition": true
-        },
-        "missing_data": {
-          "enabled": true,
-          "warn_after_missed_slots": 2,
-          "critical_after_missed_slots": 3,
-          "lag_slack_seconds": 120
-        }
-      },
-      "MCI_BABAI_RE230_ASR1013_RX_IG": {
-        "expected_lag_seconds": 360,
-        "point_change": {
-          "enabled": true,
-          "high_pct": 25,
-          "low_pct": -25,
-          "critical_pct": 35,
-          "warn_after_hits": 1,
-          "critical_after_hits": 2,
-          "resolve_after_ok_hits": 2,
-          "max_comparison_gap_slots": 1.5,
-          "alert_zero_transition": true
-        },
-        "missing_data": {
-          "enabled": true,
-          "warn_after_missed_slots": 2,
-          "critical_after_missed_slots": 3,
-          "lag_slack_seconds": 120
-        }
-      },
-      "MCI_BABAI_RE230_ASR1013_TX_IG": {
-        "expected_lag_seconds": 360,
-        "point_change": {
-          "enabled": true,
-          "high_pct": 25,
-          "low_pct": -25,
-          "critical_pct": 35,
-          "warn_after_hits": 1,
-          "critical_after_hits": 2,
-          "resolve_after_ok_hits": 2,
-          "max_comparison_gap_slots": 1.5,
-          "alert_zero_transition": true
-        },
-        "missing_data": {
-          "enabled": true,
-          "warn_after_missed_slots": 2,
-          "critical_after_missed_slots": 3,
-          "lag_slack_seconds": 120
-        }
-      },
-      "MCI_BABAI_RE230_ASR1013_RX_IP": {
-        "expected_lag_seconds": 360,
-        "point_change": {
-          "enabled": true,
-          "high_pct": 25,
-          "low_pct": -25,
-          "critical_pct": 35,
-          "warn_after_hits": 1,
-          "critical_after_hits": 2,
-          "resolve_after_ok_hits": 2,
-          "max_comparison_gap_slots": 1.5,
-          "alert_zero_transition": true
-        },
-        "missing_data": {
-          "enabled": true,
-          "warn_after_missed_slots": 2,
-          "critical_after_missed_slots": 3,
-          "lag_slack_seconds": 120
-        }
-      },
-      "MCI_BABAI_RE230_ASR1013_TX_IP": {
-        "expected_lag_seconds": 360,
-        "point_change": {
-          "enabled": true,
-          "high_pct": 25,
-          "low_pct": -25,
-          "critical_pct": 35,
-          "warn_after_hits": 1,
-          "critical_after_hits": 2,
-          "resolve_after_ok_hits": 2,
-          "max_comparison_gap_slots": 1.5,
-          "alert_zero_transition": true
-        },
-        "missing_data": {
-          "enabled": true,
-          "warn_after_missed_slots": 2,
-          "critical_after_missed_slots": 3,
-          "lag_slack_seconds": 120
-        }
-      },
-      "MCI_BABAI_RE130_ASR1013_RX_IG": {
-        "expected_lag_seconds": 360,
-        "point_change": {
-          "enabled": true,
-          "high_pct": 25,
-          "low_pct": -25,
-          "critical_pct": 35,
-          "warn_after_hits": 1,
-          "critical_after_hits": 2,
-          "resolve_after_ok_hits": 2,
-          "max_comparison_gap_slots": 1.5,
-          "alert_zero_transition": true
-        },
-        "missing_data": {
-          "enabled": true,
-          "warn_after_missed_slots": 2,
-          "critical_after_missed_slots": 3,
-          "lag_slack_seconds": 120
-        }
-      },
-      "MCI_BABAI_RE130_ASR1013_TX_IG": {
-        "expected_lag_seconds": 360,
-        "point_change": {
-          "enabled": true,
-          "high_pct": 25,
-          "low_pct": -25,
-          "critical_pct": 35,
-          "warn_after_hits": 1,
-          "critical_after_hits": 2,
-          "resolve_after_ok_hits": 2,
-          "max_comparison_gap_slots": 1.5,
-          "alert_zero_transition": true
-        },
-        "missing_data": {
-          "enabled": true,
-          "warn_after_missed_slots": 2,
-          "critical_after_missed_slots": 3,
-          "lag_slack_seconds": 120
-        }
-      },
-      "MCI_BABAI_RE130_ASR1013_RX_IP": {
-        "expected_lag_seconds": 360,
-        "point_change": {
-          "enabled": true,
-          "high_pct": 25,
-          "low_pct": -25,
-          "critical_pct": 35,
-          "warn_after_hits": 1,
-          "critical_after_hits": 2,
-          "resolve_after_ok_hits": 2,
-          "max_comparison_gap_slots": 1.5,
-          "alert_zero_transition": true
-        },
-        "missing_data": {
-          "enabled": true,
-          "warn_after_missed_slots": 2,
-          "critical_after_missed_slots": 3,
-          "lag_slack_seconds": 120
-        }
-      },
-      "MCI_BABAI_RE130_ASR1013_TX_IP": {
-        "expected_lag_seconds": 360,
-        "point_change": {
-          "enabled": true,
-          "high_pct": 25,
-          "low_pct": -25,
-          "critical_pct": 35,
-          "warn_after_hits": 1,
-          "critical_after_hits": 2,
-          "resolve_after_ok_hits": 2,
-          "max_comparison_gap_slots": 1.5,
-          "alert_zero_transition": true
-        },
-        "missing_data": {
-          "enabled": true,
-          "warn_after_missed_slots": 2,
-          "critical_after_missed_slots": 3,
-          "lag_slack_seconds": 120
-        }
-      }
-    },
-    "note": "Global rules under point_change/missing_data/flatline are defaults. Per-panel thresholds live in series_overrides.<SERIES_ID>. SPIKE alerts clear after resolve_after_ok_hits consecutive in-band points. MISSING clears on the next accepted fresh point (or when age returns inside lag budget)."
-  },
   "core_engine_version": "2.0.0",
   "alert_taxonomy": {
     "description": "Formal rule families and directions. Fingerprint = series_id:direction.",
@@ -1758,13 +1164,210 @@
         "parameters": {
           "default": {
             "enabled": true,
-            "high_pct": 20.0,
-            "low_pct": -30.0,
+            "high_pct": 20,
+            "low_pct": -20,
             "zero_epsilon": 1e-12,
-            "alert_zero_transition": false,
-            "max_comparison_gap_slots": 3
+            "alert_zero_transition": true,
+            "max_comparison_gap_slots": 1
           },
-          "by_series": {}
+          "by_series": {
+            "SHAD_RUBIKA_TRAFFIC": {
+              "enabled": true,
+              "high_pct": 20,
+              "low_pct": -20,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "SHAD_RUBIKA_SESSIONS": {
+              "enabled": true,
+              "high_pct": 30,
+              "low_pct": -30,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_TOHID_FG_SESSIONS_RE608": {
+              "enabled": true,
+              "high_pct": 30,
+              "low_pct": -30,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_TOHID_FG_SESSIONS_RE607": {
+              "enabled": true,
+              "high_pct": 30,
+              "low_pct": -30,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_TDC_EDGE_SESSIONS_INT": {
+              "enabled": true,
+              "high_pct": 30,
+              "low_pct": -30,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_TDC_EDGE_SESSIONS_WAN": {
+              "enabled": true,
+              "high_pct": 30,
+              "low_pct": -30,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_TDC_EDGE_SESSIONS_GSM": {
+              "enabled": true,
+              "high_pct": 30,
+              "low_pct": -30,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_BABAI_FG_SESSIONS_RE228": {
+              "enabled": true,
+              "high_pct": 30,
+              "low_pct": -30,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_BDC_EDGE_SESSIONS_INT": {
+              "enabled": true,
+              "high_pct": 30,
+              "low_pct": -30,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_BDC_EDGE_SESSIONS_WAN": {
+              "enabled": true,
+              "high_pct": 30,
+              "low_pct": -30,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_BDC_EDGE_SESSIONS_GSM": {
+              "enabled": true,
+              "high_pct": 30,
+              "low_pct": -30,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_TOHID_FW_SESSIONS_RE506": {
+              "enabled": true,
+              "high_pct": 30,
+              "low_pct": -30,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_BABAI_FW_SESSIONS_R129": {
+              "enabled": true,
+              "high_pct": 30,
+              "low_pct": -30,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_BABAI_FW_SESSIONS_R228": {
+              "enabled": true,
+              "high_pct": 30,
+              "low_pct": -30,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_TOHID_E806_ASR1013L_RX_IG": {
+              "enabled": true,
+              "high_pct": 25,
+              "low_pct": -25,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_TOHID_E806_ASR1013L_TX_IG": {
+              "enabled": true,
+              "high_pct": 25,
+              "low_pct": -25,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_TOHID_E806_ASR1013L_RX_IP": {
+              "enabled": true,
+              "high_pct": 25,
+              "low_pct": -25,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_TOHID_E806_ASR1013L_TX_IP": {
+              "enabled": true,
+              "high_pct": 25,
+              "low_pct": -25,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_TOHID_E805_ASR1013R_RX_IP": {
+              "enabled": true,
+              "high_pct": 25,
+              "low_pct": -25,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_TOHID_E805_ASR1013R_TX_IP": {
+              "enabled": true,
+              "high_pct": 25,
+              "low_pct": -25,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_BABAI_RE230_ASR1013_RX_IG": {
+              "enabled": true,
+              "high_pct": 25,
+              "low_pct": -25,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_BABAI_RE230_ASR1013_TX_IG": {
+              "enabled": true,
+              "high_pct": 25,
+              "low_pct": -25,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_BABAI_RE230_ASR1013_RX_IP": {
+              "enabled": true,
+              "high_pct": 25,
+              "low_pct": -25,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_BABAI_RE230_ASR1013_TX_IP": {
+              "enabled": true,
+              "high_pct": 25,
+              "low_pct": -25,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_BABAI_RE130_ASR1013_RX_IG": {
+              "enabled": true,
+              "high_pct": 25,
+              "low_pct": -25,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_BABAI_RE130_ASR1013_TX_IG": {
+              "enabled": true,
+              "high_pct": 25,
+              "low_pct": -25,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_BABAI_RE130_ASR1013_RX_IP": {
+              "enabled": true,
+              "high_pct": 25,
+              "low_pct": -25,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            },
+            "MCI_BABAI_RE130_ASR1013_TX_IP": {
+              "enabled": true,
+              "high_pct": 25,
+              "low_pct": -25,
+              "alert_zero_transition": true,
+              "max_comparison_gap_slots": 1.5
+            }
+          }
         }
       },
       {
@@ -1785,5 +1388,156 @@
         }
       }
     ]
+  },
+  "system_status": {
+    "defaults": {
+      "lag_slack_seconds": 120,
+      "warn_after_missed_slots": 2,
+      "critical_after_missed_slots": 2,
+      "never_seen_warn_after_seconds": 600,
+      "never_seen_critical_after_seconds": 900
+    },
+    "series_overrides": {
+      "SHAD_RUBIKA_TRAFFIC": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "SHAD_RUBIKA_SESSIONS": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_TOHID_FG_SESSIONS_RE608": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_TOHID_FG_SESSIONS_RE607": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_TDC_EDGE_SESSIONS_INT": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_TDC_EDGE_SESSIONS_WAN": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_TDC_EDGE_SESSIONS_GSM": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_BABAI_FG_SESSIONS_RE228": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_BDC_EDGE_SESSIONS_INT": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_BDC_EDGE_SESSIONS_WAN": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_BDC_EDGE_SESSIONS_GSM": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_TOHID_FW_SESSIONS_RE506": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_BABAI_FW_SESSIONS_R129": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_BABAI_FW_SESSIONS_R228": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_TOHID_E806_ASR1013L_RX_IG": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_TOHID_E806_ASR1013L_TX_IG": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_TOHID_E806_ASR1013L_RX_IP": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_TOHID_E806_ASR1013L_TX_IP": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_TOHID_E805_ASR1013R_RX_IP": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_TOHID_E805_ASR1013R_TX_IP": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_BABAI_RE230_ASR1013_RX_IG": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_BABAI_RE230_ASR1013_TX_IG": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_BABAI_RE230_ASR1013_RX_IP": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_BABAI_RE230_ASR1013_TX_IP": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_BABAI_RE130_ASR1013_RX_IG": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_BABAI_RE130_ASR1013_TX_IG": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_BABAI_RE130_ASR1013_RX_IP": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      },
+      "MCI_BABAI_RE130_ASR1013_TX_IP": {
+        "expected_lag_seconds": 360,
+        "warn_after_missed_slots": 2,
+        "critical_after_missed_slots": 3
+      }
+    }
   }
 }
