@@ -148,12 +148,14 @@ class BusConsumer:
                         continue
                     item = _normalize_point_row(dict(row))
                     item["_table"] = table
+                    # Advance the per-table cursor before validation. Otherwise a
+                    # malformed row without series_id is selected forever here.
+                    last_id_by_table[table] = int(item["id"])
+                    progressed = True
                     # Isolation: row series_id must be present (A4.6.3)
                     if not item.get("series_id"):
                         continue
                     out.append(item)
-                    last_id_by_table[table] = int(item["id"])
-                    progressed = True
                 if not progressed:
                     break
         out.sort(key=lambda r: (_timestamp_sort_value(r), int(r.get("id") or 0), str(r.get("_table") or "")))
@@ -189,7 +191,7 @@ class BusConsumer:
                         SELECT *
                         FROM {table}
                         WHERE series_id = ?
-                        ORDER BY timestamp_ms DESC, id DESC
+                        ORDER BY COALESCE(source_timestamp_ms, timestamp_ms) DESC, id DESC
                         LIMIT ?
                         """,
                         (series_id, int(per)),
