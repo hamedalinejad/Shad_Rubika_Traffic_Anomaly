@@ -20,6 +20,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from core.features import features_from_timestamp_ms
+
 SLOT_MS = 120_000
 # :01:00, :03:00, ... Asia/Tehran expressed as epoch seconds modulo 120.
 DEFAULT_PHASE_SEC = 60
@@ -46,3 +48,9 @@ def check_grid_timestamp_ms(
     # signed distance to the nearest grid point
     offset = rem if rem <= slot_ms // 2 else rem - slot_ms
     return GridCheck(timestamp_ms=ts, on_grid=False, offset_ms=int(offset))
+
+
+def weekday_slot_from_timestamp_ms(timestamp_ms: int) -> tuple[int, int]:
+    """Return the canonical Saturday-based weekday and slot; reject off-grid times."""
+    features = features_from_timestamp_ms(timestamp_ms)
+    return int(features["weekday_index"]), int(features["slot_index"])

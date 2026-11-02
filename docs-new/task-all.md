@@ -227,12 +227,14 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 - **نتیجه:** گزینه ۳ timestamp/value را حفظ می‌کند، Grid ثابت epoch phase=60s را می‌سنجد و ردیف خارج Grid را نامعتبر علامت می‌زند. BaselineBuilder ردیف‌های نامعتبر را پیش از آمار کنار می‌گذارد. جزئیات: [A3.2-RESULT.md](A3.2-RESULT.md).
 
-#### A3.3 — یک helper مشترک weekday/slot `TODO`
+#### A3.3 — یک helper مشترک weekday/slot `REVIEW`
 - پیش‌نیاز: A3.1, A3.2
 - فایل هدف: `core/features.py` (مرجع)، `src/prepare_historical.py`, `collector/time_normalize.py`
-- اقدام: همه مسیرها از یک تابع موجود weekday (شنبه=۰) و slot (`(h*60+m-1)//2`) استفاده کنند؛ fallback انتقال به slot مجاور حذف شود. helper جدید فقط اگر هیچ تابع قابل‌استفاده نیست.
+- اقدام: تابع `weekday_slot_from_components` مرجع واحد weekday شنبه=۰ و slot را پیاده می‌کند؛ ورودی scalar و آرایه‌ای را می‌پذیرد تا مسیر تاریخی vectorized بماند. Core، آماده‌سازی تاریخی و Collector از همان منطق استفاده می‌کنند.
 - معیار پایان: یک timestamp معتبر در سه مسیر به یک (weekday, slot) می‌رسد.
-- اعتبارسنجی: `python -m py_compile`؛ مقایسه دستی خروجی سه مسیر روی یک timestamp واقعی.
+- اعتبارسنجی: بازبینی ایستا انجام شد؛ مقایسه دستی Runtime روی timestamp واقعی در این محیط اجرا نشد.
+
+- **نتیجه:** helper مشترک در Core اضافه شد؛ features_from_timestamp_ms آن را فراخوانی می‌کند، مسیر تاریخی از ورودی برداری همان helper استفاده می‌کند و Collector تابع timestamp-to-slot را به خروجی canonical متصل می‌کند. جزئیات: [A3.3-RESULT.md](A3.3-RESULT.md).
 
 #### A4.1 — یک مسیر Bus برای Collector و Core `TODO`
 - پیش‌نیاز: A1.2

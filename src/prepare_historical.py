@@ -15,7 +15,7 @@ import pandas as pd
 
 from src.colors import title, dim, ok, warn, info
 from src.panel_context import PanelContext
-from core.features import grid_timestamp_error
+from core.features import grid_timestamp_error, weekday_slot_from_components
 from src.utils import (
     DATA_RAW,
     DATA_HISTORICAL,
@@ -179,10 +179,15 @@ class HistoricalDataPreparer:
             raise RuntimeError("DataFrame is empty.")
 
         df = self.df
-        py_weekday = df["datetime_iran"].dt.weekday
-        df["weekday_index"] = py_weekday.map(WEEKDAY_MAP)
-        df["weekday"] = df["weekday_index"].map(WEEKDAY_NAMES)
-        df["slot_index"] = (df["hour"] * 60 + df["minute"] - 1) // 2
+        py_weekday = df["datetime_iran"].dt.weekday.to_numpy(dtype=np.int64)
+        weekday_index, slot_index = weekday_slot_from_components(
+            py_weekday,
+            df["hour"].to_numpy(dtype=np.int64),
+            df["minute"].to_numpy(dtype=np.int64),
+        )
+        df["weekday_index"] = weekday_index
+        df["weekday"] = pd.Series(weekday_index, index=df.index).map(WEEKDAY_NAMES)
+        df["slot_index"] = slot_index
         df["is_valid"] = df["timestamp_ms"].map(grid_timestamp_error).isna()
 
         invalid_slots = df[~df["slot_index"].between(0, 719)]
@@ -420,10 +425,15 @@ class HistoricalDataPreparer:
         df["hour"] = df["datetime_iran"].dt.hour
         df["minute"] = df["datetime_iran"].dt.minute
         df["second"] = df["datetime_iran"].dt.second
-        py_weekday = df["datetime_iran"].dt.weekday
-        df["weekday_index"] = py_weekday.map(WEEKDAY_MAP)
-        df["weekday"] = df["weekday_index"].map(WEEKDAY_NAMES)
-        df["slot_index"] = (df["hour"] * 60 + df["minute"] - 1) // 2
+        py_weekday = df["datetime_iran"].dt.weekday.to_numpy(dtype=np.int64)
+        weekday_index, slot_index = weekday_slot_from_components(
+            py_weekday,
+            df["hour"].to_numpy(dtype=np.int64),
+            df["minute"].to_numpy(dtype=np.int64),
+        )
+        df["weekday_index"] = weekday_index
+        df["weekday"] = pd.Series(weekday_index, index=df.index).map(WEEKDAY_NAMES)
+        df["slot_index"] = slot_index
         df["series_id"] = self.series_id
         df["is_valid"] = df["timestamp_ms"].map(grid_timestamp_error).isna()
         return df

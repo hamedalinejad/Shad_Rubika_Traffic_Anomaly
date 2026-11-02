@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+import numpy as np
+
 try:
     from zoneinfo import ZoneInfo
     IRAN = ZoneInfo("Asia/Tehran")
@@ -13,6 +15,25 @@ except Exception:  # pragma: no cover
 
 # Python weekday Mon=0..Sun=6 → project Saturday=0 .. Friday=6
 _WEEKDAY_MAP = {5: 0, 6: 1, 0: 2, 1: 3, 2: 4, 3: 5, 4: 6}
+_WEEKDAY_INDEX_BY_PYTHON = np.array([2, 3, 4, 5, 6, 0, 1], dtype=np.int8)
+
+
+def weekday_slot_from_components(python_weekday, hour, minute):
+    """Canonical Saturday-based weekday and two-minute slot from local parts.
+
+    Scalar and aligned array inputs are supported to keep historical processing vectorized.
+    """
+    if np.isscalar(python_weekday) and np.isscalar(hour) and np.isscalar(minute):
+        weekday, h, m = int(python_weekday), int(hour), int(minute)
+        if weekday not in _WEEKDAY_MAP or not 0 <= h <= 23 or not 0 <= m <= 59:
+            raise ValueError("local_time_components_out_of_range")
+        return _WEEKDAY_MAP[weekday], (h * 60 + m - 1) // 2
+    weekdays = np.asarray(python_weekday, dtype=np.int64)
+    hours = np.asarray(hour, dtype=np.int64)
+    minutes = np.asarray(minute, dtype=np.int64)
+    if np.any((weekdays < 0) | (weekdays > 6)) or np.any((hours < 0) | (hours > 23) | (minutes < 0) | (minutes > 59)):
+        raise ValueError("local_time_components_out_of_range")
+    return np.take(_WEEKDAY_INDEX_BY_PYTHON, weekdays), ((hours * 60 + minutes - 1) // 2).astype(np.int64)
 
 
 class GridTimestampError(ValueError):
@@ -49,7 +70,7 @@ def features_from_timestamp_ms(timestamp_ms: int) -> dict[str, Any]:
         raise GridTimestampError(f"off_grid_timestamp:{reason}")
     seconds = int(timestamp_ms) // 1000
     dt = datetime.fromtimestamp(seconds, tz=IRAN)
-    slot_index = (dt.hour * 60 + dt.minute - 1) // 2
+    weekday_index, slot_index = weekday_slot_from_components(dt.weekday(), dt.hour, dt.minute)
     return {
         "datetime_iran": dt.strftime("%Y-%m-%d %H:%M:%S"),
         "date": dt.strftime("%Y-%m-%d"),
@@ -57,6 +78,6 @@ def features_from_timestamp_ms(timestamp_ms: int) -> dict[str, Any]:
         "month": dt.month,
         "hour": dt.hour,
         "minute": dt.minute,
-        "weekday_index": _WEEKDAY_MAP[dt.weekday()],
+        "weekday_index": int(weekday_index),
         "slot_index": int(slot_index),
     }

@@ -13,5 +13,6 @@
 | A2.4 freshness states | **DONE** | [A2.4-RESULT.md](A2.4-RESULT.md) |
 | A3.1 Core Grid validation | **DONE** | [A3.1-RESULT.md](A3.1-RESULT.md) |
 | A3.2 حذف اصلاح timestamp تاریخی | **REVIEW** | [A3.2-RESULT.md](A3.2-RESULT.md) |
+| A3.3 helper مشترک weekday/slot | **REVIEW** | [A3.3-RESULT.md](A3.3-RESULT.md) |
 
-**A1 کامل است. A2.1 تا A2.4 و A3.1 پیاده‌سازی شده‌اند. A3.2 پیاده‌سازی و مستندسازی شده، اما برای تأیید Runtime در وضعیت REVIEW است.** Runtime/Smoke برای A2.3، A2.4، A3.1 و A3.2 در این محیط اجرا نشده است.
+**A1 کامل است. A2.1 تا A2.4 و A3.1 پیاده‌سازی شده‌اند. A3.2 و A3.3 پیاده‌سازی و مستندسازی شده‌اند، اما برای تأیید Runtime در وضعیت REVIEW هستند.** Runtime/Smoke برای A2.3، A2.4، A3.1 و A3.2 و A3.3 در این محیط اجرا نشده‌اند.
