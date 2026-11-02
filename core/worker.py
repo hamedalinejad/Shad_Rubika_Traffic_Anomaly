@@ -291,7 +291,7 @@ class CoreWorker:
         except Exception as exc:
             log.warning("baseline reload after config change: %s", exc)
 
-        self._restore_engine_states()
+        self._restore_baseline_state()
 
         self._catalog = new_catalog
         self._baseline_signature = self._baseline_file_signature()
@@ -308,49 +308,8 @@ class CoreWorker:
         return tables
 
     def run_scheduled_maintenance(self) -> dict[str, Any]:
-        """Run opt-in retention maintenance at most once per configured interval."""
-        cfg = self.cfg.get("maintenance") if isinstance(self.cfg.get("maintenance"), dict) else {}
-        if not bool(cfg.get("enabled", True)) or not bool(cfg.get("auto_run", False)):
-            return {"ran": False, "reason": "automatic maintenance disabled"}
-
-        raw_interval = cfg.get("interval_hours", 24)
-        if raw_interval is None:
-            raw_interval = 24
-        try:
-            interval_hours = max(1, int(raw_interval))
-        except (TypeError, ValueError, OverflowError):
-            interval_hours = 24
-        state_path = resolve_path(str(cfg.get("state_path") or "data/core/maintenance_state.json"))
-        try:
-            state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.is_file() else {}
-            last_run = state.get("last_run_utc") if isinstance(state, dict) else None
-            now = datetime.now(timezone.utc)
-            return {"ran": False, "reason": "maintenance_retired"}
-            if False and last_run is not None:
-                return {"ran": False, "reason": "interval not elapsed", "last_run_utc": last_run}
-
-            result = run_maintenance(self.cfg, dry_run=False)
-            if not result.get("ok") or result.get("skipped"):
-                return {"ran": False, "reason": result.get("skipped") or "maintenance did not complete", "result": result}
-
-            actions = result.get("actions") if isinstance(result.get("actions"), list) else []
-            deleted = sum(int(item.get("deleted") or 0) for item in actions if isinstance(item, dict))
-            completed_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
-            state_path.parent.mkdir(parents=True, exist_ok=True)
-            temporary = state_path.with_suffix(state_path.suffix + ".tmp")
-            temporary.write_text(
-                json.dumps(
-                    {"last_run_utc": completed_at, "interval_hours": interval_hours, "deleted_rows": deleted},
-                    indent=2,
-                    ensure_ascii=False,
-                ) + "\n",
-                encoding="utf-8",
-            )
-            temporary.replace(state_path)
-            return {"ran": True, "last_run_utc": completed_at, "deleted_rows": deleted, "result": result}
-        except Exception as exc:
-            log.warning("scheduled maintenance failed: %s: %s", type(exc).__name__, exc)
-            return {"ran": False, "error": f"{type(exc).__name__}: {exc}"}
+        """Compatibility hook; scheduled retention maintenance is retired."""
+        return {"ran": False, "reason": "maintenance_retired"}
 
     @staticmethod
     def _pid_is_alive(pid: int) -> bool:
@@ -458,13 +417,10 @@ class CoreWorker:
             "quarantined_points": 0,
             "invalid_samples": 0,
             "baseline_errors": 0,
-            "silence_checks": 0,
-            "silence_errors": 0,
             "monitored_series": len(self._catalog),
             "config_reloaded": bool(reloaded),
             "baseline_reloaded": bool(baseline_reloaded),
         }
-        catalog_by_id = {str(item["series_id"]): item for item in self._catalog}
         done: list[tuple[str, int]] = []
         recovered_points: list[tuple[str, int]] = []
 
@@ -605,38 +561,6 @@ class CoreWorker:
                     type(exc).__name__, exc,
                 )
         stats["maintenance"] = self.run_scheduled_maintenance()
-
-        # 3) Sweep every monitored series. Resolve latest values in bounded
-        # per-table queries instead of opening one SQLite connection per series.
-        series_by_table: dict[str, list[str]] = {}
-        for item in self._catalog:
-            series_by_table.setdefault(
-                str(item["bus_table"]), []
-            ).append(str(item["series_id"]))
-        batch_latest_ok = True
-        try:
-            latest_by_key = self.bus.latest_points_by_table(series_by_table)
-        except Exception as exc:
-            batch_latest_ok = False
-            latest_by_key = {}
-            log.warning("batched latest-point lookup failed; using per-series fallback: %s", exc)
-
-        now_ms = int(time.time() * 1000)
-        for item in self._catalog:
-            sid = str(item["series_id"])
-            table = str(item["bus_table"])
-            interval = float(item.get("interval_seconds") or 120)
-            try:
-                latest = latest_by_key.get((table, sid))
-                if not batch_latest_ok:
-                    latest = self.bus.latest_point(table, sid)
-                last_ts = int(latest["timestamp_ms"]) if latest else None
-                stats["silence_checks"] += 1
-            except Exception as exc:
-                stats["silence_errors"] += 1
-                stats["errors"] += 1
-                log.warning(f"silence monitor failed for {sid}: {type(exc).__name__}: {exc}")
-                continue
 
         try:
             stats["bus"] = self.bus.stats_many(tables, exact_total=False)
