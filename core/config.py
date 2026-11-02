@@ -49,7 +49,7 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
 
 
 def validate_core_config(cfg: dict[str, Any]) -> None:
-    """Lightweight structural validation for the canonical path."""
+    """Validate the runtime-critical Core configuration before any DB is opened."""
     if not isinstance(cfg, dict):
         raise ConfigurationError("core config must be an object")
 
@@ -63,14 +63,95 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
         elif isinstance(value, float) and not math.isfinite(value):
             raise ConfigurationError(f"{path} must be finite")
 
+    def require_object(parent: dict[str, Any], key: str, path: str) -> dict[str, Any]:
+        value = parent.get(key)
+        if not isinstance(value, dict):
+            raise ConfigurationError(f"{path} must be an object")
+        return value
+
+    def require_text(parent: dict[str, Any], key: str, path: str) -> None:
+        value = parent.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise ConfigurationError(f"{path} must be a non-empty string")
+
+    def require_integer(
+        parent: dict[str, Any], key: str, path: str, *, minimum: int, maximum: int | None = None,
+    ) -> None:
+        value = parent.get(key)
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ConfigurationError(f"{path} must be an integer")
+        if value < minimum or (maximum is not None and value > maximum):
+            bound = f"{minimum}..{maximum}" if maximum is not None else f">= {minimum}"
+            raise ConfigurationError(f"{path} must be {bound}")
+
+    def require_positive_number(parent: dict[str, Any], key: str, path: str) -> None:
+        value = parent.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ConfigurationError(f"{path} must be a positive finite number")
+        if not math.isfinite(float(value)) or float(value) <= 0:
+            raise ConfigurationError(f"{path} must be a positive finite number")
+
     walk(cfg)
 
-    for section in ("bus", "baseline", "stores", "time", "worker", "system_status", "rules"):
-        value = cfg.get(section)
-        if value is not None and not isinstance(value, dict):
-            if section == "rules" and isinstance(value, list):
-                continue
-            raise ConfigurationError(f"{section} must be an object")
+    bus = require_object(cfg, "bus", "bus")
+    baseline = require_object(cfg, "baseline", "baseline")
+    stores = require_object(cfg, "stores", "stores")
+    time_cfg = require_object(cfg, "time", "time")
+    worker = require_object(cfg, "worker", "worker")
+    status = require_object(cfg, "system_status", "system_status")
+
+    if not isinstance(cfg.get("version"), (str, int, float)) or isinstance(cfg.get("version"), bool):
+        raise ConfigurationError("version must be a string or number")
+
+    if "batch_size" in bus:
+        require_integer(bus, "batch_size", "bus.batch_size", minimum=1)
+    require_text(baseline, "root", "baseline.root")
+    for key in ("path", "csv_fallback", "runtime_status_path"):
+        if key in baseline and baseline[key] is not None:
+            require_text(baseline, key, f"baseline.{key}")
+    if "auto_discover" in baseline and not isinstance(baseline["auto_discover"], bool):
+        raise ConfigurationError("baseline.auto_discover must be a boolean")
+
+    require_text(stores, "evaluations_sqlite", "stores.evaluations_sqlite")
+    require_text(stores, "alerts_sqlite", "stores.alerts_sqlite")
+    if "reports_dir" in stores:
+        require_text(stores, "reports_dir", "stores.reports_dir")
+
+    if time_cfg.get("timezone") != "Asia/Tehran":
+        raise ConfigurationError("time.timezone must be Asia/Tehran for the configured Grid contract")
+    require_integer(time_cfg, "slot_minutes", "time.slot_minutes", minimum=1)
+    if time_cfg["slot_minutes"] != 2:
+        raise ConfigurationError("time.slot_minutes must be 2 for the configured 2-minute Grid")
+    if str(time_cfg.get("weekday_start") or "").strip().lower() != "saturday":
+        raise ConfigurationError("time.weekday_start must be saturday")
+
+    require_positive_number(worker, "poll_seconds", "worker.poll_seconds")
+    require_integer(worker, "batch_size", "worker.batch_size", minimum=1)
+    if "max_processing_attempts" in worker:
+        require_integer(
+            worker, "max_processing_attempts", "worker.max_processing_attempts",
+            minimum=1, maximum=100,
+        )
+
+    defaults = require_object(status, "defaults", "system_status.defaults")
+    overrides = status.get("series_overrides", {})
+    if not isinstance(overrides, dict):
+        raise ConfigurationError("system_status.series_overrides must be an object")
+    for label, mapping in [("system_status.defaults", defaults)] + [
+        (f"system_status.series_overrides.{sid}", value)
+        for sid, value in overrides.items()
+    ]:
+        if not isinstance(mapping, dict):
+            raise ConfigurationError(f"{label} must be an object")
+        for key, value in mapping.items():
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ConfigurationError(f"{label}.{key} must be a finite non-negative number")
+            if not math.isfinite(float(value)) or float(value) < 0:
+                raise ConfigurationError(f"{label}.{key} must be a finite non-negative number")
+
+    rules = cfg.get("rules")
+    if not isinstance(rules, (dict, list)):
+        raise ConfigurationError("rules must be an object or canonical rules array")
 
 
 def normalize_canonical_rules(cfg: dict[str, Any]) -> dict[str, Any]:
