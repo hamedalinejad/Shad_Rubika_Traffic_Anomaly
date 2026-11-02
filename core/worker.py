@@ -456,7 +456,8 @@ class CoreWorker:
             state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.is_file() else {}
             last_run = state.get("last_run_utc") if isinstance(state, dict) else None
             now = datetime.now(timezone.utc)
-            from core.maintenance import maintenance_due, run_maintenance
+            return {"ran": False, "reason": "maintenance_retired"}
+            from core.maintenance import maintenance_due, run_maintenance  # noqa: unreachable
             if not maintenance_due(last_run, now, interval_hours):
                 return {"ran": False, "reason": "interval not elapsed", "last_run_utc": last_run}
 

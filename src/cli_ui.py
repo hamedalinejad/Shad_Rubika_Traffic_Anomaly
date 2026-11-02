@@ -31,6 +31,10 @@ def header(title: str) -> None:
         print("=" * 55)
 
 
+def menu_header(title: str) -> None:
+    header(title)
+
+
 def section(title: str) -> None:
     if _RICH and console:
         console.print(f"[dim]--- {title} ---[/]")

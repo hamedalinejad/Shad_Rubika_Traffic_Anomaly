@@ -1,30 +1,20 @@
-"""Rule engines package.
+"""Canonical rules package (product scope).
 
-Import canonical helpers directly from submodules to avoid circular imports:
+Prefer:
   from core.rules.canonical import evaluate_all_canonical
   from core.rules.config_rules import validate_rules_section
-
-Legacy engines (lazy):
-  from core.rules.hard import HardRulesEngine
 """
 
 from __future__ import annotations
 
-__all__ = [
-    "HardRulesEngine",
-    "DriftEngine",
-    "MultiWindowGate",
-]
+__all__ = ["evaluate_all_canonical", "validate_rules_section"]
 
 
 def __getattr__(name: str):
-    if name == "HardRulesEngine":
-        from core.rules.hard import HardRulesEngine
-        return HardRulesEngine
-    if name == "DriftEngine":
-        from core.rules.drift import DriftEngine
-        return DriftEngine
-    if name == "MultiWindowGate":
-        from core.rules.multi_window import MultiWindowGate
-        return MultiWindowGate
+    if name == "evaluate_all_canonical":
+        from core.rules.canonical import evaluate_all_canonical
+        return evaluate_all_canonical
+    if name == "validate_rules_section":
+        from core.rules.config_rules import validate_rules_section
+        return validate_rules_section
     raise AttributeError(name)
