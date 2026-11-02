@@ -101,7 +101,7 @@ def api_points(series_id: str, limit: int = 200) -> dict[str, Any]:
             ).fetchall()
         else:
             rows = conn.execute(
-                f"SELECT * FROM [{table}] ORDER BY {ts_col} DESC LIMIT ?",
+                f"SELECT * FROM [{table}] ORDER BY {ts_expr} DESC LIMIT ?",
                 (limit,),
             ).fetchall()
         items = []
