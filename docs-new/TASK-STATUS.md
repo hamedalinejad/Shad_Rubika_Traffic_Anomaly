@@ -13,4 +13,4 @@
 | A2.4 freshness states | **DONE** | [A2.4-RESULT.md](A2.4-RESULT.md) |
 | A3.1 Core Grid validation | **DONE** | [A3.1-RESULT.md](A3.1-RESULT.md) |
 
-**A1 کامل است. A2.1 تا A2.4 و A3.1 نیز پیاده‌سازی و مستندسازی شدند.** اجرای Runtime/Smoke برای A2.3 و A3.1 در این محیط انجام نشده است.
+**A1 کامل است. A2.1 تا A2.4 و A3.1 نیز پیاده‌سازی و مستندسازی شدند.** اجرای Runtime/Smoke برای A2.3، A2.4 و A3.1 در این محیط انجام نشده است.
