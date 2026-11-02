@@ -54,7 +54,7 @@ def build_series_catalog(
 ) -> dict[str, dict[str, Any]]:
     """Return series_id -> metadata using only Collector Registry enabled rows.
 
-    Core may supply ops_monitor.series_overrides for health parameters of an
+    Core may supply system_status.series_overrides for health parameters of an
     already-registered series; it cannot create, enable, or route a series.
     """
     ops_cfg = core_cfg.get("system_status") if isinstance(core_cfg.get("system_status"), dict) else {}

@@ -1,11 +1,6 @@
-"""Pluggable Core processors (point-time and cycle-time hooks).
+"""Optional processor hooks (extension point).
 
-Built-in:
-  - baseline detection (via pipeline.process_point)
-  - operational monitor (via OpsMonitor)
-
-Future processors (forecast, EWMA, neighbor windows, …) register here without
-touching the worker loop structure.
+Product path uses core.pipeline.process_point + canonical rules only.
 """
 
 from __future__ import annotations

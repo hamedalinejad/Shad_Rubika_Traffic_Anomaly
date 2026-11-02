@@ -2,7 +2,7 @@
 Load production configuration from config/*.json.
 
 Baseline settings come only from config/baseline.json.
-Detection thresholds live in config/detection.json (optional; defaults below).
+Legacy detection.json retired; Core uses config/core.json canonical rules.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from src.utils import CONFIG_DIR, SERIES_ID as DEFAULT_SERIES_ID
 from core.baseline_contract import minimum_ready_samples_from_config
 
 _BASELINE_PATH = CONFIG_DIR / "baseline.json"
-_DETECTION_PATH = CONFIG_DIR / "detection.json"
+_DETECTION_PATH = None  # config/detection.json retired from product path
 
 
 def _load_json(path: Path) -> dict[str, Any]:
@@ -56,28 +56,10 @@ PERCENTILE_METHOD: str = str(
     _bl.get("value_policy", {}).get("percentile_method", "linear")
 )
 
-# --- Detection thresholds (separate file; production defaults if missing) ---
-_DEFAULT_DETECTION = {
-    "thresholds": {
-        "high_pct": 15.0,
-        "low_pct": -20.0,
-        "robust_z": 2.5,
-        "mad_scale": 1.4826,
-    },
-    "neighborhood": {
-        "radius": 3,
-        "min_flags": 1,
-    },
-}
-
-if _DETECTION_PATH.exists():
-    _det = _load_json(_DETECTION_PATH)
-else:
-    _det = _DEFAULT_DETECTION
-
-THRESH_HIGH_PCT: float = float(_det.get("thresholds", {}).get("high_pct", 15.0))
-THRESH_LOW_PCT: float = float(_det.get("thresholds", {}).get("low_pct", -20.0))
-THRESH_ROBUST_Z: float = float(_det.get("thresholds", {}).get("robust_z", 2.5))
-MAD_SCALE: float = float(_det.get("thresholds", {}).get("mad_scale", 1.4826))
-NEIGHBOR_RADIUS: int = int(_det.get("neighborhood", {}).get("radius", 3))
-MIN_NEIGHBOR_FLAGS: int = int(_det.get("neighborhood", {}).get("min_flags", 1))
+# Legacy local thresholds kept only for historical baseline tools (not Core path).
+THRESH_HIGH_PCT: float = 15.0
+THRESH_LOW_PCT: float = -20.0
+THRESH_ROBUST_Z: float = 2.5
+MAD_SCALE: float = 1.4826
+NEIGHBOR_RADIUS: int = 3
+MIN_NEIGHBOR_FLAGS: int = 1

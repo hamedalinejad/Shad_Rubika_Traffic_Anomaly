@@ -1,5 +1,5 @@
 
-"""Process one bus point → features → detectors → policy → stores."""
+"""Process one bus point → features → canonical rules → EvaluationStore."""
 
 from __future__ import annotations
 
@@ -21,36 +21,16 @@ class BaselineDecisionError(RuntimeError):
     """A required baseline decision gate failed; do not acknowledge the point."""
 
 
-def _save_detection(detections: DetectionStore, record: dict[str, Any]) -> None:
-    detail = record.get("detail")
-    if not isinstance(detail, dict):
-        detail = {}
-    detail["pipeline_completion_version"] = 4
-    detail["pipeline_completed"] = True
-    record["detail"] = detail
-    try:
-        saved = detections.save(record)
-        if saved is False:
-            upgrade = getattr(detections, "upgrade_incomplete_timestamp", None)
-            if callable(upgrade) and upgrade(record):
-                return
-            completed = getattr(detections, "is_completed_timestamp", None)
-            if callable(completed) and completed(
-                str(record["series_id"]), int(record["timestamp_ms"])
-            ):
-                return
-            raise RuntimeError(
-                "a Detection row already exists for this timestamp but could not be safely upgraded"
-            )
-    except Exception as exc:
-        raise BaselinePersistenceError(f"baseline detection persistence failed: {exc}") from exc
+def _save_detection(detections: DetectionStore | None, record: dict[str, Any]) -> None:
+    """Legacy DetectionStore writes are retired — EvaluationStore is the source of truth."""
+    return
 
 
 def process_point(
     point: dict[str, Any],
     series_cfg: dict[str, Any],
     baseline: BaselineStore,
-    detections: DetectionStore,
+    detections: DetectionStore | None,
     alerts: AlertStore,
     bl_state: dict[str, Any] | None = None,
     multi_window: Any | None = None,
@@ -396,10 +376,8 @@ def process_point(
             "features": feat,
         },
     }
-    try:
-        _save_detection(detections, detection_record)
-    except Exception as exc:
-        raise BaselinePersistenceError(f"detection persist failed: {exc}") from exc
+    # DetectionStore dual-write removed (PURPOSE: Evaluation is the only SoT).
+    _save_detection(detections, detection_record)
 
     # C3.2: do not open/close AlertStore rows from this path.
     return {

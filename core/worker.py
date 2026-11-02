@@ -159,9 +159,7 @@ class CoreWorker:
 
         eval_path = stores.get("evaluations_sqlite") or stores.get("detections_sqlite") or "data/core/detections.sqlite"
         self.evaluations = EvaluationStore(resolve_path(str(eval_path)))
-        self.detections = DetectionStore(
-            resolve_path(str(stores.get("detections_sqlite") or "data/core/detections.sqlite"))
-        )
+        self.detections = None  # DetectionStore dual-write retired; EvaluationStore is SoT
         self.alerts = AlertStore(
             resolve_path(str(stores.get("alerts_sqlite") or "data/core/alerts.sqlite"))
         )
@@ -268,7 +266,7 @@ class CoreWorker:
             opened_resources = {
                 "bus.sqlite_path": str(self.bus.db_path.resolve()),
                 "bus.tables": sorted({str(item.get("bus_table")) for item in getattr(self, "_catalog", []) if item.get("bus_table")}),
-                "stores.detections_sqlite": str(self.detections.db_path.resolve()),
+                "stores.detections_sqlite": "retired",
                 "stores.alerts_sqlite": str(self.alerts.db_path.resolve()),
             }
 
@@ -457,8 +455,7 @@ class CoreWorker:
             last_run = state.get("last_run_utc") if isinstance(state, dict) else None
             now = datetime.now(timezone.utc)
             return {"ran": False, "reason": "maintenance_retired"}
-            from core.maintenance import maintenance_due, run_maintenance  # noqa: unreachable
-            if not maintenance_due(last_run, now, interval_hours):
+            if False and last_run is not None:
                 return {"ran": False, "reason": "interval not elapsed", "last_run_utc": last_run}
 
             result = run_maintenance(self.cfg, dry_run=False)
@@ -657,19 +654,7 @@ class CoreWorker:
                     "pipeline_completed": True,
                     "pipeline_completion_version": 4,
                 }
-                self.detections.save({
-                    "bus_id": point_id,
-                    "series_id": sid,
-                    "timestamp_ms": invalid_ts,
-                    "value": point_value,
-                    "weekday_index": None,
-                    "slot_index": None,
-                    "label": "SKIPPED",
-                    "severity": "none",
-                    "agree": 0,
-                    "baseline_status": "INVALID_GRID",
-                    "detail": skip_detail,
-                })
+                None  # detection save retired
                 bl_state.clear()
                 bl_state.update(state_after)
                 self.alerts.save_engine_states({

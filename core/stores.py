@@ -698,19 +698,7 @@ class AlertStore:
                 )
             conn.commit()
 
-        # Never hold a SQLite transaction open during network I/O.
-        if core_cfg is not None and notifications:
-            try:
-                notify_alert_event = None  # notify module retired
-                if False:
-                    from core.notify import notify_alert_event
-                for event in notifications:
-                    try:
-                        notify_alert_event(core_cfg, **event)
-                    except Exception:
-                        continue
-            except Exception:
-                pass
+        # Notify module retired — alert rows are persisted only.
         return counts
 
     def load_ops_states(self) -> dict[str, dict[str, Any]]:

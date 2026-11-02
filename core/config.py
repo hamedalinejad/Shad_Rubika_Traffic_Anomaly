@@ -880,14 +880,7 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
 def _default_detectors() -> dict[str, Any]:
     return {
         "l1_pct": {"enabled": True, "high_pct": 15.0, "low_pct": -20.0},
-        "l2_robust_z": {"enabled": True, "z_threshold": 2.5, "mad_scale": 1.4826},
-        "l3_quantile": {
-            "enabled": True,
-            "low_field": "p10",
-            "high_field": "p90",
-        },
-        "l4_iqr": {"enabled": False, "k": 1.5},
-    }
+                            }
 
 
 def _default_alert_policy() -> dict[str, Any]:
