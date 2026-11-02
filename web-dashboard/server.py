@@ -56,11 +56,6 @@ ALLOWED_ORIGINS = {
 }
 
 
-def _is_excluded_series(series_id):
-    """Hide disabled Top-Policy WAF series from dashboard views."""
-    return "WAF_POLICY" in str(series_id or "").upper()
-
-
 class DashboardError(Exception):
     """Expected, user-safe dashboard error."""
 
@@ -114,87 +109,6 @@ def read_recent_events(limit: int = DEFAULT_LIMIT) -> dict:
 def read_recent_points(limit: int = DEFAULT_POINTS) -> dict:
     from dashboard_api.collector_services import invoke
     return invoke(globals(), "read_recent_points", limit)
-
-def load_core_config() -> dict:
-    if not CORE_CONFIG_PATH.is_file():
-        return {}
-    try:
-        with CORE_CONFIG_PATH.open("r", encoding="utf-8") as file:
-            data = json.load(file)
-    except (OSError, json.JSONDecodeError):
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def read_core_config_api() -> dict:
-    from dashboard_api.core_services import invoke
-    return invoke(globals(), "read_core_config_api")
-
-def save_core_config_api(payload: dict) -> dict:
-    from dashboard_api.core_services import invoke
-    return invoke(globals(), "save_core_config_api", payload)
-
-def core_store_paths() -> tuple[Path, Path]:
-    from dashboard_api.core_services import invoke
-    return invoke(globals(), "core_store_paths")
-
-def read_core_detections(limit: int) -> dict:
-    from dashboard_api.core_services import invoke
-    return invoke(globals(), "read_core_detections", limit)
-
-def read_core_alerts(limit: int, open_only: bool = False) -> dict:
-    from dashboard_api.core_services import invoke
-    return invoke(globals(), "read_core_alerts", limit, open_only)
-
-def _number_or_none(value):
-    from dashboard_api.core_services import invoke
-    return invoke(globals(), "_number_or_none", value)
-
-def _int_or_default(value, default=0):
-    from dashboard_api.core_services import invoke
-    return invoke(globals(), "_int_or_default", value, default)
-
-def _load_baseline_csv():
-    from dashboard_api.core_services import invoke
-    return invoke(globals(), "_load_baseline_csv")
-
-def _parse_json_object(value: object) -> dict:
-    from dashboard_api.core_services import invoke
-    return invoke(globals(), "_parse_json_object", value)
-
-def read_core_alert_history(limit: int) -> dict:
-    from dashboard_api.core_services import invoke
-    return invoke(globals(), "read_core_alert_history", limit)
-
-def read_core_monitor_status() -> dict:
-    """Compatibility entry point; implementation lives in dashboard_api.monitor."""
-    from dashboard_api.monitor import read_core_monitor_status as read_monitor_status
-    return read_monitor_status(globals())
-
-def _historical_data_path() -> Path:
-    from dashboard_api.historical import invoke
-    return invoke(globals(), "_historical_data_path")
-
-
-def _slot_index_iran(local: datetime) -> int:
-    from dashboard_api.historical import invoke
-    return invoke(globals(), "_slot_index_iran", local)
-
-
-def _grid_minute_pair(local: datetime) -> tuple[int, int]:
-    from dashboard_api.historical import invoke
-    return invoke(globals(), "_grid_minute_pair", local)
-
-
-def _load_historical_records() -> dict:
-    from dashboard_api.historical import invoke
-    return invoke(globals(), "_load_historical_records")
-
-
-def _historical_weekday_comparison(live_points: list[dict]) -> dict:
-    """Compatibility entry point; implementation lives in dashboard_api.historical."""
-    from dashboard_api.historical import invoke
-    return invoke(globals(), "_historical_weekday_comparison", live_points)
 
 def _read_process_heartbeat(config: dict, interval_seconds: int) -> dict:
     from dashboard_api.collector_services import invoke
