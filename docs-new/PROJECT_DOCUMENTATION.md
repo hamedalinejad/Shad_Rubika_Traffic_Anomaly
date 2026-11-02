@@ -196,6 +196,8 @@ Dashboard از Python HTTP server و React/TypeScript/Vite تشکیل شده ا�
 
 صفحه‌های اصلی: Series، Baseline، Rules، Evaluations و System Status.
 
+ساخت Baseline از مسیر رسمی CLI و با `python main.py` انجام می‌شود. مسیر HTTP با عنوان `POST /api/core/baselines/build` در حال حاضر worker پس‌زمینه اجرا نمی‌کند و عمداً پاسخ `501 build_not_available_via_api` می‌دهد؛ بنابراین نباید به‌عنوان شروع موفق ساخت Baseline تفسیر شود. فعال‌سازی نسخه از API پشتیبانی می‌شود.
+
 ذخیره Rule Config باید با `expected_revision` و SHA-256 revision کنترل شود تا تغییر هم‌زمان بی‌صدا overwrite نشود. اعتبارسنجی سمت API و Core باید یکسان و سخت‌گیرانه باشد.
 
 ## 9. پیکربندی و مسیرهای داده

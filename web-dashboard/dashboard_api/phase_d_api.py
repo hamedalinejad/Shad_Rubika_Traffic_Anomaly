@@ -49,6 +49,17 @@ def api_series() -> dict[str, Any]:
     }
 
 
+def _resolve_config_path(raw: Any, default: str) -> Path:
+    value = str(raw or default)
+    path = Path(value).expanduser()
+    return path.resolve() if path.is_absolute() else (ROOT / path).resolve()
+
+
+def _baseline_root() -> Path:
+    cfg = _load_json(ROOT / "config" / "core.json")
+    return _resolve_config_path((cfg.get("baseline") or {}).get("root"), "data/baseline")
+
+
 def _resolve_bus_path() -> Path:
     coll = _load_json(ROOT / "config" / "collector.json")
     bus = coll.get("bus") or {}
@@ -216,7 +227,10 @@ def api_monitor_status() -> dict[str, Any]:
     core_cfg = _load_json(ROOT / "config" / "core.json")
     now_ms = int(time.time() * 1000)
     monitoring_started_at_ms = None
-    runtime_status_path = ROOT / "data" / "reports" / "core" / "baseline_runtime_status.json"
+    runtime_status_path = _resolve_config_path(
+        (core_cfg.get("baseline") or {}).get("runtime_status_path"),
+        "data/reports/core/baseline_runtime_status.json",
+    )
     try:
         runtime_status = json.loads(runtime_status_path.read_text(encoding="utf-8"))
         started_text = runtime_status.get("worker_started_at_utc")
@@ -269,7 +283,7 @@ def api_baselines(series_id: str | None = None) -> dict[str, Any]:
     from core.baseline_versions import read_active, manifest_path
 
     series = _collector_series()
-    root = ROOT / "data" / "baseline"
+    root = _baseline_root()
     items = []
     for s in series:
         if series_id and s["series_id"] != series_id:
@@ -333,10 +347,9 @@ def api_baseline_activate(payload: dict[str, Any]) -> dict[str, Any]:
     if series_id not in series:
         return {"ok": False, "error": "unknown_series"}
     folder = series[series_id].get("baseline_folder") or series_id.lower()
-    panel = ROOT / "data" / "baseline" / Path(str(folder)).name
     try:
         from core.baseline_versions import activate
-        root = ROOT / "data" / "baseline"
+        root = _baseline_root()
         panel_folder = str(folder).replace("data/baseline/", "").strip("/").split("/")[-1]
         result = activate(root, panel_folder, baseline_id)
         return {"ok": True, "series_id": series_id, "result": result}
