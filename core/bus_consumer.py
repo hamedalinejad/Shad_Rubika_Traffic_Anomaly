@@ -11,6 +11,14 @@ _SAFE_TABLE = re.compile(r"^[A-Za-z0-9_]+$")
 
 
 
+def _timestamp_sort_value(row: dict[str, Any]) -> int:
+    """Sort malformed timestamps safely; validation happens in Core, not here."""
+    try:
+        return int(row.get("source_timestamp_ms", row.get("timestamp_ms")) or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def _normalize_point_row(row: dict[str, Any]) -> dict[str, Any]:
     """Canonical RawPoint names for Core consumers (A4.5.1).
 
@@ -148,7 +156,7 @@ class BusConsumer:
                     progressed = True
                 if not progressed:
                     break
-        out.sort(key=lambda r: (int(r.get("timestamp_ms") or 0), int(r.get("id") or 0), str(r.get("_table") or "")))
+        out.sort(key=lambda r: (_timestamp_sort_value(r), int(r.get("id") or 0), str(r.get("_table") or "")))
         return out
 
     def fetch_recent(
@@ -200,7 +208,7 @@ class BusConsumer:
                     item = _normalize_point_row(dict(r))
                     item["_table"] = table
                     out.append(item)
-        out.sort(key=lambda r: (int(r.get("timestamp_ms") or 0), int(r.get("id") or 0)))
+        out.sort(key=lambda r: (_timestamp_sort_value(r), int(r.get("id") or 0)))
         # chronological for replay
         return out[-int(limit):] if len(out) > int(limit) else out
 
