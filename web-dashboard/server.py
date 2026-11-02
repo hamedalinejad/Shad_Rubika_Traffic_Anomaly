@@ -171,11 +171,6 @@ def read_core_monitor_status() -> dict:
     from dashboard_api.monitor import read_core_monitor_status as read_monitor_status
     return read_monitor_status(globals())
 
-def read_shad_rubika_dashboard(limit: int = 120) -> dict:
-    """Compatibility entry point; implementation lives in dashboard_api.shad_rubika."""
-    from dashboard_api.shad_rubika import read_shad_rubika_dashboard as read_dashboard
-    return read_dashboard(globals(), limit=limit)
-
 def _historical_data_path() -> Path:
     from dashboard_api.historical import invoke
     return invoke(globals(), "_historical_data_path")
@@ -337,7 +332,6 @@ def main() -> None:
     print(f"API     : http://{HOST}:{PORT}/api/events")
     print(f"API     : http://{HOST}:{PORT}/api/points")
     print(f"API     : http://{HOST}:{PORT}/api/health")
-    print(f"API     : http://{HOST}:{PORT}/api/shad-rubika/dashboard")
     print(f"API     : http://{HOST}:{PORT}/api/collector/status")
     print(f"API     : http://{HOST}:{PORT}/api/series")
     print(f"API     : http://{HOST}:{PORT}/api/core/evaluations")
