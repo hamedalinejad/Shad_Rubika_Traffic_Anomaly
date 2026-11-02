@@ -224,146 +224,103 @@ def _render_alerts_panel(rows: list[dict], *, title: str | None = None) -> None:
 
 def cmd_status() -> None:
     cfg = load_core_config()
-    w = CoreWorker(cfg)
-    tables = w._tables()
+    worker = CoreWorker(cfg)
+    tables = worker._tables()
     aggregate = {"total": 0, "pending": 0, "processed": 0}
     for table in tables:
-        stats = w.bus.stats(table)
+        table_stats = worker.bus.stats(table)
         for key in aggregate:
-            aggregate[key] += int(stats.get(key, 0))
-    open_rows = w.alerts.open_alerts(5000)
-    critical = sum(1 for row in open_rows if str(row.get("severity") or "").lower() == "critical")
-    warning = sum(1 for row in open_rows if str(row.get("severity") or "").lower() == "warning")
-    ops_cfg = cfg.get("ops_monitor") or {}
-    change = ops_cfg.get("point_change") or {}
-    missing = ops_cfg.get("missing_data") or {}
+            aggregate[key] += int(table_stats.get(key, 0))
 
-    if _RICH is not None:
-        _RICH.print(Panel.fit(
-            f"[bold]CORE · ALL-SERIES OPERATIONS MONITOR[/bold]\n"
-            f"config v{cfg.get('version')} · tables={len(tables)} · monitored={len(w._catalog)}\n"
-            f"bus total={aggregate['total']:,} pending={aggregate['pending']:,} processed={aggregate['processed']:,}\n"
-            f"ops={'ON' if ops_cfg.get('enabled', True) else 'OFF'} · "
-            f"point-change +{change.get('high_pct', 20)}%/{change.get('low_pct', -20)}% · "
-            f"missing warn={missing.get('warn_after_missed_slots', 1)} crit={missing.get('critical_after_missed_slots', 2)}\n"
-            f"[bold red]critical={critical}[/]  [bold yellow]warning={warning}[/]  open={len(open_rows)}",
-            border_style="cyan",
-        ))
-    else:
-        print("╔" + "═" * 74 + "╗")
-        print("║  CORE · ALL-SERIES OPERATIONS + BASELINE".ljust(75) + "║")
-        print("╚" + "═" * 74 + "╝")
-        print(f"  Config              : v{cfg.get('version')}")
-        print(f"  Collector tables    : {len(tables)}")
-        print(f"  Bus total/pending   : {aggregate['total']:,} / {aggregate['pending']:,}")
-        print(f"  Bus processed       : {aggregate['processed']:,}")
-        print(f"  Monitored series    : {len(w._catalog)}")
-        print(f"  Operations monitor  : {'ON' if ops_cfg.get('enabled', True) else 'OFF'}")
-        print(f"  Open alerts         : {len(open_rows)}  (critical={critical} warning={warning})")
-        print("=" * 76)
+    try:
+        evaluation_count = worker.evaluations.count()
+        evaluation_status = f"{evaluation_count:,}"
+    except Exception as exc:
+        evaluation_status = f"unavailable ({type(exc).__name__})"
 
-    if open_rows:
-        _render_alerts_panel(open_rows)
+    rules = cfg.get("_canonical_rules") or []
+    enabled_rules = sum(1 for rule in rules if rule.get("enabled", True))
+    try:
+        retained_legacy_alerts = len(worker.alerts.open_alerts(5000))
+    except Exception:
+        retained_legacy_alerts = -1
+
+    print("=" * 76)
+    print("CORE · CANONICAL RULE EVALUATOR")
+    print(f"  Config version       : {cfg.get('version')}")
+    print(f"  Registry tables      : {len(tables)}")
+    print(f"  Monitored series     : {len(worker._catalog)}")
+    print(f"  Bus total/pending    : {aggregate['total']:,} / {aggregate['pending']:,}")
+    print(f"  Bus processed        : {aggregate['processed']:,}")
+    print(f"  Enabled Rule entries : {enabled_rules}")
+    print(f"  Stored Evaluations   : {evaluation_status}")
+    print(f"  Retained legacy open alerts (not current Rule output): {retained_legacy_alerts}")
+    print("=" * 76)
 
 
 def _load_baseline_soft(w: CoreWorker) -> None:
-    if not (w.cfg.get("baseline_detect") or {}).get("enabled", True):
-        print("  Baseline detectors disabled; operational monitor remains enabled.")
-        return
     try:
         w.baseline.load()
-        print("  Optional baseline loaded.")
+        print("  Baseline reference loaded; LIVE rules remain independent.")
     except Exception as exc:
-        print(f"  WARN: optional baseline unavailable ({type(exc).__name__}: {exc})")
-        print("  Primary all-series operational monitor will continue.")
+        print(f"  WARN: Baseline unavailable ({type(exc).__name__}: {exc})")
+        print("  LIVE rules continue; BASELINE rule evaluations will be SKIPPED when no valid slot exists.")
 
 
 def cmd_once() -> None:
-    w = CoreWorker()
+    worker = CoreWorker()
     print("CORE RUN ONCE")
-    _load_baseline_soft(w)
-    stats = w.run_once()
+    _load_baseline_soft(worker)
+    stats = worker.run_once()
     print("  " + _print_stats_line(stats))
-    open_rows = w.alerts.open_alerts(100)
-    if open_rows:
-        _render_alerts_panel(open_rows)
+    print(
+        f"  canonical_matches={int(stats.get('rule_matches') or 0)} "
+        f"evaluations={worker.evaluations.count()}"
+    )
 
 
 def cmd_loop() -> None:
-    """Live loop: one updating status line; alert panel only when OPEN set changes."""
-    w = CoreWorker()
+    """Run the canonical Core evaluator continuously."""
+    worker = CoreWorker()
     print()
-    print("╔" + "═" * 74 + "╗")
-    print("║  CORE LOOP · ops + multi-panel baseline".ljust(75) + "║")
+    print("=" * 76)
+    print("CORE LOOP · CANONICAL RULE EVALUATOR")
     print(
-        f"║  poll={w.poll_seconds:g}s  batch={w.batch_size}  series={len(w._catalog)}".ljust(75)
-        + "║"
+        f"  poll={worker.poll_seconds:g}s  batch={worker.batch_size}  "
+        f"series={len(worker._catalog)}"
     )
-    print("║  status line = live · panel below = alert set CHANGED (not every cycle)".ljust(75) + "║")
-    print("╚" + "═" * 74 + "╝")
-    print("  Status line updates in-place. Alert list prints only when OPEN set changes.")
     print("  Ctrl+C to stop safely.")
     print("=" * 76)
-    _load_baseline_soft(w)
+    _load_baseline_soft(worker)
 
-    with w.exclusive_service_lock():
-        last_fp: tuple | None = None
+    with worker.exclusive_service_lock():
         cycle = 0
         try:
             while True:
                 started = time.monotonic()
                 cycle += 1
                 try:
-                    stats = w.run_once()
+                    stats = worker.run_once()
                 except Exception as exc:
                     _end_status_line()
                     print(f"CORE CYCLE ERROR: {type(exc).__name__}: {exc}")
                     elapsed = time.monotonic() - started
-                    time.sleep(max(0.5, w.poll_seconds - elapsed))
+                    time.sleep(max(0.5, worker.poll_seconds - elapsed))
                     continue
-    
-                open_rows = w.alerts.open_alerts(5000)
-                open_n = int(stats.get("open_alerts", len(open_rows)))
-                crit_n = int(stats.get("open_critical", sum(
-                    1 for r in open_rows if str(r.get("severity") or "").lower() == "critical"
-                )))
-                warn_n = int(stats.get("open_warning", sum(
-                    1 for r in open_rows if str(r.get("severity") or "").lower() == "warning"
-                )))
-    
-                flag = "CRIT" if crit_n else ("WARN" if warn_n else "OK")
-                reload_mark = "  ⟳CFG" if stats.get("config_reloaded") else ""
+
+                errors = int(stats.get("errors") or 0)
+                matches = int(stats.get("rule_matches") or 0)
+                flag = "ERROR" if errors else ("MATCH" if matches else "OK")
+                reload_mark = " CFG-RELOADED" if stats.get("config_reloaded") else ""
                 status = (
-                    f"● {flag}  {_utc_clock()}  cyc={cycle}  "
-                    f"{_print_stats_line(stats)}  "
-                    f"open={open_n} crit={crit_n} warn={warn_n}{reload_mark}"
+                    f"● {flag}  {_utc_clock()}  cycle={cycle}  "
+                    f"fetched={stats.get('fetched', 0)}  "
+                    f"processed={stats.get('processed', 0)}  "
+                    f"matches={matches}  errors={errors}{reload_mark}"
                 )
-                if stats.get("config_reloaded"):
-                    _end_status_line()
-                    print("  ⟳  core.json hot-reloaded — new thresholds active (no restart).")
                 _write_status_line(status)
-    
-                fp = _fingerprint_open(open_rows)
-                if fp != last_fp:
-                    _end_status_line()
-                    if open_rows:
-                        print()
-                        _render_alerts_panel(
-                            open_rows,
-                            title=(
-                                f"OPEN ALERTS CHANGED  ·  total={open_n}  "
-                                f"critical={crit_n}  warning={warn_n}"
-                            ),
-                        )
-                    else:
-                        print()
-                        print("  ✓  CLEAR — no open alerts (previous set resolved).")
-                        print()
-                    last_fp = fp
-                    _write_status_line(status)
-    
                 elapsed = time.monotonic() - started
-                time.sleep(max(0.5, w.poll_seconds - elapsed))
+                time.sleep(max(0.5, worker.poll_seconds - elapsed))
         except KeyboardInterrupt:
             _end_status_line()
             print("Core loop stopped.")
