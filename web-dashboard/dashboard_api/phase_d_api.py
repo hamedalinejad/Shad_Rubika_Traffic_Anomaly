@@ -88,12 +88,15 @@ def api_points(series_id: str, limit: int = 200) -> dict[str, Any]:
     try:
         # Prefer source_timestamp_ms when present
         cols = [r[1] for r in conn.execute(f"PRAGMA table_info([{table}])").fetchall()]
-        ts_col = "source_timestamp_ms" if "source_timestamp_ms" in cols else "timestamp_ms"
-        value_col = "value_raw" if "value_raw" in cols else "value"
+        ts_expr = (
+            "COALESCE(source_timestamp_ms, timestamp_ms)"
+            if {"source_timestamp_ms", "timestamp_ms"}.issubset(set(cols))
+            else ("source_timestamp_ms" if "source_timestamp_ms" in cols else "timestamp_ms")
+        )
         # Optional series_id filter
         if "series_id" in cols:
             rows = conn.execute(
-                f"SELECT * FROM [{table}] WHERE series_id = ? ORDER BY {ts_col} DESC LIMIT ?",
+                f"SELECT * FROM [{table}] WHERE series_id = ? ORDER BY {ts_expr} DESC LIMIT ?",
                 (sid, limit),
             ).fetchall()
         else:
@@ -104,10 +107,16 @@ def api_points(series_id: str, limit: int = 200) -> dict[str, Any]:
         items = []
         for r in rows:
             d = dict(r)
+            source_ts = d.get("source_timestamp_ms")
+            if source_ts is None:
+                source_ts = d.get("timestamp_ms")
+            raw_value = d.get("value_raw")
+            if raw_value is None:
+                raw_value = d.get("value")
             items.append({
                 "series_id": sid,
-                "source_timestamp_ms": d.get("source_timestamp_ms", d.get("timestamp_ms")),
-                "value": d.get(value_col, d.get("value")),
+                "source_timestamp_ms": source_ts,
+                "value": raw_value,
                 "collected_at_utc": d.get("collected_at_utc"),
                 "id": d.get("id"),
             })
@@ -207,15 +216,19 @@ def api_monitor_status() -> dict[str, Any]:
                     continue
                 try:
                     cols = [r[1] for r in conn.execute(f"PRAGMA table_info([{table}])").fetchall()]
-                    ts_col = "source_timestamp_ms" if "source_timestamp_ms" in cols else "timestamp_ms"
+                    ts_expr = (
+                        "COALESCE(source_timestamp_ms, timestamp_ms)"
+                        if {"source_timestamp_ms", "timestamp_ms"}.issubset(set(cols))
+                        else ("source_timestamp_ms" if "source_timestamp_ms" in cols else "timestamp_ms")
+                    )
                     if "series_id" in cols:
                         row = conn.execute(
-                            f"SELECT {ts_col} AS ts FROM [{table}] WHERE series_id = ? ORDER BY {ts_col} DESC LIMIT 1",
+                            f"SELECT {ts_expr} AS ts FROM [{table}] WHERE series_id = ? ORDER BY {ts_expr} DESC LIMIT 1",
                             (s["series_id"],),
                         ).fetchone()
                     else:
                         row = conn.execute(
-                            f"SELECT {ts_col} AS ts FROM [{table}] ORDER BY {ts_col} DESC LIMIT 1"
+                            f"SELECT {ts_expr} AS ts FROM [{table}] ORDER BY {ts_expr} DESC LIMIT 1"
                         ).fetchone()
                     if row and row["ts"] is not None:
                         tracker.observe(s["series_id"], int(row["ts"]))
