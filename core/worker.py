@@ -410,9 +410,9 @@ class CoreWorker:
         return True
 
     def _tables(self) -> list[str]:
-        tables = sorted({str(item.get("bus_table") or "points") for item in self._catalog})
+        tables = sorted({str(item["bus_table"]) for item in self._catalog})
         if not tables:
-            tables = [self.bus.table]
+            raise RuntimeError("Collector Registry has no enabled series tables for Core")
         return tables
 
     def run_scheduled_maintenance(self) -> dict[str, Any]:
@@ -578,7 +578,10 @@ class CoreWorker:
 
         for point in pending:
             sid = str(point.get("series_id") or "<missing-series>")
-            table = str(point.get("_table") or self.bus.table)
+            table_value = point.get("_table")
+            if not isinstance(table_value, str) or not table_value:
+                raise RuntimeError(f"Bus row {point.get('id')} has no resolved Registry table")
+            table = table_value
             point_id = int(point["id"])
             try:
                 point_value = float(point["value"])
@@ -869,7 +872,7 @@ class CoreWorker:
         series_by_table: dict[str, list[str]] = {}
         for item in self._catalog:
             series_by_table.setdefault(
-                str(item.get("bus_table") or "points"), []
+                str(item["bus_table"]), []
             ).append(str(item["series_id"]))
         batch_latest_ok = True
         try:
