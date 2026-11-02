@@ -140,12 +140,5 @@ def build_series_catalog(
                 f"Core series '{sid}' is absent from config/collector.json; "
                 "its Bus table cannot be resolved outside the Registry"
             )
-        for key in (
-            "panel_title", "axis_name", "panel_id", "itemid",
-            "dashboard_uid", "dashboard_url", "query_file", "endpoint",
-        ):
-            if sc.get(key) is not None:
-                catalog[sid][key] = sc[key]
-
     log.debug("catalog size=%s", len(catalog))
     return catalog
