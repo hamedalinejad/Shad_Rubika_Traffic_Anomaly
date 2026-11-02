@@ -18,8 +18,12 @@ def _normalize_point_row(row: dict[str, Any]) -> dict[str, Any]:
     storage; both names always refer to the same values.
     """
     data = dict(row)
-    ts = data.get("source_timestamp_ms", data.get("timestamp_ms"))
-    val = data.get("value_raw", data.get("value"))
+    ts = data.get("source_timestamp_ms")
+    if ts is None:
+        ts = data.get("timestamp_ms")
+    val = data.get("value_raw")
+    if val is None:
+        val = data.get("value")
     if ts is not None:
         # Preserve the stored timestamp exactly; grid validation must reject
         # fractional/corrupt values rather than silently truncating them.
