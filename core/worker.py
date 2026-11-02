@@ -142,8 +142,8 @@ class CoreWorker:
             opened_resources = {
                 "bus.sqlite_path": str(self.bus.db_path.resolve()),
                 "bus.tables": sorted({str(item.get("bus_table")) for item in getattr(self, "_catalog", []) if item.get("bus_table")}),
-                "stores.detections_sqlite": "retired",
-                "stores.alerts_sqlite": str(self.state.db_path.resolve()),
+                "stores.evaluations_sqlite": str(self.evaluations.db_path.resolve()),
+                "stores.core_state_sqlite": str(self.state.db_path.resolve()),
             }
 
             payload = {
