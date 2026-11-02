@@ -28,7 +28,7 @@ from core.system_status import SeriesHealthTracker
 
 from core.pipeline import process_point
 from core.features import grid_timestamp_error
-from core.stores import AlertStore, EvaluationStore
+from core.stores import CoreStateStore, EvaluationStore
 
 log = get_logger("core.worker")
 
@@ -107,7 +107,7 @@ class CoreWorker:
 
         eval_path = stores.get("evaluations_sqlite") or stores.get("detections_sqlite") or "data/core/detections.sqlite"
         self.evaluations = EvaluationStore(resolve_path(str(eval_path)))
-        self.alerts = AlertStore(
+        self.state = CoreStateStore(
             resolve_path(str(stores.get("alerts_sqlite") or "data/core/alerts.sqlite"))
         )
         self.health_tracker = SeriesHealthTracker()
@@ -143,7 +143,7 @@ class CoreWorker:
                 "bus.sqlite_path": str(self.bus.db_path.resolve()),
                 "bus.tables": sorted({str(item.get("bus_table")) for item in getattr(self, "_catalog", []) if item.get("bus_table")}),
                 "stores.detections_sqlite": "retired",
-                "stores.alerts_sqlite": str(self.alerts.db_path.resolve()),
+                "stores.alerts_sqlite": str(self.state.db_path.resolve()),
             }
 
             payload = {
@@ -193,7 +193,7 @@ class CoreWorker:
     def _restore_baseline_state(self) -> None:
         """Restore the canonical per-series LIVE rule state checkpoint."""
         try:
-            baseline_state = self.alerts.load_engine_state("baseline_detector")
+            baseline_state = self.state.load_engine_state("baseline_detector")
             if isinstance(baseline_state, dict):
                 self._bl_states = {
                     str(series_id): dict(state)
@@ -335,7 +335,7 @@ class CoreWorker:
                 self._cycle_lock_depth -= 1
             return
 
-        lock_path = self.alerts.db_path.with_name(self.alerts.db_path.name + ".cycle.lock")
+        lock_path = self.state.db_path.with_name(self.state.db_path.name + ".cycle.lock")
         token = f"{os.getpid()}\\t{uuid.uuid4().hex}\\t{time.time():.6f}\\n"
         fd: int | None = None
         for _attempt in range(2):
@@ -421,7 +421,7 @@ class CoreWorker:
         ) -> bool:
             """Durably quarantine non-retryable Bus data before acknowledging it."""
             try:
-                failure = self.alerts.record_processing_failure(
+                failure = self.state.record_processing_failure(
                     table, point_id, series_id, reason, max_attempts=1,
                 )
             except Exception as exc:
@@ -531,7 +531,7 @@ class CoreWorker:
 
                 # Persist state checkpoints before acknowledging the bus row. The
                 # per-series timestamp cursor prevents replay after a process restart.
-                self.alerts.save_engine_states({
+                self.state.save_engine_states({
                     "baseline_detector": self._bl_states,
                 })
                 done.append((table, point_id))
@@ -541,7 +541,7 @@ class CoreWorker:
                 stats["errors"] += 1
                 error_text = f"{type(exc).__name__}: {exc}"
                 try:
-                    failure = self.alerts.record_processing_failure(
+                    failure = self.state.record_processing_failure(
                         table,
                         point_id,
                         sid,
@@ -587,7 +587,7 @@ class CoreWorker:
         self.bus.mark_processed_grouped(done)
         if recovered_points:
             try:
-                self.alerts.mark_processing_recovered(recovered_points)
+                self.state.mark_processing_recovered(recovered_points)
             except Exception as exc:
                 log.warning(
                     "Core points processed but retry recovery history could not be updated: %s: %s",
@@ -600,32 +600,9 @@ class CoreWorker:
             stats["errors"] += 1
             log.warning(f"Core bus statistics unavailable: {exc}")
         try:
-            counts = self.alerts.alert_counts()
-            stats["open_alerts"] = counts["open"]
-            stats["open_critical"] = counts["critical"]
-            stats["open_warning"] = counts["warning"]
-            stats["critical_signals"] = counts["critical_signals"]
-        except Exception as exc:
-            # Compatibility fallback for custom AlertStore adapters.
-            open_rows = self.alerts.open_alerts(5000)
-            stats["open_alerts"] = len(open_rows)
-            stats["open_critical"] = sum(1 for row in open_rows if str(row.get("severity") or "").lower() == "critical")
-            stats["open_warning"] = sum(1 for row in open_rows if str(row.get("severity") or "").lower() == "warning")
-            stats["critical_signals"] = sum(
-                1 for row in open_rows
-                if str(row.get("severity") or "").lower() == "critical"
-                or str(row.get("direction") or "").upper() in {"SPIKE_UP", "SPIKE_DOWN", "MISSING"}
-            )
-            log.warning("aggregate alert counts unavailable; using bounded fallback: %s", exc)
+        # Canonical Rule matches are exposed directly; legacy Alert lifecycle
+        # tables are intentionally not queried by the product processing path.
         stats["cycle_seconds"] = round(max(0.0, time.monotonic() - cycle_started), 6)
-        # Compatibility summary now reflects canonical Rule matches only.
-        stats["anomalies"] = int(stats.get("rule_matches") or 0)
-        try:
-            from core.reports import write_core_cycle_report
-            stats["report_path"] = str(write_core_cycle_report(self.cfg, self.alerts, stats) or "")
-        except Exception as exc:
-            stats["report_path"] = None
-            log.warning(f"core report write failed: {type(exc).__name__}: {exc}")
 
         return stats
 
