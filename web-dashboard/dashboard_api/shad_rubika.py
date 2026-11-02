@@ -24,149 +24,16 @@ def read_shad_rubika_dashboard(services: dict[str, Any], *, limit: int = 120) ->
 
 
 def _live_detection(value, reference, core_config):
-    """Mirror the Core detector thresholds and 2-of-N policy for display only."""
-    defaults = core_config.get("defaults") or {}
-    series_map = core_config.get("series") or {}
-    series_cfg = series_map.get(SHAD_RUBIKA_SERIES_ID) or {}
-    detector_cfg = dict(defaults.get("detectors") or {})
-    for name, override in (series_cfg.get("detectors") or {}).items():
-        merged = dict(detector_cfg.get(name) or {})
-        merged.update(override or {})
-        detector_cfg[name] = merged
-
-    policy = dict(defaults.get("alert_policy") or {})
-    policy.update(series_cfg.get("alert_policy") or {})
-    min_agree = max(1, _int_or_default(policy.get("min_methods_agree"), 2))
-    enabled_detector_count = sum(
-        1 for name in ("l1_pct", "l2_robust_z", "l3_quantile")
-        if (detector_cfg.get(name) or {}).get("enabled", True)
-    )
-    hits = {}
-    reasons = []
-    median = reference.get("median")
-    mad = reference.get("mad")
-    p10 = reference.get("p10")
-    p90 = reference.get("p90")
-
-    # L1: mirror Core's percentage detector, including median-zero SKIP.
-    l1 = detector_cfg.get("l1_pct") or {}
-    if not l1.get("enabled", True):
-        hits["l1_pct"] = {"status": "SKIP", "metric": None, "reason": "L1 is disabled in config/core.json"}
-    elif median is None:
-        hits["l1_pct"] = {"status": "SKIP", "metric": None, "reason": "L1 unavailable because baseline median is missing"}
-    elif median == 0:
-        hits["l1_pct"] = {"status": "SKIP", "metric": None, "reason": "L1 skips percentage deviation when the baseline median is zero"}
-    else:
-        high_pct = float(l1.get("high_pct", 15.0))
-        low_pct = float(l1.get("low_pct", -20.0))
-        deviation_pct = (value - median) / median * 100.0
-        if deviation_pct >= high_pct:
-            status = "HIGH"
-            reason = "L1: +" + format(deviation_pct, ".2f") + "% vs median; threshold +" + format(high_pct, ".1f") + "%"
-        elif deviation_pct <= low_pct:
-            status = "LOW"
-            reason = "L1: " + format(deviation_pct, ".2f") + "% vs median; threshold " + format(low_pct, ".1f") + "%"
-        else:
-            status = "OK"
-            reason = "L1: deviation " + format(deviation_pct, "+.2f") + "% is inside thresholds"
-        hits["l1_pct"] = {"status": status, "metric": deviation_pct, "reason": reason}
-        if status in ("HIGH", "LOW"):
-            reasons.append(reason)
-
-    # L2: mirror Core exactly: MAD <= 0 means SKIP unless value equals median.
-    l2 = detector_cfg.get("l2_robust_z") or {}
-    robust_z = None
-    z_display = "—"
-    if not l2.get("enabled", True):
-        hits["l2_robust_z"] = {"status": "SKIP", "metric": None, "reason": "L2 is disabled in config/core.json"}
-    elif median is None or mad is None or mad < 0:
-        hits["l2_robust_z"] = {"status": "SKIP", "metric": None, "reason": "L2 unavailable because median or MAD is missing"}
-    elif mad == 0:
-        if value == median:
-            hits["l2_robust_z"] = {"status": "OK", "metric": 0.0, "display_metric": "0.000", "reason": "L2: MAD=0 and the current value equals the median"}
-        else:
-            hits["l2_robust_z"] = {"status": "SKIP", "metric": None, "display_metric": "—", "reason": "L2: MAD=0; Core skips Robust Z because no robust scale is available"}
-    else:
-        scale = float(l2.get("mad_scale", 1.4826)) * mad
-        z_threshold = float(l2.get("z_threshold", 2.5))
-        if scale <= 0:
-            hits["l2_robust_z"] = {"status": "SKIP", "metric": None, "reason": "L2 unavailable because the MAD scale is not positive"}
-        else:
-            robust_z = abs(value - median) / scale
-            z_display = format(robust_z, ".3f")
-            if robust_z >= z_threshold:
-                status = "HIGH" if value >= median else "LOW"
-                reason = "L2: robust z=" + z_display + " reaches threshold " + format(z_threshold, ".2f")
-            else:
-                status = "OK"
-                reason = "L2: robust z=" + z_display + " is below threshold " + format(z_threshold, ".2f")
-            hits["l2_robust_z"] = {
-                "status": status,
-                "metric": robust_z,
-                "display_metric": z_display,
-                "reason": reason,
-            }
-            if status in ("HIGH", "LOW"):
-                reasons.append(reason)
-
-    # L3: flag values outside the baseline's P10-P90 band.
-    l3 = detector_cfg.get("l3_quantile") or {}
-    if not l3.get("enabled", True) or p10 is None or p90 is None:
-        hits["l3_quantile"] = {"status": "SKIP", "metric": None, "reason": "L3 unavailable"}
-    elif value > p90:
-        reason = "L3: value is above P90 (" + format(p90, ",.0f") + ")"
-        hits["l3_quantile"] = {"status": "HIGH", "metric": value - p90, "reason": reason}
-        reasons.append(reason)
-    elif value < p10:
-        reason = "L3: value is below P10 (" + format(p10, ",.0f") + ")"
-        hits["l3_quantile"] = {"status": "LOW", "metric": value - p10, "reason": reason}
-        reasons.append(reason)
-    else:
-        hits["l3_quantile"] = {"status": "OK", "metric": 0.0, "reason": "L3: value is inside P10-P90 band"}
-
-    active = [item for item in hits.values() if item["status"] != "SKIP"]
-    flagged = [item for item in active if item["status"] in ("HIGH", "LOW")]
-    agree = len(flagged)
-    directions = {item["status"] for item in flagged}
-    enabled = bool(policy.get("enabled", True))
-    should_alert = enabled and agree >= min_agree
-    if not enabled:
-        label, severity = "DISABLED", "none"
-    elif should_alert:
-        if len(directions) > 1:
-            direction = "MIXED"
-        else:
-            direction = next(iter(directions))
-        label = "ANOMALY_" + direction
-        severity = "critical" if agree >= 3 or (agree >= min_agree and enabled_detector_count <= agree) else "warning"
-    else:
-        label, severity = "NORMAL", "none"
-
-    if not reasons:
-        if not enabled:
-            reasons.append("Alert policy is disabled in config/core.json.")
-        elif agree:
-            reasons.append(
-                "Only " + str(agree) + " detector(s) flagged; policy requires "
-                + str(min_agree) + " agreement(s)."
-            )
-        else:
-            reasons.append("No enabled detector crossed its alert threshold.")
+    """D1.2: Live page must NOT compute anomaly — Evaluation Store is source of truth."""
     return {
-        "alert": should_alert,
-        "label": label,
-        "severity": severity,
-        "direction": ("MIXED" if len(directions) > 1 else next(iter(directions), "")),
-        "agree": agree,
-        "min_methods_agree": min_agree,
-        "detectors": hits,
-        "reasons": reasons,
-        "deviation_pct": hits.get("l1_pct", {}).get("metric"),
-        "robust_z": robust_z if robust_z is not None and robust_z != float("inf") else None,
-        "robust_z_display": z_display,
-        "baseline_median": median,
-        "delta_from_median": value - median if median is not None else None,
+        "label": "EVAL_ONLY",
+        "severity": "none",
+        "alert": False,
+        "agree": 0,
+        "methods": [],
+        "note": "anomaly_computation_removed_use_evaluations_api",
     }
+
 
 
 def _resolve_shad_points_table(collector_cfg: dict) -> tuple[str, str]:
@@ -319,7 +186,7 @@ def _read_shad_rubika_dashboard_impl(limit: int = 120) -> dict:
             if neighbor is not point and neighbor["detection"]["alert"]
         )
 
-    recent_alarms = [point for point in reversed(prepared) if point["detection"]["alert"]]
+    recent_alarms = []  # D1.2: no estimated alerts on live page
     current = prepared[-1] if prepared else None
     try:
         core_alert_data = read_core_alerts(100, open_only=True)
@@ -351,7 +218,7 @@ def _read_shad_rubika_dashboard_impl(limit: int = 120) -> dict:
         collector_events_available = False
         collector_events_error = str(exc)
 
-    alarm_count = sum(1 for point in prepared if point["detection"]["alert"])
+    alarm_count = 0
     critical_count = sum(
         1 for point in prepared
         if point["detection"]["alert"] and point["detection"]["severity"] == "critical"

@@ -1,0 +1,468 @@
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import {
+  fetchBaselines,
+  fetchEvaluations,
+  fetchMonitorStatus,
+  fetchRulesConfig,
+  fetchSeriesList,
+  fetchSeriesPoints,
+  postBaselineActivate,
+  postBaselineBuild,
+  postRulesConfig,
+  errorMessage,
+} from "./api/client";
+
+type SeriesItem = {
+  series_id: string;
+  display_name?: string;
+  enabled?: boolean;
+  status?: string;
+};
+
+function Panel({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="phase-d-panel" style={{ marginBottom: 24 }}>
+      <h2 style={{ margin: "0 0 12px", fontSize: 18 }}>{title}</h2>
+      {children}
+    </section>
+  );
+}
+
+function Err({ error }: { error: string | null }) {
+  if (!error) return null;
+  return <p style={{ color: "#c0392b" }}>{error}</p>;
+}
+
+/** D5.2.1 — generic series page */
+export function SeriesPage() {
+  const [series, setSeries] = useState<SeriesItem[]>([]);
+  const [selected, setSelected] = useState("");
+  const [points, setPoints] = useState<any[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState<string>("");
+
+  const load = useCallback(async () => {
+    try {
+      const data = await fetchSeriesList();
+      const items = (data.items || []) as SeriesItem[];
+      setSeries(items.filter((s) => s.enabled !== false));
+      if (!selected && items.length) setSelected(items[0].series_id);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }, [selected]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  useEffect(() => {
+    if (!selected) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const data = await fetchSeriesPoints(selected, 180);
+        if (cancelled) return;
+        setPoints(data.items || []);
+        setStatus(data.status || "");
+        setError(null);
+      } catch (e) {
+        if (!cancelled) setError(errorMessage(e));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [selected]);
+
+  const latest = points.length ? points[points.length - 1] : null;
+
+  return (
+    <Panel title="Series (raw points)">
+      <Err error={error} />
+      <div style={{ display: "flex", gap: 12, marginBottom: 12, flexWrap: "wrap" }}>
+        <select value={selected} onChange={(e) => setSelected(e.target.value)} style={{ minWidth: 280 }}>
+          {series.map((s) => (
+            <option key={s.series_id} value={s.series_id}>
+              {s.display_name || s.series_id}
+            </option>
+          ))}
+        </select>
+        <span style={{ opacity: 0.7 }}>status: {status || "—"} · points: {points.length}</span>
+      </div>
+      {latest && (
+        <div style={{ marginBottom: 12, fontFamily: "monospace", fontSize: 13 }}>
+          latest ts={String(latest.source_timestamp_ms)} value={String(latest.value)} collected={String(latest.collected_at_utc || "—")}
+        </div>
+      )}
+      <div style={{ maxHeight: 360, overflow: "auto", border: "1px solid #333", borderRadius: 8 }}>
+        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+          <thead>
+            <tr>
+              <th align="left">source_timestamp_ms</th>
+              <th align="left">value</th>
+              <th align="left">collected_at_utc</th>
+            </tr>
+          </thead>
+          <tbody>
+            {points.slice(-80).map((p, i) => (
+              <tr key={i}>
+                <td>{p.source_timestamp_ms}</td>
+                <td>{p.value}</td>
+                <td>{p.collected_at_utc || "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Panel>
+  );
+}
+
+/** D2.1.1 / D2.1.2 Baseline */
+export function BaselinePage() {
+  const [items, setItems] = useState<any[]>([]);
+  const [seriesId, setSeriesId] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    try {
+      const data = await fetchBaselines(seriesId || undefined);
+      setItems(data.items || []);
+      setError(null);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }, [seriesId]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  async function onBuild() {
+    if (!seriesId) return;
+    try {
+      const r = await postBaselineBuild(seriesId);
+      setMsg(JSON.stringify(r));
+      await refresh();
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
+
+  async function onActivate(baselineId: string) {
+    if (!seriesId) return;
+    try {
+      const r = await postBaselineActivate(seriesId, baselineId);
+      setMsg(JSON.stringify(r));
+      await refresh();
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
+
+  return (
+    <Panel title="Baseline versions">
+      <Err error={error} />
+      {msg && <p style={{ color: "#27ae60", fontSize: 12 }}>{msg}</p>}
+      <div style={{ display: "flex", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
+        <input
+          placeholder="series_id filter (optional)"
+          value={seriesId}
+          onChange={(e) => setSeriesId(e.target.value)}
+          style={{ minWidth: 260 }}
+        />
+        <button type="button" onClick={() => void refresh()}>Refresh</button>
+        <button type="button" onClick={() => void onBuild()} disabled={!seriesId}>Build</button>
+      </div>
+      <div style={{ maxHeight: 480, overflow: "auto" }}>
+        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+          <thead>
+            <tr>
+              <th align="left">series</th>
+              <th align="left">status</th>
+              <th align="left">baseline_id</th>
+              <th align="left">quality</th>
+              <th align="left">actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((it) => {
+              const mid = it.active?.baseline_id || it.manifest?.baseline_id || "";
+              const q = it.manifest?.quality || it.manifest || {};
+              return (
+                <tr key={it.series_id}>
+                  <td>{it.series_id}</td>
+                  <td>{it.status}{it.reason ? ` (${it.reason})` : ""}</td>
+                  <td>{mid || "—"}</td>
+                  <td style={{ fontFamily: "monospace" }}>
+                    {q.ready_slots != null ? `ready=${q.ready_slots}` : ""}{" "}
+                    {q.total_slots != null ? `total=${q.total_slots}` : ""}{" "}
+                    {q.min_samples != null ? `min=${q.min_samples}` : ""}
+                  </td>
+                  <td>
+                    {mid ? (
+                      <button type="button" onClick={() => void onActivate(String(mid))}>Activate</button>
+                    ) : (
+                      "—"
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </Panel>
+  );
+}
+
+/** D3.1.1 / D3.1.2 Rules */
+export function RulesConfigPage() {
+  const [rules, setRules] = useState<any[]>([]);
+  const [revision, setRevision] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
+  const [text, setText] = useState("");
+
+  const load = useCallback(async () => {
+    try {
+      const data = await fetchRulesConfig();
+      const list = data.rules?.rules || data.rules || [];
+      setRules(Array.isArray(list) ? list : []);
+      setRevision(data.revision || "");
+      setText(JSON.stringify(list, null, 2));
+      setError(null);
+      setInfo(null);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function save() {
+    try {
+      const parsed = JSON.parse(text);
+      const data = await postRulesConfig(parsed, revision);
+      setInfo(`Saved. new revision=${data.revision}`);
+      await load();
+    } catch (e: any) {
+      if (e?.status === 409) {
+        setError("409 revision mismatch — reloading fresh config (not treated as success).");
+        await load();
+        return;
+      }
+      setError(errorMessage(e));
+    }
+  }
+
+  return (
+    <Panel title="Rule config (3 canonical rules)">
+      <Err error={error} />
+      {info && <p style={{ color: "#27ae60" }}>{info}</p>}
+      <p style={{ fontSize: 12, opacity: 0.75 }}>revision: {revision || "—"}</p>
+      <div style={{ display: "flex", gap: 16, flexWrap: "wrap", marginBottom: 12 }}>
+        {rules.map((r) => (
+          <div key={r.rule_id} style={{ border: "1px solid #444", borderRadius: 8, padding: 10, minWidth: 200 }}>
+            <strong>{r.rule_id}</strong>
+            <div>enabled: {String(r.enabled)}</div>
+            <div>family: {r.family}</div>
+            <div>version: {r.rule_version}</div>
+          </div>
+        ))}
+      </div>
+      <textarea
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        rows={18}
+        style={{ width: "100%", fontFamily: "monospace", fontSize: 12 }}
+      />
+      <div style={{ marginTop: 8, display: "flex", gap: 8 }}>
+        <button type="button" onClick={() => void save()}>Save with expected_revision</button>
+        <button type="button" onClick={() => void load()}>Reload</button>
+      </div>
+    </Panel>
+  );
+}
+
+/** D4.1.1 / D4.1.2 Evaluations */
+export function EvaluationsPage() {
+  const [items, setItems] = useState<any[]>([]);
+  const [cursor, setCursor] = useState<number | null>(null);
+  const [nextCursor, setNextCursor] = useState<number | null>(null);
+  const [seriesId, setSeriesId] = useState("");
+  const [result, setResult] = useState("");
+  const [selected, setSelected] = useState<any | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async (reset = false) => {
+    try {
+      const data = await fetchEvaluations({
+        series_id: seriesId || undefined,
+        result: result || undefined,
+        cursor: reset ? undefined : cursor ?? undefined,
+        limit: 40,
+      });
+      const batch = data.items || [];
+      setItems(reset ? batch : [...items, ...batch]);
+      setNextCursor(data.next_cursor ?? null);
+      setError(null);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }, [seriesId, result, cursor, items]);
+
+  useEffect(() => {
+    setCursor(null);
+    void load(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [seriesId, result]);
+
+  return (
+    <Panel title="Evaluations">
+      <Err error={error} />
+      <div style={{ display: "flex", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
+        <input placeholder="series_id" value={seriesId} onChange={(e) => setSeriesId(e.target.value)} />
+        <select value={result} onChange={(e) => setResult(e.target.value)}>
+          <option value="">all results</option>
+          <option value="MATCH">MATCH</option>
+          <option value="NO_MATCH">NO_MATCH</option>
+          <option value="SKIPPED">SKIPPED</option>
+          <option value="ERROR">ERROR</option>
+        </select>
+        <button type="button" onClick={() => { setCursor(null); void load(true); }}>Refresh</button>
+        <button
+          type="button"
+          disabled={nextCursor == null}
+          onClick={() => {
+            setCursor(nextCursor);
+            void load(false);
+          }}
+        >
+          Next page
+        </button>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 12 }}>
+        <div style={{ maxHeight: 420, overflow: "auto" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+            <thead>
+              <tr>
+                <th align="left">id</th>
+                <th align="left">series</th>
+                <th align="left">rule</th>
+                <th align="left">result</th>
+                <th align="left">ts</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((it) => (
+                <tr key={it.evaluation_id} onClick={() => setSelected(it)} style={{ cursor: "pointer" }}>
+                  <td>{it.evaluation_id}</td>
+                  <td>{it.series_id}</td>
+                  <td>{it.rule_id}</td>
+                  <td>{it.result}</td>
+                  <td>{it.source_timestamp_ms}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div style={{ border: "1px solid #444", borderRadius: 8, padding: 12, fontSize: 12 }}>
+          <h3 style={{ marginTop: 0 }}>Detail</h3>
+          {!selected && <p>Select a row</p>}
+          {selected && (
+            <pre style={{ whiteSpace: "pre-wrap", margin: 0 }}>
+{JSON.stringify(
+  {
+    evaluation_id: selected.evaluation_id,
+    series_id: selected.series_id,
+    rule_id: selected.rule_id,
+    rule_version: selected.rule_version,
+    result: selected.result,
+    actual_value: selected.actual_value,
+    previous_value: selected.previous_value,
+    baseline_id: selected.baseline_id,
+    reason_code: selected.reason_code,
+    reason_text: selected.reason_text,
+    threshold_json: selected.threshold_json,
+    config_revision: selected.config_revision,
+    evaluated_at_utc: selected.evaluated_at_utc,
+  },
+  null,
+  2,
+)}
+            </pre>
+          )}
+        </div>
+      </div>
+    </Panel>
+  );
+}
+
+/** D5.1.1 / D5.1.2 System status */
+export function SystemStatusPage() {
+  const [data, setData] = useState<any | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setData(await fetchMonitorStatus());
+      setError(null);
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+    const t = setInterval(() => void load(), 15000);
+    return () => clearInterval(t);
+  }, [load]);
+
+  const services = data?.services || {};
+  const rows = data?.series_health || [];
+
+  return (
+    <Panel title="System status">
+      <Err error={error} />
+      <div style={{ display: "flex", gap: 16, marginBottom: 16, flexWrap: "wrap" }}>
+        {Object.entries(services).map(([k, v]) => (
+          <div key={k} style={{ border: "1px solid #444", borderRadius: 8, padding: 10 }}>
+            <div style={{ opacity: 0.7, fontSize: 11 }}>{k}</div>
+            <strong>{String(v)}</strong>
+          </div>
+        ))}
+        <div style={{ border: "1px solid #444", borderRadius: 8, padding: 10 }}>
+          <div style={{ opacity: 0.7, fontSize: 11 }}>series_health_count</div>
+          <strong>{data?.series_health_count ?? "—"}</strong>
+        </div>
+      </div>
+      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+        <thead>
+          <tr>
+            <th align="left">series</th>
+            <th align="left">state</th>
+            <th align="left">missed_slots</th>
+            <th align="left">raw_age_s</th>
+            <th align="left">effective_age_s</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r: any) => (
+            <tr key={r.series_id}>
+              <td>{r.display_name || r.series_id}</td>
+              <td>{r.state}</td>
+              <td>{r.missed_slots ?? "—"}</td>
+              <td>{r.raw_age_seconds != null ? Number(r.raw_age_seconds).toFixed(1) : "—"}</td>
+              <td>{r.effective_age_seconds != null ? Number(r.effective_age_seconds).toFixed(1) : "—"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </Panel>
+  );
+}

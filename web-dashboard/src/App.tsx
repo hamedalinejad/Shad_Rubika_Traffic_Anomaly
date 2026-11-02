@@ -33,10 +33,17 @@ import { errorMessage, fetchJson, isAbortError, postJson } from "./api/client";
 import ShadRubikaDashboard from "./ShadRubikaDashboard";
 import CollectorStatusPage from "./CollectorStatusPage";
 import CoreConfigPage from "./CoreConfigPage";
+import {
+  BaselinePage,
+  EvaluationsPage,
+  RulesConfigPage,
+  SeriesPage,
+  SystemStatusPage,
+} from "./PhaseDPages";
 import "./App.css";
 
 type EventStatus = "Critical" | "Warning" | "Info";
-type NavId = "overview" | "shad-rubika" | "collector" | "reports" | "logs" | "core" | "core-config" | "settings";
+type NavId = "overview" | "shad-rubika" | "collector" | "reports" | "logs" | "core" | "core-config" | "settings" | "series" | "baseline" | "rules" | "evaluations" | "system-status";
 
 interface TrafficEvent {
   id: string;
@@ -295,8 +302,18 @@ const NAV_GROUPS: { label: string; items: { id: NavId; label: string; icon: type
     label: "WORKSPACE",
     items: [
       { id: "overview", label: "Overview", icon: LayoutDashboard },
+      { id: "series", label: "Series", icon: Activity },
       { id: "shad-rubika", label: "SHAD + RUBIKA", icon: Activity },
       { id: "collector", label: "Collector live", icon: Radio },
+    ],
+  },
+  {
+    label: "CORE",
+    items: [
+      { id: "baseline", label: "Baseline", icon: Database },
+      { id: "rules", label: "Rules", icon: Settings2 },
+      { id: "evaluations", label: "Evaluations", icon: Search },
+      { id: "system-status", label: "System status", icon: Server },
     ],
   },
   {
@@ -304,7 +321,7 @@ const NAV_GROUPS: { label: string; items: { id: NavId; label: string; icon: type
     items: [
       { id: "logs", label: "Event log", icon: Bell },
       { id: "core", label: "Core monitoring", icon: ShieldAlert },
-      { id: "core-config", label: "Core config", icon: Settings2 },
+      { id: "core-config", label: "Core config (legacy)", icon: Settings2 },
     ],
   },
   {
@@ -1087,7 +1104,17 @@ function App() {
           </div>
         )}
 
-        {nav === "shad-rubika" ? (
+        {nav === "series" ? (
+          <SeriesPage />
+        ) : nav === "baseline" ? (
+          <BaselinePage />
+        ) : nav === "rules" ? (
+          <RulesConfigPage />
+        ) : nav === "evaluations" ? (
+          <EvaluationsPage />
+        ) : nav === "system-status" ? (
+          <SystemStatusPage />
+        ) : nav === "shad-rubika" ? (
           <ShadRubikaDashboard />
         ) : nav === "collector" ? (
           <CollectorStatusPage />

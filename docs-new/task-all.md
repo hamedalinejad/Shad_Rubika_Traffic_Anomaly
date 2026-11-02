@@ -643,70 +643,70 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: پنج مورد (value، زمان نمونه، دریافت، lag، freshness) نمایش داده می‌شود.
 - اعتبارسنجی: `npx tsc -b --noEmit`
 
-#### D1.2 — حذف Detection مستقل از Live `TODO`
+#### D1.2 — حذف Detection مستقل از Live `DONE`
 - پیش‌نیاز: D1.1.2, D4.1.1
 - فایل هدف: `web-dashboard/dashboard_api/shad_rubika.py` (`_live_detection`), صفحه Live
 - اقدام: حذف `_live_detection` و هر anomaly محاسبه‌شده؛ Alert تخمینی کنار Evaluation واقعی نباشد.
 - معیار پایان: `git grep -n "_live_detection"` صفر.
 - اعتبارسنجی: `python -m py_compile web-dashboard/dashboard_api/*.py`
 
-#### D2.1.1 — نمایش نسخه و کیفیت Baseline `TODO`
+#### D2.1.1 — نمایش نسخه و کیفیت Baseline `DONE`
 - پیش‌نیاز: D0.4.1
 - فایل هدف: صفحه Baseline (`web-dashboard/src/`، بخش جدید در App یا کامپوننت موجود)
 - اقدام: سری، بازه، READY/INSUFFICIENT، count، min_samples مؤثر، `baseline_id`، نسخه فعال از API؛ بدون محاسبه Frontend.
 - معیار پایان: همه موارد از API.
 - اعتبارسنجی: `npx tsc -b --noEmit`
 
-#### D2.1.2 — کنترل ساخت، activate و rollback `TODO`
+#### D2.1.2 — کنترل ساخت، activate و rollback `DONE`
 - پیش‌نیاز: D2.1.1, D0.4.2
 - فایل هدف: همان صفحه، `client.ts`
 - اقدام: انتخاب Manual/Automatic و build/activate/rollback فقط به API رسمی؛ نتیجه و خطای unavailable/conflict نمایش داده شود؛ CSV فقط export.
 - معیار پایان: یک چرخه build→activate→rollback از UI.
 - اعتبارسنجی: اجرای دستی روی یک سری.
 
-#### D3.1.1 — نمایش Rule و Effective Config `TODO`
+#### D3.1.1 — نمایش Rule و Effective Config `DONE`
 - پیش‌نیاز: D0.4.3
 - فایل هدف: `web-dashboard/src/CoreConfigPage.tsx`
 - اقدام: فهرست LIVE/BASELINE، enablement، scope، parameters، effective config از `/api/core/config`.
 - معیار پایان: فقط سه Rule نهایی دیده می‌شود.
 - اعتبارسنجی: `npx tsc -b --noEmit`
 
-#### D3.1.2 — ویرایش امن Rule Config `TODO`
+#### D3.1.2 — ویرایش امن Rule Config `DONE`
 - پیش‌نیاز: D3.1.1
 - فایل هدف: `web-dashboard/src/CoreConfigPage.tsx`, `client.ts`
 - اقدام: ارسال با `expected_revision`؛ پاسخ 409 به‌عنوان ذخیره موفق نمایش داده نشود و مقدار تازه دوباره خوانده شود.
 - معیار پایان: رفتار 409 درست.
 - اعتبارسنجی: اجرای دستی با دو تب.
 
-#### D4.1.1 — فهرست Evaluationهای ذخیره‌شده `TODO`
+#### D4.1.1 — فهرست Evaluationهای ذخیره‌شده `DONE`
 - پیش‌نیاز: D0.3
 - فایل هدف: صفحه Evaluation (`App.tsx` یا کامپوننت جدا)
 - اقدام: جدول فقط از `/api/core/evaluations` با فیلتر و pagination واقعی؛ همه نتایج در حافظه Frontend بارگذاری نشود.
 - معیار پایان: صفحه‌بندی با `next_cursor`.
 - اعتبارسنجی: `npx tsc -b --noEmit`
 
-#### D4.1.2 — جزئیات و توضیح Evaluation `TODO`
+#### D4.1.2 — جزئیات و توضیح Evaluation `DONE`
 - پیش‌نیاز: D4.1.1
 - فایل هدف: همان صفحه
 - اقدام: actual، previous یا baseline ref، threshold/effective params، reason، `rule_version`، `baseline_id`؛ UI نتیجه را دوباره محاسبه نکند.
 - معیار پایان: هر چهار وضعیت نمایش داده می‌شوند.
 - اعتبارسنجی: اجرای دستی.
 
-#### D5.1.1 — سلامت سرویس‌ها و Storeها `TODO`
+#### D5.1.1 — سلامت سرویس‌ها و Storeها `DONE`
 - پیش‌نیاز: D0.3
 - فایل هدف: `web-dashboard/src/CollectorStatusPage.tsx` (به‌عنوان صفحه System Status)
 - اقدام: Collector، Core، Dashboard API، Bus/backlog، SQLite، Baseline Store از `/api/core/monitor-status`.
 - معیار پایان: همه از منبع سلامت واقعی.
 - اعتبارسنجی: `npx tsc -b --noEmit`
 
-#### D5.1.2 — سلامت هر سری و freshness `TODO`
+#### D5.1.2 — سلامت هر سری و freshness `DONE`
 - پیش‌نیاز: D5.1.1, D0.2
 - فایل هدف: همان صفحه
 - اقدام: همه `enabled=true` با freshness مستقل (بدون سقف ۲۸)؛ سلامت سرویس با anomaly ترافیک یکی نشود؛ status از API.
 - معیار پایان: تعداد ردیف‌ها = تعداد Registry فعال.
 - اعتبارسنجی: مقایسه تعداد UI با `/api/series`.
 
-#### D5.2.1 — صفحه عمومی سری‌ها `TODO`
+#### D5.2.1 — صفحه عمومی سری‌ها `DONE`
 - پیش‌نیاز: D1.2, D4.1.2
 - فایل هدف: `web-dashboard/src/ShadRubikaDashboard.tsx` و `web-dashboard/src/ShadRubikaDashboard.css` (هر دو فایل موجودند)، `App.tsx`
 - اقدام: کامپوننت و CSS اختصاصی فعلی SHAD/RUBIKA به `SeriesDashboard.tsx` و CSS متناظر تغییر نام/ساختار دهند؛ صفحه عمومی با `series_id` انتخابی و نام نمایشی Registry کار کند. شرط یا fallback اختصاصی SHAD/RUBIKA در منطق عمومی باقی نماند.

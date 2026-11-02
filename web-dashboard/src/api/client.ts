@@ -140,3 +140,66 @@ export async function fetchMonitorStatus(): Promise<any> {
   if (!res.ok) throw new Error(`monitor-status ${res.status}`);
   return res.json();
 }
+
+
+export async function fetchEvaluations(params: Record<string, string | number | undefined> = {}): Promise<any> {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && v !== "") qs.set(k, String(v));
+  }
+  const res = await fetch(`/api/core/evaluations?${qs}`);
+  if (!res.ok) throw new Error(`evaluations ${res.status}`);
+  return res.json();
+}
+
+export async function fetchBaselines(seriesId?: string): Promise<any> {
+  const qs = seriesId ? `?series_id=${encodeURIComponent(seriesId)}` : "";
+  const res = await fetch(`/api/core/baselines${qs}`);
+  if (!res.ok) throw new Error(`baselines ${res.status}`);
+  return res.json();
+}
+
+export async function postBaselineBuild(seriesId: string): Promise<any> {
+  const res = await fetch("/api/core/baselines/build", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({ series_id: seriesId }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `build ${res.status}`);
+  return data;
+}
+
+export async function postBaselineActivate(seriesId: string, baselineId: string): Promise<any> {
+  const res = await fetch("/api/core/baselines/activate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({ series_id: seriesId, baseline_id: baselineId }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `activate ${res.status}`);
+  return data;
+}
+
+export async function fetchRulesConfig(): Promise<any> {
+  const res = await fetch("/api/core/rules-config");
+  if (!res.ok) throw new Error(`rules-config ${res.status}`);
+  return res.json();
+}
+
+export async function postRulesConfig(rules: unknown, expectedRevision: string): Promise<any> {
+  const res = await fetch("/api/core/rules-config", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({ rules, expected_revision: expectedRevision }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 409) {
+    const err = new Error(data.error || "revision_mismatch") as Error & { status?: number; payload?: unknown };
+    err.status = 409;
+    err.payload = data;
+    throw err;
+  }
+  if (!res.ok) throw new Error(data.error || `rules-config ${res.status}`);
+  return data;
+}
