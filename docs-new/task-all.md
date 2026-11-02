@@ -191,26 +191,32 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 - **نتیجه:** `poll.slot_offset_seconds` حذف شد؛ `cmd_status` تأخیر مؤثر را از `SeriesSchedule` نمایش می‌دهد؛ `collect_delay_seconds=22` بدون تغییر باقی ماند. جزئیات در [A2.2-RESULT.md](A2.2-RESULT.md).
 
-#### A2.3 — ثبت collected_at_utc و source_lag_seconds `TODO`
+#### A2.3 — ثبت collected_at_utc و source_lag_seconds `DONE`
 - پیش‌نیاز: A2.2
 - فایل هدف: `collector/runner.py`, `collector/bus.py`
 - اقدام: `collected_at_utc` در لحظه دریافت واقعی و `source_lag_seconds = collected_at - source_timestamp` فقط یک‌بار هنگام دریافت ثبت شود و بعداً بازنویسی نشود.
 - معیار پایان: سه زمان نمونه/دریافت/lag مستقل در رکورد Bus.
 - اعتبارسنجی: `python -m py_compile collector/*.py`; اجرای یک چرخه واقعی و خواندن آخرین ردیف.
 
-#### A2.4 — تفکیک وضعیت‌های freshness `TODO`
+- **نتیجه:** زمان دریافت در مرز پاسخ موفق Grafana با دقت ms ثبت شد؛ source_lag_seconds از همان زمان و timestamp خام محاسبه و همراه رکورد Bus ذخیره می‌شود. migration افزایشی و nullable است؛ داده‌های قدیمی backfill نمی‌شوند. جزئیات: [A2.3-RESULT.md](A2.3-RESULT.md).
+
+#### A2.4 — تفکیک وضعیت‌های freshness `DONE`
 - پیش‌نیاز: A2.3
 - فایل هدف: `collector/runner.py`, `collector/events.py`, `config/collector.json` (`schedule`, `events.policy`)
 - اقدام: شش وضعیت بخش ۳.۳ (new/fresh، duplicate، stale_warning، stale_error، off_grid، transport_failure) جدا ثبت شوند. آستانه‌ها فقط از `schedule` سری. کلیدهای تکراری `events.policy.stale_lag_seconds/stale_lag_error_seconds` فقط وقتی `use_schedule_stale_thresholds=true` بی‌اثرند؛ اگر بی‌اثر شدند حذف شوند. نبود نمونه جدید = صفر جدید نیست.
 - معیار پایان: هر وضعیت یک کد/رویداد مجزا دارد.
 - اعتبارسنجی: `python -m py_compile collector/*.py`; `git grep -n "stale_lag"`
 
-#### A3.1 — اعتبارسنجی Grid در Core قبل از slot `TODO`
+- **نتیجه:** وضعیت‌های new_fresh، duplicate_no_new_sample، stale_warning، stale_error، off_grid_sample و transport_failure جدا شدند؛ آستانه‌های stale فقط از schedule مؤثر سری خوانده می‌شوند و کلیدهای تکراری policy حذف شدند. جزئیات: [A2.4-RESULT.md](A2.4-RESULT.md).
+
+#### A3.1 — اعتبارسنجی Grid در Core قبل از slot `DONE`
 - پیش‌نیاز: A2.1
 - فایل هدف: `core/features.py`
 - اقدام: قبل از محاسبه slot، دقیقه فرد و ثانیه/میلی‌ثانیه صفر بررسی شود؛ نمونه خارج Grid به slot تبدیل نشود (ریشه: SKIPPED با reason).
 - معیار پایان: هیچ مسیر بی‌صدا از timestamp نامعتبر به slot نیست.
 - اعتبارسنجی: `python -m py_compile core/features.py`
+
+- **نتیجه:** Core پیش از محاسبه slot، دقیقه فرد و ثانیه/میلی‌ثانیه صفر را اعتبارسنجی می‌کند؛ نمونه نامعتبر بدون ورود به Ruleها با SKIPPED و reason ثبت می‌شود. جزئیات: [A3.1-RESULT.md](A3.1-RESULT.md).
 
 #### A3.2 — حذف snap در آماده‌سازی تاریخی `TODO`
 - پیش‌نیاز: A2.1
