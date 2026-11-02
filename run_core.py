@@ -38,7 +38,6 @@ SHAD / RUBIKA TRAFFIC ANOMALY — Core
   status     Current Core / Bus / Evaluation status
   health     Compact health snapshot
   failures   Show retrying / recovered / quarantined points
-  failures   Show retrying / recovered / quarantined points
 
 Examples:
   python run_core.py loop
