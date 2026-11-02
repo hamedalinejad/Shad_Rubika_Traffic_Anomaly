@@ -66,7 +66,9 @@ def _to_ms(ts: Any) -> Optional[int]:
         return None
     # Malformed JSON numbers such as Infinity must not escape extraction and
     # turn a bad panel payload into an unexpected worker exception.
-    if not math.isfinite(v) or v <= 0:
+    if not math.isfinite(v) or v <= 0 or not v.is_integer():
+        # Source timestamps are integer milliseconds (or integer epoch seconds).
+        # Never truncate a fractional timestamp into a different source instant.
         return None
     try:
         if v >= 1e12:
