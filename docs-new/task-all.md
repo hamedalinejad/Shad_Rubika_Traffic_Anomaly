@@ -236,12 +236,14 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 - **نتیجه:** helper مشترک در Core اضافه شد؛ features_from_timestamp_ms آن را فراخوانی می‌کند، مسیر تاریخی از ورودی برداری همان helper استفاده می‌کند و Collector تابع timestamp-to-slot را به خروجی canonical متصل می‌کند. جزئیات: [A3.3-RESULT.md](A3.3-RESULT.md).
 
-#### A4.1 — یک مسیر Bus برای Collector و Core `TODO`
+#### A4.1 — یک مسیر Bus برای Collector و Core `REVIEW`
 - پیش‌نیاز: A1.2
-- فایل هدف: `core/config.py`, `core/bus_consumer.py`, `config/core.json` (`bus`)
-- اقدام: مسیر SQLite فقط از `config/collector.json -> bus.sqlite_path` خوانده شود. جدول هر سری فقط از `series[].bus_table` در همان Registry resolve شود. کلیدهای مستقل `core.json -> bus.sqlite_path` و `core.json -> bus.table` حذف شوند؛ فقط تنظیمات عملیاتی مصرف‌کننده مانند `batch_size`/polling در صورت نیاز باقی بمانند. mismatch/مسیر یا جدول نامعتبر → startup fail؛ fallback به DB/table دیگر ممنوع.
-- معیار پایان: Core و Collector روی همان SQLite و جدول مخصوص همان `series_id` کار می‌کنند؛ Core هیچ مسیر یا جدول داده‌ای موازی تعریف نمی‌کند.
-- اعتبارسنجی: `python -m py_compile core/config.py core/bus_consumer.py` و بازبینی مقدار مؤثر مسیر/جدول از Registry.
+- فایل هدف: `core/config.py`, `core/bus_consumer.py`, `core/catalog.py`, `core/worker.py`, `collector/config_loader.py`, `collector/runner.py`, `config/core.json`, `config/collector.json` (`bus`)
+- اقدام: مسیر SQLite فقط از `config/collector.json -> bus.sqlite_path` خوانده می‌شود. جدول هر سری فقط از `series[].bus_table` در همان Registry resolve می‌شود. کلیدهای مستقل `core.json -> bus.sqlite_path` و `core.json -> bus.table` حذف شدند؛ `batch_size` عملیاتی Core باقی است. مسیر یا جدول نامعتبر/مفقود باعث خطای پیکربندی می‌شود؛ fallback به DB/table دیگر وجود ندارد.
+- معیار پایان: Core و Collector روی همان SQLite و جدول Registry برای هر سری کار می‌کنند؛ Core مسیر یا جدول داده موازی تعریف نمی‌کند.
+- اعتبارسنجی: بازبینی ایستا انجام شد؛ `py_compile` و Runtime واقعی در این محیط اجرا نشد.
+- **نتیجه:** [A4.1-RESULT.md](A4.1-RESULT.md).
+
 
 #### A4.2.1 — Registry واحد در collector.json `TODO`
 - پیش‌نیاز: A4.1
