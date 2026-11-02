@@ -2,29 +2,57 @@
 
 Local NOC toolkit: **Collector → Core evaluations → Dashboard**.
 
-## Run (project root)
+## Run (Windows)
+
+Start all three canonical services in separate terminal windows:
 
 ```bat
-REM portable python if present
-bin\python\python.exe run_collector.py loop
-bin\python\python.exe run_core.py loop
-bin\python\python.exe run_dashboard.py --host 0.0.0.0 --port 8765
+launch_all.bat
 ```
 
-Or `launch_all.bat` (opens the three services).
-
-Historical / baseline preparation:
+Start an individual service:
 
 ```bat
-bin\python\python.exe main.py
+scripts\run_collector_loop.bat
+scripts\run_core.bat
+run_dashboard.bat
 ```
 
-## Config
+The launchers use `bin\python\python.exe` when available and otherwise use `python` from PATH. Direct Python entrypoints are also available from the repository root:
 
-- `config/collector.json` — series registry & Grafana queries
-- `config/core.json` — rules (`live.value_threshold`, `live.change_pct_from_previous`, `baseline.median_deviation`)
+```bat
+python run_collector.py loop
+python run_core.py loop
+python run_dashboard.py --host 0.0.0.0 --port 8765
+```
 
-## Dashboard API (formal)
+Historical data preparation and Baseline creation are an on-demand tool, not a fourth always-running service:
+
+```bat
+python main.py
+```
+
+## Configuration
+
+- `config/collector.json` — the single series Registry and Grafana query references.
+- `config/core.json` — the canonical LIVE and BASELINE Rule configuration.
+
+The product currently evaluates the enabled Registry entries. Shad and Rubika traffic share the canonical `SHAD_RUBIKA_TRAFFIC` series; Sessions remains independent.
+
+## Dashboard
+
+Build the frontend:
+
+```bat
+cd web-dashboard
+npm ci
+npm run build
+cd ..
+```
+
+Run the dashboard/API from the repository root with `run_dashboard.bat` or `python run_dashboard.py --host 0.0.0.0 --port 8765`.
+
+Formal API routes:
 
 - `GET /api/series`
 - `GET /api/points?series_id=...`
@@ -35,8 +63,8 @@ bin\python\python.exe main.py
 
 UI destinations: Series · Baseline · Rules · Evaluations · System Status.
 
-## Docs
+## Product documentation
 
-- `docs-new/PURPOSE.md`
-- `docs-new/task-all.md`
-- `docs-new/README.md`
+- `docs-new/PURPOSE.md` — product goals and scope (authoritative).
+- `docs-new/task-all.md` — implementation contracts, task history, and final migration inventory.
+- `docs-new/README.md` — documentation index.

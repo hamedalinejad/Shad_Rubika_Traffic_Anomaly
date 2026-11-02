@@ -1,7 +1,8 @@
 # docs-new
 
-Product migration notes for the NOC local stack.
+Canonical product documentation for the NOC monitoring stack.
 
-- `PURPOSE.md` — product goals
-- `task-all.md` — full task list (status markers)
-- Other Phase draft files were removed; this folder keeps only operational docs.
+- `PURPOSE.md` — authoritative product goals, boundaries, and architecture.
+- `task-all.md` — implementation contracts, task-by-task completion state, and the consolidated migration report.
+
+This README is only an index. Phase result snapshots, duplicate status files, and legacy architecture/deployment guides are intentionally not maintained separately; relevant decisions and final inventory are consolidated in `task-all.md`.
