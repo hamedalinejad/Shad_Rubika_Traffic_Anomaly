@@ -1,0 +1,282 @@
+# مستند فنی و عملکرد پروژه Shad / Rubika Traffic Anomaly
+
+> مرجع توصیف معماری و رفتار پیاده‌سازی‌شده پروژه. این سند درباره «چه چیزی وجود دارد و چگونه کار می‌کند» است؛ اصول الزام‌آور محصول در `PROJECT_RULES.md` نگهداری می‌شوند.
+
+## 1. معرفی و محدوده محصول
+
+این پروژه یک سامانه مانیتورینگ ترافیک و شاخص‌های عملیاتی مبتنی بر داده‌های Grafana است. مسیر اصلی آن:
+
+```text
+Grafana Live
+  → Collector
+  → SQLite Point Bus
+  → Core Worker
+  → Canonical Rule Evaluator
+  → Evaluation Store
+  → Dashboard API / UI
+
+Grafana History
+  → Historical Collector
+  → Raw History
+  → Historical Preparation
+  → Baseline Builder
+  → Versioned Baseline Store
+  → Core (Baseline Rule)
+```
+
+سه سرویس پیوسته محصول Collector، Core و Dashboard هستند. ابزار تاریخی و ساخت Baseline با اجرای دستی/درخواستی استفاده می‌شود و سرویس دائمی چهارم نیست.
+
+نسخه فعلی Rule-based و قابل توضیح است. مدل یادگیری ماشین، پیش‌بینی، auto-tuning و تشخیص مستقل در Dashboard جزو قابلیت‌های این نسخه نیستند.
+
+## 2. اجزای اصلی و مسئولیت هرکدام
+
+| جزء | مسیرهای مهم | مسئولیت |
+|---|---|---|
+| Collector | `collector/runner.py`، `collector/grafana_client.py`، `collector/extract.py` | خواندن داده زنده از endpoint و query تعریف‌شده، زمان‌بندی، کنترل خطا و freshness، اعتبارسنجی نقطه و نوشتن در Bus |
+| RawPoint / Schema | `collector/schema.py` | قرارداد مشترک نقطه خام و نام‌های canonical فیلدها |
+| Point Bus | `collector/bus.py`، `core/bus_consumer.py` | صف پایدار SQLite بین Collector و Core؛ جداسازی جدول هر سری و ثبت وضعیت پردازش |
+| Event Store | `collector/events.py` | ثبت رویدادهای عملیاتی و داده‌های ردشده/تشخیصی Collector؛ از Point Bus جداست |
+| Registry | `config/collector.json`، `collector/config_loader.py` | تنها مرجع هویت سری، endpoint، query، زمان‌بندی، جدول Bus و پوشه Baseline |
+| Core | `core/worker.py`، `core/pipeline.py` | خواندن نقاط، کنترل ترتیب و Grid، اجرای Ruleها، ذخیره Evaluation و مدیریت retry/ack |
+| Rule Engine | `core/rules/canonical.py`، `core/rules/config_rules.py` | تعریف، اعتبارسنجی، merge تنظیمات عمومی و per-series و اجرای سه Rule نهایی |
+| Baseline | `src/prepare_historical.py`، `src/baseline.py`، `core/baseline_store.py`، `core/baseline_versions.py` | آماده‌سازی تاریخچه معتبر، محاسبه آمار slotها، انتشار نسخه و بارگذاری نسخه فعال |
+| Persistence | `core/stores.py` | Evaluation Store، state و ledger پردازش؛ Evaluation منبع حقیقت نتیجه Rule است |
+| Dashboard | `web-dashboard/server.py`، `web-dashboard/dashboard_api/`، `web-dashboard/src/` | API و رابط React برای مشاهده سری‌ها، نقاط، Ruleها، Baseline، Evaluation و سلامت |
+| Entrypoints | `run_collector.py`، `run_core.py`، `run_dashboard.py`، `main.py` | نقطه ورود اجرای سرویس‌ها و ابزار Baseline |
+
+### مرزبندی مهم
+
+- Collector داده را دریافت و اعتبارسنجی می‌کند؛ تصمیم anomaly نمی‌گیرد.
+- Core تنها محل اجرای Ruleهای محصول است.
+- Baseline Builder فقط مرجع تاریخی می‌سازد؛ روی داده زنده anomaly تشخیص نمی‌دهد.
+- Dashboard داده و نتیجه ذخیره‌شده را می‌خواند و تنظیمات مجاز را مدیریت می‌کند؛ موتور تشخیص دوم ندارد.
+
+## 3. Registry و هویت سری‌ها
+
+مرجع واحد سری‌ها `config/collector.json -> series[]` است. فقط رکوردهای `enabled=true` وارد مسیر زنده می‌شوند. در نسخه فعلی فایل Registry شامل ۴۰ تعریف است که ۲۸ مورد فعال‌اند؛ این تعداد وضعیت پیکربندی فعلی است، نه سقف معماری.
+
+هر سری فعال حداقل به این مشخصات نیاز دارد:
+
+- `series_id` پایدار و یکتا
+- `endpoint` و `source`
+- `query_file` معتبر در `config/queries/`
+- نام فیلدهای زمان و مقدار در پاسخ Grafana
+- `schedule` و `bus_table`
+- در صورت نیاز، `baseline_folder`
+
+هویت منطقی یک نقطه برابر `(series_id, source_timestamp_ms)` است. شناسه عددی ردیف SQLite صرفاً شناسه فیزیکی همان جدول است.
+
+ترافیک Shad و Rubika یک جریان مشترک با شناسه `SHAD_RUBIKA_TRAFFIC` است. شاخص `SHAD_RUBIKA_SESSIONS` مستقل است و نباید با ترافیک ادغام شود. جدول Bus هر سری از Registry می‌آید؛ جدول یا mapping موازی در Core و Dashboard نباید ساخته شود.
+
+## 4. قرارداد RawPoint و زمان
+
+### 4.1 فیلدهای نقطه
+
+نام‌های canonical:
+
+- `series_id`
+- `source_timestamp_ms`: زمان واقعی نمونه Grafana به‌صورت Unix epoch milliseconds
+- `value_raw`: مقدار خام عددی منبع
+- `collected_at_utc`: زمان دریافت موفق توسط Collector
+- `source_lag_seconds`: اختلاف زمان دریافت و زمان نمونه، محاسبه‌شده هنگام دریافت
+- `query_identity` و `query_hash`
+- `grid_status` و `schema_version`
+
+نام‌های سازگاری قدیمی `timestamp_ms` و `value` به‌ترتیب alias همان `source_timestamp_ms` و `value_raw` هستند؛ نباید معنای متفاوتی پیدا کنند.
+
+مقدار خام و زمان منبع نباید به خاطر نمایش، تأخیر منبع، محاسبات یا آماده‌سازی Baseline تغییر کنند. واحد یا scale داده نیز بدون سند معتبر منبع تغییر نمی‌کند.
+
+### 4.2 Grid زمانی
+
+| ویژگی | قرارداد |
+|---|---|
+| Timezone برچسب محلی | `Asia/Tehran` |
+| فاصله نمونه | ۱۲۰ ثانیه |
+| برچسب محلی نمونه | دقیقه فرد، ثانیه صفر: `:01:00`, `:03:00`, `:05:00`, ... |
+| فاز epoch | `timestamp_ms % 120000 == 60000` |
+| weekday | شنبه=۰ تا جمعه=۶ |
+| slot روز | ۰ تا ۷۱۹ |
+
+تبدیل epoch به زمان محلی فقط برای اعتبارسنجی برچسب، weekday، slot و نمایش است. مقایسه زمان و lag در UTC انجام می‌شود.
+
+Timestamp خارج Grid نباید snap، round، shift یا وارد Bus قابل پردازش شود. Collector باید علت رد و اطلاعات خام تشخیصی را در Event Store ثبت کند. Core نیز پیش از محاسبه slot اعتبار Grid را بررسی می‌کند.
+
+### 4.3 زمان نمونه، Poll و freshness
+
+زمان نمونه با زمان Poll یکی نیست. در پیکربندی فعلی Grafana معمولاً حدود ۳۰۰ ثانیه بعد از برچسب نمونه آن را منتشر می‌کند. Scheduler بر اساس زمان دسترس‌پذیری نمونه Poll می‌کند؛ Poll یا تأخیر دریافت نباید timestamp نمونه را جابه‌جا کند.
+
+سه مفهوم مستقل‌اند:
+
+1. `source_timestamp_ms`: زمان نمونه در منبع
+2. `collected_at_utc`: زمان دریافت موفق
+3. `source_lag_seconds`: lag ثبت‌شده در لحظه دریافت
+
+در تنظیم فعلی SHAD، Collector از expected lag برابر ۳۰۰ ثانیه و slackهای freshness برای مرزهای warning/error استفاده می‌کند. Core System Status قرارداد جداگانه دارد: override سری‌های فعال فعلی expected lag برابر ۳۶۰ ثانیه، slack برابر ۱۲۰ ثانیه و آستانه missed-slot برابر ۲ برای warning و ۳ برای critical است. این دو قرارداد نباید با هم ادغام شوند.
+
+duplicate یا نبود نمونه جدید، مقدار صفر جدید نیست. نقطه قبلی حفظ می‌شود و freshness جداگانه ارزیابی می‌شود. خطای ارتباط Grafana نیز از stale بودن داده مستقل است.
+
+## 5. مسیر زنده Collector
+
+1. Registry بارگذاری و ساختار آن اعتبارسنجی می‌شود.
+2. برای هر سری فعال، endpoint و فایل query از Registry resolve می‌شود.
+3. Scheduler زمان Poll را از schedule همان سری تعیین می‌کند.
+4. GrafanaClient درخواست را با timeout و سیاست retry/resilience اجرا می‌کند.
+5. Extractor فیلد زمان و مقدار را از پاسخ انتخاب می‌کند.
+6. زمان و مقدار اعتبارسنجی می‌شوند؛ داده off-grid یا نامعتبر وارد Point Bus نمی‌شود.
+7. نقطه معتبر با هویت سری، timestamp، value خام، زمان دریافت و query identity در جدول همان سری نوشته می‌شود.
+8. رویدادهای transport، duplicate، stale، off-grid و خطاهای تشخیصی در Event Store ثبت می‌شوند.
+9. heartbeat و status برای مشاهده وضعیت اجرای Collector منتشر می‌شود.
+
+مسیر اصلی Bus در پیکربندی فعلی `data/bus/points.sqlite` است. نام جدول هر سری از `series[].bus_table` خوانده می‌شود.
+
+## 6. مسیر Core و قرارداد Rule
+
+Core با Registry مشترک، فهرست سری‌های فعال و جدول هر سری را resolve می‌کند. نقاط pending را از Bus می‌خواند، series/table را با Registry تطبیق می‌دهد، مقدار عددی و Grid را اعتبارسنجی می‌کند و سپس Pipeline canonical را اجرا می‌کند.
+
+**اجرای Ruleهای LIVE به وجود یا آماده بودن Baseline وابسته نیست.** اگر Baseline موجود نباشد یا slot آن READY نباشد، فقط Rule خانواده BASELINE باید SKIPPED شود؛ Ruleهای LIVE باید همچنان ارزیابی و ذخیره شوند.
+
+سه شناسه قطعی Rule:
+
+| Rule ID | خانواده | عملکرد |
+|---|---|---|
+| `live.value_threshold` | LIVE | مقایسه مقدار با threshold صریح؛ comparatorهای مجاز gt/gte/lt/lte/between |
+| `live.change_pct_from_previous` | LIVE | درصد تغییر نسبت به آخرین نقطه معتبر و پذیرفته‌شده همان سری؛ کنترل فاصله زمانی مقایسه |
+| `baseline.median_deviation` | BASELINE | درصد انحراف مقدار از median همان weekday/slot در Baseline فعال و READY |
+
+پارامترها از `config/core.json -> rules` می‌آیند. هر Rule می‌تواند default و overrideهای `by_series` داشته باشد. تنظیمات مؤثر با merge فیلدبه‌فیلد ساخته می‌شوند. `rule_version` بخشی از کلید idempotency است.
+
+وضعیت‌های مجاز Evaluation:
+
+- `MATCH`: شرط Rule برقرار است.
+- `NO_MATCH`: Rule اجرا شده و شرط برقرار نیست.
+- `SKIPPED`: Rule به دلیل مشخصی قابل اجرا نبوده است؛ reason الزامی است.
+- `ERROR`: خطای اجرای Rule.
+
+Evaluationها در جدول `evaluations` در SQLite تنظیم‌شده با `stores.evaluations_sqlite` ذخیره می‌شوند. کلید یکتای منطقی:
+`(series_id, source_timestamp_ms, rule_id, rule_version)`.
+ذخیره نتایج یک نقطه به‌صورت batch و transaction انجام می‌شود. تا وقتی Evaluationها پایدار نشده‌اند، نقطه نباید ACK شود؛ خطا باید retry شود و پس از سقف تلاش به مسیر quarantine برود، نه اینکه بی‌صدا گم شود.
+
+چرخه عمر Alert، severity ladder و تأیید انسانی در مسیر محصول پایه نیستند. `alerts.sqlite` هنوز برای state و ledger عملیاتی/پردازش استفاده می‌شود؛ وجود این فایل به معنی فعال بودن سیستم Alert قدیمی نیست.
+
+## 7. تاریخچه و Baseline
+
+### 7.1 آماده‌سازی تاریخچه
+
+Historical Collector داده تاریخی Grafana را دریافت می‌کند. فایل‌های خام در مسیر داده خام per-series نگهداری می‌شوند. آماده‌سازی روی داده مشتق‌شده انجام می‌شود و نباید فایل خام را بازنویسی کند.
+
+قواعد کیفیت:
+- timestamp و value خام تغییر نمی‌کنند.
+- duplicate هم‌زمان با مقدار یکسان می‌تواند در خروجی مشتق collapse شود.
+- timestamp تکراری با مقدارهای متفاوت conflict است و نباید با میانگین‌گیری یا انتخاب تصادفی پنهان شود.
+- ردیف off-grid یا نامعتبر وارد Baseline نمی‌شود.
+- gap نباید با interpolation به داده واقعی تبدیل شود؛ هر مقدار مشتق‌شده باید قابل تشخیص و از Baseline تصمیم‌گیری کنار گذاشته شود.
+
+### 7.2 ساخت و فعال‌سازی
+
+Baseline با کلید گروه‌بندی `series_id + weekday_index + slot_index` ساخته می‌شود. آمار اصلی مورد استفاده شامل count، median، MAD و percentileهای مورد نیاز است. حداقل نمونه READY از `config/baseline.json -> min_samples_ready` خوانده می‌شود؛ مقدار فعلی ۷ است.
+
+Baseline نسخه‌دار است. Artifact و Manifest باید پیش از انتشار اعتبارسنجی شوند. فعال‌سازی از طریق active pointer انجام می‌شود و rollback نسخه باید ممکن باشد. Core فقط نسخه فعال هر سری را می‌خواند؛ فایل CSV مسیر تصمیم Core نیست و صرفاً می‌تواند خروجی/سازگاری تاریخی باشد.
+
+ساختار عملیاتی معمول:
+`data/baseline/<baseline_folder>/versions/<baseline_id>/`
+به‌همراه manifest و active pointer همان سری.
+
+## 8. Dashboard و API
+
+Dashboard از Python HTTP server و React/TypeScript/Vite تشکیل شده است. سرور API داده را از Registry، Bus، Evaluation Store و Baseline Store می‌خواند. UI هیچ Rule مستقلی برای anomaly اجرا نمی‌کند.
+
+مسیرهای رسمی:
+
+- `GET /api/series`
+- `GET /api/points?series_id=...`
+- `GET /api/core/evaluations`
+- `GET /api/core/baselines`
+- `GET/POST /api/core/rules-config`
+- `GET /api/core/monitor-status`
+
+صفحه‌های اصلی: Series، Baseline، Rules، Evaluations و System Status.
+
+ذخیره Rule Config باید با `expected_revision` و SHA-256 revision کنترل شود تا تغییر هم‌زمان بی‌صدا overwrite نشود. اعتبارسنجی سمت API و Core باید یکسان و سخت‌گیرانه باشد.
+
+## 9. پیکربندی و مسیرهای داده
+
+| فایل/مسیر | کاربرد |
+|---|---|
+| `config/collector.json` | Registry، endpointها، schedule، Bus و تعریف سری‌ها |
+| `config/queries/*.json` | payloadهای query مربوط به Grafana |
+| `config/core.json` | Ruleها، worker، مسیر Storeها و تنظیمات سلامت |
+| `config/baseline.json` | پنجره تاریخچه و حداقل نمونه Baseline |
+| `config/secrets.example.json` | الگوی نمونه تنظیمات محرمانه؛ مقادیر واقعی نباید commit شوند |
+| `data/bus/points.sqlite` | Point Bus مشترک |
+| `data/events/` | Event Store و رخدادهای Collector |
+| `data/core/` | Evaluation و state/ledger عملیاتی Core |
+| `data/raw/` | تاریخچه خام دریافت‌شده |
+| `data/historical/` | خروجی آماده‌سازی‌شده و مشتق |
+| `data/baseline/` | نسخه‌ها و pointerهای Baseline |
+| `data/reports/` | گزارش‌های ساخت و وضعیت |
+
+فایل‌های SQLite، تاریخچه خام، Baseline و گزارش‌های Runtime داده عملیاتی‌اند؛ ممکن است در Git نباشند. نبودن آن‌ها در مخزن به معنی خالی بودن محیط اجرا نیست.
+
+## 10. اجرا و نگهداری
+
+### Windows — اجرای سرویس‌ها
+
+سه launcher canonical:
+
+```bat
+launch_all.bat
+```
+
+یا جداگانه در سه پنجره:
+
+```bat
+scripts\run_collector_loop.bat
+scripts\run_core.bat
+run_dashboard.bat
+```
+
+ورودی‌های مستقیم Python از ریشه مخزن:
+
+```bat
+python run_collector.py loop
+python run_core.py loop
+python run_dashboard.py --host 0.0.0.0 --port 8765
+```
+
+ساخت frontend:
+
+```bat
+cd web-dashboard
+npm ci
+npm run build
+cd ..
+```
+
+ابزار تاریخچه/Baseline:
+
+```bat
+python main.py
+```
+
+قبل از اجرای Dashboard باید `web-dashboard/dist/index.html` وجود داشته باشد. اجرای `run_dashboard.py` بدون build frontend با خطای روشن متوقف می‌شود.
+
+### نکات نگهداری
+
+- فقط یک Core writer برای یک alerts database اجرا شود؛ Worker قفل سرویس/چرخه دارد.
+- مسیر Bus و جدول‌های سری در Collector و Core باید از Registry واحد resolve شوند.
+- تغییر فعال Baseline از pointer نسخه انجام می‌شود؛ فایل‌های نسخه‌ای را دستی جابه‌جا یا حذف نکنید.
+- قبل از migration یا هر عملیات مخرب روی SQLite/Raw/Baseline نسخه پشتیبان و روش بازگشت لازم است.
+- مقادیر محرمانه Grafana نباید در Git یا گزارش‌های عمومی قرار گیرند.
+
+## 11. وضعیت و محدودیت‌های مستند
+
+- در این نسخه Rule-based است؛ ML یا پیش‌بینی پیاده‌سازی نشده است.
+- اجرای زنده به دسترسی شبکه، Grafana، queryهای معتبر و config عملیاتی نیاز دارد.
+- فایل‌های داده عملیاتی و Baseline در Git نگهداری نمی‌شوند؛ وضعیت آن‌ها باید در خود محیط اجرا بررسی شود.
+- این مستند ادعای تأیید مجدد اتصال زنده Grafana یا پذیرش عملیاتی در محیط تولید ندارد.
+- تست‌های موجود در مخزن حفظ شده‌اند؛ در بازبینی فعلی هیچ تستی اجرا یا ساخته نشده است. تغییرات اخیر از طریق بازبینی ساختار و منطق کد انجام شده‌اند و اجرای `py_compile`/build در محیط واقعی مخزن هنوز نیازمند اجرای محلی است.
+- بخش‌هایی از کد قدیمی به‌صورت stub غیرفعال باقی مانده‌اند؛ این‌ها نباید دوباره به مسیر Runtime متصل شوند. حذف کامل آن‌ها فقط پس از ردیابی همه callerها و وابستگی‌های واقعی انجام شود.
+
+## 12. فایل مرجع اصول پروژه
+
+برای هدف، Scope و قواعدی که باید در هر تغییر رعایت شوند، فقط `PROJECT_RULES.md` را ملاک قرار دهید.
