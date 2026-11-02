@@ -4,11 +4,9 @@
 
 | تسک | Status | فایل نتیجه |
 |-----|--------|------------|
-| A1.1 … A4.2.2 | **DONE** | (قبلی) |
-| A4.6.1 اعتبارسنجی Registry | **DONE** | [A4.6.1-RESULT.md](A4.6.1-RESULT.md) |
-| A4.2.2 حذف catalog موازی | **DONE** | [A4.2.2-RESULT.md](A4.2.2-RESULT.md) |
-| A4.6.2 حذف وابستگی نام/تعداد | **DONE** | [A4.6.2-RESULT.md](A4.6.2-RESULT.md) |
-| A4.6.3 ایزوله داده هر سری | **DONE** | [A4.6.3-RESULT.md](A4.6.3-RESULT.md) |
-| A4.5.1 mapping RawPoint | **DONE** | [A4.5.1-RESULT.md](A4.5.1-RESULT.md) |
+| A1 … A4.5.1 | **DONE** | (قبلی) |
+| A4.5.2 مهاجرت SQLite بدون اتلاف | **DONE** | [A4.5.2-RESULT.md](A4.5.2-RESULT.md) |
+| A4.3 هویت نقطه و conflict | **DONE** | [A4.3-RESULT.md](A4.3-RESULT.md) |
+| B1.1 تاریخچه خام immutable | **DONE** | [B1.1-RESULT.md](B1.1-RESULT.md) |
 
-**بعدی:** A4.5.2 (مهاجرت SQLite بدون اتلاف) سپس A4.3 (هویت نقطه و conflict).
+**PHASE A تا A4.3 بسته شد.** بعدی در PHASE B: B1.2.1 جداسازی خروجی مشتق از خام.

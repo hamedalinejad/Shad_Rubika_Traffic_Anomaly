@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import os
 import re
@@ -13,6 +14,15 @@ from typing import Any
 
 class StorageError(OSError):
     pass
+
+def file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 
 
 def safe_name(value: str) -> str:
@@ -33,7 +43,9 @@ def _atomic_write_text(path: Path, content: str, overwrite: bool) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         if path.exists() and not overwrite:
-            raise FileExistsError(f"Output already exists and overwrite is disabled: {path}")
+            raise FileExistsError(
+                f"Raw history already exists and is immutable (overwrite disabled): {path}"
+            )
         if overwrite:
             os.replace(tmp_path, path)
         else:
@@ -61,7 +73,7 @@ def write_csv(
     *,
     timezone_obj: Any,
     overwrite: bool = False,
-) -> None:
+) -> str:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path: Path | None = None
     try:
@@ -94,6 +106,7 @@ def write_csv(
         else:
             os.rename(tmp_path, output_path)
         tmp_path = None
+        return file_sha256(output_path)
     except Exception as exc:
         if tmp_path is not None:
             try:

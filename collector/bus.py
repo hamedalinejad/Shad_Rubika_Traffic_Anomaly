@@ -4,27 +4,41 @@ SQLite message bus between Collector and Core.
 
 from __future__ import annotations
 
+import logging
 import re
 import sqlite3
 from pathlib import Path
 from typing import Any, Optional
 
 from collector.schema import SCHEMA_VERSION, TrafficPoint
-from collector.sqlite_support import write_lock_for
+from collector.sqlite_support import (
+    backup_sqlite_file,
+    migrate_bus_table,
+    write_lock_for,
+)
+
+log = logging.getLogger("collector.bus")
+
+# One backup per DB file path per process (avoid spam on multi-table open).
+_backed_up: set[str] = set()
 
 
 def row_to_raw_point(row: dict[str, Any] | Any) -> dict[str, Any]:
-    """Map a Bus SQLite row to canonical RawPoint field names (A4.5.1)."""
+    """Map a Bus SQLite row to canonical RawPoint field names (A4.5.1/A4.5.2)."""
     data = dict(row)
-    ts = data.get("source_timestamp_ms", data.get("timestamp_ms"))
-    val = data.get("value_raw", data.get("value"))
+    ts = data.get("source_timestamp_ms")
+    if ts is None:
+        ts = data.get("timestamp_ms")
+    val = data.get("value_raw")
+    if val is None:
+        val = data.get("value")
     out = {
         "id": data.get("id"),
         "series_id": str(data.get("series_id") or ""),
         "source_timestamp_ms": int(ts) if ts is not None else None,
-        "timestamp_ms": int(ts) if ts is not None else None,  # alias
+        "timestamp_ms": int(ts) if ts is not None else None,
         "value_raw": val,
-        "value": val,  # alias
+        "value": val,
         "source": data.get("source"),
         "collected_at_utc": data.get("collected_at_utc"),
         "source_lag_seconds": data.get("source_lag_seconds"),
@@ -38,6 +52,20 @@ def row_to_raw_point(row: dict[str, Any] | Any) -> dict[str, Any]:
     if "_table" in data:
         out["_table"] = data["_table"]
     return out
+
+
+def _values_equal(a: Any, b: Any) -> bool:
+    """Compare stored vs incoming values without silent int coercion bias."""
+    if a is None or b is None:
+        return a is None and b is None
+    try:
+        fa = float(a)
+        fb = float(b)
+    except (TypeError, ValueError):
+        return str(a) == str(b)
+    if fa != fa or fb != fb:
+        return False
+    return fa == fb
 
 
 class PointBus:
@@ -60,7 +88,7 @@ class PointBus:
         return name
 
     def ensure_table(self, table: str | None = None) -> str:
-        """Create table if missing; return validated table name."""
+        """Create/migrate table if needed; return validated table name."""
         name = self._safe_table(table or self.table)
         with self._write_lock:
             with self._connect() as conn:
@@ -84,6 +112,16 @@ class PointBus:
         conn.execute("PRAGMA synchronous=NORMAL;")
         return conn
 
+    def _maybe_backup(self) -> None:
+        key = str(self.db_path.resolve())
+        if key in _backed_up:
+            return
+        if self.db_path.is_file():
+            path = backup_sqlite_file(self.db_path, reason="bus_rawpoint_migration")
+            if path is not None:
+                log.info("Bus SQLite backup created: %s", path)
+        _backed_up.add(key)
+
     def _create_table(self, conn: sqlite3.Connection, table: str) -> None:
         conn.execute(
             f"""
@@ -91,18 +129,25 @@ class PointBus:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 series_id TEXT NOT NULL,
                 timestamp_ms INTEGER NOT NULL,
-                value INTEGER NOT NULL,
+                value REAL NOT NULL,
                 source TEXT,
                 collected_at_utc TEXT,
                 processed INTEGER NOT NULL DEFAULT 0,
                 created_at_utc TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+                source_timestamp_ms INTEGER,
+                value_raw REAL,
+                query_identity TEXT,
+                query_hash TEXT,
+                grid_status TEXT,
+                schema_version INTEGER,
                 UNIQUE(series_id, timestamp_ms)
             )
             """
         )
-        columns = {str(row["name"]) for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
-        if "source_lag_seconds" not in columns:
-            conn.execute(f"ALTER TABLE {table} ADD COLUMN source_lag_seconds REAL")
+        # Migrate older tables in-place (adds columns + backfill; never drops legacy).
+        report = migrate_bus_table(conn, table)
+        if report.get("actions"):
+            log.debug("migrated bus table %s actions=%s", table, report.get("actions"))
 
         conn.execute(
             f"""
@@ -113,6 +158,7 @@ class PointBus:
 
     def _init_db(self) -> None:
         with self._write_lock:
+            self._maybe_backup()
             with self._connect() as conn:
                 conn.execute("PRAGMA journal_mode=WAL;")
                 self._create_table(conn, self.table)
@@ -123,29 +169,41 @@ class PointBus:
         inserted, _value_conflict, _stored_value = self.publish_detailed(point)
         return inserted
 
-    def publish_detailed(self, point: TrafficPoint) -> tuple[bool, bool, int | None]:
-        """Insert idempotently, also detecting a conflicting value at the same timestamp.
+    def publish_detailed(self, point: TrafficPoint) -> tuple[bool, bool, Any]:
+        """Insert idempotently; detect conflicting value at same logical key.
 
-        The first value remains authoritative for a (series_id, timestamp_ms) key.
-        A conflict is returned for explicit warning/diagnostics rather than silently
-        replacing a row that may already have been consumed by Core.
+        Logical identity: (series_id, source_timestamp_ms)  [A4.3]
+        - same value → duplicate, no-op
+        - different value → conflict flag, first stored value retained (no overwrite)
         """
+        ts = int(point.source_timestamp_ms)
+        val = float(point.value_raw)
         with self._write_lock:
             with self._connect() as conn:
                 try:
                     conn.execute(
                         f"""
                         INSERT INTO {self.table}
-                        (series_id, timestamp_ms, value, source, collected_at_utc, source_lag_seconds, processed)
-                        VALUES (?, ?, ?, ?, ?, ?, 0)
+                        (series_id, timestamp_ms, value,
+                         source_timestamp_ms, value_raw,
+                         source, collected_at_utc, source_lag_seconds,
+                         query_identity, query_hash, grid_status, schema_version,
+                         processed)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
                         """,
                         (
                             point.series_id,
-                            point.timestamp_ms,
-                            point.value,
+                            ts,
+                            val,
+                            ts,
+                            val,
                             point.source,
                             point.collected_at_utc,
                             point.source_lag_seconds,
+                            point.query_identity or point.source,
+                            point.query_hash or "",
+                            point.grid_status or "on_grid",
+                            int(point.schema_version or SCHEMA_VERSION),
                         ),
                     )
                     conn.commit()
@@ -155,25 +213,37 @@ class PointBus:
                     expected_unique = (
                         "unique constraint failed" in error_text
                         and f"{self.table}.series_id".lower() in error_text
-                        and f"{self.table}.timestamp_ms".lower() in error_text
+                        and (
+                            f"{self.table}.timestamp_ms".lower() in error_text
+                            or f"{self.table}.source_timestamp_ms".lower() in error_text
+                        )
                     )
                     if not expected_unique:
                         raise
                     row = conn.execute(
-                        f"SELECT value FROM {self.table} WHERE series_id = ? AND timestamp_ms = ? LIMIT 1",
-                        (point.series_id, point.timestamp_ms),
+                        f"""
+                        SELECT value, value_raw, source_timestamp_ms, timestamp_ms
+                        FROM {self.table}
+                        WHERE series_id = ? AND timestamp_ms = ?
+                        LIMIT 1
+                        """,
+                        (point.series_id, ts),
                     ).fetchone()
                     if row is None:
                         raise
-                    stored_value = int(row["value"])
-                    return False, stored_value != int(point.value), stored_value
+                    stored = row["value_raw"] if row["value_raw"] is not None else row["value"]
+                    conflict = not _values_equal(stored, val)
+                    return False, conflict, stored
 
     def fetch_pending(self, limit: int = 100) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
                 f"""
-                SELECT id, series_id, timestamp_ms, value, source,
-                       collected_at_utc, source_lag_seconds, created_at_utc
+                SELECT id, series_id, timestamp_ms, value,
+                       source_timestamp_ms, value_raw,
+                       source, collected_at_utc, source_lag_seconds,
+                       query_identity, query_hash, grid_status, schema_version,
+                       created_at_utc
                 FROM {self.table}
                 WHERE processed = 0
                 ORDER BY id ASC
@@ -206,8 +276,11 @@ class PointBus:
         with self._connect() as conn:
             rows = conn.execute(
                 f"""
-                SELECT id, series_id, timestamp_ms, value, source,
-                       collected_at_utc, source_lag_seconds, processed, created_at_utc
+                SELECT id, series_id, timestamp_ms, value,
+                       source_timestamp_ms, value_raw,
+                       source, collected_at_utc, source_lag_seconds,
+                       query_identity, query_hash, grid_status, schema_version,
+                       processed, created_at_utc
                 FROM {self.table}
                 ORDER BY id DESC
                 LIMIT ?
@@ -215,4 +288,3 @@ class PointBus:
                 (int(limit),),
             ).fetchall()
         return [row_to_raw_point(r) for r in rows]
-

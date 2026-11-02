@@ -670,14 +670,16 @@ def _collect_series_once(
             _safe_emit(
                 events,
                 "warn",
-                "duplicate_timestamp_value_conflict",
+                "point_value_conflict",
                 "Same timestamp received with a different value; first stored value was retained.",
                 series_id=series_id,
                 detail={
-                    "timestamp_ms": point.timestamp_ms,
-                    "incoming_value": point.value,
+                    "source_timestamp_ms": point.source_timestamp_ms,
+                    "timestamp_ms": point.source_timestamp_ms,
+                    "incoming_value": point.value_raw,
                     "stored_value": stored_value,
                     "lag_seconds": lag,
+                    "policy": "retain_first_no_overwrite",
                 },
             )
             _last_value_conflict_signature[series_id] = signature
@@ -696,7 +698,7 @@ def _collect_series_once(
         "inserted": inserted,
         "value_conflict": value_conflict,
         "stored_value": stored_value,
-        "snapped": point.snapped,
+        "grid_status": point.grid_status,
         "offset_sec": 0.0,
         "lag_seconds": lag,
         "collected_at_utc": point.collected_at_utc,

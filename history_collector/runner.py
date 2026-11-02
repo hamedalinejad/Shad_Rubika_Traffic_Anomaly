@@ -19,7 +19,7 @@ from .query_loader import (
     discover_panel_files,
     load_panel_query,
 )
-from .storage import make_output_paths, safe_name, write_csv, write_metadata
+from .storage import file_sha256, make_output_paths, safe_name, write_csv, write_metadata
 
 def _series_catalog(cfg: CollectorConfig) -> dict[str, dict[str, Any]]:
     """Map query filename / stem → series metadata from Collector Registry only.
@@ -163,7 +163,18 @@ def collect_panel(
         panel_output_dir, panel.name, cfg.start, cfg.end
     )
     overwrite = bool(cfg.raw.get("output", {}).get("overwrite_existing", False))
-    write_csv(csv_path, rows, timezone_obj=cfg.timezone, overwrite=overwrite)
+    # B1.1: raw history is immutable once written; default is refuse overwrite.
+    if csv_path.exists() and not overwrite:
+        existing_hash = file_sha256(csv_path)
+        return {
+            "panel": panel.name,
+            "rows": 0,
+            "csv": str(csv_path),
+            "skipped_existing": True,
+            "content_sha256": existing_hash,
+            "immutable": True,
+        }
+    csv_sha = write_csv(csv_path, rows, timezone_obj=cfg.timezone, overwrite=overwrite)
 
     start_s, end_s, _start_ms, _end_ms = epochs
     metadata = {
@@ -194,6 +205,8 @@ def collect_panel(
         "duration_seconds": round(time.monotonic() - started, 3),
         "csv_file": csv_path.name,
         "panel_output_dir": str(panel_output_dir),
+        "content_sha256": csv_sha,
+        "immutable": True,
     }
     if bool(cfg.raw.get("output", {}).get("write_metadata", True)):
         try:

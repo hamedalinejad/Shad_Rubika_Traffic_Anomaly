@@ -300,14 +300,14 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: یک نام برای هر مفهوم در Collector و Core.
 - اعتبارسنجی: `git grep -n "timestamp_ms" -- collector core`
 
-#### A4.5.2 — مهاجرت بدون اتلاف مقدار خام `TODO`
+#### A4.5.2 — مهاجرت بدون اتلاف مقدار خام `DONE`
 - پیش‌نیاز: A4.5.1
 - فایل هدف: `collector/schema.py`, `collector/sqlite_support.py`
 - اقدام: قبل از تغییر schema از SQLite پشتیبان بگیر؛ مقدار اعشاری بدون `int()`، rounding یا تبدیل واحد حفظ شود؛ ستون/داده قدیمی پیش از تأیید تطبیق کامل حذف نشود؛ purge/retention اضافه نکن.
 - معیار پایان: migration روی کپی DB واقعی بدون اتلاف است؛ تمام رکوردها از نظر کلید منطقی، timestamp دقیق، مقدار خام، تعداد و فیلدهای حفظ‌شونده قبل/بعد برابرند.
 - اعتبارسنجی: مقایسه کامل سطرهای مرتب‌شده با کلید منطقی یا checksum قطعی از تمام رکوردها؛ `count(*)` و چند نمونه محدود کافی نیست.
 
-#### A4.3 — هویت نقطه و سیاست conflict `TODO`
+#### A4.3 — هویت نقطه و سیاست conflict `DONE`
 - پیش‌نیاز: A4.5.2
 - فایل هدف: `collector/bus.py`, `collector/schema.py`
 - اقدام: unique `(series_id, source_timestamp_ms)`؛ همان مقدار → duplicate بی‌اثر؛ مقدار متفاوت → conflict در Event Store، بدون overwrite.
@@ -320,7 +320,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 ### PHASE B — تاریخچه و Baseline
 
-#### B1.1 — حفظ تاریخچه خام immutable `TODO`
+#### B1.1 — حفظ تاریخچه خام immutable `DONE`
 - پیش‌نیاز: A4.6.2
 - فایل هدف: `history_collector/runner.py`, `history_collector/storage.py`, `history_collector/query_loader.py`
 - اقدام: دریافت بر اساس series/بازه؛ فایل خام پس از نوشتن تغییر نکند؛ query identity/hash و بازه درخواست در metadata ثبت شود.
