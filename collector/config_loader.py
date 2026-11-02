@@ -28,8 +28,14 @@ def _resolve_path(rel: str) -> Path:
 
 
 def resolve_bus_path(cfg: dict[str, Any]) -> Path:
-    rel = cfg.get("bus", {}).get("sqlite_path", "data/bus/points.sqlite")
-    return _resolve_path(rel)
+    bus = cfg.get("bus")
+    rel = bus.get("sqlite_path") if isinstance(bus, dict) else None
+    if not isinstance(rel, str) or not rel.strip():
+        raise ValueError("config/collector.json bus.sqlite_path must be a non-empty path")
+    path = _resolve_path(rel.strip())
+    if path.exists() and path.is_dir():
+        raise ValueError(f"config/collector.json bus.sqlite_path points to a directory: {path}")
+    return path
 
 
 def resolve_events_path(cfg: dict[str, Any]) -> Path:
