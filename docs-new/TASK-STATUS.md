@@ -1,7 +1,8 @@
 # وضعیت کامل task-all
 
 **به‌روزرسانی:** 2026-11-02
-**جمع:** 82 | **DONE:** 28 | **TODO:** 54 | **REVIEW:** 0
+
+**جمع:** 102 | **DONE:** 28 | **TODO:** 74
 
 ## DONE
 
@@ -46,6 +47,26 @@
 | B4.1 | Core فقط از BaselineStore فعال |
 | B4.3 | تازه‌سازی نسخه فعال در Core |
 | B4.2 | حذف CSV/legacy از مسیر تصمیم |
+| C1.1 | Rule LIVE: value_threshold |
+| C1.2 | Rule LIVE: change_pct_from_previous |
+| C1.3 | Rule BASELINE: median و مرز inclusive |
+| C1.4.4.1 | شناسه و schema Ruleها |
+| C1.4.4.2 | merge پارامتر عمومی و per-series |
+| C1.4.4.3 | versioning و پیش‌فرض امن |
+| C1.4.1 | ممیزی وابستگی detectorهای قدیمی |
+| C2.1 | چهار وضعیت نتیجه |
+| C2.2.1 | schema حداقلی Evaluation |
+| C2.2.2 | کلید منطقی و idempotency |
+| C2.3 | قواعد SKIPPED و دامنه اجرا |
+| C3.1.1 | Evaluation Store مقصد |
+| C3.1.2 | ذخیره اتمیک نتایج یک Point |
+| C3.1.3 | ترتیب ACK، retry و quarantine |
+| C3.3.1 | نگاشت point_change به Rule LIVE |
+| C3.3.2 | انتقال missing_data به System Status با حفظ lag فعلی |
+| C3.3.3 | حذف callerهای ops_monitor و flatline |
+| C1.4.2 | ساده‌سازی Baseline به median |
+| C1.4.3 | حذف موتورهای موازی از Runtime |
+| C3.2 | حذف چرخه عمر Alert از محصول پایه |
 | D0.1 | نقشه routeها و callerها |
 | D0.2 | API سری و نقاط خام |
 | D0.3 | API Evaluation و System Status |
@@ -95,7 +116,14 @@
 | F2 | پذیرش افزودن سری بدون تغییر کد |
 | F3 | ممیزی نهایی پاک‌سازی |
 
-## بعدی پیشنهادی
-- B3.2.1 ساخت نسخه در مسیر موقت
-- B3.2.2 اعتبارسنجی Artifact قبل از انتشار
-- B3.2.3 فعال‌سازی اتمیک و rollback
+## فازهای باقی‌مانده (خلاصه)
+- **B:** انتشار اتمیک Baseline + Core فقط از active (B3.2 → B4)
+- **C:** Ruleهای LIVE/BASELINE و Evaluation Store
+- **D:** API و Dashboard هم‌تراز با مدل جدید
+- **E:** پاک‌سازی کد/launcher/مستندات خارج Scope
+- **F:** پذیرش نهایی
+
+## بعدی فوری
+1. B3.2.1 ساخت نسخه در مسیر موقت
+2. B3.2.2 اعتبارسنجی Artifact قبل از انتشار
+3. B3.2.3 فعال‌سازی اتمیک و rollback
