@@ -11,25 +11,19 @@ import re
 from pathlib import Path
 from typing import Any
 
-from core.config import ROOT, load_collector_config_soft
+from core.config import load_collector_config_required
 from core.logging_util import get_logger
 
 log = get_logger("core.catalog")
 
 _WAF_MARKERS = ("WAF_POLICY", "WAF_TOP")
-_SAFE_TABLE = re.compile(r"^[A-Za-z0-9_]+$")
+_SAFE_TABLE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
-def _safe_bus_table(value: Any, fallback: Any = "points") -> str:
-    name = str(value or fallback or "points")
-    if _SAFE_TABLE.fullmatch(name):
-        return name
-    fallback_name = str(fallback or "points")
-    if _SAFE_TABLE.fullmatch(fallback_name):
-        log.warning("invalid collector bus table %r; falling back to %s", name, fallback_name)
-        return fallback_name
-    log.warning("invalid collector bus table %r and fallback %r; using points", name, fallback_name)
-    return "points"
+def _safe_bus_table(value: Any) -> str:
+    if not isinstance(value, str) or not _SAFE_TABLE.fullmatch(value):
+        raise ValueError(f"Invalid or missing bus_table in Collector Registry: {value!r}")
+    return value
 
 
 def _nonnegative_float(value: Any, default: float) -> float:
@@ -70,9 +64,11 @@ def _is_excluded_series(series_id: str) -> bool:
     return any(m in sid for m in _WAF_MARKERS)
 
 
-def build_series_catalog(core_cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Return series_id -> metadata for ops monitor + bus routing."""
-    bus_cfg = core_cfg.get("bus") or {}
+def build_series_catalog(
+    core_cfg: dict[str, Any],
+    collector_cfg: dict[str, Any] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Return series metadata with Bus routing owned by Collector Registry."""
     ops_cfg = core_cfg.get("ops_monitor") or {}
     series_overrides = ops_cfg.get("series_overrides") or {}
     if not isinstance(series_overrides, dict):
@@ -88,17 +84,10 @@ def build_series_catalog(core_cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
     catalog: dict[str, dict[str, Any]] = {}
 
-    # Prefer collector.json when present (source of truth for enabled panels).
-    coll = load_collector_config_soft()
-    coll_series = []
-    if not isinstance(coll, dict):
-        coll = {}
-    if coll:
-        raw_series = coll.get("series")
-        coll_series = [s for s in raw_series if isinstance(s, dict)] if isinstance(raw_series, list) else []
-        collector_bus = coll.get("bus")
-        if isinstance(collector_bus, dict) and collector_bus:
-            bus_cfg = collector_bus
+    # The Collector Registry is mandatory: no Core-side Bus/catalog fallback.
+    coll = collector_cfg if isinstance(collector_cfg, dict) else load_collector_config_required()
+    raw_series = coll.get("series")
+    coll_series = [s for s in raw_series if isinstance(s, dict)] if isinstance(raw_series, list) else []
 
     auto = bool(ops_cfg.get("auto_discover_collector_series", True))
     if auto and coll_series:
@@ -124,10 +113,11 @@ def build_series_catalog(core_cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 lag_f = default_lag
             catalog[sid] = {
                 "series_id": sid,
-                "bus_table": _safe_bus_table(item.get("bus_table"), bus_cfg.get("table") or "points"),
+                "bus_table": _safe_bus_table(item.get("bus_table")),
                 "interval_seconds": interval_i,
                 "expected_lag_seconds": lag_f,
                 "panel_title": str(item.get("panel_title") or item.get("axis_name") or sid),
+                "baseline_folder": str(item.get("baseline_folder") or ""),
                 "axis_name": str(item.get("axis_name") or ""),
                 "panel_id": item.get("panel_id"),
                 "itemid": str(item.get("itemid") or ""),
@@ -139,49 +129,23 @@ def build_series_catalog(core_cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 "priority": _int_or_default(item.get("priority"), 100),
             }
 
-    # Explicit Core series entries (metadata merge / non-collector series).
+    # Core may tune an existing Registry series, but cannot create a Bus route.
     for sid, sc in (core_cfg.get("series") or {}).items():
         if not isinstance(sc, dict):
             continue
-        if _is_excluded_series(str(sid)):
-            continue
         if not _as_bool(sc.get("enabled", True), True) and sid not in catalog:
             continue
-        if sid in catalog:
-            for key in (
-                "panel_title", "axis_name", "panel_id", "itemid",
-                "dashboard_uid", "dashboard_url", "query_file", "endpoint",
-            ):
-                if sc.get(key) is not None:
-                    catalog[sid][key] = sc[key]
-            continue
-        override = series_overrides.get(sid) if isinstance(series_overrides.get(sid), dict) else {}
-        interval = override.get("interval_seconds", sc.get("interval_seconds") or default_interval)
-        expected_lag = override.get("expected_lag_seconds", sc.get("expected_lag_seconds", default_lag))
-        try:
-            interval_i = max(30, int(interval or default_interval))
-        except (TypeError, ValueError):
-            interval_i = default_interval
-        try:
-            lag_f = _nonnegative_float(expected_lag, default_lag)
-        except (TypeError, ValueError):
-            lag_f = default_lag
-        catalog[sid] = {
-            "series_id": sid,
-            "bus_table": _safe_bus_table(sc.get("bus_table"), bus_cfg.get("table") or "points"),
-            "interval_seconds": interval_i,
-            "expected_lag_seconds": lag_f,
-            "panel_title": str(sc.get("panel_title") or sc.get("axis_name") or sid),
-            "axis_name": str(sc.get("axis_name") or ""),
-            "panel_id": sc.get("panel_id"),
-            "itemid": str(sc.get("itemid") or ""),
-            "dashboard_uid": str(sc.get("dashboard_uid") or ""),
-            "dashboard_url": str(sc.get("dashboard_url") or ""),
-            "query_file": str(sc.get("query_file") or ""),
-            "endpoint": str(sc.get("endpoint") or ""),
-            "enabled": _as_bool(sc.get("enabled", True), True),
-            "priority": _int_or_default(sc.get("priority"), 100),
-        }
+        if sid not in catalog:
+            raise ValueError(
+                f"Core series '{sid}' is absent from config/collector.json; "
+                "its Bus table cannot be resolved outside the Registry"
+            )
+        for key in (
+            "panel_title", "axis_name", "panel_id", "itemid",
+            "dashboard_uid", "dashboard_url", "query_file", "endpoint",
+        ):
+            if sc.get(key) is not None:
+                catalog[sid][key] = sc[key]
 
     log.debug("catalog size=%s", len(catalog))
     return catalog
