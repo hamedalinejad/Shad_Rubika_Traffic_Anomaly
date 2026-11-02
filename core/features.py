@@ -23,6 +23,8 @@ def grid_timestamp_error(timestamp_ms: int) -> str | None:
     """Return a stable rejection reason; never coerce an off-grid time to a slot."""
     try:
         ts = int(timestamp_ms)
+        if isinstance(timestamp_ms, float) and not timestamp_ms.is_integer():
+            return "timestamp_not_integer"
     except (TypeError, ValueError, OverflowError):
         return "timestamp_not_integer"
     if ts <= 0:
