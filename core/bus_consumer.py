@@ -158,7 +158,7 @@ class BusConsumer:
                     rows = conn.execute(
                         f"""
                         SELECT id, series_id, timestamp_ms, value, source,
-                               collected_at_utc, created_at_utc, processed
+                               collected_at_utc, source_lag_seconds, created_at_utc, processed
                         FROM {table}
                         ORDER BY timestamp_ms DESC, id DESC
                         LIMIT ?
@@ -259,7 +259,7 @@ class BusConsumer:
             else:
                 row = conn.execute(
                     f"""
-                    SELECT id, series_id, timestamp_ms, value, collected_at_utc
+                    SELECT id, series_id, timestamp_ms, value, collected_at_utc, source_lag_seconds
                     FROM {table}
                     ORDER BY timestamp_ms DESC, id DESC
                     LIMIT 1
