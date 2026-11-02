@@ -12,8 +12,7 @@
   },
   "bus": {
     "sqlite_path": "data/bus/points.sqlite",
-    "table": "points",
-    "note": "Default table is 'points'. Each series may set bus_table for an isolated table in the same SQLite file. Core/consumers should use the same table name."
+    "note": "Shared SQLite path for Collector and Core. Each series declares its own bus_table in series[]."
   },
   "time_grid": {
     "slot_seconds": 120,
