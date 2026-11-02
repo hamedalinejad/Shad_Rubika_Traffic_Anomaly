@@ -327,21 +327,21 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: فایل خام دو بار دریافت‌شده بایت‌به‌بایت تغییر نمی‌کند.
 - اعتبارسنجی: `python -m py_compile history_collector/*.py`; مقایسه hash فایل.
 
-#### B1.2.1 — جداسازی خروجی مشتق‌شده از خام `TODO`
+#### B1.2.1 — جداسازی خروجی مشتق‌شده از خام `DONE`
 - پیش‌نیاز: B1.1, A3.2
 - فایل هدف: `src/prepare_historical.py`
 - اقدام: فایل خام فقط خوانده شود؛ همه clean/transform در خروجی مشتق جدا نوشته شود.
 - معیار پایان: هیچ `write` روی مسیر خام.
 - اعتبارسنجی: `git grep -n "to_csv\|to_parquet\|open(.*['\"]w" src/prepare_historical.py`
 
-#### B1.2.2 — duplicate و conflict `TODO`
+#### B1.2.2 — duplicate و conflict `DONE`
 - پیش‌نیاز: B1.2.1
 - فایل هدف: `src/prepare_historical.py`
 - اقدام: duplicate با value یکسان فقط در مشتق collapse؛ همان timestamp با value متفاوت = conflict، بی‌صدا حذف/overwrite نشود و از آمار Baseline کنار بماند.
 - معیار پایان: تعداد conflict در گزارش آماده‌سازی دیده می‌شود.
 - اعتبارسنجی: `python -m py_compile src/prepare_historical.py`
 
-#### B1.2.3 — سیاست gap و interpolation `TODO`
+#### B1.2.3 — سیاست gap و interpolation `DONE`
 - پیش‌نیاز: B1.2.2
 - فایل هدف: `src/prepare_historical.py`
 - اقدام: gap/interpolated فقط برای نمایش/گزارش علامت‌گذاری شود (`point_source`)؛ وارد آمار Baseline نشود؛ timestamp خام snap نشود.

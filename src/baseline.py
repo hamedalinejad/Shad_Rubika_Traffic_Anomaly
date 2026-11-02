@@ -210,7 +210,7 @@ class BaselineBuilder:
                 df["point_source"].fillna("unknown").astype(str).str.strip().str.lower()
             )
             df.loc[~df["point_source"].isin(
-                ["observed", "interpolated", "repaired", "unknown"]
+                ["observed", "interpolated", "repaired", "conflict", "unknown"]
             ), "point_source"] = "unknown"
             self.meta["point_source_policy"] = "column_present"
 
@@ -218,13 +218,17 @@ class BaselineBuilder:
         counts = df["point_source"].value_counts().to_dict()
         self.meta["point_source_counts_raw"] = {str(k): int(v) for k, v in counts.items()}
 
-        # Exclude interpolated from baseline stats (fill bias).
+        # Exclude interpolated (fill bias) and conflict (ambiguous raw values) from stats.
         # unknown/repaired kept: unknown is legacy observed-or-not; repaired is intentional.
-        exclude_mask = df["point_source"].eq("interpolated")
-        excluded = int(exclude_mask.sum())
-        if excluded:
+        inter_mask = df["point_source"].eq("interpolated")
+        conflict_mask = df["point_source"].eq("conflict")
+        exclude_mask = inter_mask | conflict_mask
+        excluded_inter = int(inter_mask.sum())
+        excluded_conflict = int(conflict_mask.sum())
+        if int(exclude_mask.sum()):
             df = df.loc[~exclude_mask].copy()
-        self.meta["rows_excluded_interpolated"] = excluded
+        self.meta["rows_excluded_interpolated"] = excluded_inter
+        self.meta["rows_excluded_conflict"] = excluded_conflict
         self.meta["rows_after_source_filter"] = len(df)
         self.meta["rows_before_source_filter"] = rows_before_source
 

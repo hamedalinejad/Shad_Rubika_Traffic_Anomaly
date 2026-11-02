@@ -4,9 +4,9 @@
 
 | تسک | Status | فایل نتیجه |
 |-----|--------|------------|
-| A1 … A4.5.1 | **DONE** | (قبلی) |
-| A4.5.2 مهاجرت SQLite بدون اتلاف | **DONE** | [A4.5.2-RESULT.md](A4.5.2-RESULT.md) |
-| A4.3 هویت نقطه و conflict | **DONE** | [A4.3-RESULT.md](A4.3-RESULT.md) |
-| B1.1 تاریخچه خام immutable | **DONE** | [B1.1-RESULT.md](B1.1-RESULT.md) |
+| PHASE A … B1.1 | **DONE** | (قبلی) |
+| B1.2.1 جداسازی مشتق از خام | **DONE** | [B1.2.1-RESULT.md](B1.2.1-RESULT.md) |
+| B1.2.2 duplicate و conflict | **DONE** | [B1.2.2-RESULT.md](B1.2.2-RESULT.md) |
+| B1.2.3 gap و interpolation | **DONE** | [B1.2.3-RESULT.md](B1.2.3-RESULT.md) |
 
-**PHASE A تا A4.3 بسته شد.** بعدی در PHASE B: B1.2.1 جداسازی خروجی مشتق از خام.
+**بعدی:** B2.1 pipeline مشترک Manual و Automatic

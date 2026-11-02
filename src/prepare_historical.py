@@ -94,6 +94,8 @@ class HistoricalDataPreparer:
         self.df: Optional[pd.DataFrame] = None
         self.quality_report: dict = {}
         self.gaps: list[dict] = []
+        self.conflicts: list[dict] = []
+        self.duplicate_collapsed: int = 0
         # Scoped paths (per-panel folders when panel is set)
         if panel is not None:
             panel.ensure_output_dirs()
@@ -129,16 +131,72 @@ class HistoricalDataPreparer:
             frames.append(df)
 
         df = pd.concat(frames, ignore_index=True)
-
-        before = len(df)
-        df = df.drop_duplicates(subset=["timestamp_ms"], keep="last")
-        removed = before - len(df)
-
         df = df.sort_values("timestamp_ms").reset_index(drop=True)
+
+        # B1.2.1: raw CSVs are read-only. All collapse / conflict handling is derived-only.
+        # B1.2.2: same timestamp + same value → collapse; same timestamp + different value → conflict.
+        before = len(df)
+        conflicts: list[dict] = []
+        collapsed = 0
+        if not df.empty:
+            groups = df.groupby("timestamp_ms", sort=True)
+            kept_rows: list[dict] = []
+            for ts, group in groups:
+                values = group["value"].tolist()
+                unique_vals = {float(v) for v in values}
+                if len(group) == 1:
+                    kept_rows.append(
+                        {
+                            "timestamp_ms": int(ts),
+                            "value": float(values[0]),
+                            "point_source": "observed",
+                        }
+                    )
+                    continue
+                if len(unique_vals) == 1:
+                    collapsed += len(group) - 1
+                    kept_rows.append(
+                        {
+                            "timestamp_ms": int(ts),
+                            "value": float(values[0]),
+                            "point_source": "observed",
+                        }
+                    )
+                    continue
+                # Conflict: do not silently overwrite. Keep first for audit, mark conflict.
+                first_val = float(values[0])
+                conflicts.append(
+                    {
+                        "timestamp_ms": int(ts),
+                        "values": [float(v) for v in values],
+                        "kept_value": first_val,
+                        "policy": "retain_first_exclude_from_baseline",
+                    }
+                )
+                kept_rows.append(
+                    {
+                        "timestamp_ms": int(ts),
+                        "value": first_val,
+                        "point_source": "conflict",
+                    }
+                )
+            df = pd.DataFrame(kept_rows)
+        else:
+            df = pd.DataFrame(columns=["timestamp_ms", "value", "point_source"])
+
         df["series_id"] = self.series_id
+        if "point_source" not in df.columns:
+            df["point_source"] = "observed"
+
+        self.conflicts = conflicts
+        self.duplicate_collapsed = int(collapsed)
 
         logger.info(f"  Total rows after clean: {len(df):,}")
-        logger.info(f"  Duplicates removed: {removed:,}")
+        logger.info(f"  Exact duplicates collapsed: {collapsed:,}")
+        logger.info(f"  Timestamp value conflicts: {len(conflicts):,}")
+        if before != len(df) + collapsed:
+            # before = kept + collapsed + (conflict extras beyond first)
+            pass
 
         self.df = df
         return df
@@ -352,6 +410,9 @@ class HistoricalDataPreparer:
             "null_timestamp": null_ts,
             "null_value": null_val,
             "duplicate_timestamps": duplicates,
+            "exact_duplicates_collapsed": int(getattr(self, "duplicate_collapsed", 0)),
+            "timestamp_value_conflicts": int(len(getattr(self, "conflicts", []) or [])),
+
             "missing_gaps_count": len(self.gaps),
             "total_missing_points": total_missing_points,
             "timing_jitter_intervals": jitter_over_2min,
@@ -364,6 +425,8 @@ class HistoricalDataPreparer:
             "date_max": str(df["date"].max()),
             "status": "PASS" if null_ts == 0 and null_val == 0 else "WARNING",
             "gaps": self.gaps,
+            "conflicts_sample": list(getattr(self, "conflicts", []) or [])[:50],
+
         }
 
         self.quality_report.update(report)
@@ -377,6 +440,8 @@ class HistoricalDataPreparer:
         print(dim("  " + "─" * 56))
         print(f"  Rows            : {total_rows:,}")
         print(f"  Real gaps       : {len(self.gaps)}  (missing points: {total_missing_points})")
+        print(f"  Value conflicts : {len(getattr(self, "conflicts", []) or [])}")
+        print(f"  Exact dups gone : {int(getattr(self, "duplicate_collapsed", 0))}")
         print(f"  Timing jitter   : {jitter_over_2min}  (no point missing)")
         print(f"  Incomplete days : {incomplete_days}  (< {threshold}/720 points)")
         print(f"  Status          : {report['status']}")
@@ -595,6 +660,7 @@ class HistoricalDataPreparer:
     # Stage 6: Save Final Historical File
     # ------------------------------------------------------------------
     def stage6_save(self) -> Path:
+        """Persist derived historical dataset only (never writes into raw_dir)."""
         logger.info("Stage 6 | Saving final historical dataset...")
 
         if self.df is None or self.df.empty:
@@ -688,11 +754,23 @@ class HistoricalDataPreparer:
         df["value"] = pd.to_numeric(df["value"], errors="coerce")
         df = df.dropna(subset=["timestamp_ms", "value"]).copy()
         df["timestamp_ms"] = df["timestamp_ms"].astype("int64")
-        df = (
-            df.drop_duplicates(subset=["timestamp_ms"], keep="last")
-            .sort_values("timestamp_ms")
-            .reset_index(drop=True)
-        )
+        # B1.2.2: collapse exact duplicates; surface value conflicts (no silent overwrite)
+        df = df.sort_values("timestamp_ms").reset_index(drop=True)
+        if not df.empty:
+            parts: list[pd.DataFrame] = []
+            for ts, group in df.groupby("timestamp_ms", sort=True):
+                vals = group["value"].astype(float)
+                if group["value"].nunique(dropna=False) <= 1:
+                    row = group.iloc[[0]].copy()
+                    if "point_source" not in row.columns:
+                        row["point_source"] = "observed"
+                    parts.append(row)
+                else:
+                    row = group.iloc[[0]].copy()
+                    row["point_source"] = "conflict"
+                    parts.append(row)
+            df = pd.concat(parts, ignore_index=True)
+        df = df.sort_values("timestamp_ms").reset_index(drop=True)
         if df.empty:
             raise RuntimeError("No valid rows remain in the historical file.")
 
@@ -783,7 +861,7 @@ class HistoricalDataPreparer:
             rebuilt["point_source"].fillna("observed").astype(str)
         )
         rebuilt.loc[
-            ~rebuilt["point_source"].isin(["observed", "interpolated", "repaired", "unknown"]),
+            ~rebuilt["point_source"].isin(["observed", "interpolated", "repaired", "conflict", "unknown"]),
             "point_source",
         ] = "unknown"
 
