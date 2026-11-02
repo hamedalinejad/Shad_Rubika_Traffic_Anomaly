@@ -68,7 +68,6 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
     for section in ("bus", "baseline", "stores", "time", "worker", "system_status", "rules"):
         value = cfg.get(section)
         if value is not None and not isinstance(value, dict):
-            # rules may also be a bare list historically
             if section == "rules" and isinstance(value, list):
                 continue
             raise ConfigurationError(f"{section} must be an object")
@@ -124,7 +123,7 @@ def load_core_config_snapshot(path: Path | None = None) -> tuple[dict[str, Any],
     except OSError as exc:
         raise ConfigurationError(f"Cannot read core config: {exc}") from exc
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-        raise ConfigurationError(f"Invalid JSON/UTF-8 in core config: {exc}") from exp
+        raise ConfigurationError(f"Invalid JSON/UTF-8 in core config: {exc}") from exc
     if not isinstance(cfg, dict):
         raise ConfigurationError("core.json must be a JSON object")
     try:
@@ -160,7 +159,7 @@ def load_collector_config_required(path: Path | None = None) -> dict[str, Any]:
         if isinstance(exc, _RE) or exc.__class__.__name__ == "RegistryError":
             raise ConfigurationError(str(exc)) from exc
         if not isinstance(data, dict):
-            raise ConfigurationError(f"Collector Registry must be a JSON object: {p}") from exc
+            raise ConfigurationError(f"Collector Registry must be a JSON object: {p}") from exp
         raise ConfigurationError(f"Collector Registry validation failed: {exc}") from exc
 
 
