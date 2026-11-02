@@ -900,8 +900,8 @@ class HistoricalDataPreparer:
         add("timestamps_sorted", is_sorted, "monotonic increasing" if is_sorted else "NOT sorted")
         add("no_duplicate_timestamps", dup == 0, f"duplicates={dup}")
 
-        # Grid alignment
-        phase = self._discover_grid_phase(ts)
+        # Grid alignment always uses the fixed source phase; never infer a phase from data.
+        phase = 60_000
         offset_ms = ((ts.to_numpy() - phase) % EXPECTED_DELTA_MS)
         dist = np.minimum(offset_ms, EXPECTED_DELTA_MS - offset_ms)
         off_grid = int((dist > 0).sum())
