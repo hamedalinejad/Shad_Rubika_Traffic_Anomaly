@@ -183,27 +183,7 @@ class CoreWorker:
         self.drift = DriftEngine(self.cfg, baseline=self.baseline)
         self.multi_window = MultiWindowGate(self.cfg)
 
-        # PHASE C1.4.3 / C3.2 — parallel engines disabled in product path
-        self._enable_hard = False
-        self._enable_drift = False
-        self._enable_multi_window = False
-        self._enable_alert_writes = False
-
-        def _disabled_actions(*_a, **_k):
-            return []
-        if not self._enable_hard:
-            if hasattr(self.hard, "evaluate"):
-                self.hard.evaluate = _disabled_actions  # type: ignore
-            if hasattr(self.hard, "on_point"):
-                self.hard.on_point = _disabled_actions  # type: ignore
-        if not self._enable_drift:
-            if hasattr(self.drift, "evaluate"):
-                self.drift.evaluate = _disabled_actions  # type: ignore
-            if hasattr(self.drift, "on_point"):
-                self.drift.on_point = _disabled_actions  # type: ignore
-        if not self._enable_multi_window:
-            if hasattr(self.multi_window, "filter_actions"):
-                self.multi_window.filter_actions = lambda actions, *a, **k: actions  # type: ignore
+        # Legacy detector interfaces remain inert; canonical rules are authoritative.
         self._bl_states: dict[str, dict] = {}
         self._restore_engine_states()
         self._baseline_signature = self._baseline_file_signature()
