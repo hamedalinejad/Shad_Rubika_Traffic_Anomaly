@@ -37,8 +37,7 @@ SHAD / RUBIKA TRAFFIC ANOMALY — Core
   once       Process one Bus batch
   status     Current Core / Bus / Evaluation status
   health     Compact health snapshot
-  alerts     Show retained operational alert records
-  history    Show retained alert transition history
+  failures   Show retrying / recovered / quarantined points
   failures   Show retrying / recovered / quarantined points
 
 Examples:
