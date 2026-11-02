@@ -15,5 +15,6 @@
 | A3.2 حذف اصلاح timestamp تاریخی | **REVIEW** | [A3.2-RESULT.md](A3.2-RESULT.md) |
 | A3.3 helper مشترک weekday/slot | **REVIEW** | [A3.3-RESULT.md](A3.3-RESULT.md) |
 | A4.1 مسیر Bus مشترک | **REVIEW** | [A4.1-RESULT.md](A4.1-RESULT.md) |
+| A4.2.1 Registry واحد | **REVIEW** | [A4.2.1-RESULT.md](A4.2.1-RESULT.md) |
 
-**A1 کامل است. A2.1 تا A2.4 و A3.1 پیاده‌سازی شده‌اند. A3.2، A3.3 و A4.1 پیاده‌سازی و مستندسازی شده‌اند، اما برای تأیید Runtime در وضعیت REVIEW هستند.** Runtime/Smoke برای A2.3، A2.4، A3.1 و A3.2، A3.3 و A4.1 در این محیط اجرا نشده‌اند.
+**A1 کامل است. A2.1 تا A2.4 و A3.1 پیاده‌سازی شده‌اند. A3.2، A3.3، A4.1 و A4.2.1 پیاده‌سازی و مستندسازی شده‌اند، اما برای تأیید Runtime در وضعیت REVIEW هستند.** Runtime/Smoke برای A2.3، A2.4، A3.1 و A3.2، A3.3، A4.1 و A4.2.1 در این محیط اجرا نشده‌اند.
