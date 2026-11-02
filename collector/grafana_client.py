@@ -243,9 +243,26 @@ class GrafanaClient:
                 f"{series.get('series_id')}: need query_file or inline query",
                 kind="config",
             )
-        path = Path(qf)
-        if not path.is_absolute():
-            path = ROOT / path
+        query_name = str(qf).strip()
+        if (
+            not query_name.startswith("config/queries/")
+            or "\\" in query_name
+            or Path(query_name).is_absolute()
+            or ".." in Path(query_name).parts
+        ):
+            raise GrafanaClientError(
+                f"{series.get('series_id')}: query_file must be repository-relative inside config/queries: {qf!r}",
+                kind="config",
+            )
+        queries_root = (ROOT / "config" / "queries").resolve()
+        path = (ROOT / query_name).resolve()
+        try:
+            path.relative_to(queries_root)
+        except ValueError as exc:
+            raise GrafanaClientError(
+                f"{series.get('series_id')}: query_file resolves outside config/queries: {qf!r}",
+                kind="config",
+            ) from exc
         if not path.exists():
             raise GrafanaClientError(f"Query file not found: {path}", kind="config")
         with open(path, "r", encoding="utf-8") as f:
