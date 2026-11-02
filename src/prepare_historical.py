@@ -368,7 +368,7 @@ class HistoricalDataPreparer:
 
         self.quality_report.update(report)
 
-        df["is_valid"] = True
+        df["is_valid"] = df["timestamp_ms"].map(grid_timestamp_error).isna()
         self.df = df
 
         print()
