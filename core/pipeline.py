@@ -9,7 +9,7 @@ from typing import Any
 from core.baseline_store import MIN_BASELINE_READY_SAMPLES, BaselineStore
 from core.detectors.base import run_detectors
 from core.detectors.registry import get_registry
-from core.features import features_from_timestamp_ms
+from core.features import GridTimestampError, features_from_timestamp_ms
 from core.policy import evaluate_policy
 from core.stores import AlertStore, DetectionStore
 
@@ -63,8 +63,62 @@ def process_point(
         value = float(point["value"])
     except (TypeError, ValueError, OverflowError):
         value = math.nan
-    feat = features_from_timestamp_ms(ts)
     state: dict[str, Any] = bl_state if bl_state is not None else {}
+    try:
+        feat = features_from_timestamp_ms(ts)
+    except GridTimestampError as exc:
+        if not math.isfinite(value):
+            return {
+                "label": "INVALID_SAMPLE",
+                "severity": "none",
+                "agree": 0,
+                "alert": None,
+                "skip_reason": "non_finite_sample_value",
+                "grid_reason": str(exc),
+                "weekday_index": None,
+                "slot_index": None,
+            }
+        state_after = dict(state)
+        state_after["anom_streak"] = 0
+        state_after["direction"] = None
+        state_after["ok_streak"] = 0
+        state_after["last_timestamp_ms"] = ts
+        detail = {
+            "skip_reason": "off_grid_timestamp",
+            "grid_reason": str(exc),
+            "grid_status": "invalid",
+            "baseline_state_after": state_after,
+        }
+        export_window = getattr(multi_window, "export_series_state", None)
+        detail["multi_window_state_after"] = (
+            export_window(series_id) if callable(export_window) else None
+        )
+        _save_detection(detections, {
+            "bus_id": point.get("id"),
+            "series_id": series_id,
+            "timestamp_ms": ts,
+            "value": value,
+            "weekday_index": None,
+            "slot_index": None,
+            "label": "SKIPPED",
+            "severity": "none",
+            "agree": 0,
+            "baseline_status": "INVALID_GRID",
+            "detail": detail,
+        })
+        state.clear()
+        state.update(state_after)
+        return {
+            "label": "SKIPPED",
+            "severity": "none",
+            "agree": 0,
+            "alert": None,
+            "skip_reason": "off_grid_timestamp",
+            "grid_reason": str(exc),
+            "bl_state": state,
+            "weekday_index": None,
+            "slot_index": None,
+        }
 
     if not math.isfinite(value):
         return {
