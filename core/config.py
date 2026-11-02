@@ -101,17 +101,54 @@ def load_core_config(path: Path | None = None) -> dict[str, Any]:
     return cfg
 
 
-def load_collector_config_soft() -> dict[str, Any] | None:
-    """Best-effort collector config (Core must not crash if missing)."""
-    p = COLLECTOR_CONFIG_PATH
+def load_collector_config_required(path: Path | None = None) -> dict[str, Any]:
+    """Load the shared Collector Registry; Core must never invent a Bus location."""
+    p = path or COLLECTOR_CONFIG_PATH
     if not p.is_file():
-        return None
+        raise ConfigurationError(f"Collector Registry not found: {p}")
     try:
-        with open(p, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else None
-    except (OSError, json.JSONDecodeError):
-        return None
+        with p.open("r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ConfigurationError(f"Cannot read Collector Registry {p}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ConfigurationError(f"Collector Registry must be a JSON object: {p}")
+    return data
+
+
+def collector_bus_settings(cfg: dict[str, Any]) -> tuple[Path, dict[str, str]]:
+    """Resolve the shared SQLite path and each enabled series' Registry table."""
+    bus = cfg.get("bus")
+    if not isinstance(bus, dict):
+        raise ConfigurationError("Collector Registry bus section is missing or invalid")
+    raw_path = bus.get("sqlite_path")
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        raise ConfigurationError("Collector Registry bus.sqlite_path must be a non-empty path")
+    db_path = resolve_path(raw_path.strip())
+    if db_path.exists() and db_path.is_dir():
+        raise ConfigurationError(f"Collector Registry bus.sqlite_path points to a directory: {db_path}")
+    raw_series = cfg.get("series")
+    if not isinstance(raw_series, list):
+        raise ConfigurationError("Collector Registry series must be an array")
+    tables: dict[str, str] = {}
+    table_pattern = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+    for index, item in enumerate(raw_series):
+        if not isinstance(item, dict) or item.get("enabled") is False:
+            continue
+        sid = str(item.get("series_id") or "").strip()
+        table = item.get("bus_table")
+        if not sid:
+            raise ConfigurationError(f"Collector Registry series[{index}].series_id is required for an enabled series")
+        if not isinstance(table, str) or not table_pattern.fullmatch(table):
+            raise ConfigurationError(
+                f"Collector Registry series[{index}] ({sid}).bus_table is missing or invalid: {table!r}"
+            )
+        if sid in tables:
+            raise ConfigurationError(f"Duplicate enabled series_id in Collector Registry: {sid}")
+        tables[sid] = table
+    if not tables:
+        raise ConfigurationError("Collector Registry contains no enabled series with Bus tables")
+    return db_path, tables
 
 
 def resolve_path(rel: str) -> Path:
@@ -303,7 +340,6 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
 
     # Scalar and path-bearing sections.
     for section_name, fields in {
-        "bus": ("sqlite_path", "table"),
         "baseline": ("root",),
         "stores": ("detections_sqlite", "alerts_sqlite", "reports_dir"),
         "time": ("timezone", "weekday_start"),
@@ -349,23 +385,7 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
         for optional_path in ("root", "path", "csv_fallback", "runtime_status_path"):
             if baseline.get(optional_path) is not None:
                 require_string(baseline, optional_path, f"baseline.{optional_path}")
-        panel_map = require_object(baseline, "panel_map", "baseline.panel_map")
-        if panel_map is not None:
-            seen_folders: dict[str, str] = {}
-            for key, value in panel_map.items():
-                if not isinstance(key, str) or not key.strip() or not isinstance(value, str) or not value.strip():
-                    raise ConfigurationError("baseline.panel_map must map non-empty strings to non-empty strings")
-                if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,120}", value):
-                    raise ConfigurationError(
-                        f"baseline.panel_map.{key} must be a safe single folder name (letters, numbers, _ and -)"
-                    )
-                normalized_folder = value.casefold()
-                if normalized_folder in seen_folders:
-                    raise ConfigurationError(
-                        f"baseline.panel_map folder '{value}' is assigned to both "
-                        f"'{seen_folders[normalized_folder]}' and '{key}'"
-                    )
-                seen_folders[normalized_folder] = key
+
 
     # Per-series maps and nested detector / policy blocks.
     for map_name in ("series",):
