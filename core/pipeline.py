@@ -30,8 +30,12 @@ def process_point(
     config_revision: str | None = None,
 ) -> dict[str, Any]:
     series_id = str(point["series_id"])
-    ts = int(point.get("source_timestamp_ms", point["timestamp_ms"]))
-    raw_value = point.get("value")
+    raw_ts = point.get("source_timestamp_ms")
+    if raw_ts is None:
+        raw_ts = point.get("timestamp_ms")
+    raw_value = point.get("value_raw")
+    if raw_value is None:
+        raw_value = point.get("value")
     if isinstance(raw_value, bool):
         value = math.nan
     else:
@@ -41,7 +45,8 @@ def process_point(
             value = math.nan
     state: dict[str, Any] = bl_state if bl_state is not None else {}
     try:
-        feat = features_from_timestamp_ms(ts)
+        feat = features_from_timestamp_ms(raw_ts)
+        ts = int(raw_ts)
     except GridTimestampError as exc:
         if not math.isfinite(value):
             return {
