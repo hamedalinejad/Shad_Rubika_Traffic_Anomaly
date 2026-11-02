@@ -1,17 +1,11 @@
 """
-Production Baseline Builder — single statistical reference table.
+Build versioned per-series Baseline artifacts from prepared historical data.
 
-Final design:
-    - ONE baseline file for production (raw values, no pre-smoothing).
-    - Group key: series_id + weekday_index + slot_index
-    - Default rolling window: 60 days (override at build time).
-    - All layer stats stored as columns in the same table (not separate baselines).
-
-Columns per slot:
-    count, median, mad, mean, std, p10, p25, p75, p90, iqr, min, max, status
-
-Detection (later phase) reads this table and applies:
-    L1 % vs median | L2 robust z from MAD | L3 p10–p90 | neighbor gate ±3
+Grouping key: series_id + Saturday-based weekday_index + two-minute slot_index.
+Raw historical inputs remain immutable. Only valid, non-interpolated observations
+contribute to slot statistics. The Core product Rule currently consumes median,
+count and READY/INSUFFICIENT status; other stored statistics are descriptive
+metadata and must not be presented as active detectors.
 """
 
 from __future__ import annotations

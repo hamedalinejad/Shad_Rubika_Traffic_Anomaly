@@ -184,7 +184,7 @@ def process_point(
     except Exception:
         ref = None
 
-    # PHASE C canonical rules (parallel to legacy detectors until C1.4.3)
+    # Run the canonical Rule set; LIVE rules are independent of Baseline readiness.
     canonical_results = []
     try:
         rules_list = (core_cfg or {}).get("_canonical_rules") or []

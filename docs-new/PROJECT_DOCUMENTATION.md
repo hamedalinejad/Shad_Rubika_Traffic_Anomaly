@@ -191,6 +191,7 @@ Dashboard از Python HTTP server و React/TypeScript/Vite تشکیل شده ا�
 - `GET /api/points?series_id=...`
 - `GET /api/core/evaluations`
 - `GET /api/core/baselines`
+- `POST /api/core/baselines/activate`
 - `GET/POST /api/core/rules-config`
 - `GET /api/core/monitor-status`
 

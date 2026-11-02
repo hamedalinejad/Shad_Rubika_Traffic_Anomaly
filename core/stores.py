@@ -1,4 +1,4 @@
-"""Durable detections, managed alerts, alert transitions and operational monitor state."""
+"""Durable canonical Evaluations and retained Core processing/state ledgers."""
 from __future__ import annotations
 
 import json

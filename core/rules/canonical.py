@@ -1,12 +1,12 @@
-"""Canonical three-rule evaluation (PHASE C1).
+"""Canonical three-rule evaluation.
 
-Rule IDs (only):
+Rule IDs:
   live.value_threshold
   live.change_pct_from_previous
   baseline.median_deviation
 
-Statuses: MATCH | NO_MATCH | SKIPPED | ERROR
-Legacy detectors remain until C1.4.3; this module is the new contract path.
+Statuses: MATCH | NO_MATCH | SKIPPED | ERROR.
+This module is the sole Rule evaluation contract in the product path.
 """
 
 from __future__ import annotations
