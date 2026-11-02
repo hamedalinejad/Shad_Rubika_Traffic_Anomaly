@@ -32,6 +32,8 @@ class GridCheck:
     timestamp_ms: int
     on_grid: bool
     offset_ms: int  # signed distance from the nearest grid point; 0 when on grid
+    weekday_index: int | None = None
+    slot_index: int | None = None
 
 
 def check_grid_timestamp_ms(
@@ -44,7 +46,16 @@ def check_grid_timestamp_ms(
     phase_ms = (int(phase_sec) * 1000) % int(slot_ms)
     rem = (ts - phase_ms) % int(slot_ms)
     if rem == 0:
-        return GridCheck(timestamp_ms=ts, on_grid=True, offset_ms=0)
+        weekday_index = slot_index = None
+        if int(slot_ms) == SLOT_MS and phase_ms == DEFAULT_PHASE_SEC * 1000:
+            weekday_index, slot_index = weekday_slot_from_timestamp_ms(ts)
+        return GridCheck(
+            timestamp_ms=ts,
+            on_grid=True,
+            offset_ms=0,
+            weekday_index=weekday_index,
+            slot_index=slot_index,
+        )
     # signed distance to the nearest grid point
     offset = rem if rem <= slot_ms // 2 else rem - slot_ms
     return GridCheck(timestamp_ms=ts, on_grid=False, offset_ms=int(offset))
