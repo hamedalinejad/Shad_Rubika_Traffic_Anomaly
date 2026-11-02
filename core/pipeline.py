@@ -178,93 +178,12 @@ def process_point(
                     **feat,
                 }
 
-    ref = baseline.lookup(series_id, feat["weekday_index"], feat["slot_index"])
-    if ref is None:
-        detail = {
-            "error": "baseline_missing_slot",
-            "rule": "baseline_detect",
-            "series_id": series_id,
-            "features": feat,
-        }
-        state_after = dict(state)
-        # A missing/insufficient Baseline observation breaks consecutive
-        # anomaly evidence. Keep an existing alert open for investigation, but
-        # never carry its escalation streak across a period without a trusted
-        # historical reference.
-        state_after["anom_streak"] = 0
-        state_after["direction"] = None
-        state_after["ok_streak"] = 0
-        state_after["last_timestamp_ms"] = ts
-        detail["baseline_state_after"] = state_after
-        export_window = getattr(multi_window, "export_series_state", None)
-        detail["multi_window_state_after"] = (
-            export_window(series_id) if callable(export_window) else None
-        )
-        _save_detection(detections,
-            {
-                "bus_id": point.get("id"),
-                "series_id": series_id,
-                "timestamp_ms": ts,
-                "value": value,
-                "weekday_index": feat["weekday_index"],
-                "slot_index": feat["slot_index"],
-                "label": "NO_BASELINE",
-                "severity": "none",
-                "agree": 0,
-                "baseline_status": "MISSING",
-                "detail": detail,
-            }
-        )
-        state.clear()
-        state.update(state_after)
-        return {"label": "NO_BASELINE", "severity": "none", "alert": None, "bl_state": state, **feat}
-
-    # BaselineStore always normalizes status. Treat missing status from a
-    # legacy/custom source as insufficient rather than implicitly READY.
-    status_bl = str(ref.get("status") or "INSUFFICIENT").strip().upper()
-    if status_bl != "READY":
-        detail = {
-            "baseline": {
-                "status": status_bl,
-                "count": ref.get("count"),
-                "min_samples_ready": MIN_BASELINE_READY_SAMPLES,
-                "status_inferred": bool(ref.get("status_inferred", False)),
-                "status_downgrade_reason": ref.get("status_downgrade_reason"),
-            },
-        }
-        state_after = dict(state)
-        # A missing/insufficient Baseline observation breaks consecutive
-        # anomaly evidence. Keep an existing alert open for investigation, but
-        # never carry its escalation streak across a period without a trusted
-        # historical reference.
-        state_after["anom_streak"] = 0
-        state_after["direction"] = None
-        state_after["ok_streak"] = 0
-        state_after["last_timestamp_ms"] = ts
-        detail["baseline_state_after"] = state_after
-        export_window = getattr(multi_window, "export_series_state", None)
-        detail["multi_window_state_after"] = (
-            export_window(series_id) if callable(export_window) else None
-        )
-        _save_detection(
-            detections,
-            {
-                "bus_id": point.get("id"),
-                "series_id": series_id,
-                "timestamp_ms": ts,
-                "value": value,
-                "weekday_index": feat["weekday_index"],
-                "slot_index": feat["slot_index"],
-                "label": "BASELINE_INSUFFICIENT",
-                "severity": "none",
-                "agree": 0,
-                "baseline_status": status_bl,
-                "detail": detail,
-            },
-        )
-        state.clear()
-        state.update(state_after)
-        return {"label": "BASELINE_INSUFFICIENT", "severity": "none", "alert": None, "bl_state": state, **feat}
+    # Baseline is optional for LIVE evaluation. A missing, insufficient, or
+    # temporarily unreadable Baseline must only skip the BASELINE rule family.
+    try:
+        ref = baseline.lookup(series_id, feat["weekday_index"], feat["slot_index"])
+    except Exception:
+        ref = None
 
     # PHASE C canonical rules (parallel to legacy detectors until C1.4.3)
     canonical_results = []

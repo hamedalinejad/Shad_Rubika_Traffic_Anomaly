@@ -55,6 +55,29 @@ class _NoEngine:
         return False
     def _rule_config(self, *a, **k):
         return {}
+    def begin_observation(self, *a, **k):
+        return None
+    def record(self, *a, **k):
+        return None
+    def evaluate_point(self, *a, **k):
+        return []
+    def window_observation_valid(self, *a, **k):
+        return False
+    def export_series_state(self, *a, **k):
+        return {}
+    def restore_series_state(self, *a, **k):
+        return None
+    def _series_cfg(self, *a, **k):
+        return {}
+    def _series_params(self, *a, **k):
+        return {}
+    def _params_for(self, *a, **k):
+        return {}
+    def _policy_for(self, *a, **k):
+        return None, None
+    @property
+    def enabled(self):
+        return False
     @classmethod
     def from_core_config(cls, cfg):
         return cls()
@@ -164,6 +187,7 @@ class CoreWorker:
             resolve_path(str(stores.get("alerts_sqlite") or "data/core/alerts.sqlite"))
         )
         self.health_tracker = SeriesHealthTracker()
+        self.ops = OpsMonitor(self.cfg)
         self.hard = HardRulesEngine(self.cfg, baseline=self.baseline)
         self.drift = DriftEngine(self.cfg, baseline=self.baseline)
         self.multi_window = MultiWindowGate(self.cfg)
@@ -778,47 +802,30 @@ class CoreWorker:
                     stats["drift_actions"] = stats.get("drift_actions", 0) + sum(dc.values())
 
 
-                # Baseline detectors remain optional and isolated. A missing or
-                # temporarily unreadable baseline must not block primary ops checks
-                # or starve the oldest row in its Collector table.
-                sc = series_config(self.cfg, sid) if baseline_detect_enabled(self.cfg) else None
-                if sc is not None and (self.cfg.get("baseline_detect") or {}).get("enabled", True):
-                    if sc.get("alert_policy", {}).get("enabled", True):
-                        bl_state = self._bl_states.setdefault(sid, {})
-                        bl_state_before = dict(bl_state)
-                        baseline_multi_before = self.multi_window.export_state()
-                        try:
-                            result = process_point(
-                                point, sc, self.baseline, self.detections, self.alerts,
-                                bl_state=bl_state, multi_window=self.multi_window,
-                                core_cfg=self.cfg,
-                                evaluations=self.evaluations,
-                                config_revision=getattr(self, "_loaded_config_revision", None),
-                            )
-                            try:
-                                self.health_tracker.observe(
-                                    sid,
-                                    int(point.get("source_timestamp_ms", point.get("timestamp_ms"))),
-                                )
-                            except Exception:
-                                pass
-                            if isinstance(result.get("bl_state"), dict):
-                                self._bl_states[sid] = result["bl_state"]
-                            if str(result.get("label", "")).startswith("ANOMALY"):
-                                stats["baseline_anomalies"] += 1
-                        except (BaselinePersistenceError, BaselineDecisionError):
-                            bl_state.clear()
-                            bl_state.update(bl_state_before)
-                            self.multi_window.load_state(baseline_multi_before)
-                            raise
-                        except Exception as exc:
-                            bl_state.clear()
-                            bl_state.update(bl_state_before)
-                            self.multi_window.load_state(baseline_multi_before)
-                            stats["baseline_errors"] += 1
-                            log.warning(f"baseline detector failed for {sid}; operational monitor completed: {exc}")
-                else:
-                    stats["skipped_series"] += 1
+                # Every accepted point runs through the canonical Evaluator.
+                # LIVE rules must not depend on the presence/readiness of a Baseline.
+                bl_state = self._bl_states.setdefault(sid, {})
+                bl_state_before = dict(bl_state)
+                try:
+                    result = process_point(
+                        point, {}, self.baseline, self.detections, self.alerts,
+                        bl_state=bl_state, multi_window=self.multi_window,
+                        core_cfg=self.cfg,
+                        evaluations=self.evaluations,
+                        config_revision=getattr(self, "_loaded_config_revision", None),
+                    )
+                    self.health_tracker.observe(
+                        sid,
+                        int(point.get("source_timestamp_ms", point.get("timestamp_ms"))),
+                    )
+                    if isinstance(result.get("bl_state"), dict):
+                        self._bl_states[sid] = result["bl_state"]
+                    if result.get("label") == "MATCH":
+                        stats["rule_matches"] = stats.get("rule_matches", 0) + 1
+                except Exception:
+                    bl_state.clear()
+                    bl_state.update(bl_state_before)
+                    raise
 
                 # Persist state checkpoints before acknowledging the bus row. If the
                 # process restarts and receives the same row again, timestamp guards
