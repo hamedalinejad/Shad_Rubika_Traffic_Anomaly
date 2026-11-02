@@ -21,12 +21,18 @@ def _normalize_point_row(row: dict[str, Any]) -> dict[str, Any]:
     ts = data.get("source_timestamp_ms", data.get("timestamp_ms"))
     val = data.get("value_raw", data.get("value"))
     if ts is not None:
-        data["source_timestamp_ms"] = int(ts)
-        data["timestamp_ms"] = int(ts)
+        # Preserve the stored timestamp exactly; grid validation must reject
+        # fractional/corrupt values rather than silently truncating them.
+        data["source_timestamp_ms"] = ts
+        data["timestamp_ms"] = ts
     if val is not None:
         data["value_raw"] = val
         data["value"] = val
-    data.setdefault("grid_status", data.get("grid_status") or "on_grid")
+    grid_status = str(data.get("grid_status") or "").strip().lower()
+    data["grid_status"] = (
+        grid_status if grid_status in {"on_grid", "off_grid", "unknown"}
+        else "unknown"
+    )
     data.setdefault("query_identity", data.get("query_identity") or data.get("source") or "")
     data.setdefault("query_hash", data.get("query_hash") or "")
     return data
