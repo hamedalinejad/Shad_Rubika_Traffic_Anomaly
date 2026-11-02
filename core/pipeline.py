@@ -172,8 +172,6 @@ def process_point(
             raise BaselinePersistenceError(
                 f"evaluation batch commit failed: {type(exc).__name__}: {exc}"
             ) from exc
-    else:
-
     # C1.4.3: legacy L2/L3/L4 + policy consensus removed from runtime.
     # Canonical rule results already computed and persisted above.
     match_rules = [
