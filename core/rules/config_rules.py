@@ -98,7 +98,15 @@ def _validate_rule_parameters(rule_id: str, params: dict[str, Any], label: str) 
         if key not in params or params[key] is None:
             return
         value = params[key]
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+        try:
+            valid_number = (
+                not isinstance(value, bool)
+                and isinstance(value, (int, float))
+                and math.isfinite(float(value))
+            )
+        except (OverflowError, TypeError, ValueError):
+            valid_number = False
+        if not valid_number:
             raise RuleConfigError(f"{label}.{key} must be a finite number")
         if minimum is not None and value < minimum:
             raise RuleConfigError(f"{label}.{key} must be >= {minimum}")

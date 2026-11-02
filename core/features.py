@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import numpy as np
@@ -45,10 +46,11 @@ def grid_timestamp_error(timestamp_ms: int) -> str | None:
     try:
         if isinstance(timestamp_ms, bool):
             return "timestamp_not_integer"
-        ts = int(timestamp_ms)
-        if isinstance(timestamp_ms, float) and (not np.isfinite(timestamp_ms) or not timestamp_ms.is_integer()):
+        raw_timestamp = Decimal(str(timestamp_ms))
+        if not raw_timestamp.is_finite() or raw_timestamp != raw_timestamp.to_integral_value():
             return "timestamp_not_integer"
-    except (TypeError, ValueError, OverflowError):
+        ts = int(raw_timestamp)
+    except (InvalidOperation, TypeError, ValueError, OverflowError):
         return "timestamp_not_integer"
     if ts <= 0:
         return "timestamp_not_positive"
