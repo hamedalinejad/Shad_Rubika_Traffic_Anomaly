@@ -564,6 +564,7 @@ def _collect_series_once(
     # Source timestamps are validated, never snapped. The 5-minute Grafana lag is not a correction.
     grid = check_grid_timestamp_ms(ts_raw, phase_sec=phase_sec)
     if not grid.on_grid:
+        _last_status_by_series[(series_id, "sample")] = "off_grid"
         _safe_emit(
             events,
             "error",
@@ -598,6 +599,7 @@ def _collect_series_once(
     stale_warn, stale_err = _stale_thresholds(cfg, series)
     stale_level = "error" if lag >= stale_err else "warn" if lag >= stale_warn else ""
     if stale_level:
+        _last_status_by_series[(series_id, "sample")] = "stale"
         threshold = stale_err if stale_level == "error" else stale_warn
         event_type = "stale_error" if stale_level == "error" else "stale_warning"
         _emit_status_transition(
@@ -1029,7 +1031,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                         retry_exhausted = result["lag_seconds"] >= retry_lag_threshold
                         # Duplicate rows inside the freshness budget are surfaced in the
                         # live panel state and duplicate-streak policy, not as a warning
-                        # event every 2-minute cycle. Stale samples already emit stale_data.
+                        # event every 2-minute cycle. Stale samples already emit stale_warning or stale_error.
                     break
 
                 if attempt_error is not None:
