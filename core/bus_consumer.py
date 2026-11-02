@@ -189,8 +189,7 @@ class BusConsumer:
                 else:
                     rows = conn.execute(
                         f"""
-                        SELECT id, series_id, timestamp_ms, value, source,
-                               collected_at_utc, source_lag_seconds, created_at_utc, processed
+                        SELECT *
                         FROM {table}
                         ORDER BY timestamp_ms DESC, id DESC
                         LIMIT ?
