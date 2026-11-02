@@ -885,7 +885,7 @@ class CoreWorker:
         now_ms = int(time.time() * 1000)
         for item in self._catalog:
             sid = str(item["series_id"])
-            table = str(item.get("bus_table") or "points")
+            table = str(item["bus_table"])
             interval = float(item.get("interval_seconds") or 120)
             state_before = self.ops.snapshot(sid)
             try:
