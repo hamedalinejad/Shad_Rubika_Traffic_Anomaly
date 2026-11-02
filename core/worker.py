@@ -416,24 +416,66 @@ class CoreWorker:
         done: list[tuple[str, int]] = []
         recovered_points: list[tuple[str, int]] = []
 
+        def quarantine_invalid_point(
+            table: str, point_id: int, series_id: str, reason: str
+        ) -> bool:
+            """Durably quarantine non-retryable Bus data before acknowledging it."""
+            try:
+                failure = self.alerts.record_processing_failure(
+                    table, point_id, series_id, reason, max_attempts=1,
+                )
+            except Exception as exc:
+                stats["errors"] += 1
+                log.error(
+                    "Could not persist Core quarantine; leaving Bus row pending "
+                    "table=%s id=%s series=%s reason=%s ledger_error=%s",
+                    table, point_id, series_id, reason, exc,
+                )
+                return False
+            if not failure.get("quarantined"):
+                # Defensive: max_attempts=1 must always produce QUARANTINED.
+                stats["errors"] += 1
+                log.error(
+                    "Core quarantine ledger returned non-quarantined status "
+                    "table=%s id=%s series=%s result=%s",
+                    table, point_id, series_id, failure,
+                )
+                return False
+            done.append((table, point_id))
+            stats["quarantined_points"] += 1
+            stats["invalid_samples"] += 1
+            stats["processed"] += 1
+            log.error(
+                "Core invalid Bus row quarantined table=%s id=%s series=%s reason=%s",
+                table, point_id, series_id, reason,
+            )
+            return True
+
         for point in pending:
             sid = str(point.get("series_id") or "<missing-series>")
             table_value = point.get("_table")
             if not isinstance(table_value, str) or not table_value:
                 raise RuntimeError(f"Bus row {point.get('id')} has no resolved Registry table")
             table = table_value
-            # A4.6.3: series must be in Registry catalog and table must match Registry binding
+            point_id = int(point["id"])
+            # A4.6.3: isolate Registry mismatches to the offending Bus row.
+            # Raising here used to abort the whole cycle and block healthy series.
             expected_table = self._collector_tables.get(sid)
             if expected_table is None:
-                raise RuntimeError(
-                    f"Bus row series_id={sid!r} is not an enabled Registry series; isolated reject"
+                quarantine_invalid_point(
+                    table, point_id, sid,
+                    f"unregistered_or_disabled_series:{sid}",
                 )
+                continue
             if expected_table != table:
-                raise RuntimeError(
-                    f"Bus table mismatch for {sid}: row_table={table!r} registry_table={expected_table!r}"
+                quarantine_invalid_point(
+                    table, point_id, sid,
+                    f"bus_table_mismatch:row={table}:registry={expected_table}",
                 )
-            point_id = int(point["id"])
-            raw_value = point.get("value")
+                continue
+            raw_value = point.get("value_raw")
+            if raw_value is None:
+                raw_value = point.get("value")
             if isinstance(raw_value, bool):
                 point_value = math.nan
             else:
@@ -442,27 +484,23 @@ class CoreWorker:
                 except (TypeError, ValueError, OverflowError):
                     point_value = math.nan
             if not math.isfinite(point_value):
-                # A malformed observation is acknowledged after validation and
-                # never reaches canonical rule or Baseline evaluation.
-                stats["invalid_samples"] += 1
-                log.warning(
-                    "Core invalid sample skipped table=%s id=%s series=%s value=%r",
-                    table, point_id, sid, point.get("value"),
+                # Invalid source values are never interpreted as zero/NO_MATCH.
+                quarantine_invalid_point(
+                    table, point_id, sid,
+                    f"invalid_sample_value:{point.get('value_raw', point.get('value'))!r}",
                 )
-                done.append((table, point_id))
-                stats["processed"] += 1
                 continue
 
-            # Reject invalid source time before deriving weekday/slot features.
-            grid_reason = grid_timestamp_error(point.get("timestamp_ms"))
+            # Validate the exact source timestamp before slot calculation.
+            source_ts = point.get("source_timestamp_ms")
+            if source_ts is None:
+                source_ts = point.get("timestamp_ms")
+            grid_reason = grid_timestamp_error(source_ts)
             if grid_reason:
-                stats["invalid_samples"] += 1
-                log.warning(
-                    "Core off-grid point skipped before slot calculation table=%s id=%s series=%s ts=%r reason=%s",
-                    table, point_id, sid, point.get("timestamp_ms"), grid_reason,
+                quarantine_invalid_point(
+                    table, point_id, sid,
+                    f"invalid_source_timestamp:{source_ts!r}:{grid_reason}",
                 )
-                done.append((table, point_id))
-                stats["processed"] += 1
                 continue
             try:
                 # Canonical rule evaluation is the only point-decision path.
