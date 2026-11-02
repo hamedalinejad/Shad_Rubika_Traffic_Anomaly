@@ -168,18 +168,24 @@ def evaluate_change_pct(
     # gap check
     max_gap_slots = params.get("max_comparison_gap_slots")
     if max_gap_slots is not None and previous_ts_ms is not None and current_ts_ms is not None:
-        try:
-            max_gap = int(max_gap_slots) * int(interval_seconds) * 1000
-        except (TypeError, ValueError):
-            max_gap = None
-        if max_gap is not None and (int(current_ts_ms) - int(previous_ts_ms)) > max_gap:
+        max_gap = _finite(max_gap_slots)
+        if max_gap is None or max_gap <= 0 or int(interval_seconds) <= 0:
+            return RuleResult(
+                rid, STATUS_SKIPPED, "invalid_comparison_gap",
+                {"max_comparison_gap_slots": max_gap_slots, "interval_seconds": interval_seconds},
+                rule_version=rule_version,
+            )
+        max_gap_ms = max_gap * int(interval_seconds) * 1000.0
+        actual_gap_ms = int(current_ts_ms) - int(previous_ts_ms)
+        if actual_gap_ms > max_gap_ms:
             return RuleResult(
                 rid,
                 STATUS_SKIPPED,
                 "previous_too_old",
                 {
-                    "gap_ms": int(current_ts_ms) - int(previous_ts_ms),
-                    "max_gap_ms": max_gap,
+                    "gap_ms": actual_gap_ms,
+                    "max_gap_ms": max_gap_ms,
+                    "max_comparison_gap_slots": max_gap,
                 },
                 rule_version=rule_version,
             )

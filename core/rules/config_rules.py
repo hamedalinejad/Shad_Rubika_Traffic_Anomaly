@@ -90,6 +90,49 @@ def default_rules_section() -> dict[str, Any]:
     }
 
 
+def _validate_rule_parameters(rule_id: str, params: dict[str, Any], label: str) -> None:
+    """Reject malformed rule values before they can silently change evaluation semantics."""
+    import math
+
+    def finite_number(key: str, *, minimum: float | None = None, maximum: float | None = None) -> None:
+        if key not in params or params[key] is None:
+            return
+        value = params[key]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            raise RuleConfigError(f"{label}.{key} must be a finite number")
+        if minimum is not None and value < minimum:
+            raise RuleConfigError(f"{label}.{key} must be >= {minimum}")
+        if maximum is not None and value > maximum:
+            raise RuleConfigError(f"{label}.{key} must be <= {maximum}")
+
+    if "enabled" in params and not isinstance(params["enabled"], bool):
+        raise RuleConfigError(f"{label}.enabled must be a boolean")
+    if rule_id == RULE_VALUE_THRESHOLD:
+        comparator = params.get("comparator")
+        if comparator is not None and comparator not in {"gt", "gte", "lt", "lte", "between"}:
+            raise RuleConfigError(f"{label}.comparator is invalid")
+        finite_number("threshold")
+        finite_number("low")
+        finite_number("high")
+        if params.get("low") is not None and params.get("high") is not None and params["low"] > params["high"]:
+            raise RuleConfigError(f"{label}.low must be <= high")
+    elif rule_id == RULE_CHANGE_PCT:
+        finite_number("high_pct", minimum=0)
+        finite_number("low_pct", maximum=0)
+        finite_number("zero_epsilon", minimum=0)
+        finite_number("max_comparison_gap_slots", minimum=0)
+        for key in ("alert_zero_transition",):
+            if key in params and not isinstance(params[key], bool):
+                raise RuleConfigError(f"{label}.{key} must be a boolean")
+        if params.get("max_comparison_gap_slots") == 0:
+            raise RuleConfigError(f"{label}.max_comparison_gap_slots must be > 0")
+        if params.get("zero_epsilon") == 0:
+            raise RuleConfigError(f"{label}.zero_epsilon must be > 0")
+    elif rule_id == RULE_BASELINE_MEDIAN:
+        finite_number("high_pct", minimum=0)
+        finite_number("low_pct", maximum=0)
+
+
 def validate_rules_section(
     section: dict[str, Any] | list[Any] | None,
     *,
@@ -122,9 +165,12 @@ def validate_rules_section(
             raise RuleConfigError(f"duplicate rule_id: {rule_id}")
         seen.add(rule_id)
 
+        if "enabled" in raw and not isinstance(raw["enabled"], bool):
+            raise RuleConfigError(f"rules[{index}].enabled must be a boolean")
         params = _as_dict(raw.get("parameters"), f"rules[{index}].parameters")
         default = _as_dict(params.get("default"), f"rules[{index}].parameters.default")
         by_series = _as_dict(params.get("by_series"), f"rules[{index}].parameters.by_series")
+        _validate_rule_parameters(rule_id, default, f"rules[{index}].parameters.default")
         for sid, override in by_series.items():
             if active and str(sid) not in active:
                 raise RuleConfigError(
@@ -136,6 +182,7 @@ def validate_rules_section(
                 )
             if "*" in str(sid):
                 raise RuleConfigError("wildcard series_ids are not allowed")
+            _validate_rule_parameters(rule_id, override, f"rules[{index}].parameters.by_series[{sid}]")
 
         series_ids = raw.get("series_ids") or []
         if series_ids is None:
@@ -153,10 +200,10 @@ def validate_rules_section(
                 )
             clean_ids.append(s)
 
-        try:
-            rule_version = int(raw.get("rule_version") or 1)
-        except (TypeError, ValueError) as exc:
-            raise RuleConfigError(f"rules[{index}].rule_version must be int") from exc
+        raw_version = raw.get("rule_version", 1)
+        if isinstance(raw_version, bool) or not isinstance(raw_version, int):
+            raise RuleConfigError(f"rules[{index}].rule_version must be an integer")
+        rule_version = int(raw_version)
         if rule_version < 1:
             raise RuleConfigError(f"rules[{index}].rule_version must be >= 1")
 
@@ -166,7 +213,7 @@ def validate_rules_section(
                 "name": str(raw.get("name") or rule_id),
                 "family": str(raw.get("family") or ""),
                 "type": str(raw.get("type") or ""),
-                "enabled": bool(raw.get("enabled", True)),
+                "enabled": raw.get("enabled", True),
                 "series_ids": clean_ids,
                 "rule_version": rule_version,
                 "parameters": {"default": default, "by_series": {str(k): dict(v) for k, v in by_series.items()}},

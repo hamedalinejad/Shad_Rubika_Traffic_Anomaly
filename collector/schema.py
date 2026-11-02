@@ -137,7 +137,7 @@ class TrafficPoint:
         val = data.get("value_raw", data.get("value"))
         return cls(
             series_id=str(data.get("series_id") or ""),
-            source_timestamp_ms=int(ts),
+            source_timestamp_ms=ts,
             value_raw=_coerce_number(val, field="value_raw"),
             source=str(data.get("source") or "collector"),
             collected_at_utc=str(data.get("collected_at_utc") or ""),
