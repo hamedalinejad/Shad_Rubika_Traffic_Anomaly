@@ -18,7 +18,7 @@ class PointBus:
 
     _TABLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
-    def __init__(self, db_path: Path, table: str = "points"):
+    def __init__(self, db_path: Path, table: str):
         self.db_path = Path(db_path)
         self.table = self._safe_table(table)
         self._write_lock = write_lock_for(self.db_path)
@@ -27,7 +27,7 @@ class PointBus:
 
     @classmethod
     def _safe_table(cls, table: str) -> str:
-        name = str(table or "points").strip()
+        name = str(table).strip()
         if not cls._TABLE_RE.match(name):
             raise ValueError(f"Invalid bus table name: {table!r}")
         return name
