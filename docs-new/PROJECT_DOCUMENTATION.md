@@ -243,7 +243,7 @@ run_dashboard.bat
 ```bat
 python run_collector.py loop
 python run_core.py loop
-python run_dashboard.py --host 0.0.0.0 --port 8765
+python run_dashboard.py --host 127.0.0.1 --port 8765
 ```
 
 ساخت frontend:
@@ -263,9 +263,16 @@ python main.py
 
 قبل از اجرای Dashboard باید `web-dashboard/dist/index.html` وجود داشته باشد. اجرای `run_dashboard.py` بدون build frontend با خطای روشن متوقف می‌شود.
 
+### دسترسی Dashboard از شبکه
+
+- پیش‌فرض launcher فقط روی `127.0.0.1` گوش می‌دهد تا اجرای معمولی بدون پیکربندی شبکه‌ای امن و قابل شروع باشد.
+- bind روی `0.0.0.0` فقط با `DASHBOARD_API_TOKEN` حداقل ۳۲ کاراکتری و `DASHBOARD_ALLOWED_ORIGINS` دقیقاً مطابق HTTPS origin reverse proxy مجاز است.
+- برای تست محلی روی خود سرور از `http://127.0.0.1:8765` استفاده کنید؛ برای دسترسی بیرونی، HTTPS reverse proxy و توکن لازم است.
+
 ### نکات نگهداری
 
-- فقط یک Core writer برای یک alerts database اجرا شود؛ Worker قفل سرویس/چرخه دارد.
+- فقط یک Core writer برای دیتابیس state/ledger تعریف‌شده در `stores.alerts_sqlite` اجرا شود؛ Worker قفل سرویس/چرخه دارد.
+- Core canonical از `CoreStateStore` استفاده می‌کند و فقط جدول‌های `core_processing_failures` و `core_engine_state` را ایجاد/به‌روزرسانی می‌کند. در نصب جدید جدول‌های Alert lifecycle ساخته نمی‌شوند؛ جدول‌ها و داده‌های قدیمی در نصب موجود حذف یا دست‌کاری نمی‌شوند.
 - مسیر Bus و جدول‌های سری در Collector و Core باید از Registry واحد resolve شوند.
 - تغییر فعال Baseline از pointer نسخه انجام می‌شود؛ فایل‌های نسخه‌ای را دستی جابه‌جا یا حذف نکنید.
 - قبل از migration یا هر عملیات مخرب روی SQLite/Raw/Baseline نسخه پشتیبان و روش بازگشت لازم است.
