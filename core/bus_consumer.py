@@ -37,8 +37,8 @@ def _normalize_point_row(row: dict[str, Any]) -> dict[str, Any]:
         grid_status if grid_status in {"on_grid", "off_grid", "unknown"}
         else "unknown"
     )
-    data.setdefault("query_identity", data.get("query_identity") or data.get("source") or "")
-    data.setdefault("query_hash", data.get("query_hash") or "")
+    data["query_identity"] = str(data.get("query_identity") or data.get("source") or "")
+    data["query_hash"] = str(data.get("query_hash") or "")
     return data
 
 
