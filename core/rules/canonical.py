@@ -1,0 +1,321 @@
+"""Canonical three-rule evaluation (PHASE C1).
+
+Rule IDs (only):
+  live.value_threshold
+  live.change_pct_from_previous
+  baseline.median_deviation
+
+Statuses: MATCH | NO_MATCH | SKIPPED | ERROR
+Legacy detectors remain until C1.4.3; this module is the new contract path.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+RULE_VALUE_THRESHOLD = "live.value_threshold"
+RULE_CHANGE_PCT = "live.change_pct_from_previous"
+RULE_BASELINE_MEDIAN = "baseline.median_deviation"
+
+CANONICAL_RULE_IDS = (RULE_VALUE_THRESHOLD, RULE_CHANGE_PCT, RULE_BASELINE_MEDIAN)
+
+STATUS_MATCH = "MATCH"
+STATUS_NO_MATCH = "NO_MATCH"
+STATUS_SKIPPED = "SKIPPED"
+STATUS_ERROR = "ERROR"
+
+ZERO_EPSILON = 1e-12
+INTERVAL_SECONDS_DEFAULT = 120
+
+
+@dataclass
+class RuleResult:
+    rule_id: str
+    status: str
+    reason: str = ""
+    detail: dict[str, Any] = field(default_factory=dict)
+    rule_version: int = 1
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "rule_id": self.rule_id,
+            "status": self.status,
+            "reason": self.reason,
+            "detail": dict(self.detail),
+            "rule_version": int(self.rule_version),
+        }
+
+
+def _finite(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number):
+        return None
+    return number
+
+
+def evaluate_value_threshold(
+    value: float,
+    params: dict[str, Any],
+    *,
+    rule_version: int = 1,
+) -> RuleResult:
+    """LIVE rule: compare value against explicit thresholds (no guessed globals)."""
+    rid = RULE_VALUE_THRESHOLD
+    if not params.get("enabled", False):
+        return RuleResult(rid, STATUS_SKIPPED, "rule_disabled", rule_version=rule_version)
+
+    comparator = str(params.get("comparator") or "").strip().lower()
+    if comparator not in {"gt", "gte", "lt", "lte", "between"}:
+        return RuleResult(rid, STATUS_SKIPPED, "no_explicit_threshold", {"comparator": comparator}, rule_version)
+
+    observed = _finite(value)
+    if observed is None:
+        return RuleResult(rid, STATUS_SKIPPED, "invalid_value", rule_version=rule_version)
+
+    if comparator == "between":
+        low = _finite(params.get("low"))
+        high = _finite(params.get("high"))
+        if low is None or high is None:
+            return RuleResult(rid, STATUS_SKIPPED, "no_explicit_threshold", rule_version=rule_version)
+        # inclusive bounds
+        matched = low <= observed <= high
+        # between MATCH means inside band is "match" for threshold rule?
+        # Spec: comparators gt,gte,lt,lte,between — MATCH when condition holds.
+        return RuleResult(
+            rid,
+            STATUS_MATCH if matched else STATUS_NO_MATCH,
+            "in_band" if matched else "out_of_band",
+            {"value": observed, "low": low, "high": high, "comparator": "between"},
+            rule_version=rule_version,
+        )
+
+    threshold = _finite(params.get("threshold"))
+    if threshold is None:
+        return RuleResult(rid, STATUS_SKIPPED, "no_explicit_threshold", rule_version=rule_version)
+
+    ops = {
+        "gt": observed > threshold,
+        "gte": observed >= threshold,
+        "lt": observed < threshold,
+        "lte": observed <= threshold,
+    }
+    matched = bool(ops[comparator])
+    return RuleResult(
+        rid,
+        STATUS_MATCH if matched else STATUS_NO_MATCH,
+        "threshold_matched" if matched else "threshold_not_matched",
+        {"value": observed, "threshold": threshold, "comparator": comparator},
+        rule_version=rule_version,
+    )
+
+
+def evaluate_change_pct(
+    current: float,
+    previous: float | None,
+    params: dict[str, Any],
+    *,
+    current_ts_ms: int | None = None,
+    previous_ts_ms: int | None = None,
+    latest_accepted_ts_ms: int | None = None,
+    interval_seconds: int = INTERVAL_SECONDS_DEFAULT,
+    rule_version: int = 1,
+) -> RuleResult:
+    """LIVE rule: percent change vs last accepted previous point of same series."""
+    rid = RULE_CHANGE_PCT
+    if not params.get("enabled", True):
+        return RuleResult(rid, STATUS_SKIPPED, "rule_disabled", rule_version=rule_version)
+
+    if latest_accepted_ts_ms is not None and current_ts_ms is not None:
+        if int(current_ts_ms) <= int(latest_accepted_ts_ms):
+            return RuleResult(
+                rid,
+                STATUS_SKIPPED,
+                "out_of_order",
+                {
+                    "source_timestamp_ms": int(current_ts_ms),
+                    "latest_accepted_timestamp_ms": int(latest_accepted_ts_ms),
+                },
+                rule_version=rule_version,
+            )
+
+    cur = _finite(current)
+    if cur is None:
+        return RuleResult(rid, STATUS_SKIPPED, "invalid_value", rule_version=rule_version)
+
+    if previous is None or _finite(previous) is None:
+        return RuleResult(rid, STATUS_SKIPPED, "previous_missing", rule_version=rule_version)
+
+    prev = float(previous)
+    # gap check
+    max_gap_slots = params.get("max_comparison_gap_slots")
+    if max_gap_slots is not None and previous_ts_ms is not None and current_ts_ms is not None:
+        try:
+            max_gap = int(max_gap_slots) * int(interval_seconds) * 1000
+        except (TypeError, ValueError):
+            max_gap = None
+        if max_gap is not None and (int(current_ts_ms) - int(previous_ts_ms)) > max_gap:
+            return RuleResult(
+                rid,
+                STATUS_SKIPPED,
+                "previous_too_old",
+                {
+                    "gap_ms": int(current_ts_ms) - int(previous_ts_ms),
+                    "max_gap_ms": max_gap,
+                },
+                rule_version=rule_version,
+            )
+
+    eps = float(params.get("zero_epsilon") if params.get("zero_epsilon") is not None else ZERO_EPSILON)
+    alert_zero = bool(params.get("alert_zero_transition", False))
+    high = _finite(params.get("high_pct"))
+    low = _finite(params.get("low_pct"))
+    if high is None and low is None:
+        return RuleResult(rid, STATUS_SKIPPED, "no_thresholds", rule_version=rule_version)
+
+    prev_abs = abs(prev)
+    cur_abs = abs(cur)
+    if prev_abs <= eps:
+        if cur_abs <= eps:
+            return RuleResult(rid, STATUS_NO_MATCH, "both_near_zero", {"epsilon": eps}, rule_version=rule_version)
+        if alert_zero:
+            return RuleResult(
+                rid,
+                STATUS_MATCH,
+                "zero_transition",
+                {"previous": prev, "current": cur, "epsilon": eps},
+                rule_version=rule_version,
+            )
+        return RuleResult(rid, STATUS_NO_MATCH, "previous_near_zero", {"epsilon": eps}, rule_version=rule_version)
+
+    change_pct = ((cur - prev) / prev_abs) * 100.0
+    matched = False
+    if high is not None and change_pct >= high:
+        matched = True
+    if low is not None and change_pct <= low:
+        matched = True
+    return RuleResult(
+        rid,
+        STATUS_MATCH if matched else STATUS_NO_MATCH,
+        "change_pct_matched" if matched else "change_pct_within_band",
+        {
+            "change_pct": change_pct,
+            "previous": prev,
+            "current": cur,
+            "high_pct": high,
+            "low_pct": low,
+        },
+        rule_version=rule_version,
+    )
+
+
+def evaluate_baseline_median(
+    value: float,
+    baseline_row: dict[str, Any] | None,
+    params: dict[str, Any],
+    *,
+    rule_version: int = 1,
+) -> RuleResult:
+    """BASELINE rule: deviation from active READY slot median (inclusive bounds)."""
+    rid = RULE_BASELINE_MEDIAN
+    if not params.get("enabled", True):
+        return RuleResult(rid, STATUS_SKIPPED, "rule_disabled", rule_version=rule_version)
+
+    if not baseline_row:
+        return RuleResult(rid, STATUS_SKIPPED, "baseline_unavailable", rule_version=rule_version)
+
+    status = str(baseline_row.get("status") or "").upper()
+    if status and status != "READY":
+        return RuleResult(
+            rid,
+            STATUS_SKIPPED,
+            "slot_not_ready",
+            {"status": status},
+            rule_version=rule_version,
+        )
+
+    median = _finite(baseline_row.get("median"))
+    if median is None:
+        return RuleResult(rid, STATUS_SKIPPED, "median_non_numeric", rule_version=rule_version)
+    if median == 0.0:
+        return RuleResult(rid, STATUS_SKIPPED, "median_zero", {"median": median}, rule_version=rule_version)
+
+    observed = _finite(value)
+    if observed is None:
+        return RuleResult(rid, STATUS_SKIPPED, "invalid_value", rule_version=rule_version)
+
+    high = _finite(params.get("high_pct"))
+    low = _finite(params.get("low_pct"))
+    if high is None and low is None:
+        return RuleResult(rid, STATUS_SKIPPED, "no_thresholds", rule_version=rule_version)
+
+    deviation_pct = (observed - median) / abs(median) * 100.0
+    matched = False
+    if high is not None and deviation_pct >= high:
+        matched = True
+    if low is not None and deviation_pct <= low:
+        matched = True
+    return RuleResult(
+        rid,
+        STATUS_MATCH if matched else STATUS_NO_MATCH,
+        "baseline_deviation_matched" if matched else "baseline_within_band",
+        {
+            "deviation_pct": deviation_pct,
+            "median": median,
+            "value": observed,
+            "high_pct": high,
+            "low_pct": low,
+        },
+        rule_version=rule_version,
+    )
+
+
+def evaluate_all_canonical(
+    *,
+    series_id: str,
+    value: float,
+    rules_by_id: dict[str, dict[str, Any]],
+    baseline_row: dict[str, Any] | None = None,
+    previous_value: float | None = None,
+    previous_ts_ms: int | None = None,
+    current_ts_ms: int | None = None,
+    latest_accepted_ts_ms: int | None = None,
+    interval_seconds: int = INTERVAL_SECONDS_DEFAULT,
+) -> list[RuleResult]:
+    """Run the three canonical rules with per-series resolved parameters."""
+    results: list[RuleResult] = []
+    vt = rules_by_id.get(RULE_VALUE_THRESHOLD) or {}
+    results.append(
+        evaluate_value_threshold(
+            value,
+            vt.get("parameters") or vt,
+            rule_version=int(vt.get("rule_version") or 1),
+        )
+    )
+    cp = rules_by_id.get(RULE_CHANGE_PCT) or {}
+    results.append(
+        evaluate_change_pct(
+            value,
+            previous_value,
+            cp.get("parameters") or cp,
+            current_ts_ms=current_ts_ms,
+            previous_ts_ms=previous_ts_ms,
+            latest_accepted_ts_ms=latest_accepted_ts_ms,
+            interval_seconds=interval_seconds,
+            rule_version=int(cp.get("rule_version") or 1),
+        )
+    )
+    bm = rules_by_id.get(RULE_BASELINE_MEDIAN) or {}
+    results.append(
+        evaluate_baseline_median(
+            value,
+            baseline_row,
+            bm.get("parameters") or bm,
+            rule_version=int(bm.get("rule_version") or 1),
+        )
+    )
+    return results

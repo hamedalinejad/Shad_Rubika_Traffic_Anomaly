@@ -11,6 +11,8 @@ from core.detectors.base import run_detectors
 from core.detectors.registry import get_registry
 from core.features import GridTimestampError, features_from_timestamp_ms
 from core.policy import evaluate_policy
+from core.rules.canonical import evaluate_all_canonical
+from core.rules.config_rules import resolve_rules_for_series
 from core.stores import AlertStore, DetectionStore
 
 
@@ -284,6 +286,43 @@ def process_point(
         state.clear()
         state.update(state_after)
         return {"label": "BASELINE_INSUFFICIENT", "severity": "none", "alert": None, "bl_state": state, **feat}
+
+    # PHASE C canonical rules (parallel to legacy detectors until C1.4.3)
+    canonical_results = []
+    try:
+        rules_list = (core_cfg or {}).get("_canonical_rules") or []
+        rules_for_series = resolve_rules_for_series(rules_list, series_id) if rules_list else {}
+        prev_val = state.get("last_value")
+        prev_ts = state.get("last_timestamp_ms")
+        latest_acc = state.get("latest_accepted_timestamp_ms", prev_ts)
+        interval_s = int(((core_cfg or {}).get("time") or {}).get("slot_minutes") or 2) * 60
+        canonical_results = [
+            r.to_dict()
+            for r in evaluate_all_canonical(
+                series_id=series_id,
+                value=value,
+                rules_by_id=rules_for_series,
+                baseline_row=ref if isinstance(ref, dict) else None,
+                previous_value=float(prev_val) if prev_val is not None else None,
+                previous_ts_ms=int(prev_ts) if prev_ts is not None else None,
+                current_ts_ms=int(ts),
+                latest_accepted_ts_ms=int(latest_acc) if latest_acc is not None else None,
+                interval_seconds=interval_s,
+            )
+        ]
+        # Advance previous state only for in-order finite samples
+        if math.isfinite(value) and (latest_acc is None or int(ts) > int(latest_acc)):
+            state["last_value"] = float(value)
+            state["last_timestamp_ms"] = int(ts)
+            state["latest_accepted_timestamp_ms"] = int(ts)
+    except Exception as exc:
+        canonical_results = [{
+            "rule_id": "_engine",
+            "status": "ERROR",
+            "reason": f"{type(exc).__name__}: {exc}",
+            "detail": {},
+            "rule_version": 0,
+        }]
 
     hits = run_detectors(value, ref, series_cfg.get("detectors") or {}, get_registry())
     decision = evaluate_policy(hits, series_cfg.get("alert_policy") or {})

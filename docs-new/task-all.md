@@ -429,14 +429,14 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 ### PHASE C — Rule و Evaluation در Core
 
-#### C1.1 — Rule LIVE: value_threshold `TODO`
+#### C1.1 — Rule LIVE: value_threshold `DONE`
 - پیش‌نیاز: A3.3
 - فایل هدف: `core/worker.py` (یا Evaluator موجود)، `config/core.json`
 - اقدام: comparatorهای `gt,gte,lt,lte,between` (between inclusive)؛ بدون threshold صریح per-series → `enabled=false`؛ threshold حدسی/global ساختگی ممنوع.
 - معیار پایان: سری بدون threshold اجرا نمی‌شود.
 - اعتبارسنجی: `python -m py_compile core/*.py`
 
-#### C1.2 — Rule LIVE: change_pct_from_previous `TODO`
+#### C1.2 — Rule LIVE: change_pct_from_previous `DONE`
 - پیش‌نیاز: C1.1
 - فایل هدف: `core/worker.py`, `config/core.json`
 - اقدام:
@@ -448,21 +448,21 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: تمام شاخه‌ها و reasonها مطابق این قراردادند؛ داده خارج ترتیب state را تغییر نمی‌دهد.
 - اعتبارسنجی: `python -m py_compile core/worker.py` و بازبینی مسیر پذیرش ترتیب زمانی.
 
-#### C1.3 — Rule BASELINE: median و مرز inclusive `TODO`
+#### C1.3 — Rule BASELINE: median و مرز inclusive `DONE`
 - پیش‌نیاز: B4.2, C1.2
 - فایل هدف: `core/worker.py`, `core/features.py`
 - اقدام: فقط Baseline فعال و slot READY؛ کلید `(series_id, weekday_index, slot_index)`؛ `deviation_pct=(actual-median)/abs(median)*100`؛ `>= high_pct` و `<= low_pct`؛ median صفر/غیرعددی/slot غیر READY → SKIPPED؛ آستانه‌های `l1_pct` per-series حفظ.
 - معیار پایان: مرز inclusive و SKIPPED با reason.
 - اعتبارسنجی: `python -m py_compile core/*.py`
 
-#### C1.4.4.1 — شناسه و schema Ruleها `TODO`
+#### C1.4.4.1 — شناسه و schema Ruleها `DONE`
 - پیش‌نیاز: C1.3
 - فایل هدف: `core/config.py`, `config/core.json`
 - اقدام: فقط سه شناسه: `live.value_threshold`, `live.change_pct_from_previous`, `baseline.median_deviation`؛ schema: `rule_id,name,family,type,enabled,series_ids,parameters,rule_version`.
 - معیار پایان: Registry جدید فقط همین سه Rule canonical را تعریف می‌کند؛ detectorهای legacy تا تکمیل C1.4.3 فقط طبق مسیر قدیمی باقی می‌مانند و پس از آن از Runtime خارج می‌شوند.
 - اعتبارسنجی: `python -m py_compile core/config.py`
 
-#### C1.4.4.2 — merge پارامتر عمومی و per-series `TODO`
+#### C1.4.4.2 — merge پارامتر عمومی و per-series `DONE`
 - پیش‌نیاز: C1.4.4.1, A4.6.1
 - فایل هدف: `core/config.py`
 - اقدام: `parameters.default` + `parameters.by_series[series_id]` با merge فیلدبه‌فیلد؛ سری ناشناخته، wildcard و مقدار نامعتبر رد شود؛ `series_ids` فقط از Registry فعال.

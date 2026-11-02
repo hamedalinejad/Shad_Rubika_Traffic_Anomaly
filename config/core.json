@@ -8,9 +8,9 @@
     "root": "data/baseline",
     "path": "data/baseline/baseline_current.parquet",
     "csv_fallback": "data/baseline/baseline_current.csv",
-    "auto_discover": true,
+    "auto_discover": false,
     "runtime_status_path": "data/reports/core/baseline_runtime_status.json",
-    "note": "Baseline folders are declared per series in config/collector.json -> series[].baseline_folder."
+    "note": "Core loads only active.json pointers per series from collector.json baseline_folder. auto_discover is disabled (PHASE B)."
   },
   "stores": {
     "detections_sqlite": "data/core/detections.sqlite",
@@ -1728,5 +1728,61 @@
     "feedback_keep_days": 0,
     "shadow_keep_days": 30,
     "detections_keep_days": 0
+  },
+  "rules": {
+    "rules": [
+      {
+        "rule_id": "live.value_threshold",
+        "name": "Live value threshold",
+        "family": "live",
+        "type": "value_threshold",
+        "enabled": false,
+        "series_ids": [],
+        "rule_version": 1,
+        "parameters": {
+          "default": {
+            "enabled": false
+          },
+          "by_series": {}
+        }
+      },
+      {
+        "rule_id": "live.change_pct_from_previous",
+        "name": "Live change percent from previous",
+        "family": "live",
+        "type": "change_pct_from_previous",
+        "enabled": true,
+        "series_ids": [],
+        "rule_version": 1,
+        "parameters": {
+          "default": {
+            "enabled": true,
+            "high_pct": 20.0,
+            "low_pct": -30.0,
+            "zero_epsilon": 1e-12,
+            "alert_zero_transition": false,
+            "max_comparison_gap_slots": 3
+          },
+          "by_series": {}
+        }
+      },
+      {
+        "rule_id": "baseline.median_deviation",
+        "name": "Baseline median deviation",
+        "family": "baseline",
+        "type": "median_deviation",
+        "enabled": true,
+        "series_ids": [],
+        "rule_version": 1,
+        "parameters": {
+          "default": {
+            "enabled": true,
+            "high_pct": 15.0,
+            "low_pct": -20.0
+          },
+          "by_series": {}
+        }
+      }
+    ]
   }
 }

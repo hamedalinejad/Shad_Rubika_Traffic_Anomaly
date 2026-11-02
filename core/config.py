@@ -10,6 +10,13 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
+from core.rules.config_rules import (
+    RuleConfigError,
+    default_rules_section,
+    migrate_l1_thresholds_into_rules,
+    validate_rules_section,
+)
+
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT / "config" / "core.json"
 COLLECTOR_CONFIG_PATH = ROOT / "config" / "collector.json"
@@ -88,12 +95,52 @@ def load_core_config_snapshot(path: Path | None = None) -> tuple[dict[str, Any],
     _normalize_legacy_multi_window_directions(cfg)
     try:
         validate_core_config(cfg)
+        cfg = normalize_canonical_rules(cfg)
     except ConfigurationError:
         raise
     except Exception as exc:
         raise ConfigurationError(f"Invalid core config: {exc}") from exc
     return cfg, hashlib.sha256(raw).hexdigest(), mtime_ns
 
+
+
+def normalize_canonical_rules(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Attach validated canonical rules list under cfg['_canonical_rules'] (C1.4.4)."""
+    active_series: set[str] = set()
+    try:
+        from core.config import load_collector_config_required
+        coll = load_collector_config_required()
+        for item in coll.get("series") or []:
+            if isinstance(item, dict) and item.get("enabled", True) and item.get("series_id"):
+                active_series.add(str(item["series_id"]))
+    except Exception:
+        for sid, scfg in (cfg.get("series") or {}).items():
+            if isinstance(scfg, dict) and scfg.get("enabled", True):
+                active_series.add(str(sid))
+
+    section = cfg.get("rules")
+    if section is None:
+        rules = default_rules_section()["rules"]
+    elif isinstance(section, dict) and "rules" in section:
+        rules = section.get("rules")
+    elif isinstance(section, list):
+        rules = section
+    else:
+        raise ConfigurationError("core.json rules must be a list or {rules: [...]}")
+
+    try:
+        normalized = validate_rules_section(rules, active_series_ids=active_series or None)
+        normalized = migrate_l1_thresholds_into_rules(
+            normalized,
+            cfg.get("series") or {},
+            cfg.get("defaults") or {},
+        )
+        # re-validate after migration seeds
+        normalized = validate_rules_section(normalized, active_series_ids=active_series or None)
+    except RuleConfigError as exc:
+        raise ConfigurationError(str(exc)) from exc
+    cfg["_canonical_rules"] = normalized
+    return cfg
 
 def load_core_config(path: Path | None = None) -> dict[str, Any]:
     """Load and validate core.json."""

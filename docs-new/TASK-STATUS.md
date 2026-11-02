@@ -1,50 +1,29 @@
-# وضعیت کامل task-all
+# وضعیت task-all
 
-**به‌روزرسانی:** 2026-11-02
+**DONE:** 39 | **TODO:** 63
 
-**جمع:** 102 | **DONE:** 34 | **TODO:** 68
+## PHASE A+B: DONE (+ QC)
 
-## PHASE B: کامل شد
+## PHASE C پیشرفت
+DONE: C1.1, C1.2, C1.3, C1.4.4.1, C1.4.4.2
 
-## DONE (نمونه)
+## پنج/چند تسک بعدی قابل اجرا
+- `C1.4.4.3` — versioning و پیش‌فرض امن
+- `C1.4.1` — ممیزی وابستگی detectorهای قدیمی
+- `C2.1` — چهار وضعیت نتیجه
+- `C2.2.1` — schema حداقلی Evaluation
+- `C2.2.2` — کلید منطقی و idempotency
+- `C2.3` — قواعد SKIPPED و دامنه اجرا
+- `C3.1.1` — Evaluation Store مقصد
+- `C3.1.2` — ذخیره اتمیک نتایج یک Point
+- `C3.1.3` — ترتیب ACK، retry و quarantine
+- `C3.3.1` — نگاشت point_change به Rule LIVE
+- `C3.3.2` — انتقال missing_data به System Status با حفظ lag فعلی
+- `C3.3.3` — حذف callerهای ops_monitor و flatline
 
-| ID | عنوان |
-|----|--------|
-| A1.1 | ثبت schema و مسیر واقعی Bus |
-| A1.2 | مقایسه مسیر DB در Collector و Core |
-| A1.3 | inventory فقط‌خواندنی Queue و Baseline |
-| A2.1 | بازبینی phase=60 و نبود snap در Collector |
-| A2.2 | جداسازی Poll از فاز نمونه |
-| A2.3 | ثبت collected_at_utc و source_lag_seconds |
-| A2.4 | تفکیک وضعیت‌های freshness |
-| A3.1 | اعتبارسنجی Grid در Core قبل از slot |
-| A3.2 | حذف اصلاح timestamp در آماده‌سازی تاریخی |
-| A3.3 | یک helper مشترک weekday/slot |
-| A4.1 | یک مسیر Bus برای Collector و Core |
-| A4.2.1 | Registry واحد در collector.json |
-| A4.6.1 | اعتبارسنجی Registry در startup |
-| A4.2.2 | حذف catalog موازی از Core و History |
-| A4.6.2 | حذف وابستگی به تعداد و نام سری |
-| A4.6.3 | ایزوله‌سازی داده هر سری |
-| A4.5.1 | mapping schema فعلی به RawPoint |
-| A4.5.2 | مهاجرت بدون اتلاف مقدار خام |
-| A4.3 | هویت نقطه و سیاست conflict |
-| B1.1 | حفظ تاریخچه خام immutable |
-| B1.2.1 | جداسازی خروجی مشتق‌شده از خام |
-| B1.2.2 | duplicate و conflict |
-| B1.2.3 | سیاست gap و interpolation |
-| B2.1 | pipeline مشترک Manual و Automatic |
-| B2.2 | حذف adaptive min_samples |
-| B2.3 | آمار فقط فیلدهای مصرف‌شده |
-| B3.1.1 | فیلدهای هویتی Manifest |
-| B3.1.2 | فیلدهای کیفیت و Artifact Manifest |
-| B3.2.1 | ساخت نسخه در مسیر مستقل و موقت |
-| B3.2.2 | اعتبارسنجی Artifact و Manifest قبل از انتشار |
-| B3.2.3 | فعال‌سازی اتمیک و rollback |
-| B4.1 | Core فقط از BaselineStore فعال |
-| B4.3 | تازه‌سازی نسخه فعال در Core |
-| B4.2 | حذف CSV/legacy از مسیر تصمیم |
-
-## TODO باقی‌مانده: 68 (PHASE C/D/E/F)
-
-### هیچ تسک B باز نیست.
+### وابستگی پیشنهادی
+1. C1.4.4.3 versioning امن
+2. C1.4.1 ممیزی detectorهای قدیمی (read-only)
+3. C2.1 چهار وضعیت نتیجه (تا حدی در canonical پیاده شده)
+4. C2.2.1 schema Evaluation
+5. C2.2.2 کلید منطقی idempotency
