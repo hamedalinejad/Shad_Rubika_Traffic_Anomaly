@@ -106,7 +106,7 @@ def _print_stats_line(stats: dict, *, prefix: str = "") -> str:
         f"{prefix}"
         f"fetched={stats.get('fetched', 0)} "
         f"proc={stats.get('processed', 0)} "
-        f"ops={stats.get('ops_actions', 0)} "
+        f"matches={stats.get('rule_matches', 0)} "
         f"pend={bus.get('pending', 0)} "
         f"open={stats.get('open_alerts', 0)} "
         f"crit={stats.get('open_critical', 0)} "
