@@ -6,11 +6,11 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from core.baseline_store import MIN_BASELINE_READY_SAMPLES, BaselineStore, decision_fields
+from core.baseline_store import BaselineStore, decision_fields
 from core.features import GridTimestampError, features_from_timestamp_ms
 from core.rules.canonical import CANONICAL_RULE_IDS, evaluate_all_canonical
 from core.rules.config_rules import resolve_rules_for_series
-from core.stores import AlertStore, DetectionStore, EvaluationStore
+from core.stores import EvaluationStore
 
 
 class BaselinePersistenceError(RuntimeError):
@@ -21,19 +21,10 @@ class BaselineDecisionError(RuntimeError):
     """A required baseline decision gate failed; do not acknowledge the point."""
 
 
-def _save_detection(detections: DetectionStore | None, record: dict[str, Any]) -> None:
-    """Legacy DetectionStore writes are retired — EvaluationStore is the source of truth."""
-    return
-
-
 def process_point(
     point: dict[str, Any],
-    series_cfg: dict[str, Any],
     baseline: BaselineStore,
-    detections: DetectionStore | None,
-    alerts: AlertStore,
     bl_state: dict[str, Any] | None = None,
-    multi_window: Any | None = None,
     core_cfg: dict[str, Any] | None = None,
     evaluations: EvaluationStore | None = None,
     config_revision: str | None = None,
@@ -59,35 +50,6 @@ def process_point(
                 "weekday_index": None,
                 "slot_index": None,
             }
-        state_after = dict(state)
-        state_after["anom_streak"] = 0
-        state_after["direction"] = None
-        state_after["ok_streak"] = 0
-        detail = {
-            "skip_reason": "off_grid_timestamp",
-            "grid_reason": str(exc),
-            "grid_status": "invalid",
-            "baseline_state_after": state_after,
-        }
-        export_window = getattr(multi_window, "export_series_state", None)
-        detail["multi_window_state_after"] = (
-            export_window(series_id) if callable(export_window) else None
-        )
-        _save_detection(detections, {
-            "bus_id": point.get("id"),
-            "series_id": series_id,
-            "timestamp_ms": ts,
-            "value": value,
-            "weekday_index": None,
-            "slot_index": None,
-            "label": "SKIPPED",
-            "severity": "none",
-            "agree": 0,
-            "baseline_status": "INVALID_GRID",
-            "detail": detail,
-        })
-        state.clear()
-        state.update(state_after)
         return {
             "label": "SKIPPED",
             "severity": "none",
@@ -110,9 +72,7 @@ def process_point(
             **feat,
         }
 
-    # The durable state cursor is the primary replay guard. Detection rows
-    # also carry a completion marker because a process can crash after the
-    # DetectionStore commit but before its state checkpoint is saved.
+    # The durable per-series state cursor rejects already-committed or older points.
     try:
         last_completed_ts = int(state.get("last_timestamp_ms") or 0)
     except (TypeError, ValueError, OverflowError):
@@ -126,56 +86,6 @@ def process_point(
             "skip_reason": "already_completed_timestamp",
             **feat,
         }
-
-    latest_timestamp = getattr(detections, "latest_timestamp", None)
-    if callable(latest_timestamp):
-        latest = latest_timestamp(series_id)
-        if latest is not None and ts < int(latest):
-            return {
-                "label": "STALE_SAMPLE",
-                "severity": "none",
-                "agree": 0,
-                "alert": None,
-                "skip_reason": "out_of_order_timestamp",
-                **feat,
-            }
-        if latest is not None and ts == int(latest):
-            completed_getter = getattr(detections, "completed_record", None)
-            completed_record = (
-                completed_getter(series_id, ts) if callable(completed_getter) else None
-            )
-            is_completed = getattr(detections, "is_completed_timestamp", None)
-            completed = completed_record is not None or (
-                callable(is_completed) and is_completed(series_id, ts)
-            )
-            if completed:
-                # Recover the exact Baseline state associated with the committed
-                # point when the process crashed after Detection persistence but
-                # before the Worker checkpoint reached SQLite.
-                stored_detail = completed_record.get("detail") if isinstance(completed_record, dict) else {}
-                state_snapshot = (
-                    stored_detail.get("baseline_state_after")
-                    if isinstance(stored_detail, dict) else None
-                )
-                if isinstance(state_snapshot, dict):
-                    state.clear()
-                    state.update(state_snapshot)
-                window_snapshot = (
-                    stored_detail.get("multi_window_state_after")
-                    if isinstance(stored_detail, dict) else None
-                )
-                restore_window = getattr(multi_window, "restore_series_state", None)
-                if isinstance(window_snapshot, dict) and callable(restore_window):
-                    restore_window(series_id, window_snapshot)
-                return {
-                    "label": "STALE_SAMPLE",
-                    "severity": "none",
-                    "agree": 0,
-                    "alert": None,
-                    "skip_reason": "completed_detection_record",
-                    "bl_state": state,
-                    **feat,
-                }
 
     # Baseline is optional for LIVE evaluation. A missing, insufficient, or
     # temporarily unreadable Baseline must only skip the BASELINE rule family.
@@ -284,30 +194,6 @@ def process_point(
         label = "NO_MATCH"
     severity = "none"  # The product has no Alert severity lifecycle.
 
-    # Persist a lightweight detection row for audit (not alert open/close).
-    detection_record = {
-        "bus_id": point.get("id"),
-        "series_id": series_id,
-        "timestamp_ms": ts,
-        "value": value if math.isfinite(value) else 0.0,
-        "weekday_index": feat.get("weekday_index"),
-        "slot_index": feat.get("slot_index"),
-        "label": label,
-        "severity": severity,
-        "agree": len(match_rules),
-        "baseline_status": (ref or {}).get("status") if isinstance(ref, dict) else None,
-        "detail": {
-            "rule": "canonical",
-            "canonical_rules": canonical_results,
-            "median": (ref or {}).get("median") if isinstance(ref, dict) else None,
-            "baseline_count": (ref or {}).get("count") if isinstance(ref, dict) else None,
-            "features": feat,
-        },
-    }
-    # DetectionStore dual-write removed (PURPOSE: Evaluation is the only SoT).
-    _save_detection(detections, detection_record)
-
-    # C3.2: do not open/close AlertStore rows from this path.
     return {
         "label": label,
         "severity": severity,
