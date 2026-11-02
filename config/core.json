@@ -2,8 +2,6 @@
   "version": "3.0",
   "description": "Core primary path monitors every enabled Collector series independent of baseline; baseline detectors remain optional for explicitly configured series.",
   "bus": {
-    "sqlite_path": "data/bus/points.sqlite",
-    "table": "points",
     "batch_size": 50
   },
   "baseline": {
