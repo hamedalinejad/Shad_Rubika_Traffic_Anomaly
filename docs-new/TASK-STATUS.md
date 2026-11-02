@@ -1,10 +1,10 @@
-DONE=72 TODO=30
+DONE=82 TODO=20
 Next:
-- D5.2.2 ساده‌سازی Navigation
-- D5.2.3 کاهش صفحه Rule به سه Rule نهایی
-- D5.2.4 حذف fallback و endpointهای قدیمی از client
-- D6.1 قطع mount endpointهای قدیمی
-- D6.2 حذف handlerهای بلااستفاده
-- E1.1 اصلاح launcher Core
-- E1.2 تثبیت launcherهای canonical
-- E1.3 جداسازی TT Monitor بیرونی (D-2)
+- E2.1.3 inventory تست‌های موجود و CI (read-only)
+- E2.2 قطع import، route، منو و launcher خارج Scope
+- E2.3.1 حذف موتورهای Core
+- E2.3.2 حذف feedback/replay/notify و ops_monitor
+- E2.3.3 حذف Detection قدیمی `src/`
+- E2.3.4 حذف کلیدهای خارج Scope از config
+- E2.3.5 حذف legacy Dashboard و دارایی‌های template
+- E2.3.6 حذف launcherهای غیرcanonical و TT Monitor

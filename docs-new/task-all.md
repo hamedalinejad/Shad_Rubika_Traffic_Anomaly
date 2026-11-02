@@ -713,35 +713,35 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: یک صفحه عمومی همه سری‌های enabled را با داده همان `series_id` نمایش می‌دهد؛ نام/تعداد سری در کد hardcode نیست.
 - اعتبارسنجی: `npx tsc -b --noEmit` و بازبینی مسیرهای انتخاب سری.
 
-#### D5.2.2 — ساده‌سازی Navigation `TODO`
+#### D5.2.2 — ساده‌سازی Navigation `DONE`
 - پیش‌نیاز: D5.2.1
 - فایل هدف: `web-dashboard/src/App.tsx`
 - اقدام: منو فقط: سری‌ها، Baseline، Rule، Evaluation، System Status؛ routeهای تکراری/legacy حذف (نه صرفاً پنهان).
 - معیار پایان: پنج مقصد.
 - اعتبارسنجی: `npx tsc -b --noEmit`
 
-#### D5.2.3 — کاهش صفحه Rule به سه Rule نهایی `TODO`
+#### D5.2.3 — کاهش صفحه Rule به سه Rule نهایی `DONE`
 - پیش‌نیاز: D3.1.2
 - فایل هدف: `web-dashboard/src/CoreConfigPage.tsx`
 - اقدام: UI فقط Ruleهای بخش C1.4.4 را برای scopeهای صریح نمایش دهد؛ بخش‌های detection/feedback/profile/consensus و تنظیمات خارج Scope حذف شوند. هیچ نام سری hardcode نشود.
 - معیار پایان: فقط سه Rule نهایی و پارامترهای مؤثر/سری‌محور نمایش داده می‌شوند.
 - اعتبارسنجی: `git grep -inE "feedback|consensus|profile|drift|shadow|replay" web-dashboard/src`.
 
-#### D5.2.4 — حذف fallback و endpointهای قدیمی از client `TODO`
+#### D5.2.4 — حذف fallback و endpointهای قدیمی از client `DONE`
 - پیش‌نیاز: D5.2.2, D5.2.3
 - فایل هدف: `web-dashboard/src/api/client.ts`, `web-dashboard/src/App.tsx`, `web-dashboard/src/components/SimpleLineChart.tsx` (فقط اگر مصرف ندارد)
 - اقدام: client دیگر detections/alerts/alert-history/feedback/shad-rubika/maintenance را صدا نزند؛ fallback LIKE یا سری دیگر حذف.
 - معیار پایان: grep آن endpointها در `src/` صفر.
 - اعتبارسنجی: `git grep -nE "detections|alert-history|feedback|shad-rubika|maintenance" -- web-dashboard/src`
 
-#### D6.1 — قطع mount endpointهای قدیمی `TODO`
+#### D6.1 — قطع mount endpointهای قدیمی `DONE`
 - پیش‌نیاز: D5.2.4
 - فایل هدف: `web-dashboard/server.py`, `web-dashboard/dashboard_api/core.py`
 - اقدام: `/api/core/detections`, `/alerts`, `/alert-history`, `/api/shad-rubika/dashboard`, feedback، notify، maintenance و engineهای قدیمی از mount خارج شوند (پس از اثبات نبود caller در UI و ابزار عملیاتی).
 - معیار پایان: نقشه D0.1 هیچ route legacy فعالی ندارد.
 - اعتبارسنجی: `python -m py_compile web-dashboard/server.py`; `curl` به route قدیمی = 404.
 
-#### D6.2 — حذف handlerهای بلااستفاده `TODO`
+#### D6.2 — حذف handlerهای بلااستفاده `DONE`
 - پیش‌نیاز: D6.1
 - فایل هدف: `web-dashboard/dashboard_api/shad_rubika.py`, `historical.py`, `monitor.py`, بخش‌های legacy در `core_services.py`
 - اقدام: handler/ماژولی که هیچ import/caller ندارد حذف شود (دریافت تاریخچه لازم Baseline حفظ). این حذف همان‌جا انجام می‌شود، نه در E2.
@@ -752,35 +752,35 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 ### PHASE E — Launcher و پاک‌سازی
 
-#### E1.1 — اصلاح launcher Core `TODO`
+#### E1.1 — اصلاح launcher Core `DONE`
 - پیش‌نیاز: C1.4.3
 - فایل هدف: `scripts/run_core.bat`
 - اقدام: `main.py` → `run_core.py loop`. (بدون آرگومان، `run_core.py` فقط status است.)
 - معیار پایان: فایل `run_core.py loop` را صدا می‌زند.
 - اعتبارسنجی: `git grep -n "main.py" -- scripts *.bat *.cmd *.ps1`
 
-#### E1.2 — تثبیت launcherهای canonical `TODO`
+#### E1.2 — تثبیت launcherهای canonical `DONE`
 - پیش‌نیاز: E1.1
 - فایل هدف: `scripts/run_collector_loop.bat`, `scripts/run_core.bat`, `run_dashboard.bat`, `launch_all.bat`
 - اقدام: محتوای سه wrapper canonical طوری اصلاح شود که به‌ترتیب `run_collector.py loop`، `run_core.py loop` و `run_dashboard.py` را با working directory صحیح اجرا کنند. `launch_all.bat` فقط همین سه wrapper را اجرا کند؛ TT Monitor بیرونی در E1.3 جدا می‌شود. این تسک wrapperهای غیرcanonical را هنوز حذف نمی‌کند؛ حذف فیزیکی همه wrapperهای زائد در E2.3.6 انجام می‌شود.
 - معیار پایان: سه wrapper canonical درست اجرا می‌شوند؛ launcher تجمیعی فقط همین سه سرویس را اجرا می‌کند؛ ورودی‌های مستقیم Python و Baseline Creator یعنی `main.py` حفظ‌اند.
 - اعتبارسنجی: بازبینی محتوای چهار launcher و اجرای آن‌ها در کپی ایزوله.
 
-#### E1.3 — جداسازی TT Monitor بیرونی (D-2) `TODO`
+#### E1.3 — جداسازی TT Monitor بیرونی (D-2) `DONE`
 - پیش‌نیاز: E1.2
 - فایل هدف: `launch_all.bat` (متغیر `TT_SCRIPT=e:\SDM_TT_Monitor\...`), `run_tt_monitor.bat`, `run_tt_monitor.ps1`
 - اقدام: ارجاع به پروژه بیرونی از `launch_all.bat` حذف شود؛ حذف دو فایل در E2.3.6.
 - معیار پایان: `git grep -nE "tt_monitor|SDM_TT" -- '*.bat' '*.ps1' '*.py'` خروجی ندارد؛ متن inventory تاریخی در همین سند مجاز است.
 - اعتبارسنجی: همان grep.
 
-#### E2.1.1 — inventory کد، import و CLI `TODO` (read-only)
+#### E2.1.1 — inventory کد، import و CLI `DONE` (read-only)
 - پیش‌نیاز: C1.4.3, D6.2
 - فایل هدف: کل `core/`, `src/`, `collector/`, `history_collector/`
 - اقدام: برای هر ماژول خارج Scope ثبت کن: مسیر، importerها، CLI، reference در config. فهرست اولیه (باید اثبات شود): `core/{feedback,feedback_tune,notify,maintenance,regression,replay,shadow,taxonomy,policy,pipeline,reports,ops_monitor}.py`، `core/detectors/{l2_robust_z,l3_quantile,l4_iqr}.py`، `core/rules/*`، `core/profiles/*`، `core/processors/*`، `src/{detect,baseline_smooth}.py`.
 - معیار پایان: جدول «ماژول ← importer ← قابل‌حذف؟» در `نتیجه`.
 - اعتبارسنجی: `git grep -nE "^(from|import) .*<module>"` برای هر ماژول.
 
-#### E2.1.2 — inventory route، UI، config و فایل‌های بی‌ارجاع `TODO` (read-only)
+#### E2.1.2 — inventory route، UI، config و فایل‌های بی‌ارجاع `DONE` (read-only)
 - پیش‌نیاز: E2.1.1
 - فایل هدف: `web-dashboard/`, `config/`, `Other-Data/`, `docs/`, ریشه
 - اقدام: برای هر مورد مسیر، نوع، اندازه، caller/reference و وضعیت keep/delete ثبت کن. کلیدهای Config خارج Scope از `core.json`, `config/detection.json` و `series.*.detectors` بررسی شوند. سه query candidate `shad_traffic_in_query.json`, `shad_traffic_out_query.json`, `shad_traffic_query_nomacro.json` با تمام `query_file`های Registry و ارجاع‌های کد تطبیق داده شوند؛ صرفاً از روی نام حذف نشوند. دارایی‌های template `hero.png/react.svg/vite.svg`، فایل‌های tracked تولیدی `src/__pycache__/*.pyc` و `logs/app.log` و کل محتوای `Other-Data/` inventory شوند. محتوای فعلی `Other-Data/` شامل یک extractor قدیمی Selenium و چهار JSON dashboard/datasource است، نه raw point history؛ هر تغییر در inventory نهایی باید جداگانه بررسی شود.

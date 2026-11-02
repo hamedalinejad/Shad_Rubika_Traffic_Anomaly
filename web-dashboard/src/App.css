@@ -1849,7 +1849,7 @@ body { font-family: var(--font); font-size: 14px; }
 .core-alert-table td { vertical-align: top; }
 .core-alert-table td > strong { display: block; }
 .core-alert-table td > small { display: block; margin-top: 4px; color: #7c8ba1; font-size: 9px; }
-.core-alert-history { display: flex; flex-direction: column; margin: 0 20px; border: 1px solid #e3eaf3; border-radius: 13px; overflow: hidden; }
+.core-history-panel { display: flex; flex-direction: column; margin: 0 20px; border: 1px solid #e3eaf3; border-radius: 13px; overflow: hidden; }
 .core-history-row { display: grid; grid-template-columns: 104px minmax(0, 1fr) 130px; align-items: center; gap: 13px; padding: 12px 14px; border-bottom: 1px solid #edf1f6; background: #fff; }
 .core-history-row:last-child { border-bottom: 0; }
 .core-history-event { display: inline-flex; justify-content: center; padding: 5px 6px; border-radius: 6px; color: #5b6c84; background: #f1f4f8; font-size: 8px; font-weight: 900; letter-spacing: .05em; }
@@ -1875,7 +1875,7 @@ body { font-family: var(--font); font-size: 14px; }
   .core-policy-values { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
   .core-monitor-source-warning { margin-inline: 13px; }
   .core-monitor-table-wrap { margin-inline: 13px; }
-  .core-alert-history { margin-inline: 13px; }
+  .core-history-panel { margin-inline: 13px; }
   .core-history-row { grid-template-columns: 86px minmax(0,1fr); gap: 8px; padding: 11px; }
   .core-history-row time { grid-column: 2; text-align: left; }
 }
@@ -2416,9 +2416,9 @@ body { font-family: var(--font); font-size: 14px; }
 .signal-tag.is-missing { color: #c2410c; }
 
 
-/* Alert feedback actions */
-.core-feedback-cell { white-space: nowrap; }
-.core-feedback-actions { display: flex; gap: 0.35rem; flex-wrap: wrap; }
+/* Review actions */
+.core-review-cell { white-space: nowrap; }
+.core-review-actions { display: flex; gap: 0.35rem; flex-wrap: wrap; }
 .fb-btn {
   border: 1px solid rgba(15, 23, 42, 0.12);
   background: #f8fafc;
@@ -2434,7 +2434,7 @@ body { font-family: var(--font); font-size: 14px; }
 .fb-btn.fb-tp { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
 .fb-btn.fb-fp { background: #fef2f2; color: #b91c1c; border-color: #fecaca; }
 .fb-btn.fb-ex { background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe; }
-.core-feedback-banner {
+.core-review-banner {
   margin: 0.4rem 0 0.75rem;
   padding: 0.55rem 0.75rem;
   border-radius: 8px;

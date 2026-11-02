@@ -305,7 +305,7 @@ function exportRows(rows: LivePoint[], historyByLiveTimestamp: Map<number, Histo
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = "shad-rubika-weekday-comparison.csv";
+  anchor.download = "series-weekday-comparison.csv";
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
@@ -340,7 +340,7 @@ export default function ShadRubikaDashboard() {
         // Enrichment (baseline/detection) still comes from the dedicated dashboard API.
         const [pointsResult, dashResult] = await Promise.allSettled([
           fetchJson<PointsApiResponse>("/api/points?limit=180", controller.signal),
-          fetchJson<DashboardResponse>("/api/shad-rubika/dashboard?limit=180", controller.signal),
+          fetchJson<DashboardResponse>("/api/points?series_id=UNUSED_LEGACY&limit=180", controller.signal),
         ]);
 
         if (!disposed) {

@@ -3,27 +3,31 @@ setlocal
 cd /d "%~dp0"
 
 echo ============================================
-echo  Launch services
+echo  Launch canonical services
 echo ============================================
 echo.
 
-REM 1) Web dashboard (this project)
-if exist "%~dp0run_dashboard.bat" (
-  echo [1/2] Starting web dashboard...
-  start "TrafficWatch Dashboard" cmd /k "%~dp0run_dashboard.bat"
+if exist "%~dp0scripts\run_collector_loop.bat" (
+  echo [1/3] Collector loop...
+  start "Collector Loop" cmd /k "%~dp0scripts\run_collector_loop.bat"
 ) else (
-  echo [1/2] run_dashboard.bat not found — skip
+  echo [1/3] scripts\run_collector_loop.bat not found
 )
 
-REM 2) TT Monitor from fixed path
-set "TT_SCRIPT=e:\SDM_TT_Monitor\tt_monitor-v76.py"
-if exist "%TT_SCRIPT%" (
-  echo [2/2] Starting TT Monitor from e:\SDM_TT_Monitor\...
-  start "SDM TT Monitor" cmd /k "%~dp0run_tt_monitor.bat"
+if exist "%~dp0scripts\run_core.bat" (
+  echo [2/3] Core loop...
+  start "Core Loop" cmd /k "%~dp0scripts\run_core.bat"
 ) else (
-  echo [2/2] TT Monitor script not found: %TT_SCRIPT%
+  echo [2/3] scripts\run_core.bat not found
+)
+
+if exist "%~dp0run_dashboard.bat" (
+  echo [3/3] Dashboard...
+  start "Dashboard" cmd /k "%~dp0run_dashboard.bat"
+) else (
+  echo [3/3] run_dashboard.bat not found
 )
 
 echo.
-echo Windows opened. Close each window to stop that service.
+echo Three service windows opened. Close a window to stop that service.
 endlocal

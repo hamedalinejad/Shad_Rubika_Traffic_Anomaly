@@ -307,12 +307,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self.send_json(404, {
                 "error": f"Unknown API endpoint: {path}",
                 "available": [
-                    "/api/health", "/api/events", "/api/points", "/api/shad-rubika/dashboard",
-                    "/api/collector/status", "/api/core/detections", "/api/core/alerts",
-                    "/api/core/monitor-status", "/api/core/alert-history", "/api/core/config",
-                    "/api/core/feedback", "/api/core/feedback-stats", "/api/core/tune-feedback",
-                    "/api/core/webhook-test", "/api/core/notify-log", "/api/core/alerts/resolve",
-                    "/api/core/maintenance",
+                    "/api/health", "/api/series", "/api/points", "/api/core/monitor-status", "/api/core/evaluations", "/api/core/baselines", "/api/core/rules-config",
                 ],
             })
             return
@@ -344,8 +339,10 @@ def main() -> None:
     print(f"API     : http://{HOST}:{PORT}/api/health")
     print(f"API     : http://{HOST}:{PORT}/api/shad-rubika/dashboard")
     print(f"API     : http://{HOST}:{PORT}/api/collector/status")
-    print(f"API     : http://{HOST}:{PORT}/api/core/detections")
-    print(f"API     : http://{HOST}:{PORT}/api/core/alerts")
+    print(f"API     : http://{HOST}:{PORT}/api/series")
+    print(f"API     : http://{HOST}:{PORT}/api/core/evaluations")
+    print(f"API     : http://{HOST}:{PORT}/api/core/baselines")
+    print(f"API     : http://{HOST}:{PORT}/api/core/rules-config")
     print("=" * 64)
     print("Press Ctrl+C to stop.")
     try:
