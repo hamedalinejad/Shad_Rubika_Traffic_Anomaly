@@ -1,7 +1,7 @@
 """
 Grid validation for source sample timestamps.
 
-Confirmed production contract (owner, see docs-new/PHASE_0_ARCHITECTURE_CONTRACTS_TO_FREEZE.md C-01):
+Confirmed production contract (see docs-new/PROJECT_RULES.md §4):
   - samples are every 120 seconds;
   - sample labels (Asia/Tehran) are odd minute with second 0: :01:00, :03:00, :05:00, ...;
   - Grafana exposes a sample about 300 seconds after its label, plus a few seconds of fetch delay.

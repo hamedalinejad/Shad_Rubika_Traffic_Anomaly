@@ -1,5 +1,5 @@
 """
-RawPoint contract between Collector and Core (docs-new §3.4 / A4.5.1).
+RawPoint contract between Collector and Core (docs-new/PROJECT_DOCUMENTATION.md §4.1).
 
 Canonical field names (one meaning each):
   series_id
