@@ -80,11 +80,6 @@ class _NoEngine:
         return cls()
 
 
-def apply_ops_actions(*a, **k):
-    return {"opened": 0, "updated": 0, "resolved": 0, "critical": 0, "warning": 0}
-
-
-OpsMonitor = _NoEngine
 HardRulesEngine = _NoEngine
 DriftEngine = _NoEngine
 MultiWindowGate = _NoEngine
@@ -98,7 +93,7 @@ def _empty_ops_counts(*_a, **_k):
 
 from core.pipeline import BaselineDecisionError, BaselinePersistenceError, process_point
 from core.features import grid_timestamp_error
-from core.stores import AlertStore, DetectionStore, EvaluationStore
+from core.stores import AlertStore, EvaluationStore
 
 log = get_logger("core.worker")
 
@@ -184,13 +179,11 @@ class CoreWorker:
             resolve_path(str(stores.get("alerts_sqlite") or "data/core/alerts.sqlite"))
         )
         self.health_tracker = SeriesHealthTracker()
-        self.ops = OpsMonitor(self.cfg)
         self.hard = HardRulesEngine(self.cfg, baseline=self.baseline)
         self.drift = DriftEngine(self.cfg, baseline=self.baseline)
         self.multi_window = MultiWindowGate(self.cfg)
 
         # PHASE C1.4.3 / C3.2 — parallel engines disabled in product path
-        self._enable_ops_monitor = False
         self._enable_hard = False
         self._enable_drift = False
         self._enable_multi_window = False
@@ -198,9 +191,6 @@ class CoreWorker:
 
         def _disabled_actions(*_a, **_k):
             return []
-        if not self._enable_ops_monitor:
-            self.ops.on_point = _disabled_actions  # type: ignore
-            self.ops.evaluate_silence = _disabled_actions  # type: ignore
         if not self._enable_hard:
             if hasattr(self.hard, "evaluate"):
                 self.hard.evaluate = _disabled_actions  # type: ignore
