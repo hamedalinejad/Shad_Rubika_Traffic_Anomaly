@@ -168,8 +168,7 @@ class BusConsumer:
                 if series_id:
                     rows = conn.execute(
                         f"""
-                        SELECT id, series_id, timestamp_ms, value, source,
-                               collected_at_utc, source_lag_seconds, created_at_utc, processed
+                        SELECT *
                         FROM {table}
                         WHERE series_id = ?
                         ORDER BY timestamp_ms DESC, id DESC
@@ -189,9 +188,9 @@ class BusConsumer:
                         (int(per),),
                     ).fetchall()
                 for r in rows:
-                    d = dict(r)
-                    d["_table"] = table
-                    out.append(d)
+                    item = _normalize_point_row(dict(r))
+                    item["_table"] = table
+                    out.append(item)
         out.sort(key=lambda r: (int(r.get("timestamp_ms") or 0), int(r.get("id") or 0)))
         # chronological for replay
         return out[-int(limit):] if len(out) > int(limit) else out
