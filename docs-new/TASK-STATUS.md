@@ -9,7 +9,8 @@
 | A1.3 inventory Queue/Baseline | **DONE** | [A1.3-RESULT.md](A1.3-RESULT.md) |
 | A2.1 phase=60 و نبود snap | **DONE** | [A2.1-RESULT.md](A2.1-RESULT.md) |
 | A2.2 جداسازی Poll از فاز نمونه | **DONE** | [A2.2-RESULT.md](A2.2-RESULT.md) |
-| A2.3 collected_at / source_lag | TODO | — |
-| A2.4 freshness states | TODO | — |
+| A2.3 collected_at / source_lag | **DONE** | [A2.3-RESULT.md](A2.3-RESULT.md) |
+| A2.4 freshness states | **DONE** | [A2.4-RESULT.md](A2.4-RESULT.md) |
+| A3.1 Core Grid validation | **DONE** | [A3.1-RESULT.md](A3.1-RESULT.md) |
 
-**فاز A1 تمام شد. A2.1 و A2.2 انجام شد.** بعدی: A2.3.
+**A1 کامل است. A2.1 تا A2.4 و A3.1 نیز پیاده‌سازی و مستندسازی شدند.** اجرای Runtime/Smoke برای A2.3 و A3.1 در این محیط انجام نشده است.
