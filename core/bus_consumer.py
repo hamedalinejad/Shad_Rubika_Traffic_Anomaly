@@ -92,8 +92,7 @@ class BusConsumer:
                     continue
                 rows = conn.execute(
                     f"""
-                    SELECT id, series_id, timestamp_ms, value, source,
-                           collected_at_utc, source_lag_seconds, created_at_utc
+                    SELECT *
                     FROM {table}
                     WHERE processed = 0
                     ORDER BY id ASC
@@ -102,9 +101,9 @@ class BusConsumer:
                     (int(quota),),
                 ).fetchall()
                 for r in rows:
-                    d = dict(r)
-                    d["_table"] = table
-                    out.append(d)
+                    item = _normalize_point_row(dict(r))
+                    item["_table"] = table
+                    out.append(item)
         # When there are fewer source tables than batch slots, reclaim quota
         # left unused by idle/sparse tables. Round-robin one row per table so one
         # busy series cannot monopolize the reclaimed capacity.
@@ -121,8 +120,7 @@ class BusConsumer:
                     if not self._table_exists(conn, table):
                         continue
                     row = conn.execute(
-                        f"""SELECT id, series_id, timestamp_ms, value, source,
-                                   collected_at_utc, source_lag_seconds, created_at_utc
+                        f"""SELECT *
                             FROM {table}
                             WHERE processed = 0 AND id > ?
                             ORDER BY id ASC LIMIT 1""",
