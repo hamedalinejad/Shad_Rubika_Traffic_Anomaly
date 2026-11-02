@@ -118,52 +118,6 @@ def _collector_status_payload() -> dict:
     from dashboard_api.collector_services import invoke
     return invoke(globals(), "_collector_status_payload")
 
-def _collector_core_alerts_slice() -> dict:
-    from dashboard_api.collector_services import invoke
-    return invoke(globals(), "_collector_core_alerts_slice")
-
-def post_core_feedback(payload: dict) -> dict:
-    from dashboard_api.core_services import invoke
-    return invoke(globals(), "post_core_feedback", payload)
-
-def list_core_feedback(limit: int = 50, series_id: str | None = None) -> dict:
-    from dashboard_api.core_services import invoke
-    return invoke(globals(), "list_core_feedback", limit, series_id)
-
-def feedback_stats_api() -> dict:
-    from dashboard_api.core_services import invoke
-    return invoke(globals(), "feedback_stats_api")
-
-def apply_tune_api(payload: dict) -> dict:
-    from dashboard_api.core_services import invoke
-    return invoke(globals(), "apply_tune_api", payload)
-
-def webhook_test_api() -> dict:
-    from dashboard_api.core_services import invoke
-    return invoke(globals(), "webhook_test_api")
-
-def notify_log_api(
-    limit: int = 30,
-    offset: int = 0,
-    *,
-    event: str | None = None,
-    series_id: str | None = None,
-    ok: bool | None = None,
-) -> dict:
-    from dashboard_api.core_services import invoke
-    return invoke(
-        globals(), "notify_log_api", limit, offset,
-        event=event, series_id=series_id, ok=ok,
-    )
-
-def resolve_core_alert_api(payload: dict) -> dict:
-    from dashboard_api.core_services import invoke
-    return invoke(globals(), "resolve_core_alert_api", payload)
-
-def maintenance_api(payload: dict | None = None) -> dict:
-    from dashboard_api.core_services import invoke
-    return invoke(globals(), "maintenance_api", payload)
-
 class DashboardHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(DIST_DIR), **kwargs)
