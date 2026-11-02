@@ -31,10 +31,14 @@ def process_point(
 ) -> dict[str, Any]:
     series_id = str(point["series_id"])
     ts = int(point.get("source_timestamp_ms", point["timestamp_ms"]))
-    try:
-        value = float(point["value"])
-    except (TypeError, ValueError, OverflowError):
+    raw_value = point.get("value")
+    if isinstance(raw_value, bool):
         value = math.nan
+    else:
+        try:
+            value = float(raw_value)
+        except (TypeError, ValueError, OverflowError):
+            value = math.nan
     state: dict[str, Any] = bl_state if bl_state is not None else {}
     try:
         feat = features_from_timestamp_ms(ts)
