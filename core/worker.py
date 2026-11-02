@@ -132,11 +132,6 @@ class CoreWorker:
                     if item.get("series_id")
                 }
             )
-            catalog_by_id = {
-                str(item.get("series_id")): item
-                for item in getattr(self, "_catalog", [])
-                if item.get("series_id")
-            }
             # Retired detector families are not part of the canonical runtime.
             effective_engines: dict[str, Any] = {}
 
