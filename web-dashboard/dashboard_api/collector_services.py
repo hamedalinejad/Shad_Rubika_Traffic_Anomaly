@@ -22,6 +22,11 @@ def _iran_tz():
 _NAMES = frozenset(["read_recent_events","read_recent_points","_collector_status_payload","load_events_settings","load_points_settings","check_store_health","_read_process_heartbeat"])
 
 
+def _is_excluded_series(series_id: object) -> bool:
+    """Exclude the disabled Top-Policy WAF axis from collector status."""
+    return "WAF_POLICY" in str(series_id or "").upper()
+
+
 def invoke(services: dict[str, Any], function_name: str, *args, **kwargs):
     if function_name not in _NAMES:
         raise ValueError(f"Unknown Collector service: {function_name}")
