@@ -444,10 +444,9 @@ class CoreWorker:
         self._catalog = new_catalog
         self._baseline_signature = self._baseline_file_signature()
         log.info(
-            "config hot-reloaded from %s (ops+baseline+series thresholds active; no process restart)",
+            "config hot-reloaded from %s (baseline and series thresholds active; no process restart)",
             self._config_path.name,
         )
-        del prev_ops
         return True
 
     def _tables(self) -> list[str]:
