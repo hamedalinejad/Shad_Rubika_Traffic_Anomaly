@@ -7,10 +7,7 @@ import math
 from typing import Any
 
 from core.baseline_store import MIN_BASELINE_READY_SAMPLES, BaselineStore, decision_fields
-from core.detectors.base import run_detectors
-from core.detectors.registry import get_registry
 from core.features import GridTimestampError, features_from_timestamp_ms
-from core.policy import evaluate_policy
 from core.rules.canonical import evaluate_all_canonical
 from core.rules.config_rules import resolve_rules_for_series
 from core.stores import AlertStore, DetectionStore, EvaluationStore
@@ -366,499 +363,54 @@ def process_point(
     else:
         decision_note = None
 
-    hits = run_detectors(value, ref, series_cfg.get("detectors") or {}, get_registry())
-    decision = evaluate_policy(hits, series_cfg.get("alert_policy") or {})
+    # C1.4.3: legacy L2/L3/L4 + policy consensus removed from runtime.
+    # Canonical rule results already computed and persisted above.
+    match_rules = [
+        r for r in (canonical_results or [])
+        if isinstance(r, dict) and str(r.get("status")) == "MATCH"
+    ]
+    if match_rules:
+        label = "MATCH"
+        severity = "none"  # C3.2: no alert lifecycle severity ladder
+    else:
+        label = "NO_MATCH"
+        severity = "none"
 
+    # Persist a lightweight detection row for audit (not alert open/close).
     detection_record = {
         "bus_id": point.get("id"),
         "series_id": series_id,
         "timestamp_ms": ts,
-        "value": value,
-        "weekday_index": feat["weekday_index"],
-        "slot_index": feat["slot_index"],
-        "label": decision["label"],
-        "severity": decision["severity"],
-        "agree": decision["agree"],
-        "baseline_status": status_bl,
+        "value": value if math.isfinite(value) else 0.0,
+        "weekday_index": feat.get("weekday_index"),
+        "slot_index": feat.get("slot_index"),
+        "label": label,
+        "severity": severity,
+        "agree": len(match_rules),
+        "baseline_status": (ref or {}).get("status") if isinstance(ref, dict) else None,
         "detail": {
-            "rule": "baseline_detect",
-            "series_id": series_id,
+            "rule": "canonical",
+            "canonical_rules": canonical_results,
+            "median": (ref or {}).get("median") if isinstance(ref, dict) else None,
+            "baseline_count": (ref or {}).get("count") if isinstance(ref, dict) else None,
             "features": feat,
-            "decision": decision,
-            "median": ref.get("median"),
-            "mad": ref.get("mad"),
-            "mean": ref.get("mean"),
-            "std": ref.get("std"),
-            "p10": ref.get("p10"),
-            "p25": ref.get("p25"),
-            "p75": ref.get("p75"),
-            "p90": ref.get("p90"),
-            "iqr": ref.get("iqr"),
-            "min": ref.get("min"),
-            "max": ref.get("max"),
-            "baseline_count": ref.get("count"),
-            "min_samples_ready": MIN_BASELINE_READY_SAMPLES,
-            "status_inferred": bool(ref.get("status_inferred", False)),
-            "status_downgrade_reason": ref.get("status_downgrade_reason"),
-            "baseline": {
-                "count": ref.get("count"),
-                "min_samples_ready": MIN_BASELINE_READY_SAMPLES,
-                "status_inferred": bool(ref.get("status_inferred", False)),
-                "status_downgrade_reason": ref.get("status_downgrade_reason"),
-                "median": ref.get("median"),
-                "mad": ref.get("mad"),
-                "mean": ref.get("mean"),
-                "std": ref.get("std"),
-                "p10": ref.get("p10"),
-                "p25": ref.get("p25"),
-                "p75": ref.get("p75"),
-                "p90": ref.get("p90"),
-                "iqr": ref.get("iqr"),
-                "min": ref.get("min"),
-                "max": ref.get("max"),
-                "status": status_bl or "READY",
-            },
         },
     }
+    try:
+        _save_detection(detections, detection_record)
+    except Exception as exc:
+        raise BaselinePersistenceError(f"detection persist failed: {exc}") from exc
 
-    alert_action = None
-    final_severity = "none"
-    alert_detail: dict[str, Any] | None = None
-    alert_title: str | None = None
-    pending_notification: str | None = None
-    # Baseline alerts are independently keyed by series_id:direction:rule
-    # so a baseline recovery cannot resolve unrelated rules using the same direction.
-    baseline_directions = ("HIGH", "LOW", "MIXED")
-    policy = series_cfg.get("alert_policy") or {}
-    warn_after = max(1, int(policy.get("warn_after_hits", 1)))
-    crit_after = max(warn_after, int(policy.get("critical_after_hits", 2)))
-    resolve_after = max(1, int(policy.get("resolve_after_ok_hits", 2)))
-
-    if decision.get("should_alert"):
-        direction = str(decision.get("direction") or ("HIGH" if "HIGH" in decision["label"] else "LOW"))
-        critical_eligible = bool(decision.get("critical_eligible", False))
-        # A same-direction warning consensus is a supported source observation,
-        # even while alert warm-up is pending. Seed the three Baseline direction
-        # windows only now; the selected direction is promoted to a breach only
-        # when it is also eligible for Critical detector consensus.
-        if multi_window is not None:
-            multi_window.begin_baseline_observation(series_id, ts)
-            multi_window.record(
-                series_id,
-                direction,
-                breached=critical_eligible,
-                timestamp_ms=ts,
-            )
-        if "MIXED" in decision["label"]:
-            direction = "MIXED"
-        median = ref.get("median")
-        mad = ref.get("mad")
-        p10 = ref.get("p10")
-        p90 = ref.get("p90")
-        try:
-            median_f = float(median) if median is not None else None
-        except (TypeError, ValueError):
-            median_f = None
-        dev_pct = None
-        if median_f not in (None, 0.0):
-            dev_pct = (value - median_f) / abs(median_f) * 100.0
-        det_cfg = series_cfg.get("detectors") or {}
-        l1 = det_cfg.get("l1_pct") or {}
-        l2 = det_cfg.get("l2_robust_z") or {}
-        high_pct = l1.get("high_pct") if l1.get("enabled", True) else None
-        low_pct = l1.get("low_pct") if l1.get("enabled", True) else None
-        z_thr = l2.get("z_threshold") if l2.get("enabled", True) else None
-
-        state["ok_streak"] = 0
-        prev_dir = state.get("direction")
-        reversal_resolved = 0
-        reversal_directions: list[str] = []
-        # Do not rely only on the in-memory streak direction: a process can
-        # restart after an alert write but before its engine checkpoint. Resolve
-        # every opposite-direction Baseline alert from durable AlertStore state.
-        for old_direction in baseline_directions:
-            if old_direction == direction:
-                continue
-            reversal_detail = {
-                "rule": "baseline_detect",
-                "reason": "direction_reversed",
-                "previous_direction": old_direction,
-                "new_direction": direction,
-                "timestamp_ms": ts,
-                "value": value,
-            }
-            try:
-                resolved_count = int(
-                    alerts.resolve_if_open(
-                        series_id,
-                        old_direction,
-                        detail=reversal_detail,
-                        rule="baseline_detect",
-                    ) or 0
-                )
-            except Exception as exc:
-                raise BaselinePersistenceError(
-                    f"rule-scoped baseline reversal resolution failed for {series_id}/{old_direction}: {exc}"
-                ) from exc
-            if resolved_count:
-                reversal_directions.append(old_direction)
-                reversal_resolved += resolved_count
-
-        state_reversed = bool(prev_dir and str(prev_dir) != direction)
-        durable_reversed = bool(reversal_directions)
-        if state_reversed or durable_reversed:
-            # Reset after a change proven by either the persisted series state
-            # or an opposite-direction open Baseline alert in AlertStore.
-            state["anom_streak"] = 1
-        else:
-            state["anom_streak"] = int(state.get("anom_streak") or 0) + 1
-        state["direction"] = direction
-        streak = int(state["anom_streak"])
-
-        if streak < warn_after:
-            alert_action = f"pending_hits:{streak}/{warn_after}"
-        else:
-            # A detector-policy consensus is only a CRITICAL candidate. The
-            # configured consecutive-hit threshold is an independent gate.
-            severity = (
-                "critical"
-                if critical_eligible and streak >= crit_after
-                else "warning"
-            )
-            dev_bit = f"{dev_pct:+.1f}% vs slot median" if dev_pct is not None else "median deviation unavailable"
-            med_bit = f"slot median={median_f:,.0f}" if median_f is not None else "slot median unavailable"
-            band_bit = ""
-            if p10 is not None and p90 is not None:
-                try:
-                    band_bit = f", historical P10–P90={float(p10):,.0f}–{float(p90):,.0f}"
-                except (TypeError, ValueError):
-                    band_bit = ""
-            flags_s = ", ".join(decision.get("flags") or [])
-            method_count = int(decision.get("evaluated_methods") or 0)
-            opposing = decision.get("opposing_detectors") or []
-            detector_votes = decision.get("hits") or []
-            vote_summary = "; ".join(
-                f"{item.get('detector_id', 'unknown')}={item.get('status', 'UNKNOWN')} "
-                f"({item.get('reason', 'no reason supplied')})"
-                for item in detector_votes if isinstance(item, dict)
-            ) or "no detector vote details available"
-            skipped = decision.get("skipped_detectors") or []
-            ok_detectors = decision.get("ok_detectors") or []
-            critical_blockers = decision.get("critical_blockers") or []
-            policy_meta = decision.get("policy") or {}
-            critical_when = str(policy_meta.get("critical_when") or "all_agree")
-            title = (
-                f"{series_id}: BASELINE {direction} — value={value:,.0f} "
-                f"({dev_bit}; {med_bit}{band_bit}); "
-                f"same-direction consensus={decision['agree']}/{decision.get('configured_methods', method_count)} "
-                f"[{flags_s}]; consecutive hits={streak}/{crit_after}; severity={severity}"
-            )
-            explanation = (
-                f"{title}. The sample is compared with the READY historical baseline for "
-                f"weekday index {feat['weekday_index']} and two-minute slot {feat['slot_index']} "
-                f"({feat['datetime_iran']}, Iran time). "
-                f"Baseline readiness: {status_bl or 'READY'} with {ref.get('count', 'unknown')} samples "
-                f"(minimum {MIN_BASELINE_READY_SAMPLES} required); readiness was "
-                f"{'inferred from sample count' if ref.get('status_inferred') else 'explicitly reported by the baseline file'}. "
-                f"Same-direction votes supporting {direction}: {decision['agree']}; "
-                f"evaluable methods: {method_count}; enabled methods: {decision.get('configured_methods', method_count)}. "
-                f"Detector results: {vote_summary}. "
-                f"Normal votes: {', '.join(ok_detectors) if ok_detectors else 'none'}; "
-                f"opposing votes: {', '.join(opposing) if opposing else 'none'}; "
-                f"skipped methods: {', '.join(skipped) if skipped else 'none'}. "
-                f"WARNING requires {warn_after} consecutive supported anomaly observations. "
-                f"CRITICAL requires {crit_after} consecutive observations and the "
-                f"'{critical_when}' consensus rule. "
-                f"{'Critical consensus is eligible.' if critical_eligible else 'Critical consensus is NOT eligible: ' + ('; '.join(critical_blockers) if critical_blockers else 'the configured all-method condition is not met') + '.'}"
-            )
-            if state_reversed or durable_reversed:
-                previous_direction_label = (
-                    str(prev_dir) if state_reversed
-                    else ", ".join(reversal_directions)
-                )
-                explanation += (
-                    f" Direction reversal confirmed: previous direction(s) "
-                    f"{previous_direction_label} were resolved before opening/continuing "
-                    f"{direction} detection (resolved {reversal_resolved} existing alert(s)); "
-                    f"consecutive-hit count restarted at 1/{warn_after} warning and "
-                    f"{crit_after} Critical."
-                )
-            over_pp = None
-            if dev_pct is not None and direction == "HIGH" and high_pct is not None:
-                try:
-                    over_pp = float(dev_pct) - float(high_pct)
-                except (TypeError, ValueError):
-                    over_pp = None
-            if dev_pct is not None and direction == "LOW" and low_pct is not None:
-                try:
-                    over_pp = float(low_pct) - float(dev_pct)
-                except (TypeError, ValueError):
-                    over_pp = None
-            if multi_window is not None:
-                try:
-                    severity, mw_meta = multi_window.adjust_severity(
-                        series_id,
-                        direction,
-                        severity,
-                        force_record_breach=critical_eligible,
-                        timestamp_ms=ts,
-                    )
-                    if mw_meta.get("demoted_from"):
-                        title = f"{title} [multi-window confirmation pending]"
-                    if mw_meta.get("multi_window_enabled"):
-                        short_observations = int(mw_meta.get("short_observations") or 0)
-                        long_observations = int(mw_meta.get("long_observations") or 0)
-                        window_evidence = (
-                            f"short window {mw_meta.get('short_hits', 0)}/{mw_meta.get('short_slots', 0)} "
-                            f"breaches across {short_observations}/{mw_meta.get('short_slots', 0)} observations "
-                            f"(requires {mw_meta.get('min_short', 0)} breaches and a full window); "
-                            f"long window {mw_meta.get('long_hits', 0)}/{mw_meta.get('long_slots', 0)} "
-                            f"breaches across {long_observations}/{mw_meta.get('long_slots', 0)} observations "
-                            f"(requires {mw_meta.get('min_long', 0)} breaches and a full window)"
-                        )
-                        if not critical_eligible:
-                            explanation += (
-                                f" Multi-window is diagnostic only for this sample ({window_evidence}); "
-                                f"it cannot override blocked detector consensus: "
-                                f"{'; '.join(critical_blockers) if critical_blockers else 'same-direction Critical consensus is not eligible'}."
-                            )
-                        elif not mw_meta.get("confirmed"):
-                            explanation += (
-                                f" Multi-window confirmation has NOT passed ({window_evidence}). "
-                                f"Critical escalation is withheld until both complete windows meet their breach counts."
-                            )
-                        elif streak < crit_after:
-                            explanation += (
-                                f" Multi-window confirmation has passed ({window_evidence}), "
-                                f"but Critical is still waiting for {crit_after} consecutive detector-consensus hits "
-                                f"(currently {streak}/{crit_after})."
-                            )
-                        elif severity == "critical":
-                            explanation += (
-                                f" All Critical gates have passed: detector consensus, {streak}/{crit_after} "
-                                f"consecutive hits, and multi-window confirmation ({window_evidence})."
-                            )
-                        else:
-                            explanation += (
-                                f" Detector consensus, hit count and Multi-window counters are satisfied "
-                                f"({window_evidence}), but the configured Multi-window severity policy "
-                                f"has set the final severity to {severity.upper()}."
-                            )
-                except Exception as exc:
-                    raise BaselineDecisionError(
-                        f"baseline multi-window gate failed for {series_id}: {exc}"
-                    ) from exc
-            else:
-                mw_meta = {}
-
-            critical_escalation_blockers = list(critical_blockers) if not critical_eligible else []
-            if critical_eligible and streak < crit_after:
-                critical_escalation_blockers.append(
-                    f"consecutive_detector_consensus_hits:{streak}/{crit_after}"
-                )
-            if (
-                mw_meta.get("multi_window_enabled")
-                and not mw_meta.get("confirmed")
-                and "multi_window_confirmation_not_met" not in critical_escalation_blockers
-            ):
-                critical_escalation_blockers.append("multi_window_confirmation_not_met")
-
-            if not critical_eligible:
-                critical_escalation_state = "blocked_by_detector_consensus"
-            else:
-                waiting_hits = streak < crit_after
-                waiting_window = bool(
-                    mw_meta.get("multi_window_enabled") and not mw_meta.get("confirmed")
-                )
-                if waiting_hits and waiting_window:
-                    critical_escalation_state = "waiting_for_consecutive_hits_and_multi_window"
-                elif waiting_hits:
-                    critical_escalation_state = "waiting_for_consecutive_hits"
-                elif waiting_window:
-                    critical_escalation_state = "waiting_for_multi_window"
-                elif severity == "critical":
-                    critical_escalation_state = "critical"
-                else:
-                    critical_escalation_state = f"final_severity_{severity}"
-
-            final_severity = severity
-            alert_title = title
-            alert_detail = {
-                "rule": "baseline_detect",
-                "source": "baseline",
-                "series_id": series_id,
-                "direction": direction,
-                "previous_direction": (
-                    str(prev_dir) if state_reversed
-                    else ", ".join(reversal_directions) if durable_reversed
-                    else None
-                ),
-                "reversal_directions": reversal_directions,
-                "reversal_resolved_alerts": reversal_resolved,
-                "timestamp_ms": ts,
-                "value": value,
-                "agree": decision["agree"],
-                "configured_methods": decision.get("configured_methods", method_count),
-                "evaluated_methods": method_count,
-                "active_methods": decision.get("active_methods"),
-                "flags": decision["flags"],
-                "ok_detectors": ok_detectors,
-                "opposing_detectors": opposing,
-                "skipped_detectors": skipped,
-                "label": decision["label"],
-                "decision_reason": decision.get("decision_reason"),
-                "severity": severity,
-                "explanation": explanation,
-                "critical_eligible": critical_eligible,
-                "critical_blockers": critical_blockers,
-                "critical_when": critical_when,
-                "critical_escalation_state": critical_escalation_state,
-                "critical_escalation_blockers": critical_escalation_blockers,
-                "warn_after_hits": warn_after,
-                "critical_after_hits": crit_after,
-                "resolve_after_ok_hits": resolve_after,
-                "current_consecutive_hits": streak,
-                "percent_vs_median": round(dev_pct, 3) if dev_pct is not None else None,
-                "over_threshold_pp": round(over_pp, 3) if over_pp is not None else None,
-                "threshold_high_pct": high_pct,
-                "threshold_low_pct": low_pct,
-                "threshold_z": z_thr,
-                "datetime_iran": feat["datetime_iran"],
-                "weekday_index": feat["weekday_index"],
-                "slot_index": feat["slot_index"],
-                "median": median,
-                "mad": mad,
-                "mean": ref.get("mean"),
-                "std": ref.get("std"),
-                "p10": p10,
-                "p25": ref.get("p25"),
-                "p75": ref.get("p75"),
-                "p90": p90,
-                "iqr": ref.get("iqr"),
-                "min": ref.get("min"),
-                "max": ref.get("max"),
-                "baseline_status": status_bl or "READY",
-                "baseline_count": ref.get("count"),
-                "min_samples_ready": MIN_BASELINE_READY_SAMPLES,
-                "status_inferred": bool(ref.get("status_inferred", False)),
-                "status_downgrade_reason": ref.get("status_downgrade_reason"),
-                "anom_streak": streak,
-                "multi_window": mw_meta,
-                "hits": detector_votes,
-                "decision": decision,
-            }
-            try:
-                alert_action = alerts.open_or_touch(
-                    series_id=series_id,
-                    direction=direction,
-                    severity=severity,
-                    title=title,
-                    detail=alert_detail,
-                )
-            except Exception as exc:
-                raise BaselinePersistenceError(f"baseline alert persistence failed: {exc}") from exc
-
-            # Notify only after the final alert and matching detection record
-            # have both been committed successfully.
-            if alert_action in ("opened", "updated"):
-                pending_notification = alert_action
-    elif decision["label"] == "NORMAL":
-        # NORMAL is a supported, sufficiently voted observation. It occupies
-        # each Baseline direction window as a non-breach; INSUFFICIENT,
-        # INCONCLUSIVE and DISABLED observations deliberately do not.
-        if multi_window is not None:
-            multi_window.begin_baseline_observation(series_id, ts)
-        # Only positive, sufficiently supported in-band evidence advances
-        # recovery. SKIP/INSUFFICIENT/INCONCLUSIVE must never resolve alerts.
-        state["anom_streak"] = 0
-        state["direction"] = None
-        state["ok_streak"] = int(state.get("ok_streak") or 0) + 1
-        if int(state["ok_streak"]) >= resolve_after:
-            resolved = 0
-            try:
-                for direction in baseline_directions:
-                    resolved += int(
-                        alerts.resolve_if_open(
-                            series_id,
-                            direction,
-                            detail={"rule": "baseline_detect", "reason": "within_threshold"},
-                            rule="baseline_detect",
-                        ) or 0
-                    )
-            except Exception as exc:
-                raise BaselinePersistenceError(f"baseline alert resolution failed: {exc}") from exc
-            alert_action = f"resolved:{resolved}" if resolved else "none"
-            if resolved:
-                state["ok_streak"] = 0
-        else:
-            alert_action = f"ok_pending_resolve:{state.get('ok_streak', 0)}/{resolve_after}"
-    elif decision["label"] in ("INSUFFICIENT", "NO_DETECTORS") or decision["label"].startswith("INCONCLUSIVE_"):
-        # This observation is not a recovery vote and must not resolve an
-        # existing alert. It does, however, break a consecutive-anomaly run;
-        # otherwise anomalies separated by an inconclusive point could be
-        # escalated as if they were consecutive.
-        state["anom_streak"] = 0
-        state["direction"] = None
-        state["ok_streak"] = 0
-        alert_action = f"no_resolve:{decision['label']}"
-    elif decision["label"] == "DISABLED":
-        # Turning a per-series policy off must break any pending escalation
-        # streak. Keep existing alerts open; disabled is not recovery evidence.
-        state["anom_streak"] = 0
-        state["direction"] = None
-        state["ok_streak"] = 0
-        alert_action = "no_resolve:DISABLED"
-    else:
-        alert_action = "none"
-
-    # Persist one final detection record only after the alert transition has
-    # succeeded. This keeps alert failures retryable: an uncommitted alert must
-    # not be hidden by a detection timestamp written earlier in the transaction.
-    detection_record["severity"] = final_severity
-    detection_detail = detection_record.get("detail")
-    if not isinstance(detection_detail, dict):
-        detection_detail = {}
-    detection_detail["final_severity"] = final_severity
-    detection_detail["alert_action"] = alert_action
-    if alert_title is not None:
-        detection_detail["alert_title"] = alert_title
-    if alert_detail is not None:
-        detection_detail["alert_detail"] = alert_detail
-    state_after = dict(state)
-    state_after["last_timestamp_ms"] = ts
-    detection_detail["baseline_state_after"] = state_after
-    export_window = getattr(multi_window, "export_series_state", None)
-    detection_detail["multi_window_state_after"] = (
-        export_window(series_id) if callable(export_window) else None
-    )
-    detection_record["detail"] = detection_detail
-    _save_detection(detections, detection_record)
-    state.clear()
-    state.update(state_after)
-
-    # Webhook delivery is best-effort, but only starts after both durable writes.
-    if core_cfg is not None and pending_notification and alert_detail is not None:
-        try:
-            from core.notify import notify_alert_event
-            notify_alert_event(
-                core_cfg,
-                event=pending_notification,
-                series_id=series_id,
-                direction=str(alert_detail.get("direction") or ""),
-                severity=final_severity,
-                title=alert_title or str(alert_detail.get("explanation") or ""),
-                detail=alert_detail,
-            )
-        except Exception:
-            pass
-
-    # The completion cursor was committed as part of baseline_state_after
-    # and is now reflected in the in-memory state.
+    # C3.2: do not open/close AlertStore rows from this path.
     return {
-        "label": decision["label"],
-        "severity": final_severity,
-        "agree": decision["agree"],
-        "alert": alert_action,
+        "label": label,
+        "severity": severity,
+        "agree": len(match_rules),
+        "alert": None,
+        "canonical_rules": canonical_results,
         "bl_state": state,
-        **feat,
+        "weekday_index": feat.get("weekday_index"),
+        "slot_index": feat.get("slot_index"),
     }
+
+

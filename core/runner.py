@@ -441,6 +441,9 @@ def cmd_failures(args: list[str] | None = None) -> None:
 
 
 def cmd_profiles(args: list[str] | None = None) -> None:
+    print("profiles CLI disabled (C1.4.3 — parallel engines removed from runtime)")
+    return
+    # noqa: unreachable legacy
     """Build series behaviour profiles + suggested thresholds (Phase 1)."""
     from core.profiles.engine import ProfileEngine
 
@@ -715,6 +718,9 @@ def cmd_regress(args: list[str] | None = None) -> None:
 
 
 def cmd_apply_profiles(args: list[str] | None = None) -> None:
+    print("apply-profiles CLI disabled (C1.4.3)")
+    return
+    # noqa: unreachable legacy
     """Dry-run or write suggested profile thresholds into core.json.
 
     Default is dry-run. Use --write to persist (creates backup).

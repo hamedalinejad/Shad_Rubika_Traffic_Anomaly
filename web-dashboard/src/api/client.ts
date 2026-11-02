@@ -119,3 +119,24 @@ export async function postJson<T>(
 
   return payload as T;
 }
+
+
+/** PHASE D formal APIs */
+export async function fetchSeriesList(): Promise<any> {
+  const res = await fetch('/api/series');
+  if (!res.ok) throw new Error(`series ${res.status}`);
+  return res.json();
+}
+
+export async function fetchSeriesPoints(seriesId: string, limit = 200): Promise<any> {
+  const qs = new URLSearchParams({ series_id: seriesId, limit: String(limit) });
+  const res = await fetch(`/api/points?${qs}`);
+  if (!res.ok) throw new Error(`points ${res.status}`);
+  return res.json();
+}
+
+export async function fetchMonitorStatus(): Promise<any> {
+  const res = await fetch('/api/core/monitor-status');
+  if (!res.ok) throw new Error(`monitor-status ${res.status}`);
+  return res.json();
+}

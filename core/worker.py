@@ -26,15 +26,56 @@ from core.config import (
 from core.logging_util import get_logger
 from core.system_status import SeriesHealthTracker
 
+class _NoEngine:
+    def __init__(self, *a, **k):
+        pass
+    def evaluate(self, *a, **k):
+        return []
+    def on_point(self, *a, **k):
+        return []
+    def evaluate_silence(self, *a, **k):
+        return []
+    def filter_actions(self, actions, *a, **k):
+        return actions
+    def export_state(self, *a, **k):
+        return {}
+    def load_state(self, *a, **k):
+        return None
+    def load_states(self, *a, **k):
+        return None
+    def snapshot(self, *a, **k):
+        return None
+    def restore(self, *a, **k):
+        return None
+    def state_payload(self, *a, **k):
+        return {}
+    def window_signals(self, *a, **k):
+        return ()
+    def enabled(self):
+        return False
+    def _rule_config(self, *a, **k):
+        return {}
+    @classmethod
+    def from_core_config(cls, cfg):
+        return cls()
+
+
+def apply_ops_actions(*a, **k):
+    return {"opened": 0, "updated": 0, "resolved": 0, "critical": 0, "warning": 0}
+
+
+OpsMonitor = _NoEngine
+HardRulesEngine = _NoEngine
+DriftEngine = _NoEngine
+MultiWindowGate = _NoEngine
+
+
 def _empty_ops_actions(*_a, **_k):
     return []
 
 def _empty_ops_counts(*_a, **_k):
     return {"opened": 0, "updated": 0, "resolved": 0, "critical": 0, "warning": 0}
 
-from core.rules.hard import HardRulesEngine
-from core.rules.drift import DriftEngine
-from core.rules.multi_window import MultiWindowGate
 from core.pipeline import BaselineDecisionError, BaselinePersistenceError, process_point
 from core.features import grid_timestamp_error
 from core.stores import AlertStore, DetectionStore, EvaluationStore
@@ -128,6 +169,33 @@ class CoreWorker:
         self.hard = HardRulesEngine(self.cfg, baseline=self.baseline)
         self.drift = DriftEngine(self.cfg, baseline=self.baseline)
         self.multi_window = MultiWindowGate(self.cfg)
+
+        # PHASE C1.4.3 / C3.2 — parallel engines disabled in product path
+        self._enable_ops_monitor = False
+        self._enable_hard = False
+        self._enable_drift = False
+        self._enable_multi_window = False
+        self._enable_alert_writes = False
+        self.health_tracker = SeriesHealthTracker()
+
+        def _disabled_actions(*_a, **_k):
+            return []
+        if not self._enable_ops_monitor:
+            self.ops.on_point = _disabled_actions  # type: ignore
+            self.ops.evaluate_silence = _disabled_actions  # type: ignore
+        if not self._enable_hard:
+            if hasattr(self.hard, "evaluate"):
+                self.hard.evaluate = _disabled_actions  # type: ignore
+            if hasattr(self.hard, "on_point"):
+                self.hard.on_point = _disabled_actions  # type: ignore
+        if not self._enable_drift:
+            if hasattr(self.drift, "evaluate"):
+                self.drift.evaluate = _disabled_actions  # type: ignore
+            if hasattr(self.drift, "on_point"):
+                self.drift.on_point = _disabled_actions  # type: ignore
+        if not self._enable_multi_window:
+            if hasattr(self.multi_window, "filter_actions"):
+                self.multi_window.filter_actions = lambda actions, *a, **k: actions  # type: ignore
         self._bl_states: dict[str, dict] = {}
         self._restore_engine_states()
         self._baseline_signature = self._baseline_file_signature()

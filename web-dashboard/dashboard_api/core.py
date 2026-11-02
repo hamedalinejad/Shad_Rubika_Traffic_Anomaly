@@ -38,12 +38,17 @@ def handle_core_get(handler, path: str, parsed, services: dict) -> bool:
         return True
     if path == "/api/core/monitor-status":
         try:
-            handler.send_json(200, services["read_core_monitor_status"]())
-        except services["DashboardError"] as exc:
-            handler.send_json(503, {"error": str(exc)})
-        except Exception as exc:
-            handler.send_json(503, {"error": "Core monitoring status unavailable: " + str(exc)})
-        return True
+            from dashboard_api.phase_d_api import api_monitor_status
+            handler.send_json(200, api_monitor_status())
+            return True
+        except Exception:
+            try:
+                handler.send_json(200, services["read_core_monitor_status"]())
+            except services["DashboardError"] as exc:
+                handler.send_json(503, {"error": str(exc)})
+            except Exception as exc:
+                handler.send_json(503, {"error": "Core monitoring status unavailable: " + str(exc)})
+            return True
     if path == "/api/core/alert-history":
         query = parse_qs(parsed.query)
         try:
@@ -93,10 +98,90 @@ def handle_core_get(handler, path: str, parsed, services: dict) -> bool:
         except Exception as exc:
             handler.send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
         return True
+
+    if path == "/api/core/evaluations":
+        from dashboard_api.phase_d_api import api_evaluations
+        query = parse_qs(parsed.query)
+        def _i(name):
+            raw = query.get(name, [None])[0]
+            if raw in (None, ""):
+                return None
+            return int(raw)
+        try:
+            limit = int(query.get("limit", ["50"])[0])
+        except Exception:
+            limit = 50
+        try:
+            cursor = _i("cursor")
+            payload = api_evaluations(
+                series_id=query.get("series_id", [None])[0],
+                from_ms=_i("from_ms"),
+                to_ms=_i("to_ms"),
+                rule_id=query.get("rule_id", [None])[0],
+                result=query.get("result", [None])[0],
+                cursor=cursor,
+                limit=limit,
+            )
+            handler.send_json(200, payload)
+        except Exception as exc:
+            handler.send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
+        return True
+
+    if path == "/api/core/baselines":
+        from dashboard_api.phase_d_api import api_baselines
+        query = parse_qs(parsed.query)
+        try:
+            handler.send_json(200, api_baselines(query.get("series_id", [None])[0]))
+        except Exception as exc:
+            handler.send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
+        return True
+
+    if path == "/api/core/rules-config":
+        from dashboard_api.phase_d_api import api_rule_config_get
+        try:
+            handler.send_json(200, api_rule_config_get())
+        except Exception as exc:
+            handler.send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
+        return True
+
     return False
 
 def handle_core_post(handler, path: str, parsed, services: dict) -> bool:
     DashboardError = services["DashboardError"]
+    if path == "/api/core/baselines/build":
+        from dashboard_api.phase_d_api import api_baseline_build
+        try:
+            length = int(handler.headers.get("Content-Length") or 0)
+            body = handler.rfile.read(length) if length else b"{}"
+            payload = json.loads(body.decode("utf-8") or "{}")
+            result = api_baseline_build(payload if isinstance(payload, dict) else {})
+            handler.send_json(200 if result.get("ok") else 400, result)
+        except Exception as exc:
+            handler.send_json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+        return True
+    if path == "/api/core/baselines/activate":
+        from dashboard_api.phase_d_api import api_baseline_activate
+        try:
+            length = int(handler.headers.get("Content-Length") or 0)
+            body = handler.rfile.read(length) if length else b"{}"
+            payload = json.loads(body.decode("utf-8") or "{}")
+            result = api_baseline_activate(payload if isinstance(payload, dict) else {})
+            handler.send_json(200 if result.get("ok") else 400, result)
+        except Exception as exc:
+            handler.send_json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+        return True
+    if path == "/api/core/rules-config":
+        from dashboard_api.phase_d_api import api_rule_config_post
+        try:
+            length = int(handler.headers.get("Content-Length") or 0)
+            body = handler.rfile.read(length) if length else b"{}"
+            payload = json.loads(body.decode("utf-8") or "{}")
+            result = api_rule_config_post(payload if isinstance(payload, dict) else {})
+            status = int(result.get("status") or (200 if result.get("ok") else 400))
+            handler.send_json(status, result)
+        except Exception as exc:
+            handler.send_json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+        return True
     if path == "/api/core/config":
         try:
             length = int(handler.headers.get("Content-Length") or "0")

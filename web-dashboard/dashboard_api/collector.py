@@ -3,6 +3,29 @@ from __future__ import annotations
 from urllib.parse import parse_qs
 
 def handle_collector_get(handler, path: str, parsed, services: dict) -> bool:
+    if path == "/api/series":
+        from dashboard_api.phase_d_api import api_series
+        try:
+            handler.send_json(200, api_series())
+        except Exception as exc:
+            handler.send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
+        return True
+    if path == "/api/points":
+        from dashboard_api.phase_d_api import api_points
+        query = parse_qs(parsed.query)
+        series_id = (query.get("series_id") or query.get("series") or [None])[0]
+        try:
+            limit = int((query.get("limit") or ["200"])[0])
+        except Exception:
+            limit = 200
+        if not series_id:
+            handler.send_json(400, {"error": "series_id required"})
+            return True
+        try:
+            handler.send_json(200, api_points(str(series_id), limit=limit))
+        except Exception as exc:
+            handler.send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
+        return True
     DashboardError = services["DashboardError"]
     if path == "/api/health":
         try:

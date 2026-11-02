@@ -567,14 +567,14 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: Core فقط median را می‌خواند.
 - اعتبارسنجی: `git grep -nE "mad|iqr|percentile|q_low|q_high" -- core`
 
-#### C1.4.3 — حذف موتورهای موازی از Runtime `TODO`
+#### C1.4.3 — حذف موتورهای موازی از Runtime `DONE`
 - پیش‌نیاز: C3.3.3, C1.4.2, C3.1.3
 - فایل هدف: `core/pipeline.py`, `core/worker.py`, `core/runner.py`, `core/detectors/registry.py`, `core/policy.py`
 - اقدام: L2/L3/L4، policy consensus، hard، drift، multi-window، priority، profiles از اجرای زنده خارج شوند (import، فراخوانی، CLI). فایل‌ها هنوز حذف نمی‌شوند (E2.3). داده SQLite قدیمی دست نخورد.
 - معیار پایان: `python run_core.py loop` بدون import این ماژول‌ها بالا می‌آید.
 - اعتبارسنجی: `python -X importtime run_core.py 2>&1 | grep -E "detectors.l[234]|rules\.|profiles|policy"` خالی؛ `python -m py_compile core/*.py`
 
-#### C3.2 — حذف چرخه عمر Alert از محصول پایه `TODO`
+#### C3.2 — حذف چرخه عمر Alert از محصول پایه `DONE`
 - پیش‌نیاز: C1.4.3
 - فایل هدف: `core/worker.py`, `core/stores.py`, `core/runner.py`
 - اقدام: Alert entity، open/close، ACK انسانی، severity lifecycle، cooldown، hit-streak از مسیر نهایی خارج شود؛ NO_MATCH/SKIPPED/ERROR هرگز رکورد قبلی را نمی‌بندد؛ Store قدیمی دست‌نخورده.
@@ -587,56 +587,56 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 ### PHASE D — Dashboard
 
-#### D0.1 — نقشه routeها و callerها `TODO` (read-only)
+#### D0.1 — نقشه routeها و callerها `DONE` (read-only)
 - پیش‌نیاز: C3.2
 - فایل هدف: `web-dashboard/server.py`, `web-dashboard/dashboard_api/*.py`, `web-dashboard/src/**/*.tsx`, `web-dashboard/src/api/client.ts`
 - اقدام: فهرست routeهای mount‌شده (نه فقط تعریف‌شده)، callerهای Frontend هر route و طبقه‌بندی: Core/Bus، legacy detection، alert، feedback، maintenance. هیچ حذف/بازنویسی.
 - معیار پایان: جدول «route ← handler ← caller UI ← کلاس» در `نتیجه`.
 - اعتبارسنجی: `git grep -nE "add_route|@app|route\(|fetch\(|client\." -- web-dashboard`
 
-#### D0.2 — API سری و نقاط خام `TODO`
+#### D0.2 — API سری و نقاط خام `DONE`
 - پیش‌نیاز: D0.1
 - فایل هدف: `web-dashboard/server.py`, `web-dashboard/dashboard_api/collector.py`, `web-dashboard/dashboard_api/collector_services.py`
 - اقدام: `GET /api/series` (پویا از Registry: `series_id, display_name, enabled, status`) و `GET /api/points?series_id&limit` (نقاط خام Bus همان سری). سری ناموجود → empty/unavailable، نه سری دیگر. بدون Baseline/Detection محلی و بدون سقف تعداد.
 - معیار پایان: هر دو endpoint با داده واقعی پاسخ می‌دهند.
 - اعتبارسنجی: `python -m py_compile web-dashboard/server.py web-dashboard/dashboard_api/*.py`; `curl` به endpoint.
 
-#### D0.3 — API Evaluation و System Status `TODO`
+#### D0.3 — API Evaluation و System Status `DONE`
 - پیش‌نیاز: D0.2, C3.1.3
 - فایل هدف: `web-dashboard/dashboard_api/core.py`, `web-dashboard/dashboard_api/core_services.py`
 - اقدام: `GET /api/core/evaluations` (فیلتر `series_id/from_ms/to_ms/rule_id/result`، pagination `{items,next_cursor}` از Store Core) و `GET /api/core/monitor-status` (فقط سلامت سرویس/سری و freshness؛ بدون Alert history/severity).
 - معیار پایان: pagination واقعی؛ هیچ محاسبه anomaly در API.
 - اعتبارسنجی: `python -m py_compile`; `curl`.
 
-#### D0.4.1 — API خواندن Baseline فعال `TODO`
+#### D0.4.1 — API خواندن Baseline فعال `DONE`
 - پیش‌نیاز: B3.2.3, D0.2
 - فایل هدف: `web-dashboard/dashboard_api/core.py`
 - اقدام: `GET /api/core/baselines?series_id=` فقط Manifest و active pointer معتبر؛ artifact ناموجود/ناسازگار → unavailable؛ CSV fallback ممنوع.
 - معیار پایان: پاسخ شامل حداقل فیلدهای Manifest.
 - اعتبارسنجی: `curl`.
 
-#### D0.4.2 — API ساخت و فعال‌سازی Baseline `TODO`
+#### D0.4.2 — API ساخت و فعال‌سازی Baseline `DONE`
 - پیش‌نیاز: D0.4.1, B2.1
 - فایل هدف: `web-dashboard/dashboard_api/core.py`, `web-dashboard/dashboard_api/core_services.py`
 - اقدام: `POST /api/core/baselines/build` فقط Builder رسمی (Manual/Automatic)؛ `POST .../activate` فقط نسخه معتبر همان سری؛ درخواست هم‌زمان برای یک سری رد شود.
 - معیار پایان: build/activate/rollback از API روی یک سری واقعی.
 - اعتبارسنجی: `python -m py_compile`; `curl -X POST`.
 
-#### D0.4.3 — API خواندن/نوشتن Rule Config `TODO`
+#### D0.4.3 — API خواندن/نوشتن Rule Config `DONE`
 - پیش‌نیاز: C1.4.4.3, D0.4.1
 - فایل هدف: `web-dashboard/dashboard_api/core.py`, `web-dashboard/dashboard_api/validation.py`
 - اقدام: `GET/POST /api/core/config` فقط سه Rule نهایی؛ نوشتن با `expected_revision`؛ mismatch → 409 و config قبلی حفظ.
 - معیار پایان: 409 در تعارض revision.
 - اعتبارسنجی: `curl` با revision اشتباه.
 
-#### D1.1.1 — اتصال صفحه به API نقاط خام `TODO`
+#### D1.1.1 — اتصال صفحه به API نقاط خام `DONE`
 - پیش‌نیاز: D0.2
 - فایل هدف: `web-dashboard/src/ShadRubikaDashboard.tsx` (بعد D5.2.1: `SeriesDashboard.tsx`), `web-dashboard/src/api/client.ts`
 - اقدام: نقاط همان `series_id` فقط از API رسمی؛ value خام و `source_timestamp_ms` بدون محاسبه.
 - معیار پایان: نمودار از `/api/points`.
 - اعتبارسنجی: `cd web-dashboard && npx tsc -b --noEmit`
 
-#### D1.1.2 — نمایش زمان دریافت و سلامت Collector `TODO`
+#### D1.1.2 — نمایش زمان دریافت و سلامت Collector `DONE`
 - پیش‌نیاز: D1.1.1, D0.3
 - فایل هدف: همان صفحه، `web-dashboard/src/CollectorStatusPage.tsx`
 - اقدام: `collected_at_utc`، source lag، freshness، آخرین چرخه Collector از API؛ نبود نمونه جدید = صفر/نقطه ساختگی نباشد.
