@@ -2,6 +2,13 @@
 
 سامانه دریافت داده Grafana، ارزیابی Rule-based در Core و نمایش در Dashboard.
 
+**مسیر محصول (canonical):** فقط سه Rule در Core اجرا می‌شوند:
+- `live.value_threshold`
+- `live.change_pct_from_previous`
+- `baseline.median_deviation`
+
+L1–L4 detectors و Alert lifecycle قدیمی از مسیر محصول حذف شده‌اند (`config/core.json` نسخه 3.1).
+
 ## اجرای سرویس‌ها (Windows)
 
 اجرای هر سه سرویس:
@@ -50,6 +57,6 @@ python main.py
 
 - `config/collector.json`: تنها Registry سری‌ها، endpointها، queryها، schedule و جدول‌های Bus.
 - `config/core.json`: Ruleهای canonical، تنظیمات Core و System Status.
-- `config/baseline.json`: سیاست ساخت Baseline.
+- `config/baseline.json`: سیاست ساخت Baseline (مرجع median برای Rule خانواده BASELINE).
 
 Core تنها محل اجرای Rule است؛ Dashboard موتور تشخیص مستقل ندارد.
