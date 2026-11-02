@@ -599,7 +599,6 @@ class CoreWorker:
             stats["bus"] = {"pending": -1, "total": -1, "processed": -1}
             stats["errors"] += 1
             log.warning(f"Core bus statistics unavailable: {exc}")
-        try:
         # Canonical Rule matches are exposed directly; legacy Alert lifecycle
         # tables are intentionally not queried by the product processing path.
         stats["cycle_seconds"] = round(max(0.0, time.monotonic() - cycle_started), 6)
