@@ -245,12 +245,14 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - **نتیجه:** [A4.1-RESULT.md](A4.1-RESULT.md).
 
 
-#### A4.2.1 — Registry واحد در collector.json `TODO`
+#### A4.2.1 — Registry واحد در collector.json `REVIEW`
 - پیش‌نیاز: A4.1
-- فایل هدف: `config/collector.json`
-- اقدام: `series[]` تنها مرجع؛ هر ورودی: `series_id` یکتا، `enabled`، `bus_table`، `query_file`، metadata نمایشی (`panel_title` و ...). مسیر پوشه Baseline از همین ورودی یا یک قاعده یکتا مشتق شود (جایگزین `core.json -> baseline.panel_map`). `query_file` فقط repository-relative داخل `config/queries/`.
-- معیار پایان: هیچ اطلاعات هویتی سری خارج از این فایل لازم نیست.
-- اعتبارسنجی: `python -c "import json;json.load(open('config/collector.json'))"`
+- فایل هدف: `config/collector.json`, `config/core.json`, `core/catalog.py`, `core/worker.py`
+- اقدام: `series[]` تنها مرجع هویت و metadata سری است؛ هر ورودی `series_id`، `enabled`، `bus_table`، `query_file`، `panel_title` و `baseline_folder` دارد. مسیر پوشه Baseline برای ۲۸ سری موجود حفظ شد و برای ورودی‌های disabled فاقد mapping نیز مقدار یکتای مبتنی بر `series_id` ثبت شد. `core.json -> baseline.panel_map` حذف شد و Core نگاشت Baseline را از Registry می‌سازد. تمام `query_file`ها repository-relative و داخل `config/queries/` هستند.
+- معیار پایان: اطلاعات هویتی، مسیر Bus، Query و مسیر Baseline هر سری از Registry قابل resolve است؛ Core برای mapping پوشه Baseline به catalog موازی نیاز ندارد.
+- اعتبارسنجی: JSON parse و بازبینی ۴۰ ورودی، یکتایی ۴۰ پوشه و محدودبودن مسیر Query انجام شد؛ Runtime انجام نشد.
+- **نتیجه:** [A4.2.1-RESULT.md](A4.2.1-RESULT.md).
+
 
 #### A4.6.1 — اعتبارسنجی Registry در startup `TODO`
 - پیش‌نیاز: A4.2.1
