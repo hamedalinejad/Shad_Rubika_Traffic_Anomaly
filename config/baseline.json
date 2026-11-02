@@ -1,7 +1,6 @@
 {
-  "version": "1.0",
-  "description": "Production baseline configuration for SHAD + RUBIKA traffic",
-  "series_id": "SHAD_RUBIKA_TRAFFIC",
+  "version": "1.1",
+  "description": "Production baseline configuration for SHAD + RUBIKA. Used only by baseline.median_deviation rule (weekday + slot median reference).",
   "window": {
     "default_days": 60,
     "min_days": 7,
@@ -46,10 +45,10 @@
     "weekday_index": "Weekday index (Saturday=0 ... Friday=6)",
     "slot_index": "2-minute slot index within day (0..719)",
     "count": "Number of historical samples in the group",
-    "median": "L1 reference — median traffic",
-    "mad": "L2 reference — median absolute deviation",
-    "p10": "L3 lower band — 10th percentile",
-    "p90": "L3 upper band — 90th percentile",
+    "median": "Reference median for baseline.median_deviation rule",
+    "mad": "Median absolute deviation (diagnostic / future use)",
+    "p10": "10th percentile (diagnostic / future use)",
+    "p90": "90th percentile (diagnostic / future use)",
     "status": "READY if count >= min_samples_ready, else INSUFFICIENT"
   },
   "output": {
