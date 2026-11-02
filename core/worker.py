@@ -658,34 +658,6 @@ class CoreWorker:
             # can derive a weekday or slot from it.
             grid_reason = grid_timestamp_error(point.get("timestamp_ms"))
             if grid_reason:
-                invalid_ts = int(point["timestamp_ms"])
-                bl_state = self._bl_states.setdefault(sid, {})
-                state_after = dict(bl_state)
-                state_after["anom_streak"] = 0
-                state_after["direction"] = None
-                state_after["ok_streak"] = 0
-                state_after["last_timestamp_ms"] = invalid_ts
-                export_window = getattr(self.multi_window, "export_series_state", None)
-                skip_detail = {
-                    "skip_reason": "off_grid_timestamp",
-                    "grid_reason": grid_reason,
-                    "timestamp_ms": invalid_ts,
-                    "grid": "Asia/Tehran odd-minute :00, fixed 120-second cadence",
-                    "baseline_state_after": state_after,
-                    "multi_window_state_after": (
-                        export_window(sid) if callable(export_window) else None
-                    ),
-                    "pipeline_completed": True,
-                    "pipeline_completion_version": 4,
-                }
-                None  # detection save retired
-                bl_state.clear()
-                bl_state.update(state_after)
-                self.alerts.save_engine_states({
-                    "drift": self.drift.export_state(),
-                    "multi_window": self.multi_window.export_state(),
-                    "baseline_detector": self._bl_states,
-                })
                 stats["invalid_samples"] += 1
                 log.warning(
                     "Core off-grid point skipped before slot calculation table=%s id=%s series=%s ts=%r reason=%s",

@@ -63,7 +63,6 @@ def process_point(
         state_after["anom_streak"] = 0
         state_after["direction"] = None
         state_after["ok_streak"] = 0
-        state_after["last_timestamp_ms"] = ts
         detail = {
             "skip_reason": "off_grid_timestamp",
             "grid_reason": str(exc),

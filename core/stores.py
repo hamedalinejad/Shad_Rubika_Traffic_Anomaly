@@ -84,8 +84,8 @@ class DetectionStore:
                 return True
             except sqlite3.IntegrityError:
                 existing = conn.execute(
-                    "SELECT 1 FROM evaluations WHERE series_id = ? AND source_timestamp_ms = ? AND rule_id = ? AND rule_version = ?",
-                    (series_id, ts, rule_id, rule_version),
+                    "SELECT 1 FROM detections WHERE series_id = ? AND timestamp_ms = ?",
+                    (str(row["series_id"]), int(row["timestamp_ms"])),
                 ).fetchone()
                 if existing is not None:
                     return False
@@ -970,7 +970,13 @@ class EvaluationStore:
                 conn.commit()
                 return True
             except sqlite3.IntegrityError:
-                return False
+                existing = conn.execute(
+                    "SELECT 1 FROM evaluations WHERE series_id = ? AND source_timestamp_ms = ? AND rule_id = ? AND rule_version = ?",
+                    (series_id, ts, rule_id, rule_version),
+                ).fetchone()
+                if existing is not None:
+                    return False
+                raise
 
     def save_many(self, rows: list[dict[str, Any]]) -> dict[str, int]:
         """C3.1.2: all evaluations for one point in a single transaction.
