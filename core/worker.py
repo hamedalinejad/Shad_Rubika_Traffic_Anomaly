@@ -1,4 +1,4 @@
-"""Core worker loop — consume bus, operational monitor, optional baseline detect."""
+"""Core worker loop — consume Bus points and persist canonical rule evaluations."""
 
 from __future__ import annotations
 
@@ -19,9 +19,8 @@ from core.baseline_store import BaselineStore
 from core.bus_consumer import BusConsumer
 from core.catalog import build_series_catalog
 from core.config import (
-    CONFIG_PATH, baseline_detect_enabled, collector_bus_settings,
-    effective_series_config, load_collector_config_required,
-    load_core_config, load_core_config_snapshot, resolve_path, series_config,
+    CONFIG_PATH, collector_bus_settings, effective_series_config,
+    load_collector_config_required, load_core_config_snapshot, resolve_path,
 )
 from core.logging_util import get_logger
 from core.system_status import SeriesHealthTracker
@@ -51,8 +50,6 @@ class _NoEngine:
         return {}
     def window_signals(self, *a, **k):
         return ()
-    def enabled(self):
-        return False
     def _rule_config(self, *a, **k):
         return {}
     def begin_observation(self, *a, **k):
@@ -198,7 +195,6 @@ class CoreWorker:
         self._enable_drift = False
         self._enable_multi_window = False
         self._enable_alert_writes = False
-        self.health_tracker = SeriesHealthTracker()
 
         def _disabled_actions(*_a, **_k):
             return []
@@ -667,9 +663,8 @@ class CoreWorker:
                 stats["processed"] += 1
                 continue
             try:
-                # Operational monitoring is primary and baseline-independent.
+                # Retired operational engines are inert; canonical rules run below.
                 meta = catalog_by_id.get(sid, {"series_id": sid, "panel_title": sid})
-                state_before = None
                 multi_window_before = self.multi_window.export_state()
                 try:
                     # Seed only the baseline-independent operational rule
@@ -679,13 +674,6 @@ class CoreWorker:
                         sid, int(point["timestamp_ms"])
                     )
                     actions = _empty_ops_actions()
-                    # Feed detector breaches to the window even before the
-                    # configured warning warm-up emits an alert action.
-                    for signal_direction in ():
-                        self.multi_window.record(
-                            sid, signal_direction, True,
-                            timestamp_ms=int(point["timestamp_ms"]),
-                        )
                     actions = self.multi_window.filter_actions(
                         actions, timestamp_ms=int(point["timestamp_ms"])
                     )
@@ -696,7 +684,6 @@ class CoreWorker:
                         core_cfg=self.cfg,
                     )
                 except Exception:
-                    None
                     self.multi_window.load_state(multi_window_before)
                     raise
                 stats["ops_actions"] += sum(counts.values())
@@ -888,7 +875,6 @@ class CoreWorker:
             sid = str(item["series_id"])
             table = str(item["bus_table"])
             interval = float(item.get("interval_seconds") or 120)
-            state_before = None
             try:
                 latest = latest_by_key.get((table, sid))
                 if not batch_latest_ok:
@@ -911,7 +897,6 @@ class CoreWorker:
                 stats["ops_actions"] += sum(counts.values())
                 stats["silence_checks"] += 1
             except Exception as exc:
-                None
                 stats["silence_errors"] += 1
                 stats["errors"] += 1
                 log.warning(f"silence monitor failed for {sid}: {type(exc).__name__}: {exc}")
