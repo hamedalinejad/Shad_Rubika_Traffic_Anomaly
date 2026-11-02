@@ -11,7 +11,7 @@ _SAFE_TABLE = re.compile(r"^[A-Za-z0-9_]+$")
 
 
 class BusConsumer:
-    def __init__(self, db_path: Path, table: str = "points"):
+    def __init__(self, db_path: Path, table: str):
         self.db_path = Path(db_path)
         self.table = table
         self._table_cursor = 0
