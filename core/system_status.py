@@ -87,7 +87,15 @@ def classify_series_health(
             "reason": "never_seen" if not ever_seen else "no_last_timestamp",
         }
 
-    raw_age = max(0.0, (now - int(last_source_timestamp_ms)) / 1000.0)
+    raw_age = (now - int(last_source_timestamp_ms)) / 1000.0
+    if raw_age < 0:
+        return {
+            "state": DEGRADED,
+            "missed_slots": 0,
+            "raw_age_seconds": raw_age,
+            "effective_age_seconds": raw_age,
+            "reason": "future_source_timestamp",
+        }
     effective_age = max(0.0, raw_age - (expected + slack))
     missed = int(math.floor(effective_age / interval))
     if missed >= crit_slots:

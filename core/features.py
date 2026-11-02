@@ -43,8 +43,10 @@ class GridTimestampError(ValueError):
 def grid_timestamp_error(timestamp_ms: int) -> str | None:
     """Return a stable rejection reason; never coerce an off-grid time to a slot."""
     try:
+        if isinstance(timestamp_ms, bool):
+            return "timestamp_not_integer"
         ts = int(timestamp_ms)
-        if isinstance(timestamp_ms, float) and not timestamp_ms.is_integer():
+        if isinstance(timestamp_ms, float) and (not np.isfinite(timestamp_ms) or not timestamp_ms.is_integer()):
             return "timestamp_not_integer"
     except (TypeError, ValueError, OverflowError):
         return "timestamp_not_integer"

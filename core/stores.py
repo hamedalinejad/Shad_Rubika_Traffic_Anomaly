@@ -83,7 +83,13 @@ class DetectionStore:
                     self._latest_timestamp_cache[series_id] = timestamp_ms
                 return True
             except sqlite3.IntegrityError:
-                return False
+                existing = conn.execute(
+                    "SELECT 1 FROM evaluations WHERE series_id = ? AND source_timestamp_ms = ? AND rule_id = ? AND rule_version = ?",
+                    (series_id, ts, rule_id, rule_version),
+                ).fetchone()
+                if existing is not None:
+                    return False
+                raise
 
     def recent(self, limit: int = 20) -> list[dict[str, Any]]:
         with self._connect() as conn:
@@ -1017,6 +1023,12 @@ class EvaluationStore:
                         )
                         inserted += 1
                     except sqlite3.IntegrityError:
+                        existing = conn.execute(
+                            "SELECT 1 FROM evaluations WHERE series_id = ? AND source_timestamp_ms = ? AND rule_id = ? AND rule_version = ?",
+                            (series_id, ts, rule_id, rule_version),
+                        ).fetchone()
+                        if existing is None:
+                            raise
                         duplicates += 1
                 conn.commit()
             except Exception:

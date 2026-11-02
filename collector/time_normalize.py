@@ -19,6 +19,7 @@ phase of the odd-minute :00 grid in epoch time is 60 s modulo 120 s
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 
 from core.features import features_from_timestamp_ms
 
@@ -42,9 +43,21 @@ def check_grid_timestamp_ms(
     phase_sec: int = DEFAULT_PHASE_SEC,
 ) -> GridCheck:
     """Validate that timestamp_ms lies exactly on the grid. Never snaps."""
-    ts = int(timestamp_ms)
-    phase_ms = (int(phase_sec) * 1000) % int(slot_ms)
-    rem = (ts - phase_ms) % int(slot_ms)
+    if isinstance(timestamp_ms, bool):
+        raise ValueError("timestamp_ms_must_be_integer")
+    try:
+        timestamp = Decimal(str(timestamp_ms))
+        slot = int(slot_ms)
+        phase = int(phase_sec)
+    except (InvalidOperation, TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("invalid_grid_parameters_or_timestamp") from exc
+    if not timestamp.is_finite() or timestamp != timestamp.to_integral_value():
+        raise ValueError("timestamp_ms_must_be_finite_integer")
+    if slot <= 0:
+        raise ValueError("slot_ms_must_be_positive")
+    ts = int(timestamp)
+    phase_ms = (phase * 1000) % slot
+    rem = (ts - phase_ms) % slot
     if rem == 0:
         weekday_index = slot_index = None
         if int(slot_ms) == SLOT_MS and phase_ms == DEFAULT_PHASE_SEC * 1000:
@@ -57,7 +70,7 @@ def check_grid_timestamp_ms(
             slot_index=slot_index,
         )
     # signed distance to the nearest grid point
-    offset = rem if rem <= slot_ms // 2 else rem - slot_ms
+    offset = rem if rem <= slot // 2 else rem - slot
     return GridCheck(timestamp_ms=ts, on_grid=False, offset_ms=int(offset))
 
 

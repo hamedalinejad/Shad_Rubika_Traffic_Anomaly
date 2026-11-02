@@ -20,6 +20,8 @@ Compatibility aliases (same meaning, never a second concept):
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from decimal import Decimal, InvalidOperation
+import math
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -40,11 +42,13 @@ def _utc_now() -> str:
 def _coerce_number(value: Any, *, field: str) -> float:
     if value is None:
         raise ValueError(f"{field} is required")
+    if isinstance(value, bool):
+        raise ValueError(f"{field} must be numeric, got boolean")
     try:
         number = float(value)
     except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError(f"{field} must be numeric, got {value!r}") from exc
-    if number != number:  # NaN
+    if not math.isfinite(number):
         raise ValueError(f"{field} must be finite")
     return number
 
@@ -68,7 +72,15 @@ class TrafficPoint:
         if not self.series_id:
             raise ValueError("series_id is required")
         self.series_id = str(self.series_id)
-        self.source_timestamp_ms = int(self.source_timestamp_ms)
+        if isinstance(self.source_timestamp_ms, bool):
+            raise ValueError("source_timestamp_ms must be an integer")
+        try:
+            timestamp = Decimal(str(self.source_timestamp_ms))
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise ValueError("source_timestamp_ms must be an integer") from exc
+        if not timestamp.is_finite() or timestamp != timestamp.to_integral_value():
+            raise ValueError("source_timestamp_ms must be a finite integer")
+        self.source_timestamp_ms = int(timestamp)
         if self.source_timestamp_ms <= 0:
             raise ValueError("source_timestamp_ms must be positive")
         self.value_raw = _coerce_number(self.value_raw, field="value_raw")
@@ -76,6 +88,8 @@ class TrafficPoint:
             self.collected_at_utc = _utc_now()
         if self.source_lag_seconds is not None:
             self.source_lag_seconds = float(self.source_lag_seconds)
+            if not math.isfinite(self.source_lag_seconds):
+                raise ValueError("source_lag_seconds must be finite")
         self.query_identity = str(self.query_identity or "")
         self.query_hash = str(self.query_hash or "")
         status = str(self.grid_status or "unknown").strip().lower()

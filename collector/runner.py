@@ -135,17 +135,8 @@ def _series_priority(series: dict[str, Any]) -> int:
             return int(raw)
         except (TypeError, ValueError):
             pass
-    sid = str(series.get("series_id") or "").upper()
-    if "TRAFFIC" in sid:
-        return 10
-    if "SHAD" in sid or "RUBIKA" in sid:
-        return 20
-    if "SESSION" in sid:
-        return 30
-    if "ASR" in sid:
-        return 50
-    if "WAF" in sid or "POLICY" in sid:
-        return 80
+    # Intake ordering is configuration-driven. Missing priority receives
+    # one neutral fallback; series names must not encode runtime policy.
     return 40
 
 
