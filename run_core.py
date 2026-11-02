@@ -31,26 +31,20 @@ if str(ROOT) not in sys.path:
 
 
 HELP = """
-SHAD + RUBIKA  |  Core worker
+SHAD / RUBIKA TRAFFIC ANOMALY — Core
 ────────────────────────────────────────────────────────────
-  loop              Continuous detection loop (production)
-  once              Single poll cycle
-  status            Snapshot of open alerts + bus
-  alerts            Open alerts panel
-  history           Alert transition history
-  failures          Retry / recovered / quarantined bus-point history
-  health            Stores / flags / feedback precision
-  profiles          Build series behaviour profiles
-  apply-profiles    Apply suggested thresholds (--dry-run|--write)
-  feedback          Label alerts TP/FP/expected  | --list | --stats
-  tune-feedback     Suggest threshold changes from FP rate
-  replay            Dry-run last N bus points
-  snapshot          Save regression gold snapshot
-  regress           Diff current detectors vs gold snapshot
+  loop       Continuous Core processing loop
+  once       Process one Bus batch
+  status     Current Core / Bus / Evaluation status
+  health     Compact health snapshot
+  alerts     Show retained operational alert records
+  history    Show retained alert transition history
+  failures   Show retrying / recovered / quarantined points
 
-Portable start:
-  bin\\python\\python.exe run_core.py loop
-  run_core.cmd loop
+Examples:
+  python run_core.py loop
+  python run_core.py once
+  python run_core.py status
 ────────────────────────────────────────────────────────────
 """
 

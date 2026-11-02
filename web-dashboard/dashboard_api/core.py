@@ -106,7 +106,8 @@ def handle_core_post(handler, path: str, parsed, services: dict) -> bool:
         from dashboard_api.phase_d_api import api_baseline_build
         try:
             result = api_baseline_build(_body())
-            handler.send_json(200 if result.get("ok") else 400, result)
+            status = int(result.get("status") or (200 if result.get("ok") else 400))
+            handler.send_json(status, result)
         except Exception as exc:
             handler.send_json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
         return True

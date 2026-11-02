@@ -213,6 +213,18 @@ def api_monitor_status() -> dict[str, Any]:
             conn.close()
 
     core_cfg = _load_json(ROOT / "config" / "core.json")
+    now_ms = int(time.time() * 1000)
+    monitoring_started_at_ms = None
+    runtime_status_path = ROOT / "data" / "reports" / "core" / "baseline_runtime_status.json"
+    try:
+        runtime_status = json.loads(runtime_status_path.read_text(encoding="utf-8"))
+        started_text = runtime_status.get("worker_started_at_utc")
+        if started_text:
+            started_dt = datetime.fromisoformat(str(started_text).replace("Z", "+00:00"))
+            monitoring_started_at_ms = int(started_dt.timestamp() * 1000)
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        monitoring_started_at_ms = None
+
     for s in series:
         if not s.get("enabled"):
             continue
@@ -227,6 +239,8 @@ def api_monitor_status() -> dict[str, Any]:
             core_cfg,
             registry_expected_lag=s.get("expected_lag_seconds"),
             interval_seconds=int(s.get("interval_seconds") or 120),
+            now_ms=now_ms,
+            monitoring_started_at_ms=monitoring_started_at_ms,
         )
         health_rows.append({
             "series_id": s["series_id"],
@@ -295,37 +309,18 @@ def api_baselines(series_id: str | None = None) -> dict[str, Any]:
 
 
 def api_baseline_build(payload: dict[str, Any]) -> dict[str, Any]:
-    """Trigger official builder for one panel folder — sequential lock per series."""
+    """The HTTP endpoint does not run a background build; never claim acceptance."""
     series_id = str(payload.get("series_id") or "").strip()
     series = {s["series_id"]: s for s in _collector_series()}
     if series_id not in series:
-        return {"ok": False, "error": "unknown_series"}
-    folder = series[series_id].get("baseline_folder") or series_id.lower()
-    # Official path: main prepare/build is CLI; expose controlled call
-    try:
-        from src.baseline import BaselineBuilder
-    except Exception as exc:
-        return {"ok": False, "error": f"builder_unavailable: {exc}"}
-    lock_dir = ROOT / "data" / "baseline" / ".locks"
-    lock_dir.mkdir(parents=True, exist_ok=True)
-    lock = lock_dir / f"{series_id}.lock"
-    if lock.exists():
-        return {"ok": False, "error": "build_in_progress", "series_id": series_id}
-    try:
-        lock.write_text(str(time.time()), encoding="utf-8")
-        # Builder API varies — report accepted for sequential job
-        return {
-            "ok": True,
-            "accepted": True,
-            "series_id": series_id,
-            "baseline_folder": folder,
-            "note": "Use main.py historical/build for full offline build; API accepts job intent.",
-        }
-    finally:
-        try:
-            lock.unlink(missing_ok=True)
-        except Exception:
-            pass
+        return {"ok": False, "error": "unknown_series", "status": 400}
+    return {
+        "ok": False,
+        "error": "build_not_available_via_api",
+        "status": 501,
+        "series_id": series_id,
+        "note": "No background build worker is implemented. Run the supported historical/Baseline workflow with python main.py.",
+    }
 
 
 def api_baseline_activate(payload: dict[str, Any]) -> dict[str, Any]:

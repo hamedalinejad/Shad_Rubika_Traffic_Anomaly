@@ -77,14 +77,29 @@ def classify_series_health(
     crit_slots = max(warn_slots, _int(params.get("critical_after_missed_slots"), 2))
 
     if last_source_timestamp_ms is None:
-        # never seen
-        # without a start marker we only report UNAVAILABLE after never_seen_critical
+        # Apply the configured first-sample grace period when the monitoring
+        # start time is known. Without it, do not invent an elapsed age.
+        started = params.get("monitoring_started_at_ms")
+        if started is None:
+            return {
+                "state": DEGRADED,
+                "missed_slots": None,
+                "raw_age_seconds": None,
+                "effective_age_seconds": None,
+                "reason": "never_seen_start_unknown",
+            }
+        never_seen_age = max(0.0, (now - int(started)) / 1000.0)
+        warn_after = max(0, _int(params.get("never_seen_warn_after_seconds"), 600))
+        critical_after = max(warn_after, _int(params.get("never_seen_critical_after_seconds"), 900))
+        state = UNAVAILABLE if never_seen_age >= critical_after else (
+            DEGRADED if never_seen_age >= warn_after else HEALTHY
+        )
         return {
-            "state": UNAVAILABLE if ever_seen else DEGRADED,
+            "state": state,
             "missed_slots": None,
-            "raw_age_seconds": None,
-            "effective_age_seconds": None,
-            "reason": "never_seen" if not ever_seen else "no_last_timestamp",
+            "raw_age_seconds": never_seen_age,
+            "effective_age_seconds": never_seen_age,
+            "reason": "never_seen",
         }
 
     raw_age = (now - int(last_source_timestamp_ms)) / 1000.0
@@ -137,6 +152,7 @@ class SeriesHealthTracker:
         registry_expected_lag: int | None = None,
         interval_seconds: int = 120,
         now_ms: int | None = None,
+        monitoring_started_at_ms: int | None = None,
     ) -> dict[str, Any]:
         params = effective_status_params(
             core_cfg,
@@ -145,6 +161,7 @@ class SeriesHealthTracker:
             interval_seconds=interval_seconds,
         )
         last = self.last_ts(series_id)
+        params["monitoring_started_at_ms"] = monitoring_started_at_ms
         return classify_series_health(
             last_source_timestamp_ms=last,
             now_ms=now_ms,
