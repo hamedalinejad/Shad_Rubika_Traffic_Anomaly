@@ -433,10 +433,14 @@ class CoreWorker:
                     f"Bus table mismatch for {sid}: row_table={table!r} registry_table={expected_table!r}"
                 )
             point_id = int(point["id"])
-            try:
-                point_value = float(point["value"])
-            except (KeyError, TypeError, ValueError, OverflowError):
+            raw_value = point.get("value")
+            if isinstance(raw_value, bool):
                 point_value = math.nan
+            else:
+                try:
+                    point_value = float(raw_value)
+                except (TypeError, ValueError, OverflowError):
+                    point_value = math.nan
             if not math.isfinite(point_value):
                 # A malformed observation is acknowledged after validation and
                 # never reaches canonical rule or Baseline evaluation.
