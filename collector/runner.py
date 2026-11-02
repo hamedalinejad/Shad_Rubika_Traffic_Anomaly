@@ -406,7 +406,7 @@ def cmd_init() -> None:
     cfg = load_collector_config()
     bus_path = resolve_bus_path(cfg)
     ev_path = resolve_events_path(cfg)
-    base_bus = PointBus(bus_path, table=cfg.get("bus", {}).get("table", "points"))
+    base_bus = _bus(cfg)
     for s in _enabled_series(cfg):
         table = s.get("bus_table")
         if not isinstance(table, str) or not table.strip():
