@@ -78,29 +78,24 @@ def _to_ms(ts: Any) -> Optional[int]:
     return None
 
 
-def _to_int_value(val: Any) -> Optional[int]:
+def _to_value(val: Any) -> Optional[float]:
+    """Exact numeric sample; fractional values are never truncated or rounded."""
+    if isinstance(val, bool):
+        return None
     try:
         number = float(val)
     except (TypeError, ValueError, OverflowError):
         return None
     if not math.isfinite(number):
         return None
-    try:
-        value = int(number)
-    except (ValueError, OverflowError):
-        return None
-    # SQLite INTEGER is a signed 64-bit value. Reject out-of-range samples
-    # before the storage layer so one malformed panel cannot fail at INSERT.
-    if not -(2**63) <= value <= (2**63 - 1):
-        return None
-    return value
+    return number
 
 
 def extract_last_point(
     payload: dict[str, Any],
     time_field_names: Sequence[str],
     value_field_names: Sequence[str],
-) -> tuple[int, int]:
+) -> tuple[int, float]:
     frames = _frames_from_response(payload)
     if not frames:
         results = payload.get("results") or {}
@@ -114,7 +109,7 @@ def extract_last_point(
             + (f" ({'; '.join(errors)})" if errors else "")
         )
 
-    best: Optional[tuple[int, int]] = None
+    best: Optional[tuple[int, float]] = None
 
     for frame in frames:
         schema = frame.get("schema") or {}
@@ -163,7 +158,7 @@ def extract_last_point(
         n = min(len(time_vals), len(value_vals))
         for i in range(n):
             ts_ms = _to_ms(time_vals[i])
-            val = _to_int_value(value_vals[i])
+            val = _to_value(value_vals[i])
             if ts_ms is None or val is None:
                 continue
             if best is None or ts_ms > best[0]:

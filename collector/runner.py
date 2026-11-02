@@ -656,7 +656,7 @@ def _collect_series_once(
             "Poll returned an already stored source timestamp; no new point was inserted.",
             {"timestamp_ms": int(ts_raw), "lag_seconds": lag, "value_conflict": True},
         )
-        signature = (point.timestamp_ms, int(point.value), int(stored_value))
+        signature = (point.timestamp_ms, float(point.value), float(stored_value) if stored_value is not None else None)
         if _last_value_conflict_signature.get(series_id) != signature:
             _safe_emit(
                 events,
