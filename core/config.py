@@ -102,7 +102,7 @@ def load_core_config(path: Path | None = None) -> dict[str, Any]:
 
 
 def load_collector_config_required(path: Path | None = None) -> dict[str, Any]:
-    """Load the shared Collector Registry; Core must never invent a Bus location."""
+    """Load and validate the shared Collector Registry; Core never invents Bus routes."""
     p = path or COLLECTOR_CONFIG_PATH
     if not p.is_file():
         raise ConfigurationError(f"Collector Registry not found: {p}")
@@ -111,9 +111,18 @@ def load_collector_config_required(path: Path | None = None) -> dict[str, Any]:
             data = json.load(handle)
     except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise ConfigurationError(f"Cannot read Collector Registry {p}: {exc}") from exc
-    if not isinstance(data, dict):
-        raise ConfigurationError(f"Collector Registry must be a JSON object: {p}")
-    return data
+    try:
+        from collector.config_loader import validate_collector_registry, RegistryError
+        return validate_collector_registry(data, path_hint=p)
+    except Exception as exc:
+        # RegistryError and any validation failure become ConfigurationError for Core startup
+        from collector.config_loader import RegistryError as _RE
+        if isinstance(exc, _RE) or exc.__class__.__name__ == "RegistryError":
+            raise ConfigurationError(str(exc)) from exc
+        # If collector package import fails in constrained environments, run minimal checks
+        if not isinstance(data, dict):
+            raise ConfigurationError(f"Collector Registry must be a JSON object: {p}") from exc
+        raise ConfigurationError(f"Collector Registry validation failed: {exc}") from exc
 
 
 def collector_bus_settings(cfg: dict[str, Any]) -> tuple[Path, dict[str, str]]:
@@ -377,7 +386,7 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
     validate_number_fields(cfg.get("worker"), ("batch_size", "max_processing_attempts"), "worker", minimum=1, integer=True)
     validate_bool_fields(cfg.get("baseline"), ("auto_discover",), "baseline")
     validate_bool_fields(cfg.get("baseline_detect"), ("enabled",), "baseline_detect")
-    validate_bool_fields(cfg.get("ops_monitor"), ("enabled", "auto_discover_collector_series"), "ops_monitor")
+    validate_bool_fields(cfg.get("ops_monitor"), ("enabled",), "ops_monitor")
     validate_number_fields(cfg.get("ops_monitor"), ("expected_lag_seconds",), "ops_monitor", minimum=0)
 
     baseline = cfg.get("baseline")

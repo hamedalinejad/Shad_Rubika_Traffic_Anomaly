@@ -22,26 +22,36 @@ from .query_loader import (
 from .storage import make_output_paths, safe_name, write_csv, write_metadata
 
 def _series_catalog(cfg: CollectorConfig) -> dict[str, dict[str, Any]]:
-    """Map query filename / stem → series metadata from config source.series_catalog."""
-    out: dict[str, dict[str, Any]] = {}
-    rows = (cfg.raw.get("source") or {}).get("series_catalog") or []
-    if not isinstance(rows, list):
-        return out
-    for row in rows:
-        if not isinstance(row, dict):
+    """Map query filename / stem → series metadata from Collector Registry only.
+
+    A4.2.2: history_collector must not maintain a parallel series_catalog.
+    """
+    from collector.config_loader import load_collector_config
+
+    registry = load_collector_config()
+    mapping: dict[str, dict[str, Any]] = {}
+    for item in registry.get("series") or []:
+        if not isinstance(item, dict):
             continue
-        qf = str(row.get("query_file") or "").strip()
+        if item.get("enabled") is False:
+            continue
+        qf = str(item.get("query_file") or "").strip().replace(chr(92), "/")
         if not qf:
             continue
+        name = Path(qf).name
+        stem = Path(qf).stem
         meta = {
-            "series_id": str(row.get("series_id") or ""),
-            "panel_title": str(row.get("panel_title") or row.get("series_id") or qf),
-            "axis_name": str(row.get("axis_name") or ""),
+            "series_id": str(item.get("series_id") or "").strip(),
+            "panel_title": str(item.get("panel_title") or ""),
+            "axis_name": str(item.get("axis_name") or ""),
             "query_file": qf,
+            "dashboard_uid": str(item.get("dashboard_uid") or ""),
+            "baseline_folder": str(item.get("baseline_folder") or ""),
         }
-        out[qf.casefold()] = meta
-        out[Path(qf).stem.casefold()] = meta
-    return out
+        mapping[name.casefold()] = meta
+        mapping[stem.casefold()] = meta
+    return mapping
+
 
 
 def _panel_label(panel: PanelQueryFile, catalog: dict[str, dict[str, Any]], index: int, total: int) -> str:

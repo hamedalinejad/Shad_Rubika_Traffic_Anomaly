@@ -218,7 +218,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 - **نتیجه:** Core پیش از محاسبه slot، دقیقه فرد و ثانیه/میلی‌ثانیه صفر را اعتبارسنجی می‌کند؛ نمونه نامعتبر بدون ورود به Ruleها با SKIPPED و reason ثبت می‌شود. جزئیات: [A3.1-RESULT.md](A3.1-RESULT.md).
 
-#### A3.2 — حذف اصلاح timestamp در آماده‌سازی تاریخی `REVIEW`
+#### A3.2 — حذف اصلاح timestamp در آماده‌سازی تاریخی `DONE`
 - پیش‌نیاز: A2.1
 - فایل هدف: `src/prepare_historical.py` و مصرف‌کننده مستقیم Baseline در `src/baseline.py`
 - اقدام: timestamp منبع هرگز تغییر نمی‌کند؛ phase ثابت ۶۰٬۰۰۰ میلی‌ثانیه است؛ off-grid فقط با is_valid=false در خروجی مشتق علامت‌گذاری می‌شود. Baseline فقط ردیف‌های معتبر را مصرف می‌کند.
@@ -227,7 +227,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 - **نتیجه:** گزینه ۳ timestamp/value را حفظ می‌کند، Grid ثابت epoch phase=60s را می‌سنجد و ردیف خارج Grid را نامعتبر علامت می‌زند. BaselineBuilder ردیف‌های نامعتبر را پیش از آمار کنار می‌گذارد. جزئیات: [A3.2-RESULT.md](A3.2-RESULT.md).
 
-#### A3.3 — یک helper مشترک weekday/slot `REVIEW`
+#### A3.3 — یک helper مشترک weekday/slot `DONE`
 - پیش‌نیاز: A3.1, A3.2
 - فایل هدف: `core/features.py` (مرجع)، `src/prepare_historical.py`, `collector/time_normalize.py`
 - اقدام: تابع `weekday_slot_from_components` مرجع واحد weekday شنبه=۰ و slot را پیاده می‌کند؛ ورودی scalar و آرایه‌ای را می‌پذیرد تا مسیر تاریخی vectorized بماند. Core، آماده‌سازی تاریخی و Collector از همان منطق استفاده می‌کنند.
@@ -236,7 +236,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 
 - **نتیجه:** helper مشترک در Core اضافه شد؛ features_from_timestamp_ms آن را فراخوانی می‌کند، مسیر تاریخی از ورودی برداری همان helper استفاده می‌کند و Collector تابع timestamp-to-slot را به خروجی canonical متصل می‌کند. جزئیات: [A3.3-RESULT.md](A3.3-RESULT.md).
 
-#### A4.1 — یک مسیر Bus برای Collector و Core `REVIEW`
+#### A4.1 — یک مسیر Bus برای Collector و Core `DONE`
 - پیش‌نیاز: A1.2
 - فایل هدف: `core/config.py`, `core/bus_consumer.py`, `core/catalog.py`, `core/worker.py`, `collector/bus.py`, `collector/config_loader.py`, `collector/runner.py`, `config/core.json`, `config/collector.json` (`bus`)
 - اقدام: مسیر SQLite فقط از `config/collector.json -> bus.sqlite_path` خوانده می‌شود. جدول هر سری فقط از `series[].bus_table` در همان Registry resolve می‌شود. کلیدهای مستقل `core.json -> bus.sqlite_path` و `core.json -> bus.table` حذف شدند؛ `batch_size` عملیاتی Core باقی است. مسیر یا جدول نامعتبر/مفقود باعث خطای پیکربندی می‌شود؛ fallback به DB/table دیگر وجود ندارد.
@@ -245,7 +245,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - **نتیجه:** [A4.1-RESULT.md](A4.1-RESULT.md).
 
 
-#### A4.2.1 — Registry واحد در collector.json `REVIEW`
+#### A4.2.1 — Registry واحد در collector.json `DONE`
 - پیش‌نیاز: A4.1
 - فایل هدف: `config/collector.json`, `config/core.json`, `core/catalog.py`, `core/worker.py`, `collector/grafana_client.py`
 - اقدام: `series[]` تنها مرجع هویت و metadata سری است؛ هر ورودی `series_id`، `enabled`، `bus_table`، `query_file`، `panel_title` و `baseline_folder` دارد. مسیر پوشه Baseline برای ۲۸ سری موجود حفظ شد و برای ورودی‌های disabled فاقد mapping نیز مقدار یکتای مبتنی بر `series_id` ثبت شد. `core.json -> baseline.panel_map` حذف شد و Core نگاشت Baseline را از Registry می‌سازد. تمام `query_file`ها repository-relative و داخل `config/queries/` هستند و Loader مسیر مطلق، traversal و خروج از پوشه Query را رد می‌کند.
@@ -254,7 +254,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - **نتیجه:** [A4.2.1-RESULT.md](A4.2.1-RESULT.md).
 
 
-#### A4.6.1 — اعتبارسنجی Registry در startup `TODO`
+#### A4.6.1 — اعتبارسنجی Registry در startup `DONE`
 - پیش‌نیاز: A4.2.1
 - فایل هدف: `collector/config_loader.py`, `core/catalog.py`, `core/config.py`
 - اقدام:
@@ -264,7 +264,7 @@ Scheduler باید بر اساس زمان دسترس‌پذیرشدن نمونه
 - معیار پایان: Registry ناقص/خراب startup را متوقف می‌کند؛ هیچ مقدار یا مسیر حدسی ساخته نمی‌شود.
 - اعتبارسنجی: `python -m py_compile collector/config_loader.py core/catalog.py core/config.py` و بازبینی پیام‌های خطا.
 
-#### A4.2.2 — حذف catalog موازی از Core و History `TODO`
+#### A4.2.2 — حذف catalog موازی از Core و History `DONE`
 - پیش‌نیاز: A4.6.1
 - فایل هدف: `config/core.json` (`series`, `baseline.panel_map`), `core/catalog.py`, `core/worker.py`, `history_collector/config.json`, `history_collector/config.py`, `history_collector/runner.py`
 - اقدام:

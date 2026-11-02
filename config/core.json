@@ -910,7 +910,6 @@
   },
   "ops_monitor": {
     "enabled": true,
-    "auto_discover_collector_series": true,
     "expected_lag_seconds": 360,
     "point_change": {
       "enabled": true,

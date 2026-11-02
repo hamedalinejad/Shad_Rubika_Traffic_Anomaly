@@ -3,21 +3,145 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 from src.utils import CONFIG_DIR, ROOT_DIR
 
+_TABLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_QUERIES_DIR = (ROOT_DIR / "config" / "queries").resolve()
+
+
+class RegistryError(ValueError):
+    """Collector Registry is missing, unreadable, or structurally invalid."""
+
+
+def _as_strict_bool(value, *, path: str) -> bool:
+    if isinstance(value, bool):
+        return value
+    raise RegistryError(f"{path} must be a boolean, got {type(value).__name__}: {value!r}")
+
+
+def _resolve_query_file(query_file: str, *, series_id: str, index: int) -> Path:
+    """Require repository-relative path under config/queries/ (no traversal)."""
+    raw = str(query_file or "").strip().replace(chr(92), "/")
+    label = f"series[{index}] ({series_id or '?'}).query_file"
+    if not raw:
+        raise RegistryError(f"{label} is required")
+    if raw.startswith("/") or re.match(r"^[A-Za-z]:", raw):
+        raise RegistryError(
+            f"{label} must be repository-relative inside config/queries/: {query_file!r}"
+        )
+    parts = Path(raw).parts
+    if ".." in parts:
+        raise RegistryError(f"{label} must not contain '..': {query_file!r}")
+    if raw.startswith("config/queries/"):
+        rel = raw[len("config/queries/") :]
+    elif raw.startswith("queries/"):
+        rel = raw[len("queries/") :]
+    elif "/" not in raw:
+        rel = raw
+    else:
+        raise RegistryError(f"{label} must be under config/queries/ (got {query_file!r})")
+    if not rel or not rel.endswith(".json"):
+        raise RegistryError(f"{label} must be a .json file under config/queries/: {query_file!r}")
+    path = (_QUERIES_DIR / rel).resolve()
+    try:
+        path.relative_to(_QUERIES_DIR)
+    except ValueError as exc:
+        raise RegistryError(f"{label} resolves outside config/queries/: {query_file!r}") from exc
+    if not path.is_file():
+        raise RegistryError(f"{label} file not found: {path}")
+    return path
+
+
+def validate_collector_registry(cfg: dict, *, path_hint: str | Path | None = None) -> dict:
+    """Fail-fast validation of config/collector.json Registry (A4.6.1).
+
+    Returns the same cfg on success. Raises RegistryError with actionable messages.
+    """
+    hint = str(path_hint or (CONFIG_DIR / "collector.json"))
+    if not isinstance(cfg, dict):
+        raise RegistryError(f"Collector Registry must be a JSON object: {hint}")
+
+    bus = cfg.get("bus")
+    if not isinstance(bus, dict):
+        raise RegistryError(f"{hint}: bus section is required")
+    sqlite_path = bus.get("sqlite_path")
+    if not isinstance(sqlite_path, str) or not sqlite_path.strip():
+        raise RegistryError(f"{hint}: bus.sqlite_path must be a non-empty path")
+
+    series = cfg.get("series")
+    if not isinstance(series, list) or not series:
+        raise RegistryError(f"{hint}: series must be a non-empty array")
+
+    seen_ids: dict[str, int] = {}
+    seen_tables: dict[str, str] = {}
+    seen_folders: dict[str, str] = {}
+    enabled_count = 0
+
+    for index, item in enumerate(series):
+        if not isinstance(item, dict):
+            raise RegistryError(f"{hint}: series[{index}] must be an object")
+        sid = str(item.get("series_id") or "").strip()
+        if not sid:
+            raise RegistryError(f"{hint}: series[{index}].series_id is required and must be non-empty")
+        if sid in seen_ids:
+            raise RegistryError(
+                f"{hint}: duplicate series_id {sid!r} at series[{seen_ids[sid]}] and series[{index}]"
+            )
+        seen_ids[sid] = index
+
+        if "enabled" not in item:
+            raise RegistryError(f"{hint}: series[{index}] ({sid}).enabled is required (boolean)")
+        enabled = _as_strict_bool(item.get("enabled"), path=f"series[{index}] ({sid}).enabled")
+
+        table = item.get("bus_table")
+        if not isinstance(table, str) or not _TABLE_RE.fullmatch(table):
+            raise RegistryError(
+                f"{hint}: series[{index}] ({sid}).bus_table is missing or invalid: {table!r}"
+            )
+        if table in seen_tables and seen_tables[table] != sid:
+            raise RegistryError(
+                f"{hint}: bus_table {table!r} is used by both {seen_tables[table]!r} and {sid!r}"
+            )
+        seen_tables[table] = sid
+
+        folder = str(item.get("baseline_folder") or "").strip()
+        if not folder:
+            raise RegistryError(f"{hint}: series[{index}] ({sid}).baseline_folder is required")
+        if folder in seen_folders and seen_folders[folder] != sid:
+            raise RegistryError(
+                f"{hint}: baseline_folder {folder!r} is used by both {seen_folders[folder]!r} and {sid!r}"
+            )
+        seen_folders[folder] = sid
+
+        # query_file required for every entry (enabled or not) so Registry stays complete
+        _resolve_query_file(item.get("query_file"), series_id=sid, index=index)
+
+        if enabled:
+            enabled_count += 1
+
+    if enabled_count == 0:
+        raise RegistryError(f"{hint}: Registry has no enabled series")
+
+    return cfg
+
+
+
 
 def load_collector_config() -> dict[str, Any]:
+    """Load and validate the Collector Registry (fail-fast)."""
     path = CONFIG_DIR / "collector.json"
     if not path.exists():
-        raise FileNotFoundError(f"Missing config: {path}")
-    with open(path, "r", encoding="utf-8") as f:
-        cfg = json.load(f)
-    if not isinstance(cfg, dict):
-        raise ValueError("collector.json must be a JSON object")
-    return cfg
+        raise RegistryError(f"Collector Registry not found: {path}")
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise RegistryError(f"Cannot read Collector Registry {path}: {exc}") from exc
+    return validate_collector_registry(cfg, path_hint=path)
 
 
 def _resolve_path(rel: str) -> Path:
