@@ -1,12 +1,16 @@
-
 """
 Collect schedule aligned to Iran wall-clock 2-min grid.
 
-Sample labels land on :01:00, :03:00, :05:00, ... (odd minutes).
-The source publishes each sample about 5 minutes later, on the even-minute boundary,
-so polls fire on the even-minute boundary plus collect_delay_seconds.
-They may appear up to ~10s after that wall label is produced upstream.
-Grafana/source is typically ~5–6 min behind wall clock (structural).
+CONTRACT (all clocks are Asia/Tehran; no TZ conversion in the collector path):
+
+- Sample labels land on odd minutes at second 0: :01:00, :03:00, :05:00, ...
+- The durable point available at wall time T is the odd-minute slot about five
+  minutes earlier. Example: at 00:10 collect expects the 00:05 sample; at 00:12
+  expects 00:07. Structural lag is expected_lag_seconds (default 300).
+- Polls fire on the even-minute availability boundary plus collect_delay_seconds
+  (default 25). Publication is usually visible 15–30s after that fire; worst case
+  up to ~2 minutes (the next collect cycle).
+- source_timestamp_ms is the sample label from Grafana/Zabbix, never the poll time.
 """
 
 from __future__ import annotations
@@ -22,7 +26,7 @@ IRAN = timezone(timedelta(hours=3, minutes=30))
 class SeriesSchedule:
     slot_seconds: int = 120
     phase_minute_mod: int = 0  # poll on even-minute availability boundary; sample labels are odd minutes
-    collect_delay_seconds: int = 12
+    collect_delay_seconds: int = 25
     expected_lag_seconds: int = 300
     stale_slack_seconds: int = 120
     stale_error_slack_seconds: int = 300
@@ -49,7 +53,7 @@ class SeriesSchedule:
         return cls(
             slot_seconds=int(base.get("slot_seconds") or 120),
             phase_minute_mod=int(base.get("phase_minute_mod", 0)) % 2,
-            collect_delay_seconds=int(base.get("collect_delay_seconds") or 12),
+            collect_delay_seconds=int(base.get("collect_delay_seconds") or 25),
             expected_lag_seconds=int(base.get("expected_lag_seconds") or 300),
             stale_slack_seconds=int(base.get("stale_slack_seconds") or 120),
             stale_error_slack_seconds=int(base.get("stale_error_slack_seconds") or 300),

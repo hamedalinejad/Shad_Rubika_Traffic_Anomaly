@@ -1,4 +1,3 @@
-
 """
 Extract newest (timestamp_ms, value) from Grafana /api/ds/query response.
 
@@ -9,6 +8,7 @@ changed frame order and could surface a point one slot older than the panel.
 Strategy now:
   - scan all usable pairs
   - return the maximum timestamp (true newest in the payload)
+  - if named value fields do not match, fall back to the sole non-time numeric column
 """
 
 from __future__ import annotations
@@ -112,6 +112,7 @@ def extract_last_point(
         )
 
     best: Optional[tuple[int, float]] = None
+    seen_field_names: list[str] = []
 
     for frame in frames:
         schema = frame.get("schema") or {}
@@ -123,6 +124,9 @@ def extract_last_point(
         value_vals: Optional[list[Any]] = None
 
         if isinstance(fields_meta, list) and isinstance(values_matrix, list):
+            for fm in fields_meta:
+                if isinstance(fm, dict):
+                    seen_field_names.append(str(fm.get("name") or ""))
             time_idx = value_idx = None
             for i, fm in enumerate(fields_meta):
                 if not isinstance(fm, dict):
@@ -132,6 +136,9 @@ def extract_last_point(
                     time_idx = i
                 if value_idx is None and _match_name(name, value_field_names):
                     value_idx = i
+            # Fallback: exactly one non-time column → treat as the measurement.
+            if time_idx is not None and value_idx is None and len(fields_meta) == 2:
+                value_idx = 1 - time_idx
             if time_idx is None or value_idx is None:
                 continue
             if time_idx >= len(values_matrix) or value_idx >= len(values_matrix):
@@ -148,11 +155,20 @@ def extract_last_point(
                     if not isinstance(f, dict):
                         continue
                     name = str(f.get("name") or "")
+                    seen_field_names.append(name)
                     vals = _field_values(f)
                     if time_vals is None and _match_name(name, time_field_names):
                         time_vals = vals
                     if value_vals is None and _match_name(name, value_field_names):
                         value_vals = vals
+                if time_vals is not None and value_vals is None:
+                    non_time = [
+                        f for f in fields
+                        if isinstance(f, dict)
+                        and not _match_name(str(f.get("name") or ""), time_field_names)
+                    ]
+                    if len(non_time) == 1:
+                        value_vals = _field_values(non_time[0])
 
         if not time_vals or not value_vals:
             continue
@@ -167,8 +183,11 @@ def extract_last_point(
                 best = (ts_ms, val)
 
     if best is None:
+        unique_names = sorted({n for n in seen_field_names if n})
         raise ExtractError(
             "Could not find a usable time/value pair "
-            f"(time={list(time_field_names)}, value={list(value_field_names)})"
+            f"(time={list(time_field_names)}, value={list(value_field_names)}"
+            + (f", frame_fields={unique_names}" if unique_names else "")
+            + ")"
         )
     return best
