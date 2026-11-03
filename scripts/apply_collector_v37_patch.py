@@ -1,113 +1,178 @@
 #!/usr/bin/env python3
-"""Apply live-collector v3.7 registry fixes to config/collector.json (local)."""
+"""Apply the safe, idempotent v3.7 collector registry patch.
+
+The registry is restored from the known-good v3.6 commit before this script
+is run. This patch preserves all series, query files, bus tables, disabled
+panels, and existing concurrency limits; it only updates the intended SHAD
+field aliases and the documented collection schedule/freshness contract.
+"""
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 ROOT = Path(__file__).resolve().parents[1]
-path = ROOT / "config" / "collector.json"
+PATH = ROOT / "config" / "collector.json"
+
+SHAD_ALIASES = {
+    "SHAD_RUBIKA_TRAFFIC_IN": [
+        "Shad-Trraffic_IN",
+        "Shad-Traffic_IN",
+        "Shad-Trraffic",
+        "Shad-Traffic",
+        "value",
+        "Value",
+    ],
+    "SHAD_RUBIKA_TRAFFIC_OUT": [
+        "Shad-Traffic_OUT",
+        "Shad-Trraffic_OUT",
+        "Shad-Traffic",
+        "Shad-Trraffic",
+        "value",
+        "Value",
+    ],
+}
+SCHEDULE_FIELDS = {
+    "phase_minute_mod": 0,
+    "collect_delay_seconds": 25,
+    "expected_lag_seconds": 300,
+    "retry_lag_tolerance_seconds": 90,
+}
+
+
+def fail(message: str) -> int:
+    print(message, file=sys.stderr)
+    return 2
 
 
 def main() -> int:
-    if not path.is_file():
-        print(f"missing {path}", file=sys.stderr)
-        return 2
-    text = path.read_text(encoding="utf-8")
-    if text.strip() == "FILE_TOO_LARGE_USE_SHELL":
-        print(
-            "config/collector.json is the broken placeholder. Restore first:\n"
-            "  git checkout 93475e49cab4db356f748a21f0c2d151a99faa57 -- config/collector.json\n"
-            "then re-run this script.",
-            file=sys.stderr,
+    if not PATH.is_file():
+        return fail(f"Missing registry: {PATH}")
+
+    try:
+        raw = PATH.read_text(encoding="utf-8")
+        if raw.strip() == "FILE_TOO_LARGE_USE_SHELL":
+            return fail(
+                "collector.json is the broken placeholder. Restore the known-good "
+                "registry first with:\n"
+                "  git show 93475e49cab4db356f748a21f0c2d151a99faa57:"
+                "config/collector.json > config\\collector.json"
+            )
+        cfg = json.loads(raw)
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        return fail(f"Cannot read valid collector JSON: {exc}")
+
+    if not isinstance(cfg, dict) or not isinstance(cfg.get("series"), list):
+        return fail("Invalid registry structure: expected an object with a series array")
+
+    by_id = {}
+    for index, item in enumerate(cfg["series"]):
+        if not isinstance(item, dict):
+            return fail(f"series[{index}] must be an object")
+        sid = str(item.get("series_id") or "").strip()
+        if not sid:
+            return fail(f"series[{index}].series_id is missing")
+        if sid in by_id:
+            return fail(f"Duplicate series_id: {sid}")
+        by_id[sid] = item
+
+    missing = sorted(set(SHAD_ALIASES) - set(by_id))
+    if missing:
+        return fail("Required SHAD traffic series are missing: " + ", ".join(missing))
+
+    enabled_count = sum(item.get("enabled") is True for item in cfg["series"])
+    if enabled_count != 30 or len(cfg["series"]) != 42:
+        return fail(
+            "Unexpected registry inventory; expected 42 series (30 enabled), "
+            f"found {len(cfg['series'])} total / {enabled_count} enabled. "
+            "Refusing to rewrite an unfamiliar registry."
         )
-        return 2
-    cfg = json.loads(text)
 
-    for s in cfg.get("series") or []:
-        if not isinstance(s, dict):
-            continue
-        sid = s.get("series_id")
-        if sid == "SHAD_RUBIKA_TRAFFIC_IN":
-            s["value_field_names"] = [
-                "Shad-Trraffic_IN",
-                "Shad-Traffic_IN",
-                "Shad-Trraffic",
-                "Shad-Traffic",
-                "value",
-                "Value",
-            ]
-        elif sid == "SHAD_RUBIKA_TRAFFIC_OUT":
-            s["value_field_names"] = [
-                "Shad-Traffic_OUT",
-                "Shad-Trraffic_OUT",
-                "Shad-Traffic",
-                "Shad-Trraffic",
-                "value",
-                "Value",
-            ]
+    for sid, aliases in SHAD_ALIASES.items():
+        by_id[sid]["value_field_names"] = list(aliases)
 
-    parallel = cfg.setdefault("parallel", {})
-    parallel["max_workers"] = 12
-    parallel["max_per_endpoint"] = 6
-    parallel["queue_timeout_seconds"] = 55
-    parallel["note"] = (
-        "Bounded pool sized for ~30 series on one Grafana. "
-        "max_per_endpoint=6 keeps cycle under the 2-minute grid while allowing "
-        "freshness retries without mass BUDGET SKIP."
-    )
-
-    intake = cfg.setdefault("intake", {})
-    intake["cycle_budget_seconds"] = 115
-    intake["prefer_priority_order"] = True
-    intake["note"] = (
-        "Series collected by priority. cycle_budget_seconds must stay under the "
-        "120s grid so the next aligned collect is not delayed."
-    )
+    # Merge only the schedule keys owned by this patch. Preserve any future
+    # per-series settings and apply the same contract to disabled entries so
+    # later activation does not silently restore stale timing values.
+    for item in cfg["series"]:
+        schedule = item.get("schedule")
+        if not isinstance(schedule, dict):
+            schedule = {}
+        schedule.update(SCHEDULE_FIELDS)
+        item["schedule"] = schedule
 
     schedule = cfg.setdefault("schedule", {})
-    schedule["slot_seconds"] = 120
-    schedule["phase_minute_mod"] = 0
-    schedule["collect_delay_seconds"] = 25
-    schedule["expected_lag_seconds"] = 300
-    schedule["retry_lag_tolerance_seconds"] = 90
-    schedule["stale_slack_seconds"] = 120
-    schedule["stale_error_slack_seconds"] = 300
-    schedule["note"] = (
-        "CONTRACT (Iran wall clock, no TZ conversion): "
-        "Sample labels on odd minutes :01 :03 :05. "
-        "At 00:10 collect expects 00:05 (~5 min structural lag). "
-        "Polls fire on even-minute boundaries + collect_delay_seconds (25s). "
-        "Publication usually 15-30s after fire; worst case ~2 minutes."
-    )
+    if not isinstance(schedule, dict):
+        return fail("schedule must be an object")
+    schedule.update({
+        "slot_seconds": 120,
+        **SCHEDULE_FIELDS,
+        "stale_slack_seconds": schedule.get("stale_slack_seconds", 120),
+        "stale_error_slack_seconds": schedule.get("stale_error_slack_seconds", 300),
+        "note": (
+            "Iran wall-clock contract: samples are labelled on odd minutes "
+            "(:01,:03,:05...). Poll at even-minute boundary +25s. Expected "
+            "source lag is about 300s; retry tolerance is 90s. Stale "
+            "warning/error thresholds remain separate."
+        ),
+    })
 
     poll = cfg.setdefault("poll", {})
+    if not isinstance(poll, dict):
+        return fail("poll must be an object")
     poll["freshness_retry_count"] = 4
     poll["freshness_retry_delay_seconds"] = 15
 
-    sched = {
-        "phase_minute_mod": 0,
-        "collect_delay_seconds": 25,
-        "expected_lag_seconds": 300,
-        "retry_lag_tolerance_seconds": 90,
-    }
-    for s in cfg.get("series") or []:
-        if isinstance(s, dict) and s.get("enabled") is not False:
-            s["schedule"] = dict(sched)
+    # Deliberately preserve parallel.max_workers, max_per_endpoint and the
+    # existing cycle budget. Raising Grafana concurrency without measurements
+    # can overload the shared endpoint and is not a safe config-only fix.
+    parallel = cfg.get("parallel")
+    intake = cfg.get("intake")
+    if not isinstance(parallel, dict) or not isinstance(intake, dict):
+        return fail("parallel and intake objects are required; refusing to invent defaults")
 
     cfg["version"] = "3.7"
     cfg["description"] = (
-        "Production collector registry v3.7: SHAD IN/OUT field aliases fixed; "
-        "parallel intake sized for 30 series; Iran odd-minute + 5-minute lag contract."
+        "Production collector registry v3.7: SHAD IN/OUT aliases corrected; "
+        "30 enabled series; conservative bounded concurrency; Iran odd-minute "
+        "sampling with about 5-minute structural lag."
     )
 
-    path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"updated {path} -> version {cfg['version']}")
+    rendered = json.dumps(cfg, ensure_ascii=False, indent=2) + "\n"
+    # Validate the exact bytes before replacing the original file.
+    validated = json.loads(rendered)
+    if len(validated["series"]) != 42:
+        return fail("Post-patch validation failed: series count changed")
+
+    temp_path = None
+    try:
+        with NamedTemporaryFile(
+            "w", encoding="utf-8", newline="\n",
+            dir=str(PATH.parent), prefix=".collector.", suffix=".tmp",
+            delete=False,
+        ) as handle:
+            temp_path = Path(handle.name)
+            handle.write(rendered)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, PATH)
+        temp_path = None
+    finally:
+        if temp_path is not None:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
     print(
-        f"parallel workers={parallel['max_workers']} "
-        f"per_endpoint={parallel['max_per_endpoint']} "
-        f"budget={intake['cycle_budget_seconds']}s"
+        "updated config/collector.json -> v3.7 "
+        f"(series={len(cfg['series'])}, enabled={enabled_count}, "
+        f"workers={parallel['max_workers']}, "
+        f"per_endpoint={parallel['max_per_endpoint']}, "
+        f"cycle_budget={intake.get('cycle_budget_seconds')}s)"
     )
     return 0
 
