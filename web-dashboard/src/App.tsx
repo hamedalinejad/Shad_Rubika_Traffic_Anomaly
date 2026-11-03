@@ -5,6 +5,8 @@ import {
   Search,
   Server,
   Settings2,
+  Gauge,
+  Radio,
 } from "lucide-react";
 import {
   BaselinePage,
@@ -17,53 +19,110 @@ import "./App.css";
 
 type NavId = "series" | "baseline" | "rules" | "evaluations" | "system-status";
 
-const NAV: { id: NavId; label: string; icon: typeof Activity }[] = [
-  { id: "series", label: "Series", icon: Activity },
-  { id: "baseline", label: "Baseline", icon: Database },
-  { id: "rules", label: "Rules", icon: Settings2 },
-  { id: "evaluations", label: "Evaluations", icon: Search },
-  { id: "system-status", label: "System Status", icon: Server },
+const NAV: { id: NavId; label: string; description: string; icon: typeof Activity }[] = [
+  { id: "series", label: "Traffic series", description: "Live measurements and raw telemetry", icon: Activity },
+  { id: "baseline", label: "Baselines", description: "Reference versions and coverage", icon: Database },
+  { id: "rules", label: "Rule studio", description: "Canonical detection configuration", icon: Settings2 },
+  { id: "evaluations", label: "Evaluations", description: "Decision history and evidence", icon: Search },
+  { id: "system-status", label: "System health", description: "Collector and series diagnostics", icon: Server },
 ];
 
 export default function App() {
   const [nav, setNav] = useState<NavId>("series");
+  const active = NAV.find((item) => item.id === nav) ?? NAV[0];
+  const ActiveIcon = active.icon;
 
   return (
     <div className="app-shell phase-d-shell">
       <aside className="sidebar">
         <div className="sidebar-brand">
+          <div className="brand-mark"><Activity size={22} strokeWidth={2.4} /></div>
           <div className="sidebar-brand-copy">
-            <strong>NOC Monitor</strong>
-            <span>Series · Baseline · Rules · Eval · Status</span>
+            <strong>TRAFFIC<span>WATCH</span></strong>
+            <small>NETWORK OPERATIONS CENTER</small>
           </div>
         </div>
-        <nav className="sidebar-nav">
-          {NAV.map((item) => {
+
+        <div className="sidebar-section-label">WORKSPACE</div>
+        <nav className="sidebar-nav" aria-label="Dashboard sections">
+          {NAV.map((item, index) => {
             const Icon = item.icon;
-            const active = nav === item.id;
+            const selected = nav === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
-                className={active ? "nav-item active" : "nav-item"}
+                className={selected ? "nav-item active" : "nav-item"}
                 onClick={() => setNav(item.id)}
+                aria-current={selected ? "page" : undefined}
               >
-                <Icon size={16} />
-                <span>{item.label}</span>
+                <span className="nav-icon"><Icon size={18} strokeWidth={1.9} /></span>
+                <span className="nav-copy">
+                  <strong>{item.label}</strong>
+                  <small>{item.description}</small>
+                </span>
+                <span className="nav-index">0{index + 1}</span>
               </button>
             );
           })}
         </nav>
+
+        <div className="sidebar-spacer" />
+        <div className="sidebar-system-card">
+          <div className="system-card-icon"><Radio size={17} /></div>
+          <div>
+            <strong>Operations workspace</strong>
+            <span>SHAD + RUBIKA traffic</span>
+          </div>
+          <span className="system-card-indicator" aria-hidden="true" />
+        </div>
         <div className="sidebar-foot">
-          <small>5 destinations · PHASE D</small>
+          <span>TRAFFICWATCH</span>
+          <span>PHASE D · CONTROL PLANE</span>
         </div>
       </aside>
-      <main className="main-panel" style={{ padding: 20, overflow: "auto" }}>
-        {nav === "series" && <SeriesPage />}
-        {nav === "baseline" && <BaselinePage />}
-        {nav === "rules" && <RulesConfigPage />}
-        {nav === "evaluations" && <EvaluationsPage />}
-        {nav === "system-status" && <SystemStatusPage />}
+
+      <main className="main-panel">
+        <header className="topbar">
+          <div className="breadcrumb">
+            <span>CONTROL ROOM</span>
+            <span className="breadcrumb-separator">/</span>
+            <strong>{active.label.toUpperCase()}</strong>
+          </div>
+          <div className="topbar-right">
+            <span className="topbar-product"><Gauge size={15} /> NETWORK INTELLIGENCE</span>
+            <span className="topbar-divider" />
+            <span className="topbar-mark">TW</span>
+          </div>
+        </header>
+
+        <div className="page-content">
+          <section className="page-heading">
+            <div className="page-heading-icon"><ActiveIcon size={22} /></div>
+            <div className="page-heading-copy">
+              <div className="eyebrow">SHAD / RUBIKA · TRAFFIC OPERATIONS</div>
+              <h1>{active.label}</h1>
+              <p>{active.description}</p>
+            </div>
+            <div className="page-heading-meta">
+              <span className="meta-label">CONSOLE</span>
+              <strong>PHASE D</strong>
+            </div>
+          </section>
+
+          <div className="page-view" key={nav}>
+            {nav === "series" && <SeriesPage />}
+            {nav === "baseline" && <BaselinePage />}
+            {nav === "rules" && <RulesConfigPage />}
+            {nav === "evaluations" && <EvaluationsPage />}
+            {nav === "system-status" && <SystemStatusPage />}
+          </div>
+
+          <footer className="page-footer">
+            <span>TRAFFICWATCH <i /> SHAD + RUBIKA</span>
+            <span>OPERATIONAL INTERFACE · PHASE D</span>
+          </footer>
+        </div>
       </main>
     </div>
   );
