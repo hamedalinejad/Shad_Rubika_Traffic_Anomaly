@@ -129,8 +129,41 @@ def _build_panel_specs(
     catalog_rows = source.get("series_catalog") or []
     selected_files = source.get("panel_files") or []
 
+    # The Collector Registry is the single source of truth for enabled series.
+    # Older configurations may not yet contain the redundant panel_map/catalog
+    # projections; derive those mappings without maintaining a second registry.
+    try:
+        from collector.config_loader import load_collector_config
+        registry_rows = load_collector_config().get("series") or []
+    except Exception as exc:
+        raise RuntimeError(f"Cannot load Collector Registry for baseline mapping: {exc}") from exc
+    enabled_registry = [
+        row for row in registry_rows
+        if isinstance(row, dict) and row.get("enabled") is True
+    ]
+    if not catalog_rows:
+        catalog_rows = [
+            {
+                "series_id": row.get("series_id"),
+                "query_file": Path(str(row.get("query_file") or "")).name,
+                "panel_title": row.get("panel_title") or row.get("series_id"),
+            }
+            for row in enabled_registry
+        ]
+    if not panel_map:
+        panel_map = {
+            str(row.get("series_id") or "").strip(): str(row.get("baseline_folder") or "").strip()
+            for row in enabled_registry
+            if row.get("series_id") and row.get("baseline_folder")
+        }
+    if not selected_files:
+        selected_files = [
+            Path(str(row.get("query_file") or "")).name
+            for row in enabled_registry if row.get("query_file")
+        ]
+
     if not isinstance(panel_map, dict) or not panel_map:
-        raise RuntimeError("core.json baseline.panel_map is missing or empty.")
+        raise RuntimeError("No baseline folder mappings found in core.json or Collector Registry.")
     if not isinstance(catalog_rows, list) or not isinstance(selected_files, list):
         raise RuntimeError("History Collector source.panel_files / series_catalog is invalid.")
 
