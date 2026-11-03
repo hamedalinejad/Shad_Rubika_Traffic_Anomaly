@@ -18,7 +18,7 @@
   --amber: #f4bd62;
   --red: #ff7185;
   --radius: 18px;
-  --font: "Manrope", "Segoe UI", system-ui, sans-serif;
+  --font: "Inter", "Segoe UI", system-ui, sans-serif;
   font-family: var(--font);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
