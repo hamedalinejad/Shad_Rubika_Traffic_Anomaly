@@ -1,6 +1,6 @@
 {
   "version": "3.6",
-  "description": "Production collector — priority intake, cycle budget, isolated series faults, endpoint circuit only for true outages (WAF Top Policies disabled)",
+  "description": "Production collector registry with dashboard coverage expansion; WAF Top Policies remain disabled/excluded.",
   "poll": {
     "interval_seconds": 120,
     "retry_count": 2,
@@ -1401,6 +1401,74 @@
       },
       "priority": 50,
       "baseline_folder": "mci_babai_re130_asr1013_tx_ip"
+    },
+    {
+      "series_id": "SHAD_RUBIKA_TRAFFIC_IN",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/shad_traffic_in_query.json",
+      "time_field_names": [
+        "clock*1000",
+        "time",
+        "Time"
+      ],
+      "value_field_names": [
+        "Shad-Trraffic",
+        "Shad-Traffic",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "5oujDq14k",
+      "dashboard_url": "http://172.21.19.40:3000/d/5oujDq14k/rubika-main",
+      "panel_id": 4,
+      "itemid": "771912",
+      "note": "Main dashboard Shad traffic IN / Zabbix history_uint itemid 771912",
+      "panel_title": "SHAD-Traffic IN",
+      "axis_name": "Shad-Traffic_IN",
+      "schedule": {
+        "phase_minute_mod": 0,
+        "collect_delay_seconds": 22,
+        "expected_lag_seconds": 300,
+        "retry_lag_tolerance_seconds": 60
+      },
+      "bus_table": "points_shad_traffic_in",
+      "priority": 15,
+      "baseline_folder": "shad_traffic_in"
+    },
+    {
+      "series_id": "SHAD_RUBIKA_TRAFFIC_OUT",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/shad_traffic_out_query.json",
+      "time_field_names": [
+        "clock*1000",
+        "time",
+        "Time"
+      ],
+      "value_field_names": [
+        "Shad-Trraffic",
+        "Shad-Traffic",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "5oujDq14k",
+      "dashboard_url": "http://172.21.19.40:3000/d/5oujDq14k/rubika-main",
+      "panel_id": 4,
+      "itemid": "771911",
+      "note": "Main dashboard Shad traffic OUT / Zabbix history_uint itemid 771911",
+      "panel_title": "SHAD-Traffic OUT",
+      "axis_name": "Shad-Traffic_OUT",
+      "schedule": {
+        "phase_minute_mod": 0,
+        "collect_delay_seconds": 22,
+        "expected_lag_seconds": 300,
+        "retry_lag_tolerance_seconds": 60
+      },
+      "bus_table": "points_shad_traffic_out",
+      "priority": 15,
+      "baseline_folder": "shad_traffic_out"
     }
   ],
   "events": {
