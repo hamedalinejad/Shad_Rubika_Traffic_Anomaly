@@ -8,7 +8,7 @@
     "timeout_seconds": 90,
     "verify_tls": false,
     "retries": 2,
-    "retry_backoff_seconds": 2.0,
+    "retry_backoff_seconds": 2,
     "max_response_bytes": 268435456
   },
   "source": {
@@ -41,9 +41,11 @@
       "mci_babai_re130_asr1013_rx_ig.json",
       "mci_babai_re130_asr1013_tx_ig.json",
       "mci_babai_re130_asr1013_rx_ip.json",
-      "mci_babai_re130_asr1013_tx_ip.json"
+      "mci_babai_re130_asr1013_tx_ip.json",
+      "shad_traffic_in_query.json",
+      "shad_traffic_out_query.json"
     ],
-    "note": "panel_files lists all enabled collector series (28). Each download still requires interactive y/N confirmation unless --yes is passed. series_catalog maps query file → series_id for operator prompts."
+    "note": "panel_files selects explicit historical query files. Query identities and baseline folders are resolved from config/collector.json; WAF Top Policies remain excluded."
   },
   "range": {
     "start": "2026-07-05T00:01:00",
