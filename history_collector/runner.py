@@ -5,7 +5,7 @@ import hashlib
 import math
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +20,7 @@ from .query_loader import (
     load_panel_query,
 )
 from .storage import file_sha256, make_output_paths, safe_name, write_csv, write_metadata
+
 
 def _series_catalog(cfg: CollectorConfig) -> dict[str, dict[str, Any]]:
     """Map query filename / stem → series metadata from Collector Registry only.
@@ -53,7 +54,6 @@ def _series_catalog(cfg: CollectorConfig) -> dict[str, dict[str, Any]]:
     return mapping
 
 
-
 def _panel_label(panel: PanelQueryFile, catalog: dict[str, dict[str, Any]], index: int, total: int) -> str:
     meta = catalog.get(panel.name.casefold()) or catalog.get(panel.panel_id.casefold()) or {}
     series_id = meta.get("series_id") or panel.panel_id
@@ -63,18 +63,87 @@ def _panel_label(panel: PanelQueryFile, catalog: dict[str, dict[str, Any]], inde
     return f"[{index}/{total}] {series_id} — {title}{axis_bit}\n    file={panel.name}"
 
 
-
-def _epochs(cfg: CollectorConfig) -> tuple[int, int, int, int]:
-    # Zabbix clock stores whole epoch seconds: ceil the lower bound so a
-    # fractional start cannot admit an earlier sample.
-    start_seconds = math.ceil(cfg.start.timestamp())
-    end_timestamp = cfg.end.timestamp()
-    end_inclusive = bool(cfg.raw.get("range", {}).get("end_inclusive", True))
-    # For an exclusive end, the greatest included integer second is ceil(end)-1.
+def _epochs_from_bounds(start: datetime, end: datetime, end_inclusive: bool) -> tuple[int, int, int, int]:
+    """Convert aware datetimes to inclusive epoch-second and epoch-ms bounds."""
+    start_seconds = math.ceil(start.timestamp())
+    end_timestamp = end.timestamp()
     end_seconds = math.floor(end_timestamp) if end_inclusive else math.ceil(end_timestamp) - 1
     if end_seconds < start_seconds:
         raise ConfigurationError("The effective end timestamp is before the start timestamp")
     return start_seconds, end_seconds, start_seconds * 1000, end_seconds * 1000
+
+
+def _epochs(cfg: CollectorConfig) -> tuple[int, int, int, int]:
+    end_inclusive = bool(cfg.raw.get("range", {}).get("end_inclusive", True))
+    return _epochs_from_bounds(cfg.start, cfg.end, end_inclusive)
+
+
+def _adaptive_windows(cfg: CollectorConfig) -> list[tuple[str, datetime, datetime]]:
+    """Build ordered (label, start, end) windows: full range first, then shorter end-anchored.
+
+    Shorter windows never start before the configured start (no expansion past the
+    requested history window). Tables are never switched — only the clock filter shrinks.
+    """
+    end_inclusive = bool(cfg.raw.get("range", {}).get("end_inclusive", True))
+    windows: list[tuple[str, datetime, datetime]] = [
+        ("configured", cfg.start, cfg.end),
+    ]
+    runtime = cfg.raw.get("runtime") or {}
+    if not bool(runtime.get("adaptive_range_enabled", True)):
+        return windows
+
+    day_list = runtime.get("adaptive_range_fallback_days")
+    if not isinstance(day_list, list) or not day_list:
+        day_list = [30, 14, 7, 3, 1]
+    hour_list = runtime.get("adaptive_range_fallback_hours")
+    if not isinstance(hour_list, list):
+        hour_list = [12]
+
+    seen: set[tuple[int, int]] = set()
+    primary = _epochs_from_bounds(cfg.start, cfg.end, end_inclusive)
+    seen.add((primary[0], primary[1]))
+
+    for days in day_list:
+        try:
+            days_i = int(days)
+        except (TypeError, ValueError):
+            continue
+        if days_i <= 0:
+            continue
+        start = cfg.end - timedelta(days=days_i)
+        if start < cfg.start:
+            start = cfg.start
+        try:
+            epochs = _epochs_from_bounds(start, cfg.end, end_inclusive)
+        except ConfigurationError:
+            continue
+        key = (epochs[0], epochs[1])
+        if key in seen:
+            continue
+        seen.add(key)
+        windows.append((f"last_{days_i}d", start, cfg.end))
+
+    for hours in hour_list:
+        try:
+            hours_i = int(hours)
+        except (TypeError, ValueError):
+            continue
+        if hours_i <= 0:
+            continue
+        start = cfg.end - timedelta(hours=hours_i)
+        if start < cfg.start:
+            start = cfg.start
+        try:
+            epochs = _epochs_from_bounds(start, cfg.end, end_inclusive)
+        except ConfigurationError:
+            continue
+        key = (epochs[0], epochs[1])
+        if key in seen:
+            continue
+        seen.add(key)
+        windows.append((f"last_{hours_i}h", start, cfg.end))
+
+    return windows
 
 
 def _is_confirmed(prompt: str, attempts: int) -> bool:
@@ -120,7 +189,6 @@ def _print_sql_preview(body: dict[str, Any]) -> None:
         print(f"    SQL [{query.get('refId', '?')}]: {query.get('rawSql', '').strip()}")
 
 
-
 def _panel_output_directory(panel: PanelQueryFile, cfg: CollectorConfig) -> Path:
     """Resolve an optional per-query subfolder without allowing path traversal.
 
@@ -148,19 +216,36 @@ def _panel_output_directory(panel: PanelQueryFile, cfg: CollectorConfig) -> Path
     return cfg.output_dir / folder
 
 
+def _is_empty_extraction_error(exc: BaseException) -> bool:
+    """True when Grafana answered but the requested clock window had no usable rows."""
+    if not isinstance(exc, ResponseExtractionError):
+        return False
+    text = str(exc).casefold()
+    return (
+        "no usable timestamp/value rows" in text
+        or "returned no data frames" in text
+    )
+
+
 def collect_panel(
     panel: PanelQueryFile,
     body: dict[str, Any],
     cfg: CollectorConfig,
     client: GrafanaClient,
     epochs: tuple[int, int, int, int],
+    *,
+    effective_start: datetime | None = None,
+    effective_end: datetime | None = None,
+    range_label: str = "configured",
 ) -> dict[str, Any]:
     started = time.monotonic()
     payload = client.query(body)
     rows, invalid_count = extract_points(payload, cfg.timezone)
     panel_output_dir = _panel_output_directory(panel, cfg)
+    out_start = effective_start if effective_start is not None else cfg.start
+    out_end = effective_end if effective_end is not None else cfg.end
     csv_path, metadata_path = make_output_paths(
-        panel_output_dir, panel.name, cfg.start, cfg.end
+        panel_output_dir, panel.name, out_start, out_end
     )
     overwrite = bool(cfg.raw.get("output", {}).get("overwrite_existing", False))
     # B1.1: raw history is immutable once written; default is refuse overwrite.
@@ -168,11 +253,14 @@ def collect_panel(
         existing_hash = file_sha256(csv_path)
         return {
             "panel": panel.name,
+            "status": "downloaded",
             "rows": 0,
             "csv": str(csv_path),
             "skipped_existing": True,
             "content_sha256": existing_hash,
             "immutable": True,
+            "range_label": range_label,
+            "invalid": 0,
         }
     csv_sha = write_csv(csv_path, rows, timezone_obj=cfg.timezone, overwrite=overwrite)
 
@@ -184,12 +272,15 @@ def collect_panel(
         "collected_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "grafana_url": str(cfg.raw["grafana"]["base_url"]).rstrip("/"),
         "range": {
-            "start_local": cfg.start.isoformat(),
-            "end_local": cfg.end.isoformat(),
+            "start_local": out_start.isoformat(),
+            "end_local": out_end.isoformat(),
             "end_inclusive": bool(cfg.raw.get("range", {}).get("end_inclusive", True)),
             "start_epoch_seconds": start_s,
             "end_epoch_seconds": end_s,
             "timezone": cfg.timezone_name,
+            "label": range_label,
+            "configured_start_local": cfg.start.isoformat(),
+            "configured_end_local": cfg.end.isoformat(),
         },
         "row_count": len(rows),
         "invalid_pairs_skipped": invalid_count,
@@ -220,7 +311,58 @@ def collect_panel(
         "csv": str(csv_path),
         "rows": len(rows),
         "invalid": invalid_count,
+        "range_label": range_label,
     }
+
+
+def collect_panel_adaptive(
+    panel: PanelQueryFile,
+    cfg: CollectorConfig,
+    client: GrafanaClient,
+) -> dict[str, Any]:
+    """Try the configured range, then shorter end-anchored windows until data appears.
+
+    Does not switch history tables. Only shrinks the clock filter. Fails only when
+    every attempted window is empty or a non-empty-related error occurs.
+    """
+    end_inclusive = bool(cfg.raw.get("range", {}).get("end_inclusive", True))
+    windows = _adaptive_windows(cfg)
+    last_empty_error: ResponseExtractionError | None = None
+
+    for index, (label, start, end) in enumerate(windows):
+        epochs = _epochs_from_bounds(start, end, end_inclusive)
+        body = _panel_request(panel, cfg, epochs)
+        if index == 0:
+            print(f"  range[{label}]: {start.isoformat()} → {end.isoformat()}")
+        else:
+            print(f"  adaptive retry[{label}]: {start.isoformat()} → {end.isoformat()}")
+        try:
+            result = collect_panel(
+                panel,
+                body,
+                cfg,
+                client,
+                epochs,
+                effective_start=start,
+                effective_end=end,
+                range_label=label,
+            )
+            if label != "configured":
+                print(
+                    f"  note: configured range was empty; kept data from window '{label}' "
+                    f"({result['rows']:,} rows)"
+                )
+            return result
+        except ResponseExtractionError as exc:
+            if not _is_empty_extraction_error(exc):
+                raise
+            last_empty_error = exc
+            print(f"  empty for window '{label}' — trying shorter range if available")
+            continue
+
+    if last_empty_error is not None:
+        raise last_empty_error
+    raise ResponseExtractionError("No adaptive windows produced data")
 
 
 def build_parser() -> Any:
@@ -266,6 +408,7 @@ def main(argv: list[str] | None = None) -> int:
 
         epochs = _epochs(cfg)
         start_s, end_s, _start_ms, _end_ms = epochs
+        adaptive_on = bool((cfg.raw.get("runtime") or {}).get("adaptive_range_enabled", True))
         print("=" * 78)
         print("STANDALONE HISTORY COLLECTOR")
         print("=" * 78)
@@ -276,12 +419,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Start        : {cfg.start.isoformat()}")
         print(f"End          : {cfg.end.isoformat()} ({'inclusive' if cfg.raw.get('range', {}).get('end_inclusive', True) else 'exclusive'})")
         print(f"Effective SQL clock range: {start_s} .. {end_s} (epoch seconds)")
+        print(f"Adaptive range fallback: {'ON' if adaptive_on else 'OFF'}")
         print(f"Valid panels : {len(panels)}")
         if invalid_panel_count:
             print(f"Invalid files skipped: {invalid_panel_count}")
         print("-" * 78)
 
-        accepted: list[tuple[PanelQueryFile, dict[str, Any]]] = []
+        accepted: list[PanelQueryFile] = []
         attempts = int(cfg.raw.get("runtime", {}).get("prompt_attempts", 3))
         catalog = _series_catalog(cfg)
         total_panels = len(panels)
@@ -305,7 +449,7 @@ def main(argv: list[str] | None = None) -> int:
             _print_sql_preview(body)
             confirmed = True if args.yes else _is_confirmed("  Download this panel history? [y/N]: ", attempts)
             if confirmed:
-                accepted.append((panel, body))
+                accepted.append(panel)
                 print("  → queued")
             else:
                 print("  → skipped")
@@ -314,17 +458,24 @@ def main(argv: list[str] | None = None) -> int:
             print("No panels were approved; nothing was downloaded.")
             return 0
 
+        if args.dry_run:
+            print("\nDry-run only; no Grafana requests were sent.")
+            for panel in accepted:
+                print(f"  would download: {panel.name}")
+            return 0
+
         grafana_cfg = dict(cfg.raw.get("grafana", {}))
         client = GrafanaClient(grafana_cfg)
         results: list[dict[str, Any]] = []
         continue_on_error = bool(cfg.raw.get("runtime", {}).get("continue_on_panel_error", True))
-        for panel, body in accepted:
+        for panel in accepted:
             print(f"\nDOWNLOADING: {panel.name}")
             try:
-                result = collect_panel(panel, body, cfg, client, epochs)
+                result = collect_panel_adaptive(panel, cfg, client)
                 results.append(result)
-                print(f"  OK: {result['rows']:,} rows saved to {result['csv']}")
-                if result["invalid"]:
+                label = result.get("range_label") or "configured"
+                print(f"  OK [{label}]: {result['rows']:,} rows saved to {result['csv']}")
+                if result.get("invalid"):
                     print(f"  Note: {result['invalid']:,} invalid time/value pair(s) were skipped.")
             except (GrafanaRequestError, ResponseExtractionError, QueryConfigurationError, OSError, ValueError) as exc:
                 results.append({"panel": panel.name, "status": "failed", "error": str(exc)})
@@ -343,12 +494,13 @@ def main(argv: list[str] | None = None) -> int:
         print("COLLECTION SUMMARY")
         print("=" * 78)
         for result in results:
-            if result["status"] == "downloaded":
-                print(f"SUCCESS  {result['panel']}: {result['rows']:,} rows")
+            if result.get("status") == "downloaded":
+                label = result.get("range_label") or "configured"
+                print(f"SUCCESS  {result['panel']}: {result['rows']:,} rows [{label}]")
             else:
                 print(f"FAILED   {result['panel']}: {result.get('error', 'unknown error')}")
-        succeeded = sum(result["status"] == "downloaded" for result in results)
-        failed = sum(result["status"] == "failed" for result in results)
+        succeeded = sum(result.get("status") == "downloaded" for result in results)
+        failed = sum(result.get("status") == "failed" for result in results)
         print(f"Succeeded: {succeeded} | Failed: {failed} | Output: {cfg.output_dir}")
         return 1 if failed else 0
     except KeyboardInterrupt:
