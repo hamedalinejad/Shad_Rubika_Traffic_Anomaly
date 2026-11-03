@@ -145,12 +145,19 @@ def extract_points(payload: dict[str, Any], tz: Any) -> tuple[list[dict[str, Any
     frames = _get_frames(payload)
     rows: list[dict[str, Any]] = []
     invalid_count = 0
+    frame_diagnostics: list[str] = []
 
     time_names = {"clock*1000", "timestamp_ms", "timestamp", "time", "clock", "datetime", "datetime_iran", "date time"}
     value_names = {"value", "traffic", "bytes", "traffic_value"}
 
     for frame in frames:
         fields, arrays = _field_arrays(frame)
+        frame_name = str((frame.get("schema") or {}).get("name") or frame.get("name") or "unnamed")
+        field_names = [str(field.get("name") or "?") for field in fields]
+        lengths = [len(values) for values in arrays]
+        frame_diagnostics.append(
+            f"{frame_name}: fields={field_names}, lengths={lengths}"
+        )
         if not fields or not arrays:
             invalid_count += 1
             continue
@@ -193,7 +200,13 @@ def extract_points(payload: dict[str, Any], tz: Any) -> tuple[list[dict[str, Any
 
     rows.sort(key=lambda row: row["timestamp_ms"])
     if not rows:
+        detail = "; ".join(frame_diagnostics[:8]) or "no frame schema available"
+        if len(frame_diagnostics) > 8:
+            detail += f"; ... {len(frame_diagnostics) - 8} more frame(s)"
         raise ResponseExtractionError(
-            f"No usable timestamp/value rows were returned (invalid pairs skipped: {invalid_count})."
+            "Grafana returned frames but no usable timestamp/value rows. "
+            f"Invalid pairs skipped: {invalid_count}. Frame diagnostics: {detail}. "
+            "Check the item history table/retention and Grafana frame fields for this query; "
+            "the collector does not silently switch history tables."
         )
     return rows, invalid_count
