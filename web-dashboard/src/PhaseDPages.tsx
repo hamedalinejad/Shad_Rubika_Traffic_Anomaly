@@ -92,7 +92,7 @@ export function SeriesPage() {
       </div>
       {latest && (
         <div style={{ marginBottom: 12, fontFamily: "monospace", fontSize: 13 }}>
-          latest ts={String(latest.source_timestamp_ms)} value={String(latest.value)} collected={String(latest.collected_at_utc || "—")}
+          latest ts={String(latest.source_timestamp_ms)} value={String(latest.value)} grid={String(latest.grid_status || "unknown")} collected={String(latest.collected_at_utc || "—")}
         </div>
       )}
       <div style={{ maxHeight: 360, overflow: "auto", border: "1px solid #333", borderRadius: 8 }}>
@@ -101,6 +101,8 @@ export function SeriesPage() {
             <tr>
               <th align="left">source_timestamp_ms</th>
               <th align="left">value</th>
+              <th align="left">grid_status</th>
+              <th align="left">source_lag_seconds</th>
               <th align="left">collected_at_utc</th>
             </tr>
           </thead>
@@ -109,6 +111,8 @@ export function SeriesPage() {
               <tr key={i}>
                 <td>{p.source_timestamp_ms}</td>
                 <td>{p.value}</td>
+                <td>{p.grid_status || "unknown"}</td>
+                <td>{p.source_lag_seconds ?? "—"}</td>
                 <td>{p.collected_at_utc || "—"}</td>
               </tr>
             ))}
