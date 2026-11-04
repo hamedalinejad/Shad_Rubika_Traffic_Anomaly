@@ -71,11 +71,6 @@ def _table_columns(conn: sqlite3.Connection, table: str) -> dict[str, str]:
     return out
 
 
-def _row_fingerprint(series_id: Any, ts: Any, value: Any) -> str:
-    payload = f"{series_id}\t{ts}\t{value}".encode("utf-8", errors="surrogateescape")
-    return hashlib.sha256(payload).hexdigest()
-
-
 def compute_table_checksum(conn: sqlite3.Connection, table: str) -> dict[str, Any]:
     """Deterministic checksum over logical keys + values (order independent via sorted walk)."""
     cols = _table_columns(conn, table)
