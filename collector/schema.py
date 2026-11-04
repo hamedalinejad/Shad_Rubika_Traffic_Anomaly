@@ -55,7 +55,7 @@ def _coerce_number(value: Any, *, field: str) -> float:
 
 @dataclass
 class TrafficPoint:
-    """On-grid point accepted into the Point Bus (canonical RawPoint fields)."""
+    """Exact raw source point accepted into the Point Bus (canonical RawPoint fields)."""
 
     series_id: str
     source_timestamp_ms: int
