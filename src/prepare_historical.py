@@ -15,7 +15,11 @@ import pandas as pd
 
 from src.colors import title, dim, ok, warn, info
 from src.panel_context import PanelContext
-from core.features import grid_timestamp_error, weekday_slot_from_components
+from core.features import (
+    OFF_GRID_TIMESTAMP_REASONS,
+    grid_timestamp_error,
+    weekday_slot_from_components,
+)
 from src.utils import (
     DATA_RAW,
     DATA_HISTORICAL,
@@ -31,6 +35,35 @@ from src.utils import (
 logger = setup_logger("prepare_historical")
 
 EXPECTED_DELTA_MS = 120_000  # 2 minutes
+BASELINE_GRID_PHASE_MS = 60_000
+BASELINE_GRID_TOLERANCE_MS = 60_000
+
+
+def _nearest_baseline_slot_mapping(timestamp_values):
+    """Return snapped slot timestamps, Tehran datetimes, validity and offsets.
+
+    Source timestamps remain untouched. The nearest slot is used only for
+    weekday/slot features. A half-slot tie deterministically maps backward.
+    """
+    values = pd.to_numeric(pd.Series(timestamp_values), errors="coerce")
+    numeric_ok = values.notna() & np.isfinite(values.to_numpy(dtype=np.float64))
+    safe_ts = np.where(numeric_ok.to_numpy(), values.fillna(0).astype("int64").to_numpy(), 0)
+    offset = (safe_ts - BASELINE_GRID_PHASE_MS) % EXPECTED_DELTA_MS
+    signed_offset = np.where(
+        offset <= EXPECTED_DELTA_MS // 2,
+        offset,
+        offset - EXPECTED_DELTA_MS,
+    )
+    slot_ts = safe_ts - signed_offset
+    distance = np.abs(signed_offset).astype("int64")
+    reasons = values.map(grid_timestamp_error)
+    valid = (
+        numeric_ok
+        & (reasons.isna() | reasons.isin(OFF_GRID_TIMESTAMP_REASONS))
+        & (distance <= BASELINE_GRID_TOLERANCE_MS)
+    )
+    slot_dt = pd.to_datetime(slot_ts, unit="ms", utc=True).dt.tz_convert(TIMEZONE_IRAN)
+    return slot_ts.astype("int64"), slot_dt, valid.astype(bool), distance
 
 
 def short_path(path: Path) -> str:
@@ -237,16 +270,19 @@ class HistoricalDataPreparer:
             raise RuntimeError("DataFrame is empty.")
 
         df = self.df
-        py_weekday = df["datetime_iran"].dt.weekday.to_numpy(dtype=np.int64)
+        slot_ts, slot_dt, valid_mask, slot_offset = _nearest_baseline_slot_mapping(df["timestamp_ms"])
         weekday_index, slot_index = weekday_slot_from_components(
-            py_weekday,
-            df["hour"].to_numpy(dtype=np.int64),
-            df["minute"].to_numpy(dtype=np.int64),
+            slot_dt.dt.weekday.to_numpy(dtype=np.int64),
+            slot_dt.dt.hour.to_numpy(dtype=np.int64),
+            slot_dt.dt.minute.to_numpy(dtype=np.int64),
         )
+        df["baseline_slot_timestamp_ms"] = slot_ts
+        df["baseline_slot_offset_ms"] = slot_offset
+        df["baseline_date"] = slot_dt.dt.strftime("%Y-%m-%d")
         df["weekday_index"] = weekday_index
         df["weekday"] = pd.Series(weekday_index, index=df.index).map(WEEKDAY_NAMES)
         df["slot_index"] = slot_index
-        df["is_valid"] = df["timestamp_ms"].map(grid_timestamp_error).isna()
+        df["is_valid"] = valid_mask
 
         invalid_slots = df[~df["slot_index"].between(0, 719)]
         if len(invalid_slots) > 0:
@@ -490,17 +526,20 @@ class HistoricalDataPreparer:
         df["hour"] = df["datetime_iran"].dt.hour
         df["minute"] = df["datetime_iran"].dt.minute
         df["second"] = df["datetime_iran"].dt.second
-        py_weekday = df["datetime_iran"].dt.weekday.to_numpy(dtype=np.int64)
+        slot_ts, slot_dt, valid_mask, slot_offset = _nearest_baseline_slot_mapping(df["timestamp_ms"])
         weekday_index, slot_index = weekday_slot_from_components(
-            py_weekday,
-            df["hour"].to_numpy(dtype=np.int64),
-            df["minute"].to_numpy(dtype=np.int64),
+            slot_dt.dt.weekday.to_numpy(dtype=np.int64),
+            slot_dt.dt.hour.to_numpy(dtype=np.int64),
+            slot_dt.dt.minute.to_numpy(dtype=np.int64),
         )
+        df["baseline_slot_timestamp_ms"] = slot_ts
+        df["baseline_slot_offset_ms"] = slot_offset
+        df["baseline_date"] = slot_dt.dt.strftime("%Y-%m-%d")
         df["weekday_index"] = weekday_index
         df["weekday"] = pd.Series(weekday_index, index=df.index).map(WEEKDAY_NAMES)
         df["slot_index"] = slot_index
         df["series_id"] = self.series_id
-        df["is_valid"] = df["timestamp_ms"].map(grid_timestamp_error).isna()
+        df["is_valid"] = valid_mask
         return df
 
     def load_saved_historical(self) -> pd.DataFrame:
