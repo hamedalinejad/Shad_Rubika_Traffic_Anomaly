@@ -23,37 +23,42 @@ def _as_strict_bool(value, *, path: str) -> bool:
     raise RegistryError(f"{path} must be a boolean, got {type(value).__name__}: {value!r}")
 
 
-def _resolve_query_file(query_file: str, *, series_id: str, index: int) -> Path:
-    """Require repository-relative path under config/queries/ (no traversal)."""
+def resolve_query_file_path(query_file: str | Path) -> Path:
+    """Normalize every supported Registry query_file spelling to one safe path."""
     raw = str(query_file or "").strip().replace(chr(92), "/")
-    label = f"series[{index}] ({series_id or '?'}).query_file"
     if not raw:
-        raise RegistryError(f"{label} is required")
+        raise ValueError("query_file is required")
     if raw.startswith("/") or re.match(r"^[A-Za-z]:", raw):
-        raise RegistryError(
-            f"{label} must be repository-relative inside config/queries/: {query_file!r}"
-        )
-    parts = Path(raw).parts
+        raise ValueError("query_file must be repository-relative")
+    parts = raw.split("/")
     if ".." in parts:
-        raise RegistryError(f"{label} must not contain '..': {query_file!r}")
+        raise ValueError("query_file must not contain '..'")
     if raw.startswith("config/queries/"):
-        rel = raw[len("config/queries/") :]
+        rel = raw[len("config/queries/"):]
     elif raw.startswith("queries/"):
-        rel = raw[len("queries/") :]
+        rel = raw[len("queries/"):]
     elif "/" not in raw:
         rel = raw
     else:
-        raise RegistryError(f"{label} must be under config/queries/ (got {query_file!r})")
-    if not rel or not rel.endswith(".json"):
-        raise RegistryError(f"{label} must be a .json file under config/queries/: {query_file!r}")
+        raise ValueError("query_file must be under config/queries/")
+    if not rel or not rel.lower().endswith(".json"):
+        raise ValueError("query_file must identify a .json query")
     path = (_QUERIES_DIR / rel).resolve()
     try:
         path.relative_to(_QUERIES_DIR)
     except ValueError as exc:
-        raise RegistryError(f"{label} resolves outside config/queries/: {query_file!r}") from exc
+        raise ValueError("query_file resolves outside config/queries") from exc
     if not path.is_file():
-        raise RegistryError(f"{label} file not found: {path}")
+        raise FileNotFoundError(f"query file not found: {path}")
     return path
+
+
+def _resolve_query_file(query_file: str, *, series_id: str, index: int) -> Path:
+    label = f"series[{index}] ({series_id or '?'}).query_file"
+    try:
+        return resolve_query_file_path(query_file)
+    except (TypeError, ValueError, OSError) as exc:
+        raise RegistryError(f"{label}: {exc} ({query_file!r})") from exc
 
 
 def validate_collector_registry(cfg: dict, *, path_hint: str | Path | None = None) -> dict:
@@ -71,6 +76,31 @@ def validate_collector_registry(cfg: dict, *, path_hint: str | Path | None = Non
     sqlite_path = bus.get("sqlite_path")
     if not isinstance(sqlite_path, str) or not sqlite_path.strip():
         raise RegistryError(f"{hint}: bus.sqlite_path must be a non-empty path")
+
+    endpoints_cfg = cfg.get("endpoints") or {}
+    if not isinstance(endpoints_cfg, dict):
+        raise RegistryError(f"{hint}: endpoints must be an object")
+    defaults_cfg = cfg.get("defaults") or {}
+    legacy_grafana = cfg.get("grafana") or {}
+
+    time_grid = cfg.get("time_grid") or {}
+    raw_slot = time_grid.get("slot_seconds", 120)
+    try:
+        grid_slot_seconds = int(raw_slot)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise RegistryError(f"{hint}: time_grid.slot_seconds must be an integer") from exc
+    if grid_slot_seconds != 120:
+        raise RegistryError(
+            f"{hint}: time_grid.slot_seconds must remain 120 for the current 2-minute Baseline feature model"
+        )
+    try:
+        grid_phase = int(time_grid.get("phase_sec", 60))
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise RegistryError(f"{hint}: time_grid.phase_sec must be an integer") from exc
+    if grid_phase != 60:
+        raise RegistryError(
+            f"{hint}: time_grid.phase_sec must remain 60 for the current odd-minute Baseline feature model"
+        )
 
     series = cfg.get("series")
     if not isinstance(series, list) or not series:
@@ -102,11 +132,12 @@ def validate_collector_registry(cfg: dict, *, path_hint: str | Path | None = Non
             raise RegistryError(
                 f"{hint}: series[{index}] ({sid}).bus_table is missing or invalid: {table!r}"
             )
-        if table in seen_tables and seen_tables[table] != sid:
+        table_key = table.casefold()
+        if table_key in seen_tables and seen_tables[table_key] != sid:
             raise RegistryError(
-                f"{hint}: bus_table {table!r} is used by both {seen_tables[table]!r} and {sid!r}"
+                f"{hint}: bus_table {table!r} conflicts case-insensitively with {seen_tables[table_key]!r} and {sid!r}"
             )
-        seen_tables[table] = sid
+        seen_tables[table_key] = sid
 
         folder = str(item.get("baseline_folder") or "").strip()
         if not folder:
@@ -116,6 +147,25 @@ def validate_collector_registry(cfg: dict, *, path_hint: str | Path | None = Non
                 f"{hint}: baseline_folder {folder!r} is used by both {seen_folders[folder]!r} and {sid!r}"
             )
         seen_folders[folder] = sid
+
+        endpoint_name = str(item.get("endpoint") or "main").strip()
+        if endpoints_cfg:
+            if endpoint_name not in endpoints_cfg:
+                raise RegistryError(
+                    f"{hint}: series[{index}] ({sid}).endpoint references unknown endpoint {endpoint_name!r}"
+                )
+        elif endpoint_name != "main" or not (
+            defaults_cfg.get("base_url") or legacy_grafana.get("base_url")
+        ):
+            raise RegistryError(
+                f"{hint}: series[{index}] ({sid}).endpoint {endpoint_name!r} has no matching endpoint/default/legacy Grafana URL"
+            )
+
+        schedule_override = item.get("schedule") or {}
+        if item.get("slot_seconds") is not None and int(item["slot_seconds"]) != 120:
+            raise RegistryError(f"{hint}: series[{index}] ({sid}).slot_seconds must be 120")
+        if schedule_override.get("slot_seconds") is not None and int(schedule_override["slot_seconds"]) != 120:
+            raise RegistryError(f"{hint}: series[{index}] ({sid}).schedule.slot_seconds must be 120")
 
         # query_file required for every entry (enabled or not) so Registry stays complete
         _resolve_query_file(item.get("query_file"), series_id=sid, index=index)
@@ -197,6 +247,6 @@ def resolve_endpoint(cfg: dict[str, Any], series: dict[str, Any]) -> dict[str, A
     if not merged.get("base_url"):
         g = cfg.get("grafana") or {}
         if g.get("base_url"):
-            merged = {**merged, **g}
+            merged = {**g, **merged}
     merged["_endpoint_name"] = ep_name
     return merged
