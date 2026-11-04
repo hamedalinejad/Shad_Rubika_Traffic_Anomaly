@@ -7,7 +7,12 @@ import math
 from typing import Any
 
 from core.baseline_store import BaselineStore, decision_fields
-from core.features import OFF_GRID_TIMESTAMP_REASONS, features_from_timestamp_ms, grid_timestamp_error
+from core.features import (
+    OFF_GRID_TIMESTAMP_REASONS,
+    features_from_nearest_grid_timestamp_ms,
+    features_from_timestamp_ms,
+    grid_timestamp_error,
+)
 from core.rules.canonical import CANONICAL_RULE_IDS, evaluate_all_canonical
 from core.rules.config_rules import resolve_rules_for_series
 from core.stores import EvaluationStore
@@ -59,7 +64,13 @@ def process_point(
         }
     ts = int(raw_ts)
     is_off_grid = grid_reason in OFF_GRID_TIMESTAMP_REASONS
-    feat = None if is_off_grid else features_from_timestamp_ms(ts)
+    # LIVE uses the untouched source timestamp; Baseline uses the nearest
+    # 2-minute slot. Multiple raw samples may share a slot without being dropped.
+    feat = (
+        features_from_nearest_grid_timestamp_ms(ts)
+        if is_off_grid
+        else features_from_timestamp_ms(ts)
+    )
 
     if not math.isfinite(value):
         return {
@@ -150,6 +161,8 @@ def process_point(
             family = "live" if rid.startswith("live.") else ("baseline" if rid.startswith("baseline.") else "")
             detail = dict(item.get("detail")) if isinstance(item.get("detail"), dict) else {}
             detail["grid_status"] = "off_grid" if is_off_grid else "on_grid"
+            detail["baseline_slot_timestamp_ms"] = feat.get("baseline_slot_timestamp_ms")
+            detail["baseline_slot_offset_ms"] = feat.get("baseline_slot_offset_ms")
             eval_rows.append({
                 "series_id": series_id,
                 "source_timestamp_ms": int(ts),
@@ -202,6 +215,8 @@ def process_point(
         "bl_state": state,
         "weekday_index": feat.get("weekday_index") if feat is not None else None,
         "slot_index": feat.get("slot_index") if feat is not None else None,
+        "baseline_slot_timestamp_ms": feat.get("baseline_slot_timestamp_ms") if feat is not None else None,
+        "baseline_slot_offset_ms": feat.get("baseline_slot_offset_ms") if feat is not None else None,
     }
 
 
