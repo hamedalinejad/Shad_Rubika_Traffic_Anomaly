@@ -7,7 +7,7 @@ import math
 from typing import Any
 
 from core.baseline_store import BaselineStore, decision_fields
-from core.features import GridTimestampError, features_from_timestamp_ms
+from core.features import OFF_GRID_TIMESTAMP_REASONS, features_from_timestamp_ms, grid_timestamp_error
 from core.rules.canonical import CANONICAL_RULE_IDS, evaluate_all_canonical
 from core.rules.config_rules import resolve_rules_for_series
 from core.stores import EvaluationStore
@@ -44,32 +44,22 @@ def process_point(
         except (TypeError, ValueError, OverflowError):
             value = math.nan
     state: dict[str, Any] = bl_state if bl_state is not None else {}
-    try:
-        feat = features_from_timestamp_ms(raw_ts)
-        ts = int(raw_ts)
-    except GridTimestampError as exc:
-        if not math.isfinite(value):
-            return {
-                "label": "INVALID_SAMPLE",
-                "severity": "none",
-                "agree": 0,
-                "alert": None,
-                "skip_reason": "non_finite_sample_value",
-                "grid_reason": str(exc),
-                "weekday_index": None,
-                "slot_index": None,
-            }
+    grid_reason = grid_timestamp_error(raw_ts)
+    if grid_reason and grid_reason not in OFF_GRID_TIMESTAMP_REASONS:
         return {
-            "label": "SKIPPED",
+            "label": "INVALID_SAMPLE",
             "severity": "none",
             "agree": 0,
             "alert": None,
-            "skip_reason": "off_grid_timestamp",
-            "grid_reason": str(exc),
+            "skip_reason": "invalid_source_timestamp",
+            "grid_reason": grid_reason,
             "bl_state": state,
             "weekday_index": None,
             "slot_index": None,
         }
+    ts = int(raw_ts)
+    is_off_grid = grid_reason in OFF_GRID_TIMESTAMP_REASONS
+    feat = None if is_off_grid else features_from_timestamp_ms(ts)
 
     if not math.isfinite(value):
         return {
@@ -78,7 +68,7 @@ def process_point(
             "agree": 0,
             "alert": None,
             "skip_reason": "non_finite_sample_value",
-            **feat,
+            **(feat or {}),
         }
 
     # The durable per-series state cursor rejects already-committed or older points.
@@ -93,13 +83,16 @@ def process_point(
             "agree": 0,
             "alert": None,
             "skip_reason": "already_completed_timestamp",
-            **feat,
+            **(feat or {}),
         }
 
     # Baseline is optional for LIVE evaluation. A missing, insufficient, or
     # temporarily unreadable Baseline must only skip the BASELINE rule family.
     try:
-        ref = baseline.lookup(series_id, feat["weekday_index"], feat["slot_index"])
+        ref = (
+            baseline.lookup(series_id, feat["weekday_index"], feat["slot_index"])
+            if feat is not None else None
+        )
     except Exception:
         ref = None
 
@@ -155,7 +148,8 @@ def process_point(
             if rid.startswith("_"):
                 continue
             family = "live" if rid.startswith("live.") else ("baseline" if rid.startswith("baseline.") else "")
-            detail = item.get("detail") if isinstance(item.get("detail"), dict) else {}
+            detail = dict(item.get("detail")) if isinstance(item.get("detail"), dict) else {}
+            detail["grid_status"] = "off_grid" if is_off_grid else "on_grid"
             eval_rows.append({
                 "series_id": series_id,
                 "source_timestamp_ms": int(ts),
@@ -206,8 +200,8 @@ def process_point(
         "alert": None,
         "canonical_rules": canonical_results,
         "bl_state": state,
-        "weekday_index": feat.get("weekday_index"),
-        "slot_index": feat.get("slot_index"),
+        "weekday_index": feat.get("weekday_index") if feat is not None else None,
+        "slot_index": feat.get("slot_index") if feat is not None else None,
     }
 
 
