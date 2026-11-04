@@ -101,6 +101,8 @@ def compute_table_checksum(conn: sqlite3.Connection, table: str) -> dict[str, An
 
 
 BUS_SCHEMA_VERSION = 4
+# Bump this when migration fast-path logic changes, independently of RawPoint schema.
+BUS_MIGRATION_VERSION = 5
 _MIGRATION_TABLE = "_collector_schema_migrations"
 _REQUIRED_RAW_COLUMNS = {
     "source_timestamp_ms", "value_raw", "source_lag_seconds",
@@ -126,7 +128,7 @@ def bus_table_needs_migration(conn: sqlite3.Connection, table: str) -> bool:
             f"SELECT schema_version FROM {_MIGRATION_TABLE} WHERE table_name=?",
             (table.casefold(),),
         ).fetchone()
-        if marker and int(marker[0]) >= BUS_SCHEMA_VERSION:
+        if marker and int(marker[0]) >= BUS_MIGRATION_VERSION:
             return False
     if not _REQUIRED_RAW_COLUMNS.issubset(cols):
         return True
@@ -189,7 +191,7 @@ def migrate_bus_table(conn: sqlite3.Connection, table: str) -> dict[str, Any]:
         if incomplete is None:
             conn.execute(
                 f"INSERT OR REPLACE INTO {_MIGRATION_TABLE}(table_name, schema_version) VALUES (?, ?)",
-                (table.casefold(), BUS_SCHEMA_VERSION),
+                (table.casefold(), BUS_MIGRATION_VERSION),
             )
             return {"table": table, "actions": ["mark:canonical"], "verified": True, "skipped": True}
 
