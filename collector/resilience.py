@@ -70,9 +70,19 @@ class EndpointCircuitBreaker:
             return False, "unknown circuit state", 0.0, None
 
     def allow_request(self) -> tuple[bool, str | None, float]:
-        """Backward-compatible admission check for callers that need no permit."""
-        allowed, reason, remaining, _permit = self.acquire_permit()
-        return allowed, reason, remaining
+        """Legacy check without a completion permit; never reserve a half-open probe."""
+        now = time.monotonic()
+        with self._lock:
+            if self._state == "closed":
+                return True, None, 0.0
+            if self._state == "open":
+                remaining = self._opened_until - now
+                if remaining > 0:
+                    return False, self._last_reason or "circuit open", remaining
+                self._state = "half_open"
+                self._probe_in_flight = False
+                self._probe_started_at = 0.0
+            return False, "half-open probe requires a completion permit", 0.0
 
     def record_success(self, permit: tuple[int, bool] | None = None) -> None:
         with self._lock:
