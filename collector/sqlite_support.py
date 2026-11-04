@@ -158,6 +158,8 @@ def migrate_bus_table(conn: sqlite3.Connection, table: str) -> dict[str, Any]:
     if not cols:
         raise sqlite3.OperationalError(f"table {table} does not exist")
 
+    # The marker table column named schema_version stores BUS_MIGRATION_VERSION;
+    # point rows keep their independent RawPoint schema_version (BUS_SCHEMA_VERSION).
     conn.execute(
         f"""
         CREATE TABLE IF NOT EXISTS {_MIGRATION_TABLE} (
