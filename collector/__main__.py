@@ -53,16 +53,18 @@ def main() -> None:
         cmd_loop()
     elif cmd == "recent":
         try:
-            cmd_recent(_parse_positive_limit(args, "recent", 15))
+            limit = _parse_positive_limit(args, "recent", 15)
         except ValueError as exc:
             print(f"ERROR: {exc}")
             sys.exit(2)
+        cmd_recent(limit)
     elif cmd == "events":
         try:
-            cmd_events(_parse_positive_limit(args, "events", 30))
+            limit = _parse_positive_limit(args, "events", 30)
         except ValueError as exc:
             print(f"ERROR: {exc}")
             sys.exit(2)
+        cmd_events(limit)
     elif cmd == "menu":
         main_menu()
     else:
