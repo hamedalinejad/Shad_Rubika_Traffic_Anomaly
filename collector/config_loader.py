@@ -23,6 +23,19 @@ def _as_strict_bool(value, *, path: str) -> bool:
     raise RegistryError(f"{path} must be a boolean, got {type(value).__name__}: {value!r}")
 
 
+def _as_strict_int(value: Any, *, path: str) -> int:
+    if isinstance(value, bool):
+        raise RegistryError(f"{path} must be an integer, got boolean")
+    try:
+        parsed = int(value)
+        numeric = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise RegistryError(f"{path} must be an integer, got {value!r}") from exc
+    if numeric != parsed:
+        raise RegistryError(f"{path} must be an integer, got {value!r}")
+    return parsed
+
+
 def resolve_query_file_path(query_file: str | Path) -> Path:
     """Normalize every supported Registry query_file spelling to one safe path."""
     raw = str(query_file or "").strip().replace(chr(92), "/")
@@ -96,19 +109,18 @@ def validate_collector_registry(cfg: dict, *, path_hint: str | Path | None = Non
         raw_slot = time_grid.get("slot_seconds", 120)
     if raw_slot is None:
         raw_slot = 120
-    try:
-        grid_slot_seconds = int(raw_slot)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise RegistryError(f"{hint}: schedule.slot_seconds/time_grid.slot_seconds must be an integer") from exc
+    grid_slot_seconds = _as_strict_int(
+        raw_slot, path=f"{hint}: schedule.slot_seconds/time_grid.slot_seconds"
+    )
     if grid_slot_seconds != 120:
         raise RegistryError(
             f"{hint}: schedule.slot_seconds/time_grid.slot_seconds must remain 120 for the current 2-minute Baseline feature model"
         )
-    try:
-        raw_phase = time_grid.get("phase_sec")
-        grid_phase = int(60 if raw_phase is None else raw_phase)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise RegistryError(f"{hint}: time_grid.phase_sec must be an integer") from exc
+    raw_phase = time_grid.get("phase_sec")
+    grid_phase = _as_strict_int(
+        60 if raw_phase is None else raw_phase,
+        path=f"{hint}: time_grid.phase_sec",
+    )
     if grid_phase != 60:
         raise RegistryError(
             f"{hint}: time_grid.phase_sec must remain 60 for the current odd-minute Baseline feature model"
@@ -192,12 +204,10 @@ def validate_collector_registry(cfg: dict, *, path_hint: str | Path | None = Non
             ("schedule.slot_seconds", schedule_override.get("slot_seconds")),
         ):
             if schedule_value is not None:
-                try:
-                    parsed_slot = int(schedule_value)
-                except (TypeError, ValueError, OverflowError) as exc:
-                    raise RegistryError(
-                        f"{hint}: series[{index}] ({sid}).{schedule_key} must be an integer"
-                    ) from exc
+                parsed_slot = _as_strict_int(
+                    schedule_value,
+                    path=f"{hint}: series[{index}] ({sid}).{schedule_key}",
+                )
                 if parsed_slot != 120:
                     raise RegistryError(
                         f"{hint}: series[{index}] ({sid}).{schedule_key} must be 120 for the Baseline feature model"
