@@ -182,6 +182,7 @@ def migrate_bus_table(conn: sqlite3.Connection, table: str) -> dict[str, Any]:
                OR query_identity IS NULL
                OR grid_status IS NULL
                OR schema_version IS NULL
+               OR schema_version < {BUS_SCHEMA_VERSION}
             LIMIT 1
             """
         ).fetchone()
