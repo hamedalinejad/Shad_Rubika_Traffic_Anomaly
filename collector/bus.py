@@ -5,6 +5,7 @@ SQLite message bus between Collector and Core.
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
 import re
 import sqlite3
 from pathlib import Path
@@ -13,6 +14,7 @@ from typing import Any, Optional
 from collector.schema import SCHEMA_VERSION, TrafficPoint
 from collector.sqlite_support import (
     backup_sqlite_file,
+    bus_table_needs_migration,
     migrate_bus_table,
     write_lock_for,
 )
@@ -91,7 +93,7 @@ class PointBus:
         """Create/migrate table if needed; return validated table name."""
         name = self._safe_table(table or self.table)
         with self._write_lock:
-            with self._connect() as conn:
+            with self._connection() as conn:
                 conn.execute("PRAGMA journal_mode=WAL;")
                 self._create_table(conn, name)
                 conn.commit()
@@ -111,6 +113,16 @@ class PointBus:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA synchronous=NORMAL;")
         return conn
+
+    @contextmanager
+    def _connection(self):
+        """Commit/rollback like sqlite's context manager and always close the handle."""
+        conn = self._connect()
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def _maybe_backup(self) -> None:
         key = str(self.db_path.resolve())
@@ -144,7 +156,10 @@ class PointBus:
             )
             """
         )
-        # Migrate older tables in-place (adds columns + backfill; never drops legacy).
+        # Migration checks are metadata/marker-only for canonical tables. Back up
+        # the database only when this table actually needs a schema/data migration.
+        if bus_table_needs_migration(conn, table):
+            self._maybe_backup()
         report = migrate_bus_table(conn, table)
         if report.get("actions"):
             log.debug("migrated bus table %s actions=%s", table, report.get("actions"))
@@ -158,8 +173,7 @@ class PointBus:
 
     def _init_db(self) -> None:
         with self._write_lock:
-            self._maybe_backup()
-            with self._connect() as conn:
+            with self._connection() as conn:
                 conn.execute("PRAGMA journal_mode=WAL;")
                 self._create_table(conn, self.table)
                 conn.commit()
