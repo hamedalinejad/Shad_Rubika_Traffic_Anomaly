@@ -501,8 +501,8 @@ class CoreWorker:
                     f"invalid_source_timestamp:{source_ts!r}:{grid_reason}",
                 )
                 continue
-            # A valid off-grid source timestamp is accepted as raw telemetry.
-            # Core will run LIVE Rules and omit only the slot-based Baseline Rule.
+            # A valid off-grid source timestamp is accepted unchanged as raw telemetry.
+            # LIVE uses that exact instant; Baseline maps it to the nearest 2-minute slot.
             try:
                 # Canonical rule evaluation is the only point-decision path.
                 # Every accepted point runs through the canonical Evaluator.
