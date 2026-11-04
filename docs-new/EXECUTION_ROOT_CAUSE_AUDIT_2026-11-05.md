@@ -15,8 +15,8 @@
 
 | مورد | یافتهٔ تأییدشده | اصلاح |
 |---|---|---|
-| Queryهای تاریخچه | هر ۳۰ Query فعال فاقد سقف ردیف/ترتیب مناسب بودند؛ SHAD IN/OUT قدیمی‌ترین ردیف‌ها را می‌گرفتند | همهٔ ۳۰ Query اکنون `clock <= UNIX_TIMESTAMP() ORDER BY clock DESC LIMIT 10` دارند؛ lower-bound زمانی عمداً حذف شد تا حتی آخرین نمونهٔ بسیار قدیمی به Collector برسد و stale_error قابل محاسبه باشد |
-| SHAD IN/OUT | `ORDER BY clock ASC LIMIT 30` قدیمی‌ترین رکوردها را انتخاب می‌کرد | SQL به `clock <= UNIX_TIMESTAMP() ORDER BY clock DESC LIMIT 10` اصلاح شد و aliasها حفظ/یکسان شدند؛ آخرین نمونه حتی اگر ۹۰ روزه باشد برای تشخیص stale باقی می‌ماند |
+| Queryهای تاریخچه | هر ۳۰ Query فعال فاقد سقف ردیف/ترتیب مناسب بودند؛ SHAD IN/OUT قدیمی‌ترین ردیف‌ها را می‌گرفتند | همهٔ ۳۰ Query اکنون `ORDER BY clock DESC LIMIT 10` دارند؛ lower-bound زمانی عمداً حذف شد تا حتی آخرین نمونهٔ بسیار قدیمی به Collector برسد و stale_error قابل محاسبه باشد |
+| SHAD IN/OUT | `ORDER BY clock ASC LIMIT 30` قدیمی‌ترین رکوردها را انتخاب می‌کرد | SQL به `ORDER BY clock DESC LIMIT 10` اصلاح شد و aliasها حفظ/یکسان شدند؛ هیچ فیلتر زمانی بالا/پایین ندارد تا نمونهٔ stale و timestamp آینده هر دو به Collector برسند |
 | cadence سری‌های BDC | فاصلهٔ نمونه‌های لاگ تقریباً ۲۷۹ تا ۳۰۷ ثانیه است؛ Poll عمومی ۱۲۰ ثانیه بود | برای سه سری BDC مقدار `source_interval_seconds=300` ثبت شد |
 | retry سری‌های کند | هر duplicate بدون توجه به سن داده retry می‌شد | retry فقط وقتی انجام می‌شود که lag از deadline مختص cadence عبور کند؛ برای BDC آستانهٔ retry برابر ۵۷۰ ثانیه می‌شود |
 | هشدار duplicate سری کند | duplicate طبیعی بین دو انتشار می‌توانست هشدار تکراری تولید کند | duplicate streak برای سری کند شمارش می‌شود ولی هشدار تکراری صادر نمی‌کند؛ stale warning/error مستقل باقی می‌ماند. برای BDC با lag مشاهده‌شده تا حدود ۵۵۰ ثانیه، stale warn/error به‌ترتیب ۶۰۰/۹۰۰ ثانیه شد |
@@ -98,7 +98,7 @@ ORDER BY source_timestamp_ms DESC;
 ## 8. وضعیت اعتبارسنجی
 
 ### بررسی ایستا انجام‌شده
-- ۳۰ از ۳۰ Query: upper bound زمان فعلی، ترتیب DESC و LIMIT 10 تأیید شد؛ lower-bound وجود ندارد تا stale detection از بین نرود.
+- ۳۰ از ۳۰ Query: ترتیب DESC و LIMIT 10 تأیید شد؛ هیچ فیلتر زمانی وجود ندارد تا stale detection و clock-skew detection از بین نروند.
 - ۳۰ از ۳۰ Query: alias SQL با value_field_names تطبیق داده شد.
 - Registry: ۳۰ فعال و ۱۲ غیرفعال.
 - نام نمایشی: ۳۰ برچسب یکتا.
@@ -125,7 +125,7 @@ ORDER BY source_timestamp_ms DESC;
 2. Backup از Bus SQLite، Events DB، Baselineها و configهای فعلی.
 3. دریافت آخرین `main` و Deploy.
 4. اجرای بررسی Registry و یک اجرای محدود Collector.
-5. بررسی اینکه SHAD IN/OUT آخرین ۱۰ timestamp را برمی‌گردانند، حتی اگر قدیمی باشند؛ برای دادهٔ ۹۰روزه باید stale_error رخ دهد و Core آن را از LIVE کنار بگذارد.
+5. بررسی اینکه SHAD IN/OUT آخرین ۱۰ timestamp را برمی‌گردانند، حتی اگر قدیمی یا جلوتر از ساعت Collector باشند؛ برای دادهٔ ۹۰روزه باید stale_error رخ دهد و Core آن را از LIVE کنار بگذارد؛ timestamp آینده نیز باید clock-skew event بسازد.
 6. با `SHOW INDEX FROM zabbix.history_uint` وجود ایندکس ترکیبی `(itemid, clock)` را تأیید کنید؛ سپس `EXPLAIN` روی یکی از Queryها بگیرید تا استفاده از range/ref index و توقف با LIMIT 10 تأیید شود.
 7. اجرای Historical Preparation و Baseline Builder برای سری‌های فعال.
 8. بررسی گزارش هر سری: تعداد exact off-grid، تعداد mapped، حداکثر offset، تعداد ردیف‌های collapse شده در Baseline و تعداد READY/INSUFFICIENT slotها.
