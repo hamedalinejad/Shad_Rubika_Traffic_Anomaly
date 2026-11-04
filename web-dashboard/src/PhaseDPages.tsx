@@ -116,9 +116,9 @@ export function SeriesPage() {
     };
   }, [selected]);
 
-  // API orders points newest-first; the first item is the actual latest sample.
-  const latest = points.length ? points[0] : null;
-  const visiblePoints = points.slice(0, 80).reverse();
+  // API returns chronological order after reversing its DESC database query.
+  const latest = points.length ? points[points.length - 1] : null;
+  const visiblePoints = points.slice(-80);
 
   return (
     <Panel title="Series (raw points)">
