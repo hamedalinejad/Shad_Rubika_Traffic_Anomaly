@@ -117,7 +117,9 @@ def api_points(series_id: str, limit: int = 200) -> dict[str, Any]:
                 "series_id": sid,
                 "source_timestamp_ms": source_ts,
                 "value": raw_value,
+                "grid_status": d.get("grid_status") or "unknown",
                 "collected_at_utc": d.get("collected_at_utc"),
+                "source_lag_seconds": d.get("source_lag_seconds"),
                 "id": d.get("id"),
             })
         items.reverse()  # chronological
