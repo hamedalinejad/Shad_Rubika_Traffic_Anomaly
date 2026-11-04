@@ -811,6 +811,9 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                 table = table_value
                 if table not in bus_cache:
                     bus_cache[table] = base_bus.for_table(table)
+                    # Fresh deployments must not depend on a separate manual patch/init
+                    # step. Create and migrate each Registry table before its first write.
+                    bus_cache[table].ensure_table(table)
                 preflight_stage = "credentials"
                 if client_key not in prepared_clients and client_key not in client_errors:
                     try:
