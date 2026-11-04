@@ -268,6 +268,11 @@ def resolve_endpoint(cfg: dict[str, Any], series: dict[str, Any]) -> dict[str, A
     if not merged.get("base_url"):
         g = cfg.get("grafana") or {}
         if g.get("base_url"):
-            merged = {**g, **merged}
+            # Legacy Grafana values are defaults only. Preserve endpoint/default/
+            # series overrides, but let the legacy URL fill an empty base_url.
+            legacy_merged = {**g, **merged}
+            if not legacy_merged.get("base_url"):
+                legacy_merged["base_url"] = g["base_url"]
+            merged = legacy_merged
     merged["_endpoint_name"] = ep_name
     return merged
