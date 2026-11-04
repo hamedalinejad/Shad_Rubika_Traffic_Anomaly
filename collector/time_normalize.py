@@ -9,6 +9,7 @@ Confirmed production contract (see docs-new/PROJECT_RULES.md §4):
 Rules implemented here:
   - a timestamp that already lies on the grid is returned unchanged (no snapping);
   - a timestamp off the grid is reported as off-grid and is NEVER moved to another slot;
+  - off-grid is a Baseline eligibility status, not a reason to discard a valid raw Live sample;
   - the 5-minute Grafana lag is never applied as a timestamp correction.
 
 Epoch phase: Asia/Tehran is UTC+03:30, an offset that is a multiple of 120 s, so the
