@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any
 from collector.sqlite_support import write_lock_for
 
+_initialized_stores: set[tuple[str, str]] = set()
+
 EVENT_TYPES = [
     "init",
     "loop_start",
@@ -68,7 +70,12 @@ class EventStore:
             conn.close()
 
     def _init(self) -> None:
+        key = (str(self.db_path.resolve()), self.table.casefold())
+        if key in _initialized_stores:
+            return
         with self._write_lock:
+            if key in _initialized_stores:
+                return
             with self._connection() as conn:
                 mode = str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower()
                 if mode != "wal":
@@ -92,6 +99,7 @@ class EventStore:
                     f"ON {self.table}(event_type, id)"
                 )
                 conn.commit()
+            _initialized_stores.add(key)
 
     def emit(
         self,
