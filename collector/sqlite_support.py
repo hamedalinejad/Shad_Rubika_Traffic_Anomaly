@@ -48,6 +48,17 @@ def backup_sqlite_file(db_path: Path, *, reason: str = "schema_migration") -> Pa
             src.close()
     except sqlite3.Error:
         shutil.copy2(db_path, backup)
+    # Retain only a small rolling set; backups are created only for real migrations.
+    backups = sorted(
+        db_path.parent.glob(f"{db_path.name}.bak.{reason}.*"),
+        key=lambda item: item.stat().st_mtime,
+        reverse=True,
+    )
+    for stale in backups[5:]:
+        try:
+            stale.unlink()
+        except OSError:
+            pass
     return backup
 
 
@@ -94,6 +105,50 @@ def compute_table_checksum(conn: sqlite3.Connection, table: str) -> dict[str, An
     }
 
 
+BUS_SCHEMA_VERSION = 4
+_MIGRATION_TABLE = "_collector_schema_migrations"
+_REQUIRED_RAW_COLUMNS = {
+    "source_timestamp_ms", "value_raw", "source_lag_seconds",
+    "query_identity", "query_hash", "grid_status", "schema_version",
+}
+
+
+def bus_table_needs_migration(conn: sqlite3.Connection, table: str) -> bool:
+    """Cheap schema/marker check; never scans or checksums a canonical table each cycle."""
+    exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+        (table,),
+    ).fetchone()
+    if not exists:
+        return False
+    marker_exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+        (_MIGRATION_TABLE,),
+    ).fetchone()
+    if marker_exists:
+        marker = conn.execute(
+            f"SELECT schema_version FROM {_MIGRATION_TABLE} WHERE table_name=?",
+            (table.casefold(),),
+        ).fetchone()
+        if marker and int(marker[0]) >= BUS_SCHEMA_VERSION:
+            return False
+    cols = _table_columns(conn, table)
+    if not _REQUIRED_RAW_COLUMNS.issubset(cols):
+        return True
+    incomplete = conn.execute(
+        f"""
+        SELECT 1 FROM {table}
+        WHERE source_timestamp_ms IS NULL
+           OR value_raw IS NULL
+           OR query_identity IS NULL
+           OR grid_status IS NULL
+           OR schema_version IS NULL
+        LIMIT 1
+        """
+    ).fetchone()
+    return incomplete is not None
+
+
 def migrate_bus_table(conn: sqlite3.Connection, table: str) -> dict[str, Any]:
     """Add RawPoint columns and backfill without dropping legacy columns (A4.5.2).
 
@@ -105,8 +160,44 @@ def migrate_bus_table(conn: sqlite3.Connection, table: str) -> dict[str, Any]:
     if not cols:
         raise sqlite3.OperationalError(f"table {table} does not exist")
 
-    before = compute_table_checksum(conn, table)
+    conn.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS {_MIGRATION_TABLE} (
+            table_name TEXT PRIMARY KEY,
+            schema_version INTEGER NOT NULL,
+            migrated_at_utc TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+        )
+        """
+    )
+    marker = conn.execute(
+        f"SELECT schema_version FROM {_MIGRATION_TABLE} WHERE table_name=?",
+        (table.casefold(),),
+    ).fetchone()
+    if marker and int(marker[0]) >= BUS_SCHEMA_VERSION:
+        return {"table": table, "actions": [], "verified": True, "skipped": True}
+
     actions: list[str] = []
+    if _REQUIRED_RAW_COLUMNS.issubset(cols):
+        incomplete = conn.execute(
+            f"""
+            SELECT 1 FROM {table}
+            WHERE source_timestamp_ms IS NULL
+               OR value_raw IS NULL
+               OR query_identity IS NULL
+               OR grid_status IS NULL
+               OR schema_version IS NULL
+            LIMIT 1
+            """
+        ).fetchone()
+        if incomplete is None:
+            conn.execute(
+                f"INSERT OR REPLACE INTO {_MIGRATION_TABLE}(table_name, schema_version) VALUES (?, ?)",
+                (table.casefold(), BUS_SCHEMA_VERSION),
+            )
+            return {"table": table, "actions": ["mark:canonical"], "verified": True, "skipped": True}
+
+    # Full checksum is deliberately migration-only, never part of the live poll path.
+    before = compute_table_checksum(conn, table)
 
     def add(col: str, decl: str) -> None:
         nonlocal cols
@@ -147,8 +238,11 @@ def migrate_bus_table(conn: sqlite3.Connection, table: str) -> dict[str, Any]:
         f"""
         UPDATE {table}
         SET grid_status = COALESCE(grid_status, 'on_grid'),
-            schema_version = COALESCE(schema_version, 4),
+            schema_version = COALESCE(schema_version, {BUS_SCHEMA_VERSION}),
             query_identity = COALESCE(query_identity, source, '')
+        WHERE grid_status IS NULL
+           OR schema_version IS NULL
+           OR query_identity IS NULL
         """
     )
     actions.append("defaults:grid_status,schema_version,query_identity")
@@ -189,6 +283,10 @@ def migrate_bus_table(conn: sqlite3.Connection, table: str) -> dict[str, Any]:
             f"Bus migration row_count changed for {table}: {before['row_count']} -> {after['row_count']}"
         )
 
+    conn.execute(
+        f"INSERT OR REPLACE INTO {_MIGRATION_TABLE}(table_name, schema_version) VALUES (?, ?)",
+        (table.casefold(), BUS_SCHEMA_VERSION),
+    )
     return {
         "table": table,
         "actions": actions,
