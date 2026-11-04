@@ -530,7 +530,6 @@ def _collect_series_once(
 ) -> tuple[GrafanaClient, dict[str, Any]]:
     series_id = series["series_id"]
     bus = bus_override or _series_bus(cfg, series)
-    pol = _policy(cfg)
     body = query_body if query_body is not None else GrafanaClient.load_query_body(series)
 
     try:
@@ -1021,7 +1020,9 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                         if wait_s > 0.5:
                             time.sleep(wait_s)
                             continue
-                        # No budget remains for another poll; classify the last valid response.
+                        # No budget remains for another poll; classify the last valid response
+                        # and expose that freshness retry was cut short by the cycle budget.
+                        retry_exhausted = True
                     if cycle_had_new_point:
                         stored_result = new_point_result or result
                         is_off_grid = stored_result.get("grid_status") == "off_grid"
