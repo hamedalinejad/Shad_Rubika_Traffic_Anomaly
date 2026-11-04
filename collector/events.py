@@ -141,14 +141,14 @@ class EventStore:
         return out
 
     def count_by_level(self) -> dict[str, int]:
-        with self._connect() as conn:
+        with self._connection() as conn:
             rows = conn.execute(
                 f"SELECT level, COUNT(*) AS c FROM {self.table} GROUP BY level"
             ).fetchall()
         return {str(r["level"]): int(r["c"]) for r in rows}
 
     def count_by_type(self, limit_types: int = 20) -> list[tuple[str, int]]:
-        with self._connect() as conn:
+        with self._connection() as conn:
             rows = conn.execute(
                 f"""
                 SELECT event_type, COUNT(*) AS c
