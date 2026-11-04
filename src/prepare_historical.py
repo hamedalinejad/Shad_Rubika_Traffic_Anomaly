@@ -62,7 +62,10 @@ def _nearest_baseline_slot_mapping(timestamp_values):
         & (reasons.isna() | reasons.isin(OFF_GRID_TIMESTAMP_REASONS))
         & (distance <= BASELINE_GRID_TOLERANCE_MS)
     )
-    slot_dt = pd.to_datetime(slot_ts, unit="ms", utc=True).dt.tz_convert(TIMEZONE_IRAN)
+    slot_dt = pd.Series(
+        pd.to_datetime(slot_ts, unit="ms", utc=True),
+        index=values.index,
+    ).dt.tz_convert(TIMEZONE_IRAN)
     return slot_ts.astype("int64"), slot_dt, valid.astype(bool), distance
 
 
