@@ -193,7 +193,7 @@ class PointBus:
         ts = int(point.source_timestamp_ms)
         val = float(point.value_raw)
         with self._write_lock:
-            with self._connect() as conn:
+            with self._connection() as conn:
                 try:
                     conn.execute(
                         f"""
@@ -250,7 +250,7 @@ class PointBus:
                     return False, conflict, stored
 
     def fetch_pending(self, limit: int = 100) -> list[dict[str, Any]]:
-        with self._connect() as conn:
+        with self._connection() as conn:
             rows = conn.execute(
                 f"""
                 SELECT id, series_id, timestamp_ms, value,
@@ -271,7 +271,7 @@ class PointBus:
         if not ids:
             return
         with self._write_lock:
-            with self._connect() as conn:
+            with self._connection() as conn:
                 conn.executemany(
                     f"UPDATE {self.table} SET processed = 1 WHERE id = ?",
                     [(int(i),) for i in ids],
@@ -279,7 +279,7 @@ class PointBus:
                 conn.commit()
 
     def stats(self) -> dict[str, int]:
-        with self._connect() as conn:
+        with self._connection() as conn:
             total = conn.execute(f"SELECT COUNT(*) FROM {self.table}").fetchone()[0]
             pending = conn.execute(
                 f"SELECT COUNT(*) FROM {self.table} WHERE processed = 0"
@@ -287,7 +287,7 @@ class PointBus:
         return {"total": int(total), "pending": int(pending), "processed": int(total) - int(pending)}
 
     def recent(self, limit: int = 20) -> list[dict[str, Any]]:
-        with self._connect() as conn:
+        with self._connection() as conn:
             rows = conn.execute(
                 f"""
                 SELECT id, series_id, timestamp_ms, value,
