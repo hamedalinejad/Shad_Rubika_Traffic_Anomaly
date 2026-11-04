@@ -1,6 +1,6 @@
 {
   "version": "3.7",
-  "description": "Production collector registry v3.7: SHAD IN/OUT aliases corrected; 30 enabled series; conservative bounded concurrency; Iran odd-minute Baseline grid with ~5-minute source publication lag.",
+  "description": "Production collector registry: 30 enabled series; SQL queries are bounded to the latest 30 minutes and 10 newest points. BDC Edge series declare their observed 300-second source cadence.",
   "poll": {
     "interval_seconds": 120,
     "retry_count": 2,
@@ -57,7 +57,6 @@
         "Time"
       ],
       "value_field_names": [
-        "Shad-Trraffic",
         "Shad-Traffic",
         "value",
         "Value"
@@ -333,12 +332,13 @@
       "panel_title": "BDC(Edge) - Sessions Per VDOM",
       "axis_name": "INT",
       "itemid": "859742",
-      "note": "MCI WAN / panel BDC(Edge) - Sessions Per VDOM / axis INT / itemid 859742",
+      "note": "MCI WAN / panel BDC(Edge) - Sessions Per VDOM / axis INT / itemid 859742 Source publication cadence observed at approximately 300 seconds; duplicates between publications are expected.",
       "schedule": {
         "phase_minute_mod": 0,
         "collect_delay_seconds": 25,
         "expected_lag_seconds": 300,
-        "retry_lag_tolerance_seconds": 90
+        "retry_lag_tolerance_seconds": 90,
+        "source_interval_seconds": 300
       },
       "priority": 30,
       "baseline_folder": "mci_bdc_edge_sessions_int"
@@ -366,12 +366,13 @@
       "panel_title": "BDC(Edge) - Sessions Per VDOM",
       "axis_name": "WAN",
       "itemid": "859744",
-      "note": "MCI WAN / panel BDC(Edge) - Sessions Per VDOM / axis WAN / itemid 859744",
+      "note": "MCI WAN / panel BDC(Edge) - Sessions Per VDOM / axis WAN / itemid 859744 Source publication cadence observed at approximately 300 seconds; duplicates between publications are expected.",
       "schedule": {
         "phase_minute_mod": 0,
         "collect_delay_seconds": 25,
         "expected_lag_seconds": 300,
-        "retry_lag_tolerance_seconds": 90
+        "retry_lag_tolerance_seconds": 90,
+        "source_interval_seconds": 300
       },
       "priority": 30,
       "baseline_folder": "mci_bdc_edge_sessions_wan"
@@ -399,12 +400,13 @@
       "panel_title": "BDC(Edge) - Sessions Per VDOM",
       "axis_name": "GSM",
       "itemid": "859746",
-      "note": "MCI WAN / panel BDC(Edge) - Sessions Per VDOM / axis GSM / itemid 859746",
+      "note": "MCI WAN / panel BDC(Edge) - Sessions Per VDOM / axis GSM / itemid 859746 Source publication cadence observed at approximately 300 seconds; duplicates between publications are expected.",
       "schedule": {
         "phase_minute_mod": 0,
         "collect_delay_seconds": 25,
         "expected_lag_seconds": 300,
-        "retry_lag_tolerance_seconds": 90
+        "retry_lag_tolerance_seconds": 90,
+        "source_interval_seconds": 300
       },
       "priority": 30,
       "baseline_folder": "mci_bdc_edge_sessions_gsm"
@@ -1414,9 +1416,7 @@
         "Time"
       ],
       "value_field_names": [
-        "Shad-Trraffic_IN",
         "Shad-Traffic_IN",
-        "Shad-Trraffic",
         "Shad-Traffic",
         "value",
         "Value"
@@ -1451,9 +1451,7 @@
       ],
       "value_field_names": [
         "Shad-Traffic_OUT",
-        "Shad-Trraffic_OUT",
         "Shad-Traffic",
-        "Shad-Trraffic",
         "value",
         "Value"
       ],
@@ -1498,7 +1496,7 @@
       "query_fail": "Other query/network/HTTP failure",
       "extract_fail": "Cannot parse last point",
       "empty_data": "No usable points in response",
-      "off_grid_sample": "Source timestamp off grid; point not written to Bus",
+      "off_grid_sample": "Source timestamp is outside the exact Baseline grid; raw point is retained for LIVE evaluation.",
       "duplicate_streak": "Same point returned N times in a row (no new data)",
       "collect_failed": "Series failed after all retries",
       "collect_exception": "Unexpected exception",
@@ -1511,7 +1509,7 @@
       "series_config_invalid": "Series configuration is invalid",
       "series_config_duplicate": "Duplicate series_id rejected before parallel collection",
       "freshness_retry": "Repeat query because the source point is duplicate or stale",
-      "new_fresh": "New on-grid source sample stored within the freshness window",
+      "new_fresh": "New source sample stored; Baseline grid eligibility is reported separately.",
       "duplicate_no_new_sample": "Poll returned no new source timestamp; previous point remains unchanged",
       "stale_warning": "Source point exceeded the per-series freshness warning threshold",
       "stale_error": "Source point exceeded the per-series freshness error threshold",
