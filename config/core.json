@@ -124,21 +124,21 @@
               "high_pct": 30,
               "low_pct": -30,
               "alert_zero_transition": true,
-              "max_comparison_gap_slots": 1.5
+              "max_comparison_gap_slots": 3
             },
             "MCI_BDC_EDGE_SESSIONS_WAN": {
               "enabled": true,
               "high_pct": 30,
               "low_pct": -30,
               "alert_zero_transition": true,
-              "max_comparison_gap_slots": 1.5
+              "max_comparison_gap_slots": 3
             },
             "MCI_BDC_EDGE_SESSIONS_GSM": {
               "enabled": true,
               "high_pct": 30,
               "low_pct": -30,
               "alert_zero_transition": true,
-              "max_comparison_gap_slots": 1.5
+              "max_comparison_gap_slots": 3
             },
             "MCI_TOHID_FW_SESSIONS_RE506": {
               "enabled": true,
@@ -273,8 +273,8 @@
         "parameters": {
           "default": {
             "enabled": true,
-            "high_pct": 15.0,
-            "low_pct": -20.0
+            "high_pct": 15,
+            "low_pct": -20
           },
           "by_series": {}
         }
