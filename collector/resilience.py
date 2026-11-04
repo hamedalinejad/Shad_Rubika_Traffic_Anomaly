@@ -16,17 +16,20 @@ class EndpointCircuitBreaker:
         cooldown_seconds: float = 15.0,
         max_cooldown_seconds: float = 180.0,
         auth_cooldown_seconds: float = 60.0,
+        probe_timeout_seconds: float = 60.0,
     ) -> None:
         self.failure_threshold = max(1, int(failure_threshold))
         self.base_cooldown = max(1.0, float(cooldown_seconds))
         self.max_cooldown = max(self.base_cooldown, float(max_cooldown_seconds))
         self.auth_cooldown = max(self.base_cooldown, float(auth_cooldown_seconds))
+        self.probe_timeout = max(5.0, float(probe_timeout_seconds))
         self._lock = threading.RLock()
         self._state = "closed"
         self._failures = 0
         self._open_count = 0
         self._opened_until = 0.0
         self._probe_in_flight = False
+        self._probe_started_at = 0.0
         self._last_reason: str | None = None
         # Incremented whenever a circuit opens; it invalidates permits from
         # requests that were already in flight before the outage was detected.
@@ -50,8 +53,19 @@ class EndpointCircuitBreaker:
                 self._probe_in_flight = False
             if self._state == "half_open":
                 if self._probe_in_flight:
-                    return False, "half-open probe already in flight", 0.0, None
+                    probe_age = max(0.0, now - self._probe_started_at)
+                    if probe_age < self.probe_timeout:
+                        return False, "half-open probe already in flight", self.probe_timeout - probe_age, None
+                    # Expire a lost permit so an abandoned probe cannot strand the circuit.
+                    self._state = "open"
+                    self._opened_until = now + self.base_cooldown
+                    self._generation += 1
+                    self._probe_in_flight = False
+                    self._probe_started_at = 0.0
+                    self._last_reason = "half-open probe permit expired"
+                    return False, self._last_reason, self.base_cooldown, None
                 self._probe_in_flight = True
+                self._probe_started_at = now
                 return True, None, 0.0, (self._generation, True)
             return False, "unknown circuit state", 0.0, None
 
@@ -80,6 +94,7 @@ class EndpointCircuitBreaker:
             self._open_count = 0
             self._opened_until = 0.0
             self._probe_in_flight = False
+            self._probe_started_at = 0.0
             self._last_reason = None
 
     def record_failure(
@@ -119,6 +134,7 @@ class EndpointCircuitBreaker:
                 self._state = "open"
                 self._generation += 1
                 self._probe_in_flight = False
+                self._probe_started_at = 0.0
                 return not was_open
             return False
 
@@ -130,6 +146,8 @@ class EndpointCircuitBreaker:
                 "consecutive_failures": self._failures,
                 "cooldown_remaining_seconds": round(remaining, 1),
                 "last_reason": self._last_reason,
+                "probe_in_flight": self._probe_in_flight,
+                "probe_age_seconds": round(max(0.0, time.monotonic() - self._probe_started_at), 1) if self._probe_in_flight else 0.0,
             }
 
 
@@ -144,6 +162,7 @@ def get_endpoint_circuit(
     cooldown_seconds: float = 15.0,
     max_cooldown_seconds: float = 180.0,
     auth_cooldown_seconds: float = 60.0,
+    probe_timeout_seconds: float = 60.0,
 ) -> EndpointCircuitBreaker:
     """Reuse circuit state across scheduled collection cycles for a given endpoint."""
     canonical = str(key or "default").strip().rstrip("/").casefold()
@@ -155,6 +174,7 @@ def get_endpoint_circuit(
                 cooldown_seconds=cooldown_seconds,
                 max_cooldown_seconds=max_cooldown_seconds,
                 auth_cooldown_seconds=auth_cooldown_seconds,
+                probe_timeout_seconds=probe_timeout_seconds,
             )
             _registry[canonical] = breaker
         return breaker
