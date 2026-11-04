@@ -84,14 +84,17 @@ def validate_collector_registry(cfg: dict, *, path_hint: str | Path | None = Non
     legacy_grafana = cfg.get("grafana") or {}
 
     time_grid = cfg.get("time_grid") or {}
-    raw_slot = time_grid.get("slot_seconds", 120)
+    top_schedule = cfg.get("schedule") or {}
+    if not isinstance(time_grid, dict) or not isinstance(top_schedule, dict):
+        raise RegistryError(f"{hint}: time_grid and schedule must be objects")
+    raw_slot = top_schedule.get("slot_seconds", time_grid.get("slot_seconds", 120))
     try:
         grid_slot_seconds = int(raw_slot)
     except (TypeError, ValueError, OverflowError) as exc:
-        raise RegistryError(f"{hint}: time_grid.slot_seconds must be an integer") from exc
+        raise RegistryError(f"{hint}: schedule.slot_seconds/time_grid.slot_seconds must be an integer") from exc
     if grid_slot_seconds != 120:
         raise RegistryError(
-            f"{hint}: time_grid.slot_seconds must remain 120 for the current 2-minute Baseline feature model"
+            f"{hint}: schedule.slot_seconds/time_grid.slot_seconds must remain 120 for the current 2-minute Baseline feature model"
         )
     try:
         grid_phase = int(time_grid.get("phase_sec", 60))
@@ -162,10 +165,23 @@ def validate_collector_registry(cfg: dict, *, path_hint: str | Path | None = Non
             )
 
         schedule_override = item.get("schedule") or {}
-        if item.get("slot_seconds") is not None and int(item["slot_seconds"]) != 120:
-            raise RegistryError(f"{hint}: series[{index}] ({sid}).slot_seconds must be 120")
-        if schedule_override.get("slot_seconds") is not None and int(schedule_override["slot_seconds"]) != 120:
-            raise RegistryError(f"{hint}: series[{index}] ({sid}).schedule.slot_seconds must be 120")
+        if not isinstance(schedule_override, dict):
+            raise RegistryError(f"{hint}: series[{index}] ({sid}).schedule must be an object")
+        for schedule_key, schedule_value in (
+            ("slot_seconds", item.get("slot_seconds")),
+            ("schedule.slot_seconds", schedule_override.get("slot_seconds")),
+        ):
+            if schedule_value is not None:
+                try:
+                    parsed_slot = int(schedule_value)
+                except (TypeError, ValueError, OverflowError) as exc:
+                    raise RegistryError(
+                        f"{hint}: series[{index}] ({sid}).{schedule_key} must be an integer"
+                    ) from exc
+                if parsed_slot != 120:
+                    raise RegistryError(
+                        f"{hint}: series[{index}] ({sid}).{schedule_key} must be 120 for the Baseline feature model"
+                    )
 
         # query_file required for every entry (enabled or not) so Registry stays complete
         _resolve_query_file(item.get("query_file"), series_id=sid, index=index)
