@@ -213,6 +213,19 @@ def validate_collector_registry(cfg: dict, *, path_hint: str | Path | None = Non
                         f"{hint}: series[{index}] ({sid}).{schedule_key} must be 120 for the Baseline feature model"
                     )
 
+        source_interval_raw = schedule_override.get(
+            "source_interval_seconds", item.get("source_interval_seconds")
+        )
+        if source_interval_raw is not None:
+            source_interval = _as_strict_int(
+                source_interval_raw,
+                path=f"{hint}: series[{index}] ({sid}).schedule.source_interval_seconds",
+            )
+            if source_interval <= 0:
+                raise RegistryError(
+                    f"{hint}: series[{index}] ({sid}).schedule.source_interval_seconds must be positive"
+                )
+
         # query_file required for every entry (enabled or not) so Registry stays complete
         _resolve_query_file(item.get("query_file"), series_id=sid, index=index)
 
