@@ -1031,10 +1031,11 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                             f"value={stored_result['value']:,} · lag={stored_result['lag_seconds']/60:.1f}m"
                         )
                     elif result.get("off_grid"):
-                        final_state = "OFF_GRID"
+                        final_state = "OFF_GRID DUPLICATE"
                         final_detail = (
-                            f"Source timestamp off fixed grid · {fmt_iran(result['timestamp_ms'])} Iran · "
-                            f"value={result['value']:,} · lag={result['lag_seconds']/60:.1f}m · not stored"
+                            f"Raw source timestamp is off the Baseline grid; no new row this cycle · "
+                            f"{fmt_iran(result['timestamp_ms'])} Iran · value={result['value']:,} · "
+                            f"lag={result['lag_seconds']/60:.1f}m"
                         )
                     elif should_retry_data:
                         final_state = "STALE/DUP" if result['lag_seconds'] >= retry_lag_threshold else "DUPLICATE"
