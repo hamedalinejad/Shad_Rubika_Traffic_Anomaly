@@ -1,6 +1,6 @@
 {
   "version": "3.7",
-  "description": "Production collector registry v3.7: SHAD IN/OUT aliases corrected; 30 enabled series; conservative bounded concurrency; Iran odd-minute sampling with ~5-minute structural lag.",
+  "description": "Production collector registry v3.7: SHAD IN/OUT aliases corrected; 30 enabled series; conservative bounded concurrency; Iran odd-minute Baseline grid with ~5-minute source publication lag.",
   "poll": {
     "interval_seconds": 120,
     "retry_count": 2,
