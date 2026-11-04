@@ -572,21 +572,21 @@ def _collect_series_once(
         _safe_emit(events, "error", "extract_fail", str(e), series_id=series_id)
         raise
 
-    # Preserve the exact source timestamp. Grid membership controls Baseline eligibility,
-    # never whether a valid raw sample is stored or evaluated by LIVE Rules.
+    # Preserve the exact source timestamp. Exact-grid membership is diagnostic only;
+    # Core maps the unchanged timestamp to the nearest Baseline slot.
     grid = check_grid_timestamp_ms(ts_raw, phase_sec=phase_sec)
     grid_status = "on_grid" if grid.on_grid else "off_grid"
     if not grid.on_grid:
         _emit_status_transition(
-            events, series_id, "grid", "off_grid", "off_grid_sample", "warn",
-            f"Source sample is {grid.offset_ms} ms off the Baseline grid; raw point retained for LIVE evaluation.",
+            events, series_id, "grid", "off_grid", "off_grid_sample", "info",
+            f"Raw timestamp is {grid.offset_ms} ms from an exact grid point; raw data is retained and Core maps Baseline to the nearest 2-minute slot.",
             {
                 "timestamp_ms": int(ts_raw),
                 "value_raw": val,
                 "offset_ms": int(grid.offset_ms),
                 "phase_sec": int(phase_sec),
                 "grid_status": grid_status,
-                "reason": "off_grid_baseline_only",
+                "reason": "nearest_baseline_slot_mapping",
                 "query_file": str(series.get("query_file") or ""),
                 "endpoint": str((resolve_endpoint(cfg, series) or {}).get("_endpoint_name") or series.get("endpoint") or ""),
             },
