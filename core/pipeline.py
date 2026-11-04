@@ -69,31 +69,15 @@ def process_point(
         max_future_skew = max(0.0, float(max_future_raw))
     except (TypeError, ValueError, OverflowError):
         max_source_age, max_future_skew = 600.0, 5.0
+    # Judge freshness at Core processing time, not at collection time. A Bus
+    # row can sit pending for hours/days; source_lag_seconds and collected_at_utc
+    # describe the old collection event and must not make a queued stale row fresh.
     source_age = None
-    raw_age = point.get("source_lag_seconds")
-    if raw_age is not None:
-        try:
-            source_age = float(raw_age)
-        except (TypeError, ValueError, OverflowError):
-            source_age = None
-    if source_age is None and raw_ts is not None:
-        try:
-            collected_text = point.get("collected_at_utc")
-            if collected_text:
-                collected_dt = datetime.fromisoformat(
-                    str(collected_text).replace("Z", "+00:00")
-                )
-                if collected_dt.tzinfo is None:
-                    collected_dt = collected_dt.replace(tzinfo=timezone.utc)
-                reference_epoch = collected_dt.timestamp()
-            else:
-                # Old Bus rows may predate source_lag_seconds/collected_at columns.
-                # Use current UTC as a conservative fallback so a 90-day replay
-                # cannot enter the real-time rule engine.
-                reference_epoch = datetime.now(timezone.utc).timestamp()
-            source_age = reference_epoch - (int(raw_ts) / 1000.0)
-        except (TypeError, ValueError, OverflowError, OSError):
-            source_age = None
+    try:
+        if raw_ts is not None:
+            source_age = datetime.now(timezone.utc).timestamp() - (int(raw_ts) / 1000.0)
+    except (TypeError, ValueError, OverflowError, OSError):
+        source_age = None
     if source_age is not None and (
         source_age > max_source_age or source_age < -max_future_skew
     ):
