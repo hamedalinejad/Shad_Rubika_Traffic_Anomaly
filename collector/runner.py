@@ -350,8 +350,10 @@ def _retry_lag_threshold(cfg: dict[str, Any], series: dict[str, Any]) -> float:
     for key in ("expected_lag_seconds", "retry_lag_tolerance_seconds"):
         if series.get(key) is not None:
             schedule_cfg[key] = series[key]
-    expected = float(schedule_cfg.get("expected_lag_seconds", 300))
-    tolerance = float(schedule_cfg.get("retry_lag_tolerance_seconds", 60))
+    expected_raw = schedule_cfg.get("expected_lag_seconds")
+    tolerance_raw = schedule_cfg.get("retry_lag_tolerance_seconds")
+    expected = float(300 if expected_raw is None else expected_raw)
+    tolerance = float(60 if tolerance_raw is None else tolerance_raw)
     return expected + max(0.0, tolerance)
 
 
@@ -725,7 +727,8 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
         jitter_seconds = max(0.0, float(parallel_cfg.get("retry_jitter_seconds") or 1.0))
     except (TypeError, ValueError):
         queue_timeout, max_backoff, jitter_seconds = 60.0, max(base_delay, 30.0), 1.0
-    phase_sec = int((cfg.get("time_grid") or {}).get("phase_sec", 60))
+    phase_raw = (cfg.get("time_grid") or {}).get("phase_sec")
+    phase_sec = int(60 if phase_raw is None else phase_raw)
     series_list = _enabled_series(cfg)
     if not series_list:
         ui.error("No enabled series in config/collector.json")
