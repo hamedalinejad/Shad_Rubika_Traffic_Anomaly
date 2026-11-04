@@ -632,7 +632,7 @@ class HistoricalDataPreparer:
         _kv("Rows", f"{len(df):,}")
         _kv("Grid phase", f"{phase} ms  (ts % 120000)")
         _kv("Median interval", f"{median_delta} ms ({median_delta/1000:.1f}s)")
-        _kv("Off-grid points", f"{off_grid_count:,}")
+        _kv("Not-exact-grid points (nearest-slot mapped)", f"{off_grid_count:,}")
         _kv("Off-grid > 1s", f"{off_grid_over_1s:,}")
         _kv("Clock sec != 0", f"{nonzero_sec:,}  (normal if phase not on :00)")
         _kv("Real gaps", f"{len(self.gaps)}")
@@ -674,7 +674,7 @@ class HistoricalDataPreparer:
 
         print("=" * 65)
         print(f"  Report: {short_path(report_path)}")
-        print("  Next: option 3 = fix time | option 4 = fill gaps")
+        print("  Next: option 3 = map Baseline slots | option 4 = fill gaps")
         print("=" * 65)
 
         return report
