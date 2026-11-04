@@ -30,6 +30,7 @@ class EndpointCircuitBreaker:
         self._opened_until = 0.0
         self._probe_in_flight = False
         self._probe_started_at = 0.0
+        self._legacy_probe = False
         self._last_reason: str | None = None
         # Incremented whenever a circuit opens; it invalidates permits from
         # requests that were already in flight before the outage was detected.
@@ -62,31 +63,27 @@ class EndpointCircuitBreaker:
                     self._generation += 1
                     self._probe_in_flight = False
                     self._probe_started_at = 0.0
+                    self._legacy_probe = False
                     self._last_reason = "half-open probe permit expired"
                     return False, self._last_reason, self.base_cooldown, None
                 self._probe_in_flight = True
                 self._probe_started_at = now
+                self._legacy_probe = False
                 return True, None, 0.0, (self._generation, True)
             return False, "unknown circuit state", 0.0, None
 
     def allow_request(self) -> tuple[bool, str | None, float]:
-        """Legacy check without a completion permit; never reserve a half-open probe."""
-        now = time.monotonic()
-        with self._lock:
-            if self._state == "closed":
-                return True, None, 0.0
-            if self._state == "open":
-                remaining = self._opened_until - now
-                if remaining > 0:
-                    return False, self._last_reason or "circuit open", remaining
-                self._state = "half_open"
-                self._probe_in_flight = False
-                self._probe_started_at = 0.0
-            return False, "half-open probe requires a completion permit", 0.0
+        """Backward-compatible admission API; its half-open probe expires if abandoned."""
+        allowed, reason, remaining, permit = self.acquire_permit()
+        if allowed and permit is not None and permit[1]:
+            with self._lock:
+                if permit[0] == self._generation and self._state == "half_open":
+                    self._legacy_probe = True
+        return allowed, reason, remaining
 
     def record_success(self, permit: tuple[int, bool] | None = None) -> None:
         with self._lock:
-            if permit is None and self._state == "half_open":
+            if permit is None and self._state == "half_open" and not self._legacy_probe:
                 return
             if permit is not None:
                 generation, is_probe = permit
@@ -107,6 +104,7 @@ class EndpointCircuitBreaker:
             self._opened_until = 0.0
             self._probe_in_flight = False
             self._probe_started_at = 0.0
+            self._legacy_probe = False
             self._last_reason = None
 
     def record_failure(
@@ -120,7 +118,7 @@ class EndpointCircuitBreaker:
         """Record a failed request; return True only when this call opens the circuit."""
         now = time.monotonic()
         with self._lock:
-            if permit is None and self._state == "half_open":
+            if permit is None and self._state == "half_open" and not self._legacy_probe:
                 return False
             if permit is not None:
                 generation, is_probe = permit
@@ -149,6 +147,7 @@ class EndpointCircuitBreaker:
                 self._generation += 1
                 self._probe_in_flight = False
                 self._probe_started_at = 0.0
+                self._legacy_probe = False
                 return not was_open
             return False
 
