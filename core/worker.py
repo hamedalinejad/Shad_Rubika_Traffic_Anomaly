@@ -27,7 +27,7 @@ from core.logging_util import get_logger
 from core.system_status import SeriesHealthTracker
 
 from core.pipeline import process_point
-from core.features import grid_timestamp_error
+from core.features import OFF_GRID_TIMESTAMP_REASONS, grid_timestamp_error
 from core.stores import CoreStateStore, EvaluationStore
 
 log = get_logger("core.worker")
@@ -495,12 +495,14 @@ class CoreWorker:
             if source_ts is None:
                 source_ts = point.get("timestamp_ms")
             grid_reason = grid_timestamp_error(source_ts)
-            if grid_reason:
+            if grid_reason and grid_reason not in OFF_GRID_TIMESTAMP_REASONS:
                 quarantine_invalid_point(
                     table, point_id, sid,
                     f"invalid_source_timestamp:{source_ts!r}:{grid_reason}",
                 )
                 continue
+            # A valid off-grid source timestamp is accepted as raw telemetry.
+            # Core will run LIVE Rules and omit only the slot-based Baseline Rule.
             try:
                 # Canonical rule evaluation is the only point-decision path.
                 # Every accepted point runs through the canonical Evaluator.
