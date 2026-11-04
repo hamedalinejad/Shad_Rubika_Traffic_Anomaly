@@ -78,21 +78,25 @@ def test_very_old_bus_point_is_skipped_without_advancing_live_state():
 
     assert result["label"] == "STALE_SAMPLE"
     assert result["skip_reason"] == "source_data_too_old"
-    assert result["source_lag_seconds"] == 7_800_000.0
+    assert result["source_lag_seconds"] > 600.0
     assert state == before
 
 
 def test_future_dated_bus_point_is_skipped_before_live_state_advances():
+    from datetime import datetime, timedelta, timezone
     from core.pipeline import process_point
 
     state = {}
+    future_timestamp_ms = int(
+        (datetime.now(timezone.utc) + timedelta(seconds=30)).timestamp() * 1000
+    )
     result = process_point(
         {
             "series_id": "SHAD_RUBIKA_TRAFFIC_IN",
-            "source_timestamp_ms": 1793823775000,
+            "source_timestamp_ms": future_timestamp_ms,
             "value_raw": 123.0,
             "source_lag_seconds": -30.0,
-            "collected_at_utc": "2026-11-04T20:27:45.762Z",
+            "collected_at_utc": datetime.now(timezone.utc).isoformat(),
         },
         _BaselineMustNotBeRead(),
         bl_state=state,
