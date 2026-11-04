@@ -171,7 +171,7 @@ def migrate_bus_table(conn: sqlite3.Connection, table: str) -> dict[str, Any]:
         f"SELECT schema_version FROM {_MIGRATION_TABLE} WHERE table_name=?",
         (table.casefold(),),
     ).fetchone()
-    if marker and int(marker[0]) >= BUS_SCHEMA_VERSION and _REQUIRED_RAW_COLUMNS.issubset(cols):
+    if marker and int(marker[0]) >= BUS_MIGRATION_VERSION and _REQUIRED_RAW_COLUMNS.issubset(cols):
         return {"table": table, "actions": [], "verified": True, "skipped": True}
 
     actions: list[str] = []
@@ -285,7 +285,7 @@ def migrate_bus_table(conn: sqlite3.Connection, table: str) -> dict[str, Any]:
 
     conn.execute(
         f"INSERT OR REPLACE INTO {_MIGRATION_TABLE}(table_name, schema_version) VALUES (?, ?)",
-        (table.casefold(), BUS_SCHEMA_VERSION),
+        (table.casefold(), BUS_MIGRATION_VERSION),
     )
     return {
         "table": table,
