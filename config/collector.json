@@ -1513,7 +1513,8 @@
       "duplicate_no_new_sample": "Poll returned no new source timestamp; previous point remains unchanged",
       "stale_warning": "Source point exceeded the per-series freshness warning threshold",
       "stale_error": "Source point exceeded the per-series freshness error threshold",
-      "transport_failure": "Grafana transport/request failed independently of source-data freshness"
+      "transport_failure": "Grafana transport/request failed independently of source-data freshness",
+      "future_source_timestamp": "Source timestamp is ahead of collector time; possible clock skew."
     }
   },
   "events_store": {
