@@ -121,18 +121,18 @@ def bus_table_needs_migration(conn: sqlite3.Connection, table: str) -> bool:
     ).fetchone()
     if not exists:
         return False
+    cols = _table_columns(conn, table)
     marker_exists = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
         (_MIGRATION_TABLE,),
     ).fetchone()
-    if marker_exists:
+    if marker_exists and _REQUIRED_RAW_COLUMNS.issubset(cols):
         marker = conn.execute(
             f"SELECT schema_version FROM {_MIGRATION_TABLE} WHERE table_name=?",
             (table.casefold(),),
         ).fetchone()
         if marker and int(marker[0]) >= BUS_SCHEMA_VERSION:
             return False
-    cols = _table_columns(conn, table)
     if not _REQUIRED_RAW_COLUMNS.issubset(cols):
         return True
     incomplete = conn.execute(
@@ -174,7 +174,7 @@ def migrate_bus_table(conn: sqlite3.Connection, table: str) -> dict[str, Any]:
         f"SELECT schema_version FROM {_MIGRATION_TABLE} WHERE table_name=?",
         (table.casefold(),),
     ).fetchone()
-    if marker and int(marker[0]) >= BUS_SCHEMA_VERSION:
+    if marker and int(marker[0]) >= BUS_SCHEMA_VERSION and _REQUIRED_RAW_COLUMNS.issubset(cols):
         return {"table": table, "actions": [], "verified": True, "skipped": True}
 
     actions: list[str] = []
