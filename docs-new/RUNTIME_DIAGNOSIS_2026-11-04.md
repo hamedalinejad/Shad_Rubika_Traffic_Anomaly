@@ -8,11 +8,11 @@
 
 | مشکل | علت اصلی |
 |------|----------|
-| `new=0` و وضعیت‌های گمراه‌کننده | timestampهای واقعی Grafana **روی Grid نیستند**؛ طبق قرارداد فعلی ذخیره نمی‌شوند. پیش از اصلاح، off-grid به‌اشتباه duplicate و retry می‌شد |
+| `new=0` و وضعیت‌های گمراه‌کننده | timestampهای واقعی Grafana خارج Grid تاریخی Baseline هستند؛ نسخهٔ قبلی آن‌ها را پیش از Bus حذف می‌کرد |
 | `BUDGET SKIP` | بودجه ۱۱۰ثانیه + ۳۰ پنل + تا ۴ retry تازگی × ۱۵ثانیه تمام می‌شود |
 | Core `fetched=0` | در آن لحظه هیچ ردیف `processed=0` برای Core پیدا نشده؛ این به‌تنهایی ثابت نمی‌کند Bus خالی است، چون ردیف‌های قبلی ممکن است processed شده باشند |
 | `too many values to unpack (expected 3)` | `active_signature()` چهارتایی برمی‌گرداند؛ Worker بازیابی و serialize به `list(item)` اصلاح شد |
-| `apply_collector_v37_patch.py` | اسکریپت **یک‌باره** مهاجرت Registry است؛ به `scripts/migrations/` منتقل شد |
+| `apply_collector_v37_patch.py` | مقادیر v3.7 اکنون در `config/collector.json` قرار دارند؛ اسکریپت جداگانه حذف شد |
 
 ---
 
@@ -33,11 +33,9 @@
 
 `timestamp_ms % 120000 == 60000`  →  `:01:00`, `:03:00`, …
 
-کد فعلی (`collector/time_normalize.py` + `runner.py`) نقطهٔ off-grid را **در Bus ذخیره نمی‌کند**.
+نسخهٔ قبلی `collector/runner.py` نقطهٔ off-grid را پیش از Bus حذف می‌کرد. History Collector مسیر مستقلی دارد و CSV می‌سازد؛ به‌خودی‌خود Bus، Core یا LIVE Ruleها را آزمایش نمی‌کند.
 
-در نتیجه برای دادهٔ واقعی فعلی Grafana/Zabbix شما، مسیر Live عملاً خالی می‌ماند.
-
-History تمیز کار می‌کند چون مسیر/سیاست جدا دارد و این قفل سخت را روی آخرین نقطهٔ زنده با همین شدت اعمال نمی‌کند (یا دادهٔ تاریخی شما on-grid بوده).
+**اصلاح جدید روی main:** Collector timestamp دقیق منبع را ذخیره می‌کند و `grid_status` را ثبت می‌کند. Core timestamp معتبر off-grid را می‌پذیرد، LIVE Ruleها را اجرا می‌کند و فقط Rule مبتنی بر slot در Baseline را SKIPPED می‌کند.
 
 **این تعارض قرارداد Grid با واقعیت منبع است — نه «خراب بودن Grafana».**
 
@@ -45,7 +43,7 @@ History تمیز کار می‌کند چون مسیر/سیاست جدا دارد
 
 پیش از اصلاح، off-grid با `inserted=False` به‌اشتباه duplicate فرض می‌شد، retry بیهوده می‌خورد و بودجه چرخه را مصرف می‌کرد.
 
-**اصلاح روی `main`:** off-grid دیگر retry نمی‌شود، duplicate streak را افزایش نمی‌دهد و با وضعیت مستقل `OFF_GRID` و جزئیات `not stored` نمایش داده می‌شود. این اصلاح طبقه‌بندی و مصرف بودجه را درست می‌کند؛ هنوز نقطه را ذخیره نمی‌کند.
+**اصلاح روی `main`:** off-grid دیگر retry بیهوده نمی‌شود یا duplicate streak را افزایش نمی‌دهد؛ اکنون به‌عنوان raw point با `grid_status=off_grid` ذخیره می‌شود و Core آن را به LIVE می‌فرستد.
 
 ### ۱.۳ سری‌های مرده
 
@@ -74,9 +72,7 @@ Core فقط ردیف‌های `processed=0` را می‌خواند.
 fetched=0 processed=0 matches=0
 ```
 
-LIVE بدون نقطهٔ جدید در Bus اجرا نمی‌شود. این اثر جانبی مشکل Collector است، نه لزوماً باگ جداگانهٔ Bus path (البته بعد از رفع Collector باید path/table دوباره verify شود).
-
-Baseline برای LIVE اجباری نیست؛ ولی بدون نقطه، Rule LIVE هم چیزی برای ارزیابی ندارد.
+LIVE فقط وقتی اجرا می‌شود که نقطه در Bus ذخیره و Core آن را consume کند. Core قبلاً off-grid را پیش از pipeline قرنطینه می‌کرد؛ این gate نیز اصلاح شده است. اکنون Baseline برای LIVE اجباری نیست و off-grid هم به LIVE می‌رسد.
 
 ### ۲.۱ باگ جدا: unpack signature
 
@@ -90,13 +86,33 @@ baseline runtime status could not be published: too many values to unpack (expec
 
 ---
 
-## ۳) فایل مهاجرت v3.7
+## ۳) Registry و راه‌اندازی
 
-این اسکریپت یک مهاجرت idempotent برای به‌روزرسانی Registry به قرارداد v3.7 است؛ launcher یا سرویس Runtime نیست. برای تفکیک ابزارهای روزمره از migrationهای یک‌باره، به `scripts/migrations/apply_collector_v37_patch.py` منتقل شده و راهنمای آن در همان پوشه قرار دارد.
+تنظیمات v3.7 شامل aliasها، زمان‌بندی و سیاست Poll هم‌اکنون در `config/collector.json` ثبت شده‌اند. چون پروژه در حال راه‌اندازی تازه است، اسکریپت جداگانهٔ `apply_collector_v37_patch.py` حذف شد؛ راه‌اندازی معمول فقط از Registry رسمی می‌خواند و migration دستی لازم ندارد.
 
 ---
 
-## ۴) تصمیم محصول لازم (Grid)
+## ۴) قرارداد Grid بعد از اصلاح
+
+Grid دو دقیقه‌ای فقط برای محاسبهٔ slot و Rule خانوادهٔ BASELINE است؛ نه شرط ورود raw point به Bus و نه شرط اجرای LIVE.
+
+- timestamp معتبر منبع عیناً در Bus ذخیره می‌شود.
+- `grid_status=on_grid|off_grid` در Bus و Dashboard قابل مشاهده است.
+- LIVE روی هر timestamp معتبر اجرا می‌شود؛ Rule تغییر درصدی از فاصلهٔ واقعی بین دو timestamp و `max_comparison_gap_slots` استفاده می‌کند.
+- `baseline.median_deviation` فقط برای timestampهای on-grid قابل ارزیابی است.
+- هیچ timestampی snap یا round نمی‌شود.
+
+وضعیت پیاده‌سازی روی `main`:
+
+1. Collector off-grid را دیگر دور نمی‌اندازد و raw point را ذخیره می‌کند.
+2. Core off-grid معتبر را قرنطینه نمی‌کند؛ LIVE را اجرا و Baseline را SKIPPED می‌کند.
+3. Dashboard مقدار خام، `grid_status` و source lag را نشان می‌دهد.
+4. مقادیر v3.7 در Registry رسمی هستند؛ اسکریپت پچ جداگانه حذف شده است.
+5. IN/OUT همچنان فعال‌اند؛ دربارهٔ غیرفعال‌سازی آن‌ها تصمیم خودکار گرفته نشده است.
+
+---
+
+## ۵) بررسی عملیاتی روی ماشین شما
 
 بدون تصمیم صریح، دو راه سازگار با لاگ فعلی وجود ندارد:
 
