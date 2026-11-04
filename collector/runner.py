@@ -356,7 +356,9 @@ def _retry_lag_threshold(cfg: dict[str, Any], series: dict[str, Any]) -> float:
 
 
 def _should_retry_data(result: dict[str, Any], retry_lag_threshold: float) -> bool:
-    """Retry a duplicate or a point that exceeds the data-freshness retry budget."""
+    """Retry duplicates/stale data, but never poll again for a known off-grid sample."""
+    if result.get("off_grid"):
+        return False
     return (not bool(result.get("inserted"))) or (
         float(result.get("lag_seconds", 0.0)) >= retry_lag_threshold
     )
@@ -370,6 +372,8 @@ def _record_cycle_duplicate_outcome(
     policy: dict[str, Any],
 ) -> None:
     """Count duplicate streaks once per scheduled cycle, not per retry."""
+    if last_result.get("off_grid"):
+        return
     if cycle_had_new_point:
         _duplicate_streak[series_id] = 0
         _last_point_ts[series_id] = int(last_result["timestamp_ms"])
@@ -1029,6 +1033,12 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                         final_state = "NEW"
                         stored_result = new_point_result or result
                         final_detail = f"Stored point · {fmt_iran(stored_result['timestamp_ms'])} Iran · value={stored_result['value']:,} · lag={stored_result['lag_seconds']/60:.1f}m"
+                    elif result.get("off_grid"):
+                        final_state = "OFF_GRID"
+                        final_detail = (
+                            f"Source timestamp off fixed grid · {fmt_iran(result['timestamp_ms'])} Iran · "
+                            f"value={result['value']:,} · lag={result['lag_seconds']/60:.1f}m · not stored"
+                        )
                     elif should_retry_data:
                         final_state = "STALE/DUP" if result['lag_seconds'] >= retry_lag_threshold else "DUPLICATE"
                         final_detail = f"No new timestamp · {fmt_iran(result['timestamp_ms'])} Iran · value={result['value']:,} · lag={result['lag_seconds']/60:.1f}m"
