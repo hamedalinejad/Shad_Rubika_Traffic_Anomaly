@@ -94,7 +94,6 @@ class PointBus:
         name = self._safe_table(table or self.table)
         with self._write_lock:
             with self._connection() as conn:
-                conn.execute("PRAGMA journal_mode=WAL;")
                 self._create_table(conn, name)
                 conn.commit()
         return name
@@ -174,7 +173,9 @@ class PointBus:
     def _init_db(self) -> None:
         with self._write_lock:
             with self._connection() as conn:
-                conn.execute("PRAGMA journal_mode=WAL;")
+                mode = str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+                if mode != "wal":
+                    conn.execute("PRAGMA journal_mode=WAL;")
                 self._create_table(conn, self.table)
                 conn.commit()
 
