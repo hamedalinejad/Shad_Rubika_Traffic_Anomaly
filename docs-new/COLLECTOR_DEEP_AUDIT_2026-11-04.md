@@ -40,6 +40,7 @@
 - `PointBus` جدول هر DB/table را فقط یک‌بار در هر پروسس آماده می‌کند.
 - `EventStore` نیز schema و index را فقط یک‌بار در هر پروسس initialize می‌کند.
 - `cmd_once` دیگر بعد از `for_table` همان جدول را دوباره `ensure_table` نمی‌کند.
+- در اجرای daemon یعنی `cmd_once(quiet=True)`، شمارش کامل `COUNT(*)` جدول‌های Bus اجرا نمی‌شود؛ این آمار O(N) فقط در اجرای تعاملی/وضعیت دستی محاسبه می‌شود.
 - اجرای freshness retry برای دادهٔ off-grid هم فعال است؛ off-grid فقط Baseline eligibility را محدود می‌کند، نه دریافت Raw Live را.
 - وضعیت off-grid در خروجی Collector به معنی «داده ذخیره نشده» نیست؛ اگر نقطه جدید باشد، با `NEW OFF-GRID` گزارش می‌شود.
 
