@@ -242,7 +242,7 @@ def _is_retryable_grafana_error(exc: GrafanaClientError) -> bool:
     """Never retry panel/config/auth 4xx responses as if they were transient outages."""
     if exc.kind in {"config", "unauthorized"} or exc.status in (400, 401, 403, 404, 405, 422):
         return False
-    if exc.status == 429 or (exc.status is not None and exc.status >= 500):
+    if exc.status in (408, 425, 429) or (exc.status is not None and exc.status >= 500):
         return True
     return exc.kind in {"network", "timeout", "json"}
 
