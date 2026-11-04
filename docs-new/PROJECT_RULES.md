@@ -36,13 +36,16 @@
 ## 4. قرارداد قطعی زمان
 
 - timezone برچسب محلی: `Asia/Tehran`.
-- فاصله نمونه‌ها دقیقاً ۱۲۰ ثانیه.
-- نمونه معتبر روی دقیقه فرد و ثانیه صفر است: `:01:00`, `:03:00`, `:05:00`, ...
-- فاز epoch: `timestamp_ms % 120000 == 60000`.
+- Grid تاریخی Baseline با فاصله ۱۲۰ ثانیه تعریف می‌شود.
+- نمونهٔ واجد شرایط Baseline روی دقیقهٔ فرد و ثانیهٔ صفر است: `:01:00`, `:03:00`, `:05:00`, ...
+- فاز epoch برای Baseline: `timestamp_ms % 120000 == 60000`.
+- این Grid شرط پذیرش دادهٔ خام یا اجرای Ruleهای LIVE نیست؛ timestamp معتبر منبع با زمان دقیق خودش ذخیره می‌شود.
 - weekday: شنبه=۰ تا جمعه=۶.
 - slot روز: `(hour * 60 + minute - 1) // 2` و در بازه ۰ تا ۷۱۹.
 - timezone فقط برای اعتبارسنجی محلی، weekday/slot و نمایش استفاده می‌شود؛ timestamp epoch تغییر نمی‌کند.
 - lag انتشار Grafana حدود ۳۰۰ ثانیه است. این lag زمان Poll را تعیین می‌کند، نه timestamp نقطه را.
+- Collector هیچ timestamp معتبری را snap/round نمی‌کند و به‌دلیل off-grid بودن دور نمی‌اندازد؛ `grid_status` فقط eligibility برای Baseline را مشخص می‌کند.
+- Core روی هر timestamp معتبر، LIVE را اجرا می‌کند؛ برای off-grid، ویژگی‌های weekday/slot و Rule خانوادهٔ BASELINE محاسبه نمی‌شوند.
 - Poll روی زمان دسترس‌پذیری نمونه (مرز دقیقه زوج به‌علاوه تأخیر تنظیم‌شده) اجرا می‌شود؛ فاز Poll را با فاز نمونه اشتباه نگیرید.
 - زمان منبع، زمان دریافت و source lag سه مفهوم مستقل‌اند.
 - age منفی ناشی از timestamp آینده clock-skew است؛ نباید با clamp به صفر پنهان شود.
@@ -63,7 +66,7 @@
 
 ## 6. قوانین Baseline
 
-- Baseline فقط از داده تاریخی معتبر و on-grid ساخته می‌شود.
+- Baseline فقط از داده تاریخی معتبر و on-grid ساخته می‌شود. دادهٔ off-grid خام نگهداری می‌شود اما در آمار Baseline وارد نمی‌شود.
 - داده خام هرگز برای آماده‌سازی تغییر نمی‌کند؛ duplicate/conflict/gap در خروجی مشتق با سیاست روشن مدیریت می‌شود.
 - داده interpolated یا conflict نباید وارد آمار Baseline تصمیم‌گیری شود.
 - کلید مرجع Baseline برابر `series_id + weekday_index + slot_index` است.
@@ -110,7 +113,7 @@ Evaluation منبع حقیقت تصمیم Rule است. کلید idempotency:
 - Duplicate واقعی باید idempotent باشد؛ constraint failure دیگری نباید به اشتباه duplicate گزارش شود.
 - ACK کردن Bus فقط پس از ذخیره پایدار Evaluation و state ضروری مجاز است.
 - خطای persistence باید باعث retry شود؛ پس از سقف تلاش، quarantine با سابقه خطا لازم است.
-- نقطه خارج Grid یا با مقدار نامعتبر نباید Rule را اجرا کند.
+- timestamp نامعتبر یا مقدار نامعتبر نباید Rule را اجرا کند. نقطهٔ معتبر off-grid باید Ruleهای LIVE را اجرا کند؛ فقط `baseline.median_deviation` برای آن `SKIPPED` می‌شود.
 - خطاها نباید بی‌صدا بلعیده شوند؛ لاگ باید شناسه سری، timestamp/point و علت کافی برای عیب‌یابی داشته باشد.
 - هیچ تبدیل exception به NO_MATCH یا مقدار صفر مجاز نیست.
 
