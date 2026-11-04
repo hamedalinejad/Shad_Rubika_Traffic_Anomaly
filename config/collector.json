@@ -338,7 +338,9 @@
         "collect_delay_seconds": 25,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 90,
-        "source_interval_seconds": 300
+        "source_interval_seconds": 300,
+        "stale_slack_seconds": 300,
+        "stale_error_slack_seconds": 600
       },
       "priority": 30,
       "baseline_folder": "mci_bdc_edge_sessions_int"
@@ -372,7 +374,9 @@
         "collect_delay_seconds": 25,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 90,
-        "source_interval_seconds": 300
+        "source_interval_seconds": 300,
+        "stale_slack_seconds": 300,
+        "stale_error_slack_seconds": 600
       },
       "priority": 30,
       "baseline_folder": "mci_bdc_edge_sessions_wan"
@@ -406,7 +410,9 @@
         "collect_delay_seconds": 25,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 90,
-        "source_interval_seconds": 300
+        "source_interval_seconds": 300,
+        "stale_slack_seconds": 300,
+        "stale_error_slack_seconds": 600
       },
       "priority": 30,
       "baseline_folder": "mci_bdc_edge_sessions_gsm"
