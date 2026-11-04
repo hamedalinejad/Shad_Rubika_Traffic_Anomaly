@@ -119,7 +119,7 @@ class EventStore:
                 conn.commit()
 
     def recent(self, limit: int = 30) -> list[dict[str, Any]]:
-        with self._connect() as conn:
+        with self._connection() as conn:
             rows = conn.execute(
                 f"""
                 SELECT id, level, event_type, series_id, message,
