@@ -1320,7 +1320,7 @@ def cmd_loop() -> None:
             )
             try:
                 cycle_summary = cmd_once(with_retry=True, quiet=True)
-                cycle_finished_iran = fmt_iran(int(datetime.now(timezone.utc).timestamp() * 1000))
+                cycle_finished_iran = fmt_iran(int(datetime.now(timezone.utc).timestamp() * 1000)) + " IRAN"
                 consecutive_fail = 0
                 has_panel_failures = bool(cycle_summary.get("failed", 0))
                 cycle_result = "partial" if has_panel_failures else "success"
