@@ -96,7 +96,8 @@ def seconds_until_next_collect(sched: SeriesSchedule, now: datetime | None = Non
     # Search one slot backwards and choose the earliest valid future fire time.
     candidates: list[float] = []
     t = minute - timedelta(seconds=max(60, int(sched.slot_seconds)))
-    for _ in range(0, 20):
+    search_steps = max(20, int(delay // 60) + 4)
+    for _ in range(search_steps):
         if (t.minute % 2) == phase:
             delta = (t + timedelta(seconds=delay) - now).total_seconds()
             if delta >= min_ahead:
