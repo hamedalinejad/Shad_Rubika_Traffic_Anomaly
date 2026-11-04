@@ -1061,7 +1061,12 @@ class HistoricalDataPreparer:
         off_grid = int((dist > 0).sum())
         valid_mask = df["is_valid"].fillna(False).astype(bool) if "is_valid" in df.columns else pd.Series(False, index=df.index)
         rejected_rows = int((~valid_mask).sum())
-        mapped_offsets = pd.to_numeric(df.get("baseline_slot_offset_ms"), errors="coerce")
+        offset_values = (
+            df["baseline_slot_offset_ms"]
+            if "baseline_slot_offset_ms" in df.columns
+            else pd.Series(np.nan, index=df.index)
+        )
+        mapped_offsets = pd.to_numeric(offset_values, errors="coerce")
         mapped_ok = (
             mapped_offsets.notna()
             & (mapped_offsets >= 0)
