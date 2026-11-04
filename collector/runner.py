@@ -1134,15 +1134,19 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
     new_points = sum(1 for item in final_results if item.get("cycle_had_new_point"))
     duplicates = sum(1 for item in final_results if item.get("final_state") in {"DUPLICATE", "STALE/DUP", "OFF_GRID DUPLICATE"})
     warnings = sum(1 for item in final_results if item.get("retry_exhausted") or (item.get("error") and item.get("cycle_had_new_point")) or bool((item.get("last_result") or {}).get("value_conflict")))
-    try:
-        stats = base_bus.stats()
-        if not quiet:
-            ui.dim(f"Points bus · pending={stats['pending']:,} · total={stats['total']:,} · processed={stats['processed']:,}")
-    except Exception as exc:
-        logger.exception("Could not read final points bus statistics")
-        if not quiet:
+    # Full COUNT(*) statistics are useful for an interactive one-shot run,
+    # but are O(N). The daemon loop calls cmd_once(quiet=True), so do not scan
+    # the growing Bus tables at the end of every live cycle.
+    if not quiet:
+        try:
+            stats = base_bus.stats()
+            ui.dim(
+                f"Points bus · pending={stats['pending']:,} · "
+                f"total={stats['total']:,} · processed={stats['processed']:,}"
+            )
+        except Exception as exc:
+            logger.exception("Could not read final points bus statistics")
             ui.warn(f"Points bus statistics unavailable: {exc}")
-        stats = {"pending": -1, "total": -1, "processed": -1}
     duration = time.monotonic() - start_clock
     # Show detailed table when not quiet, or when quiet but something failed.
     if (not quiet) or failed > 0:
