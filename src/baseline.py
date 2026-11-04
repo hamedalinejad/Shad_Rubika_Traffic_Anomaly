@@ -221,6 +221,25 @@ class BaselineBuilder:
         self.meta["rows_after_source_filter"] = len(df)
         self.meta["rows_before_source_filter"] = rows_before_source
 
+        # Several raw samples can legitimately map to one 2-minute Baseline slot.
+        # Preserve every raw point, but count only the latest observed point per
+        # series/day/slot when building the historical distribution.
+        slot_date_col = "baseline_date" if "baseline_date" in df.columns else "date"
+        dedupe_keys = [
+            key for key in ("series_id", slot_date_col, "weekday_index", "slot_index")
+            if key in df.columns
+        ]
+        if len(dedupe_keys) >= 3:
+            before_slot_dedupe = len(df)
+            df = (
+                df.sort_values("timestamp_ms")
+                .drop_duplicates(subset=dedupe_keys, keep="last")
+                .copy()
+            )
+            self.meta["rows_collapsed_same_baseline_slot"] = before_slot_dedupe - len(df)
+        else:
+            self.meta["rows_collapsed_same_baseline_slot"] = 0
+
         df = df.sort_values("timestamp_ms").reset_index(drop=True)
 
         df["timestamp_ms"] = df["timestamp_ms"].astype("int64")
