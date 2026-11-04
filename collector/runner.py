@@ -569,38 +569,29 @@ def _collect_series_once(
         _safe_emit(events, "error", "extract_fail", str(e), series_id=series_id)
         raise
 
-    # Source timestamps are validated, never snapped. The 5-minute Grafana lag is not a correction.
+    # Preserve the exact source timestamp. Grid membership controls Baseline eligibility,
+    # never whether a valid raw sample is stored or evaluated by LIVE Rules.
     grid = check_grid_timestamp_ms(ts_raw, phase_sec=phase_sec)
+    grid_status = "on_grid" if grid.on_grid else "off_grid"
     if not grid.on_grid:
         _last_status_by_series[(series_id, "sample")] = "off_grid"
         _safe_emit(
             events,
-            "error",
+            "warn",
             "off_grid_sample",
-            f"Source sample is off the fixed grid by {grid.offset_ms} ms; point was not stored.",
+            f"Source sample is {grid.offset_ms} ms off the Baseline grid; raw point retained for LIVE evaluation.",
             series_id=series_id,
             detail={
                 "timestamp_ms": int(ts_raw),
                 "value_raw": val,
                 "offset_ms": int(grid.offset_ms),
                 "phase_sec": int(phase_sec),
-                "reason": "off_grid",
+                "grid_status": grid_status,
+                "reason": "off_grid_baseline_only",
                 "query_file": str(series.get("query_file") or ""),
                 "endpoint": str((resolve_endpoint(cfg, series) or {}).get("_endpoint_name") or series.get("endpoint") or ""),
             },
         )
-        return client, {
-            "series_id": series_id,
-            "timestamp_ms": grid.timestamp_ms,
-            "value": val,
-            "inserted": False,
-            "value_conflict": False,
-            "stored_value": None,
-            "snapped": False,
-            "offset_sec": 0.0,
-            "lag_seconds": _lag_seconds(grid.timestamp_ms),
-            "off_grid": True,
-        }
 
     # Staleness thresholds must match the retry policy below.
     lag = _lag_seconds(ts_raw)
@@ -629,7 +620,7 @@ def _collect_series_once(
         collected_at_utc=collected_at_utc,
         source_lag_seconds=source_lag_seconds,
         query_identity=str(series.get("query_file") or series_id),
-        grid_status="on_grid",
+        grid_status=grid_status,
     )
     detailed_publish = getattr(bus, "publish_detailed", None)
     value_conflict = False
@@ -643,8 +634,8 @@ def _collect_series_once(
         if not stale_level:
             _emit_status_transition(
                 events, series_id, "sample", "new_fresh", "new_fresh", "info",
-                "A new on-grid source sample was stored within the configured freshness window.",
-                {"timestamp_ms": int(ts_raw), "lag_seconds": lag},
+                f"A new {grid_status} source sample was stored within the configured freshness window.",
+                {"timestamp_ms": int(ts_raw), "lag_seconds": lag, "grid_status": grid_status},
             )
         # Success path: no per-point event spam; progress UI and app.log show the write.
         logger.info(
@@ -694,6 +685,7 @@ def _collect_series_once(
         "value_conflict": value_conflict,
         "stored_value": stored_value,
         "grid_status": point.grid_status,
+        "off_grid": point.grid_status == "off_grid",
         "offset_sec": 0.0,
         "lag_seconds": lag,
         "collected_at_utc": point.collected_at_utc,
@@ -1030,9 +1022,14 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                         time.sleep(wait_s)
                         continue
                     if cycle_had_new_point:
-                        final_state = "NEW"
                         stored_result = new_point_result or result
-                        final_detail = f"Stored point · {fmt_iran(stored_result['timestamp_ms'])} Iran · value={stored_result['value']:,} · lag={stored_result['lag_seconds']/60:.1f}m"
+                        is_off_grid = stored_result.get("grid_status") == "off_grid"
+                        final_state = "NEW OFF-GRID" if is_off_grid else "NEW"
+                        final_detail = (
+                            f"Stored raw point ({stored_result.get('grid_status', 'on_grid')}) · "
+                            f"{fmt_iran(stored_result['timestamp_ms'])} Iran · "
+                            f"value={stored_result['value']:,} · lag={stored_result['lag_seconds']/60:.1f}m"
+                        )
                     elif result.get("off_grid"):
                         final_state = "OFF_GRID"
                         final_detail = (
