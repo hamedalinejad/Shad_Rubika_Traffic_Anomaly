@@ -59,7 +59,10 @@ export function SeriesPage() {
   useEffect(() => {
     if (!selected) return;
     let cancelled = false;
-    (async () => {
+    let inFlight = false;
+    const refreshPoints = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
         const data = await fetchSeriesPoints(selected, 180);
         if (cancelled) return;
@@ -68,10 +71,15 @@ export function SeriesPage() {
         setError(null);
       } catch (e) {
         if (!cancelled) setError(errorMessage(e));
+      } finally {
+        inFlight = false;
       }
-    })();
+    };
+    void refreshPoints();
+    const timer = window.setInterval(() => void refreshPoints(), 15000);
     return () => {
       cancelled = true;
+      window.clearInterval(timer);
     };
   }, [selected]);
 
