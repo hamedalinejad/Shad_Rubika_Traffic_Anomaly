@@ -114,21 +114,21 @@ class ParallelCollectionProgress:
             # hides failed/queued panels and makes a 30/30 cycle look incomplete.
             rows = list(self._states.items())
             for key, item in rows:
-                    state = str(item["state"])
-                    style = (
-                        "green" if state in {"NEW", "NEW OFF-GRID"} else
-                        "cyan" if state in {"QUERYING", "CONNECTING"} else
-                        "yellow" if state in {"WAIT SLOT", "RETRYING", "DUPLICATE", "STALE/DUP", "RETRY EXHAUSTED", "OFF_GRID DUPLICATE"} else
-                        "red" if state in {"FAILED", "CIRCUIT OPEN", "INVALID QUERY", "QUEUE TIMEOUT"} else
-                        "dim"
-                    )
-                    table.add_row(
-                        _truncate(key, 31),
-                        _truncate(item["endpoint"], 13),
-                        Text(state, style=style),
-                        str(item["attempt"]),
-                        _truncate(item["detail"], 74),
-                    )
+                state = str(item["state"])
+                style = (
+                    "green" if state in {"NEW", "NEW OFF-GRID"} else
+                    "cyan" if state in {"QUERYING", "CONNECTING"} else
+                    "yellow" if state in {"WAIT SLOT", "RETRYING", "DUPLICATE", "STALE/DUP", "RETRY EXHAUSTED", "OFF_GRID DUPLICATE"} else
+                    "red" if state in {"FAILED", "CIRCUIT OPEN", "INVALID QUERY", "QUEUE TIMEOUT"} else
+                    "dim"
+                )
+                table.add_row(
+                    _truncate(key, 31),
+                    _truncate(item["endpoint"], 13),
+                    Text(state, style=style),
+                    str(item["attempt"]),
+                    _truncate(item["detail"], 74),
+                )
             total_waiting = queued_count
             if total_waiting:
                 table.caption = f"{total_waiting} queued · {len(running)} active · {len(self._done)}/{self.total} completed"
