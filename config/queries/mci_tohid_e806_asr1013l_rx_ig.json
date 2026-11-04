@@ -8,7 +8,7 @@
         "type": "mysql",
         "uid": "32DK0lc4z"
       },
-      "rawSql": "SELECT clock*1000, value as 'Receive-IG' FROM zabbix.history_uint WHERE itemid = '844177'",
+      "rawSql": "SELECT clock*1000, value as 'Receive-IG' FROM zabbix.history_uint WHERE itemid = '844177' AND clock >= UNIX_TIMESTAMP() - 1800 AND clock <= UNIX_TIMESTAMP() ORDER BY clock DESC LIMIT 10",
       "format": "table",
       "rawQuery": true,
       "maxDataPoints": 50,
