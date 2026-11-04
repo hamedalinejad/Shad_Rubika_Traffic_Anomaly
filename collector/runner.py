@@ -1316,10 +1316,11 @@ def cmd_loop() -> None:
 
             # One compact status line while collecting starts (collection itself still uses live progress).
             ui.status_line(
-                f"COLLECT cycle={cycle_no}  planned={scheduled_cycle_at_iran}  actual={iran_s}  ·  running panels…"
+                f"COLLECT cycle={cycle_no}  planned={scheduled_cycle_at_iran}  started={iran_s}  ·  running panels…"
             )
             try:
                 cycle_summary = cmd_once(with_retry=True, quiet=True)
+                cycle_finished_iran = fmt_iran(datetime.now(timezone.utc))
                 consecutive_fail = 0
                 has_panel_failures = bool(cycle_summary.get("failed", 0))
                 cycle_result = "partial" if has_panel_failures else "success"
@@ -1327,7 +1328,7 @@ def cmd_loop() -> None:
                 # Compact one-line cycle result (no scroll spam).
                 ui.end_status_line()
                 ui.status_line(
-                    f"COLLECT cycle={cycle_no}  {iran_s}  "
+                    f"COLLECT cycle={cycle_no}  started={iran_s}  finished={cycle_finished_iran}  "
                     f"ok={cycle_summary.get('collected', 0)}/{cycle_summary.get('total', 0)}  "
                     f"new={cycle_summary.get('new_points', 0)}  "
                     f"dup={cycle_summary.get('duplicates', 0)}  "
