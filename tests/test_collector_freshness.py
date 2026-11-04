@@ -231,7 +231,7 @@ def test_repeated_stale_sample_emits_only_one_stale_event_for_same_signature():
         def publish(self, point):
             return False
 
-    runner._last_stale_signature.clear()
+    runner._last_status_by_series.clear()
     events = RecordingEvents()
     cfg = {
         "defaults": {
