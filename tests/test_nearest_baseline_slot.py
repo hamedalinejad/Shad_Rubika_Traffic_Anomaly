@@ -103,3 +103,28 @@ def test_future_dated_bus_point_is_skipped_before_live_state_advances():
     assert result["label"] == "STALE_SAMPLE"
     assert result["skip_reason"] == "future_source_timestamp"
     assert state == {}
+
+
+
+def test_legacy_bus_row_without_lag_metadata_uses_timestamp_age_fallback():
+    from datetime import datetime, timedelta, timezone
+    from core.pipeline import process_point
+
+    old_timestamp_ms = int(
+        (datetime.now(timezone.utc) - timedelta(days=90)).timestamp() * 1000
+    )
+    result = process_point(
+        {
+            "series_id": "SHAD_RUBIKA_TRAFFIC_IN",
+            "source_timestamp_ms": old_timestamp_ms,
+            "value_raw": 123.0,
+        },
+        _BaselineMustNotBeRead(),
+        bl_state={},
+        core_cfg={"freshness": {"max_source_age_seconds": 600}},
+        evaluations=_EvaluationsMustNotBeWritten(),
+    )
+
+    assert result["label"] == "STALE_SAMPLE"
+    assert result["skip_reason"] == "source_data_too_old"
+    assert result["source_lag_seconds"] >= 89 * 24 * 60 * 60
