@@ -1,5 +1,5 @@
 {
-  "version": "3.2",
+  "version": "3.3",
   "description": "Canonical Core config. Only three rules are evaluated at runtime: live.value_threshold, live.change_pct_from_previous, baseline.median_deviation. Legacy L1-L4 detectors and alert lifecycle have been removed from the product path.",
   "bus": {
     "batch_size": 50
@@ -432,5 +432,21 @@
       }
     }
   },
-  "core_engine_version": "3.0.0"
+  "core_engine_version": "3.0.0",
+  "freshness": {
+    "max_source_age_seconds": 600,
+    "max_future_skew_seconds": 5,
+    "by_series": {
+      "MCI_BDC_EDGE_SESSIONS_INT": {
+        "max_source_age_seconds": 900
+      },
+      "MCI_BDC_EDGE_SESSIONS_WAN": {
+        "max_source_age_seconds": 900
+      },
+      "MCI_BDC_EDGE_SESSIONS_GSM": {
+        "max_source_age_seconds": 900
+      }
+    },
+    "note": "Raw Bus rows are retained for audit, but Core skips observations older than their real-time freshness budget or materially ahead of collector time. BDC uses a 15-minute age budget for its five-minute source cadence."
+  }
 }
