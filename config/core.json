@@ -1,5 +1,5 @@
 {
-  "version": "3.1",
+  "version": "3.2",
   "description": "Canonical Core config. Only three rules are evaluated at runtime: live.value_threshold, live.change_pct_from_previous, baseline.median_deviation. Legacy L1-L4 detectors and alert lifecycle have been removed from the product path.",
   "bus": {
     "batch_size": 50
