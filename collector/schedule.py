@@ -95,8 +95,10 @@ def seconds_until_next_collect(sched: SeriesSchedule, now: datetime | None = Non
     # Long delays can leave the previous grid slot's fire time still ahead.
     # Search one slot backwards and choose the earliest valid future fire time.
     candidates: list[float] = []
-    t = minute - timedelta(seconds=max(60, int(sched.slot_seconds)))
-    search_steps = max(20, int(delay // 60) + 4)
+    slot_seconds = max(60, int(sched.slot_seconds))
+    lookback_seconds = delay + slot_seconds
+    t = minute - timedelta(seconds=lookback_seconds)
+    search_steps = max(20, int((lookback_seconds + 2 * slot_seconds) // 60) + 4)
     for _ in range(search_steps):
         if (t.minute % 2) == phase:
             delta = (t + timedelta(seconds=delay) - now).total_seconds()
