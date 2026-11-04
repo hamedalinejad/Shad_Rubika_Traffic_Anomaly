@@ -804,10 +804,9 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                     raise ValueError(f"{sid}: Registry bus_table is missing")
                 table = table_value
                 if table not in bus_cache:
+                    # for_table creates/migrates the Registry table once; its migration
+                    # marker makes subsequent cycle setup a constant-time schema check.
                     bus_cache[table] = base_bus.for_table(table)
-                    # Fresh deployments must not depend on a separate manual patch/init
-                    # step. Create and migrate each Registry table before its first write.
-                    bus_cache[table].ensure_table(table)
                 preflight_stage = "credentials"
                 if client_key not in prepared_clients and client_key not in client_errors:
                     try:
