@@ -112,25 +112,6 @@ Grid دو دقیقه‌ای فقط برای محاسبهٔ slot و Rule خانو
 
 ---
 
-## ۵) بررسی عملیاتی روی ماشین شما
-
-بدون تصمیم صریح، دو راه سازگار با لاگ فعلی وجود ندارد:
-
-| گزینه | رفتار | پیامد |
-|-------|--------|--------|
-| **A. حفظ Grid سخت** | off-grid هرگز به Bus/Rule نرود | Live با منبع فعلی **تقریباً همیشه خالی** می‌ماند تا Zabbix/item روی ثانیهٔ صفر تنظیم شود |
-| **B. ذخیره raw + علامت off_grid** | نقطه با timestamp واقعی ذخیره شود؛ Baseline فقط on-grid؛ LIVE روی raw مجاز | با هدف ۱ (دریافت زنده واقعی) و لاگ فعلی سازگارتر است؛ slot Baseline از nearest grid فقط برای خانواده BASELINE |
-
-وضعیت پس از اصلاحات روی `main`:
-
-1. طبقه‌بندی off-grid و retry بیهوده اصلاح شد؛ ذخیره off-grid هنوز انجام نمی‌شود.
-2. `core/worker.py` از placeholder بازیابی و warning signature اصلاح شد.
-3. IN/OUT هنوز فعال‌اند؛ disable آن‌ها نیازمند تأیید عملیاتی است.
-4. افزایش cycle budget درمان ریشه‌ای نیست و فعلاً پیشنهاد نمی‌شود.
-5. برای تشخیص Bus باید `total` و `pending` هر جدول جدا بررسی شود؛ `fetched=0` فقط نبود pending را نشان می‌دهد.
-
----
-
 ## ۵) چک‌لیست روی ماشین شما
 
 ```bat
@@ -143,5 +124,5 @@ for t in [r[0] for r in c.execute(\"SELECT name FROM sqlite_master WHERE type='t
   print(t, 'total',tot,'pending',pen)"
 ```
 
-اگر همه `total=0` → Collector چیزی ننوشته (هم‌راستا با off-grid).
+اگر همه `total=0` → Collector هنوز چیزی ننوشته؛ پس از اصلاح off-grid باید endpoint، query، extraction و خطاهای SQLite بررسی شوند.
 اگر `pending=0` و `total>0` → Core قبلاً همه را ACK کرده یا هیچ‌وقت pending نمانده.
