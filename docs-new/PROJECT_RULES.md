@@ -83,7 +83,7 @@
 هیچ موتور تشخیص موازی یا Rule خارج از این فهرست به مسیر محصول اضافه نشود:
 
 1. `live.value_threshold`: مقایسه مقدار با threshold صریح و comparator معتبر.
-2. `live.change_pct_from_previous`: تغییر درصدی نسبت به آخرین نقطه معتبر و پذیرفته‌شده همان سری، با کنترل ترتیب و حداکثر فاصله مجاز.
+2. `live.change_pct_from_previous`: تغییر درصدی نسبت به آخرین نقطه معتبر و پذیرفته‌شده همان سری، با کنترل ترتیب و محاسبه فاصله از timestamp واقعی و حداکثر فاصله مجاز.
 3. `baseline.median_deviation`: درصد انحراف از median همان slot در Baseline فعال و READY.
 
 قواعد اجرای Rule:
