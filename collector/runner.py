@@ -372,8 +372,6 @@ def _record_cycle_duplicate_outcome(
     policy: dict[str, Any],
 ) -> None:
     """Count duplicate streaks once per scheduled cycle, not per retry."""
-    if last_result.get("off_grid"):
-        return
     if cycle_had_new_point:
         _duplicate_streak[series_id] = 0
         _last_point_ts[series_id] = int(last_result["timestamp_ms"])
@@ -411,7 +409,7 @@ def cmd_init() -> None:
     ui.ok(f"Points bus : {bus_path}")
     ui.ok(f"Events DB  : {ev_path}")
     if _policy(cfg).get("log_loop_lifecycle", True):
-        ev.emit("info", "init", "Collector points bus + events DB initialized")
+        _safe_emit(ev, "info", "init", "Collector points bus + events DB initialized")
     cmd_status()
 
 
@@ -429,8 +427,6 @@ def cmd_status() -> None:
     series = _enabled_series(cfg)
     levels = ev.count_by_level()
     endpoints = cfg.get("endpoints") or {}
-    pol = _policy(cfg)
-
     ui.header("COLLECTOR STATUS", subtitle="points bus + events store")
     ui.kv_table("Runtime", [
         ("Config", f"v{cfg.get('version')}"),
@@ -442,7 +438,6 @@ def cmd_status() -> None:
         ("Bus processed", st["processed"]),
         ("Events error", levels.get("error", 0)),
         ("Events warn", levels.get("warn", 0)),
-        ("Stale lag warn", f"{pol.get('stale_lag_seconds', 300)}s"),
         ("Interval", f"{poll.get('interval_seconds', 120)}s"),
         ("Collect delay", f"{SeriesSchedule.from_cfg(cfg, (series[0] if series else None)).collect_delay_seconds}s"),
     ])
@@ -450,6 +445,16 @@ def cmd_status() -> None:
     ep_rows = [(name, ep.get("base_url", "-")) for name, ep in endpoints.items()]
     if ep_rows:
         ui.kv_table("Endpoints", ep_rows)
+
+    freshness_rows = [
+        (
+            str(item.get("series_id")),
+            f"warn>{_stale_thresholds(cfg, item)[0]:.0f}s · error>{_stale_thresholds(cfg, item)[1]:.0f}s",
+        )
+        for item in series
+    ]
+    if freshness_rows:
+        ui.kv_table("Freshness thresholds (per series)", freshness_rows)
 
     if table_stats:
         ui.kv_table("Bus tables", [
@@ -486,15 +491,10 @@ def cmd_ping() -> None:
             )
             ui.ok(msg)
             if _policy(cfg).get("log_ping_ok", True):
-                ev.emit("info", "ping_ok", msg, detail={"base_url": key})
+                _safe_emit(ev, "info", "ping_ok", msg, detail={"base_url": key})
         except GrafanaClientError as e:
             ui.error(str(e))
-            ev.emit(
-                "error",
-                "ping_fail",
-                str(e),
-                detail={"base_url": key, "kind": e.kind},
-            )
+            _safe_emit(ev, "error", "ping_fail", str(e), detail={"base_url": key, "kind": e.kind})
             logger.error("ping failed: %s", e)
 
 
@@ -575,7 +575,7 @@ def _collect_series_once(
     grid_status = "on_grid" if grid.on_grid else "off_grid"
     if not grid.on_grid:
         _emit_status_transition(
-            events, series_id, "sample", "off_grid", "off_grid_sample", "warn",
+            events, series_id, "grid", "off_grid", "off_grid_sample", "warn",
             f"Source sample is {grid.offset_ms} ms off the Baseline grid; raw point retained for LIVE evaluation.",
             {
                 "timestamp_ms": int(ts_raw),
@@ -594,7 +594,6 @@ def _collect_series_once(
     stale_warn, stale_err = _stale_thresholds(cfg, series)
     stale_level = "error" if lag >= stale_err else "warn" if lag >= stale_warn else ""
     if stale_level:
-        _last_status_by_series[(series_id, "sample")] = "stale"
         threshold = stale_err if stale_level == "error" else stale_warn
         event_type = "stale_error" if stale_level == "error" else "stale_warning"
         _emit_status_transition(
@@ -835,6 +834,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                         cooldown_seconds=breaker_cooldown,
                         max_cooldown_seconds=breaker_max_cooldown,
                         auth_cooldown_seconds=auth_cooldown,
+                        probe_timeout_seconds=max(5.0, float(resilience_cfg.get("probe_timeout_seconds") or 60.0)),
                     )
                 jobs.append({
                     "progress_id": display_id, "series": series, "series_id": sid,
@@ -942,6 +942,9 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                             circuit.record_success(permit=permit)
                             attempt_error = exc
                         except Exception as exc:
+                            # Unknown failures here are local extraction/storage errors;
+                            # the HTTP transport completed, so resolve any probe permit.
+                            circuit.record_success(permit=permit)
                             attempt_error = exc
                 finally:
                     semaphore.release()
@@ -1015,11 +1018,10 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                                     "wait_seconds": round(wait_s, 1),
                                 },
                             )
-                        if wait_s <= 0.5:
-                            # No time left in the cycle budget for another poll.
-                            break
-                        time.sleep(wait_s)
-                        continue
+                        if wait_s > 0.5:
+                            time.sleep(wait_s)
+                            continue
+                        # No budget remains for another poll; classify the last valid response.
                     if cycle_had_new_point:
                         stored_result = new_point_result or result
                         is_off_grid = stored_result.get("grid_status") == "off_grid"
@@ -1085,7 +1087,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
             if last_error is not None and not cycle_had_new_point and final_state != "CIRCUIT OPEN":
                 _safe_emit(events, "error", "collect_failed", str(last_error), series_id=sid, detail={"kind": getattr(last_error, "kind", type(last_error).__name__), "attempts": attempts_made, "endpoint": endpoint_name})
             if cycle_had_new_point and last_error is not None:
-                final_state = "NEW"
+                final_state = "NEW OFF-GRID" if (new_point_result or {}).get("grid_status") == "off_grid" else "NEW"
                 final_detail += f" · point saved; later retry failed: {last_error}"
             elif last_error is not None and final_state == "FAILED":
                 final_detail = str(last_error)
@@ -1181,21 +1183,13 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
         raise SystemExit(1)
     return summary
 
-def _seconds_until_next_slot(offset_seconds: int, interval_seconds: int) -> float:
-    now = time.time()
-    interval = max(1, int(interval_seconds))
-    offset = max(0, int(offset_seconds))
-    slot = (int(now) // interval) * interval
-    target = slot + offset
-    if target <= now:
-        target += interval
-    return max(0.5, target - now)
-
-
 def cmd_loop() -> None:
     cfg = load_collector_config()
     poll = cfg.get("poll") or {}
-    fail_warn = int(poll.get("max_consecutive_failures_warn") or 3)
+    try:
+        fail_warn = max(1, int(3 if poll.get("max_consecutive_failures_warn") is None else poll.get("max_consecutive_failures_warn")))
+    except (TypeError, ValueError, OverflowError):
+        fail_warn = 3
     # schedule from first enabled series (or global)
     series_list = _enabled_series(cfg)
     primary = series_list[0] if series_list else {}
@@ -1420,11 +1414,17 @@ def cmd_loop() -> None:
 
 
 def cmd_recent(n: int = 15) -> None:
+    n = int(n)
+    if n < 1:
+        raise ValueError("recent limit must be a positive integer")
     cfg = load_collector_config()
     ui.points_table(_bus(cfg).recent(n))
 
 
 def cmd_events(n: int = 40) -> None:
+    n = int(n)
+    if n < 1:
+        raise ValueError("events limit must be a positive integer")
     cfg = load_collector_config()
     ev = _events(cfg)
     ui.header("COLLECTOR EVENTS")
