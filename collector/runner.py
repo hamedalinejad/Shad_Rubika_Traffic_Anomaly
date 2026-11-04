@@ -574,14 +574,10 @@ def _collect_series_once(
     grid = check_grid_timestamp_ms(ts_raw, phase_sec=phase_sec)
     grid_status = "on_grid" if grid.on_grid else "off_grid"
     if not grid.on_grid:
-        _last_status_by_series[(series_id, "sample")] = "off_grid"
-        _safe_emit(
-            events,
-            "warn",
-            "off_grid_sample",
+        _emit_status_transition(
+            events, series_id, "sample", "off_grid", "off_grid_sample", "warn",
             f"Source sample is {grid.offset_ms} ms off the Baseline grid; raw point retained for LIVE evaluation.",
-            series_id=series_id,
-            detail={
+            {
                 "timestamp_ms": int(ts_raw),
                 "value_raw": val,
                 "offset_ms": int(grid.offset_ms),
@@ -1135,7 +1131,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
         or item.get("final_state") == "FAILED" and "timeout" in str(item.get("error") or "").lower()
     )
     new_points = sum(1 for item in final_results if item.get("cycle_had_new_point"))
-    duplicates = sum(1 for item in final_results if item.get("final_state") in {"DUPLICATE", "STALE/DUP"})
+    duplicates = sum(1 for item in final_results if item.get("final_state") in {"DUPLICATE", "STALE/DUP", "OFF_GRID DUPLICATE"})
     warnings = sum(1 for item in final_results if item.get("retry_exhausted") or (item.get("error") and item.get("cycle_had_new_point")) or bool((item.get("last_result") or {}).get("value_conflict")))
     try:
         stats = base_bus.stats()
