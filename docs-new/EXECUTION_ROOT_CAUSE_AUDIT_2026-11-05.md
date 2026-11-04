@@ -41,7 +41,7 @@
 4. فاصلهٔ مجاز حداکثر ۶۰ ثانیه است؛ در حالت تساوی دقیق، slot قبلی انتخاب می‌شود.
 5. Historical Preparation و Core از همین الگوریتم استفاده می‌کنند.
 6. اگر دو Raw Point به یک slot برسند، هر دو در Bus باقی می‌مانند و هر دو می‌توانند در LIVE با timestamp خام ارزیابی شوند؛ در ساخت آمار تاریخی Baseline فقط آخرین نقطهٔ همان روز و slot لحاظ می‌شود.
-7. Bus یک مخزن خام/ممیزی است؛ وجود رکورد در Bus به‌تنهایی به معنی مجاز بودن ارزیابی Real-time نیست. Core رکوردهای قدیمی‌تر از بودجهٔ freshness را بدون تغییر state یا نوشتن Evaluation رد می‌کند. مقدار پیش‌فرض ۶۰۰ ثانیه است؛ سه سری BDC با cadence پنج‌دقیقه‌ای ۹۰۰ ثانیه دارند.
+7. Bus یک مخزن خام/ممیزی است؛ وجود رکورد در Bus به‌تنهایی به معنی مجاز بودن ارزیابی Real-time نیست. Core سن timestamp را در لحظهٔ پردازش محاسبه می‌کند (نه صرفاً lag زمان جمع‌آوری) و رکوردهای قدیمی‌تر از بودجهٔ freshness را بدون تغییر state یا نوشتن Evaluation رد می‌کند؛ بنابراین رکوردی که هنگام ورود تازه بوده ولی ساعت‌ها در صف مانده نیز stale تشخیص داده می‌شود. مقدار پیش‌فرض ۶۰۰ ثانیه است؛ سه سری BDC با cadence پنج‌دقیقه‌ای ۹۰۰ ثانیه دارند.
 
 برای نمونه، timestamp برابر `1793823775000` معادل **2026-11-04 23:52:55 IRAN** است و Baseline slot متناظر آن **23:53:00 IRAN** با offset پنج ثانیه خواهد بود. مقدار خام timestamp همچنان 23:52:55 باقی می‌ماند.
 
@@ -76,7 +76,7 @@
 
 ## 7. دادهٔ قدیمی SHAD که قبلاً در SQLite ذخیره شده است
 
-اصلاح Query مانع ورود مجدد تمام تاریخچه به Bus می‌شود؛ اما آخرین رکورد قدیمی همچنان عمداً برای تشخیص stale به Collector می‌رسد. Core آن را به‌عنوان نمونهٔ Real-time ارزیابی نمی‌کند. رکوردی که قبلاً وارد `points_shad_traffic_in` یا `points_shad_traffic_out` شده، خودکار پاک نمی‌شود.
+اصلاح Query مانع ورود مجدد تمام تاریخچه به Bus می‌شود؛ اما آخرین رکورد قدیمی همچنان عمداً برای تشخیص stale به Collector می‌رسد. Core سن آن را در زمان پردازش دوباره محاسبه می‌کند و آن را به‌عنوان نمونهٔ Real-time ارزیابی نمی‌کند، حتی اگر `source_lag_seconds` زمان ورود به Bus کوچک بوده باشد. رکوردی که قبلاً وارد `points_shad_traffic_in` یا `points_shad_traffic_out` شده، خودکار پاک نمی‌شود.
 
 پاک‌سازی از راه دور انجام نشده است. قبل از حذف:
 1. از فایل SQLite با SQLite Backup API یا ابزار مطمئن نسخهٔ پشتیبان بگیرید.
@@ -106,7 +106,7 @@ ORDER BY source_timestamp_ms DESC;
 - Core: max comparison gap برای سه سری BDC برابر ۳ slot.
 - API/Frontend: تبدیل زمان به Asia/Tehran، نمایش Baseline slot و حفظ ترتیب صحیح latest بررسی شد.
 - مسیر Historical/Core: وجود الگوریتم nearest-slot و dedupe آماری همان روز/slot بررسی شد.
-- تست‌های جدید برای nearest-slot، cadence کند، stale thresholdهای BDC، رد timestamp قدیمی/آینده در Core و alias نامعتبر اضافه شدند.
+- تست‌های جدید برای nearest-slot، cadence کند، stale thresholdهای BDC، رد رکورد صف‌مانده با lag اولیهٔ تازه، timestamp قدیمی/آینده در Core و alias نامعتبر اضافه شدند.
 - GitHub Actions workflow به شاخهٔ main اضافه شد تا Python compile/tests و Dashboard production build به‌صورت خودکار اجرا شوند؛ وضعیت اجرای CI باید پس از ثبت commit در GitHub Actions بررسی شود.
 
 ### مواردی که هنوز اجرا نشده‌اند
