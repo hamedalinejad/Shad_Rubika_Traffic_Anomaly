@@ -77,12 +77,29 @@ def grid_timestamp_error(timestamp_ms: int) -> str | None:
     return None
 
 
-def features_from_timestamp_ms(timestamp_ms: int) -> dict[str, Any]:
+def nearest_grid_timestamp_ms(timestamp_ms: int) -> tuple[int, int]:
+    """
+    Map a valid source instant to its nearest 2-minute Baseline slot.
+
+    The raw timestamp is never modified in storage or LIVE evaluation. Ties
+    exactly halfway between slots deterministically map to the earlier slot.
+    """
     reason = grid_timestamp_error(timestamp_ms)
-    if reason:
-        raise GridTimestampError(f"off_grid_timestamp:{reason}")
-    seconds = int(timestamp_ms) // 1000
-    dt = datetime.fromtimestamp(seconds, tz=IRAN)
+    if reason and reason not in OFF_GRID_TIMESTAMP_REASONS:
+        raise GridTimestampError(f"invalid_source_timestamp:{reason}")
+    ts = int(timestamp_ms)
+    slot_ms = 120_000
+    phase_ms = 60_000
+    offset = (ts - phase_ms) % slot_ms
+    signed_offset = offset if offset <= slot_ms // 2 else offset - slot_ms
+    snapped = ts - signed_offset
+    return int(snapped), int(abs(signed_offset))
+
+
+def features_from_nearest_grid_timestamp_ms(timestamp_ms: int) -> dict[str, Any]:
+    """Build Baseline time features from the nearest slot, preserving raw input."""
+    slot_ts, offset_ms = nearest_grid_timestamp_ms(timestamp_ms)
+    dt = datetime.fromtimestamp(slot_ts // 1000, tz=IRAN)
     weekday_index, slot_index = weekday_slot_from_components(dt.weekday(), dt.hour, dt.minute)
     return {
         "datetime_iran": dt.strftime("%Y-%m-%d %H:%M:%S"),
@@ -93,4 +110,16 @@ def features_from_timestamp_ms(timestamp_ms: int) -> dict[str, Any]:
         "minute": dt.minute,
         "weekday_index": int(weekday_index),
         "slot_index": int(slot_index),
+        "baseline_slot_timestamp_ms": int(slot_ts),
+        "baseline_slot_offset_ms": int(offset_ms),
     }
+
+
+def features_from_timestamp_ms(timestamp_ms: int) -> dict[str, Any]:
+    reason = grid_timestamp_error(timestamp_ms)
+    if reason:
+        raise GridTimestampError(f"off_grid_timestamp:{reason}")
+    features = features_from_nearest_grid_timestamp_ms(timestamp_ms)
+    features["baseline_slot_timestamp_ms"] = int(timestamp_ms)
+    features["baseline_slot_offset_ms"] = 0
+    return features
