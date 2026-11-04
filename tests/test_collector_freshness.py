@@ -357,3 +357,29 @@ def test_extractor_does_not_silently_fallback_when_value_alias_is_wrong():
         pass
     else:
         raise AssertionError("an unexpected Grafana value alias must fail explicitly")
+
+
+
+def test_bdc_five_minute_cadence_uses_non_false_positive_stale_thresholds():
+    from collector.runner import _stale_thresholds
+
+    cfg = {
+        "schedule": {
+            "expected_lag_seconds": 300,
+            "stale_slack_seconds": 120,
+            "stale_error_slack_seconds": 300,
+        }
+    }
+    series = {
+        "series_id": "MCI_BDC_EDGE_SESSIONS_INT",
+        "schedule": {
+            "source_interval_seconds": 300,
+            "expected_lag_seconds": 300,
+            "stale_slack_seconds": 300,
+            "stale_error_slack_seconds": 600,
+        },
+    }
+
+    # Observed normal BDC lag in the supplied logs reached ~550 seconds.
+    # A warning must not be raised at the previous 420-second threshold.
+    assert _stale_thresholds(cfg, series) == (600.0, 900.0)
