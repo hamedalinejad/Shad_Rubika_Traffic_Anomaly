@@ -21,6 +21,20 @@ from collector.runner import (
 )
 
 
+def _parse_positive_limit(args: list[str], command: str, default: int) -> int:
+    if len(args) > 2:
+        raise ValueError(f"{command} accepts at most one numeric limit")
+    if len(args) == 1:
+        return default
+    try:
+        value = int(args[1])
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{command} limit must be a positive integer, got {args[1]!r}") from exc
+    if value < 1:
+        raise ValueError(f"{command} limit must be greater than zero")
+    return value
+
+
 def main() -> None:
     args = sys.argv[1:]
     if not args:
@@ -38,11 +52,17 @@ def main() -> None:
     elif cmd == "loop":
         cmd_loop()
     elif cmd == "recent":
-        n = int(args[1]) if len(args) > 1 else 15
-        cmd_recent(n)
+        try:
+            cmd_recent(_parse_positive_limit(args, "recent", 15))
+        except ValueError as exc:
+            print(f"ERROR: {exc}")
+            sys.exit(2)
     elif cmd == "events":
-        n = int(args[1]) if len(args) > 1 else 30
-        cmd_events(n)
+        try:
+            cmd_events(_parse_positive_limit(args, "events", 30))
+        except ValueError as exc:
+            print(f"ERROR: {exc}")
+            sys.exit(2)
     elif cmd == "menu":
         main_menu()
     else:
