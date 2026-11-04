@@ -8,7 +8,7 @@ changed frame order and could surface a point one slot older than the panel.
 Strategy now:
   - scan all usable pairs
   - return the maximum timestamp (true newest in the payload)
-  - if named value fields do not match, fall back to the sole non-time numeric column
+  - require configured field names; a bad alias is a configuration error, not a silent fallback
 """
 
 from __future__ import annotations
@@ -136,9 +136,6 @@ def extract_last_point(
                     time_idx = i
                 if value_idx is None and _match_name(name, value_field_names):
                     value_idx = i
-            # Fallback: exactly one non-time column → treat as the measurement.
-            if time_idx is not None and value_idx is None and len(fields_meta) == 2:
-                value_idx = 1 - time_idx
             if time_idx is None or value_idx is None:
                 continue
             if time_idx >= len(values_matrix) or value_idx >= len(values_matrix):
@@ -161,14 +158,6 @@ def extract_last_point(
                         time_vals = vals
                     if value_vals is None and _match_name(name, value_field_names):
                         value_vals = vals
-                if time_vals is not None and value_vals is None:
-                    non_time = [
-                        f for f in fields
-                        if isinstance(f, dict)
-                        and not _match_name(str(f.get("name") or ""), time_field_names)
-                    ]
-                    if len(non_time) == 1:
-                        value_vals = _field_values(non_time[0])
 
         if not time_vals or not value_vals:
             continue
