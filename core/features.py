@@ -41,6 +41,15 @@ class GridTimestampError(ValueError):
     """Raised when a source timestamp is not on the fixed 2-minute Iran grid."""
 
 
+# These reasons describe a valid epoch timestamp that simply does not
+# align with the historical 2-minute Baseline grid. Live Rules may still use it.
+OFF_GRID_TIMESTAMP_REASONS = frozenset({
+    "minute_not_odd",
+    "second_not_zero",
+    "millisecond_not_zero",
+})
+
+
 def grid_timestamp_error(timestamp_ms: int) -> str | None:
     """Return a stable rejection reason; never coerce an off-grid time to a slot."""
     try:
