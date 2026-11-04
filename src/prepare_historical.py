@@ -645,6 +645,7 @@ class HistoricalDataPreparer:
             "series_id": self.series_id,
             "rows": int(len(df)),
             "off_grid_count": off_grid_count,
+            "baseline_grid_tolerance_ms": BASELINE_GRID_TOLERANCE_MS,
             "off_grid_over_1s": off_grid_over_1s,
             "nonzero_seconds": nonzero_sec,
             "grid_phase_ms": int(phase),
@@ -664,35 +665,55 @@ class HistoricalDataPreparer:
         return report
 
     def fix_time_anomalies(self) -> pd.DataFrame:
-        """Validate the fixed source grid without changing source timestamps or values."""
+        """Map each valid raw timestamp to a nearest Baseline slot without changing it."""
         df = self.load_saved_historical()
-        ts = df["timestamp_ms"].astype("int64").to_numpy()
-        phase = 60_000
-        offset = (ts - phase) % EXPECTED_DELTA_MS
-        distance = np.minimum(offset, EXPECTED_DELTA_MS - offset)
-        df = df.copy()
-        df["is_valid"] = df["timestamp_ms"].map(grid_timestamp_error).isna()
-        rejected = int((~df["is_valid"]).sum())
-        max_abs_offset = int(distance.max()) if len(distance) else 0
         df = df.sort_values("timestamp_ms").reset_index(drop=True)
         df = self._rebuild_time_columns(df)
+        exact_offset = (
+            df["timestamp_ms"].astype("int64").to_numpy() - BASELINE_GRID_PHASE_MS
+        ) % EXPECTED_DELTA_MS
+        exact_distance = np.minimum(exact_offset, EXPECTED_DELTA_MS - exact_offset)
+        exact_off_grid = int((exact_distance > 0).sum())
+        rejected = int((~df["is_valid"]).sum())
+        max_abs_offset = int(df["baseline_slot_offset_ms"].max()) if len(df) else 0
         self.df = df
         self.historical_dir.mkdir(parents=True, exist_ok=True)
-        out_cols = ["series_id", "timestamp_ms", "value", "date", "time", "year", "month", "weekday", "weekday_index", "hour", "minute", "slot_index", "is_valid"]
+        out_cols = [
+            "series_id", "timestamp_ms", "value", "date", "time", "year", "month",
+            "weekday", "weekday_index", "hour", "minute", "slot_index", "is_valid",
+            "baseline_date", "baseline_slot_timestamp_ms", "baseline_slot_offset_ms",
+        ]
         out = df[[col for col in out_cols if col in df.columns]].copy()
         parquet_path = self.historical_dir / f"{self.series_id.lower()}_historical.parquet"
         csv_path = self.historical_dir / f"{self.series_id.lower()}_historical.csv"
         out.to_parquet(parquet_path, index=False)
         out.to_csv(csv_path, index=False)
-        report = {"report_type": "validate_time_grid", "series_id": self.series_id, "grid_phase_ms": phase, "timestamps_adjusted": 0, "off_grid_rejected": rejected, "max_abs_offset_ms": max_abs_offset, "rows_preserved": int(len(out)), "files": {"parquet": short_path(parquet_path), "csv": short_path(csv_path)}}
+        report = {
+            "report_type": "nearest_baseline_slot_mapping",
+            "series_id": self.series_id,
+            "grid_phase_ms": BASELINE_GRID_PHASE_MS,
+            "grid_tolerance_ms": BASELINE_GRID_TOLERANCE_MS,
+            "timestamps_adjusted": 0,
+            "exact_off_grid_count": exact_off_grid,
+            "baseline_mapped_rows": int(df["is_valid"].sum()),
+            "invalid_rows_rejected": rejected,
+            "max_nearest_slot_offset_ms": max_abs_offset,
+            "rows_preserved": int(len(out)),
+            "files": {"parquet": short_path(parquet_path), "csv": short_path(csv_path)},
+        }
         report_path = _save_json_report("fix_time_anomalies_report", report, reports_dir=self.reports_dir)
-        print(f"  Fixed grid phase    : {phase} ms")
-        print("  Timestamps changed  : 0")
-        print(f"  Off-grid rejected   : {rejected:,}")
+        print(f"  Baseline grid phase : {BASELINE_GRID_PHASE_MS} ms")
+        print(f"  Nearest-slot limit  : ±{BASELINE_GRID_TOLERANCE_MS / 1000:.0f}s")
+        print("  Raw timestamps changed: 0")
+        print(f"  Exact off-grid rows : {exact_off_grid:,} (mapped, not discarded)")
+        print(f"  Invalid rows        : {rejected:,}")
         print(f"  Rows preserved      : {len(out):,}")
         print(f"  Saved               : {short_path(parquet_path)}")
         print(f"  Report              : {short_path(report_path)}")
-        logger.info("Time-grid validation: rejected=%s, rows_preserved=%s, report=%s", rejected, len(out), short_path(report_path))
+        logger.info(
+            "Nearest-slot mapping: exact_off_grid=%s invalid=%s rows=%s report=%s",
+            exact_off_grid, rejected, len(out), short_path(report_path),
+        )
         return out
 
     # ------------------------------------------------------------------
@@ -998,7 +1019,8 @@ class HistoricalDataPreparer:
             "series_id", "timestamp_ms", "value",
             "date", "time", "year", "month",
             "weekday", "weekday_index", "hour", "minute",
-            "slot_index",
+            "slot_index", "baseline_date", "baseline_slot_timestamp_ms",
+            "baseline_slot_offset_ms",
         ]
         missing_cols = [c for c in required if c not in df.columns]
         add("required_columns", len(missing_cols) == 0,
@@ -1017,15 +1039,27 @@ class HistoricalDataPreparer:
         add("timestamps_sorted", is_sorted, "monotonic increasing" if is_sorted else "NOT sorted")
         add("no_duplicate_timestamps", dup == 0, f"duplicates={dup}")
 
-        # Grid alignment always uses the fixed source phase; never infer a phase from data.
-        phase = 60_000
+        # Raw instants are retained; Baseline features use the nearest fixed 2-minute slot.
+        phase = BASELINE_GRID_PHASE_MS
         offset_ms = ((ts.to_numpy() - phase) % EXPECTED_DELTA_MS)
         dist = np.minimum(offset_ms, EXPECTED_DELTA_MS - offset_ms)
         off_grid = int((dist > 0).sum())
-        valid_mask = df["is_valid"].fillna(False).astype(bool) if "is_valid" in df.columns else pd.Series(offset_ms == 0, index=df.index)
+        valid_mask = df["is_valid"].fillna(False).astype(bool) if "is_valid" in df.columns else pd.Series(False, index=df.index)
         rejected_rows = int((~valid_mask).sum())
-        add("exact_2min_grid", int((offset_ms[valid_mask.to_numpy()] != 0).sum()) == 0,
-            f"valid_rows={int(valid_mask.sum())}, rejected_off_grid_rows={rejected_rows}, phase_ms={phase}")
+        mapped_offsets = pd.to_numeric(df.get("baseline_slot_offset_ms"), errors="coerce")
+        mapped_ok = (
+            mapped_offsets.notna()
+            & (mapped_offsets >= 0)
+            & (mapped_offsets <= BASELINE_GRID_TOLERANCE_MS)
+        )
+        mapping_ok = bool((~valid_mask | mapped_ok).all()) and rejected_rows == 0
+        max_mapping_offset = int(mapped_offsets.max()) if len(mapped_offsets.dropna()) else -1
+        add(
+            "nearest_2min_baseline_slot",
+            mapping_ok,
+            f"mapped_rows={int(valid_mask.sum())}, invalid_rows={rejected_rows}, "
+            f"max_nearest_offset_ms={max_mapping_offset}, tolerance_ms={BASELINE_GRID_TOLERANCE_MS}",
+        )
 
         # Real gaps
         gaps = []
