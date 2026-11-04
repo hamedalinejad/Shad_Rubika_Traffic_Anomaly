@@ -135,7 +135,7 @@ export function SeriesPage() {
       </div>
       {latest && (
         <div style={{ marginBottom: 12, fontFamily: "monospace", fontSize: 13 }}>
-          source={formatIranEpoch(latest.source_timestamp_ms)} value={String(latest.value)} grid={String(latest.grid_status || "unknown")} collected={formatIranIso(latest.collected_at_utc)}
+          source={formatIranEpoch(latest.source_timestamp_ms)} baseline_slot={formatIranEpoch(latest.baseline_slot_timestamp_ms)} offset={latest.baseline_slot_offset_ms == null ? "—" : String(latest.baseline_slot_offset_ms / 1000) + "s"} value={String(latest.value)} grid={String(latest.grid_status || "unknown")} collected={formatIranIso(latest.collected_at_utc)}
         </div>
       )}
       <div style={{ maxHeight: 360, overflow: "auto", border: "1px solid #333", borderRadius: 8 }}>
@@ -143,6 +143,8 @@ export function SeriesPage() {
           <thead>
             <tr>
               <th align="left">source time (Asia/Tehran)</th>
+              <th align="left">Baseline slot (Asia/Tehran)</th>
+              <th align="left">slot offset</th>
               <th align="left">value</th>
               <th align="left">grid_status</th>
               <th align="left">source_lag_seconds</th>
@@ -153,6 +155,8 @@ export function SeriesPage() {
             {visiblePoints.map((p, i) => (
               <tr key={i}>
                 <td title={`epoch ms: ${String(p.source_timestamp_ms)}`}>{formatIranEpoch(p.source_timestamp_ms)}</td>
+                <td title={p.baseline_slot_timestamp_ms == null ? "" : `epoch ms: ${String(p.baseline_slot_timestamp_ms)}`}>{formatIranEpoch(p.baseline_slot_timestamp_ms)}</td>
+                <td>{p.baseline_slot_offset_ms == null ? "—" : `${(Number(p.baseline_slot_offset_ms) / 1000).toFixed(3)}s`}</td>
                 <td>{p.value}</td>
                 <td>{p.grid_status || "unknown"}</td>
                 <td>{p.source_lag_seconds ?? "—"}</td>
