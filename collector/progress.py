@@ -28,7 +28,7 @@ except Exception:
 
 
 _FINAL_STATES = {
-    "NEW", "DUPLICATE", "FAILED", "CIRCUIT OPEN", "SKIPPED",
+    "NEW", "NEW OFF-GRID", "OFF_GRID DUPLICATE", "DUPLICATE", "FAILED", "CIRCUIT OPEN", "SKIPPED",
     "INVALID QUERY", "STALE/DUP", "RETRY EXHAUSTED", "BUDGET SKIP", "QUEUE TIMEOUT",
 }
 
@@ -124,9 +124,9 @@ class ParallelCollectionProgress:
                 for key, item in rows:
                     state = str(item["state"])
                     style = (
-                        "green" if state == "NEW" else
+                        "green" if state in {"NEW", "NEW OFF-GRID"} else
                         "cyan" if state in {"QUERYING", "CONNECTING"} else
-                        "yellow" if state in {"WAIT SLOT", "RETRYING", "DUPLICATE", "STALE/DUP", "RETRY EXHAUSTED"} else
+                        "yellow" if state in {"WAIT SLOT", "RETRYING", "DUPLICATE", "STALE/DUP", "RETRY EXHAUSTED", "OFF_GRID DUPLICATE"} else
                         "red" if state in {"FAILED", "CIRCUIT OPEN", "INVALID QUERY", "QUEUE TIMEOUT"} else
                         "dim"
                     )
@@ -137,7 +137,6 @@ class ParallelCollectionProgress:
                         str(item["attempt"]),
                         _truncate(item["detail"], 74),
                     )
-            remaining_active = max(0, len(running) - len(rows))
             total_waiting = queued_count
             if total_waiting:
                 table.caption = f"{total_waiting} queued · {len(running)} active · {len(self._done)}/{self.total} completed"
@@ -216,7 +215,7 @@ class ParallelCollectionProgress:
             for series_id in self.series_ids:
                 item = self._states.get(series_id, {})
                 state = str(item.get("state", "UNKNOWN"))
-                color = "green" if state == "NEW" else "yellow" if state in {"DUPLICATE","STALE/DUP","RETRY EXHAUSTED","BUDGET SKIP"} else "red" if state in {"FAILED","CIRCUIT OPEN","INVALID QUERY","QUEUE TIMEOUT"} else "white"
+                color = "green" if state in {"NEW", "NEW OFF-GRID"} else "yellow" if state in {"DUPLICATE","STALE/DUP","RETRY EXHAUSTED","BUDGET SKIP","OFF_GRID DUPLICATE"} else "red" if state in {"FAILED","CIRCUIT OPEN","INVALID QUERY","QUEUE TIMEOUT"} else "white"
                 table.add_row(
                     series_id,
                     str(item.get("endpoint", "—")),
