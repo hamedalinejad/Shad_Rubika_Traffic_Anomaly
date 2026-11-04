@@ -181,13 +181,13 @@ class BaselineBuilder:
         vals = df["value"].to_numpy(dtype=np.float64, copy=False)
         df = df.loc[np.isfinite(vals)].copy()
 
-        # Off-grid rows remain auditable in history but never contribute to baseline.
+        # Invalid timestamps are excluded. Valid off-grid rows already carry nearest-slot features.
         if "is_valid" in df.columns:
             valid_mask = df["is_valid"].fillna(False).astype(bool)
-            self.meta["rows_excluded_off_grid"] = int((~valid_mask).sum())
+            self.meta["rows_excluded_invalid_timestamp"] = int((~valid_mask).sum())
             df = df.loc[valid_mask].copy()
         else:
-            self.meta["rows_excluded_off_grid"] = 0
+            self.meta["rows_excluded_invalid_timestamp"] = 0
 
         # Provenance: default unknown if column missing (legacy files).
         # Production baseline uses observed-only; interpolated points are excluded.
