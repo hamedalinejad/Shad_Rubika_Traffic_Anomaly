@@ -32,8 +32,9 @@ def test_all_enabled_zabbix_queries_are_bounded_and_latest_first():
     assert len(enabled) == 30
     for series in enabled:
         sql = _query_sql(series)
-        assert re.search(r"\bclock\s*<=\s*UNIX_TIMESTAMP\s*\(\s*\)", sql, re.I), series["series_id"]
-        assert not re.search(r"\bclock\s*>=\s*UNIX_TIMESTAMP", sql, re.I), series["series_id"]
+        # No time bound: latest stale/future observations must reach Collector
+        # so it can emit explicit freshness/clock-skew status.
+        assert not re.search(r"\bclock\s*[<>]=?\s*UNIX_TIMESTAMP", sql, re.I), series["series_id"]
         assert re.search(r"ORDER\s+BY\s+clock\s+DESC\s+LIMIT\s+10\b", sql, re.I), series["series_id"]
 
 
