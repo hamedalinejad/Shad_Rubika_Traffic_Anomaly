@@ -1,5 +1,5 @@
 {
-  "version": "3.7",
+  "version": "3.8",
   "description": "Production collector registry: 30 enabled series; SQL queries are bounded to the latest 30 minutes and 10 newest points. BDC Edge series declare their observed 300-second source cadence.",
   "poll": {
     "interval_seconds": 120,
