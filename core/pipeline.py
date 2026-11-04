@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import math
+from datetime import datetime, timezone
 from typing import Any
 
 from core.baseline_store import BaselineStore, decision_fields
@@ -49,6 +50,60 @@ def process_point(
         except (TypeError, ValueError, OverflowError):
             value = math.nan
     state: dict[str, Any] = bl_state if bl_state is not None else {}
+
+    # The Bus is an audit/raw store, not permission to evaluate arbitrarily old
+    # observations as real-time traffic. Collector freshness is captured at
+    # collection time; use it to prevent stale replay from contaminating LIVE
+    # state or Baseline decisions. Legacy rows fall back to collected_at_utc.
+    freshness_cfg = (core_cfg or {}).get("freshness") or {}
+    per_series_freshness = freshness_cfg.get("by_series") or {}
+    series_freshness = per_series_freshness.get(series_id) or {}
+    max_age_raw = series_freshness.get(
+        "max_source_age_seconds", freshness_cfg.get("max_source_age_seconds", 600)
+    )
+    max_future_raw = series_freshness.get(
+        "max_future_skew_seconds", freshness_cfg.get("max_future_skew_seconds", 5)
+    )
+    try:
+        max_source_age = max(0.0, float(max_age_raw))
+        max_future_skew = max(0.0, float(max_future_raw))
+    except (TypeError, ValueError, OverflowError):
+        max_source_age, max_future_skew = 600.0, 5.0
+    source_age = None
+    try:
+        raw_age = point.get("source_lag_seconds")
+        if raw_age is not None:
+            source_age = float(raw_age)
+        elif point.get("collected_at_utc") and raw_ts is not None:
+            collected_text = str(point.get("collected_at_utc"))
+            collected_dt = datetime.fromisoformat(
+                collected_text.replace("Z", "+00:00")
+            )
+            if collected_dt.tzinfo is None:
+                collected_dt = collected_dt.replace(tzinfo=timezone.utc)
+            source_age = collected_dt.timestamp() - (int(raw_ts) / 1000.0)
+    except (TypeError, ValueError, OverflowError):
+        source_age = None
+    if source_age is not None and (
+        source_age > max_source_age or source_age < -max_future_skew
+    ):
+        return {
+            "label": "STALE_SAMPLE",
+            "severity": "none",
+            "agree": 0,
+            "alert": None,
+            "skip_reason": (
+                "source_data_too_old" if source_age > max_source_age
+                else "future_source_timestamp"
+            ),
+            "source_lag_seconds": source_age,
+            "freshness_limit_seconds": max_source_age,
+            "max_future_skew_seconds": max_future_skew,
+            "bl_state": state,
+            "weekday_index": None,
+            "slot_index": None,
+        }
+
     grid_reason = grid_timestamp_error(raw_ts)
     if grid_reason and grid_reason not in OFF_GRID_TIMESTAMP_REASONS:
         return {
