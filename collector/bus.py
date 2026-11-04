@@ -23,6 +23,7 @@ log = logging.getLogger("collector.bus")
 
 # One backup per DB file path per process (avoid spam on multi-table open).
 _backed_up: set[str] = set()
+_ensured_tables: set[tuple[str, str]] = set()
 
 
 def row_to_raw_point(row: dict[str, Any] | Any) -> dict[str, Any]:
@@ -92,10 +93,7 @@ class PointBus:
     def ensure_table(self, table: str | None = None) -> str:
         """Create/migrate table if needed; return validated table name."""
         name = self._safe_table(table or self.table)
-        with self._write_lock:
-            with self._connection() as conn:
-                self._create_table(conn, name)
-                conn.commit()
+        self._ensure_table_once(name)
         return name
 
     def for_table(self, table: str) -> "PointBus":
@@ -122,6 +120,22 @@ class PointBus:
                 yield conn
         finally:
             conn.close()
+
+    def _ensure_table_once(self, table: str) -> None:
+        """Initialize schema once per process/DB/table, not once per poll cycle."""
+        key = (str(self.db_path.resolve()), table.casefold())
+        if key in _ensured_tables:
+            return
+        with self._write_lock:
+            if key in _ensured_tables:
+                return
+            with self._connection() as conn:
+                mode = str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+                if mode != "wal":
+                    conn.execute("PRAGMA journal_mode=WAL;")
+                self._create_table(conn, table)
+                conn.commit()
+            _ensured_tables.add(key)
 
     def _maybe_backup(self) -> None:
         key = str(self.db_path.resolve())
@@ -171,13 +185,7 @@ class PointBus:
         )
 
     def _init_db(self) -> None:
-        with self._write_lock:
-            with self._connection() as conn:
-                mode = str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower()
-                if mode != "wal":
-                    conn.execute("PRAGMA journal_mode=WAL;")
-                self._create_table(conn, self.table)
-                conn.commit()
+        self._ensure_table_once(self.table)
 
     def publish(self, point: TrafficPoint) -> bool:
         """Insert a point and return True only when a new row was written."""
