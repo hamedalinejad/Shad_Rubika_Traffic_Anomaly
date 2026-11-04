@@ -324,7 +324,8 @@ def _event_kind_from_error(exc: Exception) -> str:
 
 def _lag_seconds(timestamp_ms: int) -> float:
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-    return max(0.0, (now_ms - int(timestamp_ms)) / 1000.0)
+    # Keep negative age visible: a future source timestamp is clock skew, not fresh data.
+    return (now_ms - int(timestamp_ms)) / 1000.0
 
 
 def _stale_thresholds(
@@ -594,6 +595,15 @@ def _collect_series_once(
 
     # Staleness thresholds must match the retry policy below.
     lag = _lag_seconds(ts_raw)
+    if lag < 0:
+        _emit_status_transition(
+            events, series_id, "clock", "future_timestamp",
+            "future_source_timestamp", "warn",
+            f"Source timestamp is {-lag:.1f}s ahead of collector time (clock skew).",
+            {"lag_seconds": lag, "timestamp_ms": int(ts_raw)},
+        )
+    else:
+        _last_status_by_series.pop((series_id, "clock"), None)
     stale_warn, stale_err = _stale_thresholds(cfg, series)
     stale_level = "error" if lag >= stale_err else "warn" if lag >= stale_warn else ""
     if stale_level:
