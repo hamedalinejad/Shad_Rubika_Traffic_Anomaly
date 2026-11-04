@@ -70,20 +70,30 @@ def process_point(
     except (TypeError, ValueError, OverflowError):
         max_source_age, max_future_skew = 600.0, 5.0
     source_age = None
-    try:
-        raw_age = point.get("source_lag_seconds")
-        if raw_age is not None:
+    raw_age = point.get("source_lag_seconds")
+    if raw_age is not None:
+        try:
             source_age = float(raw_age)
-        elif point.get("collected_at_utc") and raw_ts is not None:
-            collected_text = str(point.get("collected_at_utc"))
-            collected_dt = datetime.fromisoformat(
-                collected_text.replace("Z", "+00:00")
-            )
-            if collected_dt.tzinfo is None:
-                collected_dt = collected_dt.replace(tzinfo=timezone.utc)
-            source_age = collected_dt.timestamp() - (int(raw_ts) / 1000.0)
-    except (TypeError, ValueError, OverflowError):
-        source_age = None
+        except (TypeError, ValueError, OverflowError):
+            source_age = None
+    if source_age is None and raw_ts is not None:
+        try:
+            collected_text = point.get("collected_at_utc")
+            if collected_text:
+                collected_dt = datetime.fromisoformat(
+                    str(collected_text).replace("Z", "+00:00")
+                )
+                if collected_dt.tzinfo is None:
+                    collected_dt = collected_dt.replace(tzinfo=timezone.utc)
+                reference_epoch = collected_dt.timestamp()
+            else:
+                # Old Bus rows may predate source_lag_seconds/collected_at columns.
+                # Use current UTC as a conservative fallback so a 90-day replay
+                # cannot enter the real-time rule engine.
+                reference_epoch = datetime.now(timezone.utc).timestamp()
+            source_age = reference_epoch - (int(raw_ts) / 1000.0)
+        except (TypeError, ValueError, OverflowError, OSError):
+            source_age = None
     if source_age is not None and (
         source_age > max_source_age or source_age < -max_future_skew
     ):
