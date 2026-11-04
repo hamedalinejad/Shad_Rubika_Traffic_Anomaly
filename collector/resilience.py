@@ -86,6 +86,8 @@ class EndpointCircuitBreaker:
 
     def record_success(self, permit: tuple[int, bool] | None = None) -> None:
         with self._lock:
+            if permit is None and self._state == "half_open":
+                return
             if permit is not None:
                 generation, is_probe = permit
                 if generation != self._generation:
@@ -118,6 +120,8 @@ class EndpointCircuitBreaker:
         """Record a failed request; return True only when this call opens the circuit."""
         now = time.monotonic()
         with self._lock:
+            if permit is None and self._state == "half_open":
+                return False
             if permit is not None:
                 generation, is_probe = permit
                 if generation != self._generation:
