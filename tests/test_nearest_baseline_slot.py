@@ -44,3 +44,62 @@ def test_exact_half_slot_tie_maps_to_earlier_slot_deterministically():
 def test_invalid_source_timestamps_are_rejected(timestamp_ms):
     with pytest.raises(Exception):
         nearest_grid_timestamp_ms(timestamp_ms)
+
+
+
+class _BaselineMustNotBeRead:
+    def lookup(self, *args, **kwargs):
+        raise AssertionError("stale samples must be rejected before Baseline lookup")
+
+
+class _EvaluationsMustNotBeWritten:
+    def save_many(self, rows):
+        raise AssertionError("stale samples must not create rule evaluations")
+
+
+def test_very_old_bus_point_is_skipped_without_advancing_live_state():
+    from core.pipeline import process_point
+
+    state = {"last_timestamp_ms": 1793823000000, "last_value": 100.0}
+    before = dict(state)
+    result = process_point(
+        {
+            "series_id": "SHAD_RUBIKA_TRAFFIC_IN",
+            "source_timestamp_ms": 1793823775000,
+            "value_raw": 123.0,
+            "source_lag_seconds": 7_800_000.0,
+            "collected_at_utc": "2026-11-04T20:27:45.762Z",
+        },
+        _BaselineMustNotBeRead(),
+        bl_state=state,
+        core_cfg={"freshness": {"max_source_age_seconds": 600}},
+        evaluations=_EvaluationsMustNotBeWritten(),
+    )
+
+    assert result["label"] == "STALE_SAMPLE"
+    assert result["skip_reason"] == "source_data_too_old"
+    assert result["source_lag_seconds"] == 7_800_000.0
+    assert state == before
+
+
+def test_future_dated_bus_point_is_skipped_before_live_state_advances():
+    from core.pipeline import process_point
+
+    state = {}
+    result = process_point(
+        {
+            "series_id": "SHAD_RUBIKA_TRAFFIC_IN",
+            "source_timestamp_ms": 1793823775000,
+            "value_raw": 123.0,
+            "source_lag_seconds": -30.0,
+            "collected_at_utc": "2026-11-04T20:27:45.762Z",
+        },
+        _BaselineMustNotBeRead(),
+        bl_state=state,
+        core_cfg={"freshness": {"max_source_age_seconds": 600, "max_future_skew_seconds": 5}},
+        evaluations=_EvaluationsMustNotBeWritten(),
+    )
+
+    assert result["label"] == "STALE_SAMPLE"
+    assert result["skip_reason"] == "future_source_timestamp"
+    assert state == {}
