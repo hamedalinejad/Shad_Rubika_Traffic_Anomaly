@@ -278,3 +278,82 @@ def test_poll_fires_on_even_minute_availability_boundary():
     assert seconds_until_next_collect(sched, datetime(2026, 7, 5, 0, 10, 0, tzinfo=IRAN)) == 22
     # at 00:12:30 the next poll is 00:14:22
     assert seconds_until_next_collect(sched, datetime(2026, 7, 5, 0, 12, 30, tzinfo=IRAN)) == 112
+
+
+def test_slow_source_cadence_extends_retry_deadline_and_avoids_duplicate_retry_bursts():
+    from collector.runner import _retry_lag_threshold, _should_retry_data
+
+    cfg = {
+        "poll": {"interval_seconds": 120},
+        "schedule": {
+            "expected_lag_seconds": 300,
+            "retry_lag_tolerance_seconds": 90,
+        },
+    }
+    series = {"schedule": {"source_interval_seconds": 300}}
+
+    threshold = _retry_lag_threshold(cfg, series)
+    assert threshold == 570.0
+    assert not _should_retry_data({"inserted": False, "lag_seconds": 550}, threshold)
+    assert _should_retry_data({"inserted": False, "lag_seconds": 571}, threshold)
+
+
+def test_slow_cadence_duplicate_streak_does_not_emit_redundant_warning():
+    from collector import runner
+
+    class RecordingEvents:
+        def __init__(self):
+            self.rows = []
+
+        def emit(self, level, event_type, message, series_id=None, detail=None):
+            self.rows.append((level, event_type, message, series_id, detail))
+
+    runner._duplicate_streak.clear()
+    events = RecordingEvents()
+    result = {
+        "timestamp_ms": 1783197310000,
+        "value": 12,
+        "lag_seconds": 550,
+        "inserted": False,
+    }
+    for _ in range(3):
+        runner._record_cycle_duplicate_outcome(
+            "BDC_SLOW_SERIES",
+            result,
+            False,
+            events,
+            {"duplicate_streak_warn": 3},
+            suppress_warning=True,
+        )
+
+    assert runner._duplicate_streak["BDC_SLOW_SERIES"] == 3
+    assert not [row for row in events.rows if row[1] == "duplicate_streak"]
+
+
+def test_extractor_does_not_silently_fallback_when_value_alias_is_wrong():
+    payload = {
+        "results": {
+            "A": {
+                "frames": [{
+                    "schema": {"fields": [
+                        {"name": "clock*1000", "type": "time"},
+                        {"name": "UnexpectedAlias", "type": "number"},
+                    ]},
+                    "data": {"values": [
+                        [1783197310000],
+                        [12],
+                    ]},
+                }]
+            }
+        }
+    }
+    try:
+        extract_last_point(
+            payload,
+            time_field_names=["clock*1000"],
+            value_field_names=["ExpectedAlias"],
+        )
+    except ExtractError:
+        pass
+    else:
+        raise AssertionError("an unexpected Grafana value alias must fail explicitly")
