@@ -551,6 +551,12 @@ def _run_automatic_baseline_creator_locked() -> dict[str, Any]:
                 panel_result["rows_excluded_interpolated"] = int(
                     builder.meta.get("rows_excluded_interpolated") or 0
                 )
+                panel_result["rows_excluded_invalid_timestamp"] = int(
+                    builder.meta.get("rows_excluded_invalid_timestamp") or 0
+                )
+                panel_result["rows_collapsed_same_baseline_slot"] = int(
+                    builder.meta.get("rows_collapsed_same_baseline_slot") or 0
+                )
                 panel_result["point_source_counts"] = builder.meta.get(
                     "point_source_counts_raw"
                 )
