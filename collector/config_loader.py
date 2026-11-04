@@ -82,6 +82,10 @@ def validate_collector_registry(cfg: dict, *, path_hint: str | Path | None = Non
         raise RegistryError(f"{hint}: endpoints must be an object")
     defaults_cfg = cfg.get("defaults") or {}
     legacy_grafana = cfg.get("grafana") or {}
+    if not isinstance(defaults_cfg, dict) or not isinstance(legacy_grafana, dict):
+        raise RegistryError(f"{hint}: defaults and grafana sections must be objects")
+    if any(not isinstance(value, dict) for value in endpoints_cfg.values()):
+        raise RegistryError(f"{hint}: each endpoints.<name> entry must be an object")
 
     time_grid = cfg.get("time_grid") or {}
     top_schedule = cfg.get("schedule") or {}
@@ -167,6 +171,17 @@ def validate_collector_registry(cfg: dict, *, path_hint: str | Path | None = Non
         ):
             raise RegistryError(
                 f"{hint}: series[{index}] ({sid}).endpoint {endpoint_name!r} has no matching endpoint/default/legacy Grafana URL"
+            )
+        endpoint_cfg = endpoints_cfg.get(endpoint_name) or {}
+        effective_base_url = (
+            item.get("base_url")
+            or endpoint_cfg.get("base_url")
+            or defaults_cfg.get("base_url")
+            or (legacy_grafana.get("base_url") if endpoint_name == "main" else None)
+        )
+        if not isinstance(effective_base_url, str) or not effective_base_url.strip():
+            raise RegistryError(
+                f"{hint}: series[{index}] ({sid}) resolves to an empty Grafana base_url"
             )
 
         schedule_override = item.get("schedule") or {}
