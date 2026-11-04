@@ -5,6 +5,7 @@ Collector operational events — only meaningful signals for Core/NOC.
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,14 @@ EVENT_TYPES = [
     "collect_exception",
     "cycle_error",
     "consecutive_fail",
+    "endpoint_circuit_open",
+    "endpoint_circuit_skipped",
+    "freshness_retry",
+    "series_preflight_failed",
+    "series_config_invalid",
+    "series_config_duplicate",
+    "point_value_conflict",
+    "worker_boundary_error",
 ]
 
 
@@ -49,9 +58,19 @@ class EventStore:
         conn.row_factory = sqlite3.Row
         return conn
 
+    @contextmanager
+    def _connection(self):
+        """Commit/rollback transaction and always close the SQLite handle."""
+        conn = self._connect()
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
     def _init(self) -> None:
         with self._write_lock:
-            with self._connect() as conn:
+            with self._connection() as conn:
                 conn.execute("PRAGMA journal_mode=WAL;")
                 conn.execute(
                     f"""
@@ -82,7 +101,7 @@ class EventStore:
         detail: dict[str, Any] | None = None,
     ) -> None:
         with self._write_lock:
-            with self._connect() as conn:
+            with self._connection() as conn:
                 conn.execute(
                     f"""
                     INSERT INTO {self.table}
