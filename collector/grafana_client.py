@@ -11,6 +11,7 @@ import os
 import socket
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Any, Optional
 from collector.config_loader import resolve_query_file_path
 
