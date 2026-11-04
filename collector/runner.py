@@ -337,29 +337,30 @@ def _stale_thresholds(
 
 def _retry_lag_threshold(cfg: dict[str, Any], series: dict[str, Any]) -> float:
     """
-    Return the earlier retry threshold, separate from the operator stale warning.
+    Retry only after the source publication deadline, including slower source cadence.
 
-    The observed source publication jitter can make a valid HTTP response contain
-    a point one 2-minute slot behind the newest available point. The retry budget
-    therefore uses the configured structural lag plus a smaller tolerance.
+    A duplicate is normal when a source publishes every 5 minutes but the collector
+    polls every 2 minutes. The cadence grace prevents spending four retry attempts
+    before the next source sample is expected to exist.
     """
     schedule_cfg = dict(cfg.get("schedule") or {})
     schedule_cfg.update(series.get("schedule") or {})
-    for key in ("expected_lag_seconds", "retry_lag_tolerance_seconds"):
+    for key in ("expected_lag_seconds", "retry_lag_tolerance_seconds", "source_interval_seconds"):
         if series.get(key) is not None:
             schedule_cfg[key] = series[key]
     expected_raw = schedule_cfg.get("expected_lag_seconds")
     tolerance_raw = schedule_cfg.get("retry_lag_tolerance_seconds")
     expected = float(300 if expected_raw is None else expected_raw)
     tolerance = float(60 if tolerance_raw is None else tolerance_raw)
-    return expected + max(0.0, tolerance)
+    poll_interval = float((cfg.get("poll") or {}).get("interval_seconds") or 120)
+    source_interval = float(schedule_cfg.get("source_interval_seconds") or poll_interval)
+    cadence_grace = max(0.0, source_interval - poll_interval)
+    return expected + max(0.0, tolerance) + cadence_grace
 
 
 def _should_retry_data(result: dict[str, Any], retry_lag_threshold: float) -> bool:
-    """Retry duplicates/stale data regardless of Baseline grid eligibility."""
-    return (not bool(result.get("inserted"))) or (
-        float(result.get("lag_seconds", 0.0)) >= retry_lag_threshold
-    )
+    """Retry a duplicate only after its age crosses the source-specific deadline."""
+    return float(result.get("lag_seconds", 0.0)) >= retry_lag_threshold
 
 
 def _record_cycle_duplicate_outcome(
@@ -368,6 +369,8 @@ def _record_cycle_duplicate_outcome(
     cycle_had_new_point: bool,
     events: EventStore,
     policy: dict[str, Any],
+    *,
+    suppress_warning: bool = False,
 ) -> None:
     """Count duplicate streaks once per scheduled cycle, not per retry."""
     if cycle_had_new_point:
@@ -376,6 +379,10 @@ def _record_cycle_duplicate_outcome(
 
     _duplicate_streak[series_id] = _duplicate_streak.get(series_id, 0) + 1
     streak = _duplicate_streak[series_id]
+    # Slow-cadence sources naturally repeat the same point between publications.
+    # Their real outage signal is the per-series stale_error transition, not dup count.
+    if suppress_warning:
+        return
     need = max(1, int(policy.get("duplicate_streak_warn", 3)))
     if streak == need or (streak > need and streak % need == 0):
         _safe_emit(events, 
@@ -1079,7 +1086,16 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                 break
 
             if last_result is not None:
-                _record_cycle_duplicate_outcome(sid, last_result, cycle_had_new_point, events, _policy(cfg))
+                _record_cycle_duplicate_outcome(
+                    sid, last_result, cycle_had_new_point, events, _policy(cfg),
+                    suppress_warning=(
+                        float(
+                            (job["series"].get("schedule") or {}).get("source_interval_seconds")
+                            or job["series"].get("source_interval_seconds")
+                            or (poll.get("interval_seconds") or 120)
+                        ) > float(poll.get("interval_seconds") or 120)
+                    ),
+                )
             if last_error is not None and not cycle_had_new_point and final_state != "CIRCUIT OPEN":
                 _safe_emit(events, "error", "collect_failed", str(last_error), series_id=sid, detail={"kind": getattr(last_error, "kind", type(last_error).__name__), "attempts": attempts_made, "endpoint": endpoint_name})
             if cycle_had_new_point and last_error is not None:
@@ -1288,7 +1304,7 @@ def cmd_loop() -> None:
                 logger.exception("Could not publish collector cycle-start heartbeat")
 
             # One compact status line while collecting starts (collection itself still uses live progress).
-            ui.status_line(f"COLLECT cycle={cycle_no}  {iran_s} IRAN  ·  running panels…")
+            ui.status_line(f"COLLECT cycle={cycle_no}  {iran_s}  ·  running panels…")
             try:
                 cycle_summary = cmd_once(with_retry=True, quiet=True)
                 consecutive_fail = 0
