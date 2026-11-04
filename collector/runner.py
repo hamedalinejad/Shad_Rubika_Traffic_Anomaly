@@ -42,8 +42,6 @@ logger = setup_logger("collector")
 
 # in-process streak counters (reset on process restart — OK for operational signal)
 _duplicate_streak: dict[str, int] = {}
-_last_point_ts: dict[str, int] = {}
-_last_stale_signature: dict[str, tuple[int, str]] = {}
 _last_value_conflict_signature = {}
 _last_status_by_series: dict[tuple[str, str], str] = {}
 
@@ -374,7 +372,6 @@ def _record_cycle_duplicate_outcome(
     """Count duplicate streaks once per scheduled cycle, not per retry."""
     if cycle_had_new_point:
         _duplicate_streak[series_id] = 0
-        _last_point_ts[series_id] = int(last_result["timestamp_ms"])
         return
 
     _duplicate_streak[series_id] = _duplicate_streak.get(series_id, 0) + 1
@@ -600,9 +597,7 @@ def _collect_series_once(
             f"Point lag {lag/60:.1f} min (>= {threshold/60:.0f} min).",
             {"lag_seconds": lag, "timestamp_ms": int(ts_raw), "threshold_seconds": threshold},
         )
-        _last_stale_signature[series_id] = (ts_raw, stale_level)
     else:
-        _last_stale_signature.pop(series_id, None)
         _last_status_by_series.pop((series_id, "lag"), None)
 
     source_lag_seconds = (collected_at.timestamp() * 1000.0 - int(ts_raw)) / 1000.0
