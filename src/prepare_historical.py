@@ -47,7 +47,9 @@ def _nearest_baseline_slot_mapping(timestamp_values):
     """
     values = pd.to_numeric(pd.Series(timestamp_values), errors="coerce")
     numeric_ok = values.notna() & np.isfinite(values.to_numpy(dtype=np.float64))
-    safe_ts = np.where(numeric_ok.to_numpy(), values.fillna(0).astype("int64").to_numpy(), 0)
+    reasons = values.map(grid_timestamp_error)
+    valid_epoch = numeric_ok & (reasons.isna() | reasons.isin(OFF_GRID_TIMESTAMP_REASONS))
+    safe_ts = np.where(valid_epoch.to_numpy(), values.fillna(0).astype("int64").to_numpy(), 0)
     offset = (safe_ts - BASELINE_GRID_PHASE_MS) % EXPECTED_DELTA_MS
     signed_offset = np.where(
         offset <= EXPECTED_DELTA_MS // 2,
@@ -56,12 +58,7 @@ def _nearest_baseline_slot_mapping(timestamp_values):
     )
     slot_ts = safe_ts - signed_offset
     distance = np.abs(signed_offset).astype("int64")
-    reasons = values.map(grid_timestamp_error)
-    valid = (
-        numeric_ok
-        & (reasons.isna() | reasons.isin(OFF_GRID_TIMESTAMP_REASONS))
-        & (distance <= BASELINE_GRID_TOLERANCE_MS)
-    )
+    valid = valid_epoch & (distance <= BASELINE_GRID_TOLERANCE_MS)
     slot_dt = pd.Series(
         pd.to_datetime(slot_ts, unit="ms", utc=True),
         index=values.index,
@@ -684,12 +681,12 @@ class HistoricalDataPreparer:
         df = self.load_saved_historical()
         df = df.sort_values("timestamp_ms").reset_index(drop=True)
         df = self._rebuild_time_columns(df)
-        exact_offset = (
-            df["timestamp_ms"].astype("int64").to_numpy() - BASELINE_GRID_PHASE_MS
-        ) % EXPECTED_DELTA_MS
+        valid_mask = df["is_valid"].fillna(False).astype(bool)
+        valid_ts = pd.to_numeric(df.loc[valid_mask, "timestamp_ms"], errors="coerce").astype("int64").to_numpy()
+        exact_offset = (valid_ts - BASELINE_GRID_PHASE_MS) % EXPECTED_DELTA_MS
         exact_distance = np.minimum(exact_offset, EXPECTED_DELTA_MS - exact_offset)
         exact_off_grid = int((exact_distance > 0).sum())
-        rejected = int((~df["is_valid"]).sum())
+        rejected = int((~valid_mask).sum())
         max_abs_offset = int(df["baseline_slot_offset_ms"].max()) if len(df) else 0
         self.df = df
         self.historical_dir.mkdir(parents=True, exist_ok=True)
