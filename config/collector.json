@@ -17,7 +17,7 @@
   "time_grid": {
     "slot_seconds": 120,
     "phase_sec": 60,
-    "note": "phase_sec=60 => :01:00,:03:00,:05:00 grid (Asia/Tehran sample labels). Sample phase is odd minute :00; polls fire on the even-minute availability boundary (phase_minute_mod=0)."
+    "note": "phase_sec=60 defines the Baseline slot grid (:01:00,:03:00,:05:00 Asia/Tehran). It does not filter raw Live samples; all valid source timestamps are retained unchanged. Polls fire on the even-minute availability boundary (phase_minute_mod=0)."
   },
   "defaults": {
     "auth_mode": "basic",
