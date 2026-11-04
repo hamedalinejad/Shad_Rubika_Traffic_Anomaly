@@ -71,7 +71,9 @@ class EventStore:
     def _init(self) -> None:
         with self._write_lock:
             with self._connection() as conn:
-                conn.execute("PRAGMA journal_mode=WAL;")
+                mode = str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+                if mode != "wal":
+                    conn.execute("PRAGMA journal_mode=WAL;")
                 conn.execute(
                     f"""
                     CREATE TABLE IF NOT EXISTS {self.table} (
