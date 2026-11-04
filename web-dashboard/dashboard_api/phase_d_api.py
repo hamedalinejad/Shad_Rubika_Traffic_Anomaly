@@ -126,9 +126,23 @@ def api_points(series_id: str, limit: int = 200) -> dict[str, Any]:
             raw_value = d.get("value_raw")
             if raw_value is None:
                 raw_value = d.get("value")
+            baseline_slot_ts = None
+            baseline_slot_offset_ms = None
+            try:
+                numeric_ts = float(source_ts)
+                if numeric_ts > 0 and numeric_ts.is_integer():
+                    raw_ts_int = int(numeric_ts)
+                    slot_offset = (raw_ts_int - 60000) % 120000
+                    signed_offset = slot_offset if slot_offset <= 60000 else slot_offset - 120000
+                    baseline_slot_ts = raw_ts_int - signed_offset
+                    baseline_slot_offset_ms = abs(signed_offset)
+            except (TypeError, ValueError, OverflowError):
+                pass
             items.append({
                 "series_id": sid,
                 "source_timestamp_ms": source_ts,
+                "baseline_slot_timestamp_ms": baseline_slot_ts,
+                "baseline_slot_offset_ms": baseline_slot_offset_ms,
                 "value": raw_value,
                 "grid_status": d.get("grid_status") or "unknown",
                 "collected_at_utc": d.get("collected_at_utc"),
