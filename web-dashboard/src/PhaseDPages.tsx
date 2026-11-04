@@ -116,7 +116,9 @@ export function SeriesPage() {
     };
   }, [selected]);
 
-  const latest = points.length ? points[points.length - 1] : null;
+  // API orders points newest-first; the first item is the actual latest sample.
+  const latest = points.length ? points[0] : null;
+  const visiblePoints = points.slice(0, 80).reverse();
 
   return (
     <Panel title="Series (raw points)">
@@ -148,7 +150,7 @@ export function SeriesPage() {
             </tr>
           </thead>
           <tbody>
-            {points.slice(-80).map((p, i) => (
+            {visiblePoints.map((p, i) => (
               <tr key={i}>
                 <td title={`epoch ms: ${String(p.source_timestamp_ms)}`}>{formatIranEpoch(p.source_timestamp_ms)}</td>
                 <td>{p.value}</td>
