@@ -8,11 +8,11 @@
 
 | مشکل | علت اصلی |
 |------|----------|
-| `new=0` همه‌چیز DUPLICATE/FAILED | timestampهای واقعی Grafana **روی Grid نیستند** (ثانیه ≠ ۰) → یا در Bus نمی‌روند، یا به‌اشتباه «duplicate» retry می‌شوند |
+| `new=0` و وضعیت‌های گمراه‌کننده | timestampهای واقعی Grafana **روی Grid نیستند**؛ طبق قرارداد فعلی ذخیره نمی‌شوند. پیش از اصلاح، off-grid به‌اشتباه duplicate و retry می‌شد |
 | `BUDGET SKIP` | بودجه ۱۱۰ثانیه + ۳۰ پنل + تا ۴ retry تازگی × ۱۵ثانیه تمام می‌شود |
-| Core `fetched=0` | هیچ نقطهٔ pending در Bus نیست (چون Live عملاً چیزی پایدار و جدید برای Core نمی‌گذارد) |
-| `too many values to unpack (expected 3)` | `active_signature()` چهارتایی برمی‌گرداند؛ status writer سه‌تایی unpack می‌کند |
-| `apply_collector_v37_patch.py` | اسکریپت **یک‌باره** مهاجرت config؛ جزئی از Runtime نیست |
+| Core `fetched=0` | در آن لحظه هیچ ردیف `processed=0` برای Core پیدا نشده؛ این به‌تنهایی ثابت نمی‌کند Bus خالی است، چون ردیف‌های قبلی ممکن است processed شده باشند |
+| `too many values to unpack (expected 3)` | `active_signature()` چهارتایی برمی‌گرداند؛ Worker بازیابی و serialize به `list(item)` اصلاح شد |
+| `apply_collector_v37_patch.py` | اسکریپت **یک‌باره** مهاجرت Registry است؛ به `scripts/migrations/` منتقل شد |
 
 ---
 
@@ -41,17 +41,11 @@ History تمیز کار می‌کند چون مسیر/سیاست جدا دارد
 
 **این تعارض قرارداد Grid با واقعیت منبع است — نه «خراب بودن Grafana».**
 
-### ۱.۲ باگ رفتار: off-grid = «duplicate» و retry بیهوده
+### ۱.۲ باگ رفتار: off-grid = «duplicate» و retry بیهوده (اصلاح شد)
 
-وقتی نقطه off-grid است:
+پیش از اصلاح، off-grid با `inserted=False` به‌اشتباه duplicate فرض می‌شد، retry بیهوده می‌خورد و بودجه چرخه را مصرف می‌کرد.
 
-1. `inserted=False` برمی‌گردد
-2. `_should_retry_data` فقط به `not inserted` نگاه می‌کند → **retry تازگی**
-3. پیام: `duplicate timestamp — waiting for next source point`
-4. بعد از ۴ تلاش → `DUPLICATE` / `FAILED`
-5. بودجه چرخه می‌سوزد → `BUDGET SKIP` برای پنل‌های آخر
-
-یعنی حتی پیام UI گمراه‌کننده است: بیشتر این‌ها duplicate واقعی نیستند.
+**اصلاح روی `main`:** off-grid دیگر retry نمی‌شود، duplicate streak را افزایش نمی‌دهد و با وضعیت مستقل `OFF_GRID` و جزئیات `not stored` نمایش داده می‌شود. این اصلاح طبقه‌بندی و مصرف بودجه را درست می‌کند؛ هنوز نقطه را ذخیره نمی‌کند.
 
 ### ۱.۳ سری‌های مرده
 
@@ -60,7 +54,7 @@ History تمیز کار می‌کند چون مسیر/سیاست جدا دارد
 - آخرین نقطه **۲۰۲۶-۰۸-۰۶**
 - lag ≈ **۱۲۹۶۰۰ دقیقه**
 
-این‌ها باید `enabled=false` شوند تا بودجه و لاگ را آلوده نکنند.
+این دو سری در لاگ فعلی آخرین نمونه‌شان ۲۰۲۶-۰۸-۰۶ است و نامزد غیرفعال‌سازی‌اند؛ اما چون در Registry فعال‌اند و query مشخص دارند، تا تأیید وضعیت itemها در Zabbix و نیاز عملیاتی، خودکار disable نمی‌شوند.
 
 ### ۱.۴ بودجه چرخه
 
@@ -90,24 +84,15 @@ Baseline برای LIVE اجباری نیست؛ ولی بدون نقطه، Rule L
 baseline runtime status could not be published: too many values to unpack (expected 3)
 ```
 
-`BaselineStore.active_signature()` → `(series_id, baseline_id, mtime_ns, size)` **۴ فیلد**
+`BaselineStore.active_signature()` برای هر سری چهار عضو برمی‌گرداند. Worker قبلی سه عضو unpack می‌کرد. **اصلاح روی `main`:** `core/worker.py` از commit سالم قبل از placeholder بازیابی شد و `loaded_file_signature` با `list(item)` serialize می‌شود.
 
-`CoreWorker._write_baseline_runtime_status` هنوز ۳ فیلد unpack می‌کند.
-
-این فقط status JSON را خراب می‌کند؛ حلقه Core را متوقف نمی‌کند.
+نکته مهم: commit `582044e8` به‌جای تغییر یک بلوک، کل ۶۲۱ خط `core/worker.py` را به یک خط `PLACEHOLDER` تبدیل کرده بود. فایل کامل بازیابی شده است.
 
 ---
 
-## ۳) فایل `scripts/apply_collector_v37_patch.py`
+## ۳) فایل مهاجرت v3.7
 
-اسکریپت **یک‌باره** برای:
-
-- alias فیلد SHAD IN/OUT
-- `collect_delay_seconds=25`
-- `retry_lag_tolerance=90`
-- version=3.7
-
-**Launcher یا سرویس Runtime نیست.** بعد از اعمال موفق روی `collector.json` می‌تواند آرشیو/حذف شود تا با اسکریپت‌های اجرا قاطی نشود.
+این اسکریپت یک مهاجرت idempotent برای به‌روزرسانی Registry به قرارداد v3.7 است؛ launcher یا سرویس Runtime نیست. برای تفکیک ابزارهای روزمره از migrationهای یک‌باره، به `scripts/migrations/apply_collector_v37_patch.py` منتقل شده و راهنمای آن در همان پوشه قرار دارد.
 
 ---
 
@@ -120,12 +105,13 @@ baseline runtime status could not be published: too many values to unpack (expec
 | **A. حفظ Grid سخت** | off-grid هرگز به Bus/Rule نرود | Live با منبع فعلی **تقریباً همیشه خالی** می‌ماند تا Zabbix/item روی ثانیهٔ صفر تنظیم شود |
 | **B. ذخیره raw + علامت off_grid** | نقطه با timestamp واقعی ذخیره شود؛ Baseline فقط on-grid؛ LIVE روی raw مجاز | با هدف ۱ (دریافت زنده واقعی) و لاگ فعلی سازگارتر است؛ slot Baseline از nearest grid فقط برای خانواده BASELINE |
 
-پیشنهاد عملیاتی کوتاه‌مدت تا تصمیم A/B:
+وضعیت پس از اصلاحات روی `main`:
 
-1. سری‌های مرده IN/OUT را disable کنید.
-2. باگ retry/off_grid و unpack signature را در کد درست کنید (پایین).
-3. `cycle_budget_seconds` را موقتاً بالا ببرید (مثلاً ۱۸۰–۲۴۰) و/یا freshness retry را کم کنید.
-4. یک `SELECT` روی `data/bus/points.sqlite` بزنید: آیا اصلاً ردیف دارید؟ `processed` چند است؟
+1. طبقه‌بندی off-grid و retry بیهوده اصلاح شد؛ ذخیره off-grid هنوز انجام نمی‌شود.
+2. `core/worker.py` از placeholder بازیابی و warning signature اصلاح شد.
+3. IN/OUT هنوز فعال‌اند؛ disable آن‌ها نیازمند تأیید عملیاتی است.
+4. افزایش cycle budget درمان ریشه‌ای نیست و فعلاً پیشنهاد نمی‌شود.
+5. برای تشخیص Bus باید `total` و `pending` هر جدول جدا بررسی شود؛ `fetched=0` فقط نبود pending را نشان می‌دهد.
 
 ---
 
