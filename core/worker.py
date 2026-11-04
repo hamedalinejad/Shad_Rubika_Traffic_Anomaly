@@ -407,6 +407,7 @@ class CoreWorker:
             "retrying_points": 0,
             "quarantined_points": 0,
             "invalid_samples": 0,
+            "stale_samples": 0,
             "baseline_errors": 0,
             "monitored_series": len(self._catalog),
             "config_reloaded": bool(reloaded),
@@ -517,10 +518,22 @@ class CoreWorker:
                         evaluations=self.evaluations,
                         config_revision=getattr(self, "_loaded_config_revision", None),
                     )
-                    self.health_tracker.observe(
-                        sid,
-                        int(point.get("source_timestamp_ms", point.get("timestamp_ms"))),
-                    )
+                    if result.get("skip_reason") in {
+                        "source_data_too_old", "future_source_timestamp"
+                    }:
+                        stats["stale_samples"] = stats.get("stale_samples", 0) + 1
+                        log.warning(
+                            "Core skipped non-current source sample series=%s point_id=%s "
+                            "reason=%s source_lag_seconds=%s limit_seconds=%s",
+                            sid, point_id, result.get("skip_reason"),
+                            result.get("source_lag_seconds"),
+                            result.get("freshness_limit_seconds"),
+                        )
+                    else:
+                        self.health_tracker.observe(
+                            sid,
+                            int(point.get("source_timestamp_ms", point.get("timestamp_ms"))),
+                        )
                     if isinstance(result.get("bl_state"), dict):
                         self._bl_states[sid] = result["bl_state"]
                     if result.get("label") == "MATCH":
