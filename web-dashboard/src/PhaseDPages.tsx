@@ -15,9 +15,42 @@ import {
 type SeriesItem = {
   series_id: string;
   display_name?: string;
+  panel_title?: string;
+  axis_name?: string;
   enabled?: boolean;
   status?: string;
 };
+
+const iranDateTimeFormatter = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Tehran",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+});
+
+function formatIranDateTime(date: Date): string {
+  if (!Number.isFinite(date.getTime())) return "—";
+  const parts = Object.fromEntries(
+    iranDateTimeFormatter.formatToParts(date).map((part) => [part.type, part.value]),
+  );
+  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second} IRAN`;
+}
+
+function formatIranEpoch(value: unknown): string {
+  if (value === null || value === undefined || value === "") return "—";
+  const epochMs = Number(value);
+  return Number.isFinite(epochMs) ? formatIranDateTime(new Date(epochMs)) : "—";
+}
+
+function formatIranIso(value: unknown): string {
+  if (value === null || value === undefined || value === "") return "—";
+  const date = new Date(String(value));
+  return formatIranDateTime(date);
+}
 
 function Panel({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -100,28 +133,28 @@ export function SeriesPage() {
       </div>
       {latest && (
         <div style={{ marginBottom: 12, fontFamily: "monospace", fontSize: 13 }}>
-          latest ts={String(latest.source_timestamp_ms)} value={String(latest.value)} grid={String(latest.grid_status || "unknown")} collected={String(latest.collected_at_utc || "—")}
+          source={formatIranEpoch(latest.source_timestamp_ms)} value={String(latest.value)} grid={String(latest.grid_status || "unknown")} collected={formatIranIso(latest.collected_at_utc)}
         </div>
       )}
       <div style={{ maxHeight: 360, overflow: "auto", border: "1px solid #333", borderRadius: 8 }}>
         <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
           <thead>
             <tr>
-              <th align="left">source_timestamp_ms</th>
+              <th align="left">source time (Asia/Tehran)</th>
               <th align="left">value</th>
               <th align="left">grid_status</th>
               <th align="left">source_lag_seconds</th>
-              <th align="left">collected_at_utc</th>
+              <th align="left">collected time (Asia/Tehran)</th>
             </tr>
           </thead>
           <tbody>
             {points.slice(-80).map((p, i) => (
               <tr key={i}>
-                <td>{p.source_timestamp_ms}</td>
+                <td title={`epoch ms: ${String(p.source_timestamp_ms)}`}>{formatIranEpoch(p.source_timestamp_ms)}</td>
                 <td>{p.value}</td>
                 <td>{p.grid_status || "unknown"}</td>
                 <td>{p.source_lag_seconds ?? "—"}</td>
-                <td>{p.collected_at_utc || "—"}</td>
+                <td title={String(p.collected_at_utc || "")}>{formatIranIso(p.collected_at_utc)}</td>
               </tr>
             ))}
           </tbody>
@@ -377,7 +410,7 @@ export function EvaluationsPage() {
                   <td>{it.series_id}</td>
                   <td>{it.rule_id}</td>
                   <td>{it.result}</td>
-                  <td>{it.source_timestamp_ms}</td>
+                  <td title={`epoch ms: ${String(it.source_timestamp_ms)}`}>{formatIranEpoch(it.source_timestamp_ms)}</td>
                 </tr>
               ))}
             </tbody>
