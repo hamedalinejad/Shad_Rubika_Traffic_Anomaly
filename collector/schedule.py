@@ -35,7 +35,7 @@ class SeriesSchedule:
     def from_cfg(cls, cfg: dict[str, Any], series: dict[str, Any] | None = None) -> "SeriesSchedule":
         base = dict(cfg.get("schedule") or {})
         tg = cfg.get("time_grid") or {}
-        if "slot_seconds" not in base and tg.get("slot_seconds"):
+        if "slot_seconds" not in base and tg.get("slot_seconds") is not None:
             base["slot_seconds"] = tg["slot_seconds"]
         if series:
             ov = series.get("schedule") or {}
@@ -50,13 +50,20 @@ class SeriesSchedule:
             ):
                 if series.get(k) is not None:
                     base[k] = series[k]
+        def configured_int(key: str, default: int) -> int:
+            raw = base.get(key)
+            return int(default if raw is None else raw)
+
+        slot_seconds = configured_int("slot_seconds", 120)
+        if slot_seconds <= 0:
+            raise ValueError("schedule.slot_seconds must be greater than zero")
         return cls(
-            slot_seconds=int(base.get("slot_seconds") or 120),
-            phase_minute_mod=int(base.get("phase_minute_mod", 0)) % 2,
-            collect_delay_seconds=int(base.get("collect_delay_seconds") or 25),
-            expected_lag_seconds=int(base.get("expected_lag_seconds") or 300),
-            stale_slack_seconds=int(base.get("stale_slack_seconds") or 120),
-            stale_error_slack_seconds=int(base.get("stale_error_slack_seconds") or 300),
+            slot_seconds=slot_seconds,
+            phase_minute_mod=configured_int("phase_minute_mod", 0) % 2,
+            collect_delay_seconds=max(0, configured_int("collect_delay_seconds", 25)),
+            expected_lag_seconds=max(0, configured_int("expected_lag_seconds", 300)),
+            stale_slack_seconds=max(0, configured_int("stale_slack_seconds", 120)),
+            stale_error_slack_seconds=max(0, configured_int("stale_error_slack_seconds", 300)),
         )
 
     def stale_warn_seconds(self) -> float:
@@ -84,15 +91,19 @@ def seconds_until_next_collect(sched: SeriesSchedule, now: datetime | None = Non
     # require fire to be meaningfully in the future
     min_ahead = 2.0
 
-    t = now.replace(second=0, microsecond=0)
-    for _ in range(0, 10):
+    minute = now.replace(second=0, microsecond=0)
+    # Long delays can leave the previous grid slot's fire time still ahead.
+    # Search one slot backwards and choose the earliest valid future fire time.
+    candidates: list[float] = []
+    t = minute - timedelta(seconds=max(60, int(sched.slot_seconds)))
+    for _ in range(0, 20):
         if (t.minute % 2) == phase:
-            fire = t + timedelta(seconds=delay)
-            delta = (fire - now).total_seconds()
+            delta = (t + timedelta(seconds=delay) - now).total_seconds()
             if delta >= min_ahead:
-                return delta
-        t = t + timedelta(minutes=1)
-
+                candidates.append(delta)
+        t += timedelta(minutes=1)
+    if candidates:
+        return min(candidates)
     return float(max(60, int(sched.slot_seconds)))
 
 
