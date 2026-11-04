@@ -85,7 +85,7 @@ class ParallelCollectionProgress:
                 console=ui.console,
                 refresh_per_second=8,
                 transient=False,
-                vertical_overflow="ellipsis",
+                vertical_overflow="visible",
             )
             self._live.start(refresh=True)
         else:
@@ -106,22 +106,14 @@ class ParallelCollectionProgress:
                 (key, item) for key, item in self._states.items()
                 if key not in self._done and item["state"] != "QUEUED"
             ]
-            recent_done = sorted(
-                [(key, item) for key, item in self._states.items() if key in self._done],
-                key=lambda pair: pair[1]["updated_at"],
-                reverse=True,
-            )
             queued_count = sum(
                 1 for key, item in self._states.items()
                 if key not in self._done and item["state"] == "QUEUED"
             )
-            rows = running[:8]
-            room = max(0, 13 - len(rows))
-            rows.extend(recent_done[:room])
-            if not rows and queued_count:
-                table.add_row("—", "—", "QUEUED", "—", f"{queued_count} panel(s) waiting for a worker")
-            else:
-                for key, item in rows:
+            # Keep every configured series visible. A truncated "recent 12" view
+            # hides failed/queued panels and makes a 30/30 cycle look incomplete.
+            rows = list(self._states.items())
+            for key, item in rows:
                     state = str(item["state"])
                     style = (
                         "green" if state in {"NEW", "NEW OFF-GRID"} else
