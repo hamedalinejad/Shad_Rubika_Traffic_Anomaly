@@ -523,7 +523,7 @@ class HistoricalDataPreparer:
 
 
     # ------------------------------------------------------------------
-    # Time-grid analysis & fix (exact 2-minute alignment)
+    # Time-grid analysis & nearest Baseline-slot mapping
     # ------------------------------------------------------------------
     def _rebuild_time_columns(self, df: pd.DataFrame) -> pd.DataFrame:
         df = df.copy()
@@ -630,13 +630,13 @@ class HistoricalDataPreparer:
         _kv("Grid phase", f"{phase} ms  (ts % 120000)")
         _kv("Median interval", f"{median_delta} ms ({median_delta/1000:.1f}s)")
         _kv("Not-exact-grid points (nearest-slot mapped)", f"{off_grid_count:,}")
-        _kv("Off-grid > 1s", f"{off_grid_over_1s:,}")
-        _kv("Clock sec != 0", f"{nonzero_sec:,}  (normal if phase not on :00)")
+        _kv("Raw offset > 1s", f"{off_grid_over_1s:,}")
+        _kv("Raw source second != 0", f"{nonzero_sec:,}  (mapped to nearest slot)")
         _kv("Real gaps", f"{len(self.gaps)}")
         _kv("Missing points", f"{sum(g['missing_points'] for g in self.gaps)}")
 
         if samples:
-            print("\n  Sample off-grid points (should be exact 2-min grid):")
+            print("\n  Sample raw timestamps and nearest-slot offsets:")
             for i, s in enumerate(samples, 1):
                 print(
                     f"    {i:2d}. {s['date']} {s['time']}  "
