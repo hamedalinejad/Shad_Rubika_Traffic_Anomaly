@@ -87,7 +87,11 @@ def validate_collector_registry(cfg: dict, *, path_hint: str | Path | None = Non
     top_schedule = cfg.get("schedule") or {}
     if not isinstance(time_grid, dict) or not isinstance(top_schedule, dict):
         raise RegistryError(f"{hint}: time_grid and schedule must be objects")
-    raw_slot = top_schedule.get("slot_seconds", time_grid.get("slot_seconds", 120))
+    raw_slot = top_schedule.get("slot_seconds")
+    if raw_slot is None:
+        raw_slot = time_grid.get("slot_seconds", 120)
+    if raw_slot is None:
+        raw_slot = 120
     try:
         grid_slot_seconds = int(raw_slot)
     except (TypeError, ValueError, OverflowError) as exc:
@@ -97,7 +101,8 @@ def validate_collector_registry(cfg: dict, *, path_hint: str | Path | None = Non
             f"{hint}: schedule.slot_seconds/time_grid.slot_seconds must remain 120 for the current 2-minute Baseline feature model"
         )
     try:
-        grid_phase = int(time_grid.get("phase_sec", 60))
+        raw_phase = time_grid.get("phase_sec")
+        grid_phase = int(60 if raw_phase is None else raw_phase)
     except (TypeError, ValueError, OverflowError) as exc:
         raise RegistryError(f"{hint}: time_grid.phase_sec must be an integer") from exc
     if grid_phase != 60:
