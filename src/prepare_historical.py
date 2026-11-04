@@ -470,7 +470,19 @@ class HistoricalDataPreparer:
 
         self.quality_report.update(report)
 
-        df["is_valid"] = df["timestamp_ms"].map(grid_timestamp_error).isna()
+        slot_ts, slot_dt, valid_mask, slot_offset = _nearest_baseline_slot_mapping(df["timestamp_ms"])
+        weekday_index, slot_index = weekday_slot_from_components(
+            slot_dt.dt.weekday.to_numpy(dtype=np.int64),
+            slot_dt.dt.hour.to_numpy(dtype=np.int64),
+            slot_dt.dt.minute.to_numpy(dtype=np.int64),
+        )
+        df["baseline_slot_timestamp_ms"] = slot_ts
+        df["baseline_slot_offset_ms"] = slot_offset
+        df["baseline_date"] = slot_dt.dt.strftime("%Y-%m-%d")
+        df["weekday_index"] = weekday_index
+        df["weekday"] = pd.Series(weekday_index, index=df.index).map(WEEKDAY_NAMES)
+        df["slot_index"] = slot_index
+        df["is_valid"] = valid_mask
         self.df = df
 
         print()
@@ -746,6 +758,9 @@ class HistoricalDataPreparer:
             "minute",
             "slot_index",
             "is_valid",
+            "baseline_date",
+            "baseline_slot_timestamp_ms",
+            "baseline_slot_offset_ms",
         ]
 
         df_final = self.df[columns].copy()
