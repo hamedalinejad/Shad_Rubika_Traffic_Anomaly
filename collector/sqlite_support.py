@@ -143,6 +143,7 @@ def bus_table_needs_migration(conn: sqlite3.Connection, table: str) -> bool:
            OR query_identity IS NULL
            OR grid_status IS NULL
            OR schema_version IS NULL
+           OR schema_version < {BUS_SCHEMA_VERSION}
         LIMIT 1
         """
     ).fetchone()
@@ -238,10 +239,11 @@ def migrate_bus_table(conn: sqlite3.Connection, table: str) -> dict[str, Any]:
         f"""
         UPDATE {table}
         SET grid_status = COALESCE(grid_status, 'on_grid'),
-            schema_version = COALESCE(schema_version, {BUS_SCHEMA_VERSION}),
+            schema_version = CASE WHEN schema_version IS NULL OR schema_version < {BUS_SCHEMA_VERSION} THEN {BUS_SCHEMA_VERSION} ELSE schema_version END,
             query_identity = COALESCE(query_identity, source, '')
         WHERE grid_status IS NULL
            OR schema_version IS NULL
+           OR schema_version < {BUS_SCHEMA_VERSION}
            OR query_identity IS NULL
         """
     )
