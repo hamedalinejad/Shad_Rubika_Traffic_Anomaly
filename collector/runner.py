@@ -833,7 +833,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                         cooldown_seconds=breaker_cooldown,
                         max_cooldown_seconds=breaker_max_cooldown,
                         auth_cooldown_seconds=auth_cooldown,
-                        probe_timeout_seconds=max(5.0, float(resilience_cfg.get("probe_timeout_seconds") or 60.0)),
+                        probe_timeout_seconds=max(5.0, float(resilience_cfg.get("probe_timeout_seconds") or 60.0), float(endpoint.get("timeout_seconds") or 30.0) + 5.0),
                     )
                 jobs.append({
                     "progress_id": display_id, "series": series, "series_id": sid,
@@ -1047,7 +1047,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                         final_state = "DUPLICATE"
                         final_detail = f"No new timestamp · {fmt_iran(result['timestamp_ms'])} Iran · value={result['value']:,}"
                     if should_retry_data:
-                        retry_exhausted = result["lag_seconds"] >= retry_lag_threshold
+                        retry_exhausted = retry_exhausted or result["lag_seconds"] >= retry_lag_threshold
                         # Duplicate rows inside the freshness budget are surfaced in the
                         # live panel state and duplicate-streak policy, not as a warning
                         # event every 2-minute cycle. Stale samples already emit stale_warning or stale_error.
