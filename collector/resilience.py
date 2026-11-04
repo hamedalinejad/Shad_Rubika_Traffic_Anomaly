@@ -187,6 +187,14 @@ def get_endpoint_circuit(
                 probe_timeout_seconds=probe_timeout_seconds,
             )
             _registry[canonical] = breaker
+        else:
+            # Multiple panels can share one endpoint but declare different HTTP
+            # timeouts; the shared probe lease must cover the slowest one.
+            with breaker._lock:
+                breaker.probe_timeout = max(
+                    breaker.probe_timeout,
+                    max(5.0, float(probe_timeout_seconds)),
+                )
         return breaker
 
 
