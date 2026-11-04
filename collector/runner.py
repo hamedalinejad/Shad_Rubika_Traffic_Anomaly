@@ -1289,6 +1289,7 @@ def cmd_loop() -> None:
 
     # Optional: wait for first aligned slot before first collect. Heartbeat remains
     # fresh during this wait so the dashboard can distinguish waiting from stopped.
+    scheduled_cycle_at_iran = describe_next_collect(sched)
     wait0 = seconds_until_next_collect(sched)
     if wait0 > 2:
         ui.info(f"Aligning to grid — first collect at {describe_next_collect(sched)}")
@@ -1314,7 +1315,9 @@ def cmd_loop() -> None:
                 logger.exception("Could not publish collector cycle-start heartbeat")
 
             # One compact status line while collecting starts (collection itself still uses live progress).
-            ui.status_line(f"COLLECT cycle={cycle_no}  {iran_s}  ·  running panels…")
+            ui.status_line(
+                f"COLLECT cycle={cycle_no}  planned={scheduled_cycle_at_iran}  actual={iran_s}  ·  running panels…"
+            )
             try:
                 cycle_summary = cmd_once(with_retry=True, quiet=True)
                 consecutive_fail = 0
@@ -1414,10 +1417,11 @@ def cmd_loop() -> None:
                 logger.exception("Could not publish collector cycle-end heartbeat")
 
             sleep_for = seconds_until_next_collect(sched)
+            scheduled_cycle_at_iran = describe_next_collect(sched)
             ui.end_status_line()
             ui.sleep_with_countdown(
                 sleep_for,
-                label=f"Next collect {describe_next_collect(sched)} |",
+                label=f"Next collect {scheduled_cycle_at_iran} |",
             )
     except KeyboardInterrupt:
         if _policy(cfg).get("log_loop_lifecycle", True):
