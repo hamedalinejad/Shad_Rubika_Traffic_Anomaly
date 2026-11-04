@@ -358,9 +358,7 @@ def _retry_lag_threshold(cfg: dict[str, Any], series: dict[str, Any]) -> float:
 
 
 def _should_retry_data(result: dict[str, Any], retry_lag_threshold: float) -> bool:
-    """Retry duplicates/stale data, but never poll again for a known off-grid sample."""
-    if result.get("off_grid"):
-        return False
+    """Retry duplicates/stale data regardless of Baseline grid eligibility."""
     return (not bool(result.get("inserted"))) or (
         float(result.get("lag_seconds", 0.0)) >= retry_lag_threshold
     )
