@@ -25,17 +25,30 @@ def _collector_series() -> list[dict[str, Any]]:
         sid = str(item.get("series_id") or "").strip()
         if not sid:
             continue
+        panel_title = str(item.get("panel_title") or sid).strip()
+        axis_name = str(item.get("axis_name") or "").strip()
+        normalize_label = lambda value: "".join(ch.lower() for ch in value if ch.isalnum())
+        panel_key = normalize_label(panel_title)
+        axis_key = normalize_label(axis_name)
+        display_name = (
+            f"{panel_title} · {axis_name}"
+            if axis_name and axis_key and axis_key not in panel_key
+            else panel_title
+        )
+        schedule = item.get("schedule") if isinstance(item.get("schedule"), dict) else {}
         out.append({
             "series_id": sid,
-            "display_name": str(item.get("display_name") or item.get("panel_title") or sid),
+            "display_name": str(item.get("display_name") or display_name or sid),
+            "panel_title": panel_title,
+            "axis_name": axis_name,
             "enabled": bool(item.get("enabled", True)),
             "status": "enabled" if item.get("enabled", True) else "disabled",
             "bus_table": item.get("bus_table") or item.get("table"),
             "baseline_folder": item.get("baseline_folder"),
             "interval_seconds": item.get("interval_seconds") or 120,
-            "expected_lag_seconds": (item.get("schedule") or {}).get("expected_lag_seconds")
-                if isinstance(item.get("schedule"), dict)
-                else item.get("expected_lag_seconds"),
+            "source_interval_seconds": schedule.get("source_interval_seconds") or item.get("source_interval_seconds") or item.get("interval_seconds") or 120,
+            "expected_lag_seconds": schedule.get("expected_lag_seconds")
+                if schedule else item.get("expected_lag_seconds"),
         })
     return out
 
