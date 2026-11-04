@@ -67,7 +67,8 @@ def test_very_old_bus_point_is_skipped_without_advancing_live_state():
             "series_id": "SHAD_RUBIKA_TRAFFIC_IN",
             "source_timestamp_ms": 1793823775000,
             "value_raw": 123.0,
-            "source_lag_seconds": 7_800_000.0,
+            # The original collection was fresh; the row became stale while queued.
+            "source_lag_seconds": 0.5,
             "collected_at_utc": "2026-11-04T20:27:45.762Z",
         },
         _BaselineMustNotBeRead(),
