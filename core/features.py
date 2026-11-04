@@ -41,8 +41,8 @@ class GridTimestampError(ValueError):
     """Raised when a source timestamp is not on the fixed 2-minute Iran grid."""
 
 
-# These reasons describe a valid epoch timestamp that simply does not
-# align with the historical 2-minute Baseline grid. Live Rules may still use it.
+# These reasons describe valid source instants that do not exactly align with
+# the 2-minute grid; Baseline uses nearest-slot features and LIVE keeps raw time.
 OFF_GRID_TIMESTAMP_REASONS = frozenset({
     "minute_not_odd",
     "second_not_zero",
