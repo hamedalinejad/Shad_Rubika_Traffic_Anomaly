@@ -26,14 +26,18 @@ def weekday_slot_from_components(python_weekday, hour, minute):
     """
     if np.isscalar(python_weekday) and np.isscalar(hour) and np.isscalar(minute):
         weekday, h, m = int(python_weekday), int(hour), int(minute)
-        if weekday not in _WEEKDAY_MAP or not 0 <= h <= 23 or not 0 <= m <= 59:
-            raise ValueError("local_time_components_out_of_range")
+        if weekday not in _WEEKDAY_MAP or not 0 <= h <= 23 or not 1 <= m <= 59 or m % 2 != 1:
+            raise ValueError("local_time_components_must_be_valid_odd_minute_grid")
         return _WEEKDAY_MAP[weekday], (h * 60 + m - 1) // 2
     weekdays = np.asarray(python_weekday, dtype=np.int64)
     hours = np.asarray(hour, dtype=np.int64)
     minutes = np.asarray(minute, dtype=np.int64)
-    if np.any((weekdays < 0) | (weekdays > 6)) or np.any((hours < 0) | (hours > 23) | (minutes < 0) | (minutes > 59)):
-        raise ValueError("local_time_components_out_of_range")
+    if (
+        np.any((weekdays < 0) | (weekdays > 6))
+        or np.any((hours < 0) | (hours > 23))
+        or np.any((minutes < 1) | (minutes > 59) | (minutes % 2 == 0))
+    ):
+        raise ValueError("local_time_components_must_be_valid_odd_minute_grid")
     return np.take(_WEEKDAY_INDEX_BY_PYTHON, weekdays), ((hours * 60 + minutes - 1) // 2).astype(np.int64)
 
 

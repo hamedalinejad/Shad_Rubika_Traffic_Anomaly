@@ -19,10 +19,13 @@ def _timestamp_ms(value: Any, tz: Any) -> int | None:
             n = Decimal(str(value))
             if not n.is_finite():
                 return None
-            if abs(n) >= Decimal("100000000000"):
-                return int(n)
-            if abs(n) >= Decimal("1000000000"):
-                return int(n * 1000)
+            if n <= 0:
+                return None
+            if n >= Decimal("100000000000"):
+                return int(n) if n == n.to_integral_value() else None
+            if n >= Decimal("1000000000"):
+                scaled = n * 1000
+                return int(scaled) if scaled == scaled.to_integral_value() else None
             return None
         except (InvalidOperation, ValueError, OverflowError):
             return None
@@ -33,10 +36,13 @@ def _timestamp_ms(value: Any, tz: Any) -> int | None:
         try:
             n = Decimal(text)
             if n.is_finite():
-                if abs(n) >= Decimal("100000000000"):
-                    return int(n)
-                if abs(n) >= Decimal("1000000000"):
-                    return int(n * 1000)
+                if n <= 0:
+                    return None
+                if n >= Decimal("100000000000"):
+                    return int(n) if n == n.to_integral_value() else None
+                if n >= Decimal("1000000000"):
+                    scaled = n * 1000
+                    return int(scaled) if scaled == scaled.to_integral_value() else None
         except InvalidOperation:
             pass
         try:
@@ -44,7 +50,10 @@ def _timestamp_ms(value: Any, tz: Any) -> int | None:
             parsed = datetime.fromisoformat(normalized)
             if parsed.tzinfo is None:
                 parsed = parsed.replace(tzinfo=tz)
-            return int(parsed.astimezone(timezone.utc).timestamp() * 1000)
+            timestamp_ms = Decimal(str(parsed.astimezone(timezone.utc).timestamp())) * 1000
+            if timestamp_ms <= 0 or timestamp_ms != timestamp_ms.to_integral_value():
+                return None
+            return int(timestamp_ms)
         except (ValueError, OverflowError, OSError):
             return None
     return None

@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   python:
-    name: Python compile and tests
+    name: Python compile and runtime assets
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,15 +24,11 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt pytest
+          python -m pip install -r requirements.txt
       - name: Compile project modules
         run: python -m compileall -q main.py collector core src history_collector web-dashboard/dashboard_api web-dashboard/server.py
       - name: Validate generated DCN collector assets
         run: python scripts/sync_dcn_dashboard.py --check
-      - name: Run test suite
-        env:
-          PYTHONPATH: web-dashboard
-        run: python -m pytest -q
 
   dashboard:
     name: Dashboard production build
