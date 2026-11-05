@@ -35,6 +35,7 @@ type RunSnapshot = {
   date?: string;
   run_id?: string;
   active?: boolean;
+  stop_requested?: boolean;
   manifest?: any;
   progress?: any;
   log_tail?: string;
