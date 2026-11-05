@@ -22,6 +22,7 @@ import numpy as np
 import pandas as pd
 
 from core.features import (
+    IRAN,
     OFF_GRID_TIMESTAMP_REASONS,
     grid_timestamp_error,
     weekday_slot_from_components,
@@ -197,13 +198,13 @@ class BaselineBuilder:
             )
         df["series_id"] = self.series_id
 
-        raw_dt = pd.to_datetime(df["timestamp_ms"], unit="ms", utc=True).dt.tz_convert("Asia/Tehran")
+        raw_dt = pd.to_datetime(df["timestamp_ms"], unit="ms", utc=True).dt.tz_convert(IRAN)
         slot_offset = (df["timestamp_ms"].to_numpy(dtype=np.int64) - 60_000) % 120_000
         signed_offset = np.where(
             slot_offset <= 60_000, slot_offset, slot_offset - 120_000
         )
         slot_ts = df["timestamp_ms"].to_numpy(dtype=np.int64) - signed_offset
-        slot_dt = pd.to_datetime(slot_ts, unit="ms", utc=True).tz_convert("Asia/Tehran")
+        slot_dt = pd.to_datetime(slot_ts, unit="ms", utc=True).tz_convert(IRAN)
         weekday_index, slot_index = weekday_slot_from_components(
             slot_dt.dayofweek.to_numpy(dtype=np.int64),
             slot_dt.hour.to_numpy(dtype=np.int64),
