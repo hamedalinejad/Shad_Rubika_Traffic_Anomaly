@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import tempfile
 from datetime import datetime, timezone
@@ -31,6 +32,15 @@ ACTIVE_FILENAME = "active.json"
 VERSIONS_DIRNAME = "versions"
 ARTIFACT_NAME = "baseline.parquet"
 MANIFEST_NAME = "manifest.json"
+_SAFE_PANEL_COMPONENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,120}$")
+_SAFE_VERSION_COMPONENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+
+
+def _validate_path_component(value: str, pattern: re.Pattern[str], name: str) -> str:
+    component = str(value or "").strip()
+    if not pattern.fullmatch(component):
+        raise ValueError(f"Unsafe {name}: {value!r}")
+    return component
 
 
 def utc_now() -> str:
@@ -38,11 +48,13 @@ def utc_now() -> str:
 
 
 def panel_dir(root: Path, panel_folder: str) -> Path:
-    return Path(root) / str(panel_folder)
+    safe_folder = _validate_path_component(panel_folder, _SAFE_PANEL_COMPONENT, "panel folder")
+    return Path(root) / safe_folder
 
 
 def version_dir(root: Path, panel_folder: str, baseline_id: str) -> Path:
-    return panel_dir(root, panel_folder) / VERSIONS_DIRNAME / str(baseline_id)
+    safe_id = _validate_path_component(baseline_id, _SAFE_VERSION_COMPONENT, "baseline ID")
+    return panel_dir(root, panel_folder) / VERSIONS_DIRNAME / safe_id
 
 
 def active_path(root: Path, panel_folder: str) -> Path:
@@ -100,8 +112,11 @@ def validate_version(
     expected_series_id: str | None = None,
 ) -> dict[str, Any]:
     """Validate manifest + artifact before activate/load. Never mutates files."""
-    art = artifact_path(root, panel_folder, baseline_id)
-    man = manifest_path(root, panel_folder, baseline_id)
+    try:
+        art = artifact_path(root, panel_folder, baseline_id)
+        man = manifest_path(root, panel_folder, baseline_id)
+    except ValueError as exc:
+        return {"ok": False, "errors": [str(exc)], "baseline_id": baseline_id}
     errors: list[str] = []
     if not art.is_file():
         errors.append(f"missing artifact: {art}")

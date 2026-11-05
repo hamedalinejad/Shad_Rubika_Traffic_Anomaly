@@ -11,7 +11,7 @@
     "weekday_index",
     "slot_index"
   ],
-  "min_samples_ready": 7,
+  "min_samples_ready": 3,
   "columns": {
     "identity": [
       "series_id",

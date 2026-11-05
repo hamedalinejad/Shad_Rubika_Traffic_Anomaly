@@ -107,10 +107,6 @@ export async function fetchBaselines(seriesId?: string): Promise<any> {
   return fetchJson(`/api/core/baselines${qs}`);
 }
 
-export async function postBaselineBuild(seriesId: string): Promise<any> {
-  return postJson("/api/core/baselines/build", { series_id: seriesId });
-}
-
 export async function postBaselineActivate(seriesId: string, baselineId: string): Promise<any> {
   return postJson("/api/core/baselines/activate", {
     series_id: seriesId,
@@ -173,4 +169,35 @@ export async function postHistoryStart(days: number): Promise<any> {
 
 export async function postHistoryStop(): Promise<any> {
   return postJson("/api/history/stop", {});
+}
+
+
+export async function fetchBaselineBuilderInfo(): Promise<any> {
+  return fetchJson("/api/baselines/builder/info");
+}
+
+export async function fetchBaselineBuilderStatus(): Promise<any> {
+  return fetchJson("/api/baselines/builder/status");
+}
+
+export async function fetchBaselineBuilderRuns(limit = 100): Promise<any> {
+  return fetchJson(`/api/baselines/builder/runs?limit=${encodeURIComponent(String(limit))}`);
+}
+
+export async function fetchBaselineBuilderRun(date: string, runId: string): Promise<any> {
+  return fetchJson(
+    `/api/baselines/builder/runs/${encodeURIComponent(date)}/${encodeURIComponent(runId)}`,
+  );
+}
+
+export async function postBaselineBuilderStart(payload: {
+  mode: "manual" | "automatic_selected" | "automatic_all" | "automatic_new";
+  folder?: string;
+  window_days: number;
+}): Promise<any> {
+  return postJson("/api/baselines/builder/start", payload);
+}
+
+export async function postBaselineBuilderStop(): Promise<any> {
+  return postJson("/api/baselines/builder/stop", {});
 }

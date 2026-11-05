@@ -58,7 +58,8 @@ def authorize_api_request(handler, path: str, *, write: bool, host: str, api_tok
     if not path.startswith("/api/"):
         return True
     auth_required = bool(api_token) or not is_loopback_host(host)
-    if (path.startswith("/api/core/") or path.startswith("/api/history/")) and auth_required:
+    protected_prefixes = ("/api/core/", "/api/history/", "/api/baselines/builder/")
+    if path.startswith(protected_prefixes) and auth_required:
         header = str(handler.headers.get("Authorization") or "")
         supplied = header[7:].strip() if header.lower().startswith("bearer ") else ""
         if not api_token or not hmac.compare_digest(supplied, api_token):

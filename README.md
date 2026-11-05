@@ -90,6 +90,22 @@ raw_collector/
 
 `collection_manifest.json` records the requested interval, exact run timestamps, timezone, source/configuration details, every selected query and its hash, per-panel status, row count, actual first/last data timestamps, output paths, SHA-256 checksums, durations, and errors. It is updated atomically throughout the run. `progress.json` is a compact live status snapshot. For remote access, the History Collector page accepts `DASHBOARD_API_TOKEN` in the browser tab; the token stays in page memory and is not written to local storage or the repository. The server still validates the token and the configured HTTPS Origin.
 
+
+## Baseline Studio (web + CLI)
+
+The Baseline readiness threshold is centralized in `config/baseline.json` as `min_samples_ready=3`. A weekday + 2-minute slot is READY only when at least three valid, non-interpolated samples contribute to that group. Core reads the same threshold through the shared Baseline contract.
+
+The dashboard includes a **Baseline Studio** page with four workflows:
+
+- **Manual:** build from one existing prepared Historical Parquet file.
+- **Automatic · selected folder:** collect, prepare, validate and publish one chosen Registry folder.
+- **Automatic · all enabled panels:** run the complete workflow for all query-configured enabled Registry panels.
+- **Automatic · new DCN panels:** run only the DCN query files configured in History Collector.
+
+Target folders and their exact `series_id` values come from `config/collector.json` (the Collector Registry). The published Baseline is stored under `data/baseline/{baseline_folder}/versions/{baseline_id}/` and becomes active only after artifact/manifest validation. The dashboard runs the existing Python Baseline engine as a child worker, exposes progress, supports a graceful stop between panels, and stores dated run reports under `data/reports/baseline_builder/YYYY-MM-DD/{run-id}/`.
+
+CLI options remain available: option 6 builds a manual Baseline; option 11 builds all configured Baselines; option 12 runs the new DCN group; option 13 runs an automatically collected, selected Registry folder.
+
 ## اسناد رسمی پروژه
 
 - [مستند فنی و عملکرد پروژه](docs-new/PROJECT_DOCUMENTATION.md)

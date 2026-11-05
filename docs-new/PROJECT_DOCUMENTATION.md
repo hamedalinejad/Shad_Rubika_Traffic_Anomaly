@@ -173,7 +173,7 @@ Historical Collector داده تاریخی Grafana را دریافت می‌کن
 
 ### 7.2 ساخت و فعال‌سازی
 
-Baseline با کلید گروه‌بندی `series_id + weekday_index + slot_index` ساخته می‌شود. آمار اصلی مورد استفاده شامل count، median، MAD و percentileهای مورد نیاز است. حداقل نمونه READY از `config/baseline.json -> min_samples_ready` خوانده می‌شود؛ مقدار فعلی ۷ است.
+Baseline با کلید گروه‌بندی `series_id + weekday_index + slot_index` ساخته می‌شود. آمار اصلی مورد استفاده شامل count، median، MAD و percentileهای مورد نیاز است. حداقل نمونه READY از `config/baseline.json -> min_samples_ready` خوانده می‌شود؛ مقدار فعلی ۳ است. این مقدار از طریق قرارداد مشترک `core/baseline_contract.py` هم برای اعتبارسنجی Baseline در Core استفاده می‌شود.
 
 Baseline نسخه‌دار است. Artifact و Manifest باید پیش از انتشار اعتبارسنجی شوند. فعال‌سازی از طریق active pointer انجام می‌شود و rollback نسخه باید ممکن باشد. Core فقط نسخه فعال هر سری را می‌خواند؛ فایل CSV مسیر تصمیم Core نیست و صرفاً می‌تواند خروجی/سازگاری تاریخی باشد.
 

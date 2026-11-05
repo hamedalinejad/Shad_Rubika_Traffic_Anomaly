@@ -151,3 +151,29 @@ def test_remote_history_api_accepts_bearer_and_exact_https_origin():
         api_token="t" * 40, allowed_origins={"https://noc.example.internal"},
     )
     assert handler.responses == []
+
+
+def test_remote_baseline_builder_api_requires_bearer_token():
+    handler = FakeHandler({
+        "Origin": "https://noc.example.internal",
+        "Content-Type": "application/json",
+    })
+    assert not authorize_api_request(
+        handler, "/api/baselines/builder/start", write=True, host="0.0.0.0",
+        api_token="t" * 40, allowed_origins={"https://noc.example.internal"},
+    )
+    assert handler.responses[0][0] == 401
+
+
+def test_remote_baseline_builder_api_accepts_bearer_and_exact_https_origin():
+    handler = FakeHandler({
+        "Authorization": "Bearer " + "t" * 40,
+        "Origin": "https://noc.example.internal",
+        "Host": "noc.example.internal",
+        "Content-Type": "application/json",
+    })
+    assert authorize_api_request(
+        handler, "/api/baselines/builder/start", write=True, host="0.0.0.0",
+        api_token="t" * 40, allowed_origins={"https://noc.example.internal"},
+    )
+    assert handler.responses == []

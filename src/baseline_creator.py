@@ -16,7 +16,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from history_collector.config import (
     DEFAULT_CONFIG as HISTORY_CONFIG_PATH,
@@ -333,10 +333,18 @@ def _exclusive_creator_lock():
         except (OSError, json.JSONDecodeError, AttributeError):
             logger.warning("Automatic Baseline Creator lock could not be safely removed: %s", lock_path)
 
-def _run_automatic_baseline_creator_locked() -> dict[str, Any]:
-    """Run the complete automatic download → prepare → baseline workflow."""
+def _run_automatic_baseline_creator_locked(
+    *,
+    selected_folders: list[str] | None = None,
+    baseline_window_days: int | None = None,
+    history_progress_path: Path | None = None,
+    history_manifest_path: Path | None = None,
+    stop_file: Path | None = None,
+    progress_callback: Callable[[dict[str, Any], str, str | None], None] | None = None,
+) -> dict[str, Any]:
+    """Download, prepare, validate and publish baselines for selected Core folders."""
     started_utc = datetime.now(timezone.utc)
-    run_id = started_utc.strftime("%Y%m%d_%H%M%S")
+    run_id = started_utc.strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:8]
     report_dir = DATA_REPORTS / "baseline_creator"
     versioned_report = report_dir / f"run_{run_id}.json"
     latest_report = report_dir / "latest.json"
@@ -344,7 +352,38 @@ def _run_automatic_baseline_creator_locked() -> dict[str, Any]:
     history_raw = _read_json(HISTORY_CONFIG_PATH)
     core_raw = _read_json(CONFIG_DIR / "core.json")
     settings = _load_creator_settings()
-    specs = _build_panel_specs(history_raw, core_raw)
+    all_specs = _build_panel_specs(history_raw, core_raw)
+    available_by_folder = {item["panel_folder"]: item for item in all_specs}
+    if selected_folders is None:
+        specs = all_specs
+        scope = "all_enabled_registry_panels"
+    else:
+        normalized_folders = list(dict.fromkeys(str(item).strip() for item in selected_folders))
+        invalid = [
+            folder for folder in normalized_folders
+            if not _PANEL_FOLDER_RE.fullmatch(folder) or folder not in available_by_folder
+        ]
+        if invalid:
+            raise RuntimeError(
+                "Unknown or unsafe baseline target folder(s): " + ", ".join(invalid)
+            )
+        specs = [available_by_folder[folder] for folder in normalized_folders]
+        scope = "selected_registry_folders"
+    if not specs:
+        raise RuntimeError("No Baseline target folders were selected.")
+
+    if baseline_window_days is not None:
+        try:
+            selected_window = int(baseline_window_days)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("baseline_window_days must be an integer.") from exc
+        baseline_config = _read_json(CONFIG_DIR / "baseline.json")
+        minimum_window = int((baseline_config.get("window") or {}).get("min_days") or 7)
+        if not minimum_window <= selected_window <= 3650:
+            raise ValueError(
+                f"Baseline window must be between {minimum_window} and 3650 days."
+            )
+        settings["baseline_window_days"] = selected_window
 
     timezone_name = str(history_raw.get("timezone") or "Asia/Tehran")
     local_timezone = resolve_timezone(timezone_name)
@@ -394,13 +433,20 @@ def _run_automatic_baseline_creator_locked() -> dict[str, Any]:
             "method": "linear",
             "interpolated_excluded_from_baseline": True,
         },
+        "scope": scope,
+        "selected_folders": [item["panel_folder"] for item in specs],
+        "available_registry_panels": len(all_specs),
         "expected_panels": len(specs),
         "collector_exit_code": None,
+        "current_stage": "starting",
+        "current_panel": None,
         "completed_panels": 0,
         "failed_panels": 0,
         "panels": [],
     }
     _save_run_report(report, versioned_report, latest_report)
+    if progress_callback:
+        progress_callback(report, "starting", None)
 
     temp_config_path: Path | None = None
     try:
@@ -443,19 +489,69 @@ def _run_automatic_baseline_creator_locked() -> dict[str, Any]:
         print("Interpolated pts   : excluded from baseline stats")
         print("Output folders     : data/raw/{Core panel_map folder}")
         print("=" * 78)
-        print("[1/4] Downloading all active panels from Grafana...")
-
-        collector_exit_code = run_history_collector([
+        print(f"[1/4] Downloading {len(specs)} selected panel(s) from Grafana...")
+        report["current_stage"] = "collecting"
+        if progress_callback:
+            progress_callback(report, "collecting", None)
+        collector_args = [
             "--config", str(temp_config_path),
             "--yes",
-        ])
+            "--use-configured-range",
+            "--output-dir", str(DATA_RAW),
+        ]
+        if history_progress_path is not None:
+            collector_args.extend(["--progress-file", str(history_progress_path)])
+        if history_manifest_path is not None:
+            collector_args.extend(["--manifest-path", str(history_manifest_path)])
+        if stop_file is not None:
+            collector_args.extend(["--stop-file", str(stop_file)])
+        collector_exit_code = run_history_collector(collector_args)
         report["collector_exit_code"] = int(collector_exit_code)
+        # Exit 130 means the operator stopped the Grafana collector. In that
+        # case, finish Baselines only for panels whose CSV download completed.
+        # A stop requested after collection (during Baseline building) must
+        # stop the build before the next panel even though its CSV already exists.
+        collection_stopped = int(collector_exit_code) == 130
 
         print()
         print("[2/4] Preparing, fixing the time grid, and applying bounded gap fill...")
+        report["current_stage"] = "preparing_and_building"
+        if progress_callback:
+            progress_callback(report, "preparing_and_building", None)
         for index, spec in enumerate(specs, start=1):
             query_file = spec["query_file"]
             csv_path, metadata_path = expected_outputs[query_file]
+            stop_requested = bool(stop_file is not None and stop_file.is_file())
+            csv_available = csv_path.is_file() and csv_path.stat().st_size > 0
+            should_skip = (
+                (stop_requested and not collection_stopped)
+                or (collection_stopped and not csv_available)
+            )
+            if should_skip:
+                stopped_result = {
+                    "series_id": spec["series_id"],
+                    "panel_title": spec["panel_title"],
+                    "panel_folder": spec["panel_folder"],
+                    "query_file": query_file,
+                    "status": "NOT_STARTED",
+                    "stage": "stop_requested",
+                    "error": (
+                        "Not processed after a stop request during Baseline building."
+                        if stop_requested and not collection_stopped
+                        else "Not processed because its Grafana collection did not complete."
+                    ),
+                }
+                report["panels"].append(stopped_result)
+                report["failed_panels"] = sum(
+                    item["status"] != "COMPLETED" for item in report["panels"]
+                )
+                _save_run_report(report, versioned_report, latest_report)
+                if progress_callback:
+                    progress_callback(report, "stopped", spec["series_id"])
+                continue
+            report["current_panel"] = spec["series_id"]
+            if progress_callback:
+                progress_callback(report, "preparing_and_building", spec["series_id"])
             panel_result: dict[str, Any] = {
                 "series_id": spec["series_id"],
                 "panel_title": spec["panel_title"],
@@ -477,6 +573,8 @@ def _run_automatic_baseline_creator_locked() -> dict[str, Any]:
                         item["status"] != "COMPLETED" for item in report["panels"]
                     )
                     _save_run_report(report, versioned_report, latest_report)
+                    if progress_callback:
+                        progress_callback(report, "preparing_and_building", spec["series_id"])
                     print(f"  [{index}/{len(specs)}] FAILED collection: {spec['series_id']}")
                     continue
 
@@ -613,12 +711,18 @@ def _run_automatic_baseline_creator_locked() -> dict[str, Any]:
                 item["status"] != "COMPLETED" for item in report["panels"]
             )
             _save_run_report(report, versioned_report, latest_report)
+            if progress_callback:
+                progress_callback(report, "preparing_and_building", spec["series_id"])
 
         print()
         print("[3/4] Writing final run summary...")
+        stopped = bool(stop_file is not None and stop_file.is_file())
+        report["current_stage"] = "finalizing"
+        report["current_panel"] = None
         report["status"] = (
-            "COMPLETED" if report["completed_panels"] == report["expected_panels"]
-            else ("PARTIAL" if report["completed_panels"] else "FAILED")
+            "INTERRUPTED" if stopped
+            else ("COMPLETED" if report["completed_panels"] == report["expected_panels"]
+                  else ("PARTIAL" if report["completed_panels"] else "FAILED"))
         )
         report["finished_at_utc"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
         report["summary"] = {
@@ -628,6 +732,8 @@ def _run_automatic_baseline_creator_locked() -> dict[str, Any]:
             "collector_exit_code": report["collector_exit_code"],
         }
         _save_run_report(report, versioned_report, latest_report)
+        if progress_callback:
+            progress_callback(report, "completed" if not stopped else "stopped", None)
 
         print("=" * 78)
         print("BASELINE CREATOR SUMMARY")
@@ -655,7 +761,22 @@ def _run_automatic_baseline_creator_locked() -> dict[str, Any]:
             except OSError:
                 logger.warning("Could not remove temporary Baseline Creator config: %s", temp_config_path)
 
-def run_automatic_baseline_creator() -> dict[str, Any]:
+def run_automatic_baseline_creator(
+    *,
+    selected_folders: list[str] | None = None,
+    baseline_window_days: int | None = None,
+    history_progress_path: Path | None = None,
+    history_manifest_path: Path | None = None,
+    stop_file: Path | None = None,
+    progress_callback: Callable[[dict[str, Any], str, str | None], None] | None = None,
+) -> dict[str, Any]:
     """Run the automatic workflow under an exclusive process-level lock."""
     with _exclusive_creator_lock():
-        return _run_automatic_baseline_creator_locked()
+        return _run_automatic_baseline_creator_locked(
+            selected_folders=selected_folders,
+            baseline_window_days=baseline_window_days,
+            history_progress_path=history_progress_path,
+            history_manifest_path=history_manifest_path,
+            stop_file=stop_file,
+            progress_callback=progress_callback,
+        )

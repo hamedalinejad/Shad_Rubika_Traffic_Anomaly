@@ -26,7 +26,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pytest
       - name: Compile project modules
-        run: python -m compileall -q collector core src history_collector web-dashboard/dashboard_api web-dashboard/server.py
+        run: python -m compileall -q main.py collector core src history_collector web-dashboard/dashboard_api web-dashboard/server.py
       - name: Validate generated DCN collector assets
         run: python scripts/sync_dcn_dashboard.py --check
       - name: Run test suite

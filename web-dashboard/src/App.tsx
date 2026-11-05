@@ -8,6 +8,7 @@ import {
   Gauge,
   Radio,
   History,
+  Layers,
 } from "lucide-react";
 import {
   BaselinePage,
@@ -17,9 +18,10 @@ import {
   SystemStatusPage,
 } from "./PhaseDPages";
 import { HistoryCollectorPage } from "./HistoryCollectorPage";
+import { BaselineStudioPage } from "./BaselineStudioPage";
 import "./App.css";
 
-type NavId = "series" | "baseline" | "rules" | "evaluations" | "system-status" | "history-collector";
+type NavId = "series" | "baseline" | "rules" | "evaluations" | "system-status" | "history-collector" | "baseline-studio";
 
 const NAV: { id: NavId; label: string; description: string; icon: typeof Activity }[] = [
   { id: "series", label: "Traffic series", description: "Live measurements and raw telemetry", icon: Activity },
@@ -28,6 +30,7 @@ const NAV: { id: NavId; label: string; description: string; icon: typeof Activit
   { id: "evaluations", label: "Evaluations", description: "Decision history and evidence", icon: Search },
   { id: "system-status", label: "System health", description: "Collector and series diagnostics", icon: Server },
   { id: "history-collector", label: "History collector", description: "Historical downloads, progress and run reports", icon: History },
+  { id: "baseline-studio", label: "Baseline Studio", description: "Manual and automated Baseline creation", icon: Layers },
 ];
 
 export default function App() {
@@ -120,6 +123,7 @@ export default function App() {
             {nav === "evaluations" && <EvaluationsPage />}
             {nav === "system-status" && <SystemStatusPage />}
             {nav === "history-collector" && <HistoryCollectorPage />}
+            {nav === "baseline-studio" && <BaselineStudioPage />}
           </div>
 
           <footer className="page-footer">

@@ -6,7 +6,7 @@ import math
 from datetime import datetime, timezone
 from typing import Any
 
-DEFAULT_MIN_SAMPLES_READY = 7
+DEFAULT_MIN_SAMPLES_READY = 3
 BASELINE_SCHEMA_VERSION = 1
 GRID_CONTRACT_VERSION = "2min_phase_iran_v1"
 

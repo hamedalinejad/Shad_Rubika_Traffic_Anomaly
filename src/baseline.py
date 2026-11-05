@@ -38,6 +38,7 @@ from src.config import (
     MIN_SAMPLES_READY,
     GROUP_COLS,
     BASELINE_COLUMNS,
+    ROUND_STATS_TO_INT,
 )
 
 logger = setup_logger("baseline")
@@ -346,12 +347,15 @@ class BaselineBuilder:
                 ["series_id", "weekday_index", "slot_index"]
             ).reset_index(drop=True)
 
-            for col in [
-                "median", "mad", "mean", "std",
-                "p10", "p25", "p75", "p90", "iqr", "min", "max",
-                "count", "weekday_index", "slot_index",
-            ]:
-                baseline[col] = baseline[col].round().astype("int64")
+            # Respect the configured output schema. The production contract
+            # intentionally omits legacy statistics such as mean/std/p25/p75.
+            # Only coerce columns that are actually present in this frame.
+            integer_columns = {"count", "weekday_index", "slot_index"}
+            for col in integer_columns.intersection(baseline.columns):
+                baseline[col] = pd.to_numeric(baseline[col], errors="raise").astype("int64")
+            if ROUND_STATS_TO_INT:
+                for col in {"median", "mad", "p10", "p25", "p75", "p90", "iqr", "min", "max", "mean", "std"}.intersection(baseline.columns):
+                    baseline[col] = pd.to_numeric(baseline[col], errors="raise").round()
 
         ready = int((baseline["status"] == "READY").sum()) if len(baseline) else 0
         insuf = int((baseline["status"] == "INSUFFICIENT").sum()) if len(baseline) else 0
@@ -425,7 +429,7 @@ class BaselineBuilder:
         from core.baseline_versions import publish_version_from_dataframe
         from src.utils import DATA_BASELINE, short_path
 
-        version = time.strftime("%Y%m%d_%H%M%S")
+        version = time.strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:8]
         self.meta["baseline_version"] = version
         self.meta["series_id"] = self.series_id
         self.meta["columns"] = list(BASELINE_COLUMNS)

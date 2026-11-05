@@ -9,7 +9,10 @@ import pandas as pd
 from core.baseline_store import BaselineStore
 from src.baseline import BaselineBuilder
 from src.baseline_creator import _build_panel_specs
+from src.config import MIN_SAMPLES_READY, BASELINE_COLUMNS
+from core.baseline_contract import minimum_ready_samples_from_config
 from src.panel_context import PanelContext
+import src.panel_context as panel_context_module
 from src.prepare_historical import HistoricalDataPreparer
 from src.utils import WEEKDAY_MAP
 
@@ -208,3 +211,66 @@ def test_core_baseline_store_loads_creator_output_using_core_panel_map(tmp_path:
     assert row is not None
     assert row["median"] == 100.0
     assert row["status"] == "READY"
+
+
+def test_baseline_ready_threshold_is_three_from_canonical_config():
+    config_path = Path(__file__).resolve().parents[1] / "config" / "baseline.json"
+    payload = json.loads(config_path.read_text(encoding="utf-8"))
+    assert payload["min_samples_ready"] == 3
+    assert minimum_ready_samples_from_config(payload) == 3
+    assert MIN_SAMPLES_READY == 3
+
+
+def test_baseline_builder_uses_configured_schema_without_legacy_mean_columns(tmp_path: Path):
+    folder = "panel_schema"
+    context = PanelContext(
+        panel_key=folder,
+        series_id="PANEL_SCHEMA",
+        raw_dir=tmp_path / "raw" / folder,
+        historical_dir=tmp_path / "historical" / folder,
+        baseline_dir=tmp_path / "baseline" / folder,
+        reports_dir=tmp_path / "reports" / folder,
+    )
+    context.ensure_output_dirs()
+    iran = timezone(timedelta(hours=3, minutes=30))
+    dates = [datetime(2026, 9, 5 + 7 * index, 0, 1, tzinfo=iran) for index in range(3)]
+    rows = [{
+        "series_id": "PANEL_SCHEMA",
+        "timestamp_ms": int(value.timestamp() * 1000),
+        "value": 100 + index * 10,
+        "year": value.year,
+        "month": value.month,
+        "date": value.strftime("%Y-%m-%d"),
+        "weekday_index": WEEKDAY_MAP[value.weekday()],
+        "slot_index": 0,
+    } for index, value in enumerate(dates)]
+    pd.DataFrame(rows).to_parquet(context.historical_parquet(), index=False)
+
+    builder = BaselineBuilder(panel=context, window_days=60, min_samples=3)
+    builder.load_historical()
+    builder.apply_window()
+    baseline = builder.compute_baseline()
+
+    assert not baseline.empty
+    assert baseline.columns.tolist() == BASELINE_COLUMNS
+    assert "mean" not in baseline.columns
+    assert "std" not in baseline.columns
+    assert int(baseline.iloc[0]["count"]) == 3
+    assert baseline.iloc[0]["status"] == "READY"
+
+
+def test_panel_context_resolves_series_id_from_canonical_registry_folder(monkeypatch):
+    monkeypatch.setattr(
+        panel_context_module,
+        "list_registered_baseline_folders",
+        lambda enabled_only=True: [{
+            "panel_folder": "shad_traffic",
+            "series_id": "SHAD_RUBIKA_TRAFFIC",
+            "panel_title": "SHAD-Traffic",
+            "axis_name": "Traffic",
+            "query_file": "shad_traffic_query.json",
+        }],
+    )
+    context = panel_context_module.build_panel_context("SHAD_TRAFFIC", require_raw=False)
+    assert context.panel_key == "shad_traffic"
+    assert context.series_id == "SHAD_RUBIKA_TRAFFIC"

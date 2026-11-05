@@ -7,7 +7,6 @@ import {
   fetchSeriesList,
   fetchSeriesPoints,
   postBaselineActivate,
-  postBaselineBuild,
   postRulesConfig,
   errorMessage,
 } from "./api/client";
@@ -191,21 +190,10 @@ export function BaselinePage() {
     void refresh();
   }, [refresh]);
 
-  async function onBuild() {
-    if (!seriesId) return;
+  async function onActivate(targetSeriesId: string, baselineId: string) {
+    if (!targetSeriesId) return;
     try {
-      const r = await postBaselineBuild(seriesId);
-      setMsg(JSON.stringify(r));
-      await refresh();
-    } catch (e) {
-      setError(errorMessage(e));
-    }
-  }
-
-  async function onActivate(baselineId: string) {
-    if (!seriesId) return;
-    try {
-      const r = await postBaselineActivate(seriesId, baselineId);
+      const r = await postBaselineActivate(targetSeriesId, baselineId);
       setMsg(JSON.stringify(r));
       await refresh();
     } catch (e) {
@@ -225,7 +213,6 @@ export function BaselinePage() {
           style={{ minWidth: 260 }}
         />
         <button type="button" onClick={() => void refresh()}>Refresh</button>
-        <button type="button" onClick={() => void onBuild()} disabled={!seriesId}>Build</button>
       </div>
       <div style={{ maxHeight: 480, overflow: "auto" }}>
         <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
@@ -254,7 +241,7 @@ export function BaselinePage() {
                   </td>
                   <td>
                     {mid ? (
-                      <button type="button" onClick={() => void onActivate(String(mid))}>Activate</button>
+                      <button type="button" onClick={() => void onActivate(String(it.series_id), String(mid))}>Activate</button>
                     ) : (
                       "—"
                     )}

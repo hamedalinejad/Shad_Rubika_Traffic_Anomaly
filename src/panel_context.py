@@ -10,6 +10,7 @@ Layout (panel_key = query/panel folder name, e.g. mci_tohid_fg_sessions_re608):
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,6 +22,7 @@ from src.utils import (
     DATA_BASELINE,
     DATA_REPORTS,
     short_path,
+    ROOT_DIR,
 )
 
 # Safe folder name: letters, digits, underscore, hyphen
@@ -54,6 +56,46 @@ class PanelContext:
         return self.baseline_dir / name
 
 
+def list_registered_baseline_folders(*, enabled_only: bool = True) -> list[dict[str, str]]:
+    """Return the Collector Registry's canonical panel-folder → series mapping."""
+    config_path = ROOT_DIR / "config" / "collector.json"
+    try:
+        payload = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    items: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for row in payload.get("series") or []:
+        if not isinstance(row, dict):
+            continue
+        if enabled_only and row.get("enabled") is not True:
+            continue
+        folder_value = str(row.get("baseline_folder") or "").strip().replace("\\", "/")
+        folder = folder_value.rsplit("/", 1)[-1]
+        series_id = str(row.get("series_id") or "").strip()
+        if not folder or not series_id or folder.casefold() in seen:
+            continue
+        seen.add(folder.casefold())
+        items.append({
+            "panel_folder": folder,
+            "series_id": series_id,
+            "panel_title": str(row.get("panel_title") or series_id),
+            "axis_name": str(row.get("axis_name") or ""),
+            "query_file": str(row.get("query_file") or "").replace("\\", "/").rsplit("/", 1)[-1],
+        })
+    return sorted(items, key=lambda item: item["panel_folder"].casefold())
+
+
+def _series_id_for_panel_folder(panel_folder: str) -> str | None:
+    matches = [
+        row for row in list_registered_baseline_folders(enabled_only=False)
+        if row["panel_folder"].casefold() == panel_folder.casefold()
+    ]
+    if len(matches) > 1:
+        raise ValueError(f"Collector Registry maps multiple series to baseline folder {panel_folder!r}.")
+    return matches[0]["series_id"] if matches else None
+
+
 def list_raw_panel_folders() -> list[str]:
     if not DATA_RAW.is_dir():
         return []
@@ -71,9 +113,17 @@ def build_panel_context(panel_key: str, *, require_raw: bool = True) -> PanelCon
             "Invalid panel folder name. Use letters, digits, underscore or hyphen "
             "(example: mci_tohid_fg_sessions_re608)."
         )
-    # Normalize to lowercase folder convention used by query files
-    key_norm = key
-    series_id = key_norm.upper().replace("-", "_")
+    # Resolve folder aliases from the Registry and retain the exact canonical
+    # spelling so output paths always match the Core Baseline panel_map.
+    registered = next(
+        (
+            row for row in list_registered_baseline_folders(enabled_only=False)
+            if row["panel_folder"].casefold() == key.casefold()
+        ),
+        None,
+    )
+    key_norm = registered["panel_folder"] if registered else key
+    series_id = registered["series_id"] if registered else key_norm.upper().replace("-", "_")
     ctx = PanelContext(
         panel_key=key_norm,
         series_id=series_id,
@@ -104,11 +154,16 @@ def prompt_panel_context(
     available = list_raw_panel_folders()
     print("  Panel folder name (same as query/panel id)")
     print("  Example: mci_tohid_fg_sessions_re608")
+    registered = list_registered_baseline_folders()
+    if registered:
+        names = [item["panel_folder"] for item in registered]
+        print(f"  Registry baseline folders ({len(names)}): {', '.join(names[:15])}"
+              + (f" ... ({len(names)} total)" if len(names) > 15 else ""))
     if available:
-        print(f"  Existing under data/raw/: {', '.join(available[:15])}"
+        print(f"  Existing raw-data folders: {', '.join(available[:15])}"
               + (f" ... ({len(available)} total)" if len(available) > 15 else ""))
-    else:
-        print("  (No subfolders under data/raw/ yet)")
+    elif not registered:
+        print("  (No Registry baseline folders or raw-data folders found)")
     raw = input("  Panel folder: ").strip()
     if not raw:
         if allow_empty_abort:

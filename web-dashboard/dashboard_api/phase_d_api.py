@@ -373,10 +373,10 @@ def api_baseline_build(payload: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "error": "unknown_series", "status": 400}
     return {
         "ok": False,
-        "error": "build_not_available_via_api",
-        "status": 501,
+        "error": "baseline_studio_required",
+        "status": 410,
         "series_id": series_id,
-        "note": "No background build worker is implemented. Run the supported historical/Baseline workflow with python main.py.",
+        "note": "Synchronous Baseline builds are retired. Use the Baseline Studio web page or the asynchronous /api/baselines/builder/start workflow.",
     }
 
 
@@ -393,7 +393,7 @@ def api_baseline_activate(payload: dict[str, Any]) -> dict[str, Any]:
         from core.baseline_versions import activate
         root = _baseline_root()
         panel_folder = str(folder).replace("data/baseline/", "").strip("/").split("/")[-1]
-        result = activate(root, panel_folder, baseline_id)
+        result = activate(root, panel_folder, baseline_id, expected_series_id=series_id)
         return {"ok": True, "series_id": series_id, "result": result}
     except Exception as exc:
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}

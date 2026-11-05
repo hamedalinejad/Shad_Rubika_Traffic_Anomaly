@@ -542,6 +542,7 @@ def build_parser() -> Any:
     parser.add_argument("--yes", action="store_true", help="Approve panels without prompting (legacy compatibility).")
     parser.add_argument("--confirm-panels", action="store_true", help="Ask before each panel; default is to collect all valid selected panels.")
     parser.add_argument("--days", type=int, default=None, help="Collect the last N days ending at the run-start time (1–3650).")
+    parser.add_argument("--use-configured-range", action="store_true", help="Use range.start/range.end from config without prompting for days (internal automation).")
     parser.add_argument("--output-dir", default=None, help="Explicit run output directory; default is raw history/YYYY-MM-DD/<run-id>.")
     parser.add_argument("--run-id", default=None, help="Stable run identifier supplied by the dashboard controller.")
     parser.add_argument("--manifest-path", default=None, help="Path for the live-updated collection_manifest.json.")
@@ -561,14 +562,26 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cfg = load_config(args.config)
         attempts = int(cfg.raw.get("runtime", {}).get("prompt_attempts", 3))
-        days = args.days if args.days is not None else _prompt_duration_days(attempts)
-        if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 3650:
-            raise ConfigurationError("--days must be a whole number between 1 and 3650")
+        use_configured_range = bool(args.use_configured_range)
+        days: int | None = args.days
+        if use_configured_range and days is not None:
+            raise ConfigurationError("--use-configured-range cannot be combined with --days")
+        if not use_configured_range:
+            days = days if days is not None else _prompt_duration_days(attempts)
+            if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 3650:
+                raise ConfigurationError("--days must be a whole number between 1 and 3650")
 
-        # Capture one fixed end instant for the entire run, then derive the start.
+        # Capture one fixed end instant for the entire run, or preserve the
+        # explicit range supplied by an internal automation workflow.
         run_started_local = datetime.now(cfg.timezone)
-        range_end = run_started_local
-        range_start = range_end - timedelta(days=days)
+        if use_configured_range:
+            range_start = cfg.start
+            range_end = cfg.end
+            duration_days = round((range_end - range_start).total_seconds() / 86400, 3)
+        else:
+            range_end = run_started_local
+            range_start = range_end - timedelta(days=int(days))
+            duration_days = int(days)
         raw = json.loads(json.dumps(cfg.raw))
         raw.setdefault("range", {})
         raw["range"]["start"] = range_start.isoformat()
@@ -629,7 +642,7 @@ def main(argv: list[str] | None = None) -> int:
             "started_at_local": run_started_local.isoformat(),
             "completed_at_utc": None,
             "requested_range": {
-                "duration_days": days,
+                "duration_days": duration_days,
                 "start_local": cfg.start.isoformat(),
                 "end_local": cfg.end.isoformat(),
                 "start_utc": cfg.start.astimezone(timezone.utc).isoformat(),
@@ -680,7 +693,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Queries dir  : {cfg.query_dir}")
         print(f"Output dir   : {cfg.output_dir}")
         print(f"Run ID       : {run_id}")
-        print(f"Duration     : last {days} day(s)")
+        print(f"Duration     : {'configured interval' if use_configured_range else f'last {days} day(s)'}")
         print(f"Timezone     : {cfg.timezone_name}")
         print(f"Start        : {cfg.start.isoformat()}")
         print(f"End          : {cfg.end.isoformat()} (captured at run start)")

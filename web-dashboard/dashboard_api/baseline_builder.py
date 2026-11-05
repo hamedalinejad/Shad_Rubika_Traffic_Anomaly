@@ -1,0 +1,598 @@
+"""Control-plane API for the Python Baseline Studio worker."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+BASELINE_CONFIG_PATH = PROJECT_ROOT / "config" / "baseline.json"
+CREATOR_CONFIG_PATH = PROJECT_ROOT / "config" / "baseline_creator.json"
+COLLECTOR_CONFIG_PATH = PROJECT_ROOT / "config" / "collector.json"
+CORE_CONFIG_PATH = PROJECT_ROOT / "config" / "core.json"
+_RUN_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_FOLDER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,120}$")
+_ACTIVE_LOCK = threading.RLock()
+_ACTIVE_JOB: dict[str, Any] | None = None
+MAX_BODY_BYTES = 16 * 1024
+MAX_WINDOW_DAYS = 3650
+
+
+class BaselineStudioError(RuntimeError):
+    """Expected, user-safe Baseline Studio API error."""
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError as exc:
+        raise BaselineStudioError(f"Required configuration is missing: {path}") from exc
+    except (OSError, json.JSONDecodeError) as exc:
+        raise BaselineStudioError(f"Cannot read configuration {path}: {exc}") from exc
+    if not isinstance(value, dict):
+        raise BaselineStudioError(f"Configuration must be a JSON object: {path}")
+    return value
+
+
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with temporary.open("w", encoding="utf-8", newline="") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=2, default=str)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _resolve_path(value: Any, default: str) -> Path:
+    raw = str(value or default)
+    path = Path(raw).expanduser()
+    return path.resolve() if path.is_absolute() else (PROJECT_ROOT / path).resolve()
+
+
+def _is_new_dcn(series_id: str, query_file: str) -> bool:
+    return str(series_id).upper().startswith("DCN_") or Path(query_file).name.casefold().startswith("dcn_")
+
+
+def _load_registry() -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any], dict[str, Any]]:
+    collector = _read_json(COLLECTOR_CONFIG_PATH)
+    baseline = _read_json(BASELINE_CONFIG_PATH)
+    creator = _read_json(CREATOR_CONFIG_PATH)
+    core = _read_json(CORE_CONFIG_PATH)
+    history = _read_json(PROJECT_ROOT / "history_collector" / "config.json")
+    configured_queries = {
+        Path(str(value)).name.casefold()
+        for value in ((history.get("source") or {}).get("panel_files") or [])
+        if isinstance(value, str)
+    }
+    root = _resolve_path((core.get("baseline") or {}).get("root"), "data/baseline")
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for row in collector.get("series") or []:
+        if not isinstance(row, dict) or row.get("enabled") is not True:
+            continue
+        series_id = str(row.get("series_id") or "").strip()
+        folder_value = str(row.get("baseline_folder") or "").strip().replace("\\", "/")
+        folder = folder_value.rsplit("/", 1)[-1]
+        query_value = str(row.get("query_file") or "").strip().replace("\\", "/")
+        query_file = query_value.rsplit("/", 1)[-1]
+        if not series_id or not folder or not _FOLDER_RE.fullmatch(folder) or not query_file:
+            continue
+        if folder.casefold() in seen:
+            raise BaselineStudioError(f"Collector Registry has a duplicate baseline folder: {folder}")
+        seen.add(folder.casefold())
+
+        historical = PROJECT_ROOT / "data" / "historical" / folder / f"{series_id.lower()}_historical.parquet"
+        active_path = root / folder / "active.json"
+        active = None
+        active_manifest = None
+        active_error = None
+        if active_path.is_file():
+            try:
+                active = _read_json(active_path)
+                baseline_id = str(active.get("baseline_id") or "") if active else ""
+                if baseline_id:
+                    if not _RUN_ID_RE.fullmatch(baseline_id):
+                        active_error = "active pointer contains an unsafe baseline_id"
+                    else:
+                        manifest_path = root / folder / "versions" / baseline_id / "manifest.json"
+                        if manifest_path.is_file():
+                            active_manifest = _read_json(manifest_path)
+                        else:
+                            active_error = "active manifest is missing"
+                else:
+                    active_error = "active pointer is malformed"
+            except (BaselineStudioError, OSError, ValueError, TypeError) as exc:
+                active_error = f"{type(exc).__name__}: {exc}"
+        items.append({
+            "series_id": series_id,
+            "panel_folder": folder,
+            "panel_title": str(row.get("panel_title") or series_id),
+            "axis_name": str(row.get("axis_name") or ""),
+            "query_file": query_file,
+            "enabled": True,
+            "history_configured": query_file.casefold() in configured_queries,
+            "is_new_dcn": _is_new_dcn(series_id, query_file),
+            "historical_ready": historical.is_file() and historical.stat().st_size > 0,
+            "historical_file": str(historical.relative_to(PROJECT_ROOT)) if historical.exists() else None,
+            "raw_ready": (PROJECT_ROOT / "data" / "raw" / folder).is_dir(),
+            "active_baseline_id": str(active.get("baseline_id") or "") if active else None,
+            "active_baseline": active_manifest,
+            "active_baseline_error": active_error,
+            "baseline_root": str(root / folder),
+        })
+    items.sort(key=lambda item: (not item["is_new_dcn"], item["panel_title"].casefold(), item["axis_name"].casefold()))
+    return items, baseline, creator, core
+
+
+def _info_payload() -> dict[str, Any]:
+    items, baseline, creator, core = _load_registry()
+    window = baseline.get("window") or {}
+    try:
+        from src.config import MIN_SAMPLES_READY
+        min_samples = int(MIN_SAMPLES_READY)
+    except Exception:
+        min_samples = int(baseline.get("min_samples_ready") or 3)
+    query_configured = [item for item in items if item["history_configured"]]
+    new_panels = [item for item in query_configured if item["is_new_dcn"]]
+    return {
+        "ok": True,
+        "items": items,
+        "counts": {
+            "enabled_panels": len(items),
+            "configured_history_panels": len(query_configured),
+            "new_dcn_panels": len(new_panels),
+            "historical_ready": sum(1 for item in items if item["historical_ready"]),
+            "active_baselines": sum(1 for item in items if item["active_baseline_id"]),
+        },
+        "settings": {
+            "min_samples_ready": min_samples,
+            "manual_default_window_days": int(window.get("default_days") or 60),
+            "automatic_default_window_days": int(creator.get("baseline_window_days") or 120),
+            "minimum_window_days": int(window.get("min_days") or 7),
+            "maximum_window_days": MAX_WINDOW_DAYS,
+            "max_fill_missing_points": int(creator.get("max_fill_missing_points") or 2),
+            "download_start": str(creator.get("start_datetime") or "2026-01-01T00:00:00"),
+            "timezone": str(_read_json(PROJECT_ROOT / "history_collector" / "config.json").get("timezone") or "Asia/Tehran"),
+        },
+        "storage": {
+            "baseline_root": str(_resolve_path((core.get("baseline") or {}).get("root"), "data/baseline")),
+            "reports_root": str(PROJECT_ROOT / "data" / "reports" / "baseline_builder"),
+        },
+    }
+
+
+def _read_run(run_dir: Path, *, include_log: bool = False) -> dict[str, Any] | None:
+    try:
+        manifest = _read_json(run_dir / "manifest.json") if (run_dir / "manifest.json").is_file() else None
+    except BaselineStudioError:
+        return None
+    if manifest is None:
+        return None
+    result: dict[str, Any] = {
+        "date": run_dir.parent.name,
+        "run_id": run_dir.name,
+        "manifest": manifest,
+        "progress": _read_json(run_dir / "progress.json"),
+        "history_progress": _read_json(run_dir / "history_progress.json"),
+        "stop_requested": (run_dir / "stop.request").is_file(),
+    }
+    if include_log:
+        try:
+            log_path = run_dir / "worker.log"
+            with log_path.open("rb") as handle:
+                handle.seek(0, os.SEEK_END)
+                size = handle.tell()
+                handle.seek(max(0, size - 30000))
+                result["log_tail"] = handle.read().decode("utf-8", errors="replace")
+        except OSError:
+            result["log_tail"] = ""
+    return result
+
+
+def _iter_runs(reports_root: Path) -> list[Path]:
+    if not reports_root.is_dir():
+        return []
+    result: list[Path] = []
+    for day in sorted(
+        (item for item in reports_root.iterdir() if item.is_dir() and _RUN_DATE_RE.fullmatch(item.name)),
+        key=lambda item: item.name,
+        reverse=True,
+    ):
+        result.extend(sorted(
+            (item for item in day.iterdir() if item.is_dir() and _RUN_ID_RE.fullmatch(item.name)),
+            key=lambda item: item.name,
+            reverse=True,
+        ))
+    return result
+
+
+def _pid_alive(pid: Any) -> bool:
+    try:
+        value = int(pid)
+        if value <= 0:
+            return False
+        os.kill(value, 0)
+        return True
+    except (TypeError, ValueError, OSError):
+        return False
+
+
+def _active_run(reports_root: Path) -> dict[str, Any] | None:
+    for run_dir in _iter_runs(reports_root):
+        result = _read_run(run_dir)
+        if not result:
+            continue
+        manifest = result["manifest"]
+        if manifest.get("status") in {"starting", "running"}:
+            worker_pid = manifest.get("process_id")
+            if worker_pid is None:
+                try:
+                    worker_pid = int((run_dir / "worker.pid").read_text(encoding="ascii").strip())
+                except (OSError, ValueError):
+                    worker_pid = None
+            if _pid_alive(worker_pid):
+                result["active"] = True
+                result["run_dir"] = run_dir
+                return result
+    return None
+
+
+def _current_run(reports_root: Path) -> dict[str, Any] | None:
+    global _ACTIVE_JOB
+    with _ACTIVE_LOCK:
+        job = _ACTIVE_JOB
+        if job:
+            run_dir = Path(job["run_dir"])
+            result = _read_run(run_dir)
+            process = job.get("process")
+            if process is not None and process.poll() is None:
+                if result:
+                    result["active"] = True
+                return result
+            if result:
+                manifest = result["manifest"]
+                if manifest.get("status") in {"starting", "running"}:
+                    manifest["status"] = "failed"
+                    manifest["fatal_error"] = "Baseline worker exited before finalizing its report."
+                    manifest["process_exit_code"] = process.returncode if process else None
+                    manifest["finished_at_utc"] = _utc_now()
+                    _write_json_atomic(run_dir / "manifest.json", manifest)
+                    result["manifest"] = manifest
+                result["active"] = False
+                return result
+    live = _active_run(reports_root)
+    if live:
+        return live
+    for run_dir in _iter_runs(reports_root):
+        result = _read_run(run_dir)
+        if result:
+            result["active"] = False
+            return result
+    return None
+
+
+def _summary(run: dict[str, Any]) -> dict[str, Any]:
+    manifest = run.get("manifest") or {}
+    progress = run.get("progress") or {}
+    return {
+        "date": run.get("date"),
+        "run_id": run.get("run_id"),
+        "mode": manifest.get("mode"),
+        "status": manifest.get("status"),
+        "stage": manifest.get("stage") or manifest.get("current_stage"),
+        "target_folder": manifest.get("target_folder"),
+        "window_days": manifest.get("window_days"),
+        "started_at_utc": manifest.get("started_at_utc"),
+        "finished_at_utc": manifest.get("finished_at_utc"),
+        "expected_panels": manifest.get("expected_panels", progress.get("total_panels", 0)),
+        "completed_panels": manifest.get("completed_panels", progress.get("completed_panels", 0)),
+        "failed_panels": manifest.get("failed_panels", progress.get("failed_panels", 0)),
+        "progress_percent": progress.get("progress_percent", manifest.get("summary", {}).get("progress_percent", 0)),
+    }
+
+
+def _body(handler) -> dict[str, Any]:
+    try:
+        length = int(handler.headers.get("Content-Length") or "0")
+    except ValueError as exc:
+        raise BaselineStudioError("Invalid Content-Length.") from exc
+    if length < 0 or length > MAX_BODY_BYTES:
+        raise BaselineStudioError(f"Request body must be at most {MAX_BODY_BYTES} bytes.")
+    raw = handler.rfile.read(length) if length else b"{}"
+    try:
+        value = json.loads(raw.decode("utf-8") or "{}")
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise BaselineStudioError("Request body must be valid UTF-8 JSON.") from exc
+    if not isinstance(value, dict):
+        raise BaselineStudioError("Request body must be a JSON object.")
+    return value
+
+
+def _reports_root() -> Path:
+    return PROJECT_ROOT / "data" / "reports" / "baseline_builder"
+
+
+def _safe_run_dir(reports_root: Path, date: str, run_id: str) -> Path:
+    if not _RUN_DATE_RE.fullmatch(date) or not _RUN_ID_RE.fullmatch(run_id):
+        raise BaselineStudioError("Invalid run date or identifier.")
+    candidate = (reports_root / date / run_id).resolve()
+    if candidate.parent != (reports_root / date).resolve():
+        raise BaselineStudioError("Invalid report path.")
+    return candidate
+
+
+def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
+    global _ACTIVE_JOB
+    info = _info_payload()
+    panels = info["items"]
+    panel_by_folder = {item["panel_folder"]: item for item in panels}
+    mode = str(payload.get("mode") or "").strip()
+    allowed_modes = {"manual", "automatic_selected", "automatic_all", "automatic_new"}
+    if mode not in allowed_modes:
+        raise BaselineStudioError("mode must be manual, automatic_selected, automatic_all, or automatic_new.")
+
+    minimum_window = int(info["settings"]["minimum_window_days"])
+    try:
+        raw_window = payload.get("window_days")
+        if raw_window is None or raw_window == "":
+            raw_window = (
+                info["settings"]["manual_default_window_days"]
+                if mode == "manual" else info["settings"]["automatic_default_window_days"]
+            )
+        if isinstance(raw_window, bool):
+            raise ValueError("window_days must be a whole number.")
+        window_days = int(raw_window)
+        if str(window_days) != str(raw_window).strip():
+            raise ValueError("window_days must be a whole number.")
+    except (TypeError, ValueError) as exc:
+        raise BaselineStudioError("window_days must be a whole number.") from exc
+    if not minimum_window <= window_days <= MAX_WINDOW_DAYS:
+        raise BaselineStudioError(
+            f"window_days must be between {minimum_window} and {MAX_WINDOW_DAYS}."
+        )
+
+    folder = str(payload.get("folder") or "").strip()
+    selected_count = len(panels)
+    selected_folders: list[str] | None = None
+    if mode in {"manual", "automatic_selected"}:
+        if folder not in panel_by_folder:
+            raise BaselineStudioError("Select a valid target folder from the enabled Collector Registry.")
+        item = panel_by_folder[folder]
+        selected_folders = [folder]
+        selected_count = 1
+        if mode == "automatic_selected" and not item["history_configured"]:
+            raise BaselineStudioError(
+                f"History Collector does not currently include query {item['query_file']}."
+            )
+        if mode == "manual" and not item["historical_ready"]:
+            raise BaselineStudioError(
+                f"Prepared Historical data is not available for {folder}. Use automatic mode first."
+            )
+    elif mode == "automatic_new":
+        new_items = [
+            item for item in panels
+            if item["is_new_dcn"] and item["history_configured"]
+        ]
+        selected_folders = [item["panel_folder"] for item in new_items]
+        selected_count = len(new_items)
+    elif mode == "automatic_all":
+        selected_count = sum(1 for item in panels if item["history_configured"])
+    if selected_count < 1:
+        raise BaselineStudioError("No enabled panel folders match the selected mode.")
+
+    reports_root = _reports_root()
+    with _ACTIVE_LOCK:
+        if _ACTIVE_JOB:
+            process = _ACTIVE_JOB.get("process")
+            if process is not None and process.poll() is None:
+                raise BaselineStudioError("A Baseline Creator job is already running.")
+        active = _active_run(reports_root)
+        if active:
+            raise BaselineStudioError("A Baseline Creator job is already running.")
+
+        try:
+            from history_collector.config import resolve_timezone
+            tz_name = str(info["settings"].get("timezone") or "Asia/Tehran")
+            local_now = datetime.now(resolve_timezone(tz_name))
+        except Exception:
+            local_now = datetime.now()
+        date_token = local_now.strftime("%Y-%m-%d")
+        run_id = local_now.strftime("%H%M%S") + "_" + uuid.uuid4().hex[:8]
+        run_dir = _safe_run_dir(reports_root, date_token, run_id)
+        run_dir.mkdir(parents=True, exist_ok=False)
+        stop_file = run_dir / "stop.request"
+        log_path = run_dir / "worker.log"
+
+        initial = {
+            "schema_version": 1,
+            "run_id": run_id,
+            "status": "starting",
+            "mode": mode,
+            "target_folder": folder or None,
+            "selected_folders": selected_folders,
+            "window_days": window_days,
+            "min_samples_ready": info["settings"]["min_samples_ready"],
+            "started_at_utc": _utc_now(),
+            "process_id": None,
+            "expected_panels": selected_count,
+            "completed_panels": 0,
+            "failed_panels": 0,
+            "stage": "starting",
+            "panels": [],
+            "errors": [],
+            "storage": {"run_directory": str(run_dir)},
+        }
+        _write_json_atomic(run_dir / "manifest.json", initial)
+        _write_json_atomic(run_dir / "progress.json", {
+            "schema_version": 1,
+            "run_id": run_id,
+            "status": "starting",
+            "stage": "starting",
+            "current_panel": None,
+            "total_panels": selected_count,
+            "completed_panels": 0,
+            "progress_percent": 0,
+            "updated_at_utc": _utc_now(),
+        })
+
+        command = [
+            sys.executable,
+            "-m",
+            "src.baseline_worker",
+            "--mode",
+            mode,
+            "--run-dir",
+            str(run_dir),
+            "--window-days",
+            str(window_days),
+            "--stop-file",
+            str(stop_file),
+        ]
+        if folder:
+            command.extend(["--folder", folder])
+        environment = os.environ.copy()
+        environment["PYTHONUNBUFFERED"] = "1"
+        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        with log_path.open("ab") as log_handle:
+            try:
+                process = subprocess.Popen(
+                    command,
+                    cwd=str(PROJECT_ROOT),
+                    stdin=subprocess.DEVNULL,
+                    stdout=log_handle,
+                    stderr=subprocess.STDOUT,
+                    env=environment,
+                    creationflags=creation_flags,
+                    close_fds=True,
+                )
+            except OSError as exc:
+                initial["status"] = "failed"
+                initial["fatal_error"] = f"Unable to start Baseline worker: {exc}"
+                initial["finished_at_utc"] = _utc_now()
+                _write_json_atomic(run_dir / "manifest.json", initial)
+                raise BaselineStudioError(f"Cannot start Baseline worker: {exc}") from exc
+        # Keep PID in its own file. Rewriting manifest after spawn can race
+        # with the worker's first atomic progress update and clobber fresh state.
+        (run_dir / "worker.pid").write_text(str(process.pid), encoding="ascii")
+        _ACTIVE_JOB = {"process": process, "run_dir": str(run_dir), "run_id": run_id}
+
+    return {
+        "ok": True,
+        "active": True,
+        "mode": mode,
+        "run_id": run_id,
+        "date": date_token,
+        "window_days": window_days,
+        "min_samples_ready": info["settings"]["min_samples_ready"],
+        "selected_panels": selected_count,
+        "run_directory": str(run_dir),
+        "message": "Baseline build has been started.",
+    }
+
+
+def _stop_run() -> dict[str, Any]:
+    run = _current_run(_reports_root())
+    if not run or not run.get("active"):
+        raise BaselineStudioError("There is no active Baseline Creator job.")
+    run_dir = Path(run["manifest"].get("storage", {}).get("run_directory") or run.get("run_dir") or "")
+    if not run_dir.is_dir():
+        raise BaselineStudioError("The active Baseline report directory is unavailable.")
+    (run_dir / "stop.request").touch(exist_ok=True)
+    return {
+        "ok": True,
+        "stop_requested": True,
+        "run_id": run.get("run_id"),
+        "message": "Stop requested. The current panel will finish before the worker stops between panels.",
+    }
+
+
+def handle_baseline_builder_get(handler, path: str, parsed, services: dict | None = None) -> bool:
+    if path == "/api/baselines/builder/info":
+        try:
+            handler.send_json(200, _info_payload())
+        except BaselineStudioError as exc:
+            handler.send_json(503, {"ok": False, "error": str(exc)})
+        return True
+
+    if path == "/api/baselines/builder/status":
+        try:
+            current = _current_run(_reports_root())
+            handler.send_json(200, {"ok": True, "active": bool(current and current.get("active")), "current": current})
+        except Exception as exc:
+            handler.send_json(503, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+        return True
+
+    if path == "/api/baselines/builder/runs":
+        query = parse_qs(parsed.query)
+        try:
+            limit = int((query.get("limit") or ["100"])[0])
+        except ValueError:
+            limit = 100
+        limit = max(1, min(limit, 500))
+        items = []
+        run_dirs = _iter_runs(_reports_root())
+        for run_dir in run_dirs:
+            result = _read_run(run_dir)
+            if result and len(items) < limit:
+                items.append(_summary(result))
+        handler.send_json(200, {"ok": True, "items": items, "total": len(run_dirs)})
+        return True
+
+    prefix = "/api/baselines/builder/runs/"
+    if path.startswith(prefix):
+        try:
+            parts = path[len(prefix):].split("/")
+            if len(parts) != 2:
+                raise BaselineStudioError("Run report route requires date and run ID.")
+            run_dir = _safe_run_dir(_reports_root(), parts[0], parts[1])
+            result = _read_run(run_dir, include_log=True)
+            if result is None:
+                handler.send_json(404, {"ok": False, "error": "Baseline run report not found."})
+            else:
+                handler.send_json(200, result)
+        except BaselineStudioError as exc:
+            handler.send_json(400, {"ok": False, "error": str(exc)})
+        return True
+    return False
+
+
+def handle_baseline_builder_post(handler, path: str, parsed, services: dict | None = None) -> bool:
+    if path == "/api/baselines/builder/start":
+        try:
+            payload = _body(handler)
+            handler.send_json(202, _start_run(payload))
+        except BaselineStudioError as exc:
+            status = 409 if "already running" in str(exc).casefold() else 400
+            handler.send_json(status, {"ok": False, "error": str(exc)})
+        except Exception as exc:
+            handler.send_json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+        return True
+
+    if path == "/api/baselines/builder/stop":
+        try:
+            _body(handler)
+            handler.send_json(202, _stop_run())
+        except BaselineStudioError as exc:
+            status = 409 if "no active" in str(exc).casefold() else 400
+            handler.send_json(status, {"ok": False, "error": str(exc)})
+        except Exception as exc:
+            handler.send_json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+        return True
+    return False

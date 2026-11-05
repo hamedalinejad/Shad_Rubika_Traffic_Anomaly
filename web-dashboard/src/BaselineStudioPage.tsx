@@ -1,0 +1,587 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  fetchBaselineBuilderInfo,
+  fetchBaselineBuilderRun,
+  fetchBaselineBuilderRuns,
+  fetchBaselineBuilderStatus,
+  postBaselineBuilderStart,
+  postBaselineBuilderStop,
+  setDashboardApiToken,
+} from "./api/client";
+
+type BaselineMode = "manual" | "automatic_selected" | "automatic_all" | "automatic_new";
+
+type BaselinePanel = {
+  series_id: string;
+  panel_folder: string;
+  panel_title: string;
+  axis_name?: string;
+  query_file: string;
+  is_new_dcn: boolean;
+  historical_ready: boolean;
+  history_configured?: boolean;
+  historical_file?: string | null;
+  raw_ready?: boolean;
+  active_baseline_id?: string | null;
+  active_baseline?: any;
+  active_baseline_error?: string | null;
+};
+
+type BaselineInfo = {
+  items: BaselinePanel[];
+  counts: {
+    enabled_panels: number;
+    configured_history_panels: number;
+    new_dcn_panels: number;
+    historical_ready: number;
+    active_baselines: number;
+  };
+  settings: {
+    min_samples_ready: number;
+    manual_default_window_days: number;
+    automatic_default_window_days: number;
+    minimum_window_days: number;
+    maximum_window_days: number;
+    max_fill_missing_points: number;
+    download_start: string;
+    timezone: string;
+  };
+  storage: { baseline_root: string; reports_root: string };
+};
+
+type BaselineRunSummary = {
+  date: string;
+  run_id: string;
+  mode?: string;
+  status?: string;
+  stage?: string;
+  target_folder?: string;
+  window_days?: number;
+  started_at_utc?: string;
+  finished_at_utc?: string;
+  expected_panels?: number;
+  completed_panels?: number;
+  failed_panels?: number;
+  progress_percent?: number;
+};
+
+type BaselineRun = {
+  date?: string;
+  run_id?: string;
+  active?: boolean;
+  stop_requested?: boolean;
+  manifest?: any;
+  progress?: any;
+  history_progress?: any;
+  log_tail?: string;
+};
+
+const MODES: Array<{ id: BaselineMode; title: string; description: string }> = [
+  {
+    id: "manual",
+    title: "Manual · prepared history",
+    description: "Build one Baseline from an existing prepared Historical Parquet file. Does not download from Grafana.",
+  },
+  {
+    id: "automatic_selected",
+    title: "Automatic · selected folder",
+    description: "Download the selected panel from Grafana, prepare its history, validate it, and publish its Baseline.",
+  },
+  {
+    id: "automatic_all",
+    title: "Automatic · all enabled panels",
+    description: "Run the complete workflow for every enabled Registry panel whose query is configured in History Collector.",
+  },
+  {
+    id: "automatic_new",
+    title: "Automatic · new DCN panels",
+    description: "Run the complete workflow only for newly added DCN panels, identified from the Collector Registry.",
+  },
+];
+
+function prettyStatus(value: unknown): string {
+  return String(value || "unknown").replace(/_/g, " ").toLowerCase();
+}
+
+function statusClass(value: unknown): string {
+  const status = String(value || "").toLowerCase();
+  if (["starting", "running"].includes(status)) return "running";
+  if (["completed"].includes(status)) return "completed";
+  if (["failed", "completed_with_errors", "partial"].includes(status)) return "failed";
+  if (["stopped", "cancelled", "interrupted"].includes(status)) return "stopped";
+  return "";
+}
+
+function formatTime(value: unknown): string {
+  if (!value) return "—";
+  const date = new Date(String(value));
+  if (!Number.isFinite(date.getTime())) return String(value);
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Tehran",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).format(date);
+}
+
+function Metric({ label, value, hint }: { label: string; value: string | number; hint?: string }) {
+  return (
+    <div className="baseline-metric">
+      <span>{label}</span>
+      <strong>{value}</strong>
+      {hint && <small>{hint}</small>}
+    </div>
+  );
+}
+
+function RunStatus({ status }: { status: unknown }) {
+  return <span className={"baseline-status " + statusClass(status)}>{prettyStatus(status)}</span>;
+}
+
+export function BaselineStudioPage() {
+  const [info, setInfo] = useState<BaselineInfo | null>(null);
+  const [mode, setMode] = useState<BaselineMode>("manual");
+  const [folder, setFolder] = useState("");
+  const [windowDays, setWindowDays] = useState("60");
+  const [tokenDraft, setTokenDraft] = useState("");
+  const [tokenConfigured, setTokenConfigured] = useState(false);
+  const [current, setCurrent] = useState<BaselineRun | null>(null);
+  const [runs, setRuns] = useState<BaselineRunSummary[]>([]);
+  const [selectedRunKey, setSelectedRunKey] = useState("");
+  const [selectedRun, setSelectedRun] = useState<BaselineRun | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const refresh = useCallback(async () => {
+    try {
+      const [infoData, statusData, runsData] = await Promise.all([
+        fetchBaselineBuilderInfo(),
+        fetchBaselineBuilderStatus(),
+        fetchBaselineBuilderRuns(120),
+      ]);
+      setInfo(infoData);
+      setCurrent(statusData.current || null);
+      setRuns(runsData.items || []);
+      setError("");
+      setFolder((previous) => {
+        const eligible = (infoData.items || []).filter((item: BaselinePanel) =>
+          mode === "manual" ? item.historical_ready : item.history_configured
+        );
+        if (previous && eligible.some((item: BaselinePanel) => item.panel_folder === previous)) {
+          return previous;
+        }
+        return eligible[0]?.panel_folder || "";
+      });
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Baseline Studio API is unavailable.");
+    }
+  }, [mode]);
+
+  useEffect(() => {
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 3000);
+    return () => window.clearInterval(timer);
+  }, [refresh]);
+
+  const active = Boolean(current?.active);
+  const manifest = current?.manifest;
+  const summary = manifest?.summary || current?.progress || {};
+  const currentPanels = Array.isArray(manifest?.panels) ? manifest.panels : [];
+  const currentStatus = manifest?.status || current?.progress?.status || "idle";
+  const progress = Math.max(0, Math.min(
+    100,
+    Number(summary.progress_percent ??
+      ((Number(manifest?.completed_panels || 0) / Math.max(1, Number(manifest?.expected_panels || 1))) * 100)),
+  ));
+  const currentPanel = manifest?.current_panel || manifest?.panels?.find((item: any) => item.status === "RUNNING")?.series_id;
+  const selectedRunSummary = useMemo(
+    () => runs.find((run) => run.date + "/" + run.run_id === selectedRunKey),
+    [runs, selectedRunKey],
+  );
+  const shownRun = selectedRunKey ? selectedRun : current;
+  const shownManifest = shownRun?.manifest;
+  const shownPanels = Array.isArray(shownManifest?.panels) ? shownManifest.panels : [];
+  const selectedPanel = info?.items.find((item) => item.panel_folder === folder);
+  const modeMeta = MODES.find((item) => item.id === mode) || MODES[0];
+  const targetCount = mode === "automatic_new"
+    ? (info?.counts.new_dcn_panels || 0)
+    : mode === "automatic_all"
+      ? (info?.counts.configured_history_panels || 0)
+      : 1;
+  const currentStage = manifest?.current_stage || current?.progress?.stage || "—";
+
+  function changeMode(next: BaselineMode) {
+    setMode(next);
+    setWindowDays(String(
+      next === "manual"
+        ? (info?.settings.manual_default_window_days || 60)
+        : (info?.settings.automatic_default_window_days || 120),
+    ));
+    setSelectedRunKey("");
+    setSelectedRun(null);
+  }
+
+  function applyApiToken() {
+    setDashboardApiToken(tokenDraft);
+    setTokenConfigured(Boolean(tokenDraft.trim()));
+    setError("");
+    void refresh();
+  }
+
+  async function startBuild() {
+    const window = Number(windowDays);
+    const minWindow = info?.settings.minimum_window_days || 7;
+    const maxWindow = info?.settings.maximum_window_days || 3650;
+    if (!Number.isInteger(window) || window < minWindow || window > maxWindow) {
+      setError("Baseline window must be a whole number between " + minWindow + " and " + maxWindow + " days.");
+      return;
+    }
+    if ((mode === "manual" || mode === "automatic_selected") && !folder) {
+      setError("Select a target Baseline folder.");
+      return;
+    }
+    if (mode === "manual" && !selectedPanel?.historical_ready) {
+      setError("Prepared Historical data is not available for this folder. Use automatic mode first.");
+      return;
+    }
+    if (mode === "automatic_new" && !targetCount) {
+      setError("No new DCN panels are available in the enabled Collector Registry.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await postBaselineBuilderStart({
+        mode,
+        folder: mode === "manual" || mode === "automatic_selected" ? folder : undefined,
+        window_days: window,
+      });
+      setSelectedRunKey("");
+      setSelectedRun(null);
+      setNotice(
+        "Baseline run started · " + result.selected_panels + " panel(s) · " +
+        "minimum READY samples " + result.min_samples_ready + ".",
+      );
+      await refresh();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Unable to start Baseline creation.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function stopBuild() {
+    if (!window.confirm("Request a graceful stop after the current panel finishes?")) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await postBaselineBuilderStop();
+      setNotice(result.message || "Stop request accepted.");
+      await refresh();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Unable to stop Baseline creation.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openRun(run: BaselineRunSummary) {
+    setSelectedRunKey(run.date + "/" + run.run_id);
+    setBusy(true);
+    setError("");
+    try {
+      const data = await fetchBaselineBuilderRun(run.date, run.run_id);
+      setSelectedRun(data);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Unable to load the Baseline run report.");
+      setSelectedRun(null);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function showCurrent() {
+    setSelectedRunKey("");
+    setSelectedRun(null);
+  }
+
+  return (
+    <>
+      <section className="phase-d-panel">
+        <div className="baseline-heading-row">
+          <div>
+            <h2>Baseline Studio</h2>
+            <p className="baseline-muted">
+              Manual and automated Baseline creation, driven by Python and the Collector Registry.
+              Published versions are validated before their active pointer is changed.
+            </p>
+          </div>
+          <RunStatus status={active ? currentStatus : (currentStatus === "idle" ? "ready" : currentStatus)} />
+        </div>
+        {error && <p style={{ color: "#c0392b" }}>{error}</p>}
+        {notice && <p style={{ color: "#047857" }}>{notice}</p>}
+
+        <div className="baseline-auth">
+          <label>
+            Remote dashboard API token <span>(only required for protected remote access)</span>
+            <input
+              type="password"
+              autoComplete="off"
+              value={tokenDraft}
+              onChange={(event) => setTokenDraft(event.target.value)}
+              placeholder="Paste DASHBOARD_API_TOKEN"
+              aria-label="Dashboard API token"
+            />
+          </label>
+          <button type="button" onClick={applyApiToken}>Apply token</button>
+          <button
+            type="button"
+            onClick={() => { setTokenDraft(""); setDashboardApiToken(""); setTokenConfigured(false); void refresh(); }}
+          >
+            Clear
+          </button>
+          {tokenConfigured && <span>Token set for this browser tab</span>}
+        </div>
+
+        <div className="baseline-metrics">
+          <Metric label="ENABLED REGISTRY PANELS" value={info?.counts.enabled_panels ?? "—"} />
+          <Metric label="HISTORY CONFIGURED" value={info?.counts.configured_history_panels ?? "—"} />
+          <Metric label="NEW DCN PANELS" value={info?.counts.new_dcn_panels ?? "—"} />
+          <Metric label="ACTIVE BASELINES" value={info?.counts.active_baselines ?? "—"} />
+        </div>
+        <div className="baseline-policy">
+          <div>
+            <span>READY threshold</span>
+            <strong>{info?.settings.min_samples_ready ?? 3} samples</strong>
+            <small>A slot is READY when its own weekday + 2-minute slot group has at least this many valid observations.</small>
+          </div>
+          <div>
+            <span>Automatic history begins</span>
+            <strong>{info?.settings.download_start || "2026-01-01T00:00:00"}</strong>
+            <small>Timezone: {info?.settings.timezone || "Asia/Tehran"}</small>
+          </div>
+        </div>
+
+        <div className="baseline-mode-grid">
+          {MODES.map((item, index) => (
+            <button
+              type="button"
+              key={item.id}
+              className={mode === item.id ? "baseline-mode active" : "baseline-mode"}
+              onClick={() => changeMode(item.id)}
+              disabled={active || busy}
+            >
+              <span className="baseline-mode-index">0{index + 1}</span>
+              <strong>{item.title}</strong>
+              <small>{item.description}</small>
+            </button>
+          ))}
+        </div>
+
+        <div className="baseline-config-grid">
+          {(mode === "manual" || mode === "automatic_selected") && (
+            <label className="baseline-field">
+              Target folder / panel
+              <select value={folder} onChange={(event) => setFolder(event.target.value)} disabled={active || busy}>
+                {(info?.items || []).map((item) => (
+                  <option key={item.panel_folder} value={item.panel_folder} disabled={mode === "manual" ? !item.historical_ready : !item.history_configured}>
+                    {item.panel_folder} · {item.series_id}
+                    {item.is_new_dcn ? " · DCN" : ""}
+                    {!item.history_configured ? " · not in History Collector" : ""}
+                    {mode === "manual" && !item.historical_ready ? " · history missing" : ""}
+                  </option>
+                ))}
+              </select>
+              {selectedPanel && (
+                <small>
+                  {selectedPanel.panel_title}
+                  {selectedPanel.axis_name ? " · " + selectedPanel.axis_name : ""}
+                  {" · "}
+                  {selectedPanel.historical_ready ? "prepared history available" : "prepared history missing"}
+                  {selectedPanel.active_baseline_id ? " · active: " + selectedPanel.active_baseline_id : " · no active Baseline"}
+                </small>
+              )}
+            </label>
+          )}
+          <label className="baseline-field">
+            Baseline window (days)
+            <input
+              type="number"
+              min={info?.settings.minimum_window_days || 7}
+              max={info?.settings.maximum_window_days || 3650}
+              step={1}
+              value={windowDays}
+              disabled={active || busy}
+              onChange={(event) => setWindowDays(event.target.value)}
+            />
+            <small>
+              {mode === "manual"
+                ? "Uses prepared Historical Parquet; no Grafana download."
+                : "Per-panel rolling window ending at that panel's latest valid timestamp."}
+            </small>
+          </label>
+          <div className="baseline-target-summary">
+            <span>Selected workflow</span>
+            <strong>{modeMeta.title}</strong>
+            <small>
+              {mode === "manual" || mode === "automatic_selected"
+                ? (selectedPanel ? selectedPanel.series_id + " → data/baseline/" + selectedPanel.panel_folder : "Select a Registry folder")
+                : targetCount + " panel(s) will be processed from enabled Registry entries."}
+            </small>
+          </div>
+        </div>
+
+        <div className="baseline-actions">
+          <button type="button" className="baseline-start" onClick={() => void startBuild()} disabled={active || busy || !info}>
+            {busy ? "Please wait…" : "Start Baseline build"}
+          </button>
+          <button type="button" className="baseline-stop" onClick={() => void stopBuild()} disabled={!active || busy || Boolean(current?.stop_requested)}>
+            Request stop
+          </button>
+          <button type="button" onClick={() => void refresh()} disabled={busy}>Refresh</button>
+          <span className="baseline-muted">
+            {mode === "automatic_new" ? "New DCN group only" : mode === "automatic_all" ? "All configured active panels" : "One target folder"}
+          </span>
+        </div>
+      </section>
+
+      <section className="phase-d-panel">
+        <div className="baseline-heading-row">
+          <div>
+            <h2>{selectedRunKey ? "Selected Baseline report" : "Live Baseline progress"}</h2>
+            <p className="baseline-muted">
+              The worker report refreshes while downloading, preparing, validating and publishing each panel.
+            </p>
+          </div>
+          {shownManifest && <RunStatus status={shownManifest.status} />}
+        </div>
+        {shownManifest ? (
+          <>
+            <div className="baseline-metrics baseline-metrics-run">
+              <Metric label="PROGRESS" value={(shownRun?.progress?.progress_percent ?? shownManifest.summary?.progress_percent ?? 0) + "%"} />
+              <Metric label="COMPLETED" value={shownManifest.completed_panels ?? 0} />
+              <Metric label="FAILED / SKIPPED" value={shownManifest.failed_panels ?? 0} />
+              <Metric label="EXPECTED" value={shownManifest.expected_panels ?? shownPanels.length} />
+            </div>
+            <div className="baseline-progress">
+              <span style={{ width: Math.max(0, Math.min(100, Number(shownRun?.progress?.progress_percent ?? shownManifest.summary?.progress_percent ?? 0))) + "%" }} />
+            </div>
+            <div className="baseline-run-details">
+              <div><span>Run ID</span><strong>{shownManifest.run_id || shownRun?.run_id || "—"}</strong></div>
+              <div><span>Mode</span><strong>{shownManifest.mode || "—"}</strong></div>
+              <div><span>Stage</span><strong>{shownManifest.stage || shownManifest.current_stage || "—"}</strong></div>
+              <div><span>Current panel</span><strong>{shownManifest.current_panel || "—"}</strong></div>
+              <div><span>Window</span><strong>{shownManifest.window_days || shownManifest.baseline_window?.days || "—"} days</strong></div>
+              <div><span>Min READY samples</span><strong>{shownManifest.min_samples_ready ?? info?.settings.min_samples_ready ?? 3}</strong></div>
+              <div><span>Started</span><strong>{formatTime(shownManifest.started_at_utc)}</strong></div>
+              <div><span>Finished</span><strong>{formatTime(shownManifest.finished_at_utc)}</strong></div>
+              <div className="wide"><span>Report folder</span><strong>{shownManifest.storage?.run_directory || "—"}</strong></div>
+            </div>
+            {shownRun?.history_progress && (
+              <div className="baseline-history-progress">
+                <strong>Grafana History collection</strong>
+                <span>
+                  {shownRun.history_progress.completed_panels ?? 0} / {shownRun.history_progress.total_panels ?? 0}
+                  {" panels · "}
+                  {shownRun.history_progress.progress_percent ?? 0}%
+                </span>
+                <small>Current: {shownRun.history_progress.current_panel || "—"}</small>
+              </div>
+            )}
+            {selectedRunKey && <button type="button" onClick={showCurrent}>Back to current run</button>}
+          </>
+        ) : (
+          <p className="baseline-muted">No Baseline Creator run has been started yet.</p>
+        )}
+      </section>
+
+      <section className="phase-d-panel">
+        <h2>Per-panel Baseline results</h2>
+        <div className="baseline-table-wrap">
+          <table className="baseline-table">
+            <thead>
+              <tr>
+                <th>Panel / folder</th>
+                <th>Series ID</th>
+                <th>Status</th>
+                <th>Window</th>
+                <th>READY slots</th>
+                <th>Published artifact</th>
+                <th>Result / error</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shownPanels.map((item: any, index: number) => (
+                <tr key={item.panel_folder || item.series_id || index}>
+                  <td><strong>{item.panel_title || item.series_id || item.panel_folder}</strong><br /><small>{item.panel_folder || "—"} · {item.query_file || "—"}</small></td>
+                  <td>{item.series_id || "—"}</td>
+                  <td><RunStatus status={item.status} /></td>
+                  <td>{item.baseline_window_start || "—"}<br /><small>→ {item.baseline_window_end || "—"}</small></td>
+                  <td>{item.baseline_ready_slots ?? item.ready_slots ?? "—"}</td>
+                  <td>{item.baseline_file || item.baseline_version || "—"}</td>
+                  <td>{item.error || item.reason || (item.status === "COMPLETED" ? "Published" : "—")}</td>
+                </tr>
+              ))}
+              {!shownPanels.length && (
+                <tr><td colSpan={7} className="baseline-muted">Panel results will appear after the worker loads the Registry and starts processing.</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+        {shownManifest?.fatal_error && <pre className="baseline-log">{shownManifest.fatal_error}{shownManifest.traceback ? "\n\n" + shownManifest.traceback : ""}</pre>}
+        {shownRun?.log_tail && <pre className="baseline-log">{shownRun.log_tail}</pre>}
+      </section>
+
+      <section className="phase-d-panel">
+        <div className="baseline-heading-row">
+          <div>
+            <h2>Baseline build history</h2>
+            <p className="baseline-muted">Each run is stored in its own dated report folder.</p>
+          </div>
+          <button type="button" onClick={() => void refresh()} disabled={busy}>Refresh list</button>
+        </div>
+        <div className="baseline-table-wrap">
+          <table className="baseline-table">
+            <thead>
+              <tr>
+                <th>Date / Run</th>
+                <th>Mode</th>
+                <th>Status</th>
+                <th>Window</th>
+                <th>Completed</th>
+                <th>Progress</th>
+                <th>Report</th>
+              </tr>
+            </thead>
+            <tbody>
+              {runs.map((run) => (
+                <tr key={run.date + "/" + run.run_id}>
+                  <td><strong>{run.date}</strong><br /><small>{run.run_id}</small></td>
+                  <td>{run.mode || "—"}<br /><small>{run.target_folder || "Registry group"}</small></td>
+                  <td><RunStatus status={run.status} /></td>
+                  <td>{run.window_days ?? "—"} days</td>
+                  <td>{run.completed_panels ?? 0} / {run.expected_panels ?? 0}</td>
+                  <td>{Number(run.progress_percent || 0).toFixed(0)}%</td>
+                  <td><button type="button" onClick={() => void openRun(run)}>Open report</button></td>
+                </tr>
+              ))}
+              {!runs.length && <tr><td colSpan={7} className="baseline-muted">No previous Baseline runs found.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      {selectedRunSummary && (
+        <p className="baseline-muted" style={{ textAlign: "right" }}>
+          Report: {selectedRunSummary.date} / {selectedRunSummary.run_id}.
+        </p>
+      )}
+    </>
+  );
+}

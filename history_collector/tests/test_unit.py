@@ -32,6 +32,11 @@ class RunnerCliTests(unittest.TestCase):
         args = build_parser().parse_args(["--days", "30", "--confirm-panels"])
         self.assertTrue(args.confirm_panels)
 
+    def test_configured_range_mode_does_not_require_duration_prompt(self) -> None:
+        args = build_parser().parse_args(["--use-configured-range", "--yes"])
+        self.assertTrue(args.use_configured_range)
+        self.assertIsNone(args.days)
+
 
 
 class PanelOutputDirectoryTests(unittest.TestCase):
