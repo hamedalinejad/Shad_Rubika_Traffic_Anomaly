@@ -36,6 +36,15 @@ def _collector_series() -> list[dict[str, Any]]:
             else panel_title
         )
         schedule = item.get("schedule") if isinstance(item.get("schedule"), dict) else {}
+        source_interval = (
+            schedule.get("source_interval_seconds")
+            or item.get("source_interval_seconds")
+            or item.get("interval_seconds")
+            or 120
+        )
+        expected_lag = schedule.get("expected_lag_seconds")
+        if expected_lag is None:
+            expected_lag = item.get("expected_lag_seconds")
         out.append({
             "series_id": sid,
             "display_name": str(item.get("display_name") or display_name or sid),
@@ -45,10 +54,9 @@ def _collector_series() -> list[dict[str, Any]]:
             "status": "enabled" if item.get("enabled", True) else "disabled",
             "bus_table": item.get("bus_table") or item.get("table"),
             "baseline_folder": item.get("baseline_folder"),
-            "interval_seconds": item.get("interval_seconds") or 120,
-            "source_interval_seconds": schedule.get("source_interval_seconds") or item.get("source_interval_seconds") or item.get("interval_seconds") or 120,
-            "expected_lag_seconds": schedule.get("expected_lag_seconds")
-                if schedule else item.get("expected_lag_seconds"),
+            "interval_seconds": source_interval,
+            "source_interval_seconds": source_interval,
+            "expected_lag_seconds": expected_lag,
         })
     return out
 

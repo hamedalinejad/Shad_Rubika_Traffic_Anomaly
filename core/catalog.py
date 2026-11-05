@@ -90,14 +90,26 @@ def build_series_catalog(
             raise ValueError(f"Registry series {sid!r} has no bus_table")
 
         override = series_overrides.get(sid) if isinstance(series_overrides.get(sid), dict) else {}
-        interval = override.get("interval_seconds", item.get("interval_seconds") or default_interval)
-        expected_lag = override.get(
-            "expected_lag_seconds",
-            item.get("expected_lag_seconds", default_lag),
+        schedule = item.get("schedule") if isinstance(item.get("schedule"), dict) else {}
+        registry_interval = (
+            schedule.get("source_interval_seconds")
+            or item.get("source_interval_seconds")
+            or item.get("interval_seconds")
+            or default_interval
         )
+        interval = override.get("interval_seconds", registry_interval)
+        registry_expected_lag = schedule.get("expected_lag_seconds")
+        if registry_expected_lag is None:
+            registry_expected_lag = item.get("expected_lag_seconds")
+        expected_lag = override.get("expected_lag_seconds", registry_expected_lag)
+        if expected_lag is None:
+            expected_lag = default_lag
         try:
-            interval_i = max(30, int(interval or default_interval))
-        except (TypeError, ValueError):
+            interval_number = float(interval)
+            interval_i = int(interval_number)
+            if not math.isfinite(interval_number) or interval_number != interval_i or interval_i <= 0:
+                raise ValueError("interval must be a positive integer")
+        except (TypeError, ValueError, OverflowError):
             interval_i = default_interval
         lag_f = _nonnegative_float(expected_lag, default_lag)
 
@@ -105,6 +117,7 @@ def build_series_catalog(
             "series_id": sid,
             "bus_table": bus_table,
             "interval_seconds": interval_i,
+            "source_interval_seconds": interval_i,
             "expected_lag_seconds": lag_f,
             "panel_title": str(item.get("panel_title") or item.get("axis_name") or sid),
             "baseline_folder": str(item.get("baseline_folder") or ""),
