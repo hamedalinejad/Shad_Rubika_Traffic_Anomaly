@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from decimal import Decimal, InvalidOperation
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,19 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def _load_json(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _positive_epoch_ms(value: Any) -> int | None:
+    """Accept only exact positive integer epoch milliseconds; never truncate."""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    if not number.is_finite() or number <= 0 or number != number.to_integral_value():
+        return None
+    return int(number)
 
 
 def _collector_series() -> list[dict[str, Any]]:
@@ -140,16 +154,12 @@ def api_points(series_id: str, limit: int = 200) -> dict[str, Any]:
                 raw_value = d.get("value")
             baseline_slot_ts = None
             baseline_slot_offset_ms = None
-            try:
-                numeric_ts = float(source_ts)
-                if numeric_ts > 0 and numeric_ts.is_integer():
-                    raw_ts_int = int(numeric_ts)
-                    slot_offset = (raw_ts_int - 60000) % 120000
-                    signed_offset = slot_offset if slot_offset <= 60000 else slot_offset - 120000
-                    baseline_slot_ts = raw_ts_int - signed_offset
-                    baseline_slot_offset_ms = abs(signed_offset)
-            except (TypeError, ValueError, OverflowError):
-                pass
+            raw_ts_int = _positive_epoch_ms(source_ts)
+            if raw_ts_int is not None:
+                slot_offset = (raw_ts_int - 60000) % 120000
+                signed_offset = slot_offset if slot_offset <= 60000 else slot_offset - 120000
+                baseline_slot_ts = raw_ts_int - signed_offset
+                baseline_slot_offset_ms = abs(signed_offset)
             items.append({
                 "series_id": sid,
                 "source_timestamp_ms": source_ts,
@@ -272,7 +282,9 @@ def api_monitor_status() -> dict[str, Any]:
                             f"SELECT {ts_expr} AS ts FROM [{table}] ORDER BY {ts_expr} DESC LIMIT 1"
                         ).fetchone()
                     if row and row["ts"] is not None:
-                        tracker.observe(s["series_id"], int(row["ts"]))
+                        valid_source_ts = _positive_epoch_ms(row["ts"])
+                        if valid_source_ts is not None:
+                            tracker.observe(s["series_id"], valid_source_ts)
                 except Exception:
                     continue
         finally:
