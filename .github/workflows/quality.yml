@@ -27,6 +27,11 @@ jobs:
           python -m pip install -r requirements.txt
       - name: Compile project modules
         run: python -m compileall -q main.py collector core src history_collector web-dashboard/dashboard_api web-dashboard/server.py
+      - name: Validate production configuration
+        env:
+          PYTHONPATH: web-dashboard
+        run: |
+          python -c "from collector.config_loader import load_collector_config; from core.config import load_core_config; from history_collector.config import load_config; c=load_collector_config(); k=load_core_config(); h=load_config(); print('enabled_series=', sum(1 for x in c.get('series', []) if x.get('enabled') is True)); print('canonical_rules=', len(k.get('_canonical_rules', []))); print('history_panels=', len(h.panel_files))"
       - name: Validate generated DCN collector assets
         run: python scripts/sync_dcn_dashboard.py --check
 

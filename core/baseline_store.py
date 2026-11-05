@@ -72,6 +72,8 @@ def _normalize_baseline_row(data: dict[str, Any]) -> tuple[dict[str, Any] | None
             values[field] = None
             normalized[field] = None
             continue
+        if isinstance(raw, bool) or type(raw).__name__ == "bool_":
+            return None, f"{field}_boolean_not_numeric"
         try:
             number = float(raw)
         except (TypeError, ValueError, OverflowError):
@@ -302,6 +304,11 @@ class BaselineStore:
         for row in df.itertuples(index=False):
             data = _row_to_dict(row, cols)
             try:
+                if any(
+                    isinstance(data[key], bool) or type(data[key]).__name__ == "bool_"
+                    for key in ("weekday_index", "slot_index")
+                ):
+                    raise ValueError("boolean baseline key")
                 wd_raw = float(data["weekday_index"])
                 slot_raw = float(data["slot_index"])
                 if (
