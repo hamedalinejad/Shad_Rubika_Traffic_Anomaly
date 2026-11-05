@@ -215,6 +215,14 @@ def evaluate_change_pct(
         return RuleResult(rid, STATUS_NO_MATCH, "previous_near_zero", {"epsilon": eps}, rule_version=rule_version)
 
     change_pct = ((cur - prev) / prev_abs) * 100.0
+    if not math.isfinite(change_pct):
+        return RuleResult(
+            rid,
+            STATUS_SKIPPED,
+            "percentage_overflow",
+            {"previous": prev, "current": cur},
+            rule_version=rule_version,
+        )
     matched = False
     if high is not None and change_pct >= high:
         matched = True
@@ -276,6 +284,14 @@ def evaluate_baseline_median(
         return RuleResult(rid, STATUS_SKIPPED, "no_thresholds", rule_version=rule_version)
 
     deviation_pct = (observed - median) / abs(median) * 100.0
+    if not math.isfinite(deviation_pct):
+        return RuleResult(
+            rid,
+            STATUS_SKIPPED,
+            "percentage_overflow",
+            {"median": median, "value": observed},
+            rule_version=rule_version,
+        )
     matched = False
     if high is not None and deviation_pct >= high:
         matched = True

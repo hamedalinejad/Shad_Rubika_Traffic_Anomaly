@@ -153,6 +153,7 @@ class HistoricalDataPreparer:
             raise FileNotFoundError(f"No CSV files found in {short_path(self.raw_dir)}")
 
         frames = []
+        self.invalid_input_rows = 0
         for file_path in input_files:
             logger.info(f"  Reading: {file_path.name}")
             df = pd.read_csv(file_path, header=None)
@@ -160,11 +161,29 @@ class HistoricalDataPreparer:
             df.columns = ["timestamp_ms", "value"]
             df["timestamp_ms"] = pd.to_numeric(df["timestamp_ms"], errors="coerce")
             df["value"] = pd.to_numeric(df["value"], errors="coerce")
-            df = df.dropna(subset=["timestamp_ms", "value"])
+            numeric = df[["timestamp_ms", "value"]].to_numpy(dtype=np.float64, copy=False)
+            finite_mask = np.isfinite(numeric).all(axis=1)
+            timestamp_reasons = df["timestamp_ms"].map(grid_timestamp_error)
+            valid_timestamp_mask = (
+                timestamp_reasons.isna()
+                | timestamp_reasons.isin(OFF_GRID_TIMESTAMP_REASONS)
+            ).to_numpy(dtype=bool)
+            valid_rows = finite_mask & valid_timestamp_mask
+            self.invalid_input_rows = getattr(self, "invalid_input_rows", 0) + int((~valid_rows).sum())
+            df = df.loc[valid_rows].copy()
             frames.append(df)
 
         df = pd.concat(frames, ignore_index=True)
+        if df.empty:
+            raise RuntimeError(
+                "No finite rows with valid source timestamps were found in the selected raw CSV files."
+            )
         df = df.sort_values("timestamp_ms").reset_index(drop=True)
+        if self.invalid_input_rows:
+            logger.warning(
+                "  Excluded %s rows with non-finite values or invalid source timestamps.",
+                self.invalid_input_rows,
+            )
 
         # B1.2.1: raw CSVs are read-only. All collapse / conflict handling is derived-only.
         # B1.2.2: same timestamp + same value → collapse; same timestamp + different value → conflict.
@@ -827,7 +846,18 @@ class HistoricalDataPreparer:
             raise RuntimeError("Historical file is empty.")
         df["timestamp_ms"] = pd.to_numeric(df["timestamp_ms"], errors="coerce")
         df["value"] = pd.to_numeric(df["value"], errors="coerce")
-        df = df.dropna(subset=["timestamp_ms", "value"]).copy()
+        numeric = df[["timestamp_ms", "value"]].to_numpy(dtype=np.float64, copy=False)
+        finite_mask = np.isfinite(numeric).all(axis=1)
+        timestamp_reasons = df["timestamp_ms"].map(grid_timestamp_error)
+        valid_timestamp_mask = (
+            timestamp_reasons.isna()
+            | timestamp_reasons.isin(OFF_GRID_TIMESTAMP_REASONS)
+        ).to_numpy(dtype=bool)
+        valid_rows = finite_mask & valid_timestamp_mask
+        excluded_invalid_rows = int((~valid_rows).sum())
+        df = df.loc[valid_rows].copy()
+        if df.empty:
+            raise RuntimeError("No finite rows with valid source timestamps remain in the historical file.")
         df["timestamp_ms"] = df["timestamp_ms"].astype("int64")
         # B1.2.2: collapse exact duplicates; surface value conflicts (no silent overwrite)
         df = df.sort_values("timestamp_ms").reset_index(drop=True)
@@ -962,6 +992,7 @@ class HistoricalDataPreparer:
             "method": method,
             "max_missing_points": max_missing_points,
             "rows_before": int(original_count),
+            "excluded_invalid_input_rows": int(excluded_invalid_rows),
             "rows_after": int(len(result)),
             "points_filled": int(points_filled),
             "gap_segments_detected": int(gap_segments_detected),
@@ -986,6 +1017,7 @@ class HistoricalDataPreparer:
         print(f"  Method used              : {method}")
         print(f"  Maximum missing points   : {max_missing_points}")
         print(f"  Rows before              : {original_count:,}")
+        print(f"  Invalid input rows       : {excluded_invalid_rows:,}")
         print(f"  Rows after               : {len(result):,}")
         print(f"  Points filled            : {points_filled:,}")
         print(f"  Gap segments left intact : {gap_segments_left_untouched:,}")

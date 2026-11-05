@@ -164,7 +164,16 @@ def process_point(
         prev_val = state.get("last_value")
         prev_ts = state.get("last_timestamp_ms")
         latest_acc = state.get("latest_accepted_timestamp_ms", prev_ts)
-        interval_s = int(((core_cfg or {}).get("time") or {}).get("slot_minutes") or 2) * 60
+        source_intervals = (core_cfg or {}).get("_source_interval_seconds_by_series") or {}
+        interval_raw = source_intervals.get(series_id)
+        if interval_raw is None:
+            interval_raw = int(((core_cfg or {}).get("time") or {}).get("slot_minutes") or 2) * 60
+        try:
+            interval_s = int(interval_raw)
+        except (TypeError, ValueError, OverflowError):
+            interval_s = 120
+        if interval_s <= 0:
+            interval_s = 120
         canonical_results = [
             r.to_dict()
             for r in evaluate_all_canonical(

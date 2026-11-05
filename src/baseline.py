@@ -21,6 +21,11 @@ from typing import Any, Optional
 import numpy as np
 import pandas as pd
 
+from core.features import (
+    OFF_GRID_TIMESTAMP_REASONS,
+    grid_timestamp_error,
+    weekday_slot_from_components,
+)
 from src.panel_context import PanelContext
 from src.utils import (
     DATA_BASELINE,
@@ -140,17 +145,10 @@ class BaselineBuilder:
 
         df = pd.read_parquet(path)
 
-        # year/month/date kept in history; required for quality & future features
-        required = {
-            "series_id",
-            "timestamp_ms",
-            "value",
-            "year",
-            "month",
-            "weekday_index",
-            "slot_index",
-            "date",
-        }
+        # Raw timestamp/value are authoritative. Calendar and Baseline-slot
+        # columns are rebuilt below so stale or corrupt cached features cannot
+        # silently move observations into the wrong weekday/slot bucket.
+        required = {"series_id", "timestamp_ms", "value"}
         missing = sorted(required - set(df.columns))
         if missing:
             raise ValueError(
@@ -158,37 +156,58 @@ class BaselineBuilder:
                 "  Re-run menu option 1 to rebuild history."
             )
 
-        for col in [
-            "value",
-            "timestamp_ms",
-            "year",
-            "month",
-            "weekday_index",
-            "slot_index",
-        ]:
+        for col in ("timestamp_ms", "value"):
             df[col] = pd.to_numeric(df[col], errors="coerce")
 
         before = len(df)
-        df = df.dropna(
-            subset=[
-                "timestamp_ms",
-                "value",
-                "year",
-                "month",
-                "weekday_index",
-                "slot_index",
-            ]
+        numeric = df[["timestamp_ms", "value"]].to_numpy(dtype=np.float64, copy=False)
+        finite_mask = np.isfinite(numeric).all(axis=1)
+        timestamp_reasons = df["timestamp_ms"].map(grid_timestamp_error)
+        valid_timestamp_mask = (
+            timestamp_reasons.isna()
+            | timestamp_reasons.isin(OFF_GRID_TIMESTAMP_REASONS)
+        ).to_numpy(dtype=bool)
+        integral_timestamp_mask = (
+            df["timestamp_ms"].to_numpy(dtype=np.float64)
+            == np.floor(df["timestamp_ms"].to_numpy(dtype=np.float64))
         )
-        vals = df["value"].to_numpy(dtype=np.float64, copy=False)
-        df = df.loc[np.isfinite(vals)].copy()
+        df = df.loc[finite_mask & valid_timestamp_mask & integral_timestamp_mask].copy()
+        self.meta["rows_excluded_invalid_numeric_or_timestamp"] = before - len(df)
+        if df.empty:
+            raise RuntimeError("No valid finite source timestamps and values remain in historical data.")
 
-        # Invalid timestamps are excluded. Valid off-grid rows already carry nearest-slot features.
-        if "is_valid" in df.columns:
-            valid_mask = df["is_valid"].fillna(False).astype(bool)
-            self.meta["rows_excluded_invalid_timestamp"] = int((~valid_mask).sum())
-            df = df.loc[valid_mask].copy()
-        else:
-            self.meta["rows_excluded_invalid_timestamp"] = 0
+        df["timestamp_ms"] = df["timestamp_ms"].astype("int64")
+        df["value"] = df["value"].astype("float64")
+        series_values = df["series_id"].astype(str).str.strip()
+        unexpected_series = sorted(set(series_values) - {self.series_id})
+        if unexpected_series:
+            raise ValueError(
+                f"Historical file for {self.series_id!r} contains unexpected series_id values: "
+                f"{unexpected_series[:5]}"
+            )
+        df["series_id"] = self.series_id
+
+        raw_dt = pd.to_datetime(df["timestamp_ms"], unit="ms", utc=True).dt.tz_convert("Asia/Tehran")
+        slot_offset = (df["timestamp_ms"].to_numpy(dtype=np.int64) - 60_000) % 120_000
+        signed_offset = np.where(
+            slot_offset <= 60_000, slot_offset, slot_offset - 120_000
+        )
+        slot_ts = df["timestamp_ms"].to_numpy(dtype=np.int64) - signed_offset
+        slot_dt = pd.to_datetime(slot_ts, unit="ms", utc=True).tz_convert("Asia/Tehran")
+        weekday_index, slot_index = weekday_slot_from_components(
+            slot_dt.dayofweek.to_numpy(dtype=np.int64),
+            slot_dt.hour.to_numpy(dtype=np.int64),
+            slot_dt.minute.to_numpy(dtype=np.int64),
+        )
+        df["year"] = raw_dt.dt.year.astype("int64")
+        df["month"] = raw_dt.dt.month.astype("int64")
+        df["date"] = raw_dt.dt.strftime("%Y-%m-%d")
+        df["weekday_index"] = np.asarray(weekday_index, dtype=np.int64)
+        df["slot_index"] = np.asarray(slot_index, dtype=np.int64)
+        df["baseline_date"] = slot_dt.strftime("%Y-%m-%d")
+        df["baseline_slot_timestamp_ms"] = slot_ts.astype("int64")
+        df["baseline_slot_offset_ms"] = np.abs(signed_offset).astype("int64")
+        df["is_valid"] = True
 
         # Provenance: default unknown if column missing (legacy files).
         # Production baseline uses observed-only; interpolated points are excluded.

@@ -34,6 +34,36 @@ log = get_logger("core.worker")
 
 
 
+def _source_intervals_by_series(collector_cfg: dict[str, Any]) -> dict[str, int]:
+    """Resolve source cadence per series; poll cadence is only the fallback."""
+    poll_cfg = collector_cfg.get("poll") or {}
+    try:
+        default_interval = int(poll_cfg.get("interval_seconds") or 120)
+    except (TypeError, ValueError, OverflowError):
+        default_interval = 120
+    if default_interval <= 0:
+        default_interval = 120
+
+    intervals: dict[str, int] = {}
+    for item in collector_cfg.get("series") or []:
+        if not isinstance(item, dict) or item.get("enabled") is not True:
+            continue
+        series_id = str(item.get("series_id") or "").strip()
+        if not series_id:
+            continue
+        schedule = item.get("schedule") or {}
+        raw = schedule.get(
+            "source_interval_seconds",
+            item.get("source_interval_seconds", default_interval),
+        )
+        try:
+            interval = int(raw)
+        except (TypeError, ValueError, OverflowError):
+            interval = default_interval
+        intervals[series_id] = interval if interval > 0 else default_interval
+    return intervals
+
+
 def _monitored_catalog(
     core_cfg: dict[str, Any],
     collector_cfg: dict[str, Any] | None = None,
@@ -68,6 +98,9 @@ class CoreWorker:
         bus = self.cfg.get("bus") or {}
         stores = self.cfg.get("stores") or {}
         self._collector_cfg = load_collector_config_required()
+        self.cfg["_source_interval_seconds_by_series"] = _source_intervals_by_series(
+            self._collector_cfg
+        )
         collector_db_path, collector_tables = collector_bus_settings(self._collector_cfg)
         self._collector_tables = collector_tables
         worker = self.cfg.get("worker") or {}
@@ -243,6 +276,9 @@ class CoreWorker:
             return False
 
         self.cfg = new_cfg
+        self.cfg["_source_interval_seconds_by_series"] = _source_intervals_by_series(
+            self._collector_cfg
+        )
         self._loaded_config_revision = new_revision
         self._config_mtime_ns = loaded_mtime_ns
         self._config_mtime = loaded_mtime_ns / 1_000_000_000
