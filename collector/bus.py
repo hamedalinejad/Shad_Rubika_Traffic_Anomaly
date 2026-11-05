@@ -202,6 +202,10 @@ class PointBus:
         - same value → duplicate, no-op
         - different value → conflict flag, first stored value retained (no overwrite)
         """
+        # TrafficPoint is mutable. Revalidate its public fields at the
+        # persistence boundary so post-construction mutation cannot bypass
+        # timestamp/value/schema invariants.
+        point.__post_init__()
         ts = int(point.source_timestamp_ms)
         val = float(point.value_raw)
         with self._write_lock:
@@ -262,6 +266,10 @@ class PointBus:
                     return False, conflict, stored
 
     def fetch_pending(self, limit: int = 100) -> list[dict[str, Any]]:
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 0 <= limit <= 100_000:
+            raise ValueError("limit must be an integer between 0 and 100000")
+        if limit == 0:
+            return []
         with self._connection() as conn:
             rows = conn.execute(
                 f"""
@@ -299,6 +307,10 @@ class PointBus:
         return {"total": int(total), "pending": int(pending), "processed": int(total) - int(pending)}
 
     def recent(self, limit: int = 20) -> list[dict[str, Any]]:
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 0 <= limit <= 100_000:
+            raise ValueError("limit must be an integer between 0 and 100000")
+        if limit == 0:
+            return []
         with self._connection() as conn:
             rows = conn.execute(
                 f"""

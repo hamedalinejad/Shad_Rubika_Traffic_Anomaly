@@ -125,7 +125,7 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
         raise ConfigurationError("version must be a string or number")
 
     if "batch_size" in bus:
-        require_integer(bus, "batch_size", "bus.batch_size", minimum=1)
+        require_integer(bus, "batch_size", "bus.batch_size", minimum=1, maximum=10000)
     require_text(baseline, "root", "baseline.root")
     for key in ("path", "csv_fallback", "runtime_status_path"):
         if key in baseline and baseline[key] is not None:
@@ -147,7 +147,7 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
         raise ConfigurationError("time.weekday_start must be saturday")
 
     require_positive_number(worker, "poll_seconds", "worker.poll_seconds")
-    require_integer(worker, "batch_size", "worker.batch_size", minimum=1)
+    require_integer(worker, "batch_size", "worker.batch_size", minimum=1, maximum=10000)
     if "max_processing_attempts" in worker:
         require_integer(
             worker, "max_processing_attempts", "worker.max_processing_attempts",

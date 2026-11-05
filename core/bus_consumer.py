@@ -8,6 +8,22 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
+
+
+def _strict_integer(value: Any, field: str, *, minimum: int = 0, maximum: int = 100_000) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"{field} must be an integer")
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise ValueError(f"{field} must be an integer") from exc
+    if not number.is_finite() or number != number.to_integral_value():
+        raise ValueError(f"{field} must be a finite integer")
+    parsed = int(number)
+    if parsed < minimum or parsed > maximum:
+        raise ValueError(f"{field} must be between {minimum} and {maximum}")
+    return parsed
+
 _SAFE_TABLE = re.compile(r"^[A-Za-z0-9_]+$")
 
 
@@ -86,7 +102,7 @@ class BusConsumer:
         """Fetch unprocessed rows from one or many series tables."""
         if not self.db_path.is_file():
             return []
-        limit = max(0, int(limit))
+        limit = _strict_integer(limit, "limit")
         if limit == 0:
             return []
         use_tables = list(dict.fromkeys(self._safe_table(t) for t in (tables or [self.table])))
@@ -123,7 +139,7 @@ class BusConsumer:
                     ORDER BY id ASC
                     LIMIT ?
                     """,
-                    (int(quota),),
+                    (_strict_integer(quota, "quota"),),
                 ).fetchall()
                 for r in rows:
                     item = _normalize_point_row(dict(r))
@@ -175,7 +191,7 @@ class BusConsumer:
         series_id: str | None = None,
     ) -> list[dict[str, Any]]:
         """Return newest points (processed or not) for replay/health. Does not mark."""
-        limit = max(0, int(limit))
+        limit = _strict_integer(limit, "limit")
         if limit == 0 or not self.db_path.is_file():
             return []
         use_tables = list(dict.fromkeys(self._safe_table(t) for t in (tables or [self.table])))
@@ -201,7 +217,7 @@ class BusConsumer:
                         ORDER BY COALESCE(source_timestamp_ms, timestamp_ms) DESC, id DESC
                         LIMIT ?
                         """,
-                        (series_id, int(per)),
+                        (series_id, _strict_integer(per, "per_table_limit")),
                     ).fetchall()
                 else:
                     rows = conn.execute(
@@ -211,7 +227,7 @@ class BusConsumer:
                         ORDER BY timestamp_ms DESC, id DESC
                         LIMIT ?
                         """,
-                        (int(per),),
+                        (_strict_integer(per, "per_table_limit"),),
                     ).fetchall()
                 for r in rows:
                     item = _normalize_point_row(dict(r))
@@ -230,7 +246,7 @@ class BusConsumer:
                 return
             conn.executemany(
                 f"UPDATE {table} SET processed = 1 WHERE id = ?",
-                [(int(i),) for i in ids],
+                [(_strict_integer(i, "bus_id", minimum=1),) for i in ids],
             )
             conn.commit()
 
@@ -240,7 +256,7 @@ class BusConsumer:
             return
         by_table: dict[str, list[int]] = {}
         for table, pid in items:
-            by_table.setdefault(self._safe_table(table), []).append(int(pid))
+            by_table.setdefault(self._safe_table(table), []).append(_strict_integer(pid, "bus_id", minimum=1))
         with self._connect() as conn:
             for table, ids in by_table.items():
                 if not self._table_exists(conn, table):

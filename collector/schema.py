@@ -69,9 +69,9 @@ class TrafficPoint:
     schema_version: int = SCHEMA_VERSION
 
     def __post_init__(self) -> None:
+        self.series_id = str(self.series_id or "").strip()
         if not self.series_id:
             raise ValueError("series_id is required")
-        self.series_id = str(self.series_id)
         if isinstance(self.source_timestamp_ms, bool):
             raise ValueError("source_timestamp_ms must be an integer")
         try:
@@ -83,6 +83,8 @@ class TrafficPoint:
         self.source_timestamp_ms = int(timestamp)
         if self.source_timestamp_ms <= 0:
             raise ValueError("source_timestamp_ms must be positive")
+        if self.source_timestamp_ms > 9_223_372_036_854_775_807:
+            raise ValueError("source_timestamp_ms exceeds the SQLite signed 64-bit range")
         self.value_raw = _coerce_number(self.value_raw, field="value_raw")
         if not self.collected_at_utc:
             self.collected_at_utc = _utc_now()

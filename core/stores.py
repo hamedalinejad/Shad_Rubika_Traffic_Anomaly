@@ -147,10 +147,15 @@ class DetectionStore:
             return True
 
     def recent(self, limit: int = 20) -> list[dict[str, Any]]:
+        safe_limit = _strict_sqlite_integer(limit, "limit", minimum=0)
+        if safe_limit > 100_000:
+            raise ValueError("limit must not exceed 100000")
+        if safe_limit == 0:
+            return []
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM detections ORDER BY id DESC LIMIT ?",
-                (int(limit),),
+                (safe_limit,),
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -392,10 +397,12 @@ class AlertStore:
         max_attempts: int = 5,
     ) -> dict[str, Any]:
         """Durably count failures and quarantine a repeatedly failing bus row."""
-        max_attempts = max(1, min(int(max_attempts), 100))
+        max_attempts = min(
+            100, _strict_sqlite_integer(max_attempts, "max_attempts", minimum=1)
+        )
         safe_error = str(error or "unknown processing error")[:4000]
         table_name = str(bus_table)
-        point_id = int(bus_id)
+        point_id = _strict_sqlite_integer(bus_id, "bus_id", minimum=1)
         with self._connect() as conn:
             # Serialize read/increment/write so concurrent workers cannot lose attempts.
             conn.execute("BEGIN IMMEDIATE")
@@ -436,7 +443,7 @@ class AlertStore:
         """Mark retried rows recovered after the source point processes successfully."""
         if not items:
             return 0
-        rows = [(str(table), int(bus_id)) for table, bus_id in items]
+        rows = [(str(table), _strict_sqlite_integer(bus_id, "bus_id", minimum=1)) for table, bus_id in items]
         changed = 0
         with self._connect() as conn:
             for table, bus_id in rows:
@@ -460,7 +467,7 @@ class AlertStore:
         status: str | None = None,
     ) -> list[dict[str, Any]]:
         """List retry, recovered and quarantined bus points for operator diagnosis."""
-        limit = max(1, min(int(limit), 10000))
+        limit = min(10000, _strict_sqlite_integer(limit, "limit", minimum=1))
         with self._connect() as conn:
             if status:
                 rows = conn.execute(
