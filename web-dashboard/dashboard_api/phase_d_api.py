@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import time
 from decimal import Decimal, InvalidOperation
@@ -149,26 +150,42 @@ def api_points(series_id: str, limit: int = 200) -> dict[str, Any]:
             source_ts = d.get("source_timestamp_ms")
             if source_ts is None:
                 source_ts = d.get("timestamp_ms")
+            raw_ts_int = _positive_epoch_ms(source_ts)
+            if raw_ts_int is None:
+                continue
             raw_value = d.get("value_raw")
             if raw_value is None:
                 raw_value = d.get("value")
+            if isinstance(raw_value, bool):
+                continue
+            try:
+                value_number = float(raw_value)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not math.isfinite(value_number):
+                continue
             baseline_slot_ts = None
             baseline_slot_offset_ms = None
-            raw_ts_int = _positive_epoch_ms(source_ts)
-            if raw_ts_int is not None:
-                slot_offset = (raw_ts_int - 60000) % 120000
-                signed_offset = slot_offset if slot_offset <= 60000 else slot_offset - 120000
-                baseline_slot_ts = raw_ts_int - signed_offset
-                baseline_slot_offset_ms = abs(signed_offset)
+            slot_offset = (raw_ts_int - 60000) % 120000
+            signed_offset = slot_offset if slot_offset <= 60000 else slot_offset - 120000
+            baseline_slot_ts = raw_ts_int - signed_offset
+            baseline_slot_offset_ms = abs(signed_offset)
+            raw_lag = d.get("source_lag_seconds")
+            try:
+                lag_number = float(raw_lag) if raw_lag is not None else None
+            except (TypeError, ValueError, OverflowError):
+                lag_number = None
+            if lag_number is not None and not math.isfinite(lag_number):
+                lag_number = None
             items.append({
                 "series_id": sid,
-                "source_timestamp_ms": source_ts,
+                "source_timestamp_ms": raw_ts_int,
                 "baseline_slot_timestamp_ms": baseline_slot_ts,
                 "baseline_slot_offset_ms": baseline_slot_offset_ms,
-                "value": raw_value,
+                "value": value_number,
                 "grid_status": d.get("grid_status") or "unknown",
                 "collected_at_utc": d.get("collected_at_utc"),
-                "source_lag_seconds": d.get("source_lag_seconds"),
+                "source_lag_seconds": lag_number,
                 "id": d.get("id"),
             })
         items.reverse()  # chronological
