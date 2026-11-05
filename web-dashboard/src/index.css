@@ -8,19 +8,18 @@
 
 :root {
   color-scheme: light;
-  --ink: #0a1222;
-  --muted: #5a6b84;
-  --line: #dbe3f0;
-  --bg: #e8eef8;
+  --ink: #0f172a;
+  --muted: #64748b;
+  --line: #e2e8f0;
+  --bg: #f4f7fb;
   --surface: #ffffff;
   --accent: #2563eb;
-  --accent-2: #7c3aed;
+  --accent-2: #0891b2;
   --good: #059669;
   --warn: #d97706;
   --bad: #dc2626;
-  --glow-blue: rgba(37, 99, 235, 0.22);
-  --glow-violet: rgba(124, 58, 237, 0.18);
-  --glow-cyan: rgba(6, 182, 212, 0.14);
+  --glow-blue: rgba(37, 99, 235, 0.08);
+  --glow-cyan: rgba(8, 145, 178, 0.06);
   --font: Inter, "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
   font-family: var(--font);
   font-synthesis: none;
@@ -39,39 +38,39 @@ body {
   overflow-x: hidden;
 }
 
-/* Living ambient layer */
+/* Soft ambient glow — light mode */
 body::before,
 body::after {
   content: "";
   position: fixed;
   inset: auto;
-  width: 55vw;
-  height: 55vw;
-  max-width: 720px;
-  max-height: 720px;
+  width: 50vw;
+  height: 50vw;
+  max-width: 640px;
+  max-height: 640px;
   border-radius: 50%;
   pointer-events: none;
   z-index: 0;
-  filter: blur(40px);
-  opacity: 0.55;
-  animation: ambient-drift 22s ease-in-out infinite alternate;
+  filter: blur(48px);
+  opacity: 0.7;
+  animation: ambient-drift 24s ease-in-out infinite alternate;
 }
 body::before {
-  top: -18vw;
-  left: -12vw;
-  background: radial-gradient(circle, var(--glow-blue), transparent 68%);
+  top: -16vw;
+  left: -10vw;
+  background: radial-gradient(circle, var(--glow-blue), transparent 70%);
 }
 body::after {
-  right: -14vw;
-  bottom: -20vw;
-  background: radial-gradient(circle, var(--glow-violet), transparent 68%);
-  animation-delay: -8s;
-  animation-duration: 28s;
+  right: -12vw;
+  bottom: -18vw;
+  background: radial-gradient(circle, var(--glow-cyan), transparent 70%);
+  animation-delay: -9s;
+  animation-duration: 30s;
 }
 @keyframes ambient-drift {
   0% { transform: translate(0, 0) scale(1); }
-  50% { transform: translate(3%, 4%) scale(1.06); }
-  100% { transform: translate(-2%, 2%) scale(0.98); }
+  50% { transform: translate(2%, 3%) scale(1.04); }
+  100% { transform: translate(-1%, 1%) scale(0.98); }
 }
 
 #root { position: relative; z-index: 1; }
