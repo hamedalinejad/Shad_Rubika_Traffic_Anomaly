@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -141,6 +142,66 @@ def validate_collector_registry(cfg: dict, *, path_hint: str | Path | None = Non
     )
     if not 0 <= global_delay < 60:
         raise RegistryError(f"{hint}: schedule.collect_delay_seconds must be between 0 and 59")
+    for key in (
+        "expected_lag_seconds",
+        "retry_lag_tolerance_seconds",
+        "stale_slack_seconds",
+        "stale_error_slack_seconds",
+    ):
+        raw = top_schedule.get(key)
+        if raw is not None and _as_strict_int(raw, path=f"{hint}: schedule.{key}") < 0:
+            raise RegistryError(f"{hint}: schedule.{key} must be non-negative")
+
+    poll_cfg = cfg.get("poll") or {}
+    parallel_cfg = cfg.get("parallel") or {}
+    intake_cfg = cfg.get("intake") or {}
+    if not isinstance(poll_cfg, dict) or not isinstance(parallel_cfg, dict) or not isinstance(intake_cfg, dict):
+        raise RegistryError(f"{hint}: poll, parallel, and intake sections must be objects")
+
+    poll_interval = _as_strict_int(
+        poll_cfg.get("interval_seconds", grid_slot_seconds),
+        path=f"{hint}: poll.interval_seconds",
+    )
+    if poll_interval != grid_slot_seconds:
+        raise RegistryError(
+            f"{hint}: poll.interval_seconds must equal the fixed {grid_slot_seconds}-second live grid"
+        )
+
+    def finite_number(section: dict[str, Any], key: str, default: float, *, minimum: float, maximum: float | None = None) -> float:
+        raw = section.get(key, default)
+        if isinstance(raw, bool):
+            raise RegistryError(f"{hint}: {key} must be a finite number")
+        try:
+            number = float(raw)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise RegistryError(f"{hint}: {key} must be a finite number") from exc
+        if not math.isfinite(number) or number < minimum or (maximum is not None and number > maximum):
+            bound = f">= {minimum}" if maximum is None else f"between {minimum} and {maximum}"
+            raise RegistryError(f"{hint}: {key} must be finite and {bound}")
+        return number
+
+    for key, default, maximum in (
+        ("retry_count", 2, 8),
+        ("freshness_retry_count", 4, 12),
+    ):
+        value = _as_strict_int(poll_cfg.get(key, default), path=f"{hint}: poll.{key}")
+        if not 1 <= value <= maximum:
+            raise RegistryError(f"{hint}: poll.{key} must be between 1 and {maximum}")
+    finite_number(poll_cfg, "retry_delay_seconds", 8, minimum=0.1)
+    finite_number(poll_cfg, "freshness_retry_delay_seconds", 15, minimum=2.0)
+
+    for key, default in (("max_workers", 8), ("max_per_endpoint", 2)):
+        value = _as_strict_int(parallel_cfg.get(key, default), path=f"{hint}: parallel.{key}")
+        if value < 1:
+            raise RegistryError(f"{hint}: parallel.{key} must be >= 1")
+    finite_number(parallel_cfg, "queue_timeout_seconds", 50, minimum=0.1)
+    finite_number(parallel_cfg, "retry_backoff_max_seconds", 30, minimum=0.1)
+    finite_number(parallel_cfg, "retry_jitter_seconds", 1, minimum=0)
+
+    finite_number(
+        intake_cfg, "cycle_budget_seconds", 110,
+        minimum=30, maximum=float(grid_slot_seconds - 2),
+    )
 
     series = cfg.get("series")
     if not isinstance(series, list) or not series:
@@ -234,6 +295,14 @@ def validate_collector_registry(cfg: dict, *, path_hint: str | Path | None = Non
             ("schedule.phase_minute_mod", schedule_override.get("phase_minute_mod")),
             ("collect_delay_seconds", item.get("collect_delay_seconds")),
             ("schedule.collect_delay_seconds", schedule_override.get("collect_delay_seconds")),
+            ("expected_lag_seconds", item.get("expected_lag_seconds")),
+            ("schedule.expected_lag_seconds", schedule_override.get("expected_lag_seconds")),
+            ("retry_lag_tolerance_seconds", item.get("retry_lag_tolerance_seconds")),
+            ("schedule.retry_lag_tolerance_seconds", schedule_override.get("retry_lag_tolerance_seconds")),
+            ("stale_slack_seconds", item.get("stale_slack_seconds")),
+            ("schedule.stale_slack_seconds", schedule_override.get("stale_slack_seconds")),
+            ("stale_error_slack_seconds", item.get("stale_error_slack_seconds")),
+            ("schedule.stale_error_slack_seconds", schedule_override.get("stale_error_slack_seconds")),
         ):
             if raw_value is None:
                 continue
@@ -248,6 +317,15 @@ def validate_collector_registry(cfg: dict, *, path_hint: str | Path | None = Non
             if "collect_delay_seconds" in key and not 0 <= parsed < 60:
                 raise RegistryError(
                     f"{hint}: series[{index}] ({sid}).{key} must be between 0 and 59"
+                )
+            if any(token in key for token in (
+                "expected_lag_seconds",
+                "retry_lag_tolerance_seconds",
+                "stale_slack_seconds",
+                "stale_error_slack_seconds",
+            )) and parsed < 0:
+                raise RegistryError(
+                    f"{hint}: series[{index}] ({sid}).{key} must be non-negative"
                 )
 
         source_interval_raw = schedule_override.get(

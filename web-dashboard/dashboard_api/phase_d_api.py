@@ -36,10 +36,12 @@ def _collector_series() -> list[dict[str, Any]]:
             else panel_title
         )
         schedule = item.get("schedule") if isinstance(item.get("schedule"), dict) else {}
+        poll_cfg = cfg.get("poll") if isinstance(cfg.get("poll"), dict) else {}
         source_interval = (
             schedule.get("source_interval_seconds")
             or item.get("source_interval_seconds")
             or item.get("interval_seconds")
+            or poll_cfg.get("interval_seconds")
             or 120
         )
         expected_lag = schedule.get("expected_lag_seconds")

@@ -52,10 +52,11 @@ def _source_intervals_by_series(collector_cfg: dict[str, Any]) -> dict[str, int]
         if not series_id:
             continue
         schedule = item.get("schedule") or {}
-        raw = schedule.get(
-            "source_interval_seconds",
-            item.get("source_interval_seconds", default_interval),
-        )
+        raw = schedule.get("source_interval_seconds")
+        if raw is None:
+            raw = item.get("source_interval_seconds", default_interval)
+        if raw is None:
+            raw = default_interval
         try:
             interval = int(raw)
         except (TypeError, ValueError, OverflowError):
