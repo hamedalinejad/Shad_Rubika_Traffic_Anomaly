@@ -762,9 +762,17 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
     except (TypeError, ValueError):
         base_delay = 8.0
     try:
-        max_workers = max(1, min(32, int(parallel_cfg.get("max_workers") or 8)))
+        configured_workers = max(1, int(parallel_cfg.get("max_workers") or 8))
     except (TypeError, ValueError):
-        max_workers = 8
+        configured_workers = 8
+    enabled_series_count = sum(
+        1 for item in (cfg.get("series") or [])
+        if isinstance(item, dict) and item.get("enabled")
+    )
+    # collect_job owns its retry timer, so a sleeping series occupies a worker.
+    # Give each enabled series a worker slot; endpoint semaphores below remain
+    # the strict limit on simultaneous Grafana HTTP requests.
+    max_workers = max(1, min(128, max(configured_workers, enabled_series_count)))
     try:
         max_per_endpoint = max(1, min(max_workers, int(parallel_cfg.get("max_per_endpoint") or 4)))
     except (TypeError, ValueError):
@@ -775,6 +783,8 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
         jitter_seconds = max(0.0, float(parallel_cfg.get("retry_jitter_seconds") or 1.0))
     except (TypeError, ValueError):
         queue_timeout, max_backoff, jitter_seconds = 60.0, max(base_delay, 30.0), 1.0
+    # Waiting for a Grafana slot is allowed only within this cycle's deadline.
+    queue_timeout = max(queue_timeout, cycle_budget)
     phase_raw = (cfg.get("time_grid") or {}).get("phase_sec")
     phase_sec = int(60 if phase_raw is None else phase_raw)
     series_list = _enabled_series(cfg)
