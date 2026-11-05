@@ -749,7 +749,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
     configured_cycle_budget = _cycle_budget_seconds(cfg)
     schedule_for_cycle = SeriesSchedule.from_cfg(cfg)
     until_next_cycle = seconds_until_next_collect(schedule_for_cycle)
-    cycle_budget = min(configured_cycle_budget, max(5.0, until_next_cycle - 2.0))
+    cycle_budget = min(configured_cycle_budget, max(1.0, until_next_cycle - 2.0))
     freshness_attempt_limit = (
         _freshness_attempt_limit(cycle_budget, freshness_delay, freshness_retries)
         if with_retry else 1
