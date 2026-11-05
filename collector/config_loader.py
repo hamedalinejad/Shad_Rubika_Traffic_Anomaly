@@ -314,10 +314,15 @@ def validate_collector_registry(cfg: dict, *, path_hint: str | Path | None = Non
                 raise RegistryError(
                     f"{hint}: series[{index}] ({sid}).{key} must be 0 (even-minute polling)"
                 )
-            if "collect_delay_seconds" in key and not 0 <= parsed < 60:
-                raise RegistryError(
-                    f"{hint}: series[{index}] ({sid}).{key} must be between 0 and 59"
-                )
+            if "collect_delay_seconds" in key:
+                if not 0 <= parsed < 60:
+                    raise RegistryError(
+                        f"{hint}: series[{index}] ({sid}).{key} must be between 0 and 59"
+                    )
+                if parsed != global_delay:
+                    raise RegistryError(
+                        f"{hint}: series[{index}] ({sid}).{key} must match the global poll delay ({global_delay})"
+                    )
             if any(token in key for token in (
                 "expected_lag_seconds",
                 "retry_lag_tolerance_seconds",
