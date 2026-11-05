@@ -326,9 +326,8 @@ class BaselineBuilder:
             min_ts = min_ts_full
             window_label = "all"
         else:
-            max_dt = datetime.fromtimestamp(max_ts / 1000.0, tz=timezone.utc)
-            min_dt = max_dt - timedelta(days=int(self.window_days))
-            min_ts = int(min_dt.timestamp() * 1000)
+            # Integer-millisecond arithmetic avoids float datetime round-trip drift.
+            min_ts = int(max_ts) - int(self.window_days) * 86400000
             windowed = df.loc[df["timestamp_ms"] >= min_ts].copy().reset_index(drop=True)
             window_label = int(self.window_days)
             if windowed.empty:
