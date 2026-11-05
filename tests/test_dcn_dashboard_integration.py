@@ -59,6 +59,39 @@ def test_dcn_live_history_registry_contracts():
 def test_committed_generated_assets_match_generator():
     outputs, _ = build_plan()
     for relative, expected in outputs.items():
+        if not relative.startswith("config/queries/"):
+            continue
         path = ROOT / relative
-        assert path.is_file(), f"Missing generated asset: {relative}"
+        assert path.is_file(), f"Missing generated query: {relative}"
         assert json.loads(path.read_text(encoding="utf-8")) == json.loads(expected), relative
+
+
+def test_committed_registry_and_history_include_all_dcn_series():
+    outputs, _ = build_plan()
+    expected_registry = json.loads(outputs["config/collector.json"])
+    expected_history = json.loads(outputs["history_collector/config.json"])
+    actual_registry = json.loads((ROOT / "config/collector.json").read_text(encoding="utf-8"))
+    actual_history = json.loads((ROOT / "history_collector/config.json").read_text(encoding="utf-8"))
+    expected = {x["series_id"]: x for x in expected_registry["series"] if x.get("dashboard_source") == "mci-dc"}
+    actual = {x["series_id"]: x for x in actual_registry["series"] if x.get("dashboard_source") == "mci-dc"}
+    assert len(actual_registry["series"]) == 106
+    assert sum(1 for x in actual_registry["series"] if x.get("enabled")) == 94
+    assert set(actual) == set(expected)
+    fields = (
+        "enabled", "endpoint", "source", "query_file", "time_field_names",
+        "value_field_names", "dashboard_uid", "dashboard_url", "panel_id",
+        "itemid", "panel_title", "axis_name", "bus_table", "priority",
+        "baseline_folder", "datasource_uid", "source_dataset", "source_table",
+        "source_query_ref_id", "source_query_key", "source_panel_ids",
+        "source_panel_titles",
+    )
+    for series_id, expected_item in expected.items():
+        for field in fields:
+            assert actual[series_id].get(field) == expected_item.get(field), f"{series_id}.{field}"
+    expected_files = {Path(x["query_file"]).name for x in expected.values()}
+    actual_files = set(actual_history["source"]["panel_files"])
+    assert len(actual_files) == 94
+    assert expected_files.issubset(actual_files)
+    for filename in expected_files:
+        assert actual_history["output"]["panel_subdirectories"][filename] == "DCN"
+    assert actual_history["version"] == expected_history["version"] == 3

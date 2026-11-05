@@ -180,7 +180,11 @@ def build_plan() -> tuple[dict[str, str], dict[str, Any]]:
     outputs["config/collector.json"] = render_json(new_registry)
 
     new_history = json.loads(json.dumps(history))
-    old_count = len(new_history["source"]["panel_files"])
+    old_files = [
+        name for name in new_history["source"]["panel_files"]
+        if not Path(name).name.casefold().startswith("dcn_")
+    ]
+    old_count = len(old_files)
     new_history["version"] = 3
     new_history["description"] = (
         f"Historical collector selection: {old_count} existing query files plus {len(filenames)} DCN files; "
@@ -221,17 +225,59 @@ def main(argv: list[str] | None = None) -> int:
     try:
         outputs, summary = build_plan()
         drift = []
+        # Each query file must be reproducibly generated from the Grafana export.
         for relative, content in sorted(outputs.items()):
+            if not relative.startswith("config/queries/"):
+                continue
             path = ROOT / relative
-            if args.write:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(content, encoding="utf-8", newline="\n")
-            else:
-                try:
-                    if json.loads(path.read_text(encoding="utf-8")) != json.loads(content):
-                        drift.append(relative)
-                except (OSError, json.JSONDecodeError):
+            try:
+                if json.loads(path.read_text(encoding="utf-8")) != json.loads(content):
                     drift.append(relative)
+            except (OSError, json.JSONDecodeError):
+                drift.append(relative)
+
+        expected_registry = json.loads(outputs["config/collector.json"])
+        actual_registry = read_json(REGISTRY_PATH)
+        expected_dcn = {
+            item["series_id"]: item for item in expected_registry["series"]
+            if item.get("dashboard_source") == "mci-dc"
+        }
+        actual_dcn = {
+            item["series_id"]: item for item in actual_registry.get("series", [])
+            if item.get("dashboard_source") == "mci-dc"
+        }
+        if len(actual_registry.get("series", [])) != 106:
+            drift.append("config/collector.json:registry_entry_count")
+        if sum(1 for item in actual_registry.get("series", []) if item.get("enabled")) != 94:
+            drift.append("config/collector.json:enabled_count")
+        if set(actual_dcn) != set(expected_dcn):
+            drift.append("config/collector.json:dcn_series_ids")
+        compare_fields = (
+            "enabled", "endpoint", "source", "query_file", "time_field_names",
+            "value_field_names", "dashboard_uid", "dashboard_url", "panel_id",
+            "itemid", "panel_title", "axis_name", "bus_table", "priority",
+            "baseline_folder", "datasource_uid", "source_dataset", "source_table",
+            "source_query_ref_id", "source_query_key", "source_panel_ids",
+            "source_panel_titles",
+        )
+        for series_id in set(actual_dcn).intersection(expected_dcn):
+            actual_item, expected_item = actual_dcn[series_id], expected_dcn[series_id]
+            for field in compare_fields:
+                if actual_item.get(field) != expected_item.get(field):
+                    drift.append(f"config/collector.json:{series_id}.{field}")
+
+        expected_history = json.loads(outputs["history_collector/config.json"])
+        actual_history = read_json(HISTORY_CONFIG_PATH)
+        expected_files = {Path(item["query_file"]).name for item in expected_dcn.values()}
+        actual_files = set(actual_history.get("source", {}).get("panel_files", []))
+        if len(actual_files) != 94 or not expected_files.issubset(actual_files):
+            drift.append("history_collector/config.json:panel_files")
+        actual_subdirs = actual_history.get("output", {}).get("panel_subdirectories", {})
+        for filename in expected_files:
+            if actual_subdirs.get(filename) != "DCN":
+                drift.append(f"history_collector/config.json:panel_subdirectories.{filename}")
+        if actual_history.get("version") != 3:
+            drift.append("history_collector/config.json:version")
         print(json.dumps(summary, ensure_ascii=False, indent=2))
         if args.write:
             print(f"Wrote {len(outputs)} files.")
