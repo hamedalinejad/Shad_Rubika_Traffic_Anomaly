@@ -187,10 +187,24 @@ def _panel_label(panel: PanelQueryFile, catalog: dict[str, dict[str, Any]], inde
 
 
 def _epochs_from_bounds(start: datetime, end: datetime, end_inclusive: bool) -> tuple[int, int, int, int]:
-    """Convert aware datetimes to inclusive epoch-second and epoch-ms bounds."""
-    start_seconds = math.ceil(start.timestamp())
-    end_timestamp = end.timestamp()
-    end_seconds = math.floor(end_timestamp) if end_inclusive else math.ceil(end_timestamp) - 1
+    """Convert aware datetimes to inclusive epoch-second/ms bounds without floats."""
+    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+    def exact_epoch_microseconds(value: datetime) -> int:
+        delta = value.astimezone(timezone.utc) - epoch
+        return (
+            (delta.days * 86400 + delta.seconds) * 1_000_000
+            + delta.microseconds
+        )
+
+    start_us = exact_epoch_microseconds(start)
+    end_us = exact_epoch_microseconds(end)
+    start_seconds = -(-start_us // 1_000_000)
+    end_seconds = (
+        end_us // 1_000_000
+        if end_inclusive
+        else -(-end_us // 1_000_000) - 1
+    )
     if end_seconds < start_seconds:
         raise ConfigurationError("The effective end timestamp is before the start timestamp")
     return start_seconds, end_seconds, start_seconds * 1000, end_seconds * 1000
