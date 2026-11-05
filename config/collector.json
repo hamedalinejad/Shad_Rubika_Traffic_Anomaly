@@ -4200,7 +4200,7 @@
     "queue_timeout_seconds": 50,
     "retry_backoff_max_seconds": 30,
     "retry_jitter_seconds": 1,
-    "note": "Conservative bounded pool retained from validated v3.6 settings. Do not increase concurrency without Grafana load/latency evidence."
+    "note": "Worker threads scale with enabled series to prevent retry waits from starving other panels; max_per_endpoint still caps concurrent Grafana requests."
   },
   "resilience": {
     "failure_threshold": 3,
