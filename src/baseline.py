@@ -75,10 +75,20 @@ def _group_stats(
     if n == 0:
         return {}
     v = np.sort(values, kind="mergesort")
-    med_f = float(np.median(v))
-    mad_f = float(np.median(np.abs(v - med_f)))
-    p10_f = float(np.percentile(v, 10, method="linear"))
-    p90_f = float(np.percentile(v, 90, method="linear"))
+    # Divide before adding so the even-count median cannot overflow when both
+    # central observations are large but individually finite.
+    med_f = (
+        float(v[n // 2])
+        if n % 2
+        else float(v[n // 2 - 1] / 2.0 + v[n // 2] / 2.0)
+    )
+    with np.errstate(over="ignore", invalid="ignore"):
+        deviations = np.abs(v - med_f)
+        mad_f = float(np.median(deviations))
+        p10_f = float(np.percentile(v, 10, method="linear"))
+        p90_f = float(np.percentile(v, 90, method="linear"))
+    if not all(np.isfinite(x) for x in (med_f, mad_f, p10_f, p90_f)):
+        return {}
 
     def _store(x: float):
         return int(round(x)) if round_to_integer else float(x)

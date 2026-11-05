@@ -583,7 +583,18 @@ class HistoricalDataPreparer:
         df = pd.read_parquet(path)
         df["timestamp_ms"] = pd.to_numeric(df["timestamp_ms"], errors="coerce")
         df["value"] = pd.to_numeric(df["value"], errors="coerce")
-        df = df.dropna(subset=["timestamp_ms", "value"])
+        numeric = df[["timestamp_ms", "value"]].to_numpy(dtype=np.float64, copy=False)
+        finite_mask = np.isfinite(numeric).all(axis=1)
+        timestamp_reasons = df["timestamp_ms"].map(grid_timestamp_error)
+        valid_timestamp_mask = (
+            timestamp_reasons.isna()
+            | timestamp_reasons.isin(OFF_GRID_TIMESTAMP_REASONS)
+        ).to_numpy(dtype=bool)
+        timestamp_values = df["timestamp_ms"].to_numpy(dtype=np.float64, copy=False)
+        integral_mask = timestamp_values == np.floor(timestamp_values)
+        df = df.loc[finite_mask & valid_timestamp_mask & integral_mask].copy()
+        if df.empty:
+            raise RuntimeError("No finite historical rows with valid source timestamps remain.")
         df = df.sort_values("timestamp_ms").reset_index(drop=True)
         self.df = df
         return df

@@ -83,7 +83,7 @@ def _raw_value(value: Any) -> str | None:
             return format(number, "f")
         except InvalidOperation:
             return None
-    return str(value)
+    return None
 
 
 def _get_frames(payload: dict[str, Any]) -> list[dict[str, Any]]:

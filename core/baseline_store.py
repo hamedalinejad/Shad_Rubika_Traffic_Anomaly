@@ -539,7 +539,7 @@ class BaselineStore:
             ordered = sorted(values)
             n = len(ordered)
             middle = n // 2
-            median = ordered[middle] if n % 2 else (ordered[middle - 1] + ordered[middle]) / 2
+            median = ordered[middle] if n % 2 else (ordered[middle - 1] / 2.0 + ordered[middle] / 2.0)
             return {
                 "min": ordered[0], "median": median,
                 "mean": sum(ordered) / n, "max": ordered[-1],
