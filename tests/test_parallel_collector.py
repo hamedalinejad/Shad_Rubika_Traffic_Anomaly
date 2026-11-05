@@ -19,8 +19,8 @@ def test_point_bus_parallel_duplicate_writes_insert_exactly_once(tmp_path):
     bus = PointBus(tmp_path / "points.sqlite", table="points")
     point = TrafficPoint(
         series_id="PARALLEL_TEST",
-        timestamp_ms=1_783_197_070_000,
-        value=1_127_457_335_784,
+        source_timestamp_ms=1_783_197_070_000,
+        value_raw=1_127_457_335_784,
     )
 
     with ThreadPoolExecutor(max_workers=16) as executor:
@@ -35,8 +35,8 @@ def test_point_bus_does_not_hide_non_duplicate_integrity_errors(tmp_path):
     bus = PointBus(tmp_path / "points.sqlite", table="points")
     existing = TrafficPoint(
         series_id="INVALID",
-        timestamp_ms=1_783_197_070_000,
-        value=100,
+        source_timestamp_ms=1_783_197_070_000,
+        value_raw=100,
     )
     assert bus.publish(existing) is True
 
