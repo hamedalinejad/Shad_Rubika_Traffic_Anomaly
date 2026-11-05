@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -11,12 +12,18 @@ _SAFE_TABLE = re.compile(r"^[A-Za-z0-9_]+$")
 
 
 
-def _timestamp_sort_value(row: dict[str, Any]) -> int:
-    """Sort malformed timestamps safely; validation happens in Core, not here."""
+def _timestamp_sort_value(row: dict[str, Any]) -> Decimal:
+    """Sort exact stored timestamps without truncating malformed fractions."""
+    raw = row.get("source_timestamp_ms")
+    if raw is None:
+        raw = row.get("timestamp_ms")
     try:
-        return int(row.get("source_timestamp_ms", row.get("timestamp_ms")) or 0)
-    except (TypeError, ValueError, OverflowError):
-        return 0
+        value = Decimal(str(raw))
+    except (InvalidOperation, TypeError, ValueError):
+        return Decimal("-1")
+    if not value.is_finite():
+        return Decimal("-1")
+    return value
 
 
 def _normalize_point_row(row: dict[str, Any]) -> dict[str, Any]:
