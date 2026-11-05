@@ -74,7 +74,7 @@
 - Baseline برای هر سری مستقل است؛ median یک سری یا panel نباید برای سری دیگر استفاده شود.
 - فقط نسخه فعال و manifest/artifact معتبر قابل مصرف Core است.
 - slot فاقد حداقل نمونه READY نباید به‌عنوان مرجع معتبر استفاده شود.
-- حداقل نمونه از `config/baseline.json` می‌آید؛ مقدار پیش‌فرض فعلی ۷ است.
+- حداقل نمونه از `config/baseline.json` می‌آید؛ مقدار اجرایی فعلی ۳ است؛ README و config/baseline.json مرجع یکسان این مقدار هستند..
 - نبود Baseline یا slot غیر READY فقط Rule خانواده BASELINE را SKIPPED می‌کند؛ Ruleهای LIVE باید اجرا شوند.
 - CSV یا فایل legacy نباید بدون قرارداد صریح وارد مسیر تصمیم Core شود.
 - فعال‌سازی و rollback نسخه باید atomic و قابل ممیزی باشد.
@@ -113,6 +113,7 @@ Evaluation منبع حقیقت تصمیم Rule است. کلید idempotency:
 - نتیجه همه Ruleهای همان نقطه باید در یک transaction ذخیره شود.
 - Duplicate واقعی باید idempotent باشد؛ constraint failure دیگری نباید به اشتباه duplicate گزارش شود.
 - ACK کردن Bus فقط پس از ذخیره پایدار Evaluation و state ضروری مجاز است.
+- نقطه‌ای که به علت freshness خارج از بازه LIVE رد می‌شود، باید پیش از ACK با علت و جزئیات lag در ledger پایدار Core به‌صورت terminal quarantine ثبت شود؛ شکست ثبت این disposition به معنی عدم ACK و retry است.
 - خطای persistence باید باعث retry شود؛ پس از سقف تلاش، quarantine با سابقه خطا لازم است.
 - timestamp نامعتبر یا مقدار نامعتبر نباید Rule را اجرا کند. نقطه معتبر off-grid باید LIVE را با زمان خام و BASELINE را با nearest slot اجرا کند؛ فقط نبود Baseline یا slot غیر READY باعث SKIPPED شدن Rule Baseline می‌شود.
 - خطاها نباید بی‌صدا بلعیده شوند؛ لاگ باید شناسه سری، timestamp/point و علت کافی برای عیب‌یابی داشته باشد.
