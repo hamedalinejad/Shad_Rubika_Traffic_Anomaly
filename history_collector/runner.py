@@ -539,7 +539,8 @@ def build_parser() -> Any:
         "--panel", action="append", dest="panels",
         help="Only process this query filename or stem. May be specified more than once; overrides config selection.",
     )
-    parser.add_argument("--yes", action="store_true", help="Confirm every selected panel without prompts (explicit opt-in).")
+    parser.add_argument("--yes", action="store_true", help="Approve panels without prompting (legacy compatibility).")
+    parser.add_argument("--confirm-panels", action="store_true", help="Ask before each panel; default is to collect all valid selected panels.")
     parser.add_argument("--days", type=int, default=None, help="Collect the last N days ending at the run-start time (1–3650).")
     parser.add_argument("--output-dir", default=None, help="Explicit run output directory; default is raw history/YYYY-MM-DD/<run-id>.")
     parser.add_argument("--run-id", default=None, help="Stable run identifier supplied by the dashboard controller.")
@@ -696,7 +697,10 @@ def main(argv: list[str] | None = None) -> int:
         print("HISTORY COLLECTOR — panel confirmation")
         print(f"Range : {cfg.start.isoformat()}  →  {cfg.end.isoformat()}  ({cfg.timezone_name})")
         print(f"Panels configured: {total_panels}")
-        print("Each panel below requires explicit approval (y/N). Nothing downloads without your OK.")
+        if args.confirm_panels:
+            print("Per-panel confirmation is enabled. Nothing downloads without approval.")
+        else:
+            print("All valid selected panels will be collected automatically after this preflight.")
         print("=" * 78)
 
         panel_by_name = {item["panel_file"]: item for item in manifest["panels"]}
@@ -715,10 +719,13 @@ def main(argv: list[str] | None = None) -> int:
 
             print()
             print(_panel_label(panel, catalog, index, total_panels))
-            _print_sql_preview(body)
-            confirmed = True if args.yes else _is_confirmed(
-                "  Download this panel history? [y/N]: ", attempts
-            )
+            if args.confirm_panels:
+                _print_sql_preview(body)
+                confirmed = args.yes or _is_confirmed(
+                    "  Download this panel history? [y/N]: ", attempts
+                )
+            else:
+                confirmed = True
             if confirmed:
                 accepted.append(panel)
                 panel_by_name[panel.name]["status"] = "queued"

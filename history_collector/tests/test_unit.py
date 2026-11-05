@@ -18,7 +18,19 @@ from history_collector.query_loader import (
     discover_panel_files,
 )
 from history_collector.storage import write_csv
-from history_collector.runner import _panel_output_directory
+from history_collector.runner import _panel_output_directory, build_parser
+
+
+
+class RunnerCliTests(unittest.TestCase):
+    def test_default_cli_collects_all_valid_panels_after_duration_prompt(self) -> None:
+        args = build_parser().parse_args(["--days", "90"])
+        self.assertEqual(args.days, 90)
+        self.assertFalse(args.confirm_panels)
+
+    def test_per_panel_confirmation_is_an_explicit_opt_in(self) -> None:
+        args = build_parser().parse_args(["--days", "30", "--confirm-panels"])
+        self.assertTrue(args.confirm_panels)
 
 
 

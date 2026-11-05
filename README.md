@@ -62,13 +62,14 @@ python main.py
 
 ## History Collector (interactive)
 
-The standalone Python History Collector supports a duration-based run. With no `--days` argument, the CLI asks how many days to collect; the end timestamp is captured once at run start. The configured query registry is used, and each query is downloaded independently. Available data is saved even when the source does not contain the full requested window.
+The standalone Python History Collector supports a duration-based run. With no `--days` argument, the CLI asks how many days to collect; the end timestamp is captured once at run start. By default, all valid configured queries are then collected automatically. Use `--confirm-panels` to opt into per-panel approval. The configured query registry is used, and each query is downloaded independently. Available data is saved even when the source does not contain the full requested window.
 
 CLI examples:
 
 ```bat
 python history_collector\run.py
-python history_collector\run.py --days 90 --yes
+python history_collector\run.py --days 90
+python history_collector\run.py --confirm-panels
 ```
 
 The web dashboard includes **History collector** in the left navigation. It can start a run, poll live progress, request a graceful stop between panels, show per-query coverage and errors, and browse earlier collection reports.
