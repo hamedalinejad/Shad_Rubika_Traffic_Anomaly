@@ -155,8 +155,14 @@ def validate_collector_registry(cfg: dict, *, path_hint: str | Path | None = Non
     poll_cfg = cfg.get("poll") or {}
     parallel_cfg = cfg.get("parallel") or {}
     intake_cfg = cfg.get("intake") or {}
-    if not isinstance(poll_cfg, dict) or not isinstance(parallel_cfg, dict) or not isinstance(intake_cfg, dict):
-        raise RegistryError(f"{hint}: poll, parallel, and intake sections must be objects")
+    resilience_cfg = cfg.get("resilience") or {}
+    runtime_cfg = cfg.get("runtime") or {}
+    if not all(isinstance(section, dict) for section in (
+        poll_cfg, parallel_cfg, intake_cfg, resilience_cfg, runtime_cfg
+    )):
+        raise RegistryError(
+            f"{hint}: poll, parallel, intake, resilience, and runtime sections must be objects"
+        )
 
     poll_interval = _as_strict_int(
         poll_cfg.get("interval_seconds", grid_slot_seconds),
@@ -198,10 +204,34 @@ def validate_collector_registry(cfg: dict, *, path_hint: str | Path | None = Non
     finite_number(parallel_cfg, "retry_backoff_max_seconds", 30, minimum=0.1)
     finite_number(parallel_cfg, "retry_jitter_seconds", 1, minimum=0)
 
+    failure_threshold = _as_strict_int(
+        resilience_cfg.get("failure_threshold", 3),
+        path=f"{hint}: resilience.failure_threshold",
+    )
+    if failure_threshold < 1:
+        raise RegistryError(f"{hint}: resilience.failure_threshold must be >= 1")
+    cooldown = finite_number(resilience_cfg, "cooldown_seconds", 15, minimum=1)
+    max_cooldown = finite_number(resilience_cfg, "max_cooldown_seconds", 180, minimum=1)
+    finite_number(resilience_cfg, "auth_cooldown_seconds", 60, minimum=1)
+    if max_cooldown < cooldown:
+        raise RegistryError(f"{hint}: resilience.max_cooldown_seconds must be >= cooldown_seconds")
+
     finite_number(
         intake_cfg, "cycle_budget_seconds", 110,
         minimum=30, maximum=float(grid_slot_seconds - 2),
     )
+    failure_warn = _as_strict_int(
+        poll_cfg.get("max_consecutive_failures_warn", 3),
+        path=f"{hint}: poll.max_consecutive_failures_warn",
+    )
+    if failure_warn < 1:
+        raise RegistryError(f"{hint}: poll.max_consecutive_failures_warn must be >= 1")
+    heartbeat_interval = _as_strict_int(
+        runtime_cfg.get("heartbeat_interval_seconds", 10),
+        path=f"{hint}: runtime.heartbeat_interval_seconds",
+    )
+    if heartbeat_interval < 1:
+        raise RegistryError(f"{hint}: runtime.heartbeat_interval_seconds must be >= 1")
 
     series = cfg.get("series")
     if not isinstance(series, list) or not series:
