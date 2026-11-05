@@ -165,8 +165,14 @@ def load_config(path: str | Path | None = None) -> CollectorConfig:
         raise ConfigurationError("runtime.prompt_attempts must be between 1 and 10")
     if not isinstance(data.get("range", {}).get("end_inclusive", True), bool):
         raise ConfigurationError("range.end_inclusive must be true or false")
-    if "adaptive_range_enabled" in runtime_cfg and not isinstance(runtime_cfg["adaptive_range_enabled"], bool):
-        raise ConfigurationError("runtime.adaptive_range_enabled must be true or false")
+    for section_name, section, keys in (
+        ("output", output_cfg, ("overwrite_existing", "write_metadata")),
+        ("runtime", runtime_cfg, ("continue_on_panel_error", "adaptive_range_enabled")),
+        ("grafana", grafana_cfg, ("verify_tls",)),
+    ):
+        for key in keys:
+            if key in section and not isinstance(section[key], bool):
+                raise ConfigurationError(f"{section_name}.{key} must be true or false")
     for key in ("adaptive_range_fallback_days", "adaptive_range_fallback_hours"):
         values = runtime_cfg.get(key)
         if values is not None:
