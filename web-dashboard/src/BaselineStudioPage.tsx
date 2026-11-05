@@ -190,7 +190,6 @@ export function BaselineStudioPage() {
 
   const active = Boolean(current?.active);
   const manifest = current?.manifest;
-  const summary = manifest?.summary || current?.progress || {};
   const currentStatus = manifest?.status || current?.progress?.status || "idle";
   const selectedRunSummary = useMemo(
     () => runs.find((run) => run.date + "/" + run.run_id === selectedRunKey),
