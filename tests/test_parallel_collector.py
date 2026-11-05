@@ -16,7 +16,7 @@ from collector.schema import TrafficPoint
 
 
 def test_point_bus_parallel_duplicate_writes_insert_exactly_once(tmp_path):
-    bus = PointBus(tmp_path / "points.sqlite")
+    bus = PointBus(tmp_path / "points.sqlite", table="points")
     point = TrafficPoint(
         series_id="PARALLEL_TEST",
         timestamp_ms=1_783_197_070_000,
@@ -32,7 +32,7 @@ def test_point_bus_parallel_duplicate_writes_insert_exactly_once(tmp_path):
 
 
 def test_point_bus_does_not_hide_non_duplicate_integrity_errors(tmp_path):
-    bus = PointBus(tmp_path / "points.sqlite")
+    bus = PointBus(tmp_path / "points.sqlite", table="points")
     existing = TrafficPoint(
         series_id="INVALID",
         timestamp_ms=1_783_197_070_000,
@@ -54,7 +54,7 @@ def test_point_bus_does_not_hide_non_duplicate_integrity_errors(tmp_path):
 
 
 def test_point_bus_detects_conflicting_values_for_duplicate_timestamp(tmp_path):
-    bus = PointBus(tmp_path / "points.sqlite")
+    bus = PointBus(tmp_path / "points.sqlite", table="points")
     first = TrafficPoint("CONFLICT_TEST", 1_783_197_070_000, 100)
     second = TrafficPoint("CONFLICT_TEST", 1_783_197_070_000, 101)
 

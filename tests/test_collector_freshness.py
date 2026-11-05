@@ -259,7 +259,7 @@ def test_repeated_stale_sample_emits_only_one_stale_event_for_same_signature():
         cfg, FakeClient(), FakeBus(), events, series, phase_sec=60
     )
 
-    stale_events = [row for row in events.rows if row[1] == "stale_data"]
+    stale_events = [row for row in events.rows if row[1] in {"stale_warning", "stale_error"}]
     assert len(stale_events) == 1
 
 
