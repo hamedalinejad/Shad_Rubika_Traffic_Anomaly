@@ -536,7 +536,7 @@ class BaselineBuilder:
             report_path.parent.mkdir(parents=True, exist_ok=True)
             import json
             with report_path.open("w", encoding="utf-8") as handle:
-                json.dump(self.meta, handle, ensure_ascii=False, indent=2)
+                json.dump(self.meta, handle, ensure_ascii=False, indent=2, allow_nan=False)
                 handle.write("\n")
             self.meta["files"]["report"] = short_path(report_path)
         except OSError:

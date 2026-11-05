@@ -583,6 +583,7 @@ class CoreWorker:
                 except Exception:
                     bl_state.clear()
                     bl_state.update(bl_state_before)
+                    self._bl_states[sid] = bl_state
                     raise
 
                 # Persist state checkpoints before acknowledging the bus row. The
@@ -598,7 +599,16 @@ class CoreWorker:
                 if result.get("skip_reason") not in {
                     "source_data_too_old", "future_source_timestamp"
                 }:
-                    self.health_tracker.observe(sid, int(source_ts))
+                    try:
+                        self.health_tracker.observe(sid, int(source_ts))
+                    except Exception as health_exc:
+                        # Health bookkeeping is observational; a failure here
+                        # must not retry a point whose evaluations and cursor
+                        # have already been durably committed.
+                        log.warning(
+                            "Health tracker update failed after point commit series=%s: %s: %s",
+                            sid, type(health_exc).__name__, health_exc,
+                        )
                 done.append((table, point_id))
                 recovered_points.append((table, point_id))
                 stats["processed"] += 1

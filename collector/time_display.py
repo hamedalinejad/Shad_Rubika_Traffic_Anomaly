@@ -3,12 +3,34 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone, timedelta
+from decimal import Decimal, InvalidOperation
 
 IRAN = timezone(timedelta(hours=3, minutes=30))
 
 
+_EPOCH_UTC = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
 def ms_to_utc(ms: int) -> datetime:
-    return datetime.fromtimestamp(int(ms) / 1000.0, tz=timezone.utc)
+    if isinstance(ms, bool):
+        raise ValueError("timestamp_ms must be an integer")
+    try:
+        number = Decimal(str(ms))
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise ValueError("timestamp_ms must be an integer") from exc
+    if not number.is_finite() or number != number.to_integral_value():
+        raise ValueError("timestamp_ms must be a finite integer")
+    return _EPOCH_UTC + timedelta(milliseconds=int(number))
+
+
+def datetime_to_ms(value: datetime) -> int:
+    if value.tzinfo is None:
+        raise ValueError("datetime must be timezone-aware")
+    delta = value.astimezone(timezone.utc) - _EPOCH_UTC
+    return (
+        (delta.days * 86400 + delta.seconds) * 1000
+        + delta.microseconds // 1000
+    )
 
 
 def ms_to_iran(ms: int) -> datetime:

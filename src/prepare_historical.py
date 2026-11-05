@@ -99,7 +99,7 @@ def _save_json_report(name: str, payload: dict, reports_dir: Path | None = None)
 
     for target in (latest, versioned):
         with open(target, "w", encoding="utf-8") as f:
-            json.dump(body, f, ensure_ascii=False, indent=2)
+            json.dump(body, f, ensure_ascii=False, indent=2, allow_nan=False)
 
     logger.info("Report saved: %s", short_path(latest))
     logger.info("Report saved: %s", short_path(versioned))
@@ -160,6 +160,9 @@ class HistoricalDataPreparer:
             df = pd.read_csv(file_path, header=None)
             df = df.iloc[:, :2].copy()
             df.columns = ["timestamp_ms", "value"]
+            boolean_value_mask = df["value"].map(
+                lambda value: isinstance(value, (bool, np.bool_))
+            ).to_numpy(dtype=bool)
             df["timestamp_ms"] = pd.to_numeric(df["timestamp_ms"], errors="coerce")
             df["value"] = pd.to_numeric(df["value"], errors="coerce")
             numeric = df[["timestamp_ms", "value"]].to_numpy(dtype=np.float64, copy=False)
@@ -169,7 +172,7 @@ class HistoricalDataPreparer:
                 timestamp_reasons.isna()
                 | timestamp_reasons.isin(OFF_GRID_TIMESTAMP_REASONS)
             ).to_numpy(dtype=bool)
-            valid_rows = finite_mask & valid_timestamp_mask
+            valid_rows = finite_mask & valid_timestamp_mask & ~boolean_value_mask
             self.invalid_input_rows = getattr(self, "invalid_input_rows", 0) + int((~valid_rows).sum())
             df = df.loc[valid_rows].copy()
             frames.append(df)
@@ -823,7 +826,7 @@ class HistoricalDataPreparer:
         # Make gaps serializable
         report_to_save = {k: v for k, v in self.quality_report.items()}
         with open(report_path, "w", encoding="utf-8") as f:
-            json.dump(report_to_save, f, ensure_ascii=False, indent=2)
+            json.dump(report_to_save, f, ensure_ascii=False, indent=2, allow_nan=False)
 
         logger.info(f"  Parquet saved : {short_path(parquet_path)}")
         logger.info(f"  CSV saved     : {short_path(csv_path)}")

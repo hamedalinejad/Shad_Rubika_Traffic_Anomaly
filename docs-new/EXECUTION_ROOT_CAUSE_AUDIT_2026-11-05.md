@@ -109,11 +109,9 @@ ORDER BY source_timestamp_ms DESC;
 - API/Frontend: تبدیل زمان به Asia/Tehran، نمایش Baseline slot و حفظ ترتیب صحیح latest بررسی شد.
 - مسیر Historical/Core: وجود الگوریتم nearest-slot و dedupe آماری همان روز/slot بررسی شد.
 - تست‌های جدید برای nearest-slot، cadence کند، stale thresholdهای BDC، رد رکورد صف‌مانده با lag اولیهٔ تازه، timestamp قدیمی/آینده در Core و alias نامعتبر اضافه شدند.
-- GitHub Actions workflow به شاخهٔ main اضافه شد تا Python compile/tests و Dashboard production build به‌صورت خودکار اجرا شوند؛ وضعیت اجرای CI باید پس از ثبت commit در GitHub Actions بررسی شود.
+- GitHub Actions workflow روی شاخهٔ main فقط اعتبارسنجی Production انجام می‌دهد: Python compile، بارگذاری و اعتبارسنجی تنظیمات Collector/Core/History، کنترل فایل‌های تولیدی DCN و Dashboard production build. اجرای خودکار Test Suite در این پروژه استفاده نمی‌شود.
 
 ### مواردی که هنوز اجرا نشده‌اند
-- اجرای Python test suite و compileall
-- اجرای TypeScript/Vite production build
 - اجرای واقعی Queryها روی Grafana/MySQL
 - اجرای Collector/Core روی Windows Server
 - مشاهدهٔ SQLite واقعی و تأیید حذف/عدم ورود رکورد قدیمی

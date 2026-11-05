@@ -25,7 +25,7 @@ from .query_loader import (
     discover_panel_files,
     load_panel_query,
 )
-from .storage import file_sha256, make_output_paths, safe_name, write_csv, write_metadata
+from .storage import epoch_ms_to_datetime, file_sha256, make_output_paths, safe_name, write_csv, write_metadata
 
 
 def _series_catalog(cfg: CollectorConfig) -> dict[str, dict[str, Any]]:
@@ -75,7 +75,7 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
             dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp", delete=False,
         ) as handle:
             temporary = Path(handle.name)
-            json.dump(payload, handle, ensure_ascii=False, indent=2, sort_keys=True)
+            json.dump(payload, handle, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False)
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
@@ -480,10 +480,10 @@ def collect_panel(
         "effective_end_local": out_end.isoformat(),
         "first_timestamp_ms": int(rows[0]["timestamp_ms"]),
         "last_timestamp_ms": int(rows[-1]["timestamp_ms"]),
-        "data_start_utc": datetime.fromtimestamp(int(rows[0]["timestamp_ms"]) / 1000, timezone.utc).isoformat(),
-        "data_end_utc": datetime.fromtimestamp(int(rows[-1]["timestamp_ms"]) / 1000, timezone.utc).isoformat(),
-        "data_start_local": datetime.fromtimestamp(int(rows[0]["timestamp_ms"]) / 1000, cfg.timezone).isoformat(),
-        "data_end_local": datetime.fromtimestamp(int(rows[-1]["timestamp_ms"]) / 1000, cfg.timezone).isoformat(),
+        "data_start_utc": epoch_ms_to_datetime(rows[0]["timestamp_ms"], timezone.utc).isoformat(),
+        "data_end_utc": epoch_ms_to_datetime(rows[-1]["timestamp_ms"], timezone.utc).isoformat(),
+        "data_start_local": epoch_ms_to_datetime(rows[0]["timestamp_ms"], cfg.timezone).isoformat(),
+        "data_end_local": epoch_ms_to_datetime(rows[-1]["timestamp_ms"], cfg.timezone).isoformat(),
     }
 
 
@@ -596,7 +596,7 @@ def main(argv: list[str] | None = None) -> int:
             range_end = run_started_local
             range_start = range_end - timedelta(days=int(days))
             duration_days = int(days)
-        raw = json.loads(json.dumps(cfg.raw))
+        raw = json.loads(json.dumps(cfg.raw, allow_nan=False))
         raw.setdefault("range", {})
         raw["range"]["start"] = range_start.isoformat()
         raw["range"]["end"] = range_end.isoformat()

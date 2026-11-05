@@ -92,7 +92,7 @@ def write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     try:
         with tmp.open("w", encoding="utf-8") as handle:
-            json.dump(payload, handle, ensure_ascii=False, indent=2)
+            json.dump(payload, handle, ensure_ascii=False, indent=2, allow_nan=False)
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
@@ -296,7 +296,7 @@ def publish_version_from_dataframe(
         man["artifact"] = art_meta
         man["total_slots"] = int(len(frame))
         with man_tmp.open("w", encoding="utf-8") as handle:
-            json.dump(man, handle, ensure_ascii=False, indent=2)
+            json.dump(man, handle, ensure_ascii=False, indent=2, allow_nan=False)
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())

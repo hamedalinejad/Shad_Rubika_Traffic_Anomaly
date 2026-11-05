@@ -2,9 +2,43 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
+
+
+
+def _strict_sqlite_integer(value: Any, field: str, *, minimum: int = 0) -> int:
+    """Validate an exact integer before binding it to SQLite INTEGER columns."""
+    if isinstance(value, bool):
+        raise ValueError(f"{field} must be an integer")
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise ValueError(f"{field} must be an integer") from exc
+    if not number.is_finite() or number != number.to_integral_value():
+        raise ValueError(f"{field} must be a finite integer")
+    result = int(number)
+    if result < minimum or result > 9_223_372_036_854_775_807:
+        raise ValueError(f"{field} is outside the supported SQLite integer range")
+    return result
+
+
+def _finite_sqlite_number(value: Any, field: str) -> float | None:
+    """Validate optional numeric Evaluation/Detection fields before persistence."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError(f"{field} must be a finite number")
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{field} must be a finite number") from exc
+    if not math.isfinite(number):
+        raise ValueError(f"{field} must be a finite number")
+    return number
 
 
 class DetectionStore:
@@ -51,6 +85,12 @@ class DetectionStore:
 
     def save(self, row: dict[str, Any]) -> bool:
         """Insert detection; False if duplicate key."""
+        timestamp_ms = _strict_sqlite_integer(row.get("timestamp_ms"), "timestamp_ms", minimum=1)
+        value = _finite_sqlite_number(row.get("value"), "value")
+        if value is None:
+            raise ValueError("value is required for a detection")
+        agree = _strict_sqlite_integer(row.get("agree", 0), "agree", minimum=0)
+        detail_json = json.dumps(row.get("detail") or {}, ensure_ascii=False, allow_nan=False)
         with self._connect() as conn:
             try:
                 conn.execute(
@@ -64,20 +104,19 @@ class DetectionStore:
                     (
                         row.get("bus_id"),
                         row["series_id"],
-                        row["timestamp_ms"],
-                        row["value"],
+                        timestamp_ms,
+                        value,
                         row.get("weekday_index"),
                         row.get("slot_index"),
                         row["label"],
                         row["severity"],
-                        row.get("agree", 0),
+                        agree,
                         row.get("baseline_status"),
-                        json.dumps(row.get("detail") or {}, ensure_ascii=False),
+                        detail_json,
                     ),
                 )
                 conn.commit()
                 series_id = str(row["series_id"])
-                timestamp_ms = int(row["timestamp_ms"])
                 cached = self._latest_timestamp_cache.get(series_id)
                 if cached is None or timestamp_ms > cached:
                     self._latest_timestamp_cache[series_id] = timestamp_ms
@@ -85,7 +124,7 @@ class DetectionStore:
             except sqlite3.IntegrityError:
                 existing = conn.execute(
                     "SELECT 1 FROM detections WHERE series_id = ? AND timestamp_ms = ?",
-                    (str(row["series_id"]), int(row["timestamp_ms"])),
+                    (str(row["series_id"]), timestamp_ms),
                 ).fetchone()
                 if existing is not None:
                     return False
@@ -1111,9 +1150,11 @@ class EvaluationStore:
     def save(self, row: dict[str, Any]) -> bool:
         """Insert one evaluation. Returns True if inserted, False if duplicate key."""
         series_id = str(row["series_id"])
-        ts = int(row["source_timestamp_ms"])
+        ts = _strict_sqlite_integer(row["source_timestamp_ms"], "source_timestamp_ms", minimum=1)
         rule_id = str(row["rule_id"])
-        rule_version = int(row.get("rule_version") or 1)
+        rule_version = _strict_sqlite_integer(row.get("rule_version") or 1, "rule_version", minimum=1)
+        actual_value = _finite_sqlite_number(row.get("actual_value"), "actual_value")
+        previous_value = _finite_sqlite_number(row.get("previous_value"), "previous_value")
         result = str(row["result"]).upper()
         if result not in {"MATCH", "NO_MATCH", "SKIPPED", "ERROR"}:
             raise ValueError(f"invalid evaluation result: {result}")
@@ -1122,6 +1163,13 @@ class EvaluationStore:
 
         threshold = row.get("threshold") if row.get("threshold") is not None else row.get("effective_params")
         detail = row.get("detail")
+        threshold_json = json.dumps(threshold, ensure_ascii=False, allow_nan=False) if threshold is not None else None
+        detail_json = json.dumps(detail, ensure_ascii=False, allow_nan=False) if detail is not None else None
+        point_id_raw = row.get("point_id") if row.get("point_id") is not None else row.get("bus_id")
+        point_id = (
+            _strict_sqlite_integer(point_id_raw, "point_id", minimum=1)
+            if point_id_raw is not None else None
+        )
         with self._connect() as conn:
             try:
                 conn.execute(
@@ -1142,15 +1190,15 @@ class EvaluationStore:
                         row.get("family"),
                         rule_version,
                         result,
-                        row.get("actual_value"),
-                        row.get("previous_value"),
+                        actual_value,
+                        previous_value,
                         row.get("baseline_id"),
-                        json.dumps(threshold, ensure_ascii=False) if threshold is not None else None,
+                        threshold_json,
                         row.get("reason_code") or row.get("reason"),
                         row.get("reason_text") or row.get("reason"),
                         row.get("config_revision"),
-                        row.get("point_id") or row.get("bus_id"),
-                        json.dumps(detail, ensure_ascii=False) if detail is not None else None,
+                        point_id,
+                        detail_json,
                     ),
                 )
                 conn.commit()
@@ -1179,9 +1227,11 @@ class EvaluationStore:
             try:
                 for row in rows:
                     series_id = str(row["series_id"])
-                    ts = int(row["source_timestamp_ms"])
+                    ts = _strict_sqlite_integer(row["source_timestamp_ms"], "source_timestamp_ms", minimum=1)
                     rule_id = str(row["rule_id"])
-                    rule_version = int(row.get("rule_version") or 1)
+                    rule_version = _strict_sqlite_integer(row.get("rule_version") or 1, "rule_version", minimum=1)
+                    actual_value = _finite_sqlite_number(row.get("actual_value"), "actual_value")
+                    previous_value = _finite_sqlite_number(row.get("previous_value"), "previous_value")
                     result = str(row["result"]).upper()
                     if result not in {"MATCH", "NO_MATCH", "SKIPPED", "ERROR"}:
                         raise ValueError(f"invalid evaluation result: {result}")
@@ -1189,6 +1239,13 @@ class EvaluationStore:
                         raise ValueError("SKIPPED evaluation requires reason")
                     threshold = row.get("threshold") if row.get("threshold") is not None else row.get("effective_params")
                     detail = row.get("detail")
+                    threshold_json = json.dumps(threshold, ensure_ascii=False, allow_nan=False) if threshold is not None else None
+                    detail_json = json.dumps(detail, ensure_ascii=False, allow_nan=False) if detail is not None else None
+                    point_id_raw = row.get("point_id") if row.get("point_id") is not None else row.get("bus_id")
+                    point_id = (
+                        _strict_sqlite_integer(point_id_raw, "point_id", minimum=1)
+                        if point_id_raw is not None else None
+                    )
                     try:
                         conn.execute(
                             """
@@ -1203,14 +1260,14 @@ class EvaluationStore:
                             (
                                 series_id, ts, row.get("collected_at_utc"),
                                 rule_id, row.get("family"), rule_version, result,
-                                row.get("actual_value"), row.get("previous_value"),
+                                actual_value, previous_value,
                                 row.get("baseline_id"),
-                                json.dumps(threshold, ensure_ascii=False) if threshold is not None else None,
+                                threshold_json,
                                 row.get("reason_code") or row.get("reason"),
                                 row.get("reason_text") or row.get("reason"),
                                 row.get("config_revision"),
-                                row.get("point_id") or row.get("bus_id"),
-                                json.dumps(detail, ensure_ascii=False) if detail is not None else None,
+                                point_id,
+                                detail_json,
                             ),
                         )
                         inserted += 1

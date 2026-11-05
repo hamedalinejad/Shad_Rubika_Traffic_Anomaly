@@ -7,7 +7,8 @@ import json
 import os
 import re
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -61,8 +62,23 @@ def _atomic_write_text(path: Path, content: str, overwrite: bool) -> None:
         raise
 
 
+_EPOCH_UTC = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def epoch_ms_to_datetime(timestamp_ms: int, tz: Any = timezone.utc) -> datetime:
+    if isinstance(timestamp_ms, bool):
+        raise ValueError("timestamp_ms must be an integer")
+    try:
+        number = Decimal(str(timestamp_ms))
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise ValueError("timestamp_ms must be an integer") from exc
+    if not number.is_finite() or number != number.to_integral_value():
+        raise ValueError("timestamp_ms must be a finite integer")
+    return (_EPOCH_UTC + timedelta(milliseconds=int(number))).astimezone(tz)
+
+
 def _timestamp_strings(timestamp_ms: int, tz: Any) -> tuple[str, str]:
-    utc_dt = datetime.fromtimestamp(timestamp_ms / 1000, tz=timezone.utc)
+    utc_dt = epoch_ms_to_datetime(timestamp_ms, timezone.utc)
     local_dt = utc_dt.astimezone(tz)
     return utc_dt.isoformat(timespec="milliseconds"), local_dt.isoformat(timespec="milliseconds")
 
@@ -89,7 +105,7 @@ def write_csv(
             )
             writer.writeheader()
             for row in rows:
-                utc_text, local_text = _timestamp_strings(int(row["timestamp_ms"]), timezone_obj)
+                utc_text, local_text = _timestamp_strings(row["timestamp_ms"], timezone_obj)
                 writer.writerow({
                     "timestamp_ms": int(row["timestamp_ms"]),
                     "value": row["value"],
@@ -119,7 +135,7 @@ def write_csv(
 
 
 def write_metadata(path: Path, metadata: dict[str, Any], overwrite: bool = False) -> None:
-    text = json.dumps(metadata, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    text = json.dumps(metadata, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n"
     _atomic_write_text(path, text, overwrite=overwrite)
 
 

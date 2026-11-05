@@ -34,7 +34,7 @@ from collector.grafana_client import GrafanaClient, GrafanaClientError
 from collector.schema import TrafficPoint
 from collector.time_normalize import check_grid_timestamp_ms
 from collector import ui
-from collector.time_display import fmt_iran, now_pair
+from collector.time_display import fmt_iran, ms_to_utc, now_pair
 from collector.schedule import SeriesSchedule, seconds_until_next_collect, next_collect_at, describe_next_collect, iran_now
 from src.utils import ROOT_DIR, setup_logger
 
@@ -92,7 +92,7 @@ def _publish_heartbeat(
             delete=False,
         ) as handle:
             temporary_path = Path(handle.name)
-            json.dump(payload, handle, ensure_ascii=False, indent=2, sort_keys=True)
+            json.dump(payload, handle, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False)
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
@@ -323,7 +323,7 @@ def _event_kind_from_error(exc: Exception) -> str:
 
 
 def _lag_seconds(timestamp_ms: int) -> float:
-    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    now_ms = time.time_ns() // 1_000_000
     # Keep negative age visible: a future source timestamp is clock skew, not fresh data.
     return (now_ms - int(timestamp_ms)) / 1000.0
 
@@ -566,8 +566,8 @@ def _collect_series_once(
     try:
         payload = client.query(body)
         _last_status_by_series.pop((series_id, "transport"), None)
-        collected_at = datetime.now(timezone.utc)
-        collected_at = collected_at.replace(microsecond=(collected_at.microsecond // 1000) * 1000)
+        collected_at_ms = time.time_ns() // 1_000_000
+        collected_at = ms_to_utc(collected_at_ms)
         collected_at_utc = collected_at.isoformat(timespec="milliseconds").replace("+00:00", "Z")
     except GrafanaClientError as e:
         et = _event_kind_from_error(e)
@@ -643,7 +643,7 @@ def _collect_series_once(
     else:
         _last_status_by_series.pop((series_id, "lag"), None)
 
-    source_lag_seconds = (collected_at.timestamp() * 1000.0 - int(ts_raw)) / 1000.0
+    source_lag_seconds = (collected_at_ms - int(ts_raw)) / 1000.0
     point = TrafficPoint(
         series_id=series_id,
         source_timestamp_ms=int(ts_raw),
@@ -1384,7 +1384,7 @@ def cmd_loop() -> None:
             )
             try:
                 cycle_summary = cmd_once(with_retry=True, quiet=True)
-                cycle_finished_iran = fmt_iran(int(datetime.now(timezone.utc).timestamp() * 1000)) + " IRAN"
+                cycle_finished_iran = fmt_iran(time.time_ns() // 1_000_000) + " IRAN"
                 consecutive_fail = 0
                 has_panel_failures = bool(cycle_summary.get("failed", 0))
                 cycle_result = "partial" if has_panel_failures else "success"

@@ -53,7 +53,10 @@ class SeriesSchedule:
                     base[k] = series[k]
         def configured_int(key: str, default: int) -> int:
             raw = base.get(key)
-            return int(default if raw is None else raw)
+            value = default if raw is None else raw
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"schedule.{key} must be an integer")
+            return value
 
         slot_seconds = configured_int("slot_seconds", 120)
         if slot_seconds != 120:
@@ -77,14 +80,22 @@ class SeriesSchedule:
         )
 
     def __post_init__(self) -> None:
-        if int(self.slot_seconds) != 120:
+        integer_fields = (
+            "slot_seconds", "phase_minute_mod", "collect_delay_seconds",
+            "expected_lag_seconds", "stale_slack_seconds", "stale_error_slack_seconds",
+        )
+        for name in integer_fields:
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"{name} must be an integer")
+        if self.slot_seconds != 120:
             raise ValueError("live sampling slot_seconds must be exactly 120")
-        if int(self.phase_minute_mod) != 0:
+        if self.phase_minute_mod != 0:
             raise ValueError("live collector poll phase must be even-minute (phase_minute_mod=0)")
-        if not 0 <= int(self.collect_delay_seconds) < 60:
+        if not 0 <= self.collect_delay_seconds < 60:
             raise ValueError("collect_delay_seconds must be between 0 and 59")
         for name in ("expected_lag_seconds", "stale_slack_seconds", "stale_error_slack_seconds"):
-            if int(getattr(self, name)) < 0:
+            if getattr(self, name) < 0:
                 raise ValueError(f"{name} must be non-negative")
 
     def stale_warn_seconds(self) -> float:
@@ -110,12 +121,14 @@ def next_collect_at(
         now = now.replace(tzinfo=IRAN)
     else:
         now = now.astimezone(IRAN)
-    if int(sched.slot_seconds) != 120 or int(sched.phase_minute_mod) != 0:
+    if sched.slot_seconds != 120 or sched.phase_minute_mod != 0:
         raise ValueError("live schedule must use a 120-second grid and even-minute poll phase")
+    if isinstance(safety_margin_seconds, bool):
+        raise ValueError("safety_margin_seconds must be finite and non-negative")
     margin = float(safety_margin_seconds)
     if not math.isfinite(margin) or margin < 0:
         raise ValueError("safety_margin_seconds must be finite and non-negative")
-    delay = int(sched.collect_delay_seconds)
+    delay = sched.collect_delay_seconds
     if not 0 <= delay < 60:
         raise ValueError("collect_delay_seconds must be between 0 and 59")
 

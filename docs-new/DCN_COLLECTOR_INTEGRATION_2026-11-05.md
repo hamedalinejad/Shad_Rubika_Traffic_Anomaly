@@ -56,7 +56,7 @@ Grafana: `http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc`
 - `config/queries/dcn_*.json`: 64 Query مستقل برای Live و History.
 - `history_collector/config.json`: نسخه 3؛ انتخاب 64 فایل جدید و مسیر خروجی DCN. بازه تاریخی موجود حفظ شده است.
 - `scripts/sync_dcn_dashboard.py`: Generator تکرارپذیر برای استخراج، Deduplicate و تولید تنظیمات از Export اصلی.
-- `tests/test_dcn_dashboard_integration.py`: کنترل توپولوژی، Deduplication، قرارداد SQL، یکتایی شناسه‌ها و همگامی فایل‌ها.
+- کنترل ساختار، Deduplication، قرارداد SQL، یکتایی شناسه‌ها و همگامی فایل‌های تولیدی از طریق `scripts/sync_dcn_dashboard.py --check` در مرحله اعتبارسنجی Production.
 - Quality Gate: کنترل `sync_dcn_dashboard.py --check` در CI.
 
 ## راه‌اندازی روی سرور

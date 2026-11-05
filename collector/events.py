@@ -122,7 +122,7 @@ class EventStore:
                         event_type,
                         series_id,
                         message,
-                        json.dumps(detail or {}, ensure_ascii=False),
+                        json.dumps(detail or {}, ensure_ascii=False, allow_nan=False),
                     ),
                 )
                 conn.commit()

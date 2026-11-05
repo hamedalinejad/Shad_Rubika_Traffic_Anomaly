@@ -40,6 +40,11 @@ def weekday_slot_from_components(python_weekday, hour, minute):
             raise ValueError("local_time_components_must_be_valid_odd_minute_grid")
         return _WEEKDAY_MAP[weekday], (h * 60 + m - 1) // 2
 
+    for components in (python_weekday, hour, minute):
+        raw_components = np.asarray(components, dtype=object)
+        if any(isinstance(value, (bool, np.bool_)) for value in raw_components.flat):
+            raise ValueError("local_time_components_must_not_be_boolean")
+
     try:
         raw_weekdays = np.asarray(python_weekday, dtype=np.float64)
         raw_hours = np.asarray(hour, dtype=np.float64)
