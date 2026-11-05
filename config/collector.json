@@ -1,6 +1,6 @@
 {
   "version": "3.9",
-  "description": "Production collector registry: 94 enabled series (30 existing + 64 MCI-DC). DCN query assets are generated from Other-Data/dashbord-dcn.json; targets run at low priority to protect existing NOC intake.",
+  "description": "Production collector registry: 92 enabled series (28 existing + 64 MCI-DC). Retired SHAD traffic IN/OUT series remain defined but disabled; the canonical SHAD_RUBIKA_TRAFFIC series is the only live traffic identity.",
   "poll": {
     "interval_seconds": 120,
     "retry_count": 2,
@@ -1412,7 +1412,7 @@
     },
     {
       "series_id": "SHAD_RUBIKA_TRAFFIC_IN",
-      "enabled": true,
+      "enabled": false,
       "endpoint": "main",
       "source": "grafana_ds_query",
       "query_file": "config/queries/shad_traffic_in_query.json",
@@ -1446,7 +1446,7 @@
     },
     {
       "series_id": "SHAD_RUBIKA_TRAFFIC_OUT",
-      "enabled": true,
+      "enabled": false,
       "endpoint": "main",
       "source": "grafana_ds_query",
       "query_file": "config/queries/shad_traffic_out_query.json",
