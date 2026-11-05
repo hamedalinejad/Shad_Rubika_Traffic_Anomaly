@@ -751,7 +751,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
     )
     # One shared attempt loop handles transport and freshness retries. The
     # monotonic deadline below remains the final authority for every panel.
-    retries = (freshness_attempt_limit + error_retries - 1) if with_retry else 1
+    retries = (freshness_attempt_limit + error_retries) if with_retry else 1
     try:
         base_delay = max(0.0, float(poll.get("retry_delay_seconds") or 8))
     except (TypeError, ValueError):
