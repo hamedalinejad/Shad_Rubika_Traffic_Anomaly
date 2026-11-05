@@ -108,8 +108,8 @@ ORDER BY source_timestamp_ms DESC;
 - Core: max comparison gap برای سه سری BDC برابر ۳ slot.
 - API/Frontend: تبدیل زمان به Asia/Tehran، نمایش Baseline slot و حفظ ترتیب صحیح latest بررسی شد.
 - مسیر Historical/Core: وجود الگوریتم nearest-slot و dedupe آماری همان روز/slot بررسی شد.
-- تست‌های جدید برای nearest-slot، cadence کند، stale thresholdهای BDC، رد رکورد صف‌مانده با lag اولیهٔ تازه، timestamp قدیمی/آینده در Core و alias نامعتبر اضافه شدند.
-- GitHub Actions workflow روی شاخهٔ main فقط اعتبارسنجی Production انجام می‌دهد: Python compile، بارگذاری و اعتبارسنجی تنظیمات Collector/Core/History، کنترل فایل‌های تولیدی DCN و Dashboard production build. اجرای خودکار Test Suite در این پروژه استفاده نمی‌شود.
+- هیچ Test Suite یا فایل تستی در مخزن باقی نمانده است؛ اعتبارسنجی رفتاری باید با دادهٔ واقعی Grafana/SQLite و اجرای واقعی Collector/Core روی سرور انجام شود.
+- GitHub Actions workflow روی شاخهٔ main فقط کنترل‌های ساخت/آماده‌سازی Production را اجرا می‌کند: Python compile، بارگذاری و اعتبارسنجی تنظیمات Collector/Core/History، کنترل فایل‌های تولیدی DCN و Dashboard production build؛ هیچ Test Suite یا تست خودکاری اجرا نمی‌شود.
 
 ### مواردی که هنوز اجرا نشده‌اند
 - اجرای واقعی Queryها روی Grafana/MySQL
