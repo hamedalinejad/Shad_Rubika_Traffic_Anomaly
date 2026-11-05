@@ -1355,8 +1355,8 @@ def cmd_loop() -> None:
     first_collect_at = next_collect_at(sched)
     scheduled_cycle_at_iran = first_collect_at.strftime("%Y-%m-%d %H:%M:%S IRAN")
     wait0 = max(0.0, (first_collect_at - iran_now()).total_seconds())
-    if wait0 > 2:
-        ui.info(f"Aligning to grid — first collect at {describe_next_collect(sched)}")
+    if wait0 > 0.5:
+        ui.info(f"Aligning to grid — first collect at {scheduled_cycle_at_iran}")
         ui.sleep_with_countdown(wait0, label="Align to grid")
 
     consecutive_fail = 0

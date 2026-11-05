@@ -79,3 +79,12 @@ def test_global_poll_phase_must_be_even_minute():
 def test_live_sampling_grid_is_exactly_120_seconds():
     with pytest.raises(ValueError, match="exactly 120"):
         SeriesSchedule.from_cfg({"schedule": {"slot_seconds": 60}})
+
+def test_poll_exactly_two_seconds_away_is_not_treated_as_already_due():
+    schedule = SeriesSchedule.from_cfg(
+        {"schedule": {"phase_minute_mod": 0, "collect_delay_seconds": 25}}
+    )
+    now = datetime(2026, 7, 5, 0, 10, 23, tzinfo=IRAN)
+    target = next_collect_at(schedule, now)
+    assert seconds_until_next_collect(schedule, now) == 2
+    assert target == datetime(2026, 7, 5, 0, 10, 25, tzinfo=IRAN)
