@@ -148,8 +148,10 @@ def load_config(path: str | Path | None = None) -> CollectorConfig:
     if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or max_bytes < 1024:
         raise ConfigurationError("grafana.max_response_bytes must be an integer >= 1024")
     interval = output_cfg.get("interval_seconds", 120)
-    if not isinstance(interval, int) or isinstance(interval, bool) or interval <= 0:
-        raise ConfigurationError("output.interval_seconds must be a positive integer")
+    if not isinstance(interval, int) or isinstance(interval, bool) or interval != 120:
+        raise ConfigurationError(
+            "output.interval_seconds must be exactly 120 to preserve the 2-minute source/Baseline grid"
+        )
     cap = output_cfg.get("max_data_points_cap", 2_000_000)
     if not isinstance(cap, int) or isinstance(cap, bool) or cap < 1:
         raise ConfigurationError("output.max_data_points_cap must be a positive integer")
@@ -163,6 +165,18 @@ def load_config(path: str | Path | None = None) -> CollectorConfig:
         raise ConfigurationError("runtime.prompt_attempts must be between 1 and 10")
     if not isinstance(data.get("range", {}).get("end_inclusive", True), bool):
         raise ConfigurationError("range.end_inclusive must be true or false")
+    if "adaptive_range_enabled" in runtime_cfg and not isinstance(runtime_cfg["adaptive_range_enabled"], bool):
+        raise ConfigurationError("runtime.adaptive_range_enabled must be true or false")
+    for key in ("adaptive_range_fallback_days", "adaptive_range_fallback_hours"):
+        values = runtime_cfg.get(key)
+        if values is not None:
+            if not isinstance(values, list):
+                raise ConfigurationError(f"runtime.{key} must be an array of positive integers")
+            for index, value in enumerate(values):
+                if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+                    raise ConfigurationError(
+                        f"runtime.{key}[{index}] must be a positive integer"
+                    )
 
     return CollectorConfig(
         raw=data,
