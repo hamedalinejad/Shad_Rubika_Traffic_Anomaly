@@ -7,6 +7,9 @@ from scripts.sync_dcn_dashboard import (
     DASHBOARD_PATH, EXPECTED_RAW_QUERIES, EXPECTED_UNIQUE_SERIES,
     read_json, build_plan, extract_dcn_targets,
 )
+from collector.config_loader import validate_collector_registry
+from history_collector.config import load_config as load_history_config
+from history_collector.query_loader import discover_panel_files, load_panel_query
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -95,3 +98,21 @@ def test_committed_registry_and_history_include_all_dcn_series():
     for filename in expected_files:
         assert actual_history["output"]["panel_subdirectories"][filename] == "DCN"
     assert actual_history["version"] == expected_history["version"] == 3
+
+
+
+def test_live_and_history_runtime_loaders_accept_all_dcn_assets():
+    registry = json.loads((ROOT / "config/collector.json").read_text(encoding="utf-8"))
+    validate_collector_registry(registry)
+
+    history_config = load_history_config(ROOT / "history_collector/config.json")
+    selected = discover_panel_files(history_config)
+    assert len(selected) == 94
+
+    dcn_files = [path for path in selected if path.name.startswith("dcn_")]
+    assert len(dcn_files) == 64
+    for path in dcn_files:
+        panel = load_panel_query(path)
+        assert panel.name == path.name
+        assert len(panel.definition["queries"]) == 1
+        assert panel.definition["queries"][0]["datasource"]["uid"] == "32DK0lc4z"
