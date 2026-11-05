@@ -83,6 +83,7 @@ def load_panel_query(path: Path) -> PanelQueryFile:
     queries = data.get("queries")
     if not isinstance(queries, list) or not queries:
         raise QueryConfigurationError(f"{path.name}: expected a non-empty 'queries' array")
+    seen_ref_ids: set[str] = set()
     for index, query in enumerate(queries):
         if not isinstance(query, dict):
             raise QueryConfigurationError(f"{path.name}: queries[{index}] must be an object")
@@ -90,8 +91,16 @@ def load_panel_query(path: Path) -> PanelQueryFile:
         if not isinstance(sql, str) or not sql.strip():
             raise QueryConfigurationError(f"{path.name}: queries[{index}] has no rawSql string")
         datasource = query.get("datasource")
-        if not isinstance(datasource, dict) or not datasource.get("uid"):
-            raise QueryConfigurationError(f"{path.name}: queries[{index}] must define datasource.uid")
+        if not isinstance(datasource, dict) or not isinstance(datasource.get("uid"), str) or not datasource["uid"].strip():
+            raise QueryConfigurationError(f"{path.name}: queries[{index}] must define a non-empty datasource.uid")
+        ref_id = str(query.get("refId") or chr(ord("A") + min(index, 25))).strip()
+        if not ref_id or ref_id in seen_ref_ids:
+            raise QueryConfigurationError(f"{path.name}: queries[{index}] has a missing or duplicate refId={ref_id!r}")
+        seen_ref_ids.add(ref_id)
+        if "maxDataPoints" in query:
+            max_points = query["maxDataPoints"]
+            if isinstance(max_points, bool) or not isinstance(max_points, int) or max_points < 0:
+                raise QueryConfigurationError(f"{path.name}: queries[{index}].maxDataPoints must be a non-negative integer")
         _basic_select_check(sql, path.name, index)
     return PanelQueryFile(path=path, definition=data, sha256=hashlib.sha256(content.encode("utf-8")).hexdigest())
 
@@ -185,10 +194,10 @@ def build_request_body(
         )
         query["refId"] = str(query.get("refId") or chr(ord("A") + min(index, 25)))
         original_max_points = query.get("maxDataPoints", 0)
-        try:
-            original_max_points = int(original_max_points)
-        except (TypeError, ValueError):
-            original_max_points = 0
+        if isinstance(original_max_points, bool) or not isinstance(original_max_points, int) or original_max_points < 0:
+            raise QueryConfigurationError(
+                f"{panel.name}: queries[{index}].maxDataPoints must be a non-negative integer"
+            )
         query["maxDataPoints"] = min(max_data_points_cap, max(max_points, original_max_points, 1))
         query["intervalMs"] = expected_step_seconds * 1000
         query_specs.append(query)

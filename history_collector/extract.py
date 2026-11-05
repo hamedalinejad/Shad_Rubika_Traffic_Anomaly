@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import re
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -9,6 +10,17 @@ from typing import Any
 
 class ResponseExtractionError(ValueError):
     pass
+
+
+def _checked_timestamp_ms(value: int) -> int | None:
+    """Reject epoch values that cannot be converted safely on Python/Windows."""
+    if value <= 0:
+        return None
+    try:
+        datetime.fromtimestamp(value / 1000.0, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return None
+    return value
 
 
 def _timestamp_ms(value: Any, tz: Any) -> int | None:
@@ -22,10 +34,10 @@ def _timestamp_ms(value: Any, tz: Any) -> int | None:
             if n <= 0:
                 return None
             if n >= Decimal("100000000000"):
-                return int(n) if n == n.to_integral_value() else None
+                return _checked_timestamp_ms(int(n)) if n == n.to_integral_value() else None
             if n >= Decimal("1000000000"):
                 scaled = n * 1000
-                return int(scaled) if scaled == scaled.to_integral_value() else None
+                return _checked_timestamp_ms(int(scaled)) if scaled == scaled.to_integral_value() else None
             return None
         except (InvalidOperation, ValueError, OverflowError):
             return None
@@ -53,7 +65,7 @@ def _timestamp_ms(value: Any, tz: Any) -> int | None:
             timestamp_ms = Decimal(str(parsed.astimezone(timezone.utc).timestamp())) * 1000
             if timestamp_ms <= 0 or timestamp_ms != timestamp_ms.to_integral_value():
                 return None
-            return int(timestamp_ms)
+            return _checked_timestamp_ms(int(timestamp_ms))
         except (ValueError, OverflowError, OSError):
             return None
     return None
@@ -75,6 +87,11 @@ def _raw_value(value: Any) -> str | None:
     if isinstance(value, str):
         text = value.strip()
         if not text or text.lower() in {"nan", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"}:
+            return None
+        if "," in text and not re.fullmatch(
+            r"[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?(?:[eE][+-]?\d+)?",
+            text,
+        ):
             return None
         try:
             number = Decimal(text.replace(",", ""))

@@ -363,9 +363,11 @@ def validate_collector_registry(cfg: dict, *, path_hint: str | Path | None = Non
                     f"{hint}: series[{index}] ({sid}).{key} must be non-negative"
                 )
 
-        source_interval_raw = schedule_override.get(
-            "source_interval_seconds", item.get("source_interval_seconds")
-        )
+        source_interval_raw = schedule_override.get("source_interval_seconds")
+        if source_interval_raw is None:
+            source_interval_raw = item.get("source_interval_seconds")
+        if source_interval_raw is None:
+            source_interval_raw = item.get("interval_seconds")
         if source_interval_raw is not None:
             source_interval = _as_strict_int(
                 source_interval_raw,

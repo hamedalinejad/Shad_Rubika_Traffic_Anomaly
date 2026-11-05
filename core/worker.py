@@ -59,11 +59,16 @@ def _source_intervals_by_series(collector_cfg: dict[str, Any]) -> dict[str, int]
             raw = item.get("interval_seconds")
         if raw is None:
             raw = default_interval
+        if isinstance(raw, bool):
+            raise ValueError(f"Registry source interval for {series_id} must be a positive integer")
         try:
+            numeric = float(raw)
             interval = int(raw)
-        except (TypeError, ValueError, OverflowError):
-            interval = default_interval
-        intervals[series_id] = interval if interval > 0 else default_interval
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"Registry source interval for {series_id} must be a positive integer") from exc
+        if not math.isfinite(numeric) or numeric != interval or interval <= 0:
+            raise ValueError(f"Registry source interval for {series_id} must be a positive integer")
+        intervals[series_id] = interval
     return intervals
 
 
@@ -569,10 +574,7 @@ class CoreWorker:
                             result.get("freshness_limit_seconds"),
                         )
                     else:
-                        self.health_tracker.observe(
-                            sid,
-                            int(point.get("source_timestamp_ms", point.get("timestamp_ms"))),
-                        )
+                        self.health_tracker.observe(sid, int(source_ts))
                     if isinstance(result.get("bl_state"), dict):
                         self._bl_states[sid] = result["bl_state"]
                     if result.get("label") == "MATCH":

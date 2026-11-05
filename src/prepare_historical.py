@@ -459,6 +459,21 @@ class HistoricalDataPreparer:
             for d, c in incomplete.items()
         ]
         total_missing_points = sum(g["missing_points"] for g in self.gaps)
+        conflict_count = int(len(getattr(self, "conflicts", []) or []))
+        invalid_input_rows = int(getattr(self, "invalid_input_rows", 0))
+        off_grid_count = int(
+            df["timestamp_ms"].map(grid_timestamp_error).isin(OFF_GRID_TIMESTAMP_REASONS).sum()
+        )
+        has_quality_warnings = any((
+            null_ts > 0,
+            null_val > 0,
+            bool(self.gaps),
+            incomplete_days > 0,
+            duplicates > 0,
+            conflict_count > 0,
+            invalid_input_rows > 0,
+            off_grid_count > 0,
+        ))
 
         report = {
             "series_id": self.series_id,
@@ -467,7 +482,7 @@ class HistoricalDataPreparer:
             "null_value": null_val,
             "duplicate_timestamps": duplicates,
             "exact_duplicates_collapsed": int(getattr(self, "duplicate_collapsed", 0)),
-            "timestamp_value_conflicts": int(len(getattr(self, "conflicts", []) or [])),
+            "timestamp_value_conflicts": conflict_count,
 
             "missing_gaps_count": len(self.gaps),
             "total_missing_points": total_missing_points,
@@ -479,7 +494,9 @@ class HistoricalDataPreparer:
             "incomplete_threshold": threshold,
             "date_min": str(df["date"].min()),
             "date_max": str(df["date"].max()),
-            "status": "PASS" if null_ts == 0 and null_val == 0 else "WARNING",
+            "off_grid_timestamps": off_grid_count,
+            "invalid_input_rows_excluded": invalid_input_rows,
+            "status": "WARNING" if has_quality_warnings else "PASS",
             "gaps": self.gaps,
             "conflicts_sample": list(getattr(self, "conflicts", []) or [])[:50],
 
@@ -896,12 +913,15 @@ class HistoricalDataPreparer:
         gap_segments_detected = 0
         gap_segments_filled = 0
         gap_segments_left_untouched = 0
+        conflict_gap_segments = 0
         unfilled_missing_points = 0
         irregular_intervals = 0
         large_gap_samples: list[dict] = []
 
         timestamps = df["timestamp_ms"].to_numpy(dtype=np.int64, copy=False)
         values = df["value"].to_numpy(dtype=np.float64, copy=False)
+
+        point_sources = df["point_source"].to_numpy(dtype=object) if "point_source" in df.columns else np.full(len(df), "observed", dtype=object)
 
         for index in range(len(df) - 1):
             left_ts = int(timestamps[index])
@@ -920,6 +940,25 @@ class HistoricalDataPreparer:
                 continue
             gap_segments_detected += 1
 
+            # Never interpolate through a timestamp already known to have
+            # conflicting source values. Its representative value is arbitrary.
+            endpoint_conflict = (
+                str(point_sources[index]).strip().lower() == "conflict"
+                or str(point_sources[index + 1]).strip().lower() == "conflict"
+            )
+            if endpoint_conflict:
+                conflict_gap_segments += 1
+                gap_segments_left_untouched += 1
+                unfilled_missing_points += missing
+                if len(large_gap_samples) < 50:
+                    large_gap_samples.append({
+                        "from_timestamp_ms": left_ts,
+                        "to_timestamp_ms": right_ts,
+                        "missing_points": missing,
+                        "reason": "conflicting_endpoint",
+                    })
+                continue
+
             if missing > max_missing_points:
                 gap_segments_left_untouched += 1
                 unfilled_missing_points += missing
@@ -936,9 +975,13 @@ class HistoricalDataPreparer:
             for step in range(1, missing + 1):
                 fraction = step / (missing + 1)
                 value = (
-                    left_value + (right_value - left_value) * fraction
+                    left_value * (1.0 - fraction) + right_value * fraction
                     if method == "linear" else left_value
                 )
+                if not np.isfinite(value):
+                    raise RuntimeError(
+                        f"Gap interpolation produced a non-finite value between {left_ts} and {right_ts}"
+                    )
                 inserted_rows.append({
                     "timestamp_ms": left_ts + step * EXPECTED_DELTA_MS,
                     "value": value,
@@ -1010,6 +1053,7 @@ class HistoricalDataPreparer:
             "gap_segments_detected": int(gap_segments_detected),
             "gap_segments_filled": int(gap_segments_filled),
             "gap_segments_left_untouched": int(gap_segments_left_untouched),
+            "gap_segments_blocked_by_conflict": int(conflict_gap_segments),
             "unfilled_missing_points": int(unfilled_missing_points),
             "irregular_intervals_not_filled": int(irregular_intervals),
             "large_gap_samples": large_gap_samples,

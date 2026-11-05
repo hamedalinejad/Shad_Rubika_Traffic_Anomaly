@@ -100,6 +100,27 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
     worker = require_object(cfg, "worker", "worker")
     status = require_object(cfg, "system_status", "system_status")
 
+    freshness = cfg.get("freshness")
+    if freshness is not None:
+        if not isinstance(freshness, dict):
+            raise ConfigurationError("freshness must be an object")
+        for key in ("max_source_age_seconds", "max_future_skew_seconds"):
+            if key in freshness:
+                value = freshness[key]
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)) or float(value) < 0:
+                    raise ConfigurationError(f"freshness.{key} must be a finite non-negative number")
+        by_series = freshness.get("by_series", {})
+        if not isinstance(by_series, dict):
+            raise ConfigurationError("freshness.by_series must be an object")
+        for sid, series_freshness in by_series.items():
+            if not isinstance(sid, str) or not sid.strip() or not isinstance(series_freshness, dict):
+                raise ConfigurationError("freshness.by_series entries must map non-empty series IDs to objects")
+            for key in ("max_source_age_seconds", "max_future_skew_seconds"):
+                if key in series_freshness:
+                    value = series_freshness[key]
+                    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)) or float(value) < 0:
+                        raise ConfigurationError(f"freshness.by_series.{sid}.{key} must be a finite non-negative number")
+
     if not isinstance(cfg.get("version"), (str, int, float)) or isinstance(cfg.get("version"), bool):
         raise ConfigurationError("version must be a string or number")
 

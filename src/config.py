@@ -26,7 +26,43 @@ def _load_json(path: Path) -> dict[str, Any]:
 
 
 def load_baseline_config() -> dict[str, Any]:
-    return _load_json(_BASELINE_PATH)
+    config = _load_json(_BASELINE_PATH)
+    if not isinstance(config, dict):
+        raise ValueError("baseline.json must contain a JSON object")
+    window = config.get("window")
+    if not isinstance(window, dict):
+        raise ValueError("baseline.window must be an object")
+    min_days = window.get("min_days", 7)
+    default_days = window.get("default_days", 60)
+    if isinstance(min_days, bool) or not isinstance(min_days, int) or min_days < 1:
+        raise ValueError("baseline.window.min_days must be a positive integer")
+    if default_days is not None and (
+        isinstance(default_days, bool)
+        or not isinstance(default_days, int)
+        or default_days < min_days
+    ):
+        raise ValueError("baseline.window.default_days must be null or an integer >= min_days")
+    if not isinstance(window.get("allow_full_history", True), bool):
+        raise ValueError("baseline.window.allow_full_history must be a boolean")
+    group_key = config.get("group_key", ["series_id", "weekday_index", "slot_index"])
+    if group_key != ["series_id", "weekday_index", "slot_index"]:
+        raise ValueError("baseline.group_key must be [series_id, weekday_index, slot_index]")
+    value_policy = config.get("value_policy", {})
+    if not isinstance(value_policy, dict):
+        raise ValueError("baseline.value_policy must be an object")
+    if "round_to_integer" in value_policy and not isinstance(value_policy["round_to_integer"], bool):
+        raise ValueError("baseline.value_policy.round_to_integer must be a boolean")
+    percentile_method = value_policy.get("percentile_method", "linear")
+    if not isinstance(percentile_method, str) or percentile_method not in {"linear", "lower", "higher", "midpoint", "nearest"}:
+        raise ValueError("baseline.value_policy.percentile_method is not supported")
+    output = config.get("output", {})
+    if not isinstance(output, dict):
+        raise ValueError("baseline.output must be an object")
+    for key in ("parquet", "csv", "report"):
+        if key in output and (not isinstance(output[key], str) or not output[key].strip()):
+            raise ValueError(f"baseline.output.{key} must be a non-empty path")
+    minimum_ready_samples_from_config(config)
+    return config
 
 
 _bl = load_baseline_config()

@@ -71,7 +71,7 @@ def _positive_number(value: Any, name: str) -> float:
         raise ConfigurationError(f"{name} must be positive")
     try:
         number = float(value)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ConfigurationError(f"{name} must be positive") from exc
     if not math.isfinite(number) or number <= 0:
         raise ConfigurationError(f"{name} must be a finite positive number")
@@ -141,10 +141,13 @@ def load_config(path: str | Path | None = None) -> CollectorConfig:
         raise ConfigurationError("grafana.base_url must begin with http:// or https://")
 
     _positive_number(grafana_cfg.get("timeout_seconds", 90), "grafana.timeout_seconds")
+    _positive_number(grafana_cfg.get("retry_backoff_seconds", 2.0), "grafana.retry_backoff_seconds")
     retries = grafana_cfg.get("retries", 2)
     if not isinstance(retries, int) or isinstance(retries, bool) or retries < 0 or retries > 10:
         raise ConfigurationError("grafana.retries must be an integer between 0 and 10")
-    max_bytes = output_cfg.get("max_response_bytes") or grafana_cfg.get("max_response_bytes", 268435456)
+    max_bytes = output_cfg.get("max_response_bytes")
+    if max_bytes is None:
+        max_bytes = grafana_cfg.get("max_response_bytes", 268435456)
     if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or max_bytes < 1024:
         raise ConfigurationError("grafana.max_response_bytes must be an integer >= 1024")
     interval = output_cfg.get("interval_seconds", 120)

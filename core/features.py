@@ -55,15 +55,16 @@ def weekday_slot_from_components(python_weekday, hour, minute):
     for values in (raw_weekdays, raw_hours, raw_minutes):
         if np.any(~np.isfinite(values)) or np.any(values != np.floor(values)):
             raise ValueError("local_time_components_must_be_exact_integers")
+    # Range-check before int64 conversion; casting first can overflow/wrap.
+    if (
+        np.any((raw_weekdays < 0) | (raw_weekdays > 6))
+        or np.any((raw_hours < 0) | (raw_hours > 23))
+        or np.any((raw_minutes < 1) | (raw_minutes > 59) | (np.remainder(raw_minutes, 2) == 0))
+    ):
+        raise ValueError("local_time_components_must_be_valid_odd_minute_grid")
     weekdays = raw_weekdays.astype(np.int64)
     hours = raw_hours.astype(np.int64)
     minutes = raw_minutes.astype(np.int64)
-    if (
-        np.any((weekdays < 0) | (weekdays > 6))
-        or np.any((hours < 0) | (hours > 23))
-        or np.any((minutes < 1) | (minutes > 59) | (minutes % 2 == 0))
-    ):
-        raise ValueError("local_time_components_must_be_valid_odd_minute_grid")
     return np.take(_WEEKDAY_INDEX_BY_PYTHON, weekdays), ((hours * 60 + minutes - 1) // 2).astype(np.int64)
 
 

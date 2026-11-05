@@ -62,8 +62,32 @@ DECISION_COLUMNS = ("series_id", "weekday_index", "slot_index", "count", "median
 MIN_BASELINE_READY_SAMPLES = _load_min_samples_ready()
 
 
-def _normalize_baseline_row(data: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
-    """Normalize optional statistics and reject malformed numeric rows."""
+def _manifest_min_samples_ready(manifest: Any) -> int:
+    """Resolve the readiness threshold frozen into one published Baseline version."""
+    if not isinstance(manifest, dict) or "min_samples_ready" not in manifest:
+        return MIN_BASELINE_READY_SAMPLES
+    raw = manifest.get("min_samples_ready")
+    if isinstance(raw, bool):
+        raise ValueError("manifest.min_samples_ready must be a positive integer")
+    try:
+        value = int(raw)
+        numeric = float(raw)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("manifest.min_samples_ready must be a positive integer") from exc
+    if not math.isfinite(numeric) or numeric != value or value < 1:
+        raise ValueError("manifest.min_samples_ready must be a positive integer")
+    return value
+
+
+def _normalize_baseline_row(
+    data: dict[str, Any],
+    *,
+    min_samples_ready: int | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Normalize optional statistics and enforce this artifact's READY contract."""
+    threshold = MIN_BASELINE_READY_SAMPLES if min_samples_ready is None else min_samples_ready
+    if isinstance(threshold, bool) or not isinstance(threshold, int) or threshold < 1:
+        raise ValueError("min_samples_ready must be a positive integer")
     normalized = dict(data)
     values: dict[str, float | None] = {}
     for field in _BASELINE_NUMERIC_FIELDS:
@@ -100,7 +124,7 @@ def _normalize_baseline_row(data: dict[str, Any]) -> tuple[dict[str, Any] | None
     if status_missing:
         status = (
             "READY"
-            if values.get("count") is not None and values["count"] >= MIN_BASELINE_READY_SAMPLES
+            if values.get("count") is not None and values["count"] >= threshold
             else "INSUFFICIENT"
         )
         normalized["status_inferred"] = True
@@ -111,10 +135,13 @@ def _normalize_baseline_row(data: dict[str, Any]) -> tuple[dict[str, Any] | None
         normalized["status_inferred"] = False
 
     if status == "READY" and (
-        values.get("count") is None or values["count"] < MIN_BASELINE_READY_SAMPLES
+        values.get("count") is None or values["count"] < threshold
     ):
         status = "INSUFFICIENT"
         normalized["status_downgrade_reason"] = "ready_below_min_samples"
+    if status == "READY" and values.get("median") is None:
+        status = "INSUFFICIENT"
+        normalized["status_downgrade_reason"] = "ready_missing_median"
     normalized["status"] = status
     return normalized, None
 
@@ -169,9 +196,17 @@ class BaselineStore:
 
         if self.panel_map:
             for series_id, folder in self.panel_map.items():
-                resolved = resolve_active_artifact(
-                    self.root, folder, expected_series_id=series_id
-                )
+                try:
+                    resolved = resolve_active_artifact(
+                        self.root, folder, expected_series_id=series_id
+                    )
+                except Exception as exc:
+                    self._load_errors += 1
+                    log.warning(
+                        "baseline pointer resolution failed series=%s folder=%s: %s: %s",
+                        series_id, folder, type(exc).__name__, exc,
+                    )
+                    continue
                 if not resolved.get("ok"):
                     self._load_errors += 1
                     log.warning(
@@ -182,8 +217,21 @@ class BaselineStore:
                     )
                     continue
                 path = Path(resolved["artifact"])
+                manifest = resolved.get("manifest")
+                try:
+                    series_min_samples = _manifest_min_samples_ready(manifest)
+                except ValueError as exc:
+                    self._load_errors += 1
+                    log.warning(
+                        "baseline readiness manifest invalid series=%s folder=%s: %s",
+                        series_id, folder, exc,
+                    )
+                    continue
                 ok = self._ingest_file(
-                    path, series_id_override=series_id, kind="parquet"
+                    path,
+                    series_id_override=series_id,
+                    kind="parquet",
+                    min_samples_ready=series_min_samples,
                 )
                 loaded_any = loaded_any or ok
                 if ok:
@@ -193,15 +241,10 @@ class BaselineStore:
                         "legacy": bool(resolved.get("legacy")),
                         "artifact": str(path),
                     }
-                    if resolved.get("manifest"):
-                        self._manifest_by_series[series_id] = resolved["manifest"]
-                        # Prefer min_samples_ready from manifest when present
-                        try:
-                            ms = int((resolved["manifest"] or {}).get("min_samples_ready") or 0)
-                            if ms >= 1:
-                                self._manifest_by_series[series_id]["_min_samples_ready"] = ms
-                        except (TypeError, ValueError):
-                            pass
+                    if isinstance(manifest, dict):
+                        stored_manifest = dict(manifest)
+                        stored_manifest["_min_samples_ready"] = series_min_samples
+                        self._manifest_by_series[series_id] = stored_manifest
         else:
             # Compat path without Registry map: explicit parquet/csv only (no folder scan).
             if self.parquet_path and self.parquet_path.is_file():
@@ -229,42 +272,9 @@ class BaselineStore:
 
 
     def reload(self) -> bool:
-        """Build a replacement index and swap it in only when parsing is usable.
-
-        Removing all baseline files is a valid state transition to an empty index.
-        A present but unreadable/invalid replacement must not destroy a previously
-        working index.
-        """
-        candidate = BaselineStore(
-            str(self.parquet_path) if self.parquet_path else None,
-            str(self.csv_fallback) if self.csv_fallback else None,
-            root=str(self.root),
-            auto_discover=self.auto_discover,
-            panel_map=self.panel_map,
-        )
-        candidate.load()
-        any_candidate_file = any(
-            path.is_file()
-            for path in (
-                [self.parquet_path] if self.parquet_path else []
-            ) + (
-                [self.csv_fallback] if self.csv_fallback else []
-            ) + [self.root / "baseline_current.parquet", self.root / "baseline_current.csv"]
-        )
-        if self.root.is_dir() and not any_candidate_file:
-            any_candidate_file = any(
-                path.is_file()
-                for pattern in ("baseline_current.parquet", "baseline_current.csv")
-                for path in self.root.rglob(pattern)
-            )
-        if candidate._load_errors and any_candidate_file and self._index:
-            log.warning("baseline refresh rejected: replacement files are invalid; retaining previous index")
-            return False
-        self._index = candidate._index
-        self._sources = candidate._sources
-        self._loaded = candidate._loaded
-        self._load_errors = candidate._load_errors
-        return True
+        """Force a candidate reload while preserving last-known-good panel indexes."""
+        changed, _signature = self.reload_if_active_changed(previous=None)
+        return changed
 
     def _ingest_file(
         self,
@@ -272,6 +282,7 @@ class BaselineStore:
         *,
         series_id_override: str | None,
         kind: str,
+        min_samples_ready: int | None = None,
     ) -> bool:
         try:
             if kind == "parquet":
@@ -288,7 +299,7 @@ class BaselineStore:
             return False
 
         cols = list(df.columns)
-        need = {"weekday_index", "slot_index"}
+        need = {"weekday_index", "slot_index", "count", "median"}
         if not need.issubset(set(cols)):
             self._load_errors += 1
             log.warning("baseline %s missing columns %s — skipped", path.name, need - set(cols))
@@ -324,7 +335,9 @@ class BaselineStore:
             except (KeyError, TypeError, ValueError, OverflowError):
                 invalid_keys += 1
                 continue
-            normalized, invalid_reason = _normalize_baseline_row(data)
+            normalized, invalid_reason = _normalize_baseline_row(
+                data, min_samples_ready=min_samples_ready
+            )
             if invalid_reason:
                 invalid_values += 1
                 continue
@@ -375,7 +388,9 @@ class BaselineStore:
                 "status_inferred_rows": status_inferred_rows,
                 "status_downgraded_rows": status_downgraded_rows,
                 "insufficient_rows": insufficient_rows,
-                "min_samples_ready": MIN_BASELINE_READY_SAMPLES,
+                "min_samples_ready": (
+                    MIN_BASELINE_READY_SAMPLES if min_samples_ready is None else min_samples_ready
+                ),
             }
         )
         log.info(
@@ -414,26 +429,90 @@ class BaselineStore:
         for series_id, folder in sorted(self.panel_map.items()):
             path = active_path(self.root, folder)
             if path.is_file():
-                st = path.stat()
-                active = read_active(self.root, folder) or {}
-                items.append((series_id, str(active.get("baseline_id") or ""), int(st.st_mtime_ns), int(st.st_size)))
+                try:
+                    st = path.stat()
+                    active = read_active(self.root, folder) or {}
+                    baseline_id = str(active.get("baseline_id") or "")
+                except (OSError, ValueError, json.JSONDecodeError) as exc:
+                    try:
+                        st = path.stat()
+                        baseline_id = f"invalid:{type(exc).__name__}"
+                    except OSError:
+                        items.append((series_id, "unreadable", 0, 0))
+                        continue
+                items.append((series_id, baseline_id, int(st.st_mtime_ns), int(st.st_size)))
             else:
                 legacy = self.root / folder / "baseline_current.parquet"
                 if legacy.is_file():
-                    st = legacy.stat()
-                    items.append((series_id, "legacy", int(st.st_mtime_ns), int(st.st_size)))
+                    try:
+                        st = legacy.stat()
+                        items.append((series_id, "legacy", int(st.st_mtime_ns), int(st.st_size)))
+                    except OSError:
+                        items.append((series_id, "unreadable_legacy", 0, 0))
                 else:
                     items.append((series_id, None, 0, 0))
         return tuple(items)
 
     def reload_if_active_changed(self, previous: tuple | None = None) -> tuple[bool, tuple]:
-        """Reload index when any active pointer changes (B4.3). Returns (changed, new_sig)."""
+        """Refresh changed active baselines without discarding a last-known-good series."""
         sig = self.active_signature()
         if previous is not None and sig == previous:
             return False, sig
-        # Rebuild index from active pointers only
-        self._loaded = False
-        self.load()
+
+        candidate = BaselineStore(
+            str(self.parquet_path) if self.parquet_path else None,
+            str(self.csv_fallback) if self.csv_fallback else None,
+            root=str(self.root),
+            auto_discover=self.auto_discover,
+            panel_map=self.panel_map,
+        )
+        candidate.load()
+
+        # Missing baselines are valid (the Baseline rule is skipped). A present
+        # but invalid replacement must retain the previous usable rows for only
+        # that series, while healthy panels continue to refresh independently.
+        retained_series: set[str] = set()
+        if not self.panel_map and candidate._load_errors and self._index:
+            log.warning("baseline refresh rejected: replacement file is invalid; retaining previous index")
+            return False, sig
+        for series_id, folder in self.panel_map.items():
+            if series_id in candidate._active_pointers:
+                continue
+            pointer_file = active_path(self.root, folder)
+            legacy_file = self.root / folder / "baseline_current.parquet"
+            if (pointer_file.is_file() or legacy_file.is_file()) and any(
+                key[0] == series_id for key in self._index
+            ):
+                retained_series.add(series_id)
+                log.warning(
+                    "baseline refresh rejected for series=%s folder=%s; keeping last-known-good index",
+                    series_id, folder,
+                )
+
+        if retained_series:
+            for key, row in self._index.items():
+                if key[0] in retained_series and key not in candidate._index:
+                    candidate._index[key] = row
+            for series_id in retained_series:
+                if series_id in self._active_pointers:
+                    candidate._active_pointers[series_id] = self._active_pointers[series_id]
+                if series_id in self._manifest_by_series:
+                    candidate._manifest_by_series[series_id] = self._manifest_by_series[series_id]
+            old_sources = [
+                source for source in self._sources
+                if str(source.get("series_id_override") or "") in retained_series
+            ]
+            candidate._sources = [
+                source for source in candidate._sources
+                if str(source.get("series_id_override") or "") not in retained_series
+            ] + old_sources
+
+        self._index = candidate._index
+        self._sources = candidate._sources
+        self._loaded = candidate._loaded
+        self._load_errors = candidate._load_errors
+        self._active_pointers = candidate._active_pointers
+        self._manifest_by_series = candidate._manifest_by_series
         return True, sig
 
     def activate_version(self, series_id: str, baseline_id: str) -> dict:
@@ -461,14 +540,14 @@ class BaselineStore:
         return result
 
     def min_samples_for_series(self, series_id: str) -> int:
-        man = self._manifest_by_series.get(str(series_id)) or {}
+        manifest = self._manifest_by_series.get(str(series_id)) or {}
         try:
-            ms = int(man.get("min_samples_ready") or man.get("_min_samples_ready") or 0)
-            if ms >= 1:
-                return ms
-        except (TypeError, ValueError):
-            pass
-        return int(MIN_BASELINE_READY_SAMPLES)
+            return _manifest_min_samples_ready({
+                "min_samples_ready": manifest.get("_min_samples_ready", manifest.get("min_samples_ready"))
+            })
+        except ValueError:
+            log.warning("invalid cached min_samples_ready for series=%s; using configured default", series_id)
+            return int(MIN_BASELINE_READY_SAMPLES)
 
 
     def runtime_status(self) -> dict[str, Any]:

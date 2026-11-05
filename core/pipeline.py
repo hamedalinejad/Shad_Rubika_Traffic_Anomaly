@@ -168,12 +168,15 @@ def process_point(
         interval_raw = source_intervals.get(series_id)
         if interval_raw is None:
             interval_raw = int(((core_cfg or {}).get("time") or {}).get("slot_minutes") or 2) * 60
+        if isinstance(interval_raw, bool):
+            raise ValueError(f"source interval for {series_id} must be a positive integer")
         try:
+            interval_number = float(interval_raw)
             interval_s = int(interval_raw)
-        except (TypeError, ValueError, OverflowError):
-            interval_s = 120
-        if interval_s <= 0:
-            interval_s = 120
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"source interval for {series_id} must be a positive integer") from exc
+        if not math.isfinite(interval_number) or interval_number != interval_s or interval_s <= 0:
+            raise ValueError(f"source interval for {series_id} must be a positive integer")
         canonical_results = [
             r.to_dict()
             for r in evaluate_all_canonical(

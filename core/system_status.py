@@ -17,10 +17,16 @@ UNAVAILABLE = "UNAVAILABLE"
 
 
 def _int(value: Any, default: int) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
+    if isinstance(value, bool):
         return default
+    try:
+        parsed = int(value)
+        numeric = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(numeric) or numeric != parsed:
+        return default
+    return parsed
 
 
 def effective_status_params(
@@ -39,8 +45,8 @@ def effective_status_params(
     if expected is None:
         expected = defaults.get("expected_lag_seconds", 300)
     return {
-        "expected_lag_seconds": _int(expected, 300),
-        "lag_slack_seconds": _int(overrides.get("lag_slack_seconds", defaults.get("lag_slack_seconds", 120)), 120),
+        "expected_lag_seconds": max(0, _int(expected, 300)),
+        "lag_slack_seconds": max(0, _int(overrides.get("lag_slack_seconds", defaults.get("lag_slack_seconds", 120)), 120)),
         "warn_after_missed_slots": _int(
             overrides.get("warn_after_missed_slots", defaults.get("warn_after_missed_slots", 2)), 2
         ),
@@ -57,7 +63,7 @@ def effective_status_params(
             ),
             900,
         ),
-        "interval_seconds": int(interval_seconds),
+        "interval_seconds": max(1, _int(interval_seconds, 120)),
     }
 
 
@@ -71,8 +77,8 @@ def classify_series_health(
     """Return health state without opening alerts."""
     now = int(now_ms if now_ms is not None else time.time() * 1000)
     interval = max(1, _int(params.get("interval_seconds"), 120))
-    expected = _int(params.get("expected_lag_seconds"), 300)
-    slack = _int(params.get("lag_slack_seconds"), 120)
+    expected = max(0, _int(params.get("expected_lag_seconds"), 300))
+    slack = max(0, _int(params.get("lag_slack_seconds"), 120))
     warn_slots = max(1, _int(params.get("warn_after_missed_slots"), 2))
     crit_slots = max(warn_slots, _int(params.get("critical_after_missed_slots"), 2))
 
@@ -102,7 +108,16 @@ def classify_series_health(
             "reason": "never_seen",
         }
 
-    raw_age = (now - int(last_source_timestamp_ms)) / 1000.0
+    source_ts = _int(last_source_timestamp_ms, 0)
+    if source_ts <= 0:
+        return {
+            "state": DEGRADED,
+            "missed_slots": None,
+            "raw_age_seconds": None,
+            "effective_age_seconds": None,
+            "reason": "invalid_source_timestamp",
+        }
+    raw_age = (now - source_ts) / 1000.0
     if raw_age < 0:
         return {
             "state": DEGRADED,
@@ -136,7 +151,9 @@ class SeriesHealthTracker:
 
     def observe(self, series_id: str, source_timestamp_ms: int) -> None:
         sid = str(series_id)
-        ts = int(source_timestamp_ms)
+        ts = _int(source_timestamp_ms, 0)
+        if ts <= 0:
+            raise ValueError("source_timestamp_ms must be a positive integer")
         prev = self._last_ts.get(sid)
         if prev is None or ts > prev:
             self._last_ts[sid] = ts

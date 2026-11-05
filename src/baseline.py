@@ -45,6 +45,7 @@ from src.config import (
     GROUP_COLS,
     BASELINE_COLUMNS,
     ROUND_STATS_TO_INT,
+    PERCENTILE_METHOD,
 )
 
 logger = setup_logger("baseline")
@@ -86,8 +87,8 @@ def _group_stats(
     with np.errstate(over="ignore", invalid="ignore"):
         deviations = np.abs(v - med_f)
         mad_f = float(np.median(deviations))
-        p10_f = float(np.percentile(v, 10, method="linear"))
-        p90_f = float(np.percentile(v, 90, method="linear"))
+        p10_f = float(np.percentile(v, 10, method=PERCENTILE_METHOD))
+        p90_f = float(np.percentile(v, 90, method=PERCENTILE_METHOD))
     if not all(np.isfinite(x) for x in (med_f, mad_f, p10_f, p90_f)):
         return {}
 
