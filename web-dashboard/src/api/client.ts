@@ -1,5 +1,17 @@
 /** PHASE D formal API client — retired legacy core endpoints are not called. */
 
+let dashboardApiToken = "";
+
+export function setDashboardApiToken(value: string): void {
+  dashboardApiToken = String(value || "").trim();
+}
+
+function requestHeaders(initial: HeadersInit = {}): Headers {
+  const headers = new Headers(initial);
+  if (dashboardApiToken) headers.set("Authorization", "Bearer " + dashboardApiToken);
+  return headers;
+}
+
 export function errorMessage(reason: unknown): string {
   if (reason instanceof Error) return reason.message;
   return "Unknown API error.";
@@ -28,7 +40,7 @@ export async function fetchJson<T = any>(url: string, signal?: AbortSignal): Pro
   const response = await fetch(url, {
     method: "GET",
     cache: "no-store",
-    headers: { Accept: "application/json" },
+    headers: requestHeaders({ Accept: "application/json" }),
     signal,
   });
   const payload = await parseJson(response);
@@ -46,10 +58,10 @@ export async function postJson<T = any>(url: string, body: unknown, signal?: Abo
   const response = await fetch(url, {
     method: "POST",
     cache: "no-store",
-    headers: {
+    headers: requestHeaders({
       Accept: "application/json",
       "Content-Type": "application/json",
-    },
+    }),
     body: JSON.stringify(body ?? {}),
     signal,
   });
@@ -114,10 +126,10 @@ export async function postRulesConfig(rules: unknown, expectedRevision: string):
   const response = await fetch("/api/core/rules-config", {
     method: "POST",
     cache: "no-store",
-    headers: {
+    headers: requestHeaders({
       Accept: "application/json",
       "Content-Type": "application/json",
-    },
+    }),
     body: JSON.stringify({ rules, expected_revision: expectedRevision }),
   });
   const data = await parseJson(response);
@@ -134,4 +146,31 @@ export async function postRulesConfig(rules: unknown, expectedRevision: string):
     throw new Error(data.error || `rules-config ${response.status}`);
   }
   return data;
+}
+
+
+export async function fetchHistoryInfo(): Promise<any> {
+  return fetchJson("/api/history/info");
+}
+
+export async function fetchHistoryStatus(): Promise<any> {
+  return fetchJson("/api/history/status");
+}
+
+export async function fetchHistoryCollections(limit = 100): Promise<any> {
+  return fetchJson(`/api/history/collections?limit=${encodeURIComponent(String(limit))}`);
+}
+
+export async function fetchHistoryCollection(date: string, runId: string): Promise<any> {
+  return fetchJson(
+    `/api/history/collections/${encodeURIComponent(date)}/${encodeURIComponent(runId)}`,
+  );
+}
+
+export async function postHistoryStart(days: number): Promise<any> {
+  return postJson("/api/history/start", { days });
+}
+
+export async function postHistoryStop(): Promise<any> {
+  return postJson("/api/history/stop", {});
 }

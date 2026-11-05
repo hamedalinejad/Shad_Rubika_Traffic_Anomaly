@@ -1,0 +1,439 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  fetchHistoryCollection,
+  fetchHistoryCollections,
+  fetchHistoryInfo,
+  fetchHistoryStatus,
+  postHistoryStart,
+  postHistoryStop,
+  setDashboardApiToken,
+} from "./api/client";
+
+type HistoryInfo = {
+  timezone?: string;
+  configured_panels?: number;
+  output_root?: string;
+  max_duration_days?: number;
+};
+
+type CollectionSummary = {
+  date: string;
+  run_id: string;
+  status: string;
+  duration_days?: number;
+  started_at_local?: string;
+  start_local?: string;
+  end_local?: string;
+  total_panels?: number;
+  completed_panels?: number;
+  successful_panels?: number;
+  failed_panels?: number;
+  total_rows?: number;
+};
+
+type RunSnapshot = {
+  date?: string;
+  run_id?: string;
+  active?: boolean;
+  manifest?: any;
+  progress?: any;
+  log_tail?: string;
+};
+
+function timeLabel(value: unknown): string {
+  if (!value) return "—";
+  const date = new Date(String(value));
+  if (!Number.isFinite(date.getTime())) return String(value);
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Tehran",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).format(date);
+}
+
+function statusClass(status: unknown): string {
+  const value = String(status || "unknown").toLowerCase();
+  if (["starting", "running", "stopping"].includes(value)) return "running";
+  if (value === "completed" || value === "dry_run") return "completed";
+  if (value.includes("error") || value === "failed") return "failed";
+  return "";
+}
+
+function statusLabel(status: unknown): string {
+  return String(status || "unknown").replace(/_/g, " ");
+}
+
+function Metric({ label, value }: { label: string; value: string | number }) {
+  return (
+    <div className="history-metric">
+      <span>{label}</span>
+      <strong>{value}</strong>
+    </div>
+  );
+}
+
+function HistoryStatus({ status }: { status: unknown }) {
+  return <span className={"history-status " + statusClass(status)}>{statusLabel(status)}</span>;
+}
+
+export function HistoryCollectorPage() {
+  const [days, setDays] = useState("90");
+  const [tokenDraft, setTokenDraft] = useState("");
+  const [tokenConfigured, setTokenConfigured] = useState(false);
+  const [info, setInfo] = useState<HistoryInfo | null>(null);
+  const [current, setCurrent] = useState<RunSnapshot | null>(null);
+  const [collections, setCollections] = useState<CollectionSummary[]>([]);
+  const [folders, setFolders] = useState<Array<{ date: string; collections_count: number }>>([]);
+  const [selectedKey, setSelectedKey] = useState("");
+  const [detail, setDetail] = useState<RunSnapshot | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const refresh = useCallback(async () => {
+    try {
+      const [infoData, statusData, collectionsData] = await Promise.all([
+        fetchHistoryInfo(),
+        fetchHistoryStatus(),
+        fetchHistoryCollections(150),
+      ]);
+      setInfo(infoData);
+      setCurrent(statusData.current || null);
+      setCollections(collectionsData.items || []);
+      setFolders(collectionsData.folders || []);
+      setError("");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "History API is unavailable.");
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 2500);
+    return () => window.clearInterval(timer);
+  }, [refresh]);
+
+  const currentManifest = current?.manifest;
+  const isRunning = Boolean(current?.active);
+  const shownRun = selectedKey ? detail : current;
+  const manifest = shownRun?.manifest;
+  const summary = manifest?.summary || shownRun?.progress || {};
+  const panelItems = Array.isArray(manifest?.panels) ? manifest.panels : [];
+  const percent = Math.max(0, Math.min(100, Number(summary.progress_percent || 0)));
+  const activePanel = shownRun?.progress?.current_panel || panelItems.find((item: any) => item.status === "running")?.panel_file;
+
+  const selectedSummary = useMemo(
+    () => collections.find((item) => item.date + "/" + item.run_id === selectedKey),
+    [collections, selectedKey],
+  );
+
+  function applyApiToken() {
+    setDashboardApiToken(tokenDraft);
+    setTokenConfigured(Boolean(tokenDraft.trim()));
+    setError("");
+    void refresh();
+  }
+
+  async function beginCollection() {
+    const parsed = Number(days);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > (info?.max_duration_days || 3650)) {
+      setError("Enter a whole number of days between 1 and " + (info?.max_duration_days || 3650) + ".");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await postHistoryStart(parsed);
+      setSelectedKey("");
+      setDetail(null);
+      setNotice("Collection started · " + result.configured_panels + " configured panels · run " + result.run_id);
+      await refresh();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Unable to start collection.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function stopCollection() {
+    if (!window.confirm("Stop after the panel currently in progress has finished?")) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await postHistoryStop();
+      setNotice(result.message || "Stop request accepted.");
+      await refresh();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Unable to stop collection.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openCollection(item: CollectionSummary) {
+    setSelectedKey(item.date + "/" + item.run_id);
+    setBusy(true);
+    setError("");
+    try {
+      const result = await fetchHistoryCollection(item.date, item.run_id);
+      setDetail(result);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Unable to load collection report.");
+      setDetail(null);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function showLatest() {
+    setSelectedKey("");
+    setDetail(null);
+  }
+
+  const currentStatus = currentManifest?.status || current?.progress?.status || "idle";
+
+  return (
+    <>
+      <section className="phase-d-panel">
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+          <div>
+            <h2 style={{ marginBottom: 5 }}>Historical data collection</h2>
+            <p className="history-muted" style={{ margin: 0 }}>
+              Run the Python History Collector from this dashboard. The selected duration ends at the exact run-start time.
+            </p>
+          </div>
+          <HistoryStatus status={isRunning ? currentStatus : (currentStatus === "idle" ? "ready" : currentStatus)} />
+        </div>
+        {error && <p style={{ color: "#c0392b", marginTop: 12 }}>{error}</p>}
+        {notice && <p style={{ color: "#047857", marginTop: 12 }}>{notice}</p>}
+
+          <div className="history-auth">
+            <label>
+              Remote dashboard API token <span>(only required for protected remote access)</span>
+              <input
+                type="password"
+                autoComplete="off"
+                value={tokenDraft}
+                onChange={(event) => setTokenDraft(event.target.value)}
+                placeholder="Paste DASHBOARD_API_TOKEN"
+                aria-label="Dashboard API token"
+              />
+            </label>
+            <button type="button" onClick={applyApiToken}>Apply token</button>
+            <button
+              type="button"
+              onClick={() => { setTokenDraft(""); setDashboardApiToken(""); setTokenConfigured(false); void refresh(); }}
+            >
+              Clear
+            </button>
+            {tokenConfigured && <span className="history-auth-ok">Token set for this browser tab</span>}
+          </div>
+
+        <div className="history-layout" style={{ marginTop: 16 }}>
+          <div className="history-card">
+            <h3>Start a new collection</h3>
+            <div className="history-controls">
+              <label>
+                History window (days)
+                <input
+                  type="number"
+                  min={1}
+                  max={info?.max_duration_days || 3650}
+                  step={1}
+                  value={days}
+                  onChange={(event) => setDays(event.target.value)}
+                  disabled={isRunning || busy}
+                  aria-label="Number of history days"
+                />
+              </label>
+              <button
+                type="button"
+                className="history-primary"
+                onClick={() => void beginCollection()}
+                disabled={isRunning || busy}
+              >
+                {busy ? "Please wait…" : "Start collection"}
+              </button>
+              <button
+                type="button"
+                className="history-danger"
+                onClick={() => void stopCollection()}
+                disabled={!isRunning || busy || Boolean(current?.stop_requested)}
+              >
+                Request stop
+              </button>
+            </div>
+            <div className="history-presets">
+              {[7, 30, 90, 180, 365].map((value) => (
+                <button key={value} type="button" onClick={() => setDays(String(value))} disabled={isRunning || busy}>
+                  {value} days
+                </button>
+              ))}
+            </div>
+            <p className="history-muted" style={{ margin: "12px 0 0" }}>
+              The collector requests the selected interval for every configured query. When the source contains only part of that interval, available points are saved and the manifest records the actual first and last timestamps returned by each query.
+            </p>
+            <div className="history-detail-grid" style={{ marginTop: 14 }}>
+              <div><span>Configured query files</span><strong>{info?.configured_panels ?? "—"}</strong></div>
+              <div><span>Timezone</span><strong>{info?.timezone || "—"}</strong></div>
+              <div style={{ gridColumn: "1 / -1" }}><span>History storage root</span><strong>{info?.output_root || "—"}</strong></div>
+            </div>
+          </div>
+
+          <div className="history-card">
+            <h3>{selectedKey ? "Selected collection report" : "Live collection status"}</h3>
+            {manifest ? (
+              <>
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+                  <HistoryStatus status={manifest.status} />
+                  <span className="history-muted">{manifest.run_id || shownRun?.run_id || "—"}</span>
+                </div>
+                <div className="history-metrics">
+                  <Metric label="PROGRESS" value={percent.toFixed(0) + "%"} />
+                  <Metric label="SUCCESS" value={summary.successful_panels ?? 0} />
+                  <Metric label="FAILED" value={summary.failed_panels ?? 0} />
+                  <Metric label="ROWS SAVED" value={Number(summary.total_rows || 0).toLocaleString("en-GB")} />
+                </div>
+                <div className="history-progress" aria-label={"Collection progress " + percent + "%"}>
+                  <span style={{ width: percent + "%" }} />
+                </div>
+                <div className="history-detail-grid" style={{ marginTop: 14 }}>
+                  <div><span>Requested interval</span><strong>Last {manifest.requested_range?.duration_days ?? "—"} days</strong></div>
+                  <div><span>Panels completed</span><strong>{summary.completed_panels ?? 0} / {summary.total_panels ?? panelItems.length}</strong></div>
+                  <div><span>From</span><strong>{manifest.requested_range?.start_local || "—"}</strong></div>
+                  <div><span>To</span><strong>{manifest.requested_range?.end_local || "—"}</strong></div>
+                  <div><span>Started</span><strong>{timeLabel(manifest.started_at_utc || manifest.started_at_local)}</strong></div>
+                  <div><span>Finished</span><strong>{timeLabel(manifest.completed_at_utc)}</strong></div>
+                  <div style={{ gridColumn: "1 / -1" }}><span>Output folder</span><strong>{manifest.storage?.output_directory || "—"}</strong></div>
+                  {activePanel && <div style={{ gridColumn: "1 / -1" }}><span>Current panel</span><strong>{activePanel}</strong></div>}
+                </div>
+                {selectedKey && (
+                  <button type="button" style={{ marginTop: 14 }} onClick={showLatest}>Back to latest run</button>
+                )}
+              </>
+            ) : (
+              <p className="history-muted">No History Collector runs are available yet. Choose a duration and start the first collection.</p>
+            )}
+          </div>
+        </div>
+      </section>
+
+      <section className="phase-d-panel">
+        <h2>Daily collection folders</h2>
+        {folders.length ? (
+          <div className="history-folder-list">
+            {folders.map((folder) => (
+              <div className="history-folder" key={folder.date}>
+                <strong>{folder.date}</strong> · {folder.collections_count} run(s)
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="history-muted">No date folders have been created yet.</p>
+        )}
+      </section>
+
+      <section className="phase-d-panel">
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap", marginBottom: 12 }}>
+          <h2 style={{ margin: 0 }}>Collection history</h2>
+          <button type="button" onClick={() => void refresh()} disabled={busy}>Refresh</button>
+        </div>
+        <div className="history-table-wrap">
+          <table className="history-table">
+            <thead>
+              <tr>
+                <th>Date / run</th>
+                <th>Status</th>
+                <th>Requested range</th>
+                <th>Success / failed</th>
+                <th>Rows</th>
+                <th>Report</th>
+              </tr>
+            </thead>
+            <tbody>
+              {collections.map((item) => (
+                <tr key={item.date + "/" + item.run_id}>
+                  <td><strong>{item.date}</strong><br /><span className="history-muted">{item.run_id}</span></td>
+                  <td><HistoryStatus status={item.status} /></td>
+                  <td>{item.duration_days ? "Last " + item.duration_days + " days" : "—"}<br /><span className="history-muted">{item.start_local || "—"} → {item.end_local || "—"}</span></td>
+                  <td>{item.successful_panels ?? 0} / {item.failed_panels ?? 0}<br /><span className="history-muted">{item.completed_panels ?? 0} / {item.total_panels ?? 0} processed</span></td>
+                  <td>{Number(item.total_rows || 0).toLocaleString("en-GB")}</td>
+                  <td><button type="button" onClick={() => void openCollection(item)}>Open report</button></td>
+                </tr>
+              ))}
+              {!collections.length && (
+                <tr><td colSpan={6} className="history-muted">No historical collection runs yet.</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {manifest && (
+        <section className="phase-d-panel">
+          <h2>Per-query collection report</h2>
+          {panelItems.length ? (
+            <div className="history-table-wrap">
+              <table className="history-table history-panel-table">
+                <thead>
+                  <tr>
+                    <th>Query / panel</th>
+                    <th>Series ID</th>
+                    <th>Status</th>
+                    <th>Rows</th>
+                    <th>Actual data coverage</th>
+                    <th>Saved file</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {panelItems.map((item: any) => (
+                    <tr key={item.panel_file}>
+                      <td><strong>{item.panel_title || item.panel_file}</strong><br /><span className="history-muted">{item.panel_file}</span></td>
+                      <td>{item.series_id || "—"}</td>
+                      <td className={item.status === "downloaded" ? "ok" : item.status === "failed" ? "bad" : ""}>{statusLabel(item.status)}</td>
+                      <td>{Number(item.rows || 0).toLocaleString("en-GB")}</td>
+                      <td>
+                        {item.data_start_local || item.first_timestamp_ms
+                          ? (item.data_start_local || timeLabel(item.first_timestamp_ms)) + " → " + (item.data_end_local || timeLabel(item.last_timestamp_ms))
+                          : "—"}
+                        {item.range_label && <><br /><span className="history-muted">window: {item.range_label}</span></>}
+                      </td>
+                      <td>{item.csv ? item.csv : item.error ? <span className="bad">{item.error}</span> : "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="history-muted">Panel details will appear as soon as the Python worker validates the query files.</p>
+          )}
+          {manifest.errors?.length > 0 && (
+            <div style={{ marginTop: 14 }}>
+              <h3 style={{ fontSize: 12 }}>Collection errors</h3>
+              <pre className="history-log">{JSON.stringify(manifest.errors, null, 2)}</pre>
+            </div>
+          )}
+          {shownRun?.log_tail && (
+            <div style={{ marginTop: 14 }}>
+              <h3 style={{ fontSize: 12 }}>Worker log (tail)</h3>
+              <pre className="history-log">{shownRun.log_tail}</pre>
+            </div>
+          )}
+        </section>
+      )}
+
+      {selectedSummary && (
+        <p className="history-muted" style={{ textAlign: "right" }}>
+          Viewing report for {selectedSummary.date} / {selectedSummary.run_id}.
+        </p>
+      )}
+    </>
+  );
+}

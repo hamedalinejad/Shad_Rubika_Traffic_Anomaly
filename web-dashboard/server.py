@@ -152,6 +152,9 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         from dashboard_api.core import handle_core_post
         if handle_core_post(self, path, parsed, globals()):
             return
+        from dashboard_api.history import handle_history_post
+        if handle_history_post(self, path, parsed, globals()):
+            return
         self.send_json(404, {"error": "Not found", "path": path})
 
     def do_GET(self) -> None:
@@ -161,16 +164,19 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             return
         from dashboard_api.core import handle_core_get
         from dashboard_api.collector import handle_collector_get
+        from dashboard_api.history import handle_history_get
         services = globals()
         if handle_core_get(self, path, parsed, services):
             return
         if handle_collector_get(self, path, parsed, services):
             return
+        if handle_history_get(self, path, parsed, services):
+            return
         if path.startswith("/api/"):
             self.send_json(404, {
                 "error": f"Unknown API endpoint: {path}",
                 "available": [
-                    "/api/health", "/api/series", "/api/points", "/api/core/monitor-status", "/api/core/evaluations", "/api/core/baselines", "/api/core/rules-config",
+                    "/api/health", "/api/series", "/api/points", "/api/core/monitor-status", "/api/core/evaluations", "/api/core/baselines", "/api/core/rules-config", "/api/history/info", "/api/history/status", "/api/history/collections", "/api/history/start", "/api/history/stop",
                 ],
             })
             return

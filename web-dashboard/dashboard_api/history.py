@@ -1,0 +1,532 @@
+"""Web API for starting, monitoring, stopping, and browsing History Collector runs.
+
+The dashboard is only a control plane. All Grafana queries, extraction, CSV writing,
+adaptive range handling, and manifest generation run in the Python History Collector.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+HISTORY_CONFIG = PROJECT_ROOT / "history_collector" / "config.json"
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_RUN_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_ACTIVE_LOCK = threading.RLock()
+_ACTIVE_JOB: dict[str, Any] | None = None
+MAX_BODY_BYTES = 16 * 1024
+MAX_DURATION_DAYS = 3650
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+class HistoryApiError(RuntimeError):
+    """Expected, user-safe History Collector API error."""
+
+
+def _load_history_settings() -> tuple[dict[str, Any], Path, str, int]:
+    try:
+        config = json.loads(HISTORY_CONFIG.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError as exc:
+        raise HistoryApiError(f"History Collector config not found: {HISTORY_CONFIG}") from exc
+    except (OSError, json.JSONDecodeError) as exc:
+        raise HistoryApiError(f"Cannot read History Collector config: {exc}") from exc
+    if not isinstance(config, dict):
+        raise HistoryApiError("history_collector/config.json must contain a JSON object")
+    output = config.get("output") or {}
+    source = config.get("source") or {}
+    output_value = output.get("directory") or "raw_collector"
+    output_root = Path(str(output_value)).expanduser()
+    if not output_root.is_absolute():
+        output_root = (PROJECT_ROOT / output_root).resolve()
+    else:
+        output_root = output_root.resolve()
+    timezone_name = str(config.get("timezone") or "Asia/Tehran")
+    selected = source.get("panel_files") or []
+    query_dir = Path(str(source.get("queries_dir") or "config/queries"))
+    if not query_dir.is_absolute():
+        query_dir = (PROJECT_ROOT / query_dir).resolve()
+    if selected == ["*"]:
+        panel_count = len(list(query_dir.glob("*.json")))
+    else:
+        available = {item.name.casefold() for item in query_dir.glob("*.json")}
+        available_stems = {Path(name).stem.casefold() for name in available}
+        panel_count = sum(
+            1 for item in selected
+            if isinstance(item, str)
+            and (item.casefold() in available or Path(item).stem.casefold() in available_stems)
+        )
+    if panel_count < 1:
+        raise HistoryApiError("No configured History Collector query files were found.")
+    return config, output_root, timezone_name, panel_count
+
+
+def _read_json(path: Path) -> dict[str, Any] | None:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8-sig"))
+        return payload if isinstance(payload, dict) else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with temporary.open("w", encoding="utf-8", newline="") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=2, sort_keys=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _manifest_path(run_dir: Path) -> Path:
+    return run_dir / "collection_manifest.json"
+
+
+def _read_run(run_dir: Path, *, include_log: bool = False) -> dict[str, Any] | None:
+    manifest = _read_json(_manifest_path(run_dir))
+    if manifest is None:
+        return None
+    result: dict[str, Any] = {
+        "manifest": manifest,
+        "progress": _read_json(run_dir / "progress.json"),
+        "date": run_dir.parent.name,
+        "run_id": run_dir.name,
+        "stop_requested": (run_dir / "stop.request").is_file(),
+    }
+    if include_log:
+        log_path = run_dir / "collector.log"
+        try:
+            with log_path.open("rb") as handle:
+                handle.seek(0, os.SEEK_END)
+                size = handle.tell()
+                handle.seek(max(0, size - 24000))
+                result["log_tail"] = handle.read().decode("utf-8", errors="replace")
+        except OSError:
+            result["log_tail"] = ""
+    return result
+
+
+def _iter_runs(output_root: Path) -> list[Path]:
+    runs: list[Path] = []
+    if not output_root.is_dir():
+        return runs
+    try:
+        day_dirs = sorted(
+            (item for item in output_root.iterdir() if item.is_dir() and _DATE_RE.fullmatch(item.name)),
+            key=lambda item: item.name,
+            reverse=True,
+        )
+    except OSError:
+        return runs
+    for day_dir in day_dirs:
+        try:
+            children = sorted(
+                (item for item in day_dir.iterdir() if item.is_dir() and _RUN_RE.fullmatch(item.name)),
+                key=lambda item: item.name,
+                reverse=True,
+            )
+        except OSError:
+            continue
+        runs.extend(children)
+    return runs
+
+
+def _latest_run(output_root: Path) -> dict[str, Any] | None:
+    for run_dir in _iter_runs(output_root):
+        result = _read_run(run_dir)
+        if result is not None:
+            return result
+    return None
+
+
+def _pid_alive(pid: Any) -> bool:
+    try:
+        value = int(pid)
+        if value <= 0:
+            return False
+        os.kill(value, 0)
+        return True
+    except (TypeError, ValueError, OSError):
+        return False
+
+
+def _live_run_from_disk(output_root: Path) -> dict[str, Any] | None:
+    for run_dir in _iter_runs(output_root):
+        result = _read_run(run_dir)
+        if not result:
+            continue
+        manifest = result["manifest"]
+        if manifest.get("status") in {"starting", "running", "stopping"} and _pid_alive(manifest.get("process_id")):
+            result["active"] = True
+            result["run_dir"] = run_dir
+            return result
+    return None
+
+
+def _current_run(output_root: Path) -> dict[str, Any] | None:
+    global _ACTIVE_JOB
+    with _ACTIVE_LOCK:
+        job = _ACTIVE_JOB
+        if job:
+            run_dir = Path(job["run_dir"])
+            result = _read_run(run_dir)
+            process = job.get("process")
+            if process is not None:
+                return_code = process.poll()
+                if return_code is None:
+                    if result is not None:
+                        result["active"] = True
+                    return result
+                if result is not None and result["manifest"].get("status") in {"starting", "running", "stopping"}:
+                    manifest = result["manifest"]
+                    manifest["status"] = "failed"
+                    manifest["fatal_error"] = "Collector process exited before writing a final state."
+                    manifest["process_exit_code"] = return_code
+                    manifest["completed_at_utc"] = _utc_now()
+                    _write_json_atomic(_manifest_path(run_dir), manifest)
+                    result["manifest"] = manifest
+            if result is not None:
+                result["active"] = False
+            return result
+    live = _live_run_from_disk(output_root)
+    if live:
+        return live
+    latest = _latest_run(output_root)
+    if latest:
+        latest["active"] = False
+    return latest
+
+
+def _summary_item(run: dict[str, Any]) -> dict[str, Any]:
+    manifest = run.get("manifest") or {}
+    summary = manifest.get("summary") or {}
+    requested = manifest.get("requested_range") or {}
+    return {
+        "date": run.get("date"),
+        "run_id": run.get("run_id"),
+        "status": manifest.get("status", "unknown"),
+        "started_at_local": manifest.get("started_at_local"),
+        "started_at_utc": manifest.get("started_at_utc"),
+        "completed_at_utc": manifest.get("completed_at_utc"),
+        "duration_days": requested.get("duration_days"),
+        "start_local": requested.get("start_local"),
+        "end_local": requested.get("end_local"),
+        "timezone": requested.get("timezone"),
+        "total_panels": summary.get("total_panels", len(manifest.get("panels") or [])),
+        "completed_panels": summary.get("completed_panels", 0),
+        "successful_panels": summary.get("successful_panels", 0),
+        "failed_panels": summary.get("failed_panels", 0),
+        "total_rows": summary.get("total_rows", 0),
+        "output_directory": (manifest.get("storage") or {}).get("output_directory"),
+    }
+
+
+def _collections_payload(output_root: Path, limit: int) -> dict[str, Any]:
+    runs = _iter_runs(output_root)
+    items: list[dict[str, Any]] = []
+    folder_counts: dict[str, int] = {}
+    for run_dir in runs:
+        result = _read_run(run_dir)
+        if result is None:
+            continue
+        folder_counts[run_dir.parent.name] = folder_counts.get(run_dir.parent.name, 0) + 1
+        if len(items) < limit:
+            items.append(_summary_item(result))
+    folders = [
+        {"date": date, "collections_count": count}
+        for date, count in sorted(folder_counts.items(), reverse=True)
+    ]
+    return {"items": items, "folders": folders, "total": len(runs)}
+
+
+def _safe_run_dir(output_root: Path, date: str, run_id: str) -> Path:
+    if not _DATE_RE.fullmatch(date) or not _RUN_RE.fullmatch(run_id):
+        raise HistoryApiError("Invalid collection date or run identifier.")
+    candidate = (output_root / date / run_id).resolve()
+    if candidate.parent != (output_root / date).resolve():
+        raise HistoryApiError("Invalid collection path.")
+    return candidate
+
+
+def _json_body(handler) -> dict[str, Any]:
+    try:
+        length = int(handler.headers.get("Content-Length") or "0")
+    except ValueError as exc:
+        raise HistoryApiError("Invalid Content-Length header.") from exc
+    if length < 0 or length > MAX_BODY_BYTES:
+        raise HistoryApiError(f"Request body must be at most {MAX_BODY_BYTES} bytes.")
+    raw = handler.rfile.read(length) if length else b"{}"
+    try:
+        payload = json.loads(raw.decode("utf-8") or "{}")
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HistoryApiError("Request body must be valid UTF-8 JSON.") from exc
+    if not isinstance(payload, dict):
+        raise HistoryApiError("Request body must be a JSON object.")
+    return payload
+
+
+def _start_collection(days: Any) -> dict[str, Any]:
+    global _ACTIVE_JOB
+    if isinstance(days, bool):
+        raise HistoryApiError("days must be an integer between 1 and 3650.")
+    try:
+        duration = int(days)
+    except (TypeError, ValueError) as exc:
+        raise HistoryApiError("days must be an integer between 1 and 3650.") from exc
+    if str(duration) != str(days).strip() or not 1 <= duration <= MAX_DURATION_DAYS:
+        raise HistoryApiError("days must be a whole number between 1 and 3650.")
+
+    config, output_root, timezone_name, panel_count = _load_history_settings()
+    try:
+        from history_collector.config import resolve_timezone
+        local_tz = resolve_timezone(timezone_name)
+    except Exception as exc:
+        raise HistoryApiError(f"Configured timezone is unavailable: {exc}") from exc
+    now = datetime.now(local_tz)
+    date_token = now.strftime("%Y-%m-%d")
+    run_id = now.strftime("%H%M%S") + "_" + uuid.uuid4().hex[:8]
+    run_dir = _safe_run_dir(output_root, date_token, run_id)
+    manifest_path = _manifest_path(run_dir)
+    progress_path = run_dir / "progress.json"
+    stop_path = run_dir / "stop.request"
+    log_path = run_dir / "collector.log"
+
+    with _ACTIVE_LOCK:
+        if _ACTIVE_JOB:
+            active_process = _ACTIVE_JOB.get("process")
+            if active_process is not None and active_process.poll() is None:
+                raise HistoryApiError("A history collection is already running.")
+        disk_active = _live_run_from_disk(output_root)
+        if disk_active:
+            raise HistoryApiError("A history collection is already running; stop or wait for it to finish.")
+
+        run_dir.mkdir(parents=True, exist_ok=False)
+        start_time = now.isoformat()
+        initial = {
+            "schema_version": 1,
+            "run_id": run_id,
+            "status": "starting",
+            "started_at_local": start_time,
+            "started_at_utc": _utc_now(),
+            "process_id": None,
+            "requested_range": {
+                "duration_days": duration,
+                "timezone": timezone_name,
+            },
+            "source": {"configured_panel_count": panel_count},
+            "storage": {
+                "daily_folder": date_token,
+                "run_folder": run_id,
+                "output_directory": str(run_dir),
+            },
+            "summary": {
+                "total_panels": panel_count,
+                "completed_panels": 0,
+                "successful_panels": 0,
+                "failed_panels": 0,
+                "total_rows": 0,
+                "progress_percent": 0,
+            },
+            "panels": [],
+            "errors": [],
+        }
+        _write_json_atomic(manifest_path, initial)
+        _write_json_atomic(progress_path, {
+            "schema_version": 1,
+            "run_id": run_id,
+            "status": "starting",
+            "current_panel": None,
+            "total_panels": panel_count,
+            "completed_panels": 0,
+            "progress_percent": 0,
+            "updated_at_utc": _utc_now(),
+        })
+
+        command = [
+            sys.executable,
+            str(PROJECT_ROOT / "history_collector" / "run.py"),
+            "--days", str(duration),
+            "--yes",
+            "--run-id", run_id,
+            "--output-dir", str(run_dir),
+            "--manifest-path", str(manifest_path),
+            "--progress-file", str(progress_path),
+            "--stop-file", str(stop_path),
+        ]
+        environment = os.environ.copy()
+        environment["PYTHONUNBUFFERED"] = "1"
+        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        with log_path.open("ab") as log_handle:
+            try:
+                process = subprocess.Popen(
+                    command,
+                    cwd=str(PROJECT_ROOT),
+                    stdin=subprocess.DEVNULL,
+                    stdout=log_handle,
+                    stderr=subprocess.STDOUT,
+                    env=environment,
+                    creationflags=creation_flags,
+                    close_fds=True,
+                )
+            except OSError as exc:
+                initial["status"] = "failed"
+                initial["fatal_error"] = f"Unable to start Python worker: {exc}"
+                initial["completed_at_utc"] = _utc_now()
+                _write_json_atomic(manifest_path, initial)
+                raise HistoryApiError(f"Cannot launch the History Collector: {exc}") from exc
+
+        initial["process_id"] = process.pid
+        _write_json_atomic(manifest_path, initial)
+        _ACTIVE_JOB = {
+            "process": process,
+            "run_dir": str(run_dir),
+            "run_id": run_id,
+            "date": date_token,
+            "stop_path": str(stop_path),
+        }
+
+    return {
+        "ok": True,
+        "active": True,
+        "date": date_token,
+        "run_id": run_id,
+        "days": duration,
+        "configured_panels": panel_count,
+        "output_directory": str(run_dir),
+        "message": "History collection process started.",
+    }
+
+
+def _stop_collection(output_root: Path) -> dict[str, Any]:
+    global _ACTIVE_JOB
+    with _ACTIVE_LOCK:
+        job = _ACTIVE_JOB
+        if job:
+            process = job.get("process")
+            if process is not None and process.poll() is None:
+                stop_path = Path(job["stop_path"])
+                stop_path.touch(exist_ok=True)
+                return {
+                    "ok": True,
+                    "stop_requested": True,
+                    "run_id": job.get("run_id"),
+                    "message": "Stop requested. The current panel request will finish before the worker stops.",
+                }
+        live = _live_run_from_disk(output_root)
+        if live:
+            run_dir = Path(live["run_dir"])
+            (run_dir / "stop.request").touch(exist_ok=True)
+            return {
+                "ok": True,
+                "stop_requested": True,
+                "run_id": live.get("run_id"),
+                "message": "Stop requested for the active collection.",
+            }
+    raise HistoryApiError("There is no active history collection to stop.")
+
+
+def handle_history_get(handler, path: str, parsed, services: dict | None = None) -> bool:
+    if path == "/api/history/info":
+        try:
+            _config, output_root, timezone_name, panel_count = _load_history_settings()
+            handler.send_json(200, {
+                "ok": True,
+                "timezone": timezone_name,
+                "configured_panels": panel_count,
+                "output_root": str(output_root),
+                "max_duration_days": MAX_DURATION_DAYS,
+            })
+        except HistoryApiError as exc:
+            handler.send_json(503, {"ok": False, "error": str(exc)})
+        return True
+
+    if path == "/api/history/status":
+        try:
+            _config, output_root, _timezone_name, _panel_count = _load_history_settings()
+            current = _current_run(output_root)
+            handler.send_json(200, {
+                "ok": True,
+                "active": bool(current and current.get("active")),
+                "current": current,
+            })
+        except HistoryApiError as exc:
+            handler.send_json(503, {"ok": False, "error": str(exc)})
+        return True
+
+    if path == "/api/history/collections":
+        try:
+            _config, output_root, _timezone_name, _panel_count = _load_history_settings()
+            query = parse_qs(parsed.query)
+            try:
+                limit = int((query.get("limit") or ["100"])[0])
+            except ValueError:
+                limit = 100
+            limit = max(1, min(limit, 500))
+            handler.send_json(200, _collections_payload(output_root, limit))
+        except HistoryApiError as exc:
+            handler.send_json(503, {"ok": False, "error": str(exc)})
+        return True
+
+    prefix = "/api/history/collections/"
+    if path.startswith(prefix):
+        try:
+            parts = path[len(prefix):].split("/")
+            if len(parts) != 2:
+                raise HistoryApiError("Collection route must include date and run ID.")
+            _config, output_root, _timezone_name, _panel_count = _load_history_settings()
+            run_dir = _safe_run_dir(output_root, parts[0], parts[1])
+            result = _read_run(run_dir, include_log=True)
+            if result is None:
+                handler.send_json(404, {"ok": False, "error": "Collection manifest not found."})
+            else:
+                handler.send_json(200, result)
+        except HistoryApiError as exc:
+            handler.send_json(400, {"ok": False, "error": str(exc)})
+        return True
+    return False
+
+
+def handle_history_post(handler, path: str, parsed, services: dict | None = None) -> bool:
+    if path == "/api/history/start":
+        try:
+            payload = _json_body(handler)
+            result = _start_collection(payload.get("days"))
+            handler.send_json(202, result)
+        except HistoryApiError as exc:
+            status = 409 if "already running" in str(exc).casefold() else 400
+            handler.send_json(status, {"ok": False, "error": str(exc)})
+        except Exception as exc:
+            handler.send_json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+        return True
+
+    if path == "/api/history/stop":
+        try:
+            _json_body(handler)
+            _config, output_root, _timezone_name, _panel_count = _load_history_settings()
+            handler.send_json(202, _stop_collection(output_root))
+        except HistoryApiError as exc:
+            status = 409 if "no active" in str(exc).casefold() else 400
+            handler.send_json(status, {"ok": False, "error": str(exc)})
+        except Exception as exc:
+            handler.send_json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+        return True
+    return False

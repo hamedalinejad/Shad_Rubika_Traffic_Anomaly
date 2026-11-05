@@ -2,9 +2,15 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
+import os
+import re
 import sys
+import tempfile
 import time
+import uuid
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -52,6 +58,123 @@ def _series_catalog(cfg: CollectorConfig) -> dict[str, dict[str, Any]]:
         mapping[name.casefold()] = meta
         mapping[stem.casefold()] = meta
     return mapping
+
+
+def _utc_iso(value: datetime | None = None) -> str:
+    value = value or datetime.now(timezone.utc)
+    return value.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    """Atomically persist a UTF-8 JSON status/manifest on Windows and POSIX."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", newline="",
+            dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp", delete=False,
+        ) as handle:
+            temporary = Path(handle.name)
+            json.dump(payload, handle, ensure_ascii=False, indent=2, sort_keys=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+        temporary = None
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _prompt_duration_days(attempts: int = 3) -> int:
+    """Interactive CLI fallback; web/API callers pass --days explicitly."""
+    for attempt in range(1, max(1, attempts) + 1):
+        try:
+            raw = input("How many days of history should be collected (1–3650)? ").strip()
+        except EOFError as exc:
+            raise ConfigurationError(
+                "A duration is required in non-interactive mode; pass --days N."
+            ) from exc
+        try:
+            days = int(raw)
+            if 1 <= days <= 3650:
+                return days
+        except ValueError:
+            pass
+        print("Enter a whole number between 1 and 3650.")
+    raise ConfigurationError("No valid collection duration was provided.")
+
+
+def _stop_requested(path: Path | None) -> bool:
+    return bool(path and path.is_file())
+
+
+def _panel_manifest_entry(
+    panel: PanelQueryFile, catalog: dict[str, dict[str, Any]]
+) -> dict[str, Any]:
+    meta = catalog.get(panel.name.casefold()) or catalog.get(panel.panel_id.casefold()) or {}
+    queries = panel.definition.get("queries") or []
+    datasources = sorted({
+        str((query.get("datasource") or {}).get("uid") or "")
+        for query in queries if isinstance(query, dict)
+    } - {""})
+    return {
+        "panel_file": panel.name,
+        "panel_id": panel.panel_id,
+        "panel_file_sha256": panel.sha256,
+        "series_id": meta.get("series_id") or None,
+        "panel_title": meta.get("panel_title") or panel.panel_id,
+        "axis_name": meta.get("axis_name") or None,
+        "dashboard_uid": meta.get("dashboard_uid") or None,
+        "baseline_folder": meta.get("baseline_folder") or None,
+        "query_count": len(queries),
+        "query_ref_ids": [
+            str(query.get("refId") or "") for query in queries if isinstance(query, dict)
+        ],
+        "datasource_uids": datasources,
+        "query_sql_sha256": [
+            hashlib.sha256(str(query.get("rawSql") or "").encode("utf-8")).hexdigest()
+            for query in queries if isinstance(query, dict)
+        ],
+        "status": "pending",
+        "rows": 0,
+    }
+
+
+def _persist_run_state(
+    manifest: dict[str, Any], manifest_path: Path, progress_path: Path
+) -> None:
+    panels = manifest.get("panels") or []
+    statuses = [str(item.get("status") or "pending") for item in panels]
+    completed = sum(status in {"downloaded", "failed", "skipped", "dry_run"} for status in statuses)
+    succeeded = sum(status == "downloaded" for status in statuses)
+    failed = sum(status == "failed" for status in statuses)
+    skipped = sum(status == "skipped" for status in statuses)
+    rows = sum(int(item.get("rows") or 0) for item in panels)
+    current = next((item.get("panel_file") for item in panels if item.get("status") == "running"), None)
+    total = len(panels)
+    manifest["summary"] = {
+        "total_panels": total,
+        "completed_panels": completed,
+        "successful_panels": succeeded,
+        "failed_panels": failed,
+        "skipped_panels": skipped,
+        "total_rows": rows,
+        "progress_percent": round((completed / total) * 100, 1) if total else 100.0,
+    }
+    progress = {
+        "schema_version": 1,
+        "run_id": manifest.get("run_id"),
+        "status": manifest.get("status"),
+        "current_panel": current,
+        "updated_at_utc": _utc_iso(),
+        **manifest["summary"],
+    }
+    _write_json_atomic(progress_path, progress)
+    _write_json_atomic(manifest_path, manifest)
 
 
 def _panel_label(panel: PanelQueryFile, catalog: dict[str, dict[str, Any]], index: int, total: int) -> str:
@@ -260,6 +383,7 @@ def collect_panel(
     effective_start: datetime | None = None,
     effective_end: datetime | None = None,
     range_label: str = "configured",
+    panel_info: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     started = time.monotonic()
     payload = client.query(body)
@@ -292,7 +416,8 @@ def collect_panel(
         "schema_version": 1,
         "panel_file": panel.name,
         "panel_sha256": panel.sha256,
-        "collected_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "panel_context": panel_info or {},
+        "collected_at_utc": _utc_iso(),
         "grafana_url": str(cfg.raw["grafana"]["base_url"]).rstrip("/"),
         "range": {
             "start_local": out_start.isoformat(),
@@ -335,6 +460,16 @@ def collect_panel(
         "rows": len(rows),
         "invalid": invalid_count,
         "range_label": range_label,
+        "metadata_file": str(metadata_path),
+        "content_sha256": csv_sha,
+        "effective_start_local": out_start.isoformat(),
+        "effective_end_local": out_end.isoformat(),
+        "first_timestamp_ms": int(rows[0]["timestamp_ms"]),
+        "last_timestamp_ms": int(rows[-1]["timestamp_ms"]),
+        "data_start_utc": datetime.fromtimestamp(int(rows[0]["timestamp_ms"]) / 1000, timezone.utc).isoformat(),
+        "data_end_utc": datetime.fromtimestamp(int(rows[-1]["timestamp_ms"]) / 1000, timezone.utc).isoformat(),
+        "data_start_local": datetime.fromtimestamp(int(rows[0]["timestamp_ms"]) / 1000, cfg.timezone).isoformat(),
+        "data_end_local": datetime.fromtimestamp(int(rows[-1]["timestamp_ms"]) / 1000, cfg.timezone).isoformat(),
     }
 
 
@@ -342,6 +477,7 @@ def collect_panel_adaptive(
     panel: PanelQueryFile,
     cfg: CollectorConfig,
     client: GrafanaClient,
+    panel_info: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Try the configured range, then shorter end-anchored windows until data appears.
 
@@ -369,6 +505,7 @@ def collect_panel_adaptive(
                 effective_start=start,
                 effective_end=end,
                 range_label=label,
+                panel_info=panel_info,
             )
             if label != "configured":
                 print(
@@ -403,18 +540,66 @@ def build_parser() -> Any:
         help="Only process this query filename or stem. May be specified more than once; overrides config selection.",
     )
     parser.add_argument("--yes", action="store_true", help="Confirm every selected panel without prompts (explicit opt-in).")
+    parser.add_argument("--days", type=int, default=None, help="Collect the last N days ending at the run-start time (1–3650).")
+    parser.add_argument("--output-dir", default=None, help="Explicit run output directory; default is raw history/YYYY-MM-DD/<run-id>.")
+    parser.add_argument("--run-id", default=None, help="Stable run identifier supplied by the dashboard controller.")
+    parser.add_argument("--manifest-path", default=None, help="Path for the live-updated collection_manifest.json.")
+    parser.add_argument("--progress-file", default=None, help="Path for live progress JSON.")
+    parser.add_argument("--stop-file", default=None, help="Stop marker checked between panels.")
     parser.add_argument("--dry-run", action="store_true", help="Validate selection and print SQL/range without contacting Grafana.")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    manifest: dict[str, Any] | None = None
+    manifest_path: Path | None = None
+    progress_path: Path | None = None
+    stop_file: Path | None = None
+
     try:
         cfg = load_config(args.config)
+        attempts = int(cfg.raw.get("runtime", {}).get("prompt_attempts", 3))
+        days = args.days if args.days is not None else _prompt_duration_days(attempts)
+        if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 3650:
+            raise ConfigurationError("--days must be a whole number between 1 and 3650")
+
+        # Capture one fixed end instant for the entire run, then derive the start.
+        run_started_local = datetime.now(cfg.timezone)
+        range_end = run_started_local
+        range_start = range_end - timedelta(days=days)
+        raw = json.loads(json.dumps(cfg.raw))
+        raw.setdefault("range", {})
+        raw["range"]["start"] = range_start.isoformat()
+        raw["range"]["end"] = range_end.isoformat()
+        raw["range"]["end_inclusive"] = bool(raw["range"].get("end_inclusive", True))
+
+        run_id = str(args.run_id or (
+            run_started_local.strftime("%H%M%S") + "_" + uuid.uuid4().hex[:8]
+        ))
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_id):
+            raise ConfigurationError("--run-id contains unsupported characters")
+
+        if args.output_dir:
+            output_dir = Path(args.output_dir).expanduser()
+            if not output_dir.is_absolute():
+                output_dir = (PROJECT_ROOT / output_dir).resolve()
+        else:
+            daily_folder = run_started_local.strftime("%Y-%m-%d")
+            output_dir = cfg.output_dir / daily_folder / run_id
+        output_dir = output_dir.resolve()
+        raw.setdefault("output", {})
+        raw["output"]["directory"] = str(output_dir)
+        cfg = replace(cfg, raw=raw, start=range_start, end=range_end, output_dir=output_dir)
+
+        manifest_path = Path(args.manifest_path).expanduser().resolve() if args.manifest_path else output_dir / "collection_manifest.json"
+        progress_path = Path(args.progress_file).expanduser().resolve() if args.progress_file else output_dir / "progress.json"
+        stop_file = Path(args.stop_file).expanduser().resolve() if args.stop_file else None
+        output_dir.mkdir(parents=True, exist_ok=True)
+
         if args.panels:
             if "*" in args.panels and len(args.panels) != 1:
                 raise ConfigurationError('Use --panel "*" alone to select every panel')
-            from dataclasses import replace
             cfg = replace(cfg, panel_files=tuple(args.panels))
 
         paths = discover_panel_files(cfg)
@@ -432,15 +617,72 @@ def main(argv: list[str] | None = None) -> int:
         epochs = _epochs(cfg)
         start_s, end_s, _start_ms, _end_ms = epochs
         adaptive_on = bool((cfg.raw.get("runtime") or {}).get("adaptive_range_enabled", True))
+        catalog = _series_catalog(cfg)
+        panel_entries = [_panel_manifest_entry(panel, catalog) for panel in panels]
+        manifest = {
+            "schema_version": 1,
+            "run_id": run_id,
+            "process_id": os.getpid(),
+            "status": "starting",
+            "started_at_utc": _utc_iso(),
+            "started_at_local": run_started_local.isoformat(),
+            "completed_at_utc": None,
+            "requested_range": {
+                "duration_days": days,
+                "start_local": cfg.start.isoformat(),
+                "end_local": cfg.end.isoformat(),
+                "start_utc": cfg.start.astimezone(timezone.utc).isoformat(),
+                "end_utc": cfg.end.astimezone(timezone.utc).isoformat(),
+                "start_epoch_seconds": start_s,
+                "end_epoch_seconds": end_s,
+                "timezone": cfg.timezone_name,
+                "end_inclusive": bool(cfg.raw.get("range", {}).get("end_inclusive", True)),
+            },
+            "source": {
+                "queries_directory": str(cfg.query_dir),
+                "configured_panel_count": len(cfg.panel_files),
+                "valid_panel_count": len(panels),
+                "invalid_panel_files_skipped": invalid_panel_count,
+                "selected_panel_files": [panel.name for panel in panels],
+            },
+            "grafana": {
+                "base_url": str(cfg.raw.get("grafana", {}).get("base_url") or "").rstrip("/"),
+                "timeout_seconds": cfg.raw.get("grafana", {}).get("timeout_seconds", 90),
+                "retries": cfg.raw.get("grafana", {}).get("retries", 2),
+                "verify_tls": cfg.raw.get("grafana", {}).get("verify_tls", True),
+            },
+            "storage": {
+                "output_directory": str(output_dir),
+                "daily_folder": run_started_local.strftime("%Y-%m-%d"),
+                "run_folder": run_id,
+                "csv_format": "UTF-8 CSV; raw value preserved as text",
+                "write_panel_metadata": bool(cfg.raw.get("output", {}).get("write_metadata", True)),
+                "immutable_files": not bool(cfg.raw.get("output", {}).get("overwrite_existing", False)),
+            },
+            "runtime": {
+                "adaptive_range_enabled": adaptive_on,
+                "continue_on_panel_error": bool(cfg.raw.get("runtime", {}).get("continue_on_panel_error", True)),
+                "interval_seconds": int(cfg.raw.get("output", {}).get("interval_seconds", 120)),
+                "max_data_points_cap": int(cfg.raw.get("output", {}).get("max_data_points_cap", 2_000_000)),
+                "python_version": sys.version.split()[0],
+            },
+            "panels": panel_entries,
+            "summary": {},
+            "errors": [],
+        }
+        _persist_run_state(manifest, manifest_path, progress_path)
+
         print("=" * 78)
         print("STANDALONE HISTORY COLLECTOR")
         print("=" * 78)
         print(f"Project root : {PROJECT_ROOT}")
         print(f"Queries dir  : {cfg.query_dir}")
         print(f"Output dir   : {cfg.output_dir}")
+        print(f"Run ID       : {run_id}")
+        print(f"Duration     : last {days} day(s)")
         print(f"Timezone     : {cfg.timezone_name}")
         print(f"Start        : {cfg.start.isoformat()}")
-        print(f"End          : {cfg.end.isoformat()} ({'inclusive' if cfg.raw.get('range', {}).get('end_inclusive', True) else 'exclusive'})")
+        print(f"End          : {cfg.end.isoformat()} (captured at run start)")
         print(f"Effective SQL clock range: {start_s} .. {end_s} (epoch seconds)")
         print(f"Adaptive range fallback: {'ON' if adaptive_on else 'OFF'}")
         print(f"Valid panels : {len(panels)}")
@@ -449,10 +691,7 @@ def main(argv: list[str] | None = None) -> int:
         print("-" * 78)
 
         accepted: list[PanelQueryFile] = []
-        attempts = int(cfg.raw.get("runtime", {}).get("prompt_attempts", 3))
-        catalog = _series_catalog(cfg)
         total_panels = len(panels)
-
         print("=" * 78)
         print("HISTORY COLLECTOR — panel confirmation")
         print(f"Range : {cfg.start.isoformat()}  →  {cfg.end.isoformat()}  ({cfg.timezone_name})")
@@ -460,28 +699,48 @@ def main(argv: list[str] | None = None) -> int:
         print("Each panel below requires explicit approval (y/N). Nothing downloads without your OK.")
         print("=" * 78)
 
+        panel_by_name = {item["panel_file"]: item for item in manifest["panels"]}
         for index, panel in enumerate(panels, start=1):
+            if _stop_requested(stop_file):
+                manifest["status"] = "stopping"
+                break
             try:
                 body = _panel_request(panel, cfg, epochs)
             except (QueryConfigurationError, ConfigurationError, ValueError) as exc:
+                record = panel_by_name[panel.name]
+                record.update({"status": "failed", "error_type": type(exc).__name__, "error": str(exc)})
                 print(f"\nSKIP (cannot build request): {panel.name}: {exc}", file=sys.stderr)
+                _persist_run_state(manifest, manifest_path, progress_path)
                 continue
 
             print()
             print(_panel_label(panel, catalog, index, total_panels))
             _print_sql_preview(body)
-            confirmed = True if args.yes else _is_confirmed("  Download this panel history? [y/N]: ", attempts)
+            confirmed = True if args.yes else _is_confirmed(
+                "  Download this panel history? [y/N]: ", attempts
+            )
             if confirmed:
                 accepted.append(panel)
+                panel_by_name[panel.name]["status"] = "queued"
                 print("  → queued")
             else:
+                panel_by_name[panel.name]["status"] = "skipped"
                 print("  → skipped")
+            _persist_run_state(manifest, manifest_path, progress_path)
 
         if not accepted:
+            manifest["status"] = "cancelled" if _stop_requested(stop_file) else "no_panels_approved"
+            manifest["completed_at_utc"] = _utc_iso()
+            _persist_run_state(manifest, manifest_path, progress_path)
             print("No panels were approved; nothing was downloaded.")
-            return 0
+            return 130 if manifest["status"] == "cancelled" else 0
 
         if args.dry_run:
+            for panel in accepted:
+                panel_by_name[panel.name]["status"] = "dry_run"
+            manifest["status"] = "dry_run"
+            manifest["completed_at_utc"] = _utc_iso()
+            _persist_run_state(manifest, manifest_path, progress_path)
             print("\nDry-run only; no Grafana requests were sent.")
             for panel in accepted:
                 print(f"  would download: {panel.name}")
@@ -489,49 +748,118 @@ def main(argv: list[str] | None = None) -> int:
 
         grafana_cfg = dict(cfg.raw.get("grafana", {}))
         client = GrafanaClient(grafana_cfg)
-        results: list[dict[str, Any]] = []
         continue_on_error = bool(cfg.raw.get("runtime", {}).get("continue_on_panel_error", True))
+        manifest["status"] = "running"
+        _persist_run_state(manifest, manifest_path, progress_path)
+
+        stopped = False
         for panel in accepted:
+            if _stop_requested(stop_file):
+                stopped = True
+                break
+            record = panel_by_name[panel.name]
+            panel_info = {key: value for key, value in record.items() if key not in {"status", "rows"}}
+            record.update({"status": "running", "started_at_utc": _utc_iso()})
+            _persist_run_state(manifest, manifest_path, progress_path)
             print(f"\nDOWNLOADING: {panel.name}")
             try:
-                result = collect_panel_adaptive(panel, cfg, client)
-                results.append(result)
+                result = collect_panel_adaptive(panel, cfg, client, panel_info=panel_info)
+                record.update(result)
+                record["status"] = "downloaded"
+                record["completed_at_utc"] = _utc_iso()
                 label = result.get("range_label") or "configured"
                 print(f"  OK [{label}]: {result['rows']:,} rows saved to {result['csv']}")
                 if result.get("invalid"):
                     print(f"  Note: {result['invalid']:,} invalid time/value pair(s) were skipped.")
             except (GrafanaRequestError, ResponseExtractionError, QueryConfigurationError, OSError, ValueError) as exc:
-                results.append({"panel": panel.name, "status": "failed", "error": str(exc)})
+                record.update({
+                    "status": "failed",
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                    "completed_at_utc": _utc_iso(),
+                })
+                manifest.setdefault("errors", []).append({
+                    "panel_file": panel.name, "type": type(exc).__name__, "message": str(exc),
+                })
                 print(f"  ERROR: {exc}", file=sys.stderr)
                 if not continue_on_error:
                     print("Stopped because runtime.continue_on_panel_error is false.", file=sys.stderr)
+                    _persist_run_state(manifest, manifest_path, progress_path)
                     break
             except Exception as exc:
-                # Last-resort isolation: one panel must not crash the full batch.
-                results.append({"panel": panel.name, "status": "failed", "error": f"Unexpected {type(exc).__name__}: {exc}"})
+                record.update({
+                    "status": "failed",
+                    "error_type": type(exc).__name__,
+                    "error": f"Unexpected {type(exc).__name__}: {exc}",
+                    "completed_at_utc": _utc_iso(),
+                })
+                manifest.setdefault("errors", []).append({
+                    "panel_file": panel.name, "type": type(exc).__name__,
+                    "message": f"Unexpected {type(exc).__name__}: {exc}",
+                })
                 print(f"  UNEXPECTED ERROR: {type(exc).__name__}: {exc}", file=sys.stderr)
                 if not continue_on_error:
+                    _persist_run_state(manifest, manifest_path, progress_path)
                     break
+            _persist_run_state(manifest, manifest_path, progress_path)
+            if _stop_requested(stop_file):
+                stopped = True
+                break
+
+        for record in manifest["panels"]:
+            if record.get("status") in {"pending", "queued"}:
+                record["status"] = "not_started"
+
+        succeeded = sum(record.get("status") == "downloaded" for record in manifest["panels"])
+        failed = sum(record.get("status") == "failed" for record in manifest["panels"])
+        skipped = sum(record.get("status") == "skipped" for record in manifest["panels"])
+        manifest["status"] = (
+            "cancelled" if stopped or _stop_requested(stop_file)
+            else ("completed_with_errors" if failed else "completed")
+        )
+        manifest["completed_at_utc"] = _utc_iso()
+        _persist_run_state(manifest, manifest_path, progress_path)
 
         print("\n" + "=" * 78)
         print("COLLECTION SUMMARY")
         print("=" * 78)
-        for result in results:
-            if result.get("status") == "downloaded":
-                label = result.get("range_label") or "configured"
-                print(f"SUCCESS  {result['panel']}: {result['rows']:,} rows [{label}]")
-            else:
-                print(f"FAILED   {result['panel']}: {result.get('error', 'unknown error')}")
-        succeeded = sum(result.get("status") == "downloaded" for result in results)
-        failed = sum(result.get("status") == "failed" for result in results)
-        print(f"Succeeded: {succeeded} | Failed: {failed} | Output: {cfg.output_dir}")
+        for record in manifest["panels"]:
+            if record.get("status") == "downloaded":
+                label = record.get("range_label") or "configured"
+                print(f"SUCCESS  {record['panel_file']}: {record.get('rows', 0):,} rows [{label}]")
+            elif record.get("status") == "failed":
+                print(f"FAILED   {record['panel_file']}: {record.get('error', 'unknown error')}")
+            elif record.get("status") == "skipped":
+                print(f"SKIPPED  {record['panel_file']}")
+        print(
+            f"Succeeded: {succeeded} | Failed: {failed} | Skipped: {skipped} "
+            f"| Output: {cfg.output_dir}"
+        )
+        print(f"Manifest: {manifest_path}")
+        if manifest["status"] == "cancelled":
+            print("Stop requested; current panel was allowed to finish before shutdown.")
+            return 130
         return 1 if failed else 0
     except KeyboardInterrupt:
         print("\nInterrupted by user. No further panels will be processed.", file=sys.stderr)
+        if manifest is not None and manifest_path is not None and progress_path is not None:
+            manifest["status"] = "cancelled"
+            manifest["completed_at_utc"] = _utc_iso()
+            _persist_run_state(manifest, manifest_path, progress_path)
         return 130
     except (ConfigurationError, GrafanaRequestError) as exc:
         print(f"FATAL: {exc}", file=sys.stderr)
+        if manifest is not None and manifest_path is not None and progress_path is not None:
+            manifest["status"] = "failed"
+            manifest["fatal_error"] = str(exc)
+            manifest["completed_at_utc"] = _utc_iso()
+            _persist_run_state(manifest, manifest_path, progress_path)
         return 2
     except Exception as exc:
         print(f"FATAL: unexpected {type(exc).__name__}: {exc}", file=sys.stderr)
+        if manifest is not None and manifest_path is not None and progress_path is not None:
+            manifest["status"] = "failed"
+            manifest["fatal_error"] = f"{type(exc).__name__}: {exc}"
+            manifest["completed_at_utc"] = _utc_iso()
+            _persist_run_state(manifest, manifest_path, progress_path)
         return 2

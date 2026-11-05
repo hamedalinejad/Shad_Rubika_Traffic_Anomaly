@@ -54,11 +54,11 @@ def validate_remote_security(host: str, api_token: str, allowed_origins: set[str
 
 
 def authorize_api_request(handler, path: str, *, write: bool, host: str, api_token: str, allowed_origins: set[str]) -> bool:
-    """Authorize Core API routes and protect browser write requests."""
+    """Authorize Core/History API routes and protect browser write requests."""
     if not path.startswith("/api/"):
         return True
     auth_required = bool(api_token) or not is_loopback_host(host)
-    if path.startswith("/api/core/") and auth_required:
+    if (path.startswith("/api/core/") or path.startswith("/api/history/")) and auth_required:
         header = str(handler.headers.get("Authorization") or "")
         supplied = header[7:].strip() if header.lower().startswith("bearer ") else ""
         if not api_token or not hmac.compare_digest(supplied, api_token):

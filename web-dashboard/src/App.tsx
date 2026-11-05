@@ -7,6 +7,7 @@ import {
   Settings2,
   Gauge,
   Radio,
+  History,
 } from "lucide-react";
 import {
   BaselinePage,
@@ -15,9 +16,10 @@ import {
   SeriesPage,
   SystemStatusPage,
 } from "./PhaseDPages";
+import { HistoryCollectorPage } from "./HistoryCollectorPage";
 import "./App.css";
 
-type NavId = "series" | "baseline" | "rules" | "evaluations" | "system-status";
+type NavId = "series" | "baseline" | "rules" | "evaluations" | "system-status" | "history-collector";
 
 const NAV: { id: NavId; label: string; description: string; icon: typeof Activity }[] = [
   { id: "series", label: "Traffic series", description: "Live measurements and raw telemetry", icon: Activity },
@@ -25,6 +27,7 @@ const NAV: { id: NavId; label: string; description: string; icon: typeof Activit
   { id: "rules", label: "Rule studio", description: "Canonical detection configuration", icon: Settings2 },
   { id: "evaluations", label: "Evaluations", description: "Decision history and evidence", icon: Search },
   { id: "system-status", label: "System health", description: "Collector and series diagnostics", icon: Server },
+  { id: "history-collector", label: "History collector", description: "Historical downloads, progress and run reports", icon: History },
 ];
 
 export default function App() {
@@ -116,6 +119,7 @@ export default function App() {
             {nav === "rules" && <RulesConfigPage />}
             {nav === "evaluations" && <EvaluationsPage />}
             {nav === "system-status" && <SystemStatusPage />}
+            {nav === "history-collector" && <HistoryCollectorPage />}
           </div>
 
           <footer className="page-footer">

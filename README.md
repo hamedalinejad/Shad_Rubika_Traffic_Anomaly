@@ -59,6 +59,36 @@ python run_dashboard.py --host 0.0.0.0 --port 8765
 python main.py
 ```
 
+
+## History Collector (interactive)
+
+The standalone Python History Collector supports a duration-based run. With no `--days` argument, the CLI asks how many days to collect; the end timestamp is captured once at run start. The configured query registry is used, and each query is downloaded independently. Available data is saved even when the source does not contain the full requested window.
+
+CLI examples:
+
+```bat
+python history_collector\run.py
+python history_collector\run.py --days 90 --yes
+```
+
+The web dashboard includes **History collector** in the left navigation. It can start a run, poll live progress, request a graceful stop between panels, show per-query coverage and errors, and browse earlier collection reports.
+
+Each execution is stored in a unique dated folder to avoid overwriting another run on the same day:
+
+```text
+raw_collector/
+  YYYY-MM-DD/
+    HHMMSS_<run-id>/
+      collection_manifest.json
+      progress.json
+      collector.log
+      *.csv
+      *.metadata.json
+      DCN/                 (for query files mapped to the DCN subfolder)
+```
+
+`collection_manifest.json` records the requested interval, exact run timestamps, timezone, source/configuration details, every selected query and its hash, per-panel status, row count, actual first/last data timestamps, output paths, SHA-256 checksums, durations, and errors. It is updated atomically throughout the run. `progress.json` is a compact live status snapshot. For remote access, the History Collector page accepts `DASHBOARD_API_TOKEN` in the browser tab; the token stays in page memory and is not written to local storage or the repository. The server still validates the token and the configured HTTPS Origin.
+
 ## اسناد رسمی پروژه
 
 - [مستند فنی و عملکرد پروژه](docs-new/PROJECT_DOCUMENTATION.md)
