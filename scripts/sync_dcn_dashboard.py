@@ -116,7 +116,7 @@ def build_plan() -> tuple[dict[str, str], dict[str, Any]]:
     if parsed["raw_count"] != EXPECTED_RAW_QUERIES or len(parsed["records"]) != EXPECTED_UNIQUE_SERIES:
         raise SyncError(
             f"Topology changed: expected {EXPECTED_RAW_QUERIES} raw/{EXPECTED_UNIQUE_SERIES} unique; "
-            f"found {parsed['raw_count']}/{len(parsed['records'])}. Review integration tests before syncing."
+            f"found {parsed['raw_count']}/{len(parsed['records'])}. Review the source dashboard and Registry policy before syncing."
         )
     outputs, generated, filenames = {}, [], []
     dashboard_slug = re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", parsed["dashboard_title"].casefold())).strip("-")
@@ -248,7 +248,7 @@ def main(argv: list[str] | None = None) -> int:
         }
         if len(actual_registry.get("series", [])) != 106:
             drift.append("config/collector.json:registry_entry_count")
-        if sum(1 for item in actual_registry.get("series", []) if item.get("enabled")) != 94:
+        if sum(1 for item in actual_registry.get("series", []) if item.get("enabled")) != 92:
             drift.append("config/collector.json:enabled_count")
         if set(actual_dcn) != set(expected_dcn):
             drift.append("config/collector.json:dcn_series_ids")
