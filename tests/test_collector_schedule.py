@@ -70,3 +70,12 @@ def test_freshness_attempts_fill_cycle_window_but_stay_bounded():
     assert _freshness_attempt_limit(110, 15, 4) == 8
     assert _freshness_attempt_limit(30, 15, 4) == 4
     assert _freshness_attempt_limit(110, 2, 4) == 20
+
+def test_global_poll_phase_must_be_even_minute():
+    with pytest.raises(ValueError, match="even-minute"):
+        SeriesSchedule.from_cfg({"schedule": {"phase_minute_mod": 1}})
+
+
+def test_live_sampling_grid_is_exactly_120_seconds():
+    with pytest.raises(ValueError, match="exactly 120"):
+        SeriesSchedule.from_cfg({"schedule": {"slot_seconds": 60}})

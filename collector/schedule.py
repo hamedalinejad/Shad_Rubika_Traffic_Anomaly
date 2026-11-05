@@ -55,8 +55,11 @@ class SeriesSchedule:
             return int(default if raw is None else raw)
 
         slot_seconds = configured_int("slot_seconds", 120)
-        if slot_seconds <= 0:
-            raise ValueError("schedule.slot_seconds must be greater than zero")
+        if slot_seconds != 120:
+            raise ValueError("schedule.slot_seconds must be exactly 120 for the live 2-minute grid")
+        phase_minute_mod = configured_int("phase_minute_mod", 0) % 2
+        if series is None and phase_minute_mod != 0:
+            raise ValueError("global collector poll phase must be even-minute (phase_minute_mod=0)")
         collect_delay_seconds = max(0, configured_int("collect_delay_seconds", 25))
         if collect_delay_seconds >= 60:
             raise ValueError(
@@ -64,7 +67,7 @@ class SeriesSchedule:
             )
         return cls(
             slot_seconds=slot_seconds,
-            phase_minute_mod=configured_int("phase_minute_mod", 0) % 2,
+            phase_minute_mod=phase_minute_mod,
             collect_delay_seconds=collect_delay_seconds,
             expected_lag_seconds=max(0, configured_int("expected_lag_seconds", 300)),
             stale_slack_seconds=max(0, configured_int("stale_slack_seconds", 120)),
