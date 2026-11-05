@@ -6,7 +6,7 @@
     "retry_count": 2,
     "retry_delay_seconds": 8,
     "max_consecutive_failures_warn": 3,
-    "note": "retry_count = total attempts for transport/extract errors. freshness_retry_count = total attempts when Grafana still returns the same timestamp (duplicate) or a point older than the freshness threshold. Freshness waits use a fixed delay and release the endpoint slot between tries.",
+    "note": "retry_count = total attempts for transport/extract errors. freshness_retry_count is the minimum attempt count; for source intervals <= poll interval, duplicate timestamps are retried at freshness_retry_delay_seconds until the current cycle deadline (before the next scheduled collect). Freshness waits release the endpoint slot between tries.",
     "freshness_retry_count": 4,
     "freshness_retry_delay_seconds": 15
   },

@@ -57,10 +57,15 @@ class SeriesSchedule:
         slot_seconds = configured_int("slot_seconds", 120)
         if slot_seconds <= 0:
             raise ValueError("schedule.slot_seconds must be greater than zero")
+        collect_delay_seconds = max(0, configured_int("collect_delay_seconds", 25))
+        if collect_delay_seconds >= 60:
+            raise ValueError(
+                "schedule.collect_delay_seconds must be below 60 so polling stays on the configured wall-clock minute"
+            )
         return cls(
             slot_seconds=slot_seconds,
             phase_minute_mod=configured_int("phase_minute_mod", 0) % 2,
-            collect_delay_seconds=max(0, configured_int("collect_delay_seconds", 25)),
+            collect_delay_seconds=collect_delay_seconds,
             expected_lag_seconds=max(0, configured_int("expected_lag_seconds", 300)),
             stale_slack_seconds=max(0, configured_int("stale_slack_seconds", 120)),
             stale_error_slack_seconds=max(0, configured_int("stale_error_slack_seconds", 300)),
@@ -77,41 +82,31 @@ def iran_now() -> datetime:
     return datetime.now(IRAN)
 
 
-def seconds_until_next_collect(sched: SeriesSchedule, now: datetime | None = None) -> float:
-    """
-    Next fire = Iran grid minute (phase) + collect_delay.
-
-    Important: if we are already at/past this slot's fire time (or less than
-    2 seconds away), skip to the *next* grid slot. Otherwise loop would
-    collect twice one second apart (NEW then immediate DUP).
-    """
+def next_collect_at(sched: SeriesSchedule, now: datetime | None = None) -> datetime:
+    """Return the next absolute Iran wall-clock poll time."""
     now = now or iran_now()
     delay = max(0, int(sched.collect_delay_seconds))
     phase = int(sched.phase_minute_mod) % 2
-    # require fire to be meaningfully in the future
-    min_ahead = 2.0
-
     minute = now.replace(second=0, microsecond=0)
-    # Long delays can leave the previous grid slot's fire time still ahead.
-    # Search one slot backwards and choose the earliest valid future fire time.
-    candidates: list[float] = []
+    candidates: list[datetime] = []
     slot_seconds = max(60, int(sched.slot_seconds))
-    lookback_seconds = delay + slot_seconds
-    t = minute - timedelta(seconds=lookback_seconds)
-    search_steps = max(20, int((lookback_seconds + 2 * slot_seconds) // 60) + 4)
+    lookback_minutes = max(3, (delay + slot_seconds + 59) // 60 + 2)
+    t = minute - timedelta(minutes=lookback_minutes)
+    search_steps = lookback_minutes + max(4, (2 * slot_seconds + 59) // 60)
     for _ in range(search_steps):
         if (t.minute % 2) == phase:
-            delta = (t + timedelta(seconds=delay) - now).total_seconds()
-            if delta >= min_ahead:
-                candidates.append(delta)
+            fire_at = t + timedelta(seconds=delay)
+            if (fire_at - now).total_seconds() >= 2.0:
+                candidates.append(fire_at)
         t += timedelta(minutes=1)
     if candidates:
         return min(candidates)
-    return float(max(60, int(sched.slot_seconds)))
+    return minute + timedelta(seconds=slot_seconds)
 
+
+def seconds_until_next_collect(sched: SeriesSchedule, now: datetime | None = None) -> float:
+    now = now or iran_now()
+    return max(0.0, (next_collect_at(sched, now) - now).total_seconds())
 
 def describe_next_collect(sched: SeriesSchedule, now: datetime | None = None) -> str:
-    now = now or iran_now()
-    sec = seconds_until_next_collect(sched, now)
-    fire = now + timedelta(seconds=sec)
-    return fire.strftime("%Y-%m-%d %H:%M:%S IRAN")
+    return next_collect_at(sched, now).strftime("%Y-%m-%d %H:%M:%S IRAN")

@@ -35,7 +35,7 @@ from collector.schema import TrafficPoint
 from collector.time_normalize import check_grid_timestamp_ms
 from collector import ui
 from collector.time_display import fmt_iran, now_pair
-from collector.schedule import SeriesSchedule, seconds_until_next_collect, describe_next_collect, iran_now
+from collector.schedule import SeriesSchedule, seconds_until_next_collect, next_collect_at, describe_next_collect, iran_now
 from src.utils import ROOT_DIR, setup_logger
 
 logger = setup_logger("collector")
@@ -359,9 +359,30 @@ def _retry_lag_threshold(cfg: dict[str, Any], series: dict[str, Any]) -> float:
     return expected + max(0.0, tolerance) + cadence_grace
 
 
-def _should_retry_data(result: dict[str, Any], retry_lag_threshold: float) -> bool:
-    """Retry a duplicate only after its age crosses the source-specific deadline."""
-    return float(result.get("lag_seconds", 0.0)) >= retry_lag_threshold
+def _should_retry_data(
+    result: dict[str, Any],
+    retry_lag_threshold: float,
+    *,
+    retry_duplicate_within_cycle: bool = False,
+) -> bool:
+    """Retry stale points, and optionally provisional duplicates before cycle end."""
+    is_stale = float(result.get("lag_seconds", 0.0)) >= retry_lag_threshold
+    is_provisional_duplicate = retry_duplicate_within_cycle and not bool(result.get("inserted"))
+    return is_stale or is_provisional_duplicate
+
+
+def _freshness_attempt_limit(
+    cycle_budget_seconds: float,
+    retry_delay_seconds: float,
+    configured_minimum: int,
+) -> int:
+    """Calculate enough attempts to use the cycle window without crossing its deadline."""
+    delay = max(2.0, float(retry_delay_seconds))
+    window_attempts = max(
+        1,
+        min(20, int(max(0.0, float(cycle_budget_seconds) - 1.0) // delay) + 1),
+    )
+    return max(1, int(configured_minimum), window_attempts)
 
 
 def _record_cycle_duplicate_outcome(
@@ -717,8 +738,20 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
         freshness_delay = max(2.0, float(poll.get("freshness_retry_delay_seconds") or 12))
     except (TypeError, ValueError):
         freshness_delay = 12.0
-    # Loop bound: enough room for either error retries or freshness polling.
-    retries = max(error_retries, freshness_retries) if with_retry else 1
+    # Freshness retries are bounded by the remaining cycle window, not by a
+    # small fixed attempt count. This lets a source publish a few seconds after
+    # the first poll without waiting for the next 2-minute cycle.
+    configured_cycle_budget = _cycle_budget_seconds(cfg)
+    schedule_for_cycle = SeriesSchedule.from_cfg(cfg)
+    until_next_cycle = seconds_until_next_collect(schedule_for_cycle)
+    cycle_budget = min(configured_cycle_budget, max(5.0, until_next_cycle - 2.0))
+    freshness_attempt_limit = (
+        _freshness_attempt_limit(cycle_budget, freshness_delay, freshness_retries)
+        if with_retry else 1
+    )
+    # One shared attempt loop handles transport and freshness retries. The
+    # monotonic deadline below remains the final authority for every panel.
+    retries = max(error_retries, freshness_attempt_limit) if with_retry else 1
     try:
         base_delay = max(0.0, float(poll.get("retry_delay_seconds") or 8))
     except (TypeError, ValueError):
@@ -764,7 +797,6 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
     seen_series_ids: set[str] = set()
     emitted_preflight_errors: set[tuple[str, str, str]] = set()
     start_clock = time.monotonic()
-    cycle_budget = _cycle_budget_seconds(cfg)
     cycle_deadline = start_clock + cycle_budget
 
     try:
@@ -992,10 +1024,24 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                         new_point_result = result
                     cycle_had_new_point = cycle_had_new_point or bool(result.get("inserted"))
                     retry_lag_threshold = _retry_lag_threshold(cfg, job["series"])
-                    should_retry_data = _should_retry_data(result, retry_lag_threshold)
+                    source_interval = float(
+                        (job["series"].get("schedule") or {}).get("source_interval_seconds")
+                        or job["series"].get("source_interval_seconds")
+                        or (poll.get("interval_seconds") or 120)
+                    )
+                    poll_interval = float(poll.get("interval_seconds") or 120)
+                    # For sources sampled at the collector cadence, a duplicate
+                    # immediately after the even-minute poll is provisional:
+                    # the new point may be published seconds later. Retry it
+                    # inside this same cycle even before the stale-lag threshold.
+                    should_retry_data = _should_retry_data(
+                        result,
+                        retry_lag_threshold,
+                        retry_duplicate_within_cycle=(source_interval <= poll_interval),
+                    )
                     # Freshness path: Grafana has not published a newer point yet.
                     # Keep polling inside the cycle budget until a NEW timestamp arrives.
-                    if should_retry_data and attempt < freshness_retries:
+                    if should_retry_data and attempt < freshness_attempt_limit:
                         remaining_budget = cycle_deadline - time.monotonic()
                         wait_s = min(freshness_delay, max(0.0, remaining_budget - 1.0))
                         is_dup = not bool(result["inserted"])
@@ -1006,15 +1052,15 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                         )
                         final_detail = (
                             f"{reason}; ts={result['timestamp_ms']} · lag={result['lag_seconds']/60:.1f}m · "
-                            f"next try in {wait_s:.0f}s ({attempt}/{freshness_retries})"
+                            f"next try in {wait_s:.0f}s ({attempt}/{freshness_attempt_limit})"
                         )
                         progress.update(
                             display_id,
                             state="RETRYING",
-                            attempt=f"{attempt}/{freshness_retries}",
+                            attempt=f"{attempt}/{freshness_attempt_limit}",
                             detail=final_detail,
                         )
-                        if attempt == 1 or attempt + 1 >= freshness_retries:
+                        if attempt == 1 or attempt + 1 >= freshness_attempt_limit:
                             _safe_emit(
                                 events,
                                 "info",
@@ -1023,7 +1069,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                                 series_id=sid,
                                 detail={
                                     "attempt": attempt,
-                                    "max_attempts": freshness_retries,
+                                    "max_attempts": freshness_attempt_limit,
                                     "timestamp_ms": result["timestamp_ms"],
                                     "lag_seconds": result["lag_seconds"],
                                     "wait_seconds": round(wait_s, 1),
@@ -1182,7 +1228,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
             # Plain fallback already printed inside final_table()
             pass
     if not quiet:
-        ui.header("COLLECTION SUMMARY", subtitle=f"elapsed {duration:.1f}s · {max_workers} workers · error×{error_retries} · freshness×{freshness_retries}")
+        ui.header("COLLECTION SUMMARY", subtitle=f"elapsed {duration:.1f}s · {max_workers} workers · error×{error_retries} · freshness×{freshness_attempt_limit}")
         ui.kv_table("Batch results", [
             ("Panels enabled", len(series_list)),
             ("Workers / endpoint cap", f"{max_workers} / {max_per_endpoint}"),
@@ -1216,10 +1262,12 @@ def cmd_loop() -> None:
         fail_warn = max(1, int(3 if poll.get("max_consecutive_failures_warn") is None else poll.get("max_consecutive_failures_warn")))
     except (TypeError, ValueError, OverflowError):
         fail_warn = 3
-    # schedule from first enabled series (or global)
+    # The daemon has one global wall-clock cadence. Per-series freshness
+    # thresholds may differ, but a single panel must never move the whole
+    # collector loop onto an odd-minute phase.
     series_list = _enabled_series(cfg)
     primary = series_list[0] if series_list else {}
-    sched = SeriesSchedule.from_cfg(cfg, primary)
+    sched = SeriesSchedule.from_cfg(cfg)
 
     events = _events(cfg)
     if _policy(cfg).get("log_loop_lifecycle", True):
@@ -1235,8 +1283,8 @@ def cmd_loop() -> None:
 
     ui.header("COLLECTOR LOOP")
     ui.kv_table("Schedule (Iran)", [
-        ("Grid", f":01:00/:03:00/... (phase_minute_mod={sched.phase_minute_mod})"),
-        ("Collect delay", f"{sched.collect_delay_seconds}s after grid tick"),
+        ("Source sample grid", ":01:00/:03:00/:05:00/... (epoch phase=60s mod 120s)"),
+        ("Poll wall-clock", f"even minute + {sched.collect_delay_seconds:02d}s (phase_minute_mod={sched.phase_minute_mod})"),
         ("Expected lag", f"{sched.expected_lag_seconds}s (~{sched.expected_lag_seconds/60:.0f} min)"),
         ("Retry if lag >=", f"{_retry_lag_threshold(cfg, primary):.0f}s"),
         ("Stale warn >", f"{sched.stale_warn_seconds():.0f}s"),
@@ -1289,8 +1337,9 @@ def cmd_loop() -> None:
 
     # Optional: wait for first aligned slot before first collect. Heartbeat remains
     # fresh during this wait so the dashboard can distinguish waiting from stopped.
-    scheduled_cycle_at_iran = describe_next_collect(sched)
-    wait0 = seconds_until_next_collect(sched)
+    first_collect_at = next_collect_at(sched)
+    scheduled_cycle_at_iran = first_collect_at.strftime("%Y-%m-%d %H:%M:%S IRAN")
+    wait0 = max(0.0, (first_collect_at - iran_now()).total_seconds())
     if wait0 > 2:
         ui.info(f"Aligning to grid — first collect at {describe_next_collect(sched)}")
         ui.sleep_with_countdown(wait0, label="Align to grid")
@@ -1406,19 +1455,20 @@ def cmd_loop() -> None:
                 logger.exception("cycle error")
 
             finished_utc = _utc_stamp()
+            next_cycle_at = next_collect_at(sched)
+            scheduled_cycle_at_iran = next_cycle_at.strftime("%Y-%m-%d %H:%M:%S IRAN")
             _update_heartbeat_state(
                 heartbeat_state, heartbeat_lock,
                 phase="waiting",
                 last_cycle_finished_utc=finished_utc,
-                next_collect_at_iran=describe_next_collect(sched),
+                next_collect_at_iran=scheduled_cycle_at_iran,
             )
             try:
                 _publish_heartbeat(cfg, heartbeat_state, heartbeat_lock)
             except Exception:
                 logger.exception("Could not publish collector cycle-end heartbeat")
 
-            sleep_for = seconds_until_next_collect(sched)
-            scheduled_cycle_at_iran = describe_next_collect(sched)
+            sleep_for = max(0.0, (next_cycle_at - iran_now()).total_seconds())
             ui.end_status_line()
             ui.sleep_with_countdown(
                 sleep_for,
