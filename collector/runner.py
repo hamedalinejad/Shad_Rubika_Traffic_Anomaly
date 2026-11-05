@@ -331,7 +331,12 @@ def _lag_seconds(timestamp_ms: int) -> float:
 def _stale_thresholds(
     cfg: dict[str, Any], series: dict[str, Any]
 ) -> tuple[float, float]:
-    """Freshness warning/error thresholds come only from this series schedule."""
+    """Resolve freshness thresholds from explicit legacy policy or the series schedule."""
+    policy = _policy(cfg)
+    if policy.get("use_schedule_stale_thresholds", True) is False:
+        warn = float(policy.get("stale_lag_seconds", 90))
+        error = float(policy.get("stale_lag_error_seconds", 180))
+        return max(0.0, warn), max(0.0, error)
     schedule = SeriesSchedule.from_cfg(cfg, series)
     return schedule.stale_warn_seconds(), schedule.stale_error_seconds()
 
@@ -555,7 +560,7 @@ def _collect_series_once(
     bus_override: PointBus | None = None,
 ) -> tuple[GrafanaClient, dict[str, Any]]:
     series_id = series["series_id"]
-    bus = bus_override or _series_bus(cfg, series)
+    bus = bus_override or bus or _series_bus(cfg, series)
     body = query_body if query_body is not None else GrafanaClient.load_query_body(series)
 
     try:
