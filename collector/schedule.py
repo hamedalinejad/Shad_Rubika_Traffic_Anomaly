@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import math
 from typing import Any
 
 IRAN = timezone(timedelta(hours=3, minutes=30))
@@ -97,7 +98,12 @@ def iran_now() -> datetime:
     return datetime.now(IRAN)
 
 
-def next_collect_at(sched: SeriesSchedule, now: datetime | None = None) -> datetime:
+def next_collect_at(
+    sched: SeriesSchedule,
+    now: datetime | None = None,
+    *,
+    safety_margin_seconds: float = 2.0,
+) -> datetime:
     """Return the next even-minute + delay poll boundary in Asia/Tehran."""
     now = now or iran_now()
     if now.tzinfo is None:
@@ -106,6 +112,9 @@ def next_collect_at(sched: SeriesSchedule, now: datetime | None = None) -> datet
         now = now.astimezone(IRAN)
     if int(sched.slot_seconds) != 120 or int(sched.phase_minute_mod) != 0:
         raise ValueError("live schedule must use a 120-second grid and even-minute poll phase")
+    margin = float(safety_margin_seconds)
+    if not math.isfinite(margin) or margin < 0:
+        raise ValueError("safety_margin_seconds must be finite and non-negative")
     delay = int(sched.collect_delay_seconds)
     if not 0 <= delay < 60:
         raise ValueError("collect_delay_seconds must be between 0 and 59")
@@ -115,7 +124,7 @@ def next_collect_at(sched: SeriesSchedule, now: datetime | None = None) -> datet
     candidate = even_boundary + timedelta(seconds=delay)
     # Keep a 2-second safety margin so startup/loop jitter cannot launch
     # a request on a boundary that has already effectively passed.
-    if (candidate - now).total_seconds() < 2.0:
+    if (candidate - now).total_seconds() < margin:
         candidate += timedelta(seconds=120)
     return candidate
 

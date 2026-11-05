@@ -1352,10 +1352,10 @@ def cmd_loop() -> None:
 
     # Optional: wait for first aligned slot before first collect. Heartbeat remains
     # fresh during this wait so the dashboard can distinguish waiting from stopped.
-    first_collect_at = next_collect_at(sched)
+    first_collect_at = next_collect_at(sched, safety_margin_seconds=0.0)
     scheduled_cycle_at_iran = first_collect_at.strftime("%Y-%m-%d %H:%M:%S IRAN")
     wait0 = max(0.0, (first_collect_at - iran_now()).total_seconds())
-    if wait0 > 0.5:
+    if wait0 > 0.05:
         ui.info(f"Aligning to grid — first collect at {scheduled_cycle_at_iran}")
         ui.sleep_with_countdown(wait0, label="Align to grid")
 
