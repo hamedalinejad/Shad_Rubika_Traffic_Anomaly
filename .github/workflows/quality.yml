@@ -27,6 +27,8 @@ jobs:
           python -m pip install -r requirements.txt pytest
       - name: Compile project modules
         run: python -m compileall -q collector core src web-dashboard/dashboard_api
+      - name: Validate generated DCN collector assets
+        run: python scripts/sync_dcn_dashboard.py --check
       - name: Run test suite
         run: python -m pytest -q
 

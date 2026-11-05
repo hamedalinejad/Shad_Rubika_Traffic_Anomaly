@@ -1,6 +1,6 @@
 {
-  "version": "3.8",
-  "description": "Production collector registry: 30 enabled series; SQL queries are bounded to the latest 30 minutes and 10 newest points. BDC Edge series declare their observed 300-second source cadence.",
+  "version": "3.9",
+  "description": "Production collector registry: 94 enabled series (30 existing + 64 MCI-DC). DCN query assets are generated from Other-Data/dashbord-dcn.json; targets run at low priority to protect existing NOC intake.",
   "poll": {
     "interval_seconds": 120,
     "retry_count": 2,
@@ -1477,6 +1477,2662 @@
       "bus_table": "points_shad_traffic_out",
       "priority": 15,
       "baseline_folder": "shad_traffic_out"
+    },
+    {
+      "series_id": "DCN_819452_PUBLIC_601",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_819452_public_601.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Public-601",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 2,
+      "itemid": "819452",
+      "note": "MCI-DC history_uint itemid 819452; alias=Public-601; source panels=2",
+      "panel_title": "TDC - FG- Public",
+      "axis_name": "Public-601",
+      "bus_table": "points_dcn_819452_public_601",
+      "priority": 90,
+      "baseline_folder": "dcn_819452_public_601",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "E",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:819452:Public-601",
+      "source_panel_ids": [
+        2
+      ],
+      "source_panel_titles": [
+        "TDC - FG- Public"
+      ]
+    },
+    {
+      "series_id": "DCN_819453_PUBLIC_602",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_819453_public_602.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Public-602",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 2,
+      "itemid": "819453",
+      "note": "MCI-DC history_uint itemid 819453; alias=Public-602; source panels=2",
+      "panel_title": "TDC - FG- Public",
+      "axis_name": "Public-602",
+      "bus_table": "points_dcn_819453_public_602",
+      "priority": 90,
+      "baseline_folder": "dcn_819453_public_602",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "F",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:819453:Public-602",
+      "source_panel_ids": [
+        2
+      ],
+      "source_panel_titles": [
+        "TDC - FG- Public"
+      ]
+    },
+    {
+      "series_id": "DCN_819450_SEMISECURE_601",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_819450_semisecure_601.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "SemiSecure-601",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 4,
+      "itemid": "819450",
+      "note": "MCI-DC history_uint itemid 819450; alias=SemiSecure-601; source panels=4",
+      "panel_title": "TDC - FG- SemiSecure",
+      "axis_name": "SemiSecure-601",
+      "bus_table": "points_dcn_819450_semisecure_601",
+      "priority": 90,
+      "baseline_folder": "dcn_819450_semisecure_601",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "E",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:819450:SemiSecure-601",
+      "source_panel_ids": [
+        4
+      ],
+      "source_panel_titles": [
+        "TDC - FG- SemiSecure"
+      ]
+    },
+    {
+      "series_id": "DCN_819451_SEMISECURE_602",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_819451_semisecure_602.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "SemiSecure-602",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 4,
+      "itemid": "819451",
+      "note": "MCI-DC history_uint itemid 819451; alias=SemiSecure-602; source panels=4",
+      "panel_title": "TDC - FG- SemiSecure",
+      "axis_name": "SemiSecure-602",
+      "bus_table": "points_dcn_819451_semisecure_602",
+      "priority": 90,
+      "baseline_folder": "dcn_819451_semisecure_602",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "F",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:819451:SemiSecure-602",
+      "source_panel_ids": [
+        4
+      ],
+      "source_panel_titles": [
+        "TDC - FG- SemiSecure"
+      ]
+    },
+    {
+      "series_id": "DCN_819447_SECURE_601",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_819447_secure_601.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Secure-601",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 5,
+      "itemid": "819447",
+      "note": "MCI-DC history_uint itemid 819447; alias=Secure-601; source panels=5",
+      "panel_title": "TDC - FG- Secure",
+      "axis_name": "Secure-601",
+      "bus_table": "points_dcn_819447_secure_601",
+      "priority": 90,
+      "baseline_folder": "dcn_819447_secure_601",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "E",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:819447:Secure-601",
+      "source_panel_ids": [
+        5
+      ],
+      "source_panel_titles": [
+        "TDC - FG- Secure"
+      ]
+    },
+    {
+      "series_id": "DCN_819449_SECURE_602",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_819449_secure_602.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Secure-602",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 5,
+      "itemid": "819449",
+      "note": "MCI-DC history_uint itemid 819449; alias=Secure-602; source panels=5",
+      "panel_title": "TDC - FG- Secure",
+      "axis_name": "Secure-602",
+      "bus_table": "points_dcn_819449_secure_602",
+      "priority": 90,
+      "baseline_folder": "dcn_819449_secure_602",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "F",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:819449:Secure-602",
+      "source_panel_ids": [
+        5
+      ],
+      "source_panel_titles": [
+        "TDC - FG- Secure"
+      ]
+    },
+    {
+      "series_id": "DCN_819446_ULTRASECURE_601",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_819446_ultrasecure_601.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "UltraSecure-601",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 6,
+      "itemid": "819446",
+      "note": "MCI-DC history_uint itemid 819446; alias=UltraSecure-601; source panels=6",
+      "panel_title": "TDC - FG- UltraSecure",
+      "axis_name": "UltraSecure-601",
+      "bus_table": "points_dcn_819446_ultrasecure_601",
+      "priority": 90,
+      "baseline_folder": "dcn_819446_ultrasecure_601",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "E",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:819446:UltraSecure-601",
+      "source_panel_ids": [
+        6
+      ],
+      "source_panel_titles": [
+        "TDC - FG- UltraSecure"
+      ]
+    },
+    {
+      "series_id": "DCN_819448_ULTRASECURE_602",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_819448_ultrasecure_602.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "UltraSecure-602",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 6,
+      "itemid": "819448",
+      "note": "MCI-DC history_uint itemid 819448; alias=UltraSecure-602; source panels=6",
+      "panel_title": "TDC - FG- UltraSecure",
+      "axis_name": "UltraSecure-602",
+      "bus_table": "points_dcn_819448_ultrasecure_602",
+      "priority": 90,
+      "baseline_folder": "dcn_819448_ultrasecure_602",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "F",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:819448:UltraSecure-602",
+      "source_panel_ids": [
+        6
+      ],
+      "source_panel_titles": [
+        "TDC - FG- UltraSecure"
+      ]
+    },
+    {
+      "series_id": "DCN_771819_M_1_128",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_771819_m_1_128.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "M-1_128",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 7,
+      "itemid": "771819",
+      "note": "MCI-DC history_uint itemid 771819; alias=M-1_128; source panels=7",
+      "panel_title": "BDC - FG - Public",
+      "axis_name": "M-1_128",
+      "bus_table": "points_dcn_771819_m_1_128",
+      "priority": 90,
+      "baseline_folder": "dcn_771819_m_1_128",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "A",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:771819:M-1_128",
+      "source_panel_ids": [
+        7
+      ],
+      "source_panel_titles": [
+        "BDC - FG - Public"
+      ]
+    },
+    {
+      "series_id": "DCN_771820_M_2_228",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_771820_m_2_228.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "M-2_228",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 7,
+      "itemid": "771820",
+      "note": "MCI-DC history_uint itemid 771820; alias=M-2_228; source panels=7",
+      "panel_title": "BDC - FG - Public",
+      "axis_name": "M-2_228",
+      "bus_table": "points_dcn_771820_m_2_228",
+      "priority": 90,
+      "baseline_folder": "dcn_771820_m_2_228",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "B",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:771820:M-2_228",
+      "source_panel_ids": [
+        7
+      ],
+      "source_panel_titles": [
+        "BDC - FG - Public"
+      ]
+    },
+    {
+      "series_id": "DCN_772122_M1_128",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_772122_m1_128.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "M1_128",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 8,
+      "itemid": "772122",
+      "note": "MCI-DC history_uint itemid 772122; alias=M1_128; source panels=8",
+      "panel_title": "BDC - FG- SemiSecure",
+      "axis_name": "M1_128",
+      "bus_table": "points_dcn_772122_m1_128",
+      "priority": 90,
+      "baseline_folder": "dcn_772122_m1_128",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "F",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:772122:M1_128",
+      "source_panel_ids": [
+        8
+      ],
+      "source_panel_titles": [
+        "BDC - FG- SemiSecure"
+      ]
+    },
+    {
+      "series_id": "DCN_772123_M2_228",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_772123_m2_228.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "M2_228",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 8,
+      "itemid": "772123",
+      "note": "MCI-DC history_uint itemid 772123; alias=M2_228; source panels=8",
+      "panel_title": "BDC - FG- SemiSecure",
+      "axis_name": "M2_228",
+      "bus_table": "points_dcn_772123_m2_228",
+      "priority": 90,
+      "baseline_folder": "dcn_772123_m2_228",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "G",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:772123:M2_228",
+      "source_panel_ids": [
+        8
+      ],
+      "source_panel_titles": [
+        "BDC - FG- SemiSecure"
+      ]
+    },
+    {
+      "series_id": "DCN_805273_M_2_228",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_805273_m_2_228.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "M-2_228",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 9,
+      "itemid": "805273",
+      "note": "MCI-DC history_uint itemid 805273; alias=M-2_228; source panels=9",
+      "panel_title": "BDC - FG- Secure",
+      "axis_name": "M-2_228",
+      "bus_table": "points_dcn_805273_m_2_228",
+      "priority": 90,
+      "baseline_folder": "dcn_805273_m_2_228",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "B",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:805273:M-2_228",
+      "source_panel_ids": [
+        9
+      ],
+      "source_panel_titles": [
+        "BDC - FG- Secure"
+      ]
+    },
+    {
+      "series_id": "DCN_805274_M_1_128",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_805274_m_1_128.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "M-1_128",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 9,
+      "itemid": "805274",
+      "note": "MCI-DC history_uint itemid 805274; alias=M-1_128; source panels=9",
+      "panel_title": "BDC - FG- Secure",
+      "axis_name": "M-1_128",
+      "bus_table": "points_dcn_805274_m_1_128",
+      "priority": 90,
+      "baseline_folder": "dcn_805274_m_1_128",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "A",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:805274:M-1_128",
+      "source_panel_ids": [
+        9
+      ],
+      "source_panel_titles": [
+        "BDC - FG- Secure"
+      ]
+    },
+    {
+      "series_id": "DCN_805324_M_1_128",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_805324_m_1_128.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "M-1_128",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 10,
+      "itemid": "805324",
+      "note": "MCI-DC history_uint itemid 805324; alias=M-1_128; source panels=10",
+      "panel_title": "BDC - FG- UltraSecure",
+      "axis_name": "M-1_128",
+      "bus_table": "points_dcn_805324_m_1_128",
+      "priority": 90,
+      "baseline_folder": "dcn_805324_m_1_128",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "A",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:805324:M-1_128",
+      "source_panel_ids": [
+        10
+      ],
+      "source_panel_titles": [
+        "BDC - FG- UltraSecure"
+      ]
+    },
+    {
+      "series_id": "DCN_805325_M_2_228",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_805325_m_2_228.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "M-2_228",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 10,
+      "itemid": "805325",
+      "note": "MCI-DC history_uint itemid 805325; alias=M-2_228; source panels=10",
+      "panel_title": "BDC - FG- UltraSecure",
+      "axis_name": "M-2_228",
+      "bus_table": "points_dcn_805325_m_2_228",
+      "priority": 90,
+      "baseline_folder": "dcn_805325_m_2_228",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "B",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:805325:M-2_228",
+      "source_panel_ids": [
+        10
+      ],
+      "source_panel_titles": [
+        "BDC - FG- UltraSecure"
+      ]
+    },
+    {
+      "series_id": "DCN_819522_SECURE_1_IN",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_819522_secure_1_in.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Secure-1-IN",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 11,
+      "itemid": "819522",
+      "note": "MCI-DC history_uint itemid 819522; alias=Secure-1-IN; source panels=11,12",
+      "panel_title": "TDC - 7710_705_L2 / TDC - 7710_706_L2",
+      "axis_name": "Secure-1-IN",
+      "bus_table": "points_dcn_819522_secure_1_in",
+      "priority": 90,
+      "baseline_folder": "dcn_819522_secure_1_in",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "I",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:819522:Secure-1-IN",
+      "source_panel_ids": [
+        11,
+        12
+      ],
+      "source_panel_titles": [
+        "TDC - 7710_705_L2",
+        "TDC - 7710_706_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_819553_SECURE_2_IN",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_819553_secure_2_in.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Secure-2-IN",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 11,
+      "itemid": "819553",
+      "note": "MCI-DC history_uint itemid 819553; alias=Secure-2-IN; source panels=11,12",
+      "panel_title": "TDC - 7710_705_L2 / TDC - 7710_706_L2",
+      "axis_name": "Secure-2-IN",
+      "bus_table": "points_dcn_819553_secure_2_in",
+      "priority": 90,
+      "baseline_folder": "dcn_819553_secure_2_in",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "K",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:819553:Secure-2-IN",
+      "source_panel_ids": [
+        11,
+        12
+      ],
+      "source_panel_titles": [
+        "TDC - 7710_705_L2",
+        "TDC - 7710_706_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_819561_SECURE_1_OUT",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_819561_secure_1_out.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Secure-1-OUT",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 11,
+      "itemid": "819561",
+      "note": "MCI-DC history_uint itemid 819561; alias=Secure-1-OUT; source panels=11,12",
+      "panel_title": "TDC - 7710_705_L2 / TDC - 7710_706_L2",
+      "axis_name": "Secure-1-OUT",
+      "bus_table": "points_dcn_819561_secure_1_out",
+      "priority": 90,
+      "baseline_folder": "dcn_819561_secure_1_out",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "J",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:819561:Secure-1-OUT",
+      "source_panel_ids": [
+        11,
+        12
+      ],
+      "source_panel_titles": [
+        "TDC - 7710_705_L2",
+        "TDC - 7710_706_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_819562_SECURE_2_OUT",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_819562_secure_2_out.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Secure-2-OUT",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 11,
+      "itemid": "819562",
+      "note": "MCI-DC history_uint itemid 819562; alias=Secure-2-OUT; source panels=11,12",
+      "panel_title": "TDC - 7710_705_L2 / TDC - 7710_706_L2",
+      "axis_name": "Secure-2-OUT",
+      "bus_table": "points_dcn_819562_secure_2_out",
+      "priority": 90,
+      "baseline_folder": "dcn_819562_secure_2_out",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "L",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:819562:Secure-2-OUT",
+      "source_panel_ids": [
+        11,
+        12
+      ],
+      "source_panel_titles": [
+        "TDC - 7710_705_L2",
+        "TDC - 7710_706_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_819655_PUBLIC_2_IN",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_819655_public_2_in.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Public-2-IN",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 11,
+      "itemid": "819655",
+      "note": "MCI-DC history_uint itemid 819655; alias=Public-2-IN; source panels=11,12",
+      "panel_title": "TDC - 7710_705_L2 / TDC - 7710_706_L2",
+      "axis_name": "Public-2-IN",
+      "bus_table": "points_dcn_819655_public_2_in",
+      "priority": 90,
+      "baseline_folder": "dcn_819655_public_2_in",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "O",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:819655:Public-2-IN",
+      "source_panel_ids": [
+        11,
+        12
+      ],
+      "source_panel_titles": [
+        "TDC - 7710_705_L2",
+        "TDC - 7710_706_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_819658_PUBLIC_2_OUT",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_819658_public_2_out.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Public-2-OUT",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 11,
+      "itemid": "819658",
+      "note": "MCI-DC history_uint itemid 819658; alias=Public-2-OUT; source panels=11,12",
+      "panel_title": "TDC - 7710_705_L2 / TDC - 7710_706_L2",
+      "axis_name": "Public-2-OUT",
+      "bus_table": "points_dcn_819658_public_2_out",
+      "priority": 90,
+      "baseline_folder": "dcn_819658_public_2_out",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "P",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:819658:Public-2-OUT",
+      "source_panel_ids": [
+        11,
+        12
+      ],
+      "source_panel_titles": [
+        "TDC - 7710_705_L2",
+        "TDC - 7710_706_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_819726_PUBLIC_1_IN",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_819726_public_1_in.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Public-1-IN",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 11,
+      "itemid": "819726",
+      "note": "MCI-DC history_uint itemid 819726; alias=Public-1-IN; source panels=11,12",
+      "panel_title": "TDC - 7710_705_L2 / TDC - 7710_706_L2",
+      "axis_name": "Public-1-IN",
+      "bus_table": "points_dcn_819726_public_1_in",
+      "priority": 90,
+      "baseline_folder": "dcn_819726_public_1_in",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "M",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:819726:Public-1-IN",
+      "source_panel_ids": [
+        11,
+        12
+      ],
+      "source_panel_titles": [
+        "TDC - 7710_705_L2",
+        "TDC - 7710_706_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_819729_PUBLIC_1_OUT",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_819729_public_1_out.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Public-1-OUT",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 11,
+      "itemid": "819729",
+      "note": "MCI-DC history_uint itemid 819729; alias=Public-1-OUT; source panels=11,12",
+      "panel_title": "TDC - 7710_705_L2 / TDC - 7710_706_L2",
+      "axis_name": "Public-1-OUT",
+      "bus_table": "points_dcn_819729_public_1_out",
+      "priority": 90,
+      "baseline_folder": "dcn_819729_public_1_out",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "N",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:819729:Public-1-OUT",
+      "source_panel_ids": [
+        11,
+        12
+      ],
+      "source_panel_titles": [
+        "TDC - 7710_705_L2",
+        "TDC - 7710_706_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_819781_SEMISECURE_1_IN",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_819781_semisecure_1_in.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Semisecure-1-IN",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 11,
+      "itemid": "819781",
+      "note": "MCI-DC history_uint itemid 819781; alias=Semisecure-1-IN; source panels=11,12",
+      "panel_title": "TDC - 7710_705_L2 / TDC - 7710_706_L2",
+      "axis_name": "Semisecure-1-IN",
+      "bus_table": "points_dcn_819781_semisecure_1_in",
+      "priority": 90,
+      "baseline_folder": "dcn_819781_semisecure_1_in",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "A",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:819781:Semisecure-1-IN",
+      "source_panel_ids": [
+        11,
+        12
+      ],
+      "source_panel_titles": [
+        "TDC - 7710_705_L2",
+        "TDC - 7710_706_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_819782_SEMISECURE_2_IN",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_819782_semisecure_2_in.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Semisecure-2-IN",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 11,
+      "itemid": "819782",
+      "note": "MCI-DC history_uint itemid 819782; alias=Semisecure-2-IN; source panels=11,12",
+      "panel_title": "TDC - 7710_705_L2 / TDC - 7710_706_L2",
+      "axis_name": "Semisecure-2-IN",
+      "bus_table": "points_dcn_819782_semisecure_2_in",
+      "priority": 90,
+      "baseline_folder": "dcn_819782_semisecure_2_in",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "C",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:819782:Semisecure-2-IN",
+      "source_panel_ids": [
+        11,
+        12
+      ],
+      "source_panel_titles": [
+        "TDC - 7710_705_L2",
+        "TDC - 7710_706_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_819793_SEMISECURE_1_OUT",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_819793_semisecure_1_out.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Semisecure-1-OUT",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 11,
+      "itemid": "819793",
+      "note": "MCI-DC history_uint itemid 819793; alias=Semisecure-1-OUT; source panels=11,12",
+      "panel_title": "TDC - 7710_705_L2 / TDC - 7710_706_L2",
+      "axis_name": "Semisecure-1-OUT",
+      "bus_table": "points_dcn_819793_semisecure_1_out",
+      "priority": 90,
+      "baseline_folder": "dcn_819793_semisecure_1_out",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "B",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:819793:Semisecure-1-OUT",
+      "source_panel_ids": [
+        11,
+        12
+      ],
+      "source_panel_titles": [
+        "TDC - 7710_705_L2",
+        "TDC - 7710_706_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_819794_SEMISECURE_2_OUT",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_819794_semisecure_2_out.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Semisecure-2-OUT",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 11,
+      "itemid": "819794",
+      "note": "MCI-DC history_uint itemid 819794; alias=Semisecure-2-OUT; source panels=11,12",
+      "panel_title": "TDC - 7710_705_L2 / TDC - 7710_706_L2",
+      "axis_name": "Semisecure-2-OUT",
+      "bus_table": "points_dcn_819794_semisecure_2_out",
+      "priority": 90,
+      "baseline_folder": "dcn_819794_semisecure_2_out",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "D",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:819794:Semisecure-2-OUT",
+      "source_panel_ids": [
+        11,
+        12
+      ],
+      "source_panel_titles": [
+        "TDC - 7710_705_L2",
+        "TDC - 7710_706_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_819835_ULTRASECURE_1_IN",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_819835_ultrasecure_1_in.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Ultrasecure-1-IN",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 11,
+      "itemid": "819835",
+      "note": "MCI-DC history_uint itemid 819835; alias=Ultrasecure-1-IN; source panels=11,12",
+      "panel_title": "TDC - 7710_705_L2 / TDC - 7710_706_L2",
+      "axis_name": "Ultrasecure-1-IN",
+      "bus_table": "points_dcn_819835_ultrasecure_1_in",
+      "priority": 90,
+      "baseline_folder": "dcn_819835_ultrasecure_1_in",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "E",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:819835:Ultrasecure-1-IN",
+      "source_panel_ids": [
+        11,
+        12
+      ],
+      "source_panel_titles": [
+        "TDC - 7710_705_L2",
+        "TDC - 7710_706_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_819836_ULTRASECURE_2_IN",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_819836_ultrasecure_2_in.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Ultrasecure-2-IN",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 11,
+      "itemid": "819836",
+      "note": "MCI-DC history_uint itemid 819836; alias=Ultrasecure-2-IN; source panels=11,12",
+      "panel_title": "TDC - 7710_705_L2 / TDC - 7710_706_L2",
+      "axis_name": "Ultrasecure-2-IN",
+      "bus_table": "points_dcn_819836_ultrasecure_2_in",
+      "priority": 90,
+      "baseline_folder": "dcn_819836_ultrasecure_2_in",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "G",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:819836:Ultrasecure-2-IN",
+      "source_panel_ids": [
+        11,
+        12
+      ],
+      "source_panel_titles": [
+        "TDC - 7710_705_L2",
+        "TDC - 7710_706_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_819841_ULTRASECURE_1_OUT",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_819841_ultrasecure_1_out.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Ultrasecure-1-OUT",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 11,
+      "itemid": "819841",
+      "note": "MCI-DC history_uint itemid 819841; alias=Ultrasecure-1-OUT; source panels=11,12",
+      "panel_title": "TDC - 7710_705_L2 / TDC - 7710_706_L2",
+      "axis_name": "Ultrasecure-1-OUT",
+      "bus_table": "points_dcn_819841_ultrasecure_1_out",
+      "priority": 90,
+      "baseline_folder": "dcn_819841_ultrasecure_1_out",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "F",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:819841:Ultrasecure-1-OUT",
+      "source_panel_ids": [
+        11,
+        12
+      ],
+      "source_panel_titles": [
+        "TDC - 7710_705_L2",
+        "TDC - 7710_706_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_819842_ULTRASECURE_2_OUT",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_819842_ultrasecure_2_out.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Ultrasecure-2-OUT",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 11,
+      "itemid": "819842",
+      "note": "MCI-DC history_uint itemid 819842; alias=Ultrasecure-2-OUT; source panels=11,12",
+      "panel_title": "TDC - 7710_705_L2 / TDC - 7710_706_L2",
+      "axis_name": "Ultrasecure-2-OUT",
+      "bus_table": "points_dcn_819842_ultrasecure_2_out",
+      "priority": 90,
+      "baseline_folder": "dcn_819842_ultrasecure_2_out",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "H",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:819842:Ultrasecure-2-OUT",
+      "source_panel_ids": [
+        11,
+        12
+      ],
+      "source_panel_titles": [
+        "TDC - 7710_705_L2",
+        "TDC - 7710_706_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_771776_PUBLIC_1_IN",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_771776_public_1_in.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Public-1-IN",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 13,
+      "itemid": "771776",
+      "note": "MCI-DC history_uint itemid 771776; alias=Public-1-IN; source panels=13",
+      "panel_title": "BDC - 7710_127_L2",
+      "axis_name": "Public-1-IN",
+      "bus_table": "points_dcn_771776_public_1_in",
+      "priority": 90,
+      "baseline_folder": "dcn_771776_public_1_in",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "A",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:771776:Public-1-IN",
+      "source_panel_ids": [
+        13
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_127_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_771777_PUBLIC_2_IN",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_771777_public_2_in.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Public-2-IN",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 13,
+      "itemid": "771777",
+      "note": "MCI-DC history_uint itemid 771777; alias=Public-2-IN; source panels=13",
+      "panel_title": "BDC - 7710_127_L2",
+      "axis_name": "Public-2-IN",
+      "bus_table": "points_dcn_771777_public_2_in",
+      "priority": 90,
+      "baseline_folder": "dcn_771777_public_2_in",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "C",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:771777:Public-2-IN",
+      "source_panel_ids": [
+        13
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_127_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_771782_PUBLIC_1_OUT",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_771782_public_1_out.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Public-1-OUT",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 13,
+      "itemid": "771782",
+      "note": "MCI-DC history_uint itemid 771782; alias=Public-1-OUT; source panels=13",
+      "panel_title": "BDC - 7710_127_L2",
+      "axis_name": "Public-1-OUT",
+      "bus_table": "points_dcn_771782_public_1_out",
+      "priority": 90,
+      "baseline_folder": "dcn_771782_public_1_out",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "B",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:771782:Public-1-OUT",
+      "source_panel_ids": [
+        13
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_127_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_771783_PUBLIC_2_OUT",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_771783_public_2_out.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Public-2-OUT",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 13,
+      "itemid": "771783",
+      "note": "MCI-DC history_uint itemid 771783; alias=Public-2-OUT; source panels=13",
+      "panel_title": "BDC - 7710_127_L2",
+      "axis_name": "Public-2-OUT",
+      "bus_table": "points_dcn_771783_public_2_out",
+      "priority": 90,
+      "baseline_folder": "dcn_771783_public_2_out",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "D",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:771783:Public-2-OUT",
+      "source_panel_ids": [
+        13
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_127_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_772132_SEMISECURE_1_IN",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_772132_semisecure_1_in.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Semisecure-1-IN",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 13,
+      "itemid": "772132",
+      "note": "MCI-DC history_uint itemid 772132; alias=Semisecure-1-IN; source panels=13",
+      "panel_title": "BDC - 7710_127_L2",
+      "axis_name": "Semisecure-1-IN",
+      "bus_table": "points_dcn_772132_semisecure_1_in",
+      "priority": 90,
+      "baseline_folder": "dcn_772132_semisecure_1_in",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "E",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:772132:Semisecure-1-IN",
+      "source_panel_ids": [
+        13
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_127_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_772133_SEMISECURE_2_IN",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_772133_semisecure_2_in.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Semisecure-2-IN",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 13,
+      "itemid": "772133",
+      "note": "MCI-DC history_uint itemid 772133; alias=Semisecure-2-IN; source panels=13",
+      "panel_title": "BDC - 7710_127_L2",
+      "axis_name": "Semisecure-2-IN",
+      "bus_table": "points_dcn_772133_semisecure_2_in",
+      "priority": 90,
+      "baseline_folder": "dcn_772133_semisecure_2_in",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "G",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:772133:Semisecure-2-IN",
+      "source_panel_ids": [
+        13
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_127_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_772138_SEMISECURE_1_OUT",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_772138_semisecure_1_out.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Semisecure-1-OUT",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 13,
+      "itemid": "772138",
+      "note": "MCI-DC history_uint itemid 772138; alias=Semisecure-1-OUT; source panels=13",
+      "panel_title": "BDC - 7710_127_L2",
+      "axis_name": "Semisecure-1-OUT",
+      "bus_table": "points_dcn_772138_semisecure_1_out",
+      "priority": 90,
+      "baseline_folder": "dcn_772138_semisecure_1_out",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "F",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:772138:Semisecure-1-OUT",
+      "source_panel_ids": [
+        13
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_127_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_772139_SEMISECURE_2_OUT",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_772139_semisecure_2_out.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Semisecure-2-OUT",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 13,
+      "itemid": "772139",
+      "note": "MCI-DC history_uint itemid 772139; alias=Semisecure-2-OUT; source panels=13",
+      "panel_title": "BDC - 7710_127_L2",
+      "axis_name": "Semisecure-2-OUT",
+      "bus_table": "points_dcn_772139_semisecure_2_out",
+      "priority": 90,
+      "baseline_folder": "dcn_772139_semisecure_2_out",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "H",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:772139:Semisecure-2-OUT",
+      "source_panel_ids": [
+        13
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_127_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_805237_SECURE_1_IN",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_805237_secure_1_in.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Secure-1-IN",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 13,
+      "itemid": "805237",
+      "note": "MCI-DC history_uint itemid 805237; alias=Secure-1-IN; source panels=13",
+      "panel_title": "BDC - 7710_127_L2",
+      "axis_name": "Secure-1-IN",
+      "bus_table": "points_dcn_805237_secure_1_in",
+      "priority": 90,
+      "baseline_folder": "dcn_805237_secure_1_in",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "I",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:805237:Secure-1-IN",
+      "source_panel_ids": [
+        13
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_127_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_805238_SECURE_2_IN",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_805238_secure_2_in.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Secure-2-IN",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 13,
+      "itemid": "805238",
+      "note": "MCI-DC history_uint itemid 805238; alias=Secure-2-IN; source panels=13",
+      "panel_title": "BDC - 7710_127_L2",
+      "axis_name": "Secure-2-IN",
+      "bus_table": "points_dcn_805238_secure_2_in",
+      "priority": 90,
+      "baseline_folder": "dcn_805238_secure_2_in",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "K",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:805238:Secure-2-IN",
+      "source_panel_ids": [
+        13
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_127_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_805243_SECURE_1_OUT",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_805243_secure_1_out.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Secure-1-OUT",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 13,
+      "itemid": "805243",
+      "note": "MCI-DC history_uint itemid 805243; alias=Secure-1-OUT; source panels=13",
+      "panel_title": "BDC - 7710_127_L2",
+      "axis_name": "Secure-1-OUT",
+      "bus_table": "points_dcn_805243_secure_1_out",
+      "priority": 90,
+      "baseline_folder": "dcn_805243_secure_1_out",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "J",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:805243:Secure-1-OUT",
+      "source_panel_ids": [
+        13
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_127_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_805244_SECURE_2_OUT",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_805244_secure_2_out.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Secure-2-OUT",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 13,
+      "itemid": "805244",
+      "note": "MCI-DC history_uint itemid 805244; alias=Secure-2-OUT; source panels=13",
+      "panel_title": "BDC - 7710_127_L2",
+      "axis_name": "Secure-2-OUT",
+      "bus_table": "points_dcn_805244_secure_2_out",
+      "priority": 90,
+      "baseline_folder": "dcn_805244_secure_2_out",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "L",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:805244:Secure-2-OUT",
+      "source_panel_ids": [
+        13
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_127_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_805279_ULTRASECURE_1_IN",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_805279_ultrasecure_1_in.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Ultrasecure-1-IN",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 13,
+      "itemid": "805279",
+      "note": "MCI-DC history_uint itemid 805279; alias=Ultrasecure-1-IN; source panels=13",
+      "panel_title": "BDC - 7710_127_L2",
+      "axis_name": "Ultrasecure-1-IN",
+      "bus_table": "points_dcn_805279_ultrasecure_1_in",
+      "priority": 90,
+      "baseline_folder": "dcn_805279_ultrasecure_1_in",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "M",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:805279:Ultrasecure-1-IN",
+      "source_panel_ids": [
+        13
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_127_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_805280_ULTRASECURE_2_IN",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_805280_ultrasecure_2_in.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Ultrasecure-2-IN",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 13,
+      "itemid": "805280",
+      "note": "MCI-DC history_uint itemid 805280; alias=Ultrasecure-2-IN; source panels=13",
+      "panel_title": "BDC - 7710_127_L2",
+      "axis_name": "Ultrasecure-2-IN",
+      "bus_table": "points_dcn_805280_ultrasecure_2_in",
+      "priority": 90,
+      "baseline_folder": "dcn_805280_ultrasecure_2_in",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "O",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:805280:Ultrasecure-2-IN",
+      "source_panel_ids": [
+        13
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_127_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_805285_ULTRASECURE_1_OUT",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_805285_ultrasecure_1_out.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Ultrasecure-1-OUT",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 13,
+      "itemid": "805285",
+      "note": "MCI-DC history_uint itemid 805285; alias=Ultrasecure-1-OUT; source panels=13",
+      "panel_title": "BDC - 7710_127_L2",
+      "axis_name": "Ultrasecure-1-OUT",
+      "bus_table": "points_dcn_805285_ultrasecure_1_out",
+      "priority": 90,
+      "baseline_folder": "dcn_805285_ultrasecure_1_out",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "N",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:805285:Ultrasecure-1-OUT",
+      "source_panel_ids": [
+        13
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_127_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_805286_ULTRASECURE_2_OUT",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_805286_ultrasecure_2_out.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Ultrasecure-2-OUT",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 13,
+      "itemid": "805286",
+      "note": "MCI-DC history_uint itemid 805286; alias=Ultrasecure-2-OUT; source panels=13",
+      "panel_title": "BDC - 7710_127_L2",
+      "axis_name": "Ultrasecure-2-OUT",
+      "bus_table": "points_dcn_805286_ultrasecure_2_out",
+      "priority": 90,
+      "baseline_folder": "dcn_805286_ultrasecure_2_out",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "P",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:805286:Ultrasecure-2-OUT",
+      "source_panel_ids": [
+        13
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_127_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_771802_PUBLIC_1_IN",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_771802_public_1_in.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Public-1-IN",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 15,
+      "itemid": "771802",
+      "note": "MCI-DC history_uint itemid 771802; alias=Public-1-IN; source panels=15",
+      "panel_title": "BDC - 7710_227_L2",
+      "axis_name": "Public-1-IN",
+      "bus_table": "points_dcn_771802_public_1_in",
+      "priority": 90,
+      "baseline_folder": "dcn_771802_public_1_in",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "A",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:771802:Public-1-IN",
+      "source_panel_ids": [
+        15
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_227_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_771803_PUBLIC_2_IN",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_771803_public_2_in.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Public-2-IN",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 15,
+      "itemid": "771803",
+      "note": "MCI-DC history_uint itemid 771803; alias=Public-2-IN; source panels=15",
+      "panel_title": "BDC - 7710_227_L2",
+      "axis_name": "Public-2-IN",
+      "bus_table": "points_dcn_771803_public_2_in",
+      "priority": 90,
+      "baseline_folder": "dcn_771803_public_2_in",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "C",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:771803:Public-2-IN",
+      "source_panel_ids": [
+        15
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_227_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_771808_PUBLIC_1_OUT",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_771808_public_1_out.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Public-1-OUT",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 15,
+      "itemid": "771808",
+      "note": "MCI-DC history_uint itemid 771808; alias=Public-1-OUT; source panels=15",
+      "panel_title": "BDC - 7710_227_L2",
+      "axis_name": "Public-1-OUT",
+      "bus_table": "points_dcn_771808_public_1_out",
+      "priority": 90,
+      "baseline_folder": "dcn_771808_public_1_out",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "B",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:771808:Public-1-OUT",
+      "source_panel_ids": [
+        15
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_227_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_771809_PUBLIC_2_OUT",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_771809_public_2_out.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Public-2-OUT",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 15,
+      "itemid": "771809",
+      "note": "MCI-DC history_uint itemid 771809; alias=Public-2-OUT; source panels=15",
+      "panel_title": "BDC - 7710_227_L2",
+      "axis_name": "Public-2-OUT",
+      "bus_table": "points_dcn_771809_public_2_out",
+      "priority": 90,
+      "baseline_folder": "dcn_771809_public_2_out",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "D",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:771809:Public-2-OUT",
+      "source_panel_ids": [
+        15
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_227_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_772151_SEMISECURE_1_IN",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_772151_semisecure_1_in.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Semisecure-1-IN",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 15,
+      "itemid": "772151",
+      "note": "MCI-DC history_uint itemid 772151; alias=Semisecure-1-IN; source panels=15",
+      "panel_title": "BDC - 7710_227_L2",
+      "axis_name": "Semisecure-1-IN",
+      "bus_table": "points_dcn_772151_semisecure_1_in",
+      "priority": 90,
+      "baseline_folder": "dcn_772151_semisecure_1_in",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "E",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:772151:Semisecure-1-IN",
+      "source_panel_ids": [
+        15
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_227_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_772152_SEMISECURE_2_IN",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_772152_semisecure_2_in.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Semisecure-2-IN",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 15,
+      "itemid": "772152",
+      "note": "MCI-DC history_uint itemid 772152; alias=Semisecure-2-IN; source panels=15",
+      "panel_title": "BDC - 7710_227_L2",
+      "axis_name": "Semisecure-2-IN",
+      "bus_table": "points_dcn_772152_semisecure_2_in",
+      "priority": 90,
+      "baseline_folder": "dcn_772152_semisecure_2_in",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "G",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:772152:Semisecure-2-IN",
+      "source_panel_ids": [
+        15
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_227_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_772157_SEMISECURE_1_OUT",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_772157_semisecure_1_out.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Semisecure-1-OUT",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 15,
+      "itemid": "772157",
+      "note": "MCI-DC history_uint itemid 772157; alias=Semisecure-1-OUT; source panels=15",
+      "panel_title": "BDC - 7710_227_L2",
+      "axis_name": "Semisecure-1-OUT",
+      "bus_table": "points_dcn_772157_semisecure_1_out",
+      "priority": 90,
+      "baseline_folder": "dcn_772157_semisecure_1_out",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "F",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:772157:Semisecure-1-OUT",
+      "source_panel_ids": [
+        15
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_227_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_772158_SEMISECURE_2_OUT",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_772158_semisecure_2_out.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Semisecure-2-OUT",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 15,
+      "itemid": "772158",
+      "note": "MCI-DC history_uint itemid 772158; alias=Semisecure-2-OUT; source panels=15",
+      "panel_title": "BDC - 7710_227_L2",
+      "axis_name": "Semisecure-2-OUT",
+      "bus_table": "points_dcn_772158_semisecure_2_out",
+      "priority": 90,
+      "baseline_folder": "dcn_772158_semisecure_2_out",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "H",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:772158:Semisecure-2-OUT",
+      "source_panel_ids": [
+        15
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_227_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_805255_SECURE_1_IN",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_805255_secure_1_in.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Secure-1-IN",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 15,
+      "itemid": "805255",
+      "note": "MCI-DC history_uint itemid 805255; alias=Secure-1-IN; source panels=15",
+      "panel_title": "BDC - 7710_227_L2",
+      "axis_name": "Secure-1-IN",
+      "bus_table": "points_dcn_805255_secure_1_in",
+      "priority": 90,
+      "baseline_folder": "dcn_805255_secure_1_in",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "I",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:805255:Secure-1-IN",
+      "source_panel_ids": [
+        15
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_227_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_805256_SECURE_2_IN",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_805256_secure_2_in.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Secure-2-IN",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 15,
+      "itemid": "805256",
+      "note": "MCI-DC history_uint itemid 805256; alias=Secure-2-IN; source panels=15",
+      "panel_title": "BDC - 7710_227_L2",
+      "axis_name": "Secure-2-IN",
+      "bus_table": "points_dcn_805256_secure_2_in",
+      "priority": 90,
+      "baseline_folder": "dcn_805256_secure_2_in",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "K",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:805256:Secure-2-IN",
+      "source_panel_ids": [
+        15
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_227_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_805261_SECURE_1_OUT",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_805261_secure_1_out.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Secure-1-OUT",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 15,
+      "itemid": "805261",
+      "note": "MCI-DC history_uint itemid 805261; alias=Secure-1-OUT; source panels=15",
+      "panel_title": "BDC - 7710_227_L2",
+      "axis_name": "Secure-1-OUT",
+      "bus_table": "points_dcn_805261_secure_1_out",
+      "priority": 90,
+      "baseline_folder": "dcn_805261_secure_1_out",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "J",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:805261:Secure-1-OUT",
+      "source_panel_ids": [
+        15
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_227_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_805262_SECURE_2_OUT",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_805262_secure_2_out.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Secure-2-OUT",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 15,
+      "itemid": "805262",
+      "note": "MCI-DC history_uint itemid 805262; alias=Secure-2-OUT; source panels=15",
+      "panel_title": "BDC - 7710_227_L2",
+      "axis_name": "Secure-2-OUT",
+      "bus_table": "points_dcn_805262_secure_2_out",
+      "priority": 90,
+      "baseline_folder": "dcn_805262_secure_2_out",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "L",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:805262:Secure-2-OUT",
+      "source_panel_ids": [
+        15
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_227_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_805297_ULTRASECURE_1_IN",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_805297_ultrasecure_1_in.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Ultrasecure-1-IN",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 15,
+      "itemid": "805297",
+      "note": "MCI-DC history_uint itemid 805297; alias=Ultrasecure-1-IN; source panels=15",
+      "panel_title": "BDC - 7710_227_L2",
+      "axis_name": "Ultrasecure-1-IN",
+      "bus_table": "points_dcn_805297_ultrasecure_1_in",
+      "priority": 90,
+      "baseline_folder": "dcn_805297_ultrasecure_1_in",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "M",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:805297:Ultrasecure-1-IN",
+      "source_panel_ids": [
+        15
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_227_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_805298_ULTRASECURE_2_IN",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_805298_ultrasecure_2_in.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Ultrasecure-2-IN",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 15,
+      "itemid": "805298",
+      "note": "MCI-DC history_uint itemid 805298; alias=Ultrasecure-2-IN; source panels=15",
+      "panel_title": "BDC - 7710_227_L2",
+      "axis_name": "Ultrasecure-2-IN",
+      "bus_table": "points_dcn_805298_ultrasecure_2_in",
+      "priority": 90,
+      "baseline_folder": "dcn_805298_ultrasecure_2_in",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "O",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:805298:Ultrasecure-2-IN",
+      "source_panel_ids": [
+        15
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_227_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_805303_ULTRASECURE_1_OUT",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_805303_ultrasecure_1_out.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Ultrasecure-1-OUT",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 15,
+      "itemid": "805303",
+      "note": "MCI-DC history_uint itemid 805303; alias=Ultrasecure-1-OUT; source panels=15",
+      "panel_title": "BDC - 7710_227_L2",
+      "axis_name": "Ultrasecure-1-OUT",
+      "bus_table": "points_dcn_805303_ultrasecure_1_out",
+      "priority": 90,
+      "baseline_folder": "dcn_805303_ultrasecure_1_out",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "N",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:805303:Ultrasecure-1-OUT",
+      "source_panel_ids": [
+        15
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_227_L2"
+      ]
+    },
+    {
+      "series_id": "DCN_805304_ULTRASECURE_2_OUT",
+      "enabled": true,
+      "endpoint": "main",
+      "source": "grafana_ds_query",
+      "query_file": "config/queries/dcn_805304_ultrasecure_2_out.json",
+      "time_field_names": [
+        "time",
+        "clock*1000",
+        "timestamp_ms",
+        "Time"
+      ],
+      "value_field_names": [
+        "Ultrasecure-2-OUT",
+        "value",
+        "Value"
+      ],
+      "dashboard_uid": "GTPdwOL4k",
+      "dashboard_url": "http://172.21.19.40:3000/d/GTPdwOL4k/mci-dc",
+      "panel_id": 15,
+      "itemid": "805304",
+      "note": "MCI-DC history_uint itemid 805304; alias=Ultrasecure-2-OUT; source panels=15",
+      "panel_title": "BDC - 7710_227_L2",
+      "axis_name": "Ultrasecure-2-OUT",
+      "bus_table": "points_dcn_805304_ultrasecure_2_out",
+      "priority": 90,
+      "baseline_folder": "dcn_805304_ultrasecure_2_out",
+      "dashboard_source": "mci-dc",
+      "dashboard_resource_uid": "mVCu1pZpVbUcjKXvXEkfLgK3MXIIl8wblsZW80X0FQkX",
+      "datasource_uid": "32DK0lc4z",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_query_ref_id": "P",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:805304:Ultrasecure-2-OUT",
+      "source_panel_ids": [
+        15
+      ],
+      "source_panel_titles": [
+        "BDC - 7710_227_L2"
+      ]
     }
   ],
   "events": {
