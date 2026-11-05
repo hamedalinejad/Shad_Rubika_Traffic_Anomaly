@@ -911,7 +911,10 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
             endpoint_url = job["base_url"]
             semaphore = job["semaphore"]
             circuit = job["circuit"]
-            client = prepared_clients[job["client_key"]]
+            # Each series gets an isolated client so its per-request timeout can
+            # be capped to this cycle's remaining wall-clock budget safely.
+            client = prepared_clients[job["client_key"]].rebuild()
+            configured_request_timeout = float(client.timeout)
             last_error: Exception | None = None
             last_result: dict[str, Any] | None = None
             new_point_result: dict[str, Any] | None = None
@@ -926,41 +929,23 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
 
             for attempt in range(1, retries + 1):
                 attempts_made = attempt
-                # Soft cycle budget: do not start another attempt after the intake window.
-                if time.monotonic() >= cycle_deadline and attempt > 1:
+                # Never start a new attempt after this cycle's hard deadline.
+                remaining_before_slot = cycle_deadline - time.monotonic()
+                if remaining_before_slot <= 1.0:
                     final_state = "BUDGET SKIP"
-                    final_detail = (
-                        f"Cycle budget {cycle_budget:.0f}s exhausted before attempt {attempt}/{retries}"
-                    )
-                    progress.update(
-                        display_id,
-                        endpoint=endpoint_name,
-                        state="BUDGET SKIP",
-                        attempt=f"{attempt}/{retries}",
-                        detail=final_detail,
-                    )
+                    final_detail = f"Cycle budget {cycle_budget:.0f}s exhausted before attempt {attempt}/{retries}"
+                    progress.update(display_id, endpoint=endpoint_name, state=final_state, attempt=f"{attempt}/{retries}", detail=final_detail)
                     break
-                if time.monotonic() >= cycle_deadline and attempt == 1 and not cycle_had_new_point:
-                    # First attempt past budget — still try once for high-priority series
-                    # only if this job started early; otherwise mark skip.
-                    remaining = cycle_deadline - time.monotonic()
-                    if remaining < -5:
-                        final_state = "BUDGET SKIP"
-                        final_detail = f"Cycle budget {cycle_budget:.0f}s exhausted before first attempt"
-                        progress.update(
-                            display_id,
-                            endpoint=endpoint_name,
-                            state="BUDGET SKIP",
-                            attempt=f"{attempt}/{retries}",
-                            detail=final_detail,
-                        )
-                        break
                 progress.update(display_id, endpoint=endpoint_name, state="WAIT SLOT", attempt=f"{attempt}/{retries}", detail="Waiting for endpoint concurrency permit")
-                acquired = semaphore.acquire(timeout=queue_timeout)
+                acquired = semaphore.acquire(timeout=min(queue_timeout, max(0.1, remaining_before_slot - 1.0)))
                 if not acquired:
-                    last_error = TimeoutError(f"Timed out waiting {queue_timeout:.0f}s for an endpoint worker slot")
-                    final_state = "QUEUE TIMEOUT"
-                    final_detail = str(last_error)
+                    if time.monotonic() >= cycle_deadline - 1.0:
+                        final_state = "BUDGET SKIP"
+                        final_detail = f"Cycle budget {cycle_budget:.0f}s exhausted while waiting for endpoint slot"
+                    else:
+                        last_error = TimeoutError(f"Timed out waiting {queue_timeout:.0f}s for an endpoint worker slot")
+                        final_state = "QUEUE TIMEOUT"
+                        final_detail = str(last_error)
                     break
                 result: dict[str, Any] | None = None
                 attempt_error: Exception | None = None
@@ -970,6 +955,13 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                     if not allowed:
                         circuit_denied = (reason, remaining)
                     else:
+                        remaining_for_request = cycle_deadline - time.monotonic()
+                        if remaining_for_request <= 1.0:
+                            circuit.record_success(permit=permit)
+                            final_state = "BUDGET SKIP"
+                            final_detail = "Cycle budget exhausted before Grafana request"
+                            break
+                        client.timeout = min(configured_request_timeout, max(1.0, remaining_for_request - 0.5))
                         progress.update(display_id, state="QUERYING", attempt=f"{attempt}/{retries}", detail=f"Grafana request in flight · timeout={client.timeout:g}s")
                         try:
                             client, result = _collect_series_once(
@@ -983,20 +975,16 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                                 circuit, endpoint_name, endpoint_url, exc, events, sid, permit=permit
                             )
                         except ExtractError as exc:
-                            # A valid HTTP response with a panel-specific parse problem is not a Grafana outage.
                             circuit.record_success(permit=permit)
                             attempt_error = exc
                         except sqlite3.OperationalError as exc:
-                            # The HTTP query already reached Grafana; a local SQLite lock
-                            # must not contribute to the endpoint outage circuit.
                             circuit.record_success(permit=permit)
                             attempt_error = exc
                         except Exception as exc:
-                            # Unknown failures here are local extraction/storage errors;
-                            # the HTTP transport completed, so resolve any probe permit.
                             circuit.record_success(permit=permit)
                             attempt_error = exc
                 finally:
+                    client.timeout = configured_request_timeout
                     semaphore.release()
 
                 if circuit_denied is not None:
@@ -1139,8 +1127,14 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                     if not retryable or error_attempts_made >= error_retries:
                         final_state = "FAILED"
                         break
-                    progress.update(display_id, state="RETRYING", attempt=f"{error_attempts_made}/{error_retries}", detail=final_detail)
+                    remaining_budget = cycle_deadline - time.monotonic()
                     delay = _retry_delay_seconds(base_delay, error_attempts_made, max_seconds=max_backoff, jitter_seconds=jitter_seconds)
+                    delay = min(delay, max(0.0, remaining_budget - 1.0))
+                    if delay <= 0.0:
+                        final_state = "BUDGET SKIP"
+                        final_detail = f"Cycle budget exhausted before transport retry: {attempt_error}"
+                        break
+                    progress.update(display_id, state="RETRYING", attempt=f"{error_attempts_made}/{error_retries}", detail=final_detail)
                     logger.warning("retrying panel=%s attempt=%s/%s endpoint=%s error=%s wait=%.1fs", sid, error_attempts_made, error_retries, endpoint_name, attempt_error, delay)
                     time.sleep(delay)
                     continue
