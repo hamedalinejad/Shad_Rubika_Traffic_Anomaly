@@ -38,8 +38,11 @@ def row_to_raw_point(row: dict[str, Any] | Any) -> dict[str, Any]:
     out = {
         "id": data.get("id"),
         "series_id": str(data.get("series_id") or ""),
-        "source_timestamp_ms": int(ts) if ts is not None else None,
-        "timestamp_ms": int(ts) if ts is not None else None,
+        # Preserve the SQLite scalar exactly. Core must reject fractional,
+        # non-finite, or otherwise malformed timestamps instead of accepting
+        # a truncated instant produced by int(float_timestamp).
+        "source_timestamp_ms": ts,
+        "timestamp_ms": ts,
         "value_raw": val,
         "value": val,
         "source": data.get("source"),
@@ -48,7 +51,7 @@ def row_to_raw_point(row: dict[str, Any] | Any) -> dict[str, Any]:
         "query_identity": data.get("query_identity") or data.get("source") or "",
         "query_hash": data.get("query_hash") or "",
         "grid_status": data.get("grid_status") or "on_grid",
-        "schema_version": int(data.get("schema_version") or SCHEMA_VERSION),
+        "schema_version": data.get("schema_version") if data.get("schema_version") is not None else SCHEMA_VERSION,
         "processed": data.get("processed"),
         "created_at_utc": data.get("created_at_utc"),
     }
