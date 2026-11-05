@@ -62,10 +62,17 @@ def _timestamp_ms(value: Any, tz: Any) -> int | None:
             parsed = datetime.fromisoformat(normalized)
             if parsed.tzinfo is None:
                 parsed = parsed.replace(tzinfo=tz)
-            timestamp_ms = Decimal(str(parsed.astimezone(timezone.utc).timestamp())) * 1000
-            if timestamp_ms <= 0 or timestamp_ms != timestamp_ms.to_integral_value():
+            # Avoid datetime.timestamp()'s float conversion: epoch milliseconds
+            # must be exact, including for timestamps near the current epoch.
+            utc_value = parsed.astimezone(timezone.utc)
+            delta = utc_value - datetime(1970, 1, 1, tzinfo=timezone.utc)
+            total_microseconds = (
+                (delta.days * 86400 + delta.seconds) * 1_000_000
+                + delta.microseconds
+            )
+            if total_microseconds <= 0 or total_microseconds % 1000:
                 return None
-            return _checked_timestamp_ms(int(timestamp_ms))
+            return _checked_timestamp_ms(total_microseconds // 1000)
         except (ValueError, OverflowError, OSError):
             return None
     return None
