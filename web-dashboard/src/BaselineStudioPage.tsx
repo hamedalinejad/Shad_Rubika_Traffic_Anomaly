@@ -191,14 +191,7 @@ export function BaselineStudioPage() {
   const active = Boolean(current?.active);
   const manifest = current?.manifest;
   const summary = manifest?.summary || current?.progress || {};
-  const currentPanels = Array.isArray(manifest?.panels) ? manifest.panels : [];
   const currentStatus = manifest?.status || current?.progress?.status || "idle";
-  const progress = Math.max(0, Math.min(
-    100,
-    Number(summary.progress_percent ??
-      ((Number(manifest?.completed_panels || 0) / Math.max(1, Number(manifest?.expected_panels || 1))) * 100)),
-  ));
-  const currentPanel = manifest?.current_panel || manifest?.panels?.find((item: any) => item.status === "RUNNING")?.series_id;
   const selectedRunSummary = useMemo(
     () => runs.find((run) => run.date + "/" + run.run_id === selectedRunKey),
     [runs, selectedRunKey],
@@ -213,7 +206,6 @@ export function BaselineStudioPage() {
     : mode === "automatic_all"
       ? (info?.counts.configured_history_panels || 0)
       : 1;
-  const currentStage = manifest?.current_stage || current?.progress?.stage || "—";
 
   function changeMode(next: BaselineMode) {
     setMode(next);
