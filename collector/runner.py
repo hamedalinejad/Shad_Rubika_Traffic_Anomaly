@@ -921,10 +921,12 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
             endpoint_url = job["base_url"]
             semaphore = job["semaphore"]
             circuit = job["circuit"]
-            # Each series gets an isolated client so its per-request timeout can
-            # be capped to this cycle's remaining wall-clock budget safely.
-            client = prepared_clients[job["client_key"]].rebuild()
-            configured_request_timeout = float(client.timeout)
+            # Each production series gets an isolated client so its
+            # per-request timeout can be capped without cross-thread mutation.
+            shared_client = prepared_clients[job["client_key"]]
+            rebuild_client = getattr(shared_client, "rebuild", None)
+            client = rebuild_client() if callable(rebuild_client) else shared_client
+            configured_request_timeout = float(getattr(client, "timeout", 30.0))
             last_error: Exception | None = None
             last_result: dict[str, Any] | None = None
             new_point_result: dict[str, Any] | None = None
