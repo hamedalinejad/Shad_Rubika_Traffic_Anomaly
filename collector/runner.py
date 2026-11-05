@@ -751,7 +751,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
     )
     # One shared attempt loop handles transport and freshness retries. The
     # monotonic deadline below remains the final authority for every panel.
-    retries = max(error_retries, freshness_attempt_limit) if with_retry else 1
+    retries = (freshness_attempt_limit + error_retries - 1) if with_retry else 1
     try:
         base_delay = max(0.0, float(poll.get("retry_delay_seconds") or 8))
     except (TypeError, ValueError):
@@ -912,6 +912,8 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
             new_point_result: dict[str, Any] | None = None
             cycle_had_new_point = False
             attempts_made = 0
+            freshness_attempts_made = 0
+            error_attempts_made = 0
             began = time.monotonic()
             final_state = "FAILED"
             final_detail = "No collection attempt completed"
@@ -1041,7 +1043,8 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                     )
                     # Freshness path: Grafana has not published a newer point yet.
                     # Keep polling inside the cycle budget until a NEW timestamp arrives.
-                    if should_retry_data and attempt < freshness_attempt_limit:
+                    freshness_attempts_made += 1
+                    if should_retry_data and freshness_attempts_made < freshness_attempt_limit:
                         remaining_budget = cycle_deadline - time.monotonic()
                         wait_s = min(freshness_delay, max(0.0, remaining_budget - 1.0))
                         is_dup = not bool(result["inserted"])
@@ -1052,15 +1055,15 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                         )
                         final_detail = (
                             f"{reason}; ts={result['timestamp_ms']} · lag={result['lag_seconds']/60:.1f}m · "
-                            f"next try in {wait_s:.0f}s ({attempt}/{freshness_attempt_limit})"
+                            f"next try in {wait_s:.0f}s ({freshness_attempts_made}/{freshness_attempt_limit})"
                         )
                         progress.update(
                             display_id,
                             state="RETRYING",
-                            attempt=f"{attempt}/{freshness_attempt_limit}",
+                            attempt=f"{freshness_attempts_made}/{freshness_attempt_limit}",
                             detail=final_detail,
                         )
-                        if attempt == 1 or attempt + 1 >= freshness_attempt_limit:
+                        if freshness_attempts_made == 1 or freshness_attempts_made + 1 >= freshness_attempt_limit:
                             _safe_emit(
                                 events,
                                 "info",
@@ -1068,7 +1071,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                                 reason,
                                 series_id=sid,
                                 detail={
-                                    "attempt": attempt,
+                                    "attempt": freshness_attempts_made,
                                     "max_attempts": freshness_attempt_limit,
                                     "timestamp_ms": result["timestamp_ms"],
                                     "lag_seconds": result["lag_seconds"],
@@ -1112,6 +1115,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                     break
 
                 if attempt_error is not None:
+                    error_attempts_made += 1
                     last_error = attempt_error
                     if isinstance(attempt_error, GrafanaClientError):
                         retryable = _is_retryable_grafana_error(attempt_error)
@@ -1127,12 +1131,12 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                     else:
                         retryable = False
                     final_detail = f"{type(attempt_error).__name__}: {attempt_error}"
-                    if not retryable or attempt >= error_retries:
+                    if not retryable or error_attempts_made >= error_retries:
                         final_state = "FAILED"
                         break
-                    progress.update(display_id, state="RETRYING", attempt=f"{attempt}/{error_retries}", detail=final_detail)
-                    delay = _retry_delay_seconds(base_delay, attempt, max_seconds=max_backoff, jitter_seconds=jitter_seconds)
-                    logger.warning("retrying panel=%s attempt=%s/%s endpoint=%s error=%s wait=%.1fs", sid, attempt, error_retries, endpoint_name, attempt_error, delay)
+                    progress.update(display_id, state="RETRYING", attempt=f"{error_attempts_made}/{error_retries}", detail=final_detail)
+                    delay = _retry_delay_seconds(base_delay, error_attempts_made, max_seconds=max_backoff, jitter_seconds=jitter_seconds)
+                    logger.warning("retrying panel=%s attempt=%s/%s endpoint=%s error=%s wait=%.1fs", sid, error_attempts_made, error_retries, endpoint_name, attempt_error, delay)
                     time.sleep(delay)
                     continue
 
