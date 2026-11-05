@@ -3,7 +3,7 @@
 سامانه دریافت داده Grafana، ارزیابی Rule-based در Core و نمایش در Dashboard.
 
 **مسیر محصول (canonical):** فقط سه Rule در Core اجرا می‌شوند:
-- `live.value_threshold`
+- `live.value_threshold` (intentionally disabled until explicit per-series thresholds are configured)
 - `live.change_pct_from_previous`
 - `baseline.median_deviation`
 
@@ -94,6 +94,8 @@ raw_collector/
 ## Baseline Studio (web + CLI)
 
 The Baseline readiness threshold is centralized in `config/baseline.json` as `min_samples_ready=3`. A weekday + 2-minute slot is READY only when at least three valid, non-interpolated samples contribute to that group. Core reads the same threshold through the shared Baseline contract.
+
+**First-run behavior:** Core can start before any Baseline has been published. Enabled LIVE rules continue to evaluate incoming fresh points; `baseline.median_deviation` is recorded as `SKIPPED` with `baseline_unavailable` until a valid Baseline version is built and activated. The `live.value_threshold` rule remains intentionally disabled until explicit, approved per-series thresholds are configured; no threshold is guessed.
 
 The dashboard includes a **Baseline Studio** page with four workflows:
 
