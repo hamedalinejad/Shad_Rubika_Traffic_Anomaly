@@ -201,7 +201,3 @@ def get_endpoint_circuit(
         return breaker
 
 
-def reset_endpoint_circuits_for_tests() -> None:
-    """Clear shared circuit state. Intended for isolated unit tests."""
-    with _registry_lock:
-        _registry.clear()
