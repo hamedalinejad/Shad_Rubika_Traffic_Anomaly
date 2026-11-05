@@ -143,11 +143,30 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
     ]:
         if not isinstance(mapping, dict):
             raise ConfigurationError(f"{label} must be an object")
+        integer_fields = {
+            "expected_lag_seconds",
+            "lag_slack_seconds",
+            "warn_after_missed_slots",
+            "critical_after_missed_slots",
+            "never_seen_warn_after_seconds",
+            "never_seen_critical_after_seconds",
+        }
         for key, value in mapping.items():
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise ConfigurationError(f"{label}.{key} must be a finite non-negative number")
             if not math.isfinite(float(value)) or float(value) < 0:
                 raise ConfigurationError(f"{label}.{key} must be a finite non-negative number")
+            if key in integer_fields and not isinstance(value, int):
+                raise ConfigurationError(f"{label}.{key} must be an integer number of seconds/slots")
+
+        warn_slots = mapping.get("warn_after_missed_slots", defaults.get("warn_after_missed_slots", 2))
+        critical_slots = mapping.get("critical_after_missed_slots", defaults.get("critical_after_missed_slots", 2))
+        if isinstance(warn_slots, int) and isinstance(critical_slots, int) and critical_slots < warn_slots:
+            raise ConfigurationError(f"{label}.critical_after_missed_slots must be >= warn_after_missed_slots")
+        never_warn = mapping.get("never_seen_warn_after_seconds", defaults.get("never_seen_warn_after_seconds", 600))
+        never_critical = mapping.get("never_seen_critical_after_seconds", defaults.get("never_seen_critical_after_seconds", 900))
+        if isinstance(never_warn, int) and isinstance(never_critical, int) and never_critical < never_warn:
+            raise ConfigurationError(f"{label}.never_seen_critical_after_seconds must be >= never_seen_warn_after_seconds")
 
     rules = cfg.get("rules")
     if not isinstance(rules, (dict, list)):
