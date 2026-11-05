@@ -54,7 +54,9 @@ def _source_intervals_by_series(collector_cfg: dict[str, Any]) -> dict[str, int]
         schedule = item.get("schedule") or {}
         raw = schedule.get("source_interval_seconds")
         if raw is None:
-            raw = item.get("source_interval_seconds", default_interval)
+            raw = item.get("source_interval_seconds")
+        if raw is None:
+            raw = item.get("interval_seconds")
         if raw is None:
             raw = default_interval
         try:
