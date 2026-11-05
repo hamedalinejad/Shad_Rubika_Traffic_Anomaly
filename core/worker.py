@@ -565,14 +565,44 @@ class CoreWorker:
                     if result.get("skip_reason") in {
                         "source_data_too_old", "future_source_timestamp"
                     }:
+                        # A non-current point is a terminal disposition, not a
+                        # transient processing failure. Persist that disposition
+                        # in the existing quarantine ledger before ACK so stale
+                        # rows cannot remain invisible or be re-evaluated forever.
+                        stale_reason = str(result.get("skip_reason"))
+                        try:
+                            disposition = self.state.record_processing_failure(
+                                table,
+                                point_id,
+                                sid,
+                                (
+                                    f"non_current_source_sample:{stale_reason}:"
+                                    f"source_lag_seconds={result.get('source_lag_seconds')}:"
+                                    f"freshness_limit_seconds={result.get('freshness_limit_seconds')}"
+                                ),
+                                max_attempts=1,
+                            )
+                        except Exception as ledger_exc:
+                            raise RuntimeError(
+                                f"could_not_persist_stale_sample_disposition:{ledger_exc}"
+                            ) from ledger_exc
+                        if not disposition.get("quarantined"):
+                            raise RuntimeError(
+                                "stale_sample_disposition_not_terminal:"
+                                f"{disposition}"
+                            )
                         stats["stale_samples"] = stats.get("stale_samples", 0) + 1
+                        stats["quarantined_points"] += 1
+                        stats["processed"] += 1
+                        done.append((table, point_id))
                         log.warning(
-                            "Core skipped non-current source sample series=%s point_id=%s "
+                            "Core stale sample durably quarantined series=%s point_id=%s "
                             "reason=%s source_lag_seconds=%s limit_seconds=%s",
-                            sid, point_id, result.get("skip_reason"),
+                            sid, point_id, stale_reason,
                             result.get("source_lag_seconds"),
                             result.get("freshness_limit_seconds"),
                         )
+                        continue
                     candidate_bl_state = (
                         result.get("bl_state")
                         if isinstance(result.get("bl_state"), dict)
