@@ -117,7 +117,10 @@ def _validate_rule_parameters(rule_id: str, params: dict[str, Any], label: str) 
         raise RuleConfigError(f"{label}.enabled must be a boolean")
     if rule_id == RULE_VALUE_THRESHOLD:
         comparator = params.get("comparator")
-        if comparator is not None and comparator not in {"gt", "gte", "lt", "lte", "between"}:
+        if comparator is not None and (
+            not isinstance(comparator, str)
+            or comparator not in {"gt", "gte", "lt", "lte", "between"}
+        ):
             raise RuleConfigError(f"{label}.comparator is invalid")
         finite_number("threshold")
         finite_number("low")

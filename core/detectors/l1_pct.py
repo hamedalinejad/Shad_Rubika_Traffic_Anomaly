@@ -34,7 +34,7 @@ def detect(value: float, baseline: dict[str, Any], cfg: dict[str, Any]) -> Detec
         )
 
     # abs(median) preserves the direction of deviation for negative-valued metrics.
-    dev = (observed - median) / abs(median) * 100.0
+    dev = (observed / abs(median) - median / abs(median)) * 100.0
     if not math.isfinite(dev):
         return DetectionHit(
             "l1_pct", "SKIP", 0.0, "percentage_overflow",

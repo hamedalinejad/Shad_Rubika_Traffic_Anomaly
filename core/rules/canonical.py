@@ -64,7 +64,7 @@ class RuleResult:
 
 def _finite(value: Any) -> float | None:
     # bool is an int subclass in Python, but it is never a valid traffic value.
-    if isinstance(value, bool):
+    if isinstance(value, bool) or type(value).__name__ == "bool_":
         return None
     try:
         number = float(value)
@@ -171,13 +171,21 @@ def evaluate_change_pct(
     max_gap_slots = params.get("max_comparison_gap_slots")
     if max_gap_slots is not None and previous_ts_ms is not None and current_ts_ms is not None:
         max_gap = _finite(max_gap_slots)
-        if max_gap is None or max_gap <= 0 or int(interval_seconds) <= 0:
+        interval_number = _finite(interval_seconds)
+        if (
+            max_gap is None
+            or max_gap <= 0
+            or interval_number is None
+            or not interval_number.is_integer()
+            or interval_number <= 0
+        ):
             return RuleResult(
                 rid, STATUS_SKIPPED, "invalid_comparison_gap",
                 {"max_comparison_gap_slots": max_gap_slots, "interval_seconds": interval_seconds},
                 rule_version=rule_version,
             )
-        max_gap_ms = max_gap * int(interval_seconds) * 1000.0
+        interval_value = int(interval_number)
+        max_gap_ms = max_gap * interval_value * 1000.0
         actual_gap_ms = int(current_ts_ms) - int(previous_ts_ms)
         if actual_gap_ms > max_gap_ms:
             return RuleResult(
@@ -192,8 +200,22 @@ def evaluate_change_pct(
                 rule_version=rule_version,
             )
 
-    eps = float(params.get("zero_epsilon") if params.get("zero_epsilon") is not None else ZERO_EPSILON)
-    alert_zero = bool(params.get("alert_zero_transition", False))
+    eps_raw = params.get("zero_epsilon")
+    if eps_raw is None:
+        eps_raw = ZERO_EPSILON
+    eps = _finite(eps_raw)
+    if eps is None or eps <= 0:
+        return RuleResult(
+            rid, STATUS_SKIPPED, "invalid_zero_epsilon",
+            {"zero_epsilon": eps_raw}, rule_version=rule_version,
+        )
+    alert_zero_raw = params.get("alert_zero_transition", False)
+    if not isinstance(alert_zero_raw, bool):
+        return RuleResult(
+            rid, STATUS_SKIPPED, "invalid_alert_zero_transition",
+            {"alert_zero_transition": alert_zero_raw}, rule_version=rule_version,
+        )
+    alert_zero = alert_zero_raw
     high = _finite(params.get("high_pct"))
     low = _finite(params.get("low_pct"))
     if high is None and low is None:
@@ -214,7 +236,13 @@ def evaluate_change_pct(
             )
         return RuleResult(rid, STATUS_NO_MATCH, "previous_near_zero", {"epsilon": eps}, rule_version=rule_version)
 
-    change_pct = ((cur - prev) / prev_abs) * 100.0
+    # Scale before subtracting: (cur - prev) can overflow even when
+    # the true percentage is small (e.g. +1e308 versus -1e308).
+    try:
+        change_ratio = (cur / prev_abs) - (prev / prev_abs)
+        change_pct = change_ratio * 100.0
+    except (OverflowError, ZeroDivisionError):
+        change_pct = math.inf
     if not math.isfinite(change_pct):
         return RuleResult(
             rid,
@@ -283,7 +311,12 @@ def evaluate_baseline_median(
     if high is None and low is None:
         return RuleResult(rid, STATUS_SKIPPED, "no_thresholds", rule_version=rule_version)
 
-    deviation_pct = (observed - median) / abs(median) * 100.0
+    # Normalize operands first to avoid overflowing observed - median
+    # when both values are large but their relative deviation is ordinary.
+    try:
+        deviation_pct = (observed / abs(median) - median / abs(median)) * 100.0
+    except (OverflowError, ZeroDivisionError):
+        deviation_pct = math.inf
     if not math.isfinite(deviation_pct):
         return RuleResult(
             rid,

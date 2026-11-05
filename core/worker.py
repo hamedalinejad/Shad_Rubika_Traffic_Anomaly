@@ -573,10 +573,11 @@ class CoreWorker:
                             result.get("source_lag_seconds"),
                             result.get("freshness_limit_seconds"),
                         )
-                    else:
-                        self.health_tracker.observe(sid, int(source_ts))
-                    if isinstance(result.get("bl_state"), dict):
-                        self._bl_states[sid] = result["bl_state"]
+                    candidate_bl_state = (
+                        result.get("bl_state")
+                        if isinstance(result.get("bl_state"), dict)
+                        else bl_state
+                    )
                     if result.get("label") == "MATCH":
                         stats["rule_matches"] = stats.get("rule_matches", 0) + 1
                 except Exception:
@@ -586,9 +587,18 @@ class CoreWorker:
 
                 # Persist state checkpoints before acknowledging the bus row. The
                 # per-series timestamp cursor prevents replay after a process restart.
+                candidate_states = dict(self._bl_states)
+                candidate_states[sid] = candidate_bl_state
                 self.state.save_engine_states({
-                    "baseline_detector": self._bl_states,
+                    "baseline_detector": candidate_states,
                 })
+                # Publish the in-memory cursor only after its durable checkpoint
+                # succeeds; on failure the old object can be restored atomically.
+                self._bl_states[sid] = candidate_bl_state
+                if result.get("skip_reason") not in {
+                    "source_data_too_old", "future_source_timestamp"
+                }:
+                    self.health_tracker.observe(sid, int(source_ts))
                 done.append((table, point_id))
                 recovered_points.append((table, point_id))
                 stats["processed"] += 1

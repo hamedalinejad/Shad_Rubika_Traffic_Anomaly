@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime, timezone
+import time
 from typing import Any
 
 from core.baseline_store import BaselineStore, decision_fields
@@ -51,10 +51,27 @@ def process_point(
             value = math.nan
     state: dict[str, Any] = bl_state if bl_state is not None else {}
 
+    # Validate the exact source instant before any integer conversion or
+    # freshness comparison. Fractional, boolean, and out-of-range timestamps
+    # must never be truncated and then evaluated as a different instant.
+    grid_reason = grid_timestamp_error(raw_ts)
+    if grid_reason and grid_reason not in OFF_GRID_TIMESTAMP_REASONS:
+        return {
+            "label": "INVALID_SAMPLE",
+            "severity": "none",
+            "agree": 0,
+            "alert": None,
+            "skip_reason": "invalid_source_timestamp",
+            "grid_reason": grid_reason,
+            "bl_state": state,
+            "weekday_index": None,
+            "slot_index": None,
+        }
+    ts = int(raw_ts)
+    is_off_grid = grid_reason in OFF_GRID_TIMESTAMP_REASONS
+
     # The Bus is an audit/raw store, not permission to evaluate arbitrarily old
-    # observations as real-time traffic. Collector freshness is captured at
-    # collection time; use it to prevent stale replay from contaminating LIVE
-    # state or Baseline decisions. Legacy rows fall back to collected_at_utc.
+    # observations as real-time traffic. Judge age at Core processing time.
     freshness_cfg = (core_cfg or {}).get("freshness") or {}
     per_series_freshness = freshness_cfg.get("by_series") or {}
     series_freshness = per_series_freshness.get(series_id) or {}
@@ -69,18 +86,9 @@ def process_point(
         max_future_skew = max(0.0, float(max_future_raw))
     except (TypeError, ValueError, OverflowError):
         max_source_age, max_future_skew = 600.0, 5.0
-    # Judge freshness at Core processing time, not at collection time. A Bus
-    # row can sit pending for hours/days; source_lag_seconds and collected_at_utc
-    # describe the old collection event and must not make a queued stale row fresh.
-    source_age = None
-    try:
-        if raw_ts is not None:
-            source_age = datetime.now(timezone.utc).timestamp() - (int(raw_ts) / 1000.0)
-    except (TypeError, ValueError, OverflowError, OSError):
-        source_age = None
-    if source_age is not None and (
-        source_age > max_source_age or source_age < -max_future_skew
-    ):
+    now_ms = time.time_ns() // 1_000_000
+    source_age = (now_ms - ts) / 1000.0
+    if source_age > max_source_age or source_age < -max_future_skew:
         return {
             "label": "STALE_SAMPLE",
             "severity": "none",
@@ -98,21 +106,6 @@ def process_point(
             "slot_index": None,
         }
 
-    grid_reason = grid_timestamp_error(raw_ts)
-    if grid_reason and grid_reason not in OFF_GRID_TIMESTAMP_REASONS:
-        return {
-            "label": "INVALID_SAMPLE",
-            "severity": "none",
-            "agree": 0,
-            "alert": None,
-            "skip_reason": "invalid_source_timestamp",
-            "grid_reason": grid_reason,
-            "bl_state": state,
-            "weekday_index": None,
-            "slot_index": None,
-        }
-    ts = int(raw_ts)
-    is_off_grid = grid_reason in OFF_GRID_TIMESTAMP_REASONS
     # LIVE uses the untouched source timestamp; Baseline uses the nearest
     # 2-minute slot. Multiple raw samples may share a slot without being dropped.
     feat = (

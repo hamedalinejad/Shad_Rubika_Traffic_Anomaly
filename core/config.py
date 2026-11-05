@@ -169,6 +169,7 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
             "lag_slack_seconds",
             "warn_after_missed_slots",
             "critical_after_missed_slots",
+            "interval_seconds",
             "never_seen_warn_after_seconds",
             "never_seen_critical_after_seconds",
         }
@@ -179,6 +180,8 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
                 raise ConfigurationError(f"{label}.{key} must be a finite non-negative number")
             if key in integer_fields and not isinstance(value, int):
                 raise ConfigurationError(f"{label}.{key} must be an integer number of seconds/slots")
+            if key == "interval_seconds" and value < 1:
+                raise ConfigurationError(f"{label}.interval_seconds must be a positive number of seconds")
 
         warn_slots = mapping.get("warn_after_missed_slots", defaults.get("warn_after_missed_slots", 2))
         critical_slots = mapping.get("critical_after_missed_slots", defaults.get("critical_after_missed_slots", 2))
