@@ -126,6 +126,22 @@ def validate_collector_registry(cfg: dict, *, path_hint: str | Path | None = Non
             f"{hint}: time_grid.phase_sec must remain 60 for the current odd-minute Baseline feature model"
         )
 
+    # The live poll schedule is a separate clock from the odd-minute sample grid.
+    # Validate it strictly here so no per-series override can silently shift polls
+    # onto odd minutes or a different interval.
+    global_phase = _as_strict_int(
+        top_schedule.get("phase_minute_mod", 0),
+        path=f"{hint}: schedule.phase_minute_mod",
+    )
+    if global_phase != 0:
+        raise RegistryError(f"{hint}: schedule.phase_minute_mod must be 0 (even-minute polling)")
+    global_delay = _as_strict_int(
+        top_schedule.get("collect_delay_seconds", 25),
+        path=f"{hint}: schedule.collect_delay_seconds",
+    )
+    if not 0 <= global_delay < 60:
+        raise RegistryError(f"{hint}: schedule.collect_delay_seconds must be between 0 and 59")
+
     series = cfg.get("series")
     if not isinstance(series, list) or not series:
         raise RegistryError(f"{hint}: series must be a non-empty array")
@@ -212,6 +228,27 @@ def validate_collector_registry(cfg: dict, *, path_hint: str | Path | None = Non
                     raise RegistryError(
                         f"{hint}: series[{index}] ({sid}).{schedule_key} must be 120 for the Baseline feature model"
                     )
+
+        for key, raw_value in (
+            ("phase_minute_mod", item.get("phase_minute_mod")),
+            ("schedule.phase_minute_mod", schedule_override.get("phase_minute_mod")),
+            ("collect_delay_seconds", item.get("collect_delay_seconds")),
+            ("schedule.collect_delay_seconds", schedule_override.get("collect_delay_seconds")),
+        ):
+            if raw_value is None:
+                continue
+            parsed = _as_strict_int(
+                raw_value,
+                path=f"{hint}: series[{index}] ({sid}).{key}",
+            )
+            if "phase_minute_mod" in key and parsed != 0:
+                raise RegistryError(
+                    f"{hint}: series[{index}] ({sid}).{key} must be 0 (even-minute polling)"
+                )
+            if "collect_delay_seconds" in key and not 0 <= parsed < 60:
+                raise RegistryError(
+                    f"{hint}: series[{index}] ({sid}).{key} must be between 0 and 59"
+                )
 
         source_interval_raw = schedule_override.get(
             "source_interval_seconds", item.get("source_interval_seconds")
