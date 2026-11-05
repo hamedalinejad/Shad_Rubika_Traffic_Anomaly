@@ -1431,7 +1431,7 @@
       "dashboard_url": "http://172.21.19.40:3000/d/5oujDq14k/rubika-main",
       "panel_id": 4,
       "itemid": "771912",
-      "note": "Main dashboard Shad traffic IN / Zabbix history_uint itemid 771912",
+      "note": "Main dashboard Shad traffic IN / Zabbix history_uint itemid 771912; retired from live collection: canonical traffic series is SHAD_RUBIKA_TRAFFIC; historical Bus rows and artifacts are retained and are not deleted",
       "panel_title": "SHAD-Traffic IN",
       "axis_name": "Shad-Traffic_IN",
       "schedule": {
@@ -1465,7 +1465,7 @@
       "dashboard_url": "http://172.21.19.40:3000/d/5oujDq14k/rubika-main",
       "panel_id": 4,
       "itemid": "771911",
-      "note": "Main dashboard Shad traffic OUT / Zabbix history_uint itemid 771911",
+      "note": "Main dashboard Shad traffic OUT / Zabbix history_uint itemid 771911; retired from live collection: canonical traffic series is SHAD_RUBIKA_TRAFFIC; historical Bus rows and artifacts are retained and are not deleted",
       "panel_title": "SHAD-Traffic OUT",
       "axis_name": "Shad-Traffic_OUT",
       "schedule": {
