@@ -29,7 +29,7 @@ def test_all_enabled_zabbix_queries_are_bounded_and_latest_first():
     cfg = _registry()
     enabled = [item for item in cfg["series"] if item.get("enabled")]
 
-    assert len(enabled) == 30
+    assert len(enabled) == 94
     for series in enabled:
         sql = _query_sql(series)
         # No time bound: latest stale/future observations must reach Collector

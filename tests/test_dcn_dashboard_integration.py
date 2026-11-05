@@ -37,7 +37,7 @@ def test_dcn_live_history_registry_contracts():
     assert len(items) == 64
     assert all(x["enabled"] is True and x["priority"] == 90 for x in items)
     assert all(x["dashboard_uid"] == "GTPdwOL4k" for x in items)
-    assert all(x["query_file"] in history["source"]["panel_files"] for x in items)
+    assert all(Path(x["query_file"]).name in history["source"]["panel_files"] for x in items)
     assert all(history["output"]["panel_subdirectories"][Path(x["query_file"]).name] == "DCN" for x in items)
     assert len({x["series_id"] for x in registry["series"]}) == 106
     assert len({x["bus_table"].casefold() for x in registry["series"]}) == 106
