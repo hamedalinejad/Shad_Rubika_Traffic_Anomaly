@@ -114,8 +114,20 @@ class BaselineBuilder:
         min_samples: int = MIN_SAMPLES_READY,
         panel: PanelContext | None = None,
     ):
+        resolved_series_id = panel.series_id if panel is not None else series_id
+        if not isinstance(resolved_series_id, str) or not resolved_series_id.strip():
+            raise ValueError("series_id must be a non-empty string")
+        if window_days is not None and (
+            isinstance(window_days, bool)
+            or not isinstance(window_days, int)
+            or window_days < 1
+        ):
+            raise ValueError("window_days must be None or a positive integer")
+        if isinstance(min_samples, bool) or not isinstance(min_samples, int) or min_samples < 1:
+            raise ValueError("min_samples must be a positive integer")
+
         self.panel = panel
-        self.series_id = panel.series_id if panel is not None else series_id
+        self.series_id = resolved_series_id.strip()
         self.window_days = window_days
         self.min_samples = min_samples
         try:
