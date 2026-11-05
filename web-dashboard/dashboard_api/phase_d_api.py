@@ -45,6 +45,8 @@ def _collector_series() -> list[dict[str, Any]]:
         expected_lag = schedule.get("expected_lag_seconds")
         if expected_lag is None:
             expected_lag = item.get("expected_lag_seconds")
+        if expected_lag is None:
+            expected_lag = (cfg.get("schedule") or {}).get("expected_lag_seconds")
         out.append({
             "series_id": sid,
             "display_name": str(item.get("display_name") or display_name or sid),

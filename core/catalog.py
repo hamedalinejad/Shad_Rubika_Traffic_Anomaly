@@ -62,15 +62,25 @@ def build_series_catalog(
     if not isinstance(series_overrides, dict):
         series_overrides = {}
 
+    coll = collector_cfg if isinstance(collector_cfg, dict) else load_collector_config_required()
+    global_schedule = coll.get("schedule") if isinstance(coll.get("schedule"), dict) else {}
+    poll_cfg = coll.get("poll") if isinstance(coll.get("poll"), dict) else {}
+
     default_interval = 120
     try:
-        default_interval = max(30, int((core_cfg.get("time") or {}).get("slot_minutes", 2) * 60))
-    except (TypeError, ValueError):
+        default_interval = max(1, int((core_cfg.get("time") or {}).get("slot_minutes", 2) * 60))
+    except (TypeError, ValueError, OverflowError):
         default_interval = 120
+    try:
+        default_interval = max(1, int(poll_cfg.get("interval_seconds") or default_interval))
+    except (TypeError, ValueError, OverflowError):
+        pass
+
     raw_default_lag = ops_cfg.get("expected_lag_seconds")
+    if raw_default_lag is None:
+        raw_default_lag = global_schedule.get("expected_lag_seconds")
     default_lag = 360.0 if raw_default_lag is None else _nonnegative_float(raw_default_lag, 360.0)
 
-    coll = collector_cfg if isinstance(collector_cfg, dict) else load_collector_config_required()
     raw_series = coll.get("series")
     if not isinstance(raw_series, list):
         raise ValueError("Collector Registry series must be an array")
