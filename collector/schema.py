@@ -86,17 +86,52 @@ class TrafficPoint:
         self.value_raw = _coerce_number(self.value_raw, field="value_raw")
         if not self.collected_at_utc:
             self.collected_at_utc = _utc_now()
+        else:
+            text = str(self.collected_at_utc).strip()
+            normalized = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+            try:
+                collected_at = datetime.fromisoformat(normalized)
+            except ValueError as exc:
+                raise ValueError("collected_at_utc must be an ISO-8601 datetime") from exc
+            if collected_at.tzinfo is None:
+                collected_at = collected_at.replace(tzinfo=timezone.utc)
+            self.collected_at_utc = collected_at.astimezone(timezone.utc).isoformat(
+                timespec="milliseconds"
+            ).replace("+00:00", "Z")
         if self.source_lag_seconds is not None:
-            self.source_lag_seconds = float(self.source_lag_seconds)
-            if not math.isfinite(self.source_lag_seconds):
+            if isinstance(self.source_lag_seconds, bool):
+                raise ValueError("source_lag_seconds must be numeric, got boolean")
+            try:
+                lag = float(self.source_lag_seconds)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError("source_lag_seconds must be numeric") from exc
+            if not math.isfinite(lag):
                 raise ValueError("source_lag_seconds must be finite")
+            self.source_lag_seconds = lag
         self.query_identity = str(self.query_identity or "")
         self.query_hash = str(self.query_hash or "")
         status = str(self.grid_status or "unknown").strip().lower()
         if status not in {"on_grid", "off_grid", "unknown"}:
             status = "unknown"
         self.grid_status = status
-        self.schema_version = int(self.schema_version or SCHEMA_VERSION)
+        raw_schema_version = (
+            SCHEMA_VERSION
+            if self.schema_version is None or self.schema_version == ""
+            else self.schema_version
+        )
+        if isinstance(raw_schema_version, bool):
+            raise ValueError("schema_version must be a positive integer")
+        try:
+            schema_number = Decimal(str(raw_schema_version))
+        except (InvalidOperation, TypeError, ValueError) as exc:
+            raise ValueError("schema_version must be a positive integer") from exc
+        if (
+            not schema_number.is_finite()
+            or schema_number != schema_number.to_integral_value()
+            or schema_number < 1
+        ):
+            raise ValueError("schema_version must be a positive integer")
+        self.schema_version = int(schema_number)
         self.source = str(self.source or "collector")
 
     # --- compatibility properties (aliases, not second clocks/values) ---
@@ -141,15 +176,15 @@ class TrafficPoint:
             value_raw=_coerce_number(val, field="value_raw"),
             source=str(data.get("source") or "collector"),
             collected_at_utc=str(data.get("collected_at_utc") or ""),
-            source_lag_seconds=(
-                float(data["source_lag_seconds"])
-                if data.get("source_lag_seconds") is not None
-                else None
-            ),
+            source_lag_seconds=data.get("source_lag_seconds"),
             query_identity=str(data.get("query_identity") or data.get("source") or ""),
             query_hash=str(data.get("query_hash") or ""),
             grid_status=str(data.get("grid_status") or ("on_grid" if not data.get("snapped") else "unknown")),
-            schema_version=int(data.get("schema_version") or SCHEMA_VERSION),
+            schema_version=(
+                SCHEMA_VERSION
+                if data.get("schema_version") is None or data.get("schema_version") == ""
+                else data.get("schema_version")
+            ),
         )
 
 
