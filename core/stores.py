@@ -90,45 +90,61 @@ class DetectionStore:
         if value is None:
             raise ValueError("value is required for a detection")
         agree = _strict_sqlite_integer(row.get("agree", 0), "agree", minimum=0)
+        series_id = str(row.get("series_id") or "").strip()
+        if not series_id:
+            raise ValueError("series_id is required for a detection")
+        label = str(row.get("label") or "").strip()
+        severity = str(row.get("severity") or "").strip()
+        if not label or not severity:
+            raise ValueError("label and severity are required for a detection")
+        bus_id = (
+            _strict_sqlite_integer(row.get("bus_id"), "bus_id", minimum=1)
+            if row.get("bus_id") is not None else None
+        )
+        weekday = (
+            _strict_sqlite_integer(row.get("weekday_index"), "weekday_index", minimum=0)
+            if row.get("weekday_index") is not None else None
+        )
+        slot = (
+            _strict_sqlite_integer(row.get("slot_index"), "slot_index", minimum=0)
+            if row.get("slot_index") is not None else None
+        )
+        if weekday is not None and weekday > 6:
+            raise ValueError("weekday_index must be in [0, 6]")
+        if slot is not None and slot > 719:
+            raise ValueError("slot_index must be in [0, 719]")
         detail_json = json.dumps(row.get("detail") or {}, ensure_ascii=False, allow_nan=False)
         with self._connect() as conn:
-            try:
-                conn.execute(
-                    """
-                    INSERT INTO detections (
-                        bus_id, series_id, timestamp_ms, value,
-                        weekday_index, slot_index, label, severity,
-                        agree, baseline_status, detail_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        row.get("bus_id"),
-                        row["series_id"],
-                        timestamp_ms,
-                        value,
-                        row.get("weekday_index"),
-                        row.get("slot_index"),
-                        row["label"],
-                        row["severity"],
-                        agree,
-                        row.get("baseline_status"),
-                        detail_json,
-                    ),
-                )
-                conn.commit()
-                series_id = str(row["series_id"])
-                cached = self._latest_timestamp_cache.get(series_id)
-                if cached is None or timestamp_ms > cached:
-                    self._latest_timestamp_cache[series_id] = timestamp_ms
-                return True
-            except sqlite3.IntegrityError:
-                existing = conn.execute(
-                    "SELECT 1 FROM detections WHERE series_id = ? AND timestamp_ms = ?",
-                    (str(row["series_id"]), timestamp_ms),
-                ).fetchone()
-                if existing is not None:
-                    return False
-                raise
+            cursor = conn.execute(
+                """
+                INSERT INTO detections (
+                    bus_id, series_id, timestamp_ms, value,
+                    weekday_index, slot_index, label, severity,
+                    agree, baseline_status, detail_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(series_id, timestamp_ms) DO NOTHING
+                """,
+                (
+                    bus_id,
+                    series_id,
+                    timestamp_ms,
+                    value,
+                    weekday,
+                    slot,
+                    label,
+                    severity,
+                    agree,
+                    row.get("baseline_status"),
+                    detail_json,
+                ),
+            )
+            if cursor.rowcount == 0:
+                return False
+            conn.commit()
+            cached = self._latest_timestamp_cache.get(series_id)
+            if cached is None or timestamp_ms > cached:
+                self._latest_timestamp_cache[series_id] = timestamp_ms
+            return True
 
     def recent(self, limit: int = 20) -> list[dict[str, Any]]:
         with self._connect() as conn:
@@ -1149,9 +1165,13 @@ class EvaluationStore:
 
     def save(self, row: dict[str, Any]) -> bool:
         """Insert one evaluation. Returns True if inserted, False if duplicate key."""
-        series_id = str(row["series_id"])
+        series_id = str(row.get("series_id") or "").strip()
+        if not series_id:
+            raise ValueError("series_id is required for an Evaluation")
         ts = _strict_sqlite_integer(row["source_timestamp_ms"], "source_timestamp_ms", minimum=1)
-        rule_id = str(row["rule_id"])
+        rule_id = str(row.get("rule_id") or "").strip()
+        if not rule_id:
+            raise ValueError("rule_id is required for an Evaluation")
         rule_version = _strict_sqlite_integer(row.get("rule_version") or 1, "rule_version", minimum=1)
         actual_value = _finite_sqlite_number(row.get("actual_value"), "actual_value")
         previous_value = _finite_sqlite_number(row.get("previous_value"), "previous_value")
@@ -1171,46 +1191,40 @@ class EvaluationStore:
             if point_id_raw is not None else None
         )
         with self._connect() as conn:
-            try:
-                conn.execute(
-                    """
-                    INSERT INTO evaluations (
-                        series_id, source_timestamp_ms, collected_at_utc,
-                        rule_id, family, rule_version, result,
-                        actual_value, previous_value, baseline_id,
-                        threshold_json, reason_code, reason_text,
-                        config_revision, point_id, detail_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        series_id,
-                        ts,
-                        row.get("collected_at_utc"),
-                        rule_id,
-                        row.get("family"),
-                        rule_version,
-                        result,
-                        actual_value,
-                        previous_value,
-                        row.get("baseline_id"),
-                        threshold_json,
-                        row.get("reason_code") or row.get("reason"),
-                        row.get("reason_text") or row.get("reason"),
-                        row.get("config_revision"),
-                        point_id,
-                        detail_json,
-                    ),
-                )
-                conn.commit()
-                return True
-            except sqlite3.IntegrityError:
-                existing = conn.execute(
-                    "SELECT 1 FROM evaluations WHERE series_id = ? AND source_timestamp_ms = ? AND rule_id = ? AND rule_version = ?",
-                    (series_id, ts, rule_id, rule_version),
-                ).fetchone()
-                if existing is not None:
-                    return False
-                raise
+            cursor = conn.execute(
+                """
+                INSERT INTO evaluations (
+                    series_id, source_timestamp_ms, collected_at_utc,
+                    rule_id, family, rule_version, result,
+                    actual_value, previous_value, baseline_id,
+                    threshold_json, reason_code, reason_text,
+                    config_revision, point_id, detail_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(series_id, source_timestamp_ms, rule_id, rule_version) DO NOTHING
+                """,
+                (
+                    series_id,
+                    ts,
+                    row.get("collected_at_utc"),
+                    rule_id,
+                    row.get("family"),
+                    rule_version,
+                    result,
+                    actual_value,
+                    previous_value,
+                    row.get("baseline_id"),
+                    threshold_json,
+                    row.get("reason_code") or row.get("reason"),
+                    row.get("reason_text") or row.get("reason"),
+                    row.get("config_revision"),
+                    point_id,
+                    detail_json,
+                ),
+            )
+            if cursor.rowcount == 0:
+                return False
+            conn.commit()
+            return True
 
     def save_many(self, rows: list[dict[str, Any]]) -> dict[str, int]:
         """C3.1.2: all evaluations for one point in a single transaction.
@@ -1226,9 +1240,13 @@ class EvaluationStore:
         with self._connect() as conn:
             try:
                 for row in rows:
-                    series_id = str(row["series_id"])
+                    series_id = str(row.get("series_id") or "").strip()
+                    if not series_id:
+                        raise ValueError("series_id is required for an Evaluation")
                     ts = _strict_sqlite_integer(row["source_timestamp_ms"], "source_timestamp_ms", minimum=1)
-                    rule_id = str(row["rule_id"])
+                    rule_id = str(row.get("rule_id") or "").strip()
+                    if not rule_id:
+                        raise ValueError("rule_id is required for an Evaluation")
                     rule_version = _strict_sqlite_integer(row.get("rule_version") or 1, "rule_version", minimum=1)
                     actual_value = _finite_sqlite_number(row.get("actual_value"), "actual_value")
                     previous_value = _finite_sqlite_number(row.get("previous_value"), "previous_value")
@@ -1246,39 +1264,34 @@ class EvaluationStore:
                         _strict_sqlite_integer(point_id_raw, "point_id", minimum=1)
                         if point_id_raw is not None else None
                     )
-                    try:
-                        conn.execute(
-                            """
-                            INSERT INTO evaluations (
-                                series_id, source_timestamp_ms, collected_at_utc,
-                                rule_id, family, rule_version, result,
-                                actual_value, previous_value, baseline_id,
-                                threshold_json, reason_code, reason_text,
-                                config_revision, point_id, detail_json
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            """,
-                            (
-                                series_id, ts, row.get("collected_at_utc"),
-                                rule_id, row.get("family"), rule_version, result,
-                                actual_value, previous_value,
-                                row.get("baseline_id"),
-                                threshold_json,
-                                row.get("reason_code") or row.get("reason"),
-                                row.get("reason_text") or row.get("reason"),
-                                row.get("config_revision"),
-                                point_id,
-                                detail_json,
-                            ),
-                        )
-                        inserted += 1
-                    except sqlite3.IntegrityError:
-                        existing = conn.execute(
-                            "SELECT 1 FROM evaluations WHERE series_id = ? AND source_timestamp_ms = ? AND rule_id = ? AND rule_version = ?",
-                            (series_id, ts, rule_id, rule_version),
-                        ).fetchone()
-                        if existing is None:
-                            raise
+                    cursor = conn.execute(
+                        """
+                        INSERT INTO evaluations (
+                            series_id, source_timestamp_ms, collected_at_utc,
+                            rule_id, family, rule_version, result,
+                            actual_value, previous_value, baseline_id,
+                            threshold_json, reason_code, reason_text,
+                            config_revision, point_id, detail_json
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(series_id, source_timestamp_ms, rule_id, rule_version) DO NOTHING
+                        """,
+                        (
+                            series_id, ts, row.get("collected_at_utc"),
+                            rule_id, row.get("family"), rule_version, result,
+                            actual_value, previous_value,
+                            row.get("baseline_id"),
+                            threshold_json,
+                            row.get("reason_code") or row.get("reason"),
+                            row.get("reason_text") or row.get("reason"),
+                            row.get("config_revision"),
+                            point_id,
+                            detail_json,
+                        ),
+                    )
+                    if cursor.rowcount == 0:
                         duplicates += 1
+                    else:
+                        inserted += 1
                 conn.commit()
             except Exception:
                 conn.rollback()

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -17,8 +17,8 @@ def _checked_timestamp_ms(value: int) -> int | None:
     if value <= 0:
         return None
     try:
-        datetime.fromtimestamp(value / 1000.0, tz=timezone.utc)
-    except (OverflowError, OSError, ValueError):
+        datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(milliseconds=value)
+    except (OverflowError, ValueError):
         return None
     return value
 
@@ -51,10 +51,10 @@ def _timestamp_ms(value: Any, tz: Any) -> int | None:
                 if n <= 0:
                     return None
                 if n >= Decimal("100000000000"):
-                    return int(n) if n == n.to_integral_value() else None
+                    return _checked_timestamp_ms(int(n)) if n == n.to_integral_value() else None
                 if n >= Decimal("1000000000"):
                     scaled = n * 1000
-                    return int(scaled) if scaled == scaled.to_integral_value() else None
+                    return _checked_timestamp_ms(int(scaled)) if scaled == scaled.to_integral_value() else None
         except InvalidOperation:
             pass
         try:

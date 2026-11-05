@@ -66,34 +66,71 @@ def _fmt_num(x: float, digits: int = 0) -> str:
     return f"{x:,.{digits}f}"
 
 
+def _stable_median(sorted_values: np.ndarray) -> float:
+    """Median for sorted finite values without adding two large middle values."""
+    count = int(sorted_values.size)
+    if count == 0:
+        return float("nan")
+    if count % 2:
+        return float(sorted_values[count // 2])
+    return float(sorted_values[count // 2 - 1] / 2.0 + sorted_values[count // 2] / 2.0)
+
+
+def _stable_percentile(
+    sorted_values: np.ndarray,
+    percentile: float,
+    method: str,
+) -> float:
+    """Percentile calculation with overflow-safe interpolation for linear/midpoint."""
+    count = int(sorted_values.size)
+    if count == 0:
+        return float("nan")
+    if method in {"linear", "midpoint"}:
+        position = (count - 1) * (float(percentile) / 100.0)
+        lower_index = int(np.floor(position))
+        upper_index = int(np.ceil(position))
+        lower = float(sorted_values[lower_index])
+        upper = float(sorted_values[upper_index])
+        if lower_index == upper_index:
+            return lower
+        if method == "midpoint":
+            return lower / 2.0 + upper / 2.0
+        fraction = position - lower_index
+        return lower * (1.0 - fraction) + upper * fraction
+    return float(np.percentile(sorted_values, percentile, method=method))
+
+
 def _group_stats(
     values: np.ndarray,
     min_samples: int,
     *,
     round_to_integer: bool = False,
 ) -> dict[str, Any]:
-    """Consumed baseline stats only (B2.3). median exact when round_to_integer=False."""
-    n = int(values.size)
+    """Build finite, overflow-aware Baseline statistics from observed values."""
+    raw = np.asarray(values, dtype=np.float64).reshape(-1)
+    raw = raw[np.isfinite(raw)]
+    n = int(raw.size)
     if n == 0:
         return {}
-    v = np.sort(values, kind="mergesort")
-    # Divide before adding so the even-count median cannot overflow when both
-    # central observations are large but individually finite.
-    med_f = (
-        float(v[n // 2])
-        if n % 2
-        else float(v[n // 2 - 1] / 2.0 + v[n // 2] / 2.0)
-    )
+    v = np.sort(raw, kind="mergesort")
+    med_f = _stable_median(v)
     with np.errstate(over="ignore", invalid="ignore"):
         deviations = np.abs(v - med_f)
-        mad_f = float(np.median(deviations))
-        p10_f = float(np.percentile(v, 10, method=PERCENTILE_METHOD))
-        p90_f = float(np.percentile(v, 90, method=PERCENTILE_METHOD))
+    if np.any(~np.isfinite(deviations)):
+        return {}
+    mad_f = _stable_median(np.sort(deviations, kind="mergesort"))
+    p10_f = _stable_percentile(v, 10, PERCENTILE_METHOD)
+    p90_f = _stable_percentile(v, 90, PERCENTILE_METHOD)
     if not all(np.isfinite(x) for x in (med_f, mad_f, p10_f, p90_f)):
         return {}
 
     def _store(x: float):
-        return int(round(x)) if round_to_integer else float(x)
+        if not round_to_integer:
+            return float(x)
+        rounded = round(x)
+        if abs(rounded) > 9_223_372_036_854_775_807:
+            raise OverflowError("rounded Baseline statistic exceeds signed 64-bit range")
+        return int(rounded)
 
     return {
         "count": n,

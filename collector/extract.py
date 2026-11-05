@@ -14,6 +14,8 @@ Strategy now:
 from __future__ import annotations
 
 import math
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Any, Optional, Sequence
 
 
@@ -59,25 +61,30 @@ def _match_name(name: str, candidates: Sequence[str]) -> bool:
     return False
 
 
+_EPOCH_UTC = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
 def _to_ms(ts: Any) -> Optional[int]:
-    try:
-        v = float(ts)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    # Malformed JSON numbers such as Infinity must not escape extraction and
-    # turn a bad panel payload into an unexpected worker exception.
-    if not math.isfinite(v) or v <= 0 or not v.is_integer():
-        # Source timestamps are integer milliseconds (or integer epoch seconds).
-        # Never truncate a fractional timestamp into a different source instant.
+    """Convert integer epoch seconds/ms without a float round-trip."""
+    if isinstance(ts, bool):
         return None
     try:
-        if v >= 1e12:
-            return int(v)
-        if v >= 1e9:
-            return int(v * 1000)
-    except (ValueError, OverflowError):
+        raw = Decimal(str(ts))
+    except (InvalidOperation, TypeError, ValueError):
         return None
-    return None
+    if not raw.is_finite() or raw <= 0 or raw != raw.to_integral_value():
+        return None
+    if raw >= Decimal("1000000000000"):
+        timestamp_ms = int(raw)
+    elif raw >= Decimal("1000000000"):
+        timestamp_ms = int(raw * 1000)
+    else:
+        return None
+    try:
+        _EPOCH_UTC + timedelta(milliseconds=timestamp_ms)
+    except (OverflowError, ValueError):
+        return None
+    return timestamp_ms
 
 
 def _to_value(val: Any) -> Optional[float]:
