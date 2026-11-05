@@ -49,7 +49,8 @@ def _nearest_baseline_slot_mapping(timestamp_values):
     numeric_ok = values.notna() & np.isfinite(values.to_numpy(dtype=np.float64))
     reasons = values.map(grid_timestamp_error)
     valid_epoch = numeric_ok & (reasons.isna() | reasons.isin(OFF_GRID_TIMESTAMP_REASONS))
-    safe_ts = np.where(valid_epoch.to_numpy(), values.fillna(0).astype("int64").to_numpy(), 0)
+    safe_values = values.where(valid_epoch, 0).fillna(0)
+    safe_ts = safe_values.astype("int64").to_numpy()
     offset = (safe_ts - BASELINE_GRID_PHASE_MS) % EXPECTED_DELTA_MS
     signed_offset = np.where(
         offset <= EXPECTED_DELTA_MS // 2,

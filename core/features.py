@@ -22,16 +22,42 @@ _WEEKDAY_INDEX_BY_PYTHON = np.array([2, 3, 4, 5, 6, 0, 1], dtype=np.int8)
 def weekday_slot_from_components(python_weekday, hour, minute):
     """Canonical Saturday-based weekday and two-minute slot from local parts.
 
-    Scalar and aligned array inputs are supported to keep historical processing vectorized.
+    Scalar and broadcast-compatible array inputs are supported. Components
+    must be exact integers and minute must be an odd minute on the sample grid.
     """
     if np.isscalar(python_weekday) and np.isscalar(hour) and np.isscalar(minute):
-        weekday, h, m = int(python_weekday), int(hour), int(minute)
+        raw = (python_weekday, hour, minute)
+        if any(isinstance(value, (bool, np.bool_)) for value in raw):
+            raise ValueError("local_time_components_must_be_exact_integers")
+        try:
+            numeric = tuple(float(value) for value in raw)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("local_time_components_must_be_exact_integers") from exc
+        if not all(np.isfinite(value) and value.is_integer() for value in numeric):
+            raise ValueError("local_time_components_must_be_exact_integers")
+        weekday, h, m = (int(value) for value in numeric)
         if weekday not in _WEEKDAY_MAP or not 0 <= h <= 23 or not 1 <= m <= 59 or m % 2 != 1:
             raise ValueError("local_time_components_must_be_valid_odd_minute_grid")
         return _WEEKDAY_MAP[weekday], (h * 60 + m - 1) // 2
-    weekdays = np.asarray(python_weekday, dtype=np.int64)
-    hours = np.asarray(hour, dtype=np.int64)
-    minutes = np.asarray(minute, dtype=np.int64)
+
+    try:
+        raw_weekdays = np.asarray(python_weekday, dtype=np.float64)
+        raw_hours = np.asarray(hour, dtype=np.float64)
+        raw_minutes = np.asarray(minute, dtype=np.float64)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("local_time_components_must_be_exact_integers") from exc
+    try:
+        raw_weekdays, raw_hours, raw_minutes = np.broadcast_arrays(
+            raw_weekdays, raw_hours, raw_minutes
+        )
+    except ValueError as exc:
+        raise ValueError("local_time_component_arrays_must_be_broadcast_compatible") from exc
+    for values in (raw_weekdays, raw_hours, raw_minutes):
+        if np.any(~np.isfinite(values)) or np.any(values != np.floor(values)):
+            raise ValueError("local_time_components_must_be_exact_integers")
+    weekdays = raw_weekdays.astype(np.int64)
+    hours = raw_hours.astype(np.int64)
+    minutes = raw_minutes.astype(np.int64)
     if (
         np.any((weekdays < 0) | (weekdays > 6))
         or np.any((hours < 0) | (hours > 23))
