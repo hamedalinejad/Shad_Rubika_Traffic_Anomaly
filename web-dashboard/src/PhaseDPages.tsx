@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   fetchBaselines,
   fetchEvaluations,
@@ -76,20 +76,26 @@ export function SeriesPage() {
   const load = useCallback(async () => {
     try {
       const data = await fetchSeriesList();
-      const items = (data.items || []) as SeriesItem[];
-      setSeries(items.filter((s) => s.enabled !== false));
-      if (!selected && items.length) setSelected(items[0].series_id);
-    } catch (e) {
-      setError(errorMessage(e));
+      const enabledItems = ((data.items || []) as SeriesItem[]).filter((item) => item.enabled !== false);
+      setSeries(enabledItems);
+      setSelected((current) =>
+        current && enabledItems.some((item) => item.series_id === current)
+          ? current
+          : (enabledItems[0]?.series_id || "")
+      );
+      setError(null);
+    } catch (reason) {
+      setError(errorMessage(reason));
     }
-  }, [selected]);
+  }, []);
+
+  useEffect(() => { void load(); }, [load]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
-
-  useEffect(() => {
+    setPoints([]);
+    setStatus("");
     if (!selected) return;
+
     let cancelled = false;
     let inFlight = false;
     const refreshPoints = async () => {
@@ -98,24 +104,20 @@ export function SeriesPage() {
       try {
         const data = await fetchSeriesPoints(selected, 180);
         if (cancelled) return;
-        setPoints(data.items || []);
+        setPoints(Array.isArray(data.items) ? data.items : []);
         setStatus(data.status || "");
         setError(null);
-      } catch (e) {
-        if (!cancelled) setError(errorMessage(e));
+      } catch (reason) {
+        if (!cancelled) setError(errorMessage(reason));
       } finally {
         inFlight = false;
       }
     };
     void refreshPoints();
     const timer = window.setInterval(() => void refreshPoints(), 15000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
+    return () => { cancelled = true; window.clearInterval(timer); };
   }, [selected]);
 
-  // API returns chronological order after reversing its DESC database query.
   const latest = points.length ? points[points.length - 1] : null;
   const visiblePoints = points.slice(-80);
 
@@ -123,43 +125,37 @@ export function SeriesPage() {
     <Panel title="Series (raw points)">
       <Err error={error} />
       <div style={{ display: "flex", gap: 12, marginBottom: 12, flexWrap: "wrap" }}>
-        <select value={selected} onChange={(e) => setSelected(e.target.value)} style={{ minWidth: 280 }}>
-          {series.map((s) => (
-            <option key={s.series_id} value={s.series_id}>
-              {s.display_name || s.series_id}
-            </option>
+        <select value={selected} onChange={(event) => setSelected(event.target.value)} style={{ minWidth: 280 }}>
+          {series.length === 0 && <option value="">No enabled series available</option>}
+          {series.map((item) => (
+            <option key={item.series_id} value={item.series_id}>{item.display_name || item.series_id}</option>
           ))}
         </select>
         <span style={{ opacity: 0.7 }}>status: {status || "—"} · points: {points.length}</span>
       </div>
       {latest && (
-        <div style={{ marginBottom: 12, fontFamily: "monospace", fontSize: 13 }}>
-          source={formatIranEpoch(latest.source_timestamp_ms)} baseline_slot={formatIranEpoch(latest.baseline_slot_timestamp_ms)} offset={latest.baseline_slot_offset_ms == null ? "—" : String(latest.baseline_slot_offset_ms / 1000) + "s"} value={String(latest.value)} grid={String(latest.grid_status || "unknown")} collected={formatIranIso(latest.collected_at_utc)}
+        <div className="series-latest">
+          source={formatIranEpoch(latest.source_timestamp_ms)} baseline_slot={formatIranEpoch(latest.baseline_slot_timestamp_ms)} offset={latest.baseline_slot_offset_ms == null ? "—" : String(Number(latest.baseline_slot_offset_ms) / 1000) + "s"} value={String(latest.value)} grid={String(latest.grid_status || "unknown")} collected={formatIranIso(latest.collected_at_utc)}
         </div>
       )}
-      <div style={{ maxHeight: 360, overflow: "auto", border: "1px solid #333", borderRadius: 8 }}>
+      <div className="series-table-wrap">
         <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
-          <thead>
-            <tr>
-              <th align="left">source time (Asia/Tehran)</th>
-              <th align="left">Baseline slot (Asia/Tehran)</th>
-              <th align="left">slot offset</th>
-              <th align="left">value</th>
-              <th align="left">grid_status</th>
-              <th align="left">source_lag_seconds</th>
-              <th align="left">collected time (Asia/Tehran)</th>
-            </tr>
-          </thead>
+          <thead><tr>
+            <th align="left">source time (Asia/Tehran)</th><th align="left">Baseline slot (Asia/Tehran)</th>
+            <th align="left">slot offset</th><th align="left">value</th><th align="left">grid_status</th>
+            <th align="left">source_lag_seconds</th><th align="left">collected time (Asia/Tehran)</th>
+          </tr></thead>
           <tbody>
-            {visiblePoints.map((p, i) => (
-              <tr key={i}>
-                <td title={`epoch ms: ${String(p.source_timestamp_ms)}`}>{formatIranEpoch(p.source_timestamp_ms)}</td>
-                <td title={p.baseline_slot_timestamp_ms == null ? "" : `epoch ms: ${String(p.baseline_slot_timestamp_ms)}`}>{formatIranEpoch(p.baseline_slot_timestamp_ms)}</td>
-                <td>{p.baseline_slot_offset_ms == null ? "—" : `${(Number(p.baseline_slot_offset_ms) / 1000).toFixed(3)}s`}</td>
-                <td>{p.value}</td>
-                <td>{p.grid_status || "unknown"}</td>
-                <td>{p.source_lag_seconds ?? "—"}</td>
-                <td title={String(p.collected_at_utc || "")}>{formatIranIso(p.collected_at_utc)}</td>
+            {visiblePoints.length === 0 ? (
+              <tr><td className="evaluations-empty" colSpan={7}>No telemetry samples are available for this series yet.</td></tr>
+            ) : visiblePoints.map((point, index) => (
+              <tr key={String(point.source_timestamp_ms ?? "point") + "-" + index}>
+                <td title={`epoch ms: ${String(point.source_timestamp_ms)}`}>{formatIranEpoch(point.source_timestamp_ms)}</td>
+                <td title={point.baseline_slot_timestamp_ms == null ? "" : `epoch ms: ${String(point.baseline_slot_timestamp_ms)}`}>{formatIranEpoch(point.baseline_slot_timestamp_ms)}</td>
+                <td>{point.baseline_slot_offset_ms == null ? "—" : `${(Number(point.baseline_slot_offset_ms) / 1000).toFixed(3)}s`}</td>
+                <td>{point.value}</td><td>{point.grid_status || "unknown"}</td>
+                <td>{point.source_lag_seconds ?? "—"}</td>
+                <td title={String(point.collected_at_utc || "")}>{formatIranIso(point.collected_at_utc)}</td>
               </tr>
             ))}
           </tbody>
@@ -330,113 +326,100 @@ export function RulesConfigPage() {
 /** D4.1.1 / D4.1.2 Evaluations */
 export function EvaluationsPage() {
   const [items, setItems] = useState<any[]>([]);
-  const [cursor, setCursor] = useState<number | null>(null);
   const [nextCursor, setNextCursor] = useState<number | null>(null);
   const [seriesId, setSeriesId] = useState("");
   const [result, setResult] = useState("");
   const [selected, setSelected] = useState<any | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const requestSequence = useRef(0);
 
-  const load = useCallback(async (reset = false) => {
+  const load = useCallback(async (pageCursor?: number, append = false) => {
+    const requestId = ++requestSequence.current;
+    setLoading(true);
     try {
       const data = await fetchEvaluations({
         series_id: seriesId || undefined,
         result: result || undefined,
-        cursor: reset ? undefined : cursor ?? undefined,
+        cursor: pageCursor,
         limit: 40,
       });
-      const batch = data.items || [];
-      setItems(reset ? batch : [...items, ...batch]);
+      if (requestId !== requestSequence.current) return;
+      const batch = Array.isArray(data.items) ? data.items : [];
+      setItems((current) => append ? [...current, ...batch] : batch);
       setNextCursor(data.next_cursor ?? null);
       setError(null);
-    } catch (e) {
-      setError(errorMessage(e));
+    } catch (reason) {
+      if (requestId === requestSequence.current) setError(errorMessage(reason));
+    } finally {
+      if (requestId === requestSequence.current) setLoading(false);
     }
-  }, [seriesId, result, cursor, items]);
+  }, [seriesId, result]);
 
   useEffect(() => {
-    setCursor(null);
-    void load(true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [seriesId, result]);
+    setItems([]);
+    setSelected(null);
+    setNextCursor(null);
+    void load();
+    return () => { requestSequence.current += 1; };
+  }, [load]);
+
+  function refresh() {
+    setSelected(null);
+    setNextCursor(null);
+    void load();
+  }
 
   return (
     <Panel title="Evaluations">
       <Err error={error} />
       <div style={{ display: "flex", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
-        <input placeholder="series_id" value={seriesId} onChange={(e) => setSeriesId(e.target.value)} />
-        <select value={result} onChange={(e) => setResult(e.target.value)}>
-          <option value="">all results</option>
-          <option value="MATCH">MATCH</option>
-          <option value="NO_MATCH">NO_MATCH</option>
-          <option value="SKIPPED">SKIPPED</option>
-          <option value="ERROR">ERROR</option>
+        <input placeholder="series_id" value={seriesId} onChange={(event) => setSeriesId(event.target.value)} />
+        <select value={result} onChange={(event) => setResult(event.target.value)}>
+          <option value="">all results</option><option value="MATCH">MATCH</option>
+          <option value="NO_MATCH">NO_MATCH</option><option value="SKIPPED">SKIPPED</option><option value="ERROR">ERROR</option>
         </select>
-        <button type="button" onClick={() => { setCursor(null); void load(true); }}>Refresh</button>
-        <button
-          type="button"
-          disabled={nextCursor == null}
-          onClick={() => {
-            setCursor(nextCursor);
-            void load(false);
-          }}
-        >
-          Next page
+        <button type="button" onClick={refresh} disabled={loading}>Refresh</button>
+        <button type="button" disabled={nextCursor == null || loading}
+          onClick={() => { if (nextCursor != null) void load(nextCursor, true); }}>
+          {loading ? "Loading…" : "Next page"}
         </button>
       </div>
-      <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 12 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1.4fr) minmax(260px,1fr)", gap: 12 }}>
         <div style={{ maxHeight: 420, overflow: "auto" }}>
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
-            <thead>
-              <tr>
-                <th align="left">id</th>
-                <th align="left">series</th>
-                <th align="left">rule</th>
-                <th align="left">result</th>
-                <th align="left">ts</th>
-              </tr>
-            </thead>
+            <thead><tr><th align="left">id</th><th align="left">series</th><th align="left">rule</th><th align="left">result</th><th align="left">ts</th></tr></thead>
             <tbody>
-              {items.map((it) => (
-                <tr key={it.evaluation_id} onClick={() => setSelected(it)} style={{ cursor: "pointer" }}>
-                  <td>{it.evaluation_id}</td>
-                  <td>{it.series_id}</td>
-                  <td>{it.rule_id}</td>
-                  <td>{it.result}</td>
-                  <td title={`epoch ms: ${String(it.source_timestamp_ms)}`}>{formatIranEpoch(it.source_timestamp_ms)}</td>
+              {items.map((item) => (
+                <tr key={item.evaluation_id} className="evaluation-table-row" tabIndex={0}
+                  aria-label={`Show evaluation ${item.evaluation_id}`}
+                  onClick={() => setSelected(item)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelected(item); }
+                  }}>
+                  <td>{item.evaluation_id}</td><td>{item.series_id}</td><td>{item.rule_id}</td><td>{item.result}</td>
+                  <td title={`epoch ms: ${String(item.source_timestamp_ms)}`}>{formatIranEpoch(item.source_timestamp_ms)}</td>
                 </tr>
               ))}
+              {items.length === 0 && !loading && (
+                <tr><td className="evaluations-empty" colSpan={5}>No evaluations match the selected filters.</td></tr>
+              )}
             </tbody>
           </table>
         </div>
-        <div style={{ border: "1px solid #444", borderRadius: 8, padding: 12, fontSize: 12 }}>
-          <h3 style={{ marginTop: 0 }}>Detail</h3>
-          {!selected && <p>Select a row</p>}
-          {selected && (
-            <pre style={{ whiteSpace: "pre-wrap", margin: 0 }}>
-{JSON.stringify(
-  {
-    evaluation_id: selected.evaluation_id,
-    series_id: selected.series_id,
-    rule_id: selected.rule_id,
-    rule_version: selected.rule_version,
-    result: selected.result,
-    actual_value: selected.actual_value,
-    previous_value: selected.previous_value,
-    baseline_id: selected.baseline_id,
-    reason_code: selected.reason_code,
-    reason_text: selected.reason_text,
-    threshold_json: selected.threshold_json,
-    config_revision: selected.config_revision,
-    evaluated_at_utc: selected.evaluated_at_utc,
-  },
-  null,
-  2,
-)}
-            </pre>
-          )}
+        <div className="evaluation-detail">
+          <h3 style={{ marginTop: 0, color: "#29445f" }}>Evaluation evidence</h3>
+          {!selected && <p>Select a row to inspect its evidence.</p>}
+          {selected && <pre>{JSON.stringify({
+            evaluation_id: selected.evaluation_id, series_id: selected.series_id, rule_id: selected.rule_id,
+            rule_version: selected.rule_version, result: selected.result, actual_value: selected.actual_value,
+            previous_value: selected.previous_value, baseline_id: selected.baseline_id,
+            reason_code: selected.reason_code, reason_text: selected.reason_text, threshold_json: selected.threshold_json,
+            config_revision: selected.config_revision, evaluated_at_utc: selected.evaluated_at_utc,
+          }, null, 2)}</pre>}
         </div>
       </div>
+      {loading && <p aria-live="polite">Loading evaluation records…</p>}
     </Panel>
   );
 }
@@ -445,13 +428,18 @@ export function EvaluationsPage() {
 export function SystemStatusPage() {
   const [data, setData] = useState<any | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const loadInFlight = useRef(false);
 
   const load = useCallback(async () => {
+    if (loadInFlight.current) return;
+    loadInFlight.current = true;
     try {
       setData(await fetchMonitorStatus());
       setError(null);
-    } catch (e) {
-      setError(errorMessage(e));
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      loadInFlight.current = false;
     }
   }, []);
 

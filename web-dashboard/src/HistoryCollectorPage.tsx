@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   fetchHistoryCollection,
   fetchHistoryCollections,
@@ -95,8 +95,12 @@ export function HistoryCollectorPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const refreshInFlight = useRef(false);
+  const detailRequestSequence = useRef(0);
 
   const refresh = useCallback(async () => {
+    if (refreshInFlight.current) return;
+    refreshInFlight.current = true;
     try {
       const [infoData, statusData, collectionsData] = await Promise.all([
         fetchHistoryInfo(),
@@ -110,6 +114,8 @@ export function HistoryCollectorPage() {
       setError("");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "History API is unavailable.");
+    } finally {
+      refreshInFlight.current = false;
     }
   }, []);
 
@@ -179,24 +185,30 @@ export function HistoryCollectorPage() {
   }
 
   async function openCollection(item: CollectionSummary) {
+    const requestId = ++detailRequestSequence.current;
     setSelectedKey(item.date + "/" + item.run_id);
     setBusy(true);
     setError("");
     try {
       const result = await fetchHistoryCollection(item.date, item.run_id);
-      setDetail(result);
+      if (requestId === detailRequestSequence.current) setDetail(result);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Unable to load collection report.");
-      setDetail(null);
+      if (requestId === detailRequestSequence.current) {
+        setError(reason instanceof Error ? reason.message : "Unable to load collection report.");
+        setDetail(null);
+      }
     } finally {
-      setBusy(false);
+      if (requestId === detailRequestSequence.current) setBusy(false);
     }
   }
 
   function showLatest() {
+    detailRequestSequence.current += 1;
     setSelectedKey("");
     setDetail(null);
+    setBusy(false);
   }
+
 
   const currentStatus = currentManifest?.status || current?.progress?.status || "idle";
 

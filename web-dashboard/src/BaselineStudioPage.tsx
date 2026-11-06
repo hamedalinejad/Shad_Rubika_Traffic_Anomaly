@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   fetchBaselineBuilderInfo,
   fetchBaselineBuilderRun,
@@ -156,8 +156,12 @@ export function BaselineStudioPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const refreshInFlight = useRef(false);
+  const runRequestSequence = useRef(0);
 
   const refresh = useCallback(async () => {
+    if (refreshInFlight.current) return;
+    refreshInFlight.current = true;
     try {
       const [infoData, statusData, runsData] = await Promise.all([
         fetchBaselineBuilderInfo(),
@@ -179,6 +183,8 @@ export function BaselineStudioPage() {
       });
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Baseline Studio API is unavailable.");
+    } finally {
+      refreshInFlight.current = false;
     }
   }, [mode]);
 
@@ -284,23 +290,28 @@ export function BaselineStudioPage() {
   }
 
   async function openRun(run: BaselineRunSummary) {
+    const requestId = ++runRequestSequence.current;
     setSelectedRunKey(run.date + "/" + run.run_id);
     setBusy(true);
     setError("");
     try {
       const data = await fetchBaselineBuilderRun(run.date, run.run_id);
-      setSelectedRun(data);
+      if (requestId === runRequestSequence.current) setSelectedRun(data);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Unable to load the Baseline run report.");
-      setSelectedRun(null);
+      if (requestId === runRequestSequence.current) {
+        setError(reason instanceof Error ? reason.message : "Unable to load the Baseline run report.");
+        setSelectedRun(null);
+      }
     } finally {
-      setBusy(false);
+      if (requestId === runRequestSequence.current) setBusy(false);
     }
   }
 
   function showCurrent() {
+    runRequestSequence.current += 1;
     setSelectedRunKey("");
     setSelectedRun(null);
+    setBusy(false);
   }
 
   return (

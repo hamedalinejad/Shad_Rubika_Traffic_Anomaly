@@ -109,13 +109,13 @@ export default function App() {
         <div className="page-content">
           <section className="intelligence-hero" aria-label="Network intelligence overview">
             <div className="intelligence-grid" aria-hidden="true" />
-            <div className="intelligence-orbit" aria-hidden="true"><span /><span /><span /><div className="orbit-core"><BrainCircuit size={30} /></div></div>
             <div className="intelligence-copy">
               <div className="intelligence-kicker"><Sparkles size={13} /> NETWORK INTELLIGENCE · SHAD / RUBIKA</div>
               <h2>See the network.<br /><span>Understand the signal.</span></h2>
               <p>A unified operations intelligence workspace for live telemetry, rule evaluations, historical evidence and baseline context.</p>
               <div className="intelligence-tags"><span><Waves size={13} /> TELEMETRY AWARE</span><span><ShieldCheck size={13} /> RULE-DRIVEN ANALYSIS</span><span><BrainCircuit size={13} /> INTELLIGENCE CONSOLE</span></div>
             </div>
+            <div className="intelligence-orbit" aria-hidden="true"><span /><span /><span /><div className="orbit-core"><BrainCircuit size={30} /></div></div>
             <div className="intelligence-side">
               <div className="intelligence-side-label">ACTIVE WORKSPACE</div>
               <strong>{active.label}</strong>

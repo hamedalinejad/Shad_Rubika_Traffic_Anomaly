@@ -17,10 +17,6 @@ export function errorMessage(reason: unknown): string {
   return "Unknown API error.";
 }
 
-export function isAbortError(reason: unknown): boolean {
-  return reason instanceof DOMException && reason.name === "AbortError";
-}
-
 async function parseJson(response: Response): Promise<any> {
   const raw = await response.text();
   try {
