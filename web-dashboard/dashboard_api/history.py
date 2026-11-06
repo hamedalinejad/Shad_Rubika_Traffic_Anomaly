@@ -10,8 +10,10 @@ import os
 import re
 import subprocess
 import sys
+import time
 import threading
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -161,24 +163,125 @@ def _latest_run(output_root: Path) -> dict[str, Any] | None:
 def _pid_alive(pid: Any) -> bool:
     try:
         value = int(pid)
-        if value <= 0:
-            return False
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if value <= 0:
+        return False
+    try:
         os.kill(value, 0)
         return True
-    except (TypeError, ValueError, OSError):
+    except ProcessLookupError:
         return False
+    except PermissionError:
+        # Windows and POSIX may deny process inspection for a live process.
+        # Treat access-denied as alive to avoid accidentally starting a second worker.
+        return True
+    except OverflowError:
+        return False
+    except OSError as exc:
+        return exc.errno != getattr(__import__("errno"), "ESRCH", 3)
+
+
+@contextmanager
+def _history_start_lock(output_root: Path):
+    """Cross-process guard for the short check-and-spawn critical section."""
+    output_root.mkdir(parents=True, exist_ok=True)
+    lock_path = output_root / ".history-collector-start.lock"
+    descriptor: int | None = None
+    for _attempt in range(2):
+        try:
+            descriptor = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as handle:
+                descriptor = None
+                json.dump({"pid": os.getpid(), "created_at_utc": _utc_now()}, handle)
+                handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            break
+        except FileExistsError:
+            lock_owner = _read_json(lock_path) or {}
+            if lock_owner and _pid_alive(lock_owner.get("pid")):
+                raise HistoryApiError("A history collection is already running or being initialized.")
+            try:
+                lock_age = max(0.0, time.time() - lock_path.stat().st_mtime)
+            except FileNotFoundError:
+                continue
+            if not lock_owner and lock_age < 15:
+                # Another process created the exclusive lock but has not
+                # finished writing its owner record yet.
+                raise HistoryApiError("A history collection is already running or being initialized.")
+            try:
+                lock_path.unlink()
+            except FileNotFoundError:
+                pass
+    else:
+        raise HistoryApiError("Unable to acquire the History Collector startup lock.")
+    try:
+        yield
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+        try:
+            lock_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _started_age_seconds(manifest: dict[str, Any]) -> float | None:
+    raw = manifest.get("started_at_utc")
+    if not raw:
+        return None
+    try:
+        normalized = str(raw).strip()
+        parsed = datetime.fromisoformat(normalized[:-1] + "+00:00" if normalized.endswith("Z") else normalized)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return max(0.0, (datetime.now(timezone.utc) - parsed.astimezone(timezone.utc)).total_seconds())
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def _live_run_from_disk(output_root: Path) -> dict[str, Any] | None:
+    active_statuses = {"starting", "running", "stopping"}
     for run_dir in _iter_runs(output_root):
         result = _read_run(run_dir)
         if not result:
             continue
         manifest = result["manifest"]
-        if manifest.get("status") in {"starting", "running", "stopping"} and _pid_alive(manifest.get("process_id")):
+        if manifest.get("status") not in active_statuses:
+            continue
+
+        pid = manifest.get("process_id")
+        age = _started_age_seconds(manifest)
+        if pid is None and age is not None and age <= 120:
+            # The API writes the initial manifest just before spawning and then
+            # publishes the PID. Allow that short startup hand-off window.
             result["active"] = True
             result["run_dir"] = run_dir
             return result
+        if pid is not None and _pid_alive(pid):
+            result["active"] = True
+            result["run_dir"] = run_dir
+            return result
+
+        # The API server may have restarted while its child was killed, or it
+        # may have died between the initial manifest and PID publication. Do
+        # not leave a phantom "running" collection that blocks future runs.
+        manifest["status"] = "failed"
+        manifest["fatal_error"] = (
+            "History Collector worker process was not found after server recovery."
+            if pid is not None else
+            "History Collector startup did not publish a worker process ID."
+        )
+        manifest["interrupted_during_server_restart"] = True
+        manifest["completed_at_utc"] = _utc_now()
+        try:
+            _write_json_atomic(_manifest_path(run_dir), manifest)
+            result["manifest"] = manifest
+            result["active"] = False
+        except OSError:
+            result["active"] = False
+            result["recovery_error"] = "Could not persist interrupted-run reconciliation."
     return None
 
 
@@ -245,11 +348,12 @@ def _collections_payload(output_root: Path, limit: int) -> dict[str, Any]:
     items: list[dict[str, Any]] = []
     folder_counts: dict[str, int] = {}
     for run_dir in runs:
-        result = _read_run(run_dir)
-        if result is None:
-            continue
         folder_counts[run_dir.parent.name] = folder_counts.get(run_dir.parent.name, 0) + 1
-        if len(items) < limit:
+    # The list endpoint only needs manifest summaries for the newest page;
+    # scanning every historical JSON manifest every 2.5 seconds scales poorly.
+    for run_dir in runs[:limit]:
+        result = _read_run(run_dir)
+        if result is not None:
             items.append(_summary_item(result))
     folders = [
         {"date": date, "collections_count": count}
@@ -310,7 +414,7 @@ def _start_collection(days: Any) -> dict[str, Any]:
     stop_path = run_dir / "stop.request"
     log_path = run_dir / "collector.log"
 
-    with _ACTIVE_LOCK:
+    with _history_start_lock(output_root), _ACTIVE_LOCK:
         if _ACTIVE_JOB:
             active_process = _ACTIVE_JOB.get("process")
             if active_process is not None and active_process.poll() is None:

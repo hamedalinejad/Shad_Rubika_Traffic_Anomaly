@@ -103,11 +103,15 @@ class GrafanaClient:
         timeout_seconds: float = 30.0,
         verify_tls: bool = True,
         endpoint_name: str = "default",
+        max_response_bytes: int = 32 * 1024 * 1024,
     ):
         self.base_url = base_url.rstrip("/")
         self.timeout = float(timeout_seconds)
         self.verify_tls = bool(verify_tls)
         self.endpoint_name = endpoint_name
+        if isinstance(max_response_bytes, bool) or int(max_response_bytes) < 1024:
+            raise ValueError("max_response_bytes must be an integer >= 1024")
+        self.max_response_bytes = int(max_response_bytes)
         self._username = username
         self._password = password
         self._set_auth(username, password)
@@ -129,6 +133,7 @@ class GrafanaClient:
             timeout_seconds=float(endpoint_cfg.get("timeout_seconds") or 30),
             verify_tls=bool(endpoint_cfg.get("verify_tls", True)),
             endpoint_name=str(endpoint_cfg.get("_endpoint_name") or "default"),
+            max_response_bytes=int(endpoint_cfg.get("max_response_bytes") or 32 * 1024 * 1024),
         )
 
     def rebuild(self) -> "GrafanaClient":
@@ -139,6 +144,7 @@ class GrafanaClient:
             timeout_seconds=self.timeout,
             verify_tls=self.verify_tls,
             endpoint_name=self.endpoint_name,
+            max_response_bytes=self.max_response_bytes,
         )
 
     def _request_json(
@@ -166,9 +172,26 @@ class GrafanaClient:
 
         try:
             with urllib.request.urlopen(req, timeout=self.timeout, context=ctx) as resp:
-                raw = resp.read().decode("utf-8", errors="replace")
-                if not raw:
+                content_length = resp.headers.get("Content-Length")
+                if content_length:
+                    try:
+                        if int(content_length) > self.max_response_bytes:
+                            raise GrafanaClientError(
+                                f"Grafana response exceeded the {self.max_response_bytes}-byte safety limit on {method} {path}",
+                                kind="payload_too_large",
+                            )
+                    except ValueError:
+                        # An invalid Content-Length is ignored; the streamed read remains bounded.
+                        pass
+                raw_bytes = resp.read(self.max_response_bytes + 1)
+                if len(raw_bytes) > self.max_response_bytes:
+                    raise GrafanaClientError(
+                        f"Grafana response exceeded the {self.max_response_bytes}-byte safety limit on {method} {path}",
+                        kind="payload_too_large",
+                    )
+                if not raw_bytes:
                     return None
+                raw = raw_bytes.decode("utf-8", errors="replace")
                 return json.loads(raw)
         except socket.timeout as e:
             raise GrafanaClientError(

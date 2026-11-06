@@ -20,7 +20,7 @@ from core.baseline_store import BaselineStore
 from core.bus_consumer import BusConsumer
 from core.catalog import build_series_catalog
 from core.config import (
-    CONFIG_PATH, collector_bus_settings, effective_series_config,
+    CONFIG_PATH, COLLECTOR_CONFIG_PATH, collector_bus_settings, effective_series_config,
     load_collector_config_required, load_core_config_snapshot, resolve_path,
 )
 from core.logging_util import get_logger
@@ -106,6 +106,10 @@ class CoreWorker:
         bus = self.cfg.get("bus") or {}
         stores = self.cfg.get("stores") or {}
         self._collector_cfg = load_collector_config_required()
+        self._collector_registry_revision = hashlib.sha256(
+            COLLECTOR_CONFIG_PATH.read_bytes()
+        ).hexdigest()
+        self._resource_restart_required: list[str] = []
         self.cfg["_source_interval_seconds_by_series"] = _source_intervals_by_series(
             self._collector_cfg
         )
@@ -194,6 +198,11 @@ class CoreWorker:
                 "phase": str(phase),
                 "worker_started_at_utc": self._worker_started_at_utc,
                 "config_revision": self._loaded_config_revision,
+                "collector_registry_revision": self._collector_registry_revision,
+                "restart_required_resources": list(self._resource_restart_required),
+                "pending_config_revision": getattr(self, "_pending_config_revision", None),
+                "config_reload_status": getattr(self, "_config_reload_status", "applied"),
+                "config_reload_error": getattr(self, "_config_reload_error", None),
                 "config_loaded_at_utc": self._config_loaded_at_utc,
                 "updated_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "baseline_root": str(self.baseline.root),
@@ -276,13 +285,56 @@ class CoreWorker:
         try:
             new_cfg, new_revision, loaded_mtime_ns = load_core_config_snapshot(self._config_path)
         except Exception as exc:
+            self._config_reload_status = "invalid"
+            self._config_reload_error = f"{type(exc).__name__}: {exc}"[:1200]
             log.warning("config reload skipped (invalid core.json): %s", exc)
             # Suppress repeated logs for this invalid file version. A corrected
             # atomic replace gets a new mtime_ns and is retried automatically.
             self._config_mtime_ns = disk_mtime_ns
             self._config_mtime = disk_mtime_ns / 1_000_000_000
+            self._write_baseline_runtime_status("config_reload_invalid")
             return False
 
+        # SQLite resources are opened once during __init__. A config hot reload
+        # may safely change rule/freshness thresholds, but changing a DB path
+        # cannot silently redirect existing handles; publish an explicit restart
+        # requirement instead of claiming every resource was applied.
+        new_stores = new_cfg.get("stores") or {}
+        configured_eval_path = resolve_path(str(
+            new_stores.get("evaluations_sqlite")
+            or new_stores.get("detections_sqlite")
+            or "data/core/detections.sqlite"
+        ))
+        configured_state_path = resolve_path(str(
+            new_stores.get("alerts_sqlite") or "data/core/alerts.sqlite"
+        ))
+        restart_required: list[str] = []
+        if configured_eval_path != self.evaluations.db_path.resolve():
+            restart_required.append("stores.evaluations_sqlite")
+        if configured_state_path != self.state.db_path.resolve():
+            restart_required.append("stores.alerts_sqlite")
+        self._resource_restart_required = restart_required
+        if restart_required:
+            # Do not half-apply a configuration that points the worker at new
+            # SQLite locations while its existing file handles still target
+            # the old databases. Keep the entire active runtime snapshot and
+            # report the candidate revision as pending until a process restart.
+            self._pending_config_revision = new_revision
+            self._config_reload_status = "restart_required"
+            self._config_reload_error = None
+            self._config_mtime_ns = loaded_mtime_ns
+            self._config_mtime = loaded_mtime_ns / 1_000_000_000
+            log.warning(
+                "config revision %s requires Core restart before applying: %s",
+                new_revision,
+                ", ".join(restart_required),
+            )
+            self._write_baseline_runtime_status("restart_required")
+            return False
+
+        self._pending_config_revision = None
+        self._config_reload_status = "applied"
+        self._config_reload_error = None
         self.cfg = new_cfg
         self.cfg["_source_interval_seconds_by_series"] = _source_intervals_by_series(
             self._collector_cfg
@@ -338,7 +390,7 @@ class CoreWorker:
         self._catalog = new_catalog
         self._baseline_signature = self._baseline_file_signature()
         log.info(
-            "config hot-reloaded from %s (baseline and series thresholds active; no process restart)",
+            "config hot-reloaded from %s (rules, freshness and Baseline settings applied)",
             self._config_path.name,
         )
         return True
@@ -378,7 +430,13 @@ class CoreWorker:
                 self._cycle_lock_depth -= 1
             return
 
-        lock_path = self.state.db_path.with_name(self.state.db_path.name + ".cycle.lock")
+        # One project-level lock protects the shared Bus/Evaluation/State
+        # resources even when a configuration change points one of the SQLite
+        # stores at a different filename. Locking only beside alerts.sqlite
+        # allowed two Core processes to run concurrently after such a change.
+        project_root = Path(__file__).resolve().parents[1]
+        lock_path = project_root / "data" / "runtime" / "core-writer.lock"
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
         token = f"{os.getpid()}\\t{uuid.uuid4().hex}\\t{time.time():.6f}\\n"
         fd: int | None = None
         for _attempt in range(2):
@@ -434,7 +492,13 @@ class CoreWorker:
             try:
                 return self._run_once_unlocked()
             finally:
-                self._write_baseline_runtime_status("cycle")
+                reload_status = getattr(self, "_config_reload_status", "applied")
+                runtime_phase = (
+                    "restart_required" if reload_status == "restart_required"
+                    else "config_reload_invalid" if reload_status == "invalid"
+                    else "cycle"
+                )
+                self._write_baseline_runtime_status(runtime_phase)
 
     def _run_once_unlocked(self) -> dict[str, Any]:
         cycle_started = time.monotonic()
@@ -620,11 +684,20 @@ class CoreWorker:
                 # per-series timestamp cursor prevents replay after a process restart.
                 candidate_states = dict(self._bl_states)
                 candidate_states[sid] = candidate_bl_state
-                self.state.save_engine_states({
-                    "baseline_detector": candidate_states,
-                })
+                try:
+                    self.state.save_engine_states({
+                        "baseline_detector": candidate_states,
+                    })
+                except Exception:
+                    # process_point mutates the in-memory cursor before the
+                    # checkpoint write. If durable persistence fails, restore
+                    # the prior cursor as well; otherwise a later point could
+                    # advance it and make this still-pending Bus row look already
+                    # completed during its retry.
+                    self._bl_states[sid] = deepcopy(bl_state_before)
+                    raise
                 # Publish the in-memory cursor only after its durable checkpoint
-                # succeeds; on failure the old object can be restored atomically.
+                # succeeds.
                 self._bl_states[sid] = candidate_bl_state
                 if result.get("skip_reason") not in {
                     "source_data_too_old", "future_source_timestamp"
@@ -689,15 +762,17 @@ class CoreWorker:
         )
         stats["batch_full"] = stats["fetched"] >= self.batch_size
 
-        self.bus.mark_processed_grouped(done)
         if recovered_points:
             try:
+                # The Bus row is not acknowledged until its retry ledger is
+                # durably moved out of RETRYING. If this commit fails, leave the
+                # point pending so a later cycle can retry the recovery update.
                 self.state.mark_processing_recovered(recovered_points)
             except Exception as exc:
-                log.warning(
-                    "Core points processed but retry recovery history could not be updated: %s: %s",
-                    type(exc).__name__, exc,
-                )
+                raise RuntimeError(
+                    f"Could not persist recovered processing ledger rows; Bus acknowledgement deferred: {type(exc).__name__}: {exc}"
+                ) from exc
+        self.bus.mark_processed_grouped(done)
         try:
             stats["bus"] = self.bus.stats_many(tables, exact_total=False)
         except Exception as exc:

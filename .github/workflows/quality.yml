@@ -32,6 +32,19 @@ jobs:
           PYTHONPATH: web-dashboard
         run: |
           python -c "from collector.config_loader import load_collector_config; from core.config import load_core_config; from history_collector.config import load_config; c=load_collector_config(); k=load_core_config(); h=load_config(); print('enabled_series=', sum(1 for x in c.get('series', []) if x.get('enabled') is True)); print('canonical_rules=', len(k.get('_canonical_rules', []))); print('history_panels=', len(h.panel_files))"
+      - name: Validate History Collector query definitions
+        env:
+          PYTHONPATH: .
+        run: |
+          python - <<'PY'
+          from history_collector.config import load_config
+          from history_collector.query_loader import discover_panel_files, load_panel_query
+
+          config = load_config()
+          paths = discover_panel_files(config)
+          panels = [load_panel_query(path) for path in paths]
+          print(f"validated_history_panels={len(panels)}")
+          PY
       - name: Validate generated DCN collector assets
         run: python scripts/sync_dcn_dashboard.py --check
 

@@ -6,6 +6,7 @@ seams, while the collector dashboard service implementation lives here.
 from __future__ import annotations
 
 from typing import Any
+import os
 
 def _iran_tz():
     """Asia/Tehran zone — prefers injected IRAN from server, else ZoneInfo."""
@@ -223,6 +224,7 @@ def _collector_status_payload() -> dict:
     point_store = {
         "exists": bus_path.is_file(), "readable": False, "path": relative_bus,
         "total": 0, "pending": 0, "processed": 0, "error": None,
+        "table_errors": [],
     }
     if point_store["exists"]:
         try:
@@ -238,6 +240,11 @@ def _collector_status_payload() -> dict:
                     if table_name not in tables:
                         for entry in entries:
                             entry["error"] = "Configured points table does not exist."
+                            if entry["enabled"]:
+                                entry["status"] = "unknown"
+                                point_store["table_errors"].append(
+                                    f"{entry['series_id']}: configured points table is missing"
+                                )
                         continue
                     quoted = '"' + table_name.replace('"', '""') + '"'
                     try:
@@ -260,11 +267,11 @@ def _collector_status_payload() -> dict:
                             if entry["timestamp_ms"] is not None:
                                 local = datetime.fromtimestamp(entry["timestamp_ms"] / 1000, tz=_iran_tz())
                                 entry["last_point_iran"] = local.strftime("%Y-%m-%d %H:%M:%S")
-                                entry["age_seconds"] = round(max(0, (now_ms - entry["timestamp_ms"]) / 1000), 1)
+                                entry["age_seconds"] = round((now_ms - entry["timestamp_ms"]) / 1000, 1)
                                 if not entry["enabled"]:
                                     entry["status"] = "disabled"
-                                elif entry["age_seconds"] <= entry["warn_age_seconds"]:
-                                    entry["status"] = "fresh"
+                                elif entry["age_seconds"] < 0:
+                                    entry["status"] = "future"
                                 elif entry["age_seconds"] <= entry["stale_age_seconds"]:
                                     entry["status"] = "delayed"
                                 else:
@@ -272,7 +279,14 @@ def _collector_status_payload() -> dict:
                     except sqlite3.Error as exc:
                         for entry in entries:
                             entry["error"] = "Cannot query points table: " + str(exc)
-                point_store["readable"] = True
+                            if entry["enabled"]:
+                                entry["status"] = "unknown"
+                                point_store["table_errors"].append(
+                                    f"{entry['series_id']}: points table query failed ({exc})"
+                                )
+                point_store["readable"] = not bool(point_store["table_errors"])
+                if point_store["table_errors"]:
+                    point_store["error"] = "; ".join(point_store["table_errors"][:8])
                 point_store["total"] = 0
                 for table_name in table_groups:
                     if table_name in tables:
@@ -289,11 +303,13 @@ def _collector_status_payload() -> dict:
                 point_store["pending"] = pending_total
                 point_store["processed"] = max(0, point_store["total"] - pending_total)
         except (sqlite3.Error, OSError) as exc:
+            point_store["readable"] = False
             point_store["error"] = str(exc)
 
     event_store = {
         "exists": events_path.is_file(), "readable": False, "path": relative_events,
-        "recent": [], "error_count_15m": 0, "latest_event_utc": None, "error": None,
+        "recent": [], "error_count_15m": 0, "warning_count_15m": 0,
+        "latest_event_utc": None, "error": None,
     }
     if event_store["exists"]:
         try:
@@ -319,10 +335,15 @@ def _collector_status_payload() -> dict:
                     event_store["latest_event_utc"] = str(rows[0]["created_at_utc"] or "")
                 cutoff = (datetime.now(timezone.utc) - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
                 event_store["error_count_15m"] = int(connection.execute(
-                    f"SELECT COUNT(*) FROM \"{events_table}\" WHERE lower(level) IN ('warn','warning','error','critical') AND created_at_utc >= ?",
+                    f"SELECT COUNT(*) FROM \"{events_table}\" WHERE lower(level) IN ('error','critical') AND created_at_utc >= ?",
+                    (cutoff,),
+                ).fetchone()[0] or 0)
+                event_store["warning_count_15m"] = int(connection.execute(
+                    f"SELECT COUNT(*) FROM \"{events_table}\" WHERE lower(level) IN ('warn','warning') AND created_at_utc >= ?",
                     (cutoff,),
                 ).fetchone()[0] or 0)
         except (sqlite3.Error, OSError) as exc:
+            event_store["readable"] = False
             event_store["error"] = str(exc)
 
     process_heartbeat = _read_process_heartbeat(config, interval_seconds)
@@ -331,18 +352,23 @@ def _collector_status_payload() -> dict:
     fresh_count = sum(1 for item in enabled if item["status"] == "fresh")
     delayed_count = sum(1 for item in enabled if item["status"] == "delayed")
     stale_count = sum(1 for item in enabled if item["status"] == "stale")
+    future_count = sum(1 for item in enabled if item["status"] == "future")
     never_count = sum(1 for item in enabled if item["status"] == "never_seen")
+    heartbeat_status = str(process_heartbeat.get("status") or "unknown")
     if not point_store["readable"] or not event_store["readable"]:
         overall = "unknown"
-    elif stale_count or never_count:
+    elif heartbeat_status in {"missing", "invalid", "unknown"}:
+        overall = "unknown"
+    elif heartbeat_status == "starting":
+        overall = "starting"
+    elif heartbeat_status in {"degraded", "stopped", "stale"}:
+        overall = "degraded"
+    elif stale_count or future_count or never_count:
         overall = "degraded"
     elif delayed_count:
         overall = "delayed"
     else:
-        overall = "active" if enabled else "idle"
-
-    if process_heartbeat.get("status") in {"degraded", "stopped", "stale"} and overall != "unknown":
-        overall = "degraded"
+        overall = "active" if enabled and heartbeat_status == "running" else "unknown"
 
     latest_timestamps = [item["timestamp_ms"] for item in enabled if item.get("timestamp_ms") is not None]
     latest_ms = max(latest_timestamps) if latest_timestamps else None
@@ -356,6 +382,8 @@ def _collector_status_payload() -> dict:
             if process_heartbeat.get("status") == "running" else
             "The collector process reported repeated cycle failures; inspect last_error and the event stream."
             if process_heartbeat.get("status") == "degraded" else
+            "The collector is starting and has not entered its first collection cycle yet."
+            if process_heartbeat.get("status") == "starting" else
             "The collector loop has stopped and its last state was recorded."
             if process_heartbeat.get("status") == "stopped" else
             "The last process heartbeat is stale. The collector may have stopped or become unresponsive."
@@ -369,6 +397,7 @@ def _collector_status_payload() -> dict:
             "fresh_series": fresh_count,
             "delayed_series": delayed_count,
             "stale_series": stale_count,
+            "future_timestamp_series": future_count,
             "never_seen_series": never_count,
             "disabled_series": sum(1 for item in normalized_series if not item["enabled"]),
             "points_total": point_store["total"],
@@ -376,8 +405,10 @@ def _collector_status_payload() -> dict:
             "points_processed": point_store["processed"],
             "latest_point_timestamp_ms": latest_ms,
             "latest_point_iran": latest_point_iran,
-            "latest_point_age_seconds": round(max(0, (now_ms - latest_ms) / 1000), 1) if latest_ms else None,
+            "latest_point_age_seconds": round((now_ms - latest_ms) / 1000, 1) if latest_ms else None,
             "events_errors_15m": event_store["error_count_15m"],
+            "events_warnings_15m": event_store.get("warning_count_15m", 0),
+            "events_issues_15m": event_store["error_count_15m"] + event_store.get("warning_count_15m", 0),
         },
         "stores": {"points": point_store, "events": event_store},
         "series": sorted(
@@ -482,15 +513,30 @@ def _read_process_heartbeat(config: dict, interval_seconds: int) -> dict:
         parsed = datetime.fromisoformat(normalized)
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=timezone.utc)
-        age_seconds = round(max(
-            0.0,
-            (datetime.now(timezone.utc) - parsed.astimezone(timezone.utc)).total_seconds(),
-        ), 1)
+        age_raw = (datetime.now(timezone.utc) - parsed.astimezone(timezone.utc)).total_seconds()
+        age_seconds = round(age_raw, 1)
         recorded_status = str(payload.get("status") or "unknown").strip().lower()
         if recorded_status not in {"starting", "running", "degraded", "stopped"}:
             recorded_status = "unknown"
+        pid = _int_or_default(payload.get("pid"), 0) or None
+        process_alive = None
+        if pid is not None:
+            try:
+                os.kill(pid, 0)
+                process_alive = True
+            except ProcessLookupError:
+                process_alive = False
+            except PermissionError:
+                process_alive = True
+            except OSError as exc:
+                process_alive = exc.errno != getattr(__import__("errno"), "ESRCH", 3)
+
         status = recorded_status
-        if status in {"starting", "running", "degraded"} and age_seconds > stale_after:
+        if age_raw < -5 or (pid is None and recorded_status in {"starting", "running", "degraded"}):
+            status = "invalid"
+        elif process_alive is False and recorded_status in {"starting", "running", "degraded"}:
+            status = "stopped"
+        elif recorded_status in {"starting", "running", "degraded"} and age_seconds > stale_after:
             status = "stale"
         return {
             "available": True,
@@ -498,7 +544,9 @@ def _read_process_heartbeat(config: dict, interval_seconds: int) -> dict:
             "recorded_status": recorded_status,
             "path": display_path,
             "age_seconds": age_seconds,
-            "pid": _int_or_default(payload.get("pid"), 0) or None,
+            "pid": pid,
+            "process_alive": process_alive,
+            "recorded_status": recorded_status,
             "hostname": str(payload.get("hostname") or "") or None,
             "phase": str(payload.get("phase") or "unknown"),
             "cycle_count": max(0, _int_or_default(payload.get("cycle_count"), 0)),

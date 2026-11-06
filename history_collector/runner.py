@@ -153,6 +153,8 @@ def _persist_run_state(
     succeeded = sum(status == "downloaded" for status in statuses)
     failed = sum(status == "failed" for status in statuses)
     skipped = sum(status == "skipped" for status in statuses)
+    not_started = sum(status == "not_started" for status in statuses)
+    reused_existing = sum(1 for item in panels if item.get("reused_existing_file"))
     rows = sum(int(item.get("rows") or 0) for item in panels)
     current = next((item.get("panel_file") for item in panels if item.get("status") == "running"), None)
     total = len(panels)
@@ -162,6 +164,8 @@ def _persist_run_state(
         "successful_panels": succeeded,
         "failed_panels": failed,
         "skipped_panels": skipped,
+        "not_started_panels": not_started,
+        "reused_existing_files": reused_existing,
         "total_rows": rows,
         "progress_percent": round((completed / total) * 100, 1) if total else 100.0,
     }
@@ -400,8 +404,6 @@ def collect_panel(
     panel_info: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     started = time.monotonic()
-    payload = client.query(body)
-    rows, invalid_count = extract_points(payload, cfg.timezone)
     panel_output_dir = _panel_output_directory(panel, cfg)
     out_start = effective_start if effective_start is not None else cfg.start
     out_end = effective_end if effective_end is not None else cfg.end
@@ -409,20 +411,43 @@ def collect_panel(
         panel_output_dir, panel.name, out_start, out_end
     )
     overwrite = bool(cfg.raw.get("output", {}).get("overwrite_existing", False))
-    # B1.1: raw history is immutable once written; default is refuse overwrite.
+    # B1.1: raw history is immutable once written. Check before contacting
+    # Grafana so a valid existing artifact can be reused while the source is
+    # offline, and never issue unnecessary history requests on a rerun.
     if csv_path.exists() and not overwrite:
         existing_hash = file_sha256(csv_path)
+        existing_rows: int | None = None
+        metadata_matches = False
+        if metadata_path.is_file():
+            try:
+                existing_metadata = json.loads(metadata_path.read_text(encoding="utf-8-sig"))
+                metadata_matches = (
+                    isinstance(existing_metadata, dict)
+                    and str(existing_metadata.get("content_sha256") or "") == existing_hash
+                )
+                row_count = existing_metadata.get("row_count") if metadata_matches else None
+                if isinstance(row_count, int) and not isinstance(row_count, bool) and row_count >= 0:
+                    existing_rows = row_count
+            except (OSError, json.JSONDecodeError, TypeError, ValueError):
+                existing_rows = None
         return {
             "panel": panel.name,
             "status": "downloaded",
-            "rows": 0,
+            "rows": existing_rows if existing_rows is not None else 0,
             "csv": str(csv_path),
             "skipped_existing": True,
+            "reused_existing_file": True,
+            "existing_row_count_known": existing_rows is not None,
+            "metadata_matches_content": metadata_matches,
             "content_sha256": existing_hash,
+            "metadata_file": str(metadata_path) if metadata_path.is_file() else None,
             "immutable": True,
             "range_label": range_label,
             "invalid": 0,
         }
+    # Reaching this point means there is no immutable CSV to reuse.
+    payload = client.query(body)
+    rows, invalid_count = extract_points(payload, cfg.timezone)
     csv_sha = write_csv(csv_path, rows, timezone_obj=cfg.timezone, overwrite=overwrite)
 
     start_s, end_s, _start_ms, _end_ms = epochs
@@ -461,12 +486,15 @@ def collect_panel(
         "content_sha256": csv_sha,
         "immutable": True,
     }
+    metadata_warning: str | None = None
     if bool(cfg.raw.get("output", {}).get("write_metadata", True)):
         try:
             write_metadata(metadata_path, metadata, overwrite=overwrite)
         except Exception as exc:
-            # CSV remains complete; metadata failures should be visible but not discard it.
-            print(f"WARNING: CSV was saved, but metadata could not be written: {exc}", file=sys.stderr)
+            # CSV remains complete and immutable; preserve the sidecar failure in
+            # the run manifest so operators can distinguish data from metadata.
+            metadata_warning = f"{type(exc).__name__}: {exc}"
+            print(f"WARNING: CSV was saved, but metadata could not be written: {metadata_warning}", file=sys.stderr)
     return {
         "panel": panel.name,
         "status": "downloaded",
@@ -474,7 +502,8 @@ def collect_panel(
         "rows": len(rows),
         "invalid": invalid_count,
         "range_label": range_label,
-        "metadata_file": str(metadata_path),
+        "metadata_file": str(metadata_path) if metadata_path.is_file() else None,
+        "metadata_warning": metadata_warning,
         "content_sha256": csv_sha,
         "effective_start_local": out_start.isoformat(),
         "effective_end_local": out_end.isoformat(),
@@ -763,6 +792,10 @@ def main(argv: list[str] | None = None) -> int:
             _persist_run_state(manifest, manifest_path, progress_path)
 
         if not accepted:
+            if _stop_requested(stop_file):
+                for record in manifest["panels"]:
+                    if record.get("status") in {"pending", "queued"}:
+                        record["status"] = "not_started"
             manifest["status"] = "cancelled" if _stop_requested(stop_file) else "no_panels_approved"
             manifest["completed_at_utc"] = _utc_iso()
             _persist_run_state(manifest, manifest_path, progress_path)
@@ -802,7 +835,14 @@ def main(argv: list[str] | None = None) -> int:
                 record["status"] = "downloaded"
                 record["completed_at_utc"] = _utc_iso()
                 label = result.get("range_label") or "configured"
-                print(f"  OK [{label}]: {result['rows']:,} rows saved to {result['csv']}")
+                if result.get("reused_existing_file"):
+                    print(f"  REUSED immutable CSV [{label}]: {result['rows']:,} known rows at {result['csv']}")
+                    if not result.get("existing_row_count_known"):
+                        print("  Note: sidecar row count was unavailable or did not match the CSV hash.")
+                else:
+                    print(f"  OK [{label}]: {result['rows']:,} rows saved to {result['csv']}")
+                if result.get("metadata_warning"):
+                    print(f"  WARNING: CSV is saved, but its metadata sidecar is missing: {result['metadata_warning']}", file=sys.stderr)
                 if result.get("invalid"):
                     print(f"  Note: {result['invalid']:,} invalid time/value pair(s) were skipped.")
             except (GrafanaRequestError, ResponseExtractionError, QueryConfigurationError, OSError, ValueError) as exc:
@@ -860,7 +900,10 @@ def main(argv: list[str] | None = None) -> int:
         for record in manifest["panels"]:
             if record.get("status") == "downloaded":
                 label = record.get("range_label") or "configured"
-                print(f"SUCCESS  {record['panel_file']}: {record.get('rows', 0):,} rows [{label}]")
+                prefix = "REUSED  " if record.get("reused_existing_file") else "SUCCESS "
+                print(f"{prefix} {record['panel_file']}: {record.get('rows', 0):,} rows [{label}]")
+                if record.get("metadata_warning"):
+                    print(f"WARNING  {record['panel_file']}: metadata sidecar issue: {record['metadata_warning']}")
             elif record.get("status") == "failed":
                 print(f"FAILED   {record['panel_file']}: {record.get('error', 'unknown error')}")
             elif record.get("status") == "skipped":

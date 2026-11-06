@@ -12,10 +12,12 @@ import sqlite3
 import tempfile
 import threading
 import time
+import uuid
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from collector.bus import PointBus
 from collector.config_loader import (
@@ -1270,8 +1272,114 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
         raise SystemExit(1)
     return summary
 
+class CollectorLoopAlreadyRunning(RuntimeError):
+    """Raised when another collector daemon already owns the project lock."""
+
+
+def _collector_process_is_alive(pid: Any) -> bool:
+    try:
+        value = int(pid)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if value <= 0:
+        return False
+    try:
+        os.kill(value, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OverflowError:
+        return False
+    except OSError as exc:
+        return exc.errno != getattr(__import__("errno"), "ESRCH", 3)
+
+
+@contextmanager
+def _collector_loop_process_lock() -> Iterator[None]:
+    """One stable cross-process lock for the continuous Collector loop.
+
+    It is deliberately independent of configurable Bus, Events, and heartbeat
+    paths. A changed storage path must not let a second live collector process
+    start against the same Grafana endpoints/project.
+    """
+    project_root = Path(__file__).resolve().parents[1]
+    lock_path = project_root / "data" / "runtime" / "collector-loop.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "pid": os.getpid(),
+        "hostname": socket.gethostname(),
+        "started_at_utc": _utc_stamp(),
+        "token": uuid.uuid4().hex,
+    }
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n"
+    descriptor: int | None = None
+    for _attempt in range(2):
+        try:
+            descriptor = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as handle:
+                descriptor = None
+                handle.write(encoded)
+                handle.flush()
+                os.fsync(handle.fileno())
+            break
+        except FileExistsError:
+            try:
+                existing = lock_path.read_text(encoding="utf-8")
+            except OSError as exc:
+                raise CollectorLoopAlreadyRunning(
+                    f"Collector lock cannot be inspected at {lock_path}: {exc}"
+                ) from exc
+            try:
+                owner = json.loads(existing)
+            except (TypeError, json.JSONDecodeError):
+                owner = {}
+            if isinstance(owner, dict) and _collector_process_is_alive(owner.get("pid")):
+                raise CollectorLoopAlreadyRunning(
+                    f"Another Collector loop is already running (PID {owner.get('pid')}, host {owner.get('hostname') or 'unknown'})."
+                )
+            if not owner:
+                try:
+                    lock_age = max(0.0, time.time() - lock_path.stat().st_mtime)
+                except FileNotFoundError:
+                    continue
+                if lock_age < 15:
+                    raise CollectorLoopAlreadyRunning(
+                        "Another Collector process is initializing its loop lock."
+                    )
+            try:
+                if lock_path.read_text(encoding="utf-8") == existing:
+                    lock_path.unlink()
+            except FileNotFoundError:
+                pass
+    else:
+        raise CollectorLoopAlreadyRunning(f"Could not acquire Collector loop lock: {lock_path}")
+
+    try:
+        yield
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+        try:
+            if lock_path.read_text(encoding="utf-8") == encoded:
+                lock_path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            logger.exception("Could not remove Collector process lock %s", lock_path)
+
+
 def cmd_loop() -> None:
     cfg = load_collector_config()
+    try:
+        with _collector_loop_process_lock():
+            _cmd_loop(cfg)
+    except CollectorLoopAlreadyRunning as exc:
+        ui.error(str(exc))
+
+
+def _cmd_loop(cfg: dict[str, Any]) -> None:
     poll = cfg.get("poll") or {}
     try:
         fail_warn = max(1, int(3 if poll.get("max_consecutive_failures_warn") is None else poll.get("max_consecutive_failures_warn")))
@@ -1350,18 +1458,19 @@ def cmd_loop() -> None:
     )
     heartbeat_thread.start()
 
-    # Optional: wait for first aligned slot before first collect. Heartbeat remains
-    # fresh during this wait so the dashboard can distinguish waiting from stopped.
-    first_collect_at = next_collect_at(sched, safety_margin_seconds=0.0)
-    scheduled_cycle_at_iran = first_collect_at.strftime("%Y-%m-%d %H:%M:%S IRAN")
-    wait0 = max(0.0, (first_collect_at - iran_now()).total_seconds())
-    if wait0 > 0.05:
-        ui.info(f"Aligning to grid — first collect at {scheduled_cycle_at_iran}")
-        ui.sleep_with_countdown(wait0, label="Align to grid")
-
     consecutive_fail = 0
     last_issue_fp: tuple | None = None
     try:
+        # Keep initial alignment inside the heartbeat cleanup scope. Ctrl+C
+        # during this wait must publish a final stopped heartbeat and join the
+        # heartbeat thread, just like a stop during a regular cycle.
+        first_collect_at = next_collect_at(sched, safety_margin_seconds=0.0)
+        scheduled_cycle_at_iran = first_collect_at.strftime("%Y-%m-%d %H:%M:%S IRAN")
+        wait0 = max(0.0, (first_collect_at - iran_now()).total_seconds())
+        if wait0 > 0.05:
+            ui.info(f"Aligning to grid — first collect at {scheduled_cycle_at_iran}")
+            ui.sleep_with_countdown(wait0, label="Align to grid")
+
         while True:
             utc_s, iran_s = now_pair()
             cycle_started = _utc_stamp()
@@ -1495,7 +1604,7 @@ def cmd_loop() -> None:
         ui.warn("Loop stopped by user")
     finally:
         heartbeat_stop.set()
-        heartbeat_thread.join(timeout=2.0)
+        heartbeat_thread.join()
         _update_heartbeat_state(
             heartbeat_state, heartbeat_lock,
             status="stopped",

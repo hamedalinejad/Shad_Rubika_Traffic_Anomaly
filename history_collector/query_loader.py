@@ -105,37 +105,155 @@ def load_panel_query(path: Path) -> PanelQueryFile:
     return PanelQueryFile(path=path, definition=data, sha256=hashlib.sha256(content.encode("utf-8")).hexdigest())
 
 
+def _sql_tokens(sql: str) -> tuple[list[tuple[str, int, int, int]], list[int]]:
+    """Tokenize SQL words outside strings/comments; keep source offsets and depth.
+
+    This is intentionally a small lexical scanner, not a SQL parser. It is
+    sufficient for the repository's read-only Grafana MySQL SELECT templates:
+    quoted aliases/string literals/comments and nested subqueries cannot
+    accidentally masquerade as top-level WHERE/GROUP/ORDER/LIMIT clauses.
+    """
+    tokens: list[tuple[str, int, int, int]] = []
+    semicolons: list[int] = []
+    index = 0
+    depth = 0
+    length = len(sql)
+    while index < length:
+        char = sql[index]
+        next_char = sql[index + 1] if index + 1 < length else ""
+
+        if char.isspace():
+            index += 1
+            continue
+
+        # MySQL comments: # line, -- line (with required following space),
+        # and /* ... */ block comments.
+        if char == "#":
+            newline = sql.find("\n", index + 1)
+            index = length if newline < 0 else newline + 1
+            continue
+        if char == "-" and next_char == "-" and (
+            index + 2 >= length or sql[index + 2].isspace()
+        ):
+            newline = sql.find("\n", index + 2)
+            index = length if newline < 0 else newline + 1
+            continue
+        if char == "/" and next_char == "*":
+            close = sql.find("*/", index + 2)
+            if close < 0:
+                raise QueryConfigurationError("SQL contains an unterminated block comment")
+            index = close + 2
+            continue
+
+        # String literals and quoted identifiers. Doubled quotes/backticks and
+        # backslash-escaped characters are skipped as one opaque token.
+        if char in {"'", '"', "`"}:
+            quote = char
+            token_start = index
+            index += 1
+            while index < length:
+                if sql[index] == "\\":
+                    index += 2
+                    continue
+                if sql[index] == quote:
+                    if index + 1 < length and sql[index + 1] == quote:
+                        index += 2
+                        continue
+                    token_end = index
+                    index += 1
+                    if quote == "`":
+                        tokens.append((sql[token_start + 1:token_end].upper(), token_start, index, depth))
+                    break
+                index += 1
+            else:
+                raise QueryConfigurationError("SQL contains an unterminated quoted value or identifier")
+            continue
+
+        if char == "(":
+            depth += 1
+            index += 1
+            continue
+        if char == ")":
+            depth -= 1
+            if depth < 0:
+                raise QueryConfigurationError("SQL contains an unmatched closing parenthesis")
+            index += 1
+            continue
+        if char == ";":
+            semicolons.append(index)
+            index += 1
+            continue
+
+        if char.isalpha() or char == "_":
+            token_start = index
+            index += 1
+            while index < length and (sql[index].isalnum() or sql[index] in {"_", "$"}):
+                index += 1
+            tokens.append((sql[token_start:index].upper(), token_start, index, depth))
+            continue
+        index += 1
+
+    if depth != 0:
+        raise QueryConfigurationError("SQL contains unmatched parentheses")
+    return tokens, semicolons
+
+
+def _top_level_clause(tokens: list[tuple[str, int, int, int]], words: tuple[str, ...]) -> int | None:
+    wanted = tuple(word.upper() for word in words)
+    for index in range(0, len(tokens) - len(wanted) + 1):
+        window = tokens[index:index + len(wanted)]
+        if all(token[0] == word and token[3] == 0 for token, word in zip(window, wanted)):
+            return window[0][1]
+    return None
+
+
 def _basic_select_check(sql: str, panel_name: str, index: int) -> None:
-    cleaned = sql.strip()
-    if cleaned.endswith(";"):
-        cleaned = cleaned[:-1].rstrip()
-    if not re.match(r"^SELECT\b", cleaned, flags=re.IGNORECASE):
+    if not isinstance(sql, str) or not sql.strip():
+        raise QueryConfigurationError(f"{panel_name}: queries[{index}] has no SQL text")
+    tokens, semicolons = _sql_tokens(sql)
+    if not tokens or tokens[0][0] != "SELECT" or tokens[0][3] != 0:
         raise QueryConfigurationError(f"{panel_name}: queries[{index}] must be a read-only SELECT query")
-    # Query config is a repository asset, but multi-statement SQL is never sent.
-    if ";" in cleaned:
+
+    # A final semicolon is optional; any other unquoted/uncommented delimiter
+    # would permit multiple statements and is rejected.
+    nonterminal_semicolons = [
+        position for position in semicolons
+        if sql[position + 1:].strip()
+    ]
+    if nonterminal_semicolons or len(semicolons) > 1:
         raise QueryConfigurationError(f"{panel_name}: queries[{index}] contains a forbidden SQL statement separator")
-    forbidden = (
-        r"\bINTO\s+(?:OUTFILE|DUMPFILE)\b",
-        r"\bFOR\s+UPDATE\b",
-        r"\bLOCK\s+IN\s+SHARE\s+MODE\b",
-    )
-    if any(re.search(pattern, cleaned, flags=re.IGNORECASE) for pattern in forbidden):
+
+    all_words = [token[0] for token in tokens]
+    if any(token[0] == "UNION" and token[3] == 0 for token in tokens):
         raise QueryConfigurationError(
-            f"{panel_name}: queries[{index}] contains a SQL clause that is not allowed for read-only history collection"
+            f"{panel_name}: queries[{index}] uses top-level UNION; each SELECT branch must be configured as a separate History panel so time bounds cannot be bypassed."
         )
-    if not re.search(r"\bclock\b", cleaned, flags=re.IGNORECASE):
+    forbidden_sequences = (
+        ("INTO", "OUTFILE"),
+        ("INTO", "DUMPFILE"),
+        ("FOR", "UPDATE"),
+        ("LOCK", "IN", "SHARE", "MODE"),
+    )
+    for sequence in forbidden_sequences:
+        if any(tuple(all_words[i:i + len(sequence)]) == sequence for i in range(len(all_words) - len(sequence) + 1)):
+            raise QueryConfigurationError(
+                f"{panel_name}: queries[{index}] contains a SQL clause that is not allowed for read-only history collection"
+            )
+    if "CLOCK" not in all_words:
         raise QueryConfigurationError(
             f"{panel_name}: queries[{index}] must expose/filter the Zabbix 'clock' timestamp column"
         )
 
 
 def _strip_ordering_and_limit(sql: str) -> str:
-    """Remove ORDER BY/LIMIT/OFFSET; history is sorted locally and must not truncate."""
-    match = re.search(r"\b(?:ORDER\s+BY|LIMIT|OFFSET)\b", sql, flags=re.IGNORECASE)
-    if not match:
-        return sql.strip()
-    return sql[:match.start()].rstrip()
-
+    """Remove top-level ORDER BY/LIMIT/OFFSET, preserving nested query clauses."""
+    tokens, _semicolons = _sql_tokens(sql)
+    positions = [
+        position for words in (("ORDER", "BY"), ("LIMIT",), ("OFFSET",))
+        if (position := _top_level_clause(tokens, words)) is not None
+    ]
+    return sql[:min(positions)].rstrip() if positions else sql.strip()
+    
 
 def build_historical_sql(sql: str, start_epoch: int, end_epoch: int) -> str:
     """Inject epoch-second bounds into a simple, read-only MySQL SELECT query.
@@ -153,17 +271,25 @@ def build_historical_sql(sql: str, start_epoch: int, end_epoch: int) -> str:
     query = _strip_ordering_and_limit(query)
 
     # Keep GROUP BY/HAVING clauses after the new WHERE predicate.
-    group_match = re.search(r"\b(?:GROUP\s+BY|HAVING)\b", query, flags=re.IGNORECASE)
-    if group_match:
-        head, tail = query[:group_match.start()].rstrip(), " " + query[group_match.start():].lstrip()
+    tokens, _semicolons = _sql_tokens(query)
+    group_positions = [
+        position for words in (("GROUP", "BY"), ("HAVING",))
+        if (position := _top_level_clause(tokens, words)) is not None
+    ]
+    if group_positions:
+        group_position = min(group_positions)
+        head, tail = query[:group_position].rstrip(), " " + query[group_position:].lstrip()
     else:
         head, tail = query.rstrip(), ""
 
-    where_match = re.search(r"\bWHERE\b", head, flags=re.IGNORECASE)
+    tokens, _semicolons = _sql_tokens(head)
+    where_position = _top_level_clause(tokens, ("WHERE",))
     bounds = f"clock >= {int(start_epoch)} AND clock <= {int(end_epoch)}"
-    if where_match:
-        prefix = head[:where_match.start()].rstrip()
-        condition = head[where_match.end():].strip()
+    if where_position is not None:
+        # Find the WHERE token's end using the token offsets, not a second regex.
+        where_end = next(token[2] for token in tokens if token[0] == "WHERE" and token[3] == 0)
+        prefix = head[:where_position].rstrip()
+        condition = head[where_end:].strip()
         if not condition:
             raise QueryConfigurationError("SQL query contains WHERE with no condition")
         head = f"{prefix} WHERE ({condition}) AND ({bounds})"

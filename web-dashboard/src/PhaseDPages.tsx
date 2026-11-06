@@ -103,6 +103,9 @@ export function SeriesPage() {
       inFlight = true;
       try {
         const data = await fetchSeriesPoints(selected, 180);
+        if (data.status && data.status !== "ok") {
+          throw new Error(data.error || data.reason || "Series point data is unavailable.");
+        }
         if (cancelled) return;
         setPoints(Array.isArray(data.items) ? data.items : []);
         setStatus(data.status || "");
@@ -345,6 +348,9 @@ export function EvaluationsPage() {
         limit: 40,
       });
       if (requestId !== requestSequence.current) return;
+      if (data.status === "error" || data.status === "unavailable") {
+        throw new Error(data.error || "Core evaluation store is unavailable.");
+      }
       const batch = Array.isArray(data.items) ? data.items : [];
       setItems((current) => append ? [...current, ...batch] : batch);
       setNextCursor(data.next_cursor ?? null);
@@ -445,50 +451,128 @@ export function SystemStatusPage() {
 
   useEffect(() => {
     void load();
-    const t = setInterval(() => void load(), 15000);
-    return () => clearInterval(t);
+    const timer = window.setInterval(() => void load(), 15000);
+    return () => window.clearInterval(timer);
   }, [load]);
 
   const services = data?.services || {};
   const rows = data?.series_health || [];
+  const runtime = data?.core_runtime || {};
+  const ledger = data?.processing_ledger || {};
+  const resourceMismatches = Array.isArray(runtime.resource_mismatches) ? runtime.resource_mismatches : [];
+  const recentQuarantined = Array.isArray(ledger.recent_quarantined) ? ledger.recent_quarantined : [];
+  const totalPendingBusRows = rows.reduce(
+    (total: number, item: any) => total + Number(item.pending_bus_rows || 0),
+    0,
+  );
 
   return (
-    <Panel title="System status">
+    <Panel title="Core engine health">
       <Err error={error} />
-      <div style={{ display: "flex", gap: 16, marginBottom: 16, flexWrap: "wrap" }}>
-        {Object.entries(services).map(([k, v]) => (
-          <div key={k} style={{ border: "1px solid #444", borderRadius: 8, padding: 10 }}>
-            <div style={{ opacity: 0.7, fontSize: 11 }}>{k}</div>
-            <strong>{String(v)}</strong>
-          </div>
-        ))}
-        <div style={{ border: "1px solid #444", borderRadius: 8, padding: 10 }}>
-          <div style={{ opacity: 0.7, fontSize: 11 }}>series_health_count</div>
-          <strong>{data?.series_health_count ?? "—"}</strong>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(190px,1fr))", gap: 10, marginBottom: 14 }}>
+        <div className="core-runtime-card">
+          <span>Core worker process</span>
+          <strong>{runtime.status || services.core_worker || "unknown"}</strong>
+          <small>{runtime.explanation || runtime.error || "Core runtime status has not been published."}</small>
+        </div>
+        <div className="core-runtime-card">
+          <span>Heartbeat age</span>
+          <strong>{runtime.heartbeat_age_seconds != null ? Number(runtime.heartbeat_age_seconds).toFixed(1) + " s" : "—"}</strong>
+          <small>Phase: {runtime.phase || "unknown"} · PID: {runtime.pid ?? "—"}</small>
+        </div>
+        <div className="core-runtime-card">
+          <span>Processing retries</span>
+          <strong>{ledger.retrying ?? "—"}</strong>
+          <small>Durable rows waiting for another processing attempt</small>
+        </div>
+        <div className="core-runtime-card">
+          <span>Quarantined points</span>
+          <strong>{ledger.quarantined ?? "—"}</strong>
+          <small>Terminally quarantined Bus rows requiring review</small>
+        </div>
+        <div className="core-runtime-card">
+          <span>Bus rows awaiting Core</span>
+          <strong>{totalPendingBusRows.toLocaleString("en-GB")}</strong>
+          <small>Raw telemetry still marked processed = 0</small>
         </div>
       </div>
-      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
-        <thead>
-          <tr>
-            <th align="left">series</th>
-            <th align="left">state</th>
-            <th align="left">missed_slots</th>
-            <th align="left">raw_age_s</th>
-            <th align="left">effective_age_s</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r: any) => (
-            <tr key={r.series_id}>
-              <td>{r.display_name || r.series_id}</td>
-              <td>{r.state}</td>
-              <td>{r.missed_slots ?? "—"}</td>
-              <td>{r.raw_age_seconds != null ? Number(r.raw_age_seconds).toFixed(1) : "—"}</td>
-              <td>{r.effective_age_seconds != null ? Number(r.effective_age_seconds).toFixed(1) : "—"}</td>
-            </tr>
+
+      {runtime.restart_required && (
+        <div className="core-runtime-warning" role="alert">
+          <strong>Core restart required:</strong> configuration now points to resources or Collector Registry content that this running Core process has not opened.
+          {resourceMismatches.map((item: any) => (
+            <div key={item.resource} style={{ marginTop: 5 }}>
+              <strong>{item.resource}</strong> · running: {item.opened || "unknown"} · configured: {item.configured || "unknown"}
+            </div>
           ))}
-        </tbody>
-      </table>
+        </div>
+      )}
+      {runtime.config_reload_status === "invalid" && runtime.config_reload_error && (
+        <div className="core-runtime-warning" role="alert">
+          <strong>Core config reload rejected:</strong> {runtime.config_reload_error}
+        </div>
+      )}
+      {ledger.error && <Err error={"Core processing ledger: " + ledger.error} />}
+      {ledger.available && ledger.schema_present === false && (
+        <p style={{ margin: "8px 0", fontSize: 10 }}>
+          Processing-failure ledger schema is not present yet; no retry/quarantine history is available in this Core database.
+        </p>
+      )}
+
+      <div className="core-runtime-service-list">
+        {Object.entries(services).map(([key, value]) => (
+          <div key={key}><span>{key.replace(/_/g, " ")}</span><strong>{String(value)}</strong></div>
+        ))}
+        <div><span>Monitored series</span><strong>{data?.series_health_count ?? "—"}</strong></div>
+        <div><span>Retry ledger total</span><strong>{ledger.total ?? "—"}</strong></div>
+        <div><span>Recovered points</span><strong>{ledger.recovered ?? "—"}</strong></div>
+      </div>
+
+      <h3 style={{ margin: "18px 0 6px", color: "var(--ink-secondary)", fontSize: 12 }}>Quarantined point review</h3>
+      {recentQuarantined.length ? (
+        <div style={{ maxHeight: 220, overflow: "auto" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 11 }}>
+            <thead><tr><th align="left">series</th><th align="left">Bus table / ID</th><th align="left">attempts</th><th align="left">last error</th></tr></thead>
+            <tbody>
+              {recentQuarantined.map((item: any) => (
+                <tr key={String(item.bus_table) + "/" + String(item.bus_id)}>
+                  <td>{item.series_id}</td>
+                  <td>{item.bus_table} · {item.bus_id}</td>
+                  <td>{item.attempts}</td>
+                  <td>{item.last_error}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p style={{ margin: 0, fontSize: 11 }}>No quarantined points are currently recorded in the visible ledger window.</p>
+      )}
+
+      <h3 style={{ margin: "20px 0 5px", color: "var(--ink-secondary)", fontSize: 12 }}>Source freshness by series</h3>
+      <p style={{ margin: "0 0 10px", fontSize: 10 }}>
+        These rows measure the age of incoming Bus samples. They do not, by themselves, prove that the Core worker process is running.
+      </p>
+      <div style={{ maxHeight: 480, overflow: "auto" }}>
+        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+          <thead><tr>
+            <th align="left">series</th><th align="left">source state</th><th align="left">missed slots</th>
+            <th align="left">raw age (s)</th><th align="left">effective age (s)</th>
+          </tr></thead>
+          <tbody>
+            {rows.map((row: any) => (
+              <tr key={row.series_id}>
+                <td>{row.display_name || row.series_id}</td>
+                <td>{row.state}</td>
+                <td>{row.missed_slots ?? "—"}</td>
+                <td>{row.pending_bus_rows != null ? Number(row.pending_bus_rows).toLocaleString("en-GB") : "—"}</td>
+                <td>{row.raw_age_seconds != null ? Number(row.raw_age_seconds).toFixed(1) : "—"}</td>
+                <td>{row.effective_age_seconds != null ? Number(row.effective_age_seconds).toFixed(1) : "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </Panel>
   );
 }

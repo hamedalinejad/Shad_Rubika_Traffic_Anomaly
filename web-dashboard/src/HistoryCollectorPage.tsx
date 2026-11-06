@@ -312,6 +312,8 @@ export function HistoryCollectorPage() {
                   <Metric label="PROGRESS" value={percent.toFixed(0) + "%"} />
                   <Metric label="SUCCESS" value={summary.successful_panels ?? 0} />
                   <Metric label="FAILED" value={summary.failed_panels ?? 0} />
+                  <Metric label="REUSED FILES" value={summary.reused_existing_files ?? 0} />
+                  <Metric label="NOT STARTED" value={summary.not_started_panels ?? 0} />
                   <Metric label="ROWS SAVED" value={Number(summary.total_rows || 0).toLocaleString("en-GB")} />
                 </div>
                 <div className="history-progress" aria-label={"Collection progress " + percent + "%"}>
@@ -410,7 +412,11 @@ export function HistoryCollectorPage() {
                     <tr key={item.panel_file}>
                       <td><strong>{item.panel_title || item.panel_file}</strong><br /><span className="history-muted">{item.panel_file}</span></td>
                       <td>{item.series_id || "—"}</td>
-                      <td className={item.status === "downloaded" ? "ok" : item.status === "failed" ? "bad" : ""}>{statusLabel(item.status)}</td>
+                      <td className={item.status === "downloaded" ? "ok" : item.status === "failed" ? "bad" : ""}>
+                        {item.reused_existing_file ? "Existing immutable file" : statusLabel(item.status)}
+                        {item.reused_existing_file && !item.existing_row_count_known && <><br /><span className="history-muted">Row count sidecar unavailable / hash mismatch</span></>}
+                        {item.metadata_warning && <><br /><span className="bad">Metadata warning: {item.metadata_warning}</span></>}
+                      </td>
                       <td>{Number(item.rows || 0).toLocaleString("en-GB")}</td>
                       <td>
                         {item.data_start_local || item.first_timestamp_ms

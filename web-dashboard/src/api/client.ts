@@ -197,3 +197,7 @@ export async function postBaselineBuilderStart(payload: {
 export async function postBaselineBuilderStop(): Promise<any> {
   return postJson("/api/baselines/builder/stop", {});
 }
+
+export async function fetchCollectorStatus(): Promise<any> {
+  return fetchJson("/api/collector/status");
+}

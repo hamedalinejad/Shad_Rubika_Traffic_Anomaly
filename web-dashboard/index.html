@@ -18,12 +18,13 @@
       .boot-circuit{fill:none;stroke:#139eb4;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;opacity:.8}
       .boot-core{fill:#fff;stroke:#277bd0;stroke-width:2}
       .boot-core-dot{fill:#0ca6b6;animation:boot-pulse 1.35s ease-in-out infinite;transform-origin:44px 44px}
+      .boot-ai-mark{fill:none;stroke:#187cae;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;opacity:.96}
       .boot-node{fill:#2b8fc2;stroke:#f8fcff;stroke-width:2}
       .boot-title{margin-top:13px;color:#173d60;font:800 15px/1.2 Inter,"Segoe UI",sans-serif;letter-spacing:.14em}
       .boot-subtitle{margin-top:7px;color:#56809f;font:700 9px/1.4 ui-monospace,Consolas,monospace;letter-spacing:.18em}
       .boot-caption{margin-top:18px;color:#829bb1;font:500 11px/1.5 Inter,"Segoe UI",sans-serif}
       .boot-progress{width:174px;height:3px;margin-top:18px;overflow:hidden;border-radius:9px;background:#dce8f2}
-      .boot-progress>span{display:block;width:100%;height:100%;border-radius:inherit;background:linear-gradient(90deg,#2b72d2,#10aab8);transform:scaleX(0);transform-origin:left center;animation:boot-progress 1.65s cubic-bezier(.45,.05,.25,1) forwards}
+      .boot-progress>span{display:block;width:100%;height:100%;border-radius:inherit;background:linear-gradient(90deg,#2b72d2,#10aab8);transform:scaleX(0);transform-origin:left center;animation:boot-progress 4.95s cubic-bezier(.45,.05,.25,1) forwards}
       @keyframes boot-spin{to{transform:rotate(360deg)}}
       @keyframes boot-pulse{0%,100%{transform:scale(.82);opacity:.75}50%{transform:scale(1.16);opacity:1}}
       @keyframes boot-progress{to{transform:scaleX(1)}}
@@ -31,7 +32,7 @@
     </style>
   </head>
   <body>
-    <div id="boot-splash" role="status" aria-live="polite" aria-label="Initializing network intelligence">
+    <div id="boot-splash" role="status" aria-live="polite" aria-label="Initializing AI network intelligence">
       <div class="boot-splash-inner">
         <svg class="boot-splash-logo" viewBox="0 0 88 88" aria-hidden="true">
           <circle class="boot-ring boot-ring--outer" cx="44" cy="44" r="34" />
@@ -39,10 +40,17 @@
           <path class="boot-circuit" d="M44 9V19 M44 69V79 M9 44H19 M69 44H79 M19.3 19.3L26.5 26.5 M61.5 61.5L68.7 68.7 M68.7 19.3L61.5 26.5 M26.5 61.5L19.3 68.7" />
           <circle class="boot-node" cx="44" cy="9" r="3.2" /><circle class="boot-node" cx="79" cy="44" r="3.2" />
           <circle class="boot-node" cx="44" cy="79" r="3.2" /><circle class="boot-node" cx="9" cy="44" r="3.2" />
-          <circle class="boot-core" cx="44" cy="44" r="13" /><circle class="boot-core-dot" cx="44" cy="44" r="5.5" />
+          <circle class="boot-core" cx="44" cy="44" r="15" />
+          <g class="boot-ai-mark">
+            <path d="M43.5 35.5c-2.4-2.1-6.2-1.8-8.2.7-2.6-.2-4.8 1.8-4.8 4.4-2.5 2.4-2.1 6.5.8 8.3.1 2.8 2.5 4.8 5.2 4.4 1.8 2 4.8 2.1 7 .4" />
+            <path d="M44.5 35.5c2.4-2.1 6.2-1.8 8.2.7 2.6-.2 4.8 1.8 4.8 4.4 2.5 2.4 2.1 6.5-.8 8.3-.1 2.8-2.5 4.8-5.2 4.4-1.8 2-4.8 2.1-7 .4" />
+            <path d="M44 35v18 M35 41c2 0 3 1.2 3 3.1M53 41c-2 0-3 1.2-3 3.1M35.5 49c1.6-.4 2.8.2 3.5 1.8M52.5 49c-1.6-.4-2.8.2-3.5 1.8" />
+            <circle cx="44" cy="44" r="2.2" fill="#0ca6b6" stroke="none" />
+          </g>
+          <circle class="boot-core-dot" cx="44" cy="44" r="2.3" />
         </svg>
         <div class="boot-title">TRAFFICWATCH</div>
-        <div class="boot-subtitle">NETWORK INTELLIGENCE CORE</div>
+        <div class="boot-subtitle">AI NETWORK INTELLIGENCE</div>
         <div class="boot-caption">Preparing your operations workspace</div>
         <div class="boot-progress" aria-hidden="true"><span></span></div>
       </div>

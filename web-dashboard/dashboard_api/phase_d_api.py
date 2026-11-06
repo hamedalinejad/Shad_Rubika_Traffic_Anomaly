@@ -263,6 +263,227 @@ def api_evaluations(
         conn.close()
 
 
+def _process_is_alive(pid: Any) -> bool:
+    try:
+        value = int(pid)
+        if value <= 0:
+            return False
+        os.kill(value, 0)
+        return True
+    except (TypeError, ValueError, OverflowError, ProcessLookupError):
+        return False
+    except PermissionError:
+        return True
+    except OSError as exc:
+        return exc.errno != getattr(__import__("errno"), "ESRCH", 3)
+
+
+def _parse_utc_age_seconds(value: Any, now: datetime | None = None) -> float | None:
+    if not value:
+        return None
+    try:
+        text = str(value).strip()
+        parsed = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        current = now or datetime.now(timezone.utc)
+        return round(max(0.0, (current - parsed.astimezone(timezone.utc)).total_seconds()), 1)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _normalized_path(value: Any) -> str:
+    return os.path.normcase(str(Path(str(value)).expanduser().resolve()))
+
+
+def _core_runtime_payload(core_cfg: dict[str, Any], series: list[dict[str, Any]]) -> dict[str, Any]:
+    """Expose actual Core process liveness and config-vs-opened resource drift."""
+    runtime_path = _resolve_config_path(
+        (core_cfg.get("baseline") or {}).get("runtime_status_path"),
+        "data/reports/core/baseline_runtime_status.json",
+    )
+    try:
+        payload = json.loads(runtime_path.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError("runtime status must be a JSON object")
+    except FileNotFoundError:
+        payload = None
+    except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+        return {
+            "status": "invalid",
+            "available": False,
+            "runtime_status_path": str(runtime_path),
+            "error": f"Cannot read Core runtime status: {exc}",
+            "restart_required": False,
+            "resource_mismatches": [],
+            "opened_resources": {},
+        }
+
+    if payload is None:
+        return {
+            "status": "unavailable",
+            "available": False,
+            "runtime_status_path": str(runtime_path),
+            "error": "Core has not published its runtime status file.",
+            "restart_required": False,
+            "resource_mismatches": [],
+            "opened_resources": {},
+        }
+
+    pid = payload.get("pid")
+    process_alive = _process_is_alive(pid)
+    age = _parse_utc_age_seconds(payload.get("updated_at_utc"))
+    worker_cfg = core_cfg.get("worker") or {}
+    try:
+        poll_seconds = max(1, int(worker_cfg.get("poll_seconds") or 30))
+    except (TypeError, ValueError, OverflowError):
+        poll_seconds = 30
+    stale_after = max(300, poll_seconds * 10)
+    if not process_alive:
+        status = "stopped"
+        explanation = "The last Core runtime file belongs to a process that is no longer running."
+    elif age is not None and age > stale_after:
+        status = "heartbeat_stale"
+        explanation = "The Core process exists, but its runtime status has not been refreshed recently; it may be busy or stalled."
+    else:
+        status = "running"
+        explanation = "The Core worker process is running and its runtime status is recent."
+
+    opened = payload.get("opened_resources")
+    opened = opened if isinstance(opened, dict) else {}
+    stores = core_cfg.get("stores") or {}
+    expected = {
+        "bus.sqlite_path": str(_resolve_bus_path().resolve()),
+        "stores.evaluations_sqlite": str(_resolve_config_path(
+            stores.get("evaluations_sqlite") or stores.get("detections_sqlite"),
+            "data/core/detections.sqlite",
+        )),
+        "stores.core_state_sqlite": str(_resolve_config_path(
+            stores.get("alerts_sqlite"),
+            "data/core/alerts.sqlite",
+        )),
+    }
+    mismatches: list[dict[str, str]] = []
+    for resource, current_path in expected.items():
+        opened_path = opened.get(resource)
+        if opened_path and _normalized_path(opened_path) != _normalized_path(current_path):
+            mismatches.append({
+                "resource": resource,
+                "opened": str(opened_path),
+                "configured": str(current_path),
+            })
+
+    collector_config_path = ROOT / "config" / "collector.json"
+    try:
+        current_registry_revision = hashlib.sha256(collector_config_path.read_bytes()).hexdigest()
+    except OSError:
+        current_registry_revision = None
+    loaded_registry_revision = payload.get("collector_registry_revision")
+    if not loaded_registry_revision:
+        mismatches.append({
+            "resource": "collector_registry_revision",
+            "opened": "not recorded by this Core process",
+            "configured": current_registry_revision or "unavailable",
+        })
+    elif current_registry_revision and str(loaded_registry_revision) != current_registry_revision:
+        mismatches.append({
+            "resource": "collector_registry_revision",
+            "opened": str(loaded_registry_revision),
+            "configured": current_registry_revision,
+        })
+
+    expected_tables = sorted({
+        str(item.get("bus_table"))
+        for item in series
+        if item.get("enabled") and item.get("bus_table")
+    })
+    opened_tables = opened.get("bus.tables")
+    if isinstance(opened_tables, list) and sorted(str(value) for value in opened_tables) != expected_tables:
+        mismatches.append({
+            "resource": "bus.tables",
+            "opened": ", ".join(sorted(str(value) for value in opened_tables)),
+            "configured": ", ".join(expected_tables),
+        })
+
+    return {
+        "status": status,
+        "available": True,
+        "process_alive": process_alive,
+        "pid": int(pid) if isinstance(pid, (int, str)) and str(pid).isdigit() else None,
+        "phase": str(payload.get("phase") or "unknown"),
+        "worker_started_at_utc": payload.get("worker_started_at_utc"),
+        "updated_at_utc": payload.get("updated_at_utc"),
+        "heartbeat_age_seconds": age,
+        "heartbeat_stale_after_seconds": stale_after,
+        "config_revision": payload.get("config_revision"),
+        "pending_config_revision": payload.get("pending_config_revision"),
+        "config_reload_status": payload.get("config_reload_status", "unknown"),
+        "config_reload_error": payload.get("config_reload_error"),
+        "restart_required_resources": payload.get("restart_required_resources", []),
+        "opened_resources": opened,
+        "resource_mismatches": mismatches,
+        "restart_required": bool(mismatches or payload.get("restart_required_resources")),
+
+        "runtime_status_path": str(runtime_path),
+        "explanation": explanation,
+        "baseline": {
+            "load_errors": payload.get("load_errors", 0),
+            "indexed_series_count": payload.get("indexed_series_count", 0),
+            "indexed_slots_total": payload.get("indexed_slots_total", 0),
+        },
+    }
+
+
+def _core_processing_ledger(core_cfg: dict[str, Any]) -> dict[str, Any]:
+    stores = core_cfg.get("stores") or {}
+    db_path = _resolve_config_path(stores.get("alerts_sqlite"), "data/core/alerts.sqlite")
+    result: dict[str, Any] = {
+        "available": db_path.is_file(),
+        "database": str(db_path),
+        "total": 0,
+        "retrying": 0,
+        "quarantined": 0,
+        "recovered": 0,
+        "recent_quarantined": [],
+        "schema_present": False,
+        "error": None,
+    }
+    if not result["available"]:
+        return result
+    try:
+        with sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True, timeout=1.5) as connection:
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA query_only = ON")
+            tables = {
+                str(row[0]) for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            if "core_processing_failures" not in tables:
+                result["available"] = True
+                result["schema_present"] = False
+                return result
+            result["schema_present"] = True
+            counts = connection.execute(
+                "SELECT upper(status) AS status, COUNT(*) AS count FROM core_processing_failures GROUP BY upper(status)"
+            ).fetchall()
+            for row in counts:
+                status_name = str(row["status"] or "").lower()
+                result[status_name] = int(row["count"] or 0)
+                result["total"] += int(row["count"] or 0)
+            rows = connection.execute(
+                """SELECT bus_table, bus_id, series_id, attempts, last_seen_utc, last_error
+                   FROM core_processing_failures
+                   WHERE upper(status) = 'QUARANTINED'
+                   ORDER BY last_seen_utc DESC, id DESC LIMIT 12"""
+            ).fetchall()
+            result["recent_quarantined"] = [dict(row) for row in rows]
+    except (sqlite3.Error, OSError) as exc:
+        result["available"] = False
+        result["error"] = f"{type(exc).__name__}: {exc}"
+    return result
+
+
 def api_monitor_status() -> dict[str, Any]:
     """Service/series health only — no alert severity history."""
     from core.system_status import SeriesHealthTracker, effective_status_params, classify_series_health
@@ -289,6 +510,17 @@ def api_monitor_status() -> dict[str, Any]:
                         if {"source_timestamp_ms", "timestamp_ms"}.issubset(set(cols))
                         else ("source_timestamp_ms" if "source_timestamp_ms" in cols else "timestamp_ms")
                     )
+                    pending_bus_rows = None
+                    if "processed" in cols:
+                        if "series_id" in cols:
+                            pending_bus_rows = int(conn.execute(
+                                f"SELECT COUNT(*) FROM [{table}] WHERE processed = 0 AND series_id = ?",
+                                (s["series_id"],),
+                            ).fetchone()[0] or 0)
+                        else:
+                            pending_bus_rows = int(conn.execute(
+                                f"SELECT COUNT(*) FROM [{table}] WHERE processed = 0"
+                            ).fetchone()[0] or 0)
                     if "series_id" in cols:
                         row = conn.execute(
                             f"SELECT {ts_expr} AS ts FROM [{table}] WHERE series_id = ? ORDER BY {ts_expr} DESC LIMIT 1",
@@ -302,6 +534,7 @@ def api_monitor_status() -> dict[str, Any]:
                         valid_source_ts = _positive_epoch_ms(row["ts"])
                         if valid_source_ts is not None:
                             tracker.observe(s["series_id"], valid_source_ts)
+                    s["_pending_bus_rows"] = pending_bus_rows
                 except Exception:
                     continue
         finally:
@@ -309,19 +542,12 @@ def api_monitor_status() -> dict[str, Any]:
 
     core_cfg = _load_json(ROOT / "config" / "core.json")
     now_ms = int(time.time() * 1000)
+    core_runtime = _core_runtime_payload(core_cfg, series)
     monitoring_started_at_ms = None
-    runtime_status_path = _resolve_config_path(
-        (core_cfg.get("baseline") or {}).get("runtime_status_path"),
-        "data/reports/core/baseline_runtime_status.json",
-    )
-    try:
-        runtime_status = json.loads(runtime_status_path.read_text(encoding="utf-8"))
-        started_text = runtime_status.get("worker_started_at_utc")
-        if started_text:
-            started_dt = datetime.fromisoformat(str(started_text).replace("Z", "+00:00"))
-            monitoring_started_at_ms = int(started_dt.timestamp() * 1000)
-    except (OSError, ValueError, TypeError, json.JSONDecodeError):
-        monitoring_started_at_ms = None
+    started_age = _parse_utc_age_seconds(core_runtime.get("worker_started_at_utc"))
+    if started_age is not None:
+        monitoring_started_at_ms = now_ms - int(started_age * 1000)
+    processing_ledger = _core_processing_ledger(core_cfg)
 
     for s in series:
         if not s.get("enabled"):
@@ -347,6 +573,7 @@ def api_monitor_status() -> dict[str, Any]:
             "missed_slots": h.get("missed_slots"),
             "raw_age_seconds": h.get("raw_age_seconds"),
             "effective_age_seconds": h.get("effective_age_seconds"),
+            "pending_bus_rows": s.get("_pending_bus_rows"),
             "params": params,
         })
 
@@ -356,7 +583,11 @@ def api_monitor_status() -> dict[str, Any]:
             "dashboard_api": "up",
             "bus_sqlite": _resolve_bus_path().is_file(),
             "detections_sqlite": _detections_db().is_file(),
+            "core_worker": core_runtime.get("status", "unknown"),
+            "core_restart_required": bool(core_runtime.get("restart_required")),
         },
+        "core_runtime": core_runtime,
+        "processing_ledger": processing_ledger,
         "series_health": health_rows,
         "series_health_count": len(health_rows),
     }
