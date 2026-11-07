@@ -13,4 +13,9 @@ if not exist "collector\__init__.py" (
   exit /b 1
 )
 "%PY%" run_collector.py loop
-if errorlevel 1 pause
+set "RC=%ERRORLEVEL%"
+echo.
+if not "%RC%"=="0" echo ERROR: Collector loop exited with code %RC%.
+echo Collector process ended. This window will stay open so the exit reason remains visible.
+pause
+exit /b %RC%
