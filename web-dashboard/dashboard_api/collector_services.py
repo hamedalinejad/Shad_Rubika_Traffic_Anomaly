@@ -6,6 +6,7 @@ seams, while the collector dashboard service implementation lives here.
 from __future__ import annotations
 
 from typing import Any
+import json
 import os
 import math
 import sys
@@ -228,6 +229,10 @@ def _collector_status_payload() -> dict:
             "series_id": series_id,
             "enabled": bool(item.get("enabled", True)),
             "endpoint": str(item.get("endpoint") or "main"),
+            "itemid": str(item.get("itemid") or ""),
+            "source_table": str(item.get("source_table") or ""),
+            "query_file": str(item.get("query_file") or ""),
+            "datasource_uid": str(item.get("datasource_uid") or ""),
             "table": table_name,
             "status": "disabled" if not item.get("enabled", True) else "never_seen",
             "timestamp_ms": None,
@@ -341,20 +346,27 @@ def _collector_status_payload() -> dict:
                 connection.row_factory = sqlite3.Row
                 connection.execute("PRAGMA query_only = ON")
                 rows = connection.execute(
-                    f'SELECT id, level, event_type, series_id, message, created_at_utc FROM "{events_table}" ORDER BY id DESC LIMIT 40'
+                    f'SELECT id, level, event_type, series_id, message, detail_json, created_at_utc FROM "{events_table}" ORDER BY id DESC LIMIT 40'
                 ).fetchall()
                 event_store["readable"] = True
-                event_store["recent"] = [
-                    {
+                recent_events = []
+                for row in rows:
+                    try:
+                        detail = json.loads(row["detail_json"] or "{}")
+                        if not isinstance(detail, dict):
+                            detail = {}
+                    except (TypeError, ValueError, json.JSONDecodeError):
+                        detail = {}
+                    recent_events.append({
                         "id": int(row["id"]),
                         "level": str(row["level"] or "info").lower(),
                         "event_type": str(row["event_type"] or "event"),
                         "series_id": str(row["series_id"] or ""),
                         "message": str(row["message"] or ""),
+                        "detail": detail,
                         "created_at_utc": str(row["created_at_utc"] or ""),
-                    }
-                    for row in rows
-                ]
+                    })
+                event_store["recent"] = recent_events
                 if rows:
                     event_store["latest_event_utc"] = str(rows[0]["created_at_utc"] or "")
                 cutoff = (datetime.now(timezone.utc) - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
