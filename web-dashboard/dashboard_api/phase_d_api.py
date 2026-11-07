@@ -6,6 +6,7 @@ import json
 import math
 import os
 import sqlite3
+import re
 import time
 from decimal import Decimal, InvalidOperation
 from datetime import datetime, timezone
@@ -109,6 +110,202 @@ def _resolve_bus_path() -> Path:
     if not path.is_absolute():
         path = ROOT / path
     return path
+
+
+
+
+def api_dcn_dashboard(limit: int = 180) -> dict[str, Any]:
+    """Render the original Grafana DCN panel topology from Collector Bus data."""
+    dashboard_path = ROOT / "Other-Data" / "dashbord-dcn.json"
+    if not dashboard_path.is_file():
+        return {"status": "unavailable", "error": "DCN source dashboard file is missing", "panels": []}
+
+    dashboard = _load_json(dashboard_path)
+    registry = _load_json(ROOT / "config" / "collector.json")
+    registry_rows = [
+        row for row in (registry.get("series") or [])
+        if isinstance(row, dict) and row.get("dashboard_source") == "mci-dc"
+    ]
+    by_identity: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for row in registry_rows:
+        identity = (
+            str(row.get("itemid") or "").strip(),
+            str(row.get("axis_name") or "").strip().casefold(),
+            str(row.get("datasource_uid") or "").strip(),
+        )
+        if all(identity):
+            if identity in by_identity:
+                raise ValueError(f"Duplicate DCN Registry identity: {identity!r}")
+            by_identity[identity] = row
+
+    try:
+        limit = max(1, min(int(limit), 1000))
+    except (TypeError, ValueError):
+        limit = 180
+
+    db_path = _resolve_bus_path()
+    conn: sqlite3.Connection | None = None
+    if db_path.is_file():
+        conn = sqlite3.connect(str(db_path), timeout=15)
+        conn.row_factory = sqlite3.Row
+
+    series_cache: dict[str, dict[str, Any]] = {}
+
+    def load_series(item: dict[str, Any] | None, itemid: str, alias: str) -> dict[str, Any]:
+        if item is None:
+            return {
+                "series_id": None, "itemid": itemid, "label": alias,
+                "enabled": False, "status": "unregistered", "reason": "no matching DCN Collector Registry entry",
+                "points": [],
+            }
+        sid = str(item.get("series_id") or "").strip()
+        if sid in series_cache:
+            return series_cache[sid]
+        result: dict[str, Any] = {
+            "series_id": sid, "itemid": itemid, "label": alias,
+            "enabled": item.get("enabled") is True, "status": "no_data", "reason": None,
+            "points": [],
+        }
+        if item.get("enabled") is not True:
+            result.update(status="disabled", reason="series is disabled in Collector Registry")
+            series_cache[sid] = result
+            return result
+        table = str(item.get("bus_table") or "").strip()
+        if conn is None:
+            result.update(status="bus_unavailable", reason="Collector SQLite database is not available")
+            series_cache[sid] = result
+            return result
+        if not table or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table):
+            result.update(status="invalid_registry", reason="invalid or missing Bus table in Collector Registry")
+            series_cache[sid] = result
+            return result
+        try:
+            columns = [str(row[1]) for row in conn.execute(f"PRAGMA table_info([{table}])").fetchall()]
+            if not columns:
+                result.update(status="table_missing", reason=f"Bus table {table} has not been created yet")
+                series_cache[sid] = result
+                return result
+            column_set = set(columns)
+            if "source_timestamp_ms" in column_set and "timestamp_ms" in column_set:
+                ts_expr = "COALESCE(source_timestamp_ms, timestamp_ms)"
+            elif "source_timestamp_ms" in column_set:
+                ts_expr = "source_timestamp_ms"
+            elif "timestamp_ms" in column_set:
+                ts_expr = "timestamp_ms"
+            else:
+                result.update(status="invalid_bus_schema", reason="Bus table has no supported timestamp column")
+                series_cache[sid] = result
+                return result
+            if "series_id" in column_set:
+                rows = conn.execute(
+                    f"SELECT * FROM [{table}] WHERE series_id = ? ORDER BY {ts_expr} DESC LIMIT ?",
+                    (sid, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    f"SELECT * FROM [{table}] ORDER BY {ts_expr} DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            points = []
+            for row in rows:
+                data = dict(row)
+                source_ts = data.get("source_timestamp_ms")
+                if source_ts is None:
+                    source_ts = data.get("timestamp_ms")
+                timestamp_ms = _positive_epoch_ms(source_ts)
+                if timestamp_ms is None:
+                    continue
+                raw_value = data.get("value_raw")
+                if raw_value is None:
+                    raw_value = data.get("value")
+                if isinstance(raw_value, bool):
+                    continue
+                try:
+                    value = float(raw_value)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if not math.isfinite(value):
+                    continue
+                points.append({
+                    "timestamp_ms": timestamp_ms,
+                    "value": value,
+                    "grid_status": data.get("grid_status") or "unknown",
+                    "source_lag_seconds": data.get("source_lag_seconds"),
+                })
+            points.reverse()
+            result["points"] = points
+            result["status"] = "ready" if points else "no_data"
+            result["reason"] = None if points else "no samples have been stored for this series yet"
+        except sqlite3.Error as exc:
+            result.update(status="query_error", reason=f"{type(exc).__name__}: {exc}")
+        series_cache[sid] = result
+        return result
+
+    panels: list[dict[str, Any]] = []
+    raw_query_count = 0
+    elements = (dashboard.get("spec") or {}).get("elements") or {}
+    try:
+        for element_key, wrapper in elements.items():
+            panel_spec = (wrapper or {}).get("spec") or {}
+            query_wrappers = ((panel_spec.get("data") or {}).get("spec") or {}).get("queries") or []
+            if not query_wrappers:
+                continue
+            try:
+                panel_id = int(panel_spec.get("id"))
+            except (TypeError, ValueError):
+                match = re.search(r"panel-(\d+)", str(element_key))
+                if not match:
+                    continue
+                panel_id = int(match.group(1))
+            panel_series: list[dict[str, Any]] = []
+            for query_wrapper in query_wrappers:
+                raw_query_count += 1
+                query_spec = (query_wrapper or {}).get("spec") or {}
+                query = query_spec.get("query") or {}
+                query_data = query.get("spec") or {}
+                datasource = query.get("datasource") or {}
+                datasource_uid = str(datasource.get("name") or datasource.get("uid") or "").strip()
+                sql = str(query_data.get("rawSql") or "")
+                item_match = re.search(r"\bitemid\s*=\s*['\"]?(\d+)['\"]?", sql, re.IGNORECASE)
+                alias_match = re.search(r"\bvalue\s+AS\s+'([^']+)'", sql, re.IGNORECASE)
+                if not item_match or not alias_match:
+                    panel_series.append({
+                        "series_id": None, "itemid": None, "label": "Unparsed Grafana query",
+                        "enabled": False, "status": "invalid_source_query",
+                        "reason": "query does not expose a supported itemid/value alias", "points": [],
+                    })
+                    continue
+                itemid, alias = item_match.group(1), alias_match.group(1).strip()
+                item = by_identity.get((itemid, alias.casefold(), datasource_uid))
+                panel_series.append(load_series(item, itemid, alias))
+            panels.append({
+                "panel_id": panel_id,
+                "title": str(panel_spec.get("title") or f"Panel {panel_id}"),
+                "viz_type": str(((panel_spec.get("vizConfig") or {}).get("group") or "timeseries")),
+                "series": panel_series,
+            })
+        panels.sort(key=lambda row: row["panel_id"])
+        ready_series = [row for row in series_cache.values() if row.get("status") == "ready"]
+        unique_source_count = len({
+            (str(q.get("itemid") or ""), str(q.get("label") or "").casefold())
+            for panel in panels for q in panel["series"] if q.get("itemid")
+        })
+        return {
+            "status": "ok",
+            "dashboard_title": str((dashboard.get("spec") or {}).get("title") or "DCN"),
+            "dashboard_name": str((dashboard.get("metadata") or {}).get("name") or ""),
+            "panel_count": len(panels),
+            "raw_query_count": raw_query_count,
+            "unique_series_count": unique_source_count,
+            "registry_series_count": len(registry_rows),
+            "ready_series_count": len(ready_series),
+            "series_with_data_count": len(ready_series),
+            "point_limit_per_series": limit,
+            "panels": panels,
+        }
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 def api_points(series_id: str, limit: int = 200) -> dict[str, Any]:
