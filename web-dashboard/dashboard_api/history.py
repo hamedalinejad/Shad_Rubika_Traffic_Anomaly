@@ -28,9 +28,15 @@ _ACTIVE_JOB: dict[str, Any] | None = None
 MAX_BODY_BYTES = 16 * 1024
 MAX_DURATION_DAYS = 3650
 
+# The dashboard API runs from the repository root in normal deployment, but
+# keep the helper import reliable for direct/importlib-based server startup.
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+from process_utils import is_process_alive
+
 
 def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 class HistoryApiError(RuntimeError):
@@ -160,26 +166,9 @@ def _latest_run(output_root: Path) -> dict[str, Any] | None:
     return None
 
 
-def _pid_alive(pid: Any) -> bool:
-    try:
-        value = int(pid)
-    except (TypeError, ValueError, OverflowError):
-        return False
-    if value <= 0:
-        return False
-    try:
-        os.kill(value, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        # Windows and POSIX may deny process inspection for a live process.
-        # Treat access-denied as alive to avoid accidentally starting a second worker.
-        return True
-    except OverflowError:
-        return False
-    except OSError as exc:
-        return exc.errno != getattr(__import__("errno"), "ESRCH", 3)
+def _pid_alive(pid: Any, expected_started_at: Any = None) -> bool:
+    """Use the shared cross-platform liveness check; tolerate Windows SystemError."""
+    return is_process_alive(pid, expected_started_at=expected_started_at)
 
 
 @contextmanager
@@ -259,7 +248,11 @@ def _live_run_from_disk(output_root: Path) -> dict[str, Any] | None:
             result["active"] = True
             result["run_dir"] = run_dir
             return result
-        if pid is not None and _pid_alive(pid):
+        expected_started_at = (
+            manifest.get("process_launch_observed_at_utc")
+            or manifest.get("started_at_utc")
+        )
+        if pid is not None and _pid_alive(pid, expected_started_at):
             result["active"] = True
             result["run_dir"] = run_dir
             return result
@@ -499,6 +492,10 @@ def _start_collection(days: Any) -> dict[str, Any]:
                 raise HistoryApiError(f"Cannot launch the History Collector: {exc}") from exc
 
         initial["process_id"] = process.pid
+        # Record immediately after Popen returns. The process creation time is
+        # just before this timestamp, making PID-reuse checks reliable without
+        # confusing a freshly launched process for a recycled PID.
+        initial["process_launch_observed_at_utc"] = _utc_now()
         _write_json_atomic(manifest_path, initial)
         _ACTIVE_JOB = {
             "process": process,

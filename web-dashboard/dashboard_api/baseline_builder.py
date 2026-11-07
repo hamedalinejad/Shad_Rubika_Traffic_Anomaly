@@ -26,6 +26,11 @@ _ACTIVE_JOB: dict[str, Any] | None = None
 MAX_BODY_BYTES = 16 * 1024
 MAX_WINDOW_DAYS = 3650
 
+# Make the shared process identity helper available for both script and imported startup.
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+from process_utils import is_process_alive
+
 
 class BaselineStudioError(RuntimeError):
     """Expected, user-safe Baseline Studio API error."""
@@ -223,15 +228,9 @@ def _iter_runs(reports_root: Path) -> list[Path]:
     return result
 
 
-def _pid_alive(pid: Any) -> bool:
-    try:
-        value = int(pid)
-        if value <= 0:
-            return False
-        os.kill(value, 0)
-        return True
-    except (TypeError, ValueError, OSError):
-        return False
+def _pid_alive(pid: Any, expected_started_at: Any = None) -> bool:
+    """Use shared Windows/POSIX liveness checks and avoid CPython os.kill failures."""
+    return is_process_alive(pid, expected_started_at=expected_started_at)
 
 
 def _active_run(reports_root: Path) -> dict[str, Any] | None:
@@ -242,12 +241,15 @@ def _active_run(reports_root: Path) -> dict[str, Any] | None:
         manifest = result["manifest"]
         if manifest.get("status") in {"starting", "running"}:
             worker_pid = manifest.get("process_id")
+            expected_started_at = (
+                manifest.get("started_at_utc") if worker_pid is not None else None
+            )
             if worker_pid is None:
                 try:
                     worker_pid = int((run_dir / "worker.pid").read_text(encoding="ascii").strip())
                 except (OSError, ValueError):
                     worker_pid = None
-            if _pid_alive(worker_pid):
+            if _pid_alive(worker_pid, expected_started_at):
                 result["active"] = True
                 result["run_dir"] = run_dir
                 return result
