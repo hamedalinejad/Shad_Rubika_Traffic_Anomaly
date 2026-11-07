@@ -173,6 +173,21 @@ class CircuitBreakerConcurrencyTests(unittest.TestCase):
         breaker.record_success(permit=probe_permit)
         self.assertEqual(breaker.snapshot()["state"], "closed")
 
+    def test_inconclusive_half_open_timeout_keeps_circuit_open(self) -> None:
+        breaker = EndpointCircuitBreaker(failure_threshold=1, cooldown_seconds=30)
+        allowed, _, _, permit = breaker.acquire_permit()
+        self.assertTrue(allowed)
+        breaker.record_failure("endpoint unavailable", permit=permit)
+        breaker._opened_until = time.monotonic() - 0.01
+
+        probe_allowed, _, _, probe_permit = breaker.acquire_permit()
+        self.assertTrue(probe_allowed)
+        breaker.record_neutral(probe_permit, reason="panel query timed out")
+        self.assertEqual(breaker.snapshot()["state"], "open")
+        retry_allowed, reason, _, _ = breaker.acquire_permit()
+        self.assertFalse(retry_allowed)
+        self.assertIn("timed out", str(reason))
+
 
 class ProcessAndScheduleTests(unittest.TestCase):
     def test_pid_validation_and_current_process(self) -> None:
