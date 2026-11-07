@@ -1,0 +1,260 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { AlertCircle, RefreshCw, Search, Waves } from "lucide-react";
+import { errorMessage } from "./api/client";
+import { fetchDcnDashboard } from "./api/client";
+
+type DcnPoint = {
+  timestamp_ms: number;
+  value: number;
+  grid_status?: string;
+  source_lag_seconds?: number | null;
+};
+
+type DcnSeries = {
+  series_id: string | null;
+  itemid: string | null;
+  label: string;
+  enabled: boolean;
+  status: string;
+  reason?: string | null;
+  points: DcnPoint[];
+};
+
+type DcnPanel = {
+  panel_id: number;
+  title: string;
+  viz_type?: string;
+  series: DcnSeries[];
+};
+
+type DcnPayload = {
+  status: string;
+  error?: string;
+  dashboard_title?: string;
+  dashboard_name?: string;
+  panel_count: number;
+  raw_query_count: number;
+  unique_series_count: number;
+  registry_series_count: number;
+  ready_series_count: number;
+  point_limit_per_series: number;
+  panels: DcnPanel[];
+};
+
+const LINE_COLORS = [
+  "#2563eb", "#0891b2", "#059669", "#d97706", "#7c3aed", "#db2777",
+  "#0f766e", "#ea580c", "#4f46e5", "#65a30d", "#0284c7", "#c026d3",
+  "#a16207", "#475569", "#dc2626", "#0d9488",
+];
+
+function numberLabel(value: number): string {
+  return Number(value).toLocaleString("en-US", { maximumFractionDigits: 1 });
+}
+
+function timeLabel(value: number): string {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "—";
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Tehran",
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(date);
+}
+
+function Chart({ series }: { series: DcnSeries[] }) {
+  const drawable = series.filter((item) => item.points.length > 0);
+  if (!drawable.length) {
+    const reasons = [...new Set(series.map((item) => item.reason).filter(Boolean))];
+    return (
+      <div className="dcn-empty-chart">
+        <div>
+          <strong>No stored telemetry samples yet</strong>
+          <div>{reasons[0] || "The panel and all its source signals are configured, but the Bus has no points to plot."}</div>
+        </div>
+      </div>
+    );
+  }
+
+  const all = drawable.flatMap((item) => item.points);
+  const minTime = Math.min(...all.map((point) => point.timestamp_ms));
+  const maxTime = Math.max(...all.map((point) => point.timestamp_ms));
+  const rawMin = Math.min(...all.map((point) => point.value));
+  const rawMax = Math.max(...all.map((point) => point.value));
+  const span = rawMax - rawMin;
+  const pad = span > 0 ? span * 0.08 : Math.max(Math.abs(rawMax) * 0.08, 1);
+  const minValue = rawMin - pad;
+  const maxValue = rawMax + pad;
+  const left = 62;
+  const top = 14;
+  const width = 870;
+  const height = 184;
+  const xAt = (timestamp: number) =>
+    left + (maxTime === minTime ? width : ((timestamp - minTime) / (maxTime - minTime)) * width);
+  const yAt = (value: number) => top + height - ((value - minValue) / (maxValue - minValue)) * height;
+  const yTicks = Array.from({ length: 5 }, (_, index) => minValue + ((maxValue - minValue) * index) / 4);
+  const xTicks = [minTime, minTime + (maxTime - minTime) / 2, maxTime];
+
+  return (
+    <svg className="dcn-chart" viewBox="0 0 960 238" role="img" aria-label="DCN time-series chart">
+      {yTicks.map((value, index) => {
+        const y = yAt(value);
+        return (
+          <g key={index}>
+            <line className="dcn-chart-grid" x1={left} x2={left + width} y1={y} y2={y} />
+            <text className="dcn-chart-axis" x={left - 8} y={y + 3} textAnchor="end">{numberLabel(value)}</text>
+          </g>
+        );
+      })}
+      <line className="dcn-chart-grid" x1={left} x2={left + width} y1={top + height} y2={top + height} />
+      {xTicks.map((value, index) => (
+        <text className="dcn-chart-axis" key={index} x={xAt(value)} y={top + height + 19} textAnchor={index === 0 ? "start" : index === 2 ? "end" : "middle"}>
+          {timeLabel(value)}
+        </text>
+      ))}
+      {drawable.map((item, index) => {
+        const points = [...item.points].sort((a, b) => a.timestamp_ms - b.timestamp_ms);
+        const path = points.map((point, pointIndex) =>
+          (pointIndex === 0 ? "M" : "L") + xAt(point.timestamp_ms).toFixed(2) + "," + yAt(point.value).toFixed(2)
+        ).join(" ");
+        return (
+          <path
+            key={item.series_id || item.itemid || item.label}
+            className="dcn-chart-line"
+            d={path}
+            stroke={LINE_COLORS[index % LINE_COLORS.length]}
+          >
+            <title>{item.label}: {points.length} points · latest {numberLabel(points[points.length - 1].value)}</title>
+          </path>
+        );
+      })}
+    </svg>
+  );
+}
+
+function statusText(series: DcnSeries): string {
+  if (series.status === "ready") return "data available";
+  if (series.status === "no_data") return "waiting for data";
+  if (series.status === "unregistered") return "not registered";
+  if (series.status === "disabled") return "disabled";
+  return series.status.replace(/_/g, " ");
+}
+
+function PanelCard({ panel, search }: { panel: DcnPanel; search: string }) {
+  const visible = panel.series.filter((item) => {
+    const q = search.trim().toLowerCase();
+    return !q || [item.label, item.series_id, item.itemid].some((value) => String(value || "").toLowerCase().includes(q));
+  });
+  if (!visible.length) return null;
+  const ready = visible.filter((item) => item.status === "ready").length;
+  return (
+    <section className="dcn-panel-card">
+      <div className="dcn-panel-heading">
+        <div>
+          <h2>{panel.title}</h2>
+          <p>GRAFANA PANEL {panel.panel_id} · {panel.viz_type || "TIMESERIES"}</p>
+        </div>
+        <span className="dcn-panel-count">{ready}/{visible.length} with data</span>
+      </div>
+      <Chart series={visible} />
+      <div className="dcn-legend">
+        {visible.map((item, index) => (
+          <div className="dcn-legend-item" key={(item.series_id || "unregistered") + "-" + item.itemid + "-" + index} title={item.reason || item.series_id || ""}>
+            <i className="dcn-legend-dot" style={{ background: item.status === "ready" ? LINE_COLORS[index % LINE_COLORS.length] : "#94a3b8" }} />
+            <span>{item.label}</span>
+            <span style={{ color: item.status === "ready" ? "var(--green)" : "var(--muted)" }}>· {statusText(item)}</span>
+          </div>
+        ))}
+      </div>
+      {visible.some((item) => item.status !== "ready") && (
+        <div className="dcn-panel-alert">
+          {visible.filter((item) => item.status !== "ready").length} signal(s) have no plotted samples or need attention. They are still listed above.
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function DCNDashboardPage() {
+  const [data, setData] = useState<DcnPayload | null>(null);
+  const [limit, setLimit] = useState("180");
+  const [search, setSearch] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    try {
+      const result = await fetchDcnDashboard(Number(limit));
+      if (result.status !== "ok") throw new Error(result.error || "DCN dashboard data is unavailable.");
+      setData(result as DcnPayload);
+      setError("");
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setLoading(false);
+    }
+  }, [limit]);
+
+  useEffect(() => {
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 30000);
+    return () => window.clearInterval(timer);
+  }, [refresh]);
+
+  const filteredPanels = useMemo(() => (data?.panels || []).filter((panel) =>
+    !search.trim() || panel.title.toLowerCase().includes(search.trim().toLowerCase()) ||
+    panel.series.some((item) => [item.label, item.series_id, item.itemid].some((value) => String(value || "").toLowerCase().includes(search.trim().toLowerCase())))
+  ), [data?.panels, search]);
+
+  const readySignals = data?.ready_series_count || 0;
+  const totalSignals = data?.unique_series_count || 0;
+
+  return (
+    <div className="dcn-dashboard">
+      <div className="phase-d-panel">
+        <div className="dcn-panel-heading">
+          <div>
+            <div className="eyebrow">MCI DATA CENTER · SOURCE DASHBOARD REPLICA</div>
+            <h2 style={{ margin: "5px 0 4px" }}>{data?.dashboard_title || "DCN Dashboard"}</h2>
+            <p className="dcn-source-note">Panel layout and signal definitions are read from Other-Data/dashbord-dcn.json. Bus data is refreshed every 30 seconds.</p>
+          </div>
+          <Waves size={25} color="var(--blue)" />
+        </div>
+        <div className="dcn-toolbar">
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flex: 1 }}>
+            <Search size={16} color="var(--muted)" />
+            <input aria-label="Filter DCN panels and signals" placeholder="Filter by panel, signal, or series ID…" value={search} onChange={(event) => setSearch(event.target.value)} />
+          </div>
+          <select aria-label="Points per signal" value={limit} onChange={(event) => setLimit(event.target.value)}>
+            <option value="60">Last 60 points</option>
+            <option value="180">Last 180 points</option>
+            <option value="360">Last 360 points</option>
+            <option value="720">Last 720 points</option>
+          </select>
+          <button type="button" onClick={() => void refresh()} disabled={loading}><RefreshCw size={14} /> {loading ? "Refreshing…" : "Refresh"}</button>
+        </div>
+        {error && <p style={{ color: "var(--red)", fontSize: 12 }}><AlertCircle size={14} /> {error}</p>}
+        <div className="dcn-summary">
+          <div className="dcn-summary-card"><span>GRAFANA PANELS</span><strong>{data?.panel_count ?? "—"}</strong><small>Source panel layout</small></div>
+          <div className="dcn-summary-card"><span>QUERY REFERENCES</span><strong>{data?.raw_query_count ?? "—"}</strong><small>Includes repeated panel references</small></div>
+          <div className="dcn-summary-card"><span>UNIQUE SIGNALS</span><strong>{totalSignals || "—"}</strong><small>Deduplicated source metrics</small></div>
+          <div className="dcn-summary-card"><span>WITH STORED DATA</span><strong>{readySignals}/{totalSignals || "—"}</strong><small>Series with Bus samples</small></div>
+        </div>
+        <p className="dcn-source-note">
+          Registry: {data?.registry_series_count ?? "—"} DCN records · visible panels: {filteredPanels.length}/{data?.panel_count ?? "—"} · each repeated source signal is queried once and can appear in more than one original panel.
+        </p>
+      </div>
+      {data && data.panels.length > 0 ? (
+        <div className="dcn-panel-grid">
+          {filteredPanels.map((panel) => <PanelCard key={panel.panel_id} panel={panel} search={search} />)}
+          {filteredPanels.length === 0 && <div className="dcn-empty-chart">No panels or signals match this filter.</div>}
+        </div>
+      ) : !loading ? (
+        <div className="dcn-empty-chart">The DCN dashboard source contains no panels to display.</div>
+      ) : null}
+    </div>
+  );
+}
