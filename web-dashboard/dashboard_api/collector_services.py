@@ -33,6 +33,63 @@ def _int_or_default(value: Any, default: int) -> int:
         return default
     return parsed
 
+def _series_age_thresholds(
+    global_schedule: dict[str, Any] | None,
+    series_schedule: dict[str, Any] | None,
+    interval_seconds: int,
+) -> tuple[int, int, int]:
+    """Return expected-lag, fresh-warning and stale-error ages in seconds.
+
+    Global Collector schedule values are defaults; a series-level schedule
+    overrides only the keys it explicitly supplies.
+    """
+    schedule = dict(global_schedule) if isinstance(global_schedule, dict) else {}
+    if isinstance(series_schedule, dict):
+        schedule.update(series_schedule)
+
+    expected_lag = max(
+        interval_seconds,
+        _int_or_default(schedule.get("expected_lag_seconds"), interval_seconds * 2)
+        + _int_or_default(schedule.get("retry_lag_tolerance_seconds"), 0),
+    )
+    warn_age = expected_lag + max(
+        interval_seconds,
+        _int_or_default(schedule.get("stale_slack_seconds"), interval_seconds),
+    )
+    stale_age = max(
+        warn_age + interval_seconds,
+        expected_lag + _int_or_default(
+            schedule.get("stale_error_slack_seconds"), interval_seconds * 2
+        ),
+    )
+    return expected_lag, warn_age, stale_age
+
+
+def _series_freshness_state(
+    age_seconds: float | int | None,
+    warn_age_seconds: float | int,
+    stale_age_seconds: float | int,
+) -> str:
+    """Classify source age consistently with the Collector freshness thresholds."""
+    if age_seconds is None:
+        return "never_seen"
+    try:
+        age = float(age_seconds)
+        warn_age = max(0.0, float(warn_age_seconds))
+        stale_age = max(warn_age, float(stale_age_seconds))
+    except (TypeError, ValueError, OverflowError):
+        return "unknown"
+    if not math.isfinite(age) or not math.isfinite(warn_age) or not math.isfinite(stale_age):
+        return "unknown"
+    if age < 0:
+        return "future"
+    if age <= warn_age:
+        return "fresh"
+    if age <= stale_age:
+        return "delayed"
+    return "stale"
+
+
 def _iran_tz():
     """Asia/Tehran zone — prefers injected IRAN from server, else ZoneInfo."""
     try:
@@ -46,11 +103,6 @@ def _iran_tz():
 
 
 _NAMES = frozenset(["read_recent_events","read_recent_points","_collector_status_payload","load_events_settings","load_points_settings","check_store_health","_read_process_heartbeat"])
-
-
-def _is_excluded_series(series_id: object) -> bool:
-    """Exclude the disabled Top-Policy WAF axis from collector status."""
-    return "WAF_POLICY" in str(series_id or "").upper()
 
 
 def invoke(services: dict[str, Any], function_name: str, *args, **kwargs):
@@ -202,7 +254,7 @@ def _collector_status_payload() -> dict:
     normalized_series = []
     for item in series_cfg:
         series_id = str(item.get("series_id") or "").strip()
-        if not series_id or _is_excluded_series(series_id):
+        if not series_id:
             continue
         table_name = str(item.get("bus_table") or default_table)
         if not IDENTIFIER_RE.fullmatch(table_name):
@@ -214,15 +266,12 @@ def _collector_status_payload() -> dict:
                 "total": 0, "pending": 0, "processed": 0, "expected_lag_seconds": None,
             })
             continue
-        schedule = item.get("schedule") or {}
         try:
-            expected_lag = max(
+            expected_lag, warn_age, stale_age = _series_age_thresholds(
+                config.get("schedule"),
+                item.get("schedule"),
                 interval_seconds,
-                _int_or_default(schedule.get("expected_lag_seconds"), interval_seconds * 2)
-                + _int_or_default(schedule.get("retry_lag_tolerance_seconds"), 0),
             )
-            warn_age = expected_lag + max(interval_seconds, _int_or_default(schedule.get("stale_slack_seconds"), interval_seconds))
-            stale_age = max(warn_age + interval_seconds, expected_lag + _int_or_default(schedule.get("stale_error_slack_seconds"), interval_seconds * 2))
         except Exception:
             expected_lag, warn_age, stale_age = interval_seconds * 2, interval_seconds * 3, interval_seconds * 5
         entry = {
@@ -297,14 +346,15 @@ def _collector_status_payload() -> dict:
                                 local = datetime.fromtimestamp(entry["timestamp_ms"] / 1000, tz=_iran_tz())
                                 entry["last_point_iran"] = local.strftime("%Y-%m-%d %H:%M:%S")
                                 entry["age_seconds"] = round((now_ms - entry["timestamp_ms"]) / 1000, 1)
-                                if not entry["enabled"]:
-                                    entry["status"] = "disabled"
-                                elif entry["age_seconds"] < 0:
-                                    entry["status"] = "future"
-                                elif entry["age_seconds"] <= entry["stale_age_seconds"]:
-                                    entry["status"] = "delayed"
-                                else:
-                                    entry["status"] = "stale"
+                                entry["status"] = (
+                                    "disabled"
+                                    if not entry["enabled"]
+                                    else _series_freshness_state(
+                                        entry["age_seconds"],
+                                        entry["warn_age_seconds"],
+                                        entry["stale_age_seconds"],
+                                    )
+                                )
                     except sqlite3.Error as exc:
                         for entry in entries:
                             entry["error"] = "Cannot query points table: " + str(exc)
