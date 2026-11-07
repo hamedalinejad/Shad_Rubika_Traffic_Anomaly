@@ -65,3 +65,19 @@ jobs:
         run: npm ci
       - name: Build dashboard
         run: npm run build
+
+  process-liveness:
+    name: Cross-platform process liveness
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify current PID and invalid PID handling
+        run: |
+          python -c "import os; from process_utils import is_process_alive; assert is_process_alive(os.getpid()), 'current process must be alive'; assert not is_process_alive(0), 'PID 0 must be invalid'; assert not is_process_alive(True), 'boolean PID must be rejected'; assert not is_process_alive('not-a-pid'), 'non-numeric PID must be rejected'; print('process liveness checks passed')"
