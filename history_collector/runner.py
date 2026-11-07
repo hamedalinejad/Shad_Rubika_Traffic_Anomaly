@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import ConfigurationError, CollectorConfig, PROJECT_ROOT, load_config
-from .extract import ResponseExtractionError, extract_points
+from .extract import NoSourceDataError, ResponseExtractionError, extract_points
 from .grafana_client import GrafanaClient, GrafanaRequestError
 from .query_loader import (
     PanelQueryFile,
@@ -381,15 +381,8 @@ def _panel_output_directory(panel: PanelQueryFile, cfg: CollectorConfig) -> Path
 
 
 def _is_empty_extraction_error(exc: BaseException) -> bool:
-    """True when Grafana answered but the requested clock window had no usable rows."""
-    if not isinstance(exc, ResponseExtractionError):
-        return False
-    text = str(exc).casefold()
-    return (
-        "no usable timestamp/value rows" in text
-        or "returned no data frames" in text
-    )
-
+    """Only retry shorter windows for a typed, structurally valid empty result."""
+    return isinstance(exc, NoSourceDataError)
 
 def collect_panel(
     panel: PanelQueryFile,

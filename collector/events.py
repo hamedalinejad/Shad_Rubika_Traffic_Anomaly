@@ -24,6 +24,8 @@ EVENT_TYPES = [
     "query_unauthorized",
     "query_fail",
     "extract_fail",
+    "source_no_data",
+    "source_data_restored",
     "collect_exception",
     "off_grid_sample",
     "new_fresh",

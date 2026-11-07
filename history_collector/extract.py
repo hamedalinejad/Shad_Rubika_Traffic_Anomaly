@@ -9,7 +9,11 @@ from typing import Any
 
 
 class ResponseExtractionError(ValueError):
-    pass
+    """Grafana returned an unusable or malformed historical response."""
+
+
+class NoSourceDataError(ResponseExtractionError):
+    """Grafana answered successfully, but the requested range has no rows."""
 
 
 def _checked_timestamp_ms(value: int) -> int | None:
@@ -112,66 +116,114 @@ def _raw_value(value: Any) -> str | None:
 
 def _get_frames(payload: dict[str, Any]) -> list[dict[str, Any]]:
     results = payload.get("results")
-    if not isinstance(results, dict):
-        raise ResponseExtractionError("Grafana response is missing the 'results' object")
+    if not isinstance(results, dict) or not results:
+        raise ResponseExtractionError(
+            "Grafana response is missing or has an empty 'results' object"
+        )
     frames: list[dict[str, Any]] = []
     errors: list[str] = []
     for ref_id, result in results.items():
         if not isinstance(result, dict):
-            continue
+            raise ResponseExtractionError(
+                f"Grafana result block {ref_id!r} is not an object"
+            )
         if result.get("error"):
             errors.append(f"{ref_id}: {result.get('error')}")
+        status = result.get("status")
+        if status not in (None, 200, "200"):
+            errors.append(f"{ref_id}: status={status}")
         raw_frames = result.get("frames")
-        if isinstance(raw_frames, list):
-            frames.extend(frame for frame in raw_frames if isinstance(frame, dict))
+        if not isinstance(raw_frames, list):
+            raise ResponseExtractionError(
+                f"Grafana result block {ref_id!r} is missing a valid frames array"
+            )
+        for index, frame in enumerate(raw_frames):
+            if not isinstance(frame, dict):
+                raise ResponseExtractionError(
+                    f"Grafana frame {ref_id}[{index}] is not an object"
+                )
+            frames.append(frame)
     if errors:
-        raise ResponseExtractionError("Grafana query result error: " + "; ".join(errors))
+        raise ResponseExtractionError(
+            "Grafana query result error: " + "; ".join(errors)
+        )
     if not frames:
-        errors = []
-        for ref_id, result in results.items():
-            if isinstance(result, dict) and result.get("status") and result.get("status") not in (200, "200"):
-                errors.append(f"{ref_id}: status={result.get('status')}")
-        detail = " (" + "; ".join(errors) + ")" if errors else ""
-        raise ResponseExtractionError("Grafana returned no data frames" + detail)
+        raise NoSourceDataError(
+            "Grafana query succeeded but returned no data frames for this time range"
+        )
     return frames
 
-
 def _field_arrays(frame: dict[str, Any]) -> tuple[list[dict[str, Any]], list[list[Any]]]:
+    """Return validated column arrays; never silently turn malformed columns into empty data."""
     schema = frame.get("schema")
     data = frame.get("data")
-    if isinstance(schema, dict) and isinstance(schema.get("fields"), list) and isinstance(data, dict):
-        fields = schema["fields"]
+    if isinstance(schema, dict) and "fields" in schema:
+        fields_raw = schema.get("fields")
+        if not isinstance(fields_raw, list) or not isinstance(data, dict):
+            raise ResponseExtractionError("Grafana frame has malformed schema/data objects")
         matrix = data.get("values")
-        if isinstance(matrix, list):
-            arrays: list[list[Any]] = []
-            for values in matrix:
-                if isinstance(values, list):
-                    arrays.append(values)
-                else:
-                    arrays.append([])
-            return [f if isinstance(f, dict) else {} for f in fields], arrays
+        if not isinstance(matrix, list):
+            raise ResponseExtractionError("Grafana frame is missing a valid data.values array")
+        if len(fields_raw) != len(matrix):
+            raise ResponseExtractionError(
+                f"Grafana frame field/value column counts differ ({len(fields_raw)} fields, {len(matrix)} columns)"
+            )
+        if any(not isinstance(field, dict) for field in fields_raw):
+            raise ResponseExtractionError("Grafana frame contains malformed field metadata")
+        if any(not isinstance(values, list) for values in matrix):
+            raise ResponseExtractionError("Grafana frame contains a non-list value column")
+        lengths = {len(values) for values in matrix}
+        if len(lengths) > 1:
+            raise ResponseExtractionError(
+                "Grafana frame columns have inconsistent row counts: "
+                + str(sorted(lengths))
+            )
+        return fields_raw, matrix
+
     # Legacy-like shape supported for future Grafana variations.
     fields_raw = frame.get("fields")
     if isinstance(fields_raw, list):
         fields: list[dict[str, Any]] = []
-        arrays = []
-        for item in fields_raw:
+        arrays: list[list[Any]] = []
+        for index, item in enumerate(fields_raw):
             if not isinstance(item, dict):
-                continue
+                raise ResponseExtractionError(
+                    f"Legacy Grafana frame field {index} is not an object"
+                )
             name = str(item.get("name") or "")
             values: list[Any] = []
             nested = item.get("data")
-            if isinstance(nested, dict) and isinstance(nested.get("values"), list):
+            if nested is not None:
+                if not isinstance(nested, dict) or not isinstance(nested.get("values"), list):
+                    raise ResponseExtractionError(
+                        f"Legacy Grafana frame field {name or index!r} has malformed data.values"
+                    )
                 values = nested["values"]
                 if values and isinstance(values[0], list):
+                    if len(values) != 1:
+                        raise ResponseExtractionError(
+                            f"Legacy Grafana frame field {name or index!r} has ambiguous nested values"
+                        )
                     values = values[0]
-            elif isinstance(item.get("values"), list):
+            elif "values" in item:
+                if not isinstance(item.get("values"), list):
+                    raise ResponseExtractionError(
+                        f"Legacy Grafana frame field {name or index!r} values are not an array"
+                    )
                 values = item["values"]
             fields.append({"name": name, "type": item.get("type")})
             arrays.append(values)
+        lengths = {len(values) for values in arrays}
+        if len(lengths) > 1:
+            raise ResponseExtractionError(
+                "Legacy Grafana frame columns have inconsistent row counts: "
+                + str(sorted(lengths))
+            )
         return fields, arrays
-    return [], []
 
+    raise ResponseExtractionError(
+        "Grafana frame has neither a valid schema/data frame nor a supported legacy fields array"
+    )
 
 def extract_points(payload: dict[str, Any], tz: Any) -> tuple[list[dict[str, Any]], int]:
     """Return long-form records and the count of malformed pairs skipped."""
@@ -179,6 +231,7 @@ def extract_points(payload: dict[str, Any], tz: Any) -> tuple[list[dict[str, Any
     rows: list[dict[str, Any]] = []
     invalid_count = 0
     frame_diagnostics: list[str] = []
+    has_any_raw_rows = False
 
     time_names = {"clock*1000", "timestamp_ms", "timestamp", "time", "clock", "datetime", "datetime_iran", "date time"}
     value_names = {"value", "traffic", "bytes", "traffic_value"}
@@ -191,9 +244,16 @@ def extract_points(payload: dict[str, Any], tz: Any) -> tuple[list[dict[str, Any
         frame_diagnostics.append(
             f"{frame_name}: fields={field_names}, lengths={lengths}"
         )
+        if not fields and not arrays:
+            # Valid empty Grafana frames have an empty fields/values pair.
+            continue
         if not fields or not arrays:
             invalid_count += 1
             continue
+        if not any(arrays):
+            # The frame has a valid schema, but the query produced zero row values.
+            continue
+        has_any_raw_rows = True
         time_index: int | None = None
         for i, field in enumerate(fields):
             name = str(field.get("name") or "").strip().casefold()
@@ -236,8 +296,13 @@ def extract_points(payload: dict[str, Any], tz: Any) -> tuple[list[dict[str, Any
         detail = "; ".join(frame_diagnostics[:8]) or "no frame schema available"
         if len(frame_diagnostics) > 8:
             detail += f"; ... {len(frame_diagnostics) - 8} more frame(s)"
+        if not has_any_raw_rows and invalid_count == 0:
+            raise NoSourceDataError(
+                "Grafana returned valid frame(s) with zero rows for this time range. "
+                f"Frame diagnostics: {detail}. Check item status, value_type, history table and retention."
+            )
         raise ResponseExtractionError(
-            "Grafana returned frames but no usable timestamp/value rows. "
+            "Grafana returned non-empty frames but no usable timestamp/value rows. "
             f"Invalid pairs skipped: {invalid_count}. Frame diagnostics: {detail}. "
             "Check the item history table/retention and Grafana frame fields for this query; "
             "the collector does not silently switch history tables."

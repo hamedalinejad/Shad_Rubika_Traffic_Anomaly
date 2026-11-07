@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 
 from collector.bus import PointBus
-from collector.extract import ExtractError, _to_ms, extract_last_point
+from collector.extract import ExtractError, NoDataError, _to_ms, extract_last_point
 from collector.resilience import EndpointCircuitBreaker
 from collector.schedule import IRAN, SeriesSchedule, next_collect_at
 from collector.schema import TrafficPoint
@@ -91,6 +91,39 @@ class GrafanaFrameExtractionTests(unittest.TestCase):
         )
         self.assertEqual(_to_ms("2026-07-05T00:01:00.000Z"), expected)
         self.assertIsNone(_to_ms(True))
+
+    def test_empty_frame_is_reported_as_no_data_not_alias_mismatch(self) -> None:
+        payload = {
+            "results": {
+                "A": {
+                    "status": 200,
+                    "frames": [{
+                        "schema": {"fields": []},
+                        "data": {"values": []},
+                    }],
+                }
+            }
+        }
+        with self.assertRaisesRegex(NoDataError, "empty data frame") as caught:
+            extract_last_point(payload, ["time", "clock*1000"], ["Receive-IG", "value"])
+        self.assertIsInstance(caught.exception, ExtractError)
+        self.assertIn("frame_shapes", str(caught.exception))
+        self.assertIn("fields=[], lengths=[]", str(caught.exception))
+
+    def test_grafana_query_error_is_not_misclassified_as_empty_data(self) -> None:
+        payload = {
+            "results": {
+                "A": {
+                    "error": "Incorrect syntax near ')'.",
+                    "status": 500,
+                    "frames": [],
+                }
+            }
+        }
+        with self.assertRaises(ExtractError) as caught:
+            extract_last_point(payload, ["time"], ["value"])
+        self.assertNotIsInstance(caught.exception, NoDataError)
+        self.assertIn("Incorrect syntax", str(caught.exception))
 
     def test_unusable_frame_reports_shape_instead_of_silently_returning(self) -> None:
         payload = {

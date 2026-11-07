@@ -44,6 +44,91 @@ def panel_queries(dashboard: dict[str, Any]) -> list[dict[str, Any]]:
     return output
 
 
+
+def audit_registry_query(
+    row: dict[str, Any],
+    source_name: str,
+    query_dir: Path,
+    history_files: set[str],
+    issues: list[str],
+    checked: dict[str, int],
+) -> None:
+    """Validate the actual SQL wired to each enabled source Registry entry."""
+    filename = Path(str(row.get("query_file") or "")).name
+    series_id = str(row.get("series_id") or filename or "unknown")
+    if not filename or not (query_dir / filename).is_file():
+        issues.append(f"{source_name} query file missing: {filename or series_id}")
+        return
+    if filename.casefold() not in history_files:
+        issues.append(f"{source_name} query not selected for History Collector: {filename}")
+    try:
+        definition = read_json(query_dir / filename)
+    except Exception as exc:
+        issues.append(f"{source_name} query JSON invalid ({filename}): {type(exc).__name__}: {exc}")
+        return
+
+    queries = definition.get("queries") or []
+    itemid = str(row.get("itemid") or "").strip()
+    if itemid:
+        candidates = [
+            query for query in queries
+            if str(((query or {}).get("datasource") or {}).get("type") or "").casefold() == "mysql"
+        ]
+        if len(candidates) != 1:
+            issues.append(f"{source_name} MySQL query count must be exactly one ({filename}); found {len(candidates)}")
+            return
+
+        query = candidates[0]
+        sql = str(query.get("rawSql") or "")
+        datasource = query.get("datasource") or {}
+        expected_uid = str(row.get("datasource_uid") or "").strip()
+        actual_uid = str(datasource.get("uid") or "").strip()
+        if expected_uid and actual_uid != expected_uid:
+            issues.append(f"{source_name} datasource UID mismatch ({filename}): expected {expected_uid}, got {actual_uid or '(missing)'}")
+
+        item_match = re.search(r"\bitemid\s*=\s*['\"]?(\d+)['\"]?", sql, re.IGNORECASE)
+        if not item_match or item_match.group(1) != itemid:
+            issues.append(f"{source_name} itemid mismatch ({filename}): Registry={itemid}, SQL={item_match.group(1) if item_match else '(missing)'}")
+
+        expected_table = str(row.get("source_table") or "").strip()
+        table_match = re.search(r"\bFROM\s+(?:zabbix\s*\.\s*)?([A-Za-z_][A-Za-z0-9_]*)", sql, re.IGNORECASE)
+        if expected_table and (not table_match or table_match.group(1).casefold() != expected_table.casefold()):
+            issues.append(f"{source_name} source table mismatch ({filename}): Registry={expected_table}, SQL={table_match.group(1) if table_match else '(missing)'}")
+
+        if not re.search(r"\bORDER\s+BY\s+clock\s+DESC\b", sql, re.IGNORECASE):
+            issues.append(f"{source_name} latest-point SQL must use ORDER BY clock DESC ({filename})")
+        if not re.search(r"\bLIMIT\s+\d+\b", sql, re.IGNORECASE):
+            issues.append(f"{source_name} latest-point SQL must use a finite LIMIT ({filename})")
+        checked["mysql"] += 1
+        return
+
+    candidates = [
+        query for query in queries
+        if str(((query or {}).get("datasource") or {}).get("type") or "").casefold() == "mssql"
+    ]
+    if len(candidates) != 1:
+        issues.append(f"{source_name} MSSQL query count must be exactly one ({filename}); found {len(candidates)}")
+        return
+
+    query = candidates[0]
+    sql = re.sub(r"\s+", " ", str(query.get("rawSql") or "")).casefold()
+    datasource = query.get("datasource") or {}
+    expected_uid = str(row.get("datasource_uid") or "").strip()
+    actual_uid = str(datasource.get("uid") or "").strip()
+    if expected_uid and actual_uid != expected_uid:
+        issues.append(f"{source_name} MSSQL datasource UID mismatch ({filename}): expected {expected_uid}, got {actual_uid or '(missing)'}")
+
+    time_column = re.sub(r"\s+", " ", str((definition.get("history") or {}).get("time_column") or "")).casefold()
+    if not time_column or time_column not in sql:
+        issues.append(f"{source_name} WAF query is missing its configured history.time_column ({filename})")
+    if "$__timefilter(dateadd(" in sql:
+        issues.append(f"{source_name} WAF query uses the unsafe comma-containing $__timeFilter(DATEADD(...)) macro ({filename})")
+    expected_filter = time_column + " between $__timefrom() and $__timeto()"
+    if not time_column or expected_filter not in sql:
+        issues.append(f"{source_name} WAF query must use {expected_filter} ({filename})")
+    checked["mssql_waf"] += 1
+
+
 def audit() -> dict[str, Any]:
     dcn = read_json(ROOT / "Other-Data" / "dashbord-dcn.json")
     wan = read_json(ROOT / "Other-Data" / "dashboard-mci-wan.json")
@@ -58,6 +143,7 @@ def audit() -> dict[str, Any]:
     }
     query_dir = ROOT / str((history.get("source") or {}).get("queries_dir") or "config/queries")
     issues: list[str] = []
+    checked = {"mysql": 0, "mssql_waf": 0}
 
     dcn_queries = panel_queries(dcn)
     dcn_itemids = {
@@ -76,11 +162,7 @@ def audit() -> dict[str, Any]:
         if row.get("enabled") is not True:
             issues.append(f"DCN source series is disabled: {row.get('series_id')}")
             continue
-        filename = Path(str(row.get("query_file") or "")).name
-        if not filename or not (query_dir / filename).is_file():
-            issues.append(f"DCN query file missing: {filename or row.get('series_id')}")
-        if filename.casefold() not in history_files:
-            issues.append(f"DCN query not selected for History Collector: {filename}")
+        audit_registry_query(row, "DCN", query_dir, history_files, issues, checked)
 
     wan_queries = panel_queries(wan)
     wan_mysql = [
@@ -119,11 +201,7 @@ def audit() -> dict[str, Any]:
         if row.get("enabled") is not True:
             issues.append(f"MCI-WAN source series is disabled: {row.get('series_id')}")
             continue
-        filename = Path(str(row.get("query_file") or "")).name
-        if not filename or not (query_dir / filename).is_file():
-            issues.append(f"MCI-WAN query file missing: {filename or row.get('series_id')}")
-        if filename.casefold() not in history_files:
-            issues.append(f"MCI-WAN query not selected for History Collector: {filename}")
+        audit_registry_query(row, "MCI-WAN", query_dir, history_files, issues, checked)
 
     return {
         "dcn": {
@@ -140,6 +218,8 @@ def audit() -> dict[str, Any]:
             "waf_policy_series": len(waf_by_panel.get(35, [])) + len(waf_by_panel.get(36, [])),
         },
         "history_query_files": len(history_files),
+        "audited_mysql_queries": checked["mysql"],
+        "audited_mssql_waf_queries": checked["mssql_waf"],
         "issues": issues,
     }
 

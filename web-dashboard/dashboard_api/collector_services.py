@@ -6,6 +6,7 @@ seams, while the collector dashboard service implementation lives here.
 from __future__ import annotations
 
 from typing import Any
+import json
 import os
 import math
 import sys
@@ -32,6 +33,67 @@ def _int_or_default(value: Any, default: int) -> int:
         return default
     return parsed
 
+def _series_age_thresholds(
+    global_schedule: dict[str, Any] | None,
+    series: dict[str, Any] | None,
+) -> tuple[int, int, int]:
+    """Mirror collector.schedule.SeriesSchedule stale thresholds exactly.
+
+    Source lag tolerance controls retry timing, not data freshness. Global
+    schedule values are defaults and series values override them.
+    """
+    schedule = dict(global_schedule) if isinstance(global_schedule, dict) else {}
+    if isinstance(series, dict):
+        local_schedule = series.get("schedule")
+        if isinstance(local_schedule, dict):
+            schedule.update(local_schedule)
+        for key in (
+            "expected_lag_seconds",
+            "stale_slack_seconds",
+            "stale_error_slack_seconds",
+        ):
+            if series.get(key) is not None:
+                schedule[key] = series[key]
+
+    expected_lag = max(
+        0,
+        _int_or_default(schedule.get("expected_lag_seconds"), 300),
+    )
+    warn_age = expected_lag + max(
+        0,
+        _int_or_default(schedule.get("stale_slack_seconds"), 120),
+    )
+    stale_age = expected_lag + max(
+        0,
+        _int_or_default(schedule.get("stale_error_slack_seconds"), 300),
+    )
+    return expected_lag, warn_age, stale_age
+
+def _series_freshness_state(
+    age_seconds: float | int | None,
+    warn_age_seconds: float | int,
+    stale_age_seconds: float | int,
+) -> str:
+    """Classify source age consistently with the Collector freshness thresholds."""
+    if age_seconds is None:
+        return "never_seen"
+    try:
+        age = float(age_seconds)
+        warn_age = max(0.0, float(warn_age_seconds))
+        stale_age = float(stale_age_seconds)
+    except (TypeError, ValueError, OverflowError):
+        return "unknown"
+    if not math.isfinite(age) or not math.isfinite(warn_age) or not math.isfinite(stale_age):
+        return "unknown"
+    if age < 0:
+        return "future"
+    if age <= warn_age:
+        return "fresh"
+    if age <= stale_age:
+        return "delayed"
+    return "stale"
+
+
 def _iran_tz():
     """Asia/Tehran zone — prefers injected IRAN from server, else ZoneInfo."""
     try:
@@ -45,11 +107,6 @@ def _iran_tz():
 
 
 _NAMES = frozenset(["read_recent_events","read_recent_points","_collector_status_payload","load_events_settings","load_points_settings","check_store_health","_read_process_heartbeat"])
-
-
-def _is_excluded_series(series_id: object) -> bool:
-    """Exclude the disabled Top-Policy WAF axis from collector status."""
-    return "WAF_POLICY" in str(series_id or "").upper()
 
 
 def invoke(services: dict[str, Any], function_name: str, *args, **kwargs):
@@ -201,7 +258,7 @@ def _collector_status_payload() -> dict:
     normalized_series = []
     for item in series_cfg:
         series_id = str(item.get("series_id") or "").strip()
-        if not series_id or _is_excluded_series(series_id):
+        if not series_id:
             continue
         table_name = str(item.get("bus_table") or default_table)
         if not IDENTIFIER_RE.fullmatch(table_name):
@@ -213,21 +270,21 @@ def _collector_status_payload() -> dict:
                 "total": 0, "pending": 0, "processed": 0, "expected_lag_seconds": None,
             })
             continue
-        schedule = item.get("schedule") or {}
         try:
-            expected_lag = max(
-                interval_seconds,
-                _int_or_default(schedule.get("expected_lag_seconds"), interval_seconds * 2)
-                + _int_or_default(schedule.get("retry_lag_tolerance_seconds"), 0),
+            expected_lag, warn_age, stale_age = _series_age_thresholds(
+                config.get("schedule"),
+                item,
             )
-            warn_age = expected_lag + max(interval_seconds, _int_or_default(schedule.get("stale_slack_seconds"), interval_seconds))
-            stale_age = max(warn_age + interval_seconds, expected_lag + _int_or_default(schedule.get("stale_error_slack_seconds"), interval_seconds * 2))
         except Exception:
-            expected_lag, warn_age, stale_age = interval_seconds * 2, interval_seconds * 3, interval_seconds * 5
+            expected_lag, warn_age, stale_age = 300, 420, 600
         entry = {
             "series_id": series_id,
             "enabled": bool(item.get("enabled", True)),
             "endpoint": str(item.get("endpoint") or "main"),
+            "itemid": str(item.get("itemid") or ""),
+            "source_table": str(item.get("source_table") or ""),
+            "query_file": str(item.get("query_file") or ""),
+            "datasource_uid": str(item.get("datasource_uid") or ""),
             "table": table_name,
             "status": "disabled" if not item.get("enabled", True) else "never_seen",
             "timestamp_ms": None,
@@ -292,14 +349,15 @@ def _collector_status_payload() -> dict:
                                 local = datetime.fromtimestamp(entry["timestamp_ms"] / 1000, tz=_iran_tz())
                                 entry["last_point_iran"] = local.strftime("%Y-%m-%d %H:%M:%S")
                                 entry["age_seconds"] = round((now_ms - entry["timestamp_ms"]) / 1000, 1)
-                                if not entry["enabled"]:
-                                    entry["status"] = "disabled"
-                                elif entry["age_seconds"] < 0:
-                                    entry["status"] = "future"
-                                elif entry["age_seconds"] <= entry["stale_age_seconds"]:
-                                    entry["status"] = "delayed"
-                                else:
-                                    entry["status"] = "stale"
+                                entry["status"] = (
+                                    "disabled"
+                                    if not entry["enabled"]
+                                    else _series_freshness_state(
+                                        entry["age_seconds"],
+                                        entry["warn_age_seconds"],
+                                        entry["stale_age_seconds"],
+                                    )
+                                )
                     except sqlite3.Error as exc:
                         for entry in entries:
                             entry["error"] = "Cannot query points table: " + str(exc)
@@ -341,20 +399,27 @@ def _collector_status_payload() -> dict:
                 connection.row_factory = sqlite3.Row
                 connection.execute("PRAGMA query_only = ON")
                 rows = connection.execute(
-                    f'SELECT id, level, event_type, series_id, message, created_at_utc FROM "{events_table}" ORDER BY id DESC LIMIT 40'
+                    f'SELECT id, level, event_type, series_id, message, detail_json, created_at_utc FROM "{events_table}" ORDER BY id DESC LIMIT 40'
                 ).fetchall()
                 event_store["readable"] = True
-                event_store["recent"] = [
-                    {
+                recent_events = []
+                for row in rows:
+                    try:
+                        detail = json.loads(row["detail_json"] or "{}")
+                        if not isinstance(detail, dict):
+                            detail = {}
+                    except (TypeError, ValueError, json.JSONDecodeError):
+                        detail = {}
+                    recent_events.append({
                         "id": int(row["id"]),
                         "level": str(row["level"] or "info").lower(),
                         "event_type": str(row["event_type"] or "event"),
                         "series_id": str(row["series_id"] or ""),
                         "message": str(row["message"] or ""),
+                        "detail": detail,
                         "created_at_utc": str(row["created_at_utc"] or ""),
-                    }
-                    for row in rows
-                ]
+                    })
+                event_store["recent"] = recent_events
                 if rows:
                     event_store["latest_event_utc"] = str(rows[0]["created_at_utc"] or "")
                 cutoff = (datetime.now(timezone.utc) - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
