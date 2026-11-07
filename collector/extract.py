@@ -20,7 +20,11 @@ from typing import Any, Optional, Sequence
 
 
 class ExtractError(Exception):
-    pass
+    """Grafana response could not be converted into a trustworthy point."""
+
+
+class NoDataError(ExtractError):
+    """Grafana answered successfully, but the query returned zero rows."""
 
 
 def _field_values(field: dict[str, Any]) -> list[Any]:
@@ -160,22 +164,35 @@ def extract_last_point(
     time_field_names: Sequence[str],
     value_field_names: Sequence[str],
 ) -> tuple[int, float]:
+    results = payload.get("results")
+    if not isinstance(results, dict):
+        raise ExtractError("Grafana response is missing the 'results' object")
+    query_errors = [
+        f"{ref}: {block.get('error')}"
+        for ref, block in results.items()
+        if isinstance(block, dict) and block.get("error")
+    ]
+    if query_errors:
+        raise ExtractError("Grafana query execution error: " + "; ".join(query_errors))
+
     frames = _frames_from_response(payload)
     if not frames:
-        results = payload.get("results") or {}
-        errors = []
-        if isinstance(results, dict):
-            for ref, block in results.items():
-                if isinstance(block, dict) and block.get("error"):
-                    errors.append(f"{ref}: {block.get('error')}")
-        raise ExtractError(
-            "No frames in ds/query response"
-            + (f" ({'; '.join(errors)})" if errors else "")
+        refs = ", ".join(str(ref) for ref in results) or "none"
+        statuses = [
+            f"{ref}: status={block.get('status')}"
+            for ref, block in results.items()
+            if isinstance(block, dict) and block.get("status") not in (None, 200, "200")
+        ]
+        detail = f"; {'; '.join(statuses)}" if statuses else ""
+        raise NoDataError(
+            f"Grafana query returned no rows or data frames (refIds={refs}{detail}). "
+            "The datasource answered but supplied no samples for this query/time range."
         )
 
     best: Optional[tuple[int, float]] = None
     seen_field_names: list[str] = []
     frame_diagnostics: list[str] = []
+    has_any_row_values = False
 
     for frame in frames:
         schema = frame.get("schema") or {}
@@ -186,6 +203,10 @@ def extract_last_point(
             frame_diagnostics.append(
                 f"fields={[str(x.get('name') or '?') if isinstance(x, dict) else '?' for x in fields_meta]}, "
                 f"lengths={[len(x) if isinstance(x, list) else -1 for x in values_matrix]}"
+            )
+            has_any_row_values = has_any_row_values or any(
+                isinstance(column_values, list) and len(column_values) > 0
+                for column_values in values_matrix
             )
 
         time_vals: Optional[list[Any]] = None
@@ -237,6 +258,9 @@ def extract_last_point(
         else:
             fields = frame.get("fields")
             if isinstance(fields, list):
+                has_any_row_values = has_any_row_values or any(
+                    bool(_field_values(field)) for field in fields if isinstance(field, dict)
+                )
                 for f in fields:
                     if not isinstance(f, dict):
                         continue
@@ -281,11 +305,16 @@ def extract_last_point(
 
     if best is None:
         unique_names = sorted({n for n in seen_field_names if n})
-        raise ExtractError(
-            "Could not find a usable time/value pair "
+        diagnostics = (
             f"(time={list(time_field_names)}, value={list(value_field_names)}"
             + (f", frame_fields={unique_names}" if unique_names else "")
             + (f", frame_shapes={frame_diagnostics[:4]}" if frame_diagnostics else "")
             + ")"
         )
+        if not has_any_row_values:
+            raise NoDataError(
+                "Grafana returned an empty data frame (zero rows); this is source-data absence, "
+                "not an alias mismatch. " + diagnostics
+            )
+        raise ExtractError("Could not find a usable time/value pair " + diagnostics)
     return best
