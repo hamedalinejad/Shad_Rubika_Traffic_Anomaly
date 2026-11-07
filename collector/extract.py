@@ -183,9 +183,13 @@ def extract_last_point(
             for ref, block in results.items()
             if isinstance(block, dict) and block.get("status") not in (None, 200, "200")
         ]
-        detail = f"; {'; '.join(statuses)}" if statuses else ""
+        if statuses:
+            raise ExtractError(
+                "Grafana returned no frames with a non-success query status: "
+                + "; ".join(statuses)
+            )
         raise NoDataError(
-            f"Grafana query returned no rows or data frames (refIds={refs}{detail}). "
+            f"Grafana query returned no rows or data frames (refIds={refs}). "
             "The datasource answered but supplied no samples for this query/time range."
         )
 
