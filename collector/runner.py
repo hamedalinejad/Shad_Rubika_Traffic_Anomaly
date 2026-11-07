@@ -284,7 +284,10 @@ def _record_endpoint_circuit_failure(
 ) -> None:
     counts, force_open, cooldown = _endpoint_failure_policy(error, circuit)
     if not counts:
-        circuit.record_success(permit=permit)
+        if error.kind == "timeout":
+            circuit.record_neutral(permit=permit, reason=str(error))
+        else:
+            circuit.record_success(permit=permit)
         return
     opened = circuit.record_failure(
         str(error),
