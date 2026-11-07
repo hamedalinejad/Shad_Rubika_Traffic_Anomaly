@@ -35,35 +35,40 @@ def _int_or_default(value: Any, default: int) -> int:
 
 def _series_age_thresholds(
     global_schedule: dict[str, Any] | None,
-    series_schedule: dict[str, Any] | None,
+    series: dict[str, Any] | None,
     interval_seconds: int,
 ) -> tuple[int, int, int]:
-    """Return expected-lag, fresh-warning and stale-error ages in seconds.
+    """Mirror collector.schedule.SeriesSchedule stale thresholds exactly.
 
-    Global Collector schedule values are defaults; a series-level schedule
-    overrides only the keys it explicitly supplies.
+    Source lag tolerance controls retry timing, not data freshness. Global
+    schedule values are defaults and series values override them.
     """
     schedule = dict(global_schedule) if isinstance(global_schedule, dict) else {}
-    if isinstance(series_schedule, dict):
-        schedule.update(series_schedule)
+    if isinstance(series, dict):
+        local_schedule = series.get("schedule")
+        if isinstance(local_schedule, dict):
+            schedule.update(local_schedule)
+        for key in (
+            "expected_lag_seconds",
+            "stale_slack_seconds",
+            "stale_error_slack_seconds",
+        ):
+            if series.get(key) is not None:
+                schedule[key] = series[key]
 
     expected_lag = max(
-        interval_seconds,
-        _int_or_default(schedule.get("expected_lag_seconds"), interval_seconds * 2)
-        + _int_or_default(schedule.get("retry_lag_tolerance_seconds"), 0),
+        0,
+        _int_or_default(schedule.get("expected_lag_seconds"), interval_seconds * 2),
     )
     warn_age = expected_lag + max(
-        interval_seconds,
+        0,
         _int_or_default(schedule.get("stale_slack_seconds"), interval_seconds),
     )
-    stale_age = max(
-        warn_age + interval_seconds,
-        expected_lag + _int_or_default(
-            schedule.get("stale_error_slack_seconds"), interval_seconds * 2
-        ),
+    stale_age = expected_lag + max(
+        0,
+        _int_or_default(schedule.get("stale_error_slack_seconds"), interval_seconds * 2),
     )
     return expected_lag, warn_age, stale_age
-
 
 def _series_freshness_state(
     age_seconds: float | int | None,
@@ -76,7 +81,7 @@ def _series_freshness_state(
     try:
         age = float(age_seconds)
         warn_age = max(0.0, float(warn_age_seconds))
-        stale_age = max(warn_age, float(stale_age_seconds))
+        stale_age = float(stale_age_seconds)
     except (TypeError, ValueError, OverflowError):
         return "unknown"
     if not math.isfinite(age) or not math.isfinite(warn_age) or not math.isfinite(stale_age):
