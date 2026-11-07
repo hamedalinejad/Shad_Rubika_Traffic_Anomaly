@@ -113,13 +113,49 @@ def load_panel_query(path: Path) -> PanelQueryFile:
             required_column = str(history_cfg.get("time_column") or "").strip()
             for index, query in enumerate(queries):
                 sql = str(query.get("rawSql") or "")
-                if "$__timeFilter(" not in sql:
-                    raise QueryConfigurationError(
-                        f"{path.name}: queries[{index}] must contain $__timeFilter(...) when history.filter_mode is grafana_macro"
-                    )
-                if required_column and required_column.casefold() not in sql.casefold():
+                normalized_sql = re.sub(r"\s+", " ", sql).casefold()
+                normalized_column = re.sub(r"\s+", " ", required_column).casefold()
+
+                if required_column and normalized_column not in normalized_sql:
                     raise QueryConfigurationError(
                         f"{path.name}: queries[{index}] does not use history.time_column={required_column!r}"
+                    )
+
+                # $__timeFilter takes a single date-column argument. Passing a
+                # function with commas (e.g. DATEADD(MINUTE, -210, dt)) is unsafe:
+                # Grafana's MSSQL macro parser can split at the first comma.
+                time_filter_matches = list(
+                    re.finditer(r"\$__timeFilter\s*\(([^)]*)\)", sql, re.IGNORECASE)
+                )
+                has_time_from = bool(re.search(r"\$__timeFrom\s*\(\s*\)", sql, re.IGNORECASE))
+                has_time_to = bool(re.search(r"\$__timeTo\s*\(\s*\)", sql, re.IGNORECASE))
+
+                if time_filter_matches:
+                    if has_time_from or has_time_to:
+                        raise QueryConfigurationError(
+                            f"{path.name}: queries[{index}] must not mix $__timeFilter with $__timeFrom/__timeTo"
+                        )
+                    if any("," in match.group(1) for match in time_filter_matches):
+                        raise QueryConfigurationError(
+                            f"{path.name}: queries[{index}] passes a comma-containing expression to $__timeFilter; use a simple column or BETWEEN $__timeFrom() AND $__timeTo()"
+                        )
+                elif has_time_from and has_time_to:
+                    if not required_column:
+                        raise QueryConfigurationError(
+                            f"{path.name}: history.time_column is required with $__timeFrom() and $__timeTo()"
+                        )
+                    between_pattern = (
+                        re.escape(re.sub(r"\s+", " ", required_column))
+                        + r"\s+BETWEEN\s+\$__timeFrom\s*\(\s*\)"
+                        + r"\s+AND\s+\$__timeTo\s*\(\s*\)"
+                    )
+                    if not re.search(between_pattern, re.sub(r"\s+", " ", sql), re.IGNORECASE):
+                        raise QueryConfigurationError(
+                            f"{path.name}: queries[{index}] must filter history.time_column with BETWEEN $__timeFrom() AND $__timeTo()"
+                        )
+                else:
+                    raise QueryConfigurationError(
+                        f"{path.name}: queries[{index}] must use a simple $__timeFilter(column) or both $__timeFrom() and $__timeTo()"
                     )
     return PanelQueryFile(path=path, definition=data, sha256=hashlib.sha256(content.encode("utf-8")).hexdigest())
 
