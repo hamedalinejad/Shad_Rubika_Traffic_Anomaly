@@ -375,9 +375,12 @@ def build_request_body(
         query = dict(original)
         if filter_mode == "grafana_macro":
             raw_sql = str(original["rawSql"])
-            if "$__timeFilter(" not in raw_sql:
+            uses_time_filter = bool(re.search(r"\$__timeFilter\s*\(", raw_sql, re.IGNORECASE))
+            uses_time_from = bool(re.search(r"\$__timeFrom\s*\(\s*\)", raw_sql, re.IGNORECASE))
+            uses_time_to = bool(re.search(r"\$__timeTo\s*\(\s*\)", raw_sql, re.IGNORECASE))
+            if not (uses_time_filter or (uses_time_from and uses_time_to)):
                 raise QueryConfigurationError(
-                    f"{panel.name}: queries[{index}] must use $__timeFilter(...) for Grafana-managed history bounds"
+                    f"{panel.name}: queries[{index}] must use $__timeFilter(column) or both $__timeFrom() and $__timeTo() for Grafana-managed history bounds"
                 )
             query["rawSql"] = raw_sql
         else:
