@@ -29,6 +29,7 @@ from core.system_status import SeriesHealthTracker
 from core.pipeline import process_point
 from core.features import OFF_GRID_TIMESTAMP_REASONS, grid_timestamp_error
 from core.stores import CoreStateStore, EvaluationStore
+from process_utils import is_process_alive
 
 log = get_logger("core.worker")
 
@@ -403,17 +404,7 @@ class CoreWorker:
 
     @staticmethod
     def _pid_is_alive(pid: int) -> bool:
-        if pid <= 0:
-            return False
-        try:
-            os.kill(pid, 0)
-            return True
-        except ProcessLookupError:
-            return False
-        except PermissionError:
-            return True
-        except OSError as exc:
-            return exc.errno != errno.ESRCH
+        return is_process_alive(pid)
 
     @contextmanager
     def _exclusive_cycle_lock(self) -> Iterator[None]:
@@ -446,11 +437,32 @@ class CoreWorker:
             except FileExistsError:
                 try:
                     existing = lock_path.read_text(encoding="utf-8")
-                    owner_pid = int(existing.split("\\t", 1)[0])
-                except (OSError, ValueError, IndexError) as exc:
+                except FileNotFoundError:
+                    continue
+                except OSError as exc:
                     raise RuntimeError(
-                        f"Core writer lock is unreadable at {lock_path}; inspect it and remove it only after confirming no Core process is active."
+                        f"Core writer lock cannot be inspected at {lock_path}: {exc}"
                     ) from exc
+                try:
+                    owner_pid = int(existing.split("\\t", 1)[0])
+                except (ValueError, IndexError) as exc:
+                    # A process may have created the lock but not finished writing it.
+                    # Only recover an invalid lock after a grace period and an
+                    # unchanged-content check; never remove a live process lock.
+                    try:
+                        lock_age = max(0.0, time.time() - lock_path.stat().st_mtime)
+                    except FileNotFoundError:
+                        continue
+                    if lock_age < 15:
+                        raise RuntimeError(
+                            f"Core writer lock is still being initialized at {lock_path}; retry shortly."
+                        ) from exc
+                    try:
+                        if lock_path.read_text(encoding="utf-8") == existing:
+                            lock_path.unlink()
+                    except FileNotFoundError:
+                        pass
+                    continue
                 if self._pid_is_alive(owner_pid):
                     raise RuntimeError(
                         f"Another Core process is already active (PID {owner_pid}; lock {lock_path}). "
