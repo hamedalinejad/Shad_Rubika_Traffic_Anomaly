@@ -77,26 +77,69 @@ _EPOCH_UTC = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
 def _to_ms(ts: Any) -> Optional[int]:
-    """Convert integer epoch seconds/ms without a float round-trip."""
-    if isinstance(ts, bool):
+    """Convert epoch seconds/ms, datetime objects and ISO-8601 timestamps exactly."""
+    if isinstance(ts, bool) or ts is None:
+        return None
+
+    if isinstance(ts, datetime):
+        parsed = ts if ts.tzinfo is not None else ts.replace(tzinfo=timezone.utc)
+        try:
+            delta = parsed.astimezone(timezone.utc) - _EPOCH_UTC
+        except (OverflowError, ValueError, OSError):
+            return None
+        micros = (delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds
+        if micros <= 0 or micros % 1000:
+            return None
+        timestamp_ms = micros // 1000
+        try:
+            _EPOCH_UTC + timedelta(milliseconds=timestamp_ms)
+        except (OverflowError, ValueError):
+            return None
+        return timestamp_ms
+
+    raw_text = str(ts).strip()
+    if not raw_text:
         return None
     try:
-        raw = Decimal(str(ts))
+        raw = Decimal(raw_text)
     except (InvalidOperation, TypeError, ValueError):
-        return None
-    if not raw.is_finite() or raw <= 0 or raw != raw.to_integral_value():
-        return None
-    if raw >= Decimal("1000000000000"):
-        timestamp_ms = int(raw)
-    elif raw >= Decimal("1000000000"):
-        timestamp_ms = int(raw * 1000)
-    else:
-        return None
+        raw = None
+
+    if raw is not None:
+        if not raw.is_finite() or raw <= 0:
+            return None
+        if raw >= Decimal("1000000000000"):
+            if raw != raw.to_integral_value():
+                return None
+            timestamp_ms = int(raw)
+        elif raw >= Decimal("1000000000"):
+            scaled = raw * 1000
+            if scaled != scaled.to_integral_value():
+                return None
+            timestamp_ms = int(scaled)
+        else:
+            return None
+        try:
+            _EPOCH_UTC + timedelta(milliseconds=timestamp_ms)
+        except (OverflowError, ValueError):
+            return None
+        return timestamp_ms
+
+    # Grafana versions/data sources may serialize a time field as ISO text.
     try:
+        normalized = raw_text[:-1] + "+00:00" if raw_text.endswith(("Z", "z")) else raw_text
+        parsed = datetime.fromisoformat(normalized)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        delta = parsed.astimezone(timezone.utc) - _EPOCH_UTC
+        micros = (delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds
+        if micros <= 0 or micros % 1000:
+            return None
+        timestamp_ms = micros // 1000
         _EPOCH_UTC + timedelta(milliseconds=timestamp_ms)
-    except (OverflowError, ValueError):
+        return timestamp_ms
+    except (ValueError, OverflowError, OSError):
         return None
-    return timestamp_ms
 
 
 def _to_value(val: Any) -> Optional[float]:
@@ -132,12 +175,18 @@ def extract_last_point(
 
     best: Optional[tuple[int, float]] = None
     seen_field_names: list[str] = []
+    frame_diagnostics: list[str] = []
 
     for frame in frames:
         schema = frame.get("schema") or {}
         fields_meta = schema.get("fields") if isinstance(schema, dict) else None
         data = frame.get("data") or {}
         values_matrix = data.get("values") if isinstance(data, dict) else None
+        if isinstance(fields_meta, list) and isinstance(values_matrix, list):
+            frame_diagnostics.append(
+                f"fields={[str(x.get('name') or '?') if isinstance(x, dict) else '?' for x in fields_meta]}, "
+                f"lengths={[len(x) if isinstance(x, list) else -1 for x in values_matrix]}"
+            )
 
         time_vals: Optional[list[Any]] = None
         value_vals: Optional[list[Any]] = None
@@ -151,11 +200,31 @@ def extract_last_point(
             for i, fm in enumerate(fields_meta):
                 if not isinstance(fm, dict):
                     continue
-                name = str(fm.get("name") or "")
-                if time_idx is None and _field_matches(fm, time_field_names):
+                field_type = str(fm.get("type") or "").strip().casefold()
+                if time_idx is None and (field_type == "time" or _field_matches(fm, time_field_names)):
                     time_idx = i
                 if value_idx is None and _field_matches(fm, value_field_names):
                     value_idx = i
+
+            # Some Grafana/MySQL frame versions rename the timestamp column.
+            # Identify it by its actual values, but only when the first column
+            # contains a valid epoch/ISO timestamp.
+            if time_idx is None and values_matrix and isinstance(values_matrix[0], list) and values_matrix[0]:
+                if _to_ms(values_matrix[0][0]) is not None:
+                    time_idx = 0
+
+            # If the datasource strips the configured display alias, accept a
+            # single unambiguous numeric measurement column instead.
+            if value_idx is None and time_idx is not None:
+                numeric_candidates = []
+                for i, values in enumerate(values_matrix[:len(fields_meta)]):
+                    if i == time_idx or not isinstance(values, list):
+                        continue
+                    if any(_to_value(item) is not None for item in values):
+                        numeric_candidates.append(i)
+                if len(numeric_candidates) == 1:
+                    value_idx = numeric_candidates[0]
+
             if time_idx is None or value_idx is None:
                 continue
             if time_idx >= len(values_matrix) or value_idx >= len(values_matrix):
@@ -175,10 +244,28 @@ def extract_last_point(
                     config = f.get("config") if isinstance(f.get("config"), dict) else {}
                     seen_field_names.extend(str(v) for v in (name, config.get("displayName"), config.get("displayNameFromDS")) if v)
                     vals = _field_values(f)
-                    if time_vals is None and _field_matches(f, time_field_names):
+                    field_type = str(f.get("type") or "").strip().casefold()
+                    if time_vals is None and (field_type == "time" or _field_matches(f, time_field_names)):
                         time_vals = vals
-                    if value_vals is None and _field_matches(f, value_field_names):
+                    elif value_vals is None and _field_matches(f, value_field_names):
                         value_vals = vals
+
+                if time_vals is None and fields:
+                    first_values = _field_values(fields[0]) if isinstance(fields[0], dict) else []
+                    if first_values and _to_ms(first_values[0]) is not None:
+                        time_vals = first_values
+                if value_vals is None and time_vals is not None:
+                    numeric_candidates = []
+                    for field in fields:
+                        if not isinstance(field, dict):
+                            continue
+                        values = _field_values(field)
+                        if values is time_vals:
+                            continue
+                        if any(_to_value(item) is not None for item in values):
+                            numeric_candidates.append(values)
+                    if len(numeric_candidates) == 1:
+                        value_vals = numeric_candidates[0]
 
         if not time_vals or not value_vals:
             continue
@@ -198,6 +285,7 @@ def extract_last_point(
             "Could not find a usable time/value pair "
             f"(time={list(time_field_names)}, value={list(value_field_names)}"
             + (f", frame_fields={unique_names}" if unique_names else "")
+            + (f", frame_shapes={frame_diagnostics[:4]}" if frame_diagnostics else "")
             + ")"
         )
     return best
