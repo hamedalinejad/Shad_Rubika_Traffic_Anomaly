@@ -52,31 +52,25 @@ ORDER BY itemid;
 SELECT
     source_table,
     itemid,
-    clock,
-    FROM_UNIXTIME(clock) AS source_time_db_timezone,
-    sample_value
+    COUNT(*) AS retained_rows,
+    MAX(clock) AS latest_clock,
+    FROM_UNIXTIME(MAX(clock)) AS latest_sample_time_db_timezone
 FROM (
-    SELECT
-        'history_uint' AS source_table,
-        itemid,
-        clock,
-        CAST(value AS CHAR) AS sample_value
+    SELECT 'history_uint' AS source_table, itemid, clock
     FROM zabbix.history_uint
     WHERE itemid IN (819593, 819596, 667134, 819522)
 
     UNION ALL
 
-    SELECT
-        'history' AS source_table,
-        itemid,
-        clock,
-        CAST(value AS CHAR) AS sample_value
+    SELECT 'history' AS source_table, itemid, clock
     FROM zabbix.history
     WHERE itemid IN (819593, 819596, 667134, 819522)
 ) AS samples
-ORDER BY itemid, clock DESC
-LIMIT 100;
+GROUP BY source_table, itemid
+ORDER BY itemid, source_table;
 ```
+
+نکته: شرط بازه از زمان Unix فعلی دیتابیس (UNIX_TIMESTAMP() - 900) استفاده می‌کند تا اختلاف timezone نشست MySQL در ترکیب UTC_TIMESTAMP() با UNIX_TIMESTAMP(datetime) نتیجه را جابه‌جا نکند.
 
 نتیجه‌ها:
 
@@ -84,6 +78,8 @@ LIMIT 100;
 - اگر داده فقط در `history` باشد، احتمالاً `value_type` برابر Float است و جدول Query فعلی اشتباه است.
 - اگر Item در `items` وجود دارد اما در هیچ‌یک از دو جدول ردیفی ندارد، Item ممکن است هنوز مقداری دریافت نکرده باشد یا تاریخچه آن پاک‌سازی/منقضی شده باشد.
 - اگر آخرین `clock` قدیمی باشد، مسئله می‌تواند در دریافت Item، Host، Proxy یا وضعیت Unsupported باشد؛ تغییر Alias در Collector راه‌حل آن نیست.
+
+خروجی Query شماره ۲ به‌صورت تجمیعی برای هر ترکیب جدول و itemid است؛ بنابراین محدودیت ۱۰۰ ردیفی سراسری دیگر باعث نمی‌شود دادهٔ یک Item، نتیجهٔ Itemهای دیگر را از خروجی حذف کند. این Query تعداد ردیف‌های موجود و جدیدترین timestamp ذخیره‌شده را مشخص می‌کند.
 
 ## ۳. تعداد نمونه‌های ۱۵ دقیقه اخیر و سن آخرین نمونه
 
@@ -98,14 +94,14 @@ FROM (
     SELECT 'history_uint' AS source_table, itemid, clock
     FROM zabbix.history_uint
     WHERE itemid IN (819593, 819596, 667134, 819522)
-      AND clock >= UNIX_TIMESTAMP(UTC_TIMESTAMP() - INTERVAL 15 MINUTE)
+      AND clock >= UNIX_TIMESTAMP() - 900
 
     UNION ALL
 
     SELECT 'history' AS source_table, itemid, clock
     FROM zabbix.history
     WHERE itemid IN (819593, 819596, 667134, 819522)
-      AND clock >= UNIX_TIMESTAMP(UTC_TIMESTAMP() - INTERVAL 15 MINUTE)
+      AND clock >= UNIX_TIMESTAMP() - 900
 ) AS recent
 GROUP BY source_table, itemid
 ORDER BY itemid, source_table;
