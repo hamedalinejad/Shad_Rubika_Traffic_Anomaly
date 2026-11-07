@@ -16,8 +16,8 @@ type StatusPayload = {
 function tone(status: unknown): string {
   const value = String(status || "").toLowerCase();
   if (["active", "running", "fresh", "success"].includes(value)) return "#07875f";
-  if (["delayed", "starting", "degraded"].includes(value)) return "#b7791f";
-  if (["stale", "stopped", "failed", "future", "unknown"].includes(value)) return "#c03d4e";
+  if (["delayed", "starting", "degraded", "never_seen", "no_data", "no data"].includes(value)) return "#b7791f";
+  if (["stale", "stopped", "failed", "future", "unknown", "invalid"].includes(value)) return "#c03d4e";
   return "#6b8298";
 }
 
@@ -69,6 +69,9 @@ export function LiveCollectorPage() {
     const query = filter.trim().toLowerCase();
     return items.filter((item: any) =>
       (!query || String(item.series_id || "").toLowerCase().includes(query) ||
+        String(item.itemid || "").toLowerCase().includes(query) ||
+        String(item.query_file || "").toLowerCase().includes(query) ||
+        String(item.source_table || "").toLowerCase().includes(query) ||
         String(item.table || "").toLowerCase().includes(query)) &&
       (item.enabled || query)
     );
@@ -146,13 +149,14 @@ export function LiveCollectorPage() {
         <div style={{ maxHeight: 560, overflow: "auto", marginTop: 12 }}>
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 11 }}>
             <thead><tr>
-              <th align="left">Series ID</th><th align="left">State</th><th align="left">Source age</th>
+              <th align="left">Series ID</th><th align="left">Zabbix Item / Query</th><th align="left">State</th><th align="left">Source age</th>
               <th align="left">Expected lag</th><th align="left">Points</th><th align="left">Pending</th><th align="left">Bus table</th>
             </tr></thead>
             <tbody>
               {series.map((item: any) => (
                 <tr key={item.series_id}>
                   <td><strong>{item.series_id}</strong><br /><span style={{ color: "var(--muted)", fontSize: 9 }}>{item.endpoint}</span></td>
+                  <td><strong>{item.itemid || "—"}</strong><br /><span style={{ color: "var(--muted)", fontSize: 9 }}>{item.source_table || "source table unknown"}</span><br /><span style={{ color: "var(--muted)", fontSize: 9 }}>{item.query_file || "query file unknown"}</span></td>
                   <td><strong style={{ color: tone(item.status) }}>{item.status}</strong>{item.error && <><br /><small style={{ color: "#b42335" }}>{item.error}</small></>}</td>
                   <td>{item.age_seconds != null ? Number(item.age_seconds).toFixed(1) + " s" : "—"}</td>
                   <td>{item.expected_lag_seconds ?? "—"} s</td>
@@ -161,7 +165,7 @@ export function LiveCollectorPage() {
                   <td>{item.table}</td>
                 </tr>
               ))}
-              {!series.length && <tr><td colSpan={7} style={{ padding: 16, textAlign: "center", color: "var(--muted)" }}>No enabled series match this filter.</td></tr>}
+              {!series.length && <tr><td colSpan={8} style={{ padding: 16, textAlign: "center", color: "var(--muted)" }}>No enabled series match this filter.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -176,6 +180,14 @@ export function LiveCollectorPage() {
                 <span style={{ color: "var(--muted)", font: "10px var(--font-mono)" }}>{event.created_at_utc}</span>
                 <strong style={{ color: tone(event.level) }}>{event.event_type} · {event.level}</strong>
                 <span style={{ color: "var(--ink-secondary)", fontSize: 10 }}>{event.series_id ? event.series_id + " · " : ""}{event.message}</span>
+                {event.detail && Object.keys(event.detail).length > 0 && (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "5px 12px", paddingTop: 5, borderTop: "1px solid var(--line)", color: "var(--muted)", fontSize: 9 }}>
+                    {(["itemid", "source_table", "datasource_uid", "query_ref_id", "query_file", "endpoint", "diagnosis"] as const).map((key) =>
+                      event.detail[key] ? <span key={key}><strong>{key}:</strong> {String(event.detail[key])}</span> : null
+                    )}
+                    {event.detail.next_action && <span style={{ flexBasis: "100%", color: "var(--ink-secondary)" }}><strong>Next action:</strong> {String(event.detail.next_action)}</span>}
+                  </div>
+                )}
               </div>
             ))}
           </div>
