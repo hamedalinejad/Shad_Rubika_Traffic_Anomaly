@@ -4196,7 +4196,7 @@
   },
   "parallel": {
     "max_workers": 6,
-    "max_per_endpoint": 2,
+    "max_per_endpoint": 5,
     "queue_timeout_seconds": 50,
     "retry_backoff_max_seconds": 30,
     "retry_jitter_seconds": 1,
