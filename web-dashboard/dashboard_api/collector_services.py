@@ -36,7 +36,6 @@ def _int_or_default(value: Any, default: int) -> int:
 def _series_age_thresholds(
     global_schedule: dict[str, Any] | None,
     series: dict[str, Any] | None,
-    interval_seconds: int,
 ) -> tuple[int, int, int]:
     """Mirror collector.schedule.SeriesSchedule stale thresholds exactly.
 
@@ -275,7 +274,6 @@ def _collector_status_payload() -> dict:
             expected_lag, warn_age, stale_age = _series_age_thresholds(
                 config.get("schedule"),
                 item,
-                interval_seconds,
             )
         except Exception:
             expected_lag, warn_age, stale_age = 300, 420, 600
