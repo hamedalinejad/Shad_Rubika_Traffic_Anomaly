@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertCircle, RefreshCw, Search, Waves } from "lucide-react";
-import { errorMessage, fetchDcnDashboard } from "./api/client";
+import { errorMessage, fetchDcnDashboard, fetchMciWanDashboard } from "./api/client";
 
 type DcnPoint = {
   timestamp_ms: number;
@@ -176,7 +176,7 @@ function PanelCard({ panel, search }: { panel: DcnPanel; search: string }) {
   );
 }
 
-export function DCNDashboardPage() {
+export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "dcn" | "mci-wan" }) {
   const [data, setData] = useState<DcnPayload | null>(null);
   const [limit, setLimit] = useState("180");
   const [search, setSearch] = useState("");
@@ -186,7 +186,7 @@ export function DCNDashboardPage() {
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const result = await fetchDcnDashboard(Number(limit));
+      const result = dashboardType === "mci-wan" ? await fetchMciWanDashboard(Number(limit)) : await fetchDcnDashboard(Number(limit));
       if (result.status !== "ok") throw new Error(result.error || "DCN dashboard data is unavailable.");
       setData(result as DcnPayload);
       setError("");
@@ -195,7 +195,7 @@ export function DCNDashboardPage() {
     } finally {
       setLoading(false);
     }
-  }, [limit]);
+  }, [limit, dashboardType]);
 
   useEffect(() => {
     void refresh();
@@ -216,9 +216,9 @@ export function DCNDashboardPage() {
       <div className="phase-d-panel">
         <div className="dcn-panel-heading">
           <div>
-            <div className="eyebrow">MCI DATA CENTER · SOURCE DASHBOARD REPLICA</div>
-            <h2 style={{ margin: "5px 0 4px" }}>{data?.dashboard_title || "DCN Dashboard"}</h2>
-            <p className="dcn-source-note">Panel layout and signal definitions are read from Other-Data/dashbord-dcn.json. Bus data is refreshed every 30 seconds.</p>
+            <div className="eyebrow">{dashboardType === "mci-wan" ? "MCI WAN · SOURCE DASHBOARD REPLICA" : "MCI DATA CENTER · SOURCE DASHBOARD REPLICA"}</div>
+            <h2 style={{ margin: "5px 0 4px" }}>{data?.dashboard_title || (dashboardType === "mci-wan" ? "MCI-WAN Dashboard" : "DCN Dashboard")}</h2>
+            <p className="dcn-source-note">Panel layout and signal definitions are read from {dashboardType === "mci-wan" ? "Other-Data/dashboard-mci-wan.json" : "Other-Data/dashbord-dcn.json"}. Bus data is refreshed every 30 seconds.</p>
           </div>
           <Waves size={25} color="var(--blue)" />
         </div>
@@ -256,4 +256,9 @@ export function DCNDashboardPage() {
       ) : null}
     </div>
   );
+}
+
+
+export function MciWanDashboardPage() {
+  return <DCNDashboardPage dashboardType="mci-wan" />;
 }
