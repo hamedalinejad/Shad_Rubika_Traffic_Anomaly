@@ -8,7 +8,7 @@
         "type": "mysql",
         "uid": "32DK0lc4z"
       },
-      "rawSql": "SELECT clock*1000 ,value as 's.4' FROM zabbix.history_uint WHERE itemid = '684081' ",
+      "rawSql": "SELECT clock*1000 AS time, value AS `s.4` FROM zabbix.history_uint WHERE itemid = '684081' ORDER BY clock DESC LIMIT 10",
       "format": "table",
       "rawQuery": true,
       "maxDataPoints": 50,
