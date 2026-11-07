@@ -59,7 +59,7 @@ def _heartbeat_file_path(cfg: dict[str, Any]) -> Path:
 
 
 def _utc_stamp() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def _update_heartbeat_state(
