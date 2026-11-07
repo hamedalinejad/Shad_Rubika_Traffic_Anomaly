@@ -231,10 +231,10 @@ class HistoricalProvenanceTests(unittest.TestCase):
             file_a = context.raw_dir / "a.csv"
             file_b = context.raw_dir / "b.csv"
             file_a.write_text(
-                f"timestamp_ms,value\\n{timestamp},{value_a}\\n", encoding="utf-8"
+                f"timestamp_ms,value\n{timestamp},{value_a}\n", encoding="utf-8"
             )
             file_b.write_text(
-                f"timestamp_ms,value\\n{timestamp},{value_b}\\n", encoding="utf-8"
+                f"timestamp_ms,value\n{timestamp},{value_b}\n", encoding="utf-8"
             )
 
             preparer = HistoricalDataPreparer(panel=context)
