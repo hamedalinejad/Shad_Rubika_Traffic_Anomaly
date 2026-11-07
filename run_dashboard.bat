@@ -9,4 +9,9 @@ echo Starting dashboard with %PY%
 echo Host=%DASHBOARD_HOST%  Port=%DASHBOARD_PORT%
 if "%DASHBOARD_HOST%"=="127.0.0.1" echo Local-only binding. Use 0.0.0.0 only with API token and HTTPS origin.
 "%PY%" "%~dp0run_dashboard.py" --host %DASHBOARD_HOST% --port %DASHBOARD_PORT%
-endlocal
+set "RC=%ERRORLEVEL%"
+echo.
+if not "%RC%"=="0" echo ERROR: Dashboard exited with code %RC%.
+echo Dashboard process ended. This window will stay open so the exit reason remains visible.
+pause
+exit /b %RC%
