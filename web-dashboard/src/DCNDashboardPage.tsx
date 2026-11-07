@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertCircle, RefreshCw, Search, Waves } from "lucide-react";
-import { errorMessage } from "./api/client";
-import { fetchDcnDashboard } from "./api/client";
+import { errorMessage, fetchDcnDashboard } from "./api/client";
 
 type DcnPoint = {
   timestamp_ms: number;
