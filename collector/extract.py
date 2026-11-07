@@ -27,6 +27,10 @@ class NoDataError(ExtractError):
     """Grafana answered successfully, but the query returned zero rows."""
 
 
+class GrafanaQueryError(ExtractError):
+    """Grafana executed a datasource query and reported a SQL/query-level failure."""
+
+
 def _field_values(field: dict[str, Any]) -> list[Any]:
     data = field.get("data")
     if isinstance(data, dict) and "values" in data:
@@ -183,14 +187,14 @@ def extract_last_point(
         if block.get("error")
     ]
     if query_errors:
-        raise ExtractError("Grafana query execution error: " + "; ".join(query_errors))
+        raise GrafanaQueryError("Grafana query execution error: " + "; ".join(query_errors))
     non_success_statuses = [
         f"{ref}: status={block.get('status')}"
         for ref, block in results.items()
         if block.get("status") not in (None, 200, "200")
     ]
     if non_success_statuses:
-        raise ExtractError(
+        raise GrafanaQueryError(
             "Grafana returned a non-success query status: "
             + "; ".join(non_success_statuses)
         )
