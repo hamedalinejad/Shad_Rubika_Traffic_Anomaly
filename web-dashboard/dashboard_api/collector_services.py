@@ -8,6 +8,20 @@ from __future__ import annotations
 from typing import Any
 import os
 
+
+def _int_or_default(value: Any, default: int) -> int:
+    """Parse an integer configuration value without accepting booleans or fractions."""
+    if isinstance(value, bool) or value is None:
+        return default
+    try:
+        parsed = int(value)
+        numeric = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not __import__("math").isfinite(numeric) or numeric != parsed:
+        return default
+    return parsed
+
 def _iran_tz():
     """Asia/Tehran zone — prefers injected IRAN from server, else ZoneInfo."""
     try:
