@@ -24,13 +24,15 @@ import {
 import { HistoryCollectorPage } from "./HistoryCollectorPage";
 import { BaselineStudioPage } from "./BaselineStudioPage";
 import { LiveCollectorPage } from "./LiveCollectorPage";
+import { DCNDashboardPage } from "./DCNDashboardPage";
 import "./App.css";
 
-type NavId = "series" | "live-collector" | "baseline" | "rules" | "evaluations" | "system-status" | "history-collector" | "baseline-studio";
+type NavId = "series" | "live-collector" | "dcn-dashboard" | "baseline" | "rules" | "evaluations" | "system-status" | "history-collector" | "baseline-studio";
 
 const NAV: { id: NavId; label: string; description: string; icon: typeof Activity }[] = [
   { id: "series", label: "Traffic series", description: "Live measurements and raw telemetry", icon: Activity },
   { id: "live-collector", label: "Live Collector", description: "Process heartbeat, enabled series and Bus telemetry", icon: Radio },
+  { id: "dcn-dashboard", label: "DCN Dashboard", description: "All source Grafana DCN panels and live metric graphs", icon: Waves },
   { id: "baseline", label: "Baselines", description: "Reference versions and coverage", icon: Database },
   { id: "rules", label: "Rule studio", description: "Canonical detection configuration", icon: Settings2 },
   { id: "evaluations", label: "Evaluations", description: "Decision history and evidence", icon: Search },
@@ -141,6 +143,7 @@ export default function App() {
           <div className="page-view" key={nav}>
             {nav === "series" && <SeriesPage />}
             {nav === "live-collector" && <LiveCollectorPage />}
+            {nav === "dcn-dashboard" && <DCNDashboardPage />}
             {nav === "baseline" && <BaselinePage />}
             {nav === "rules" && <RulesConfigPage />}
             {nav === "evaluations" && <EvaluationsPage />}

@@ -84,6 +84,12 @@ export async function fetchSeriesPoints(seriesId: string, limit = 200): Promise<
   return fetchJson(`/api/points?${qs}`);
 }
 
+
+export async function fetchDcnDashboard(limit = 180): Promise<any> {
+  const qs = new URLSearchParams({ limit: String(limit) });
+  return fetchJson("/api/dcn/dashboard?" + qs.toString());
+}
+
 export async function fetchMonitorStatus(): Promise<any> {
   return fetchJson("/api/core/monitor-status");
 }

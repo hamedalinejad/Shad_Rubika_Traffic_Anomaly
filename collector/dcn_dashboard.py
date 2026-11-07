@@ -10,8 +10,6 @@ DASHBOARD_PATH = ROOT / "Other-Data" / "dashbord-dcn.json"
 REGISTRY_PATH = ROOT / "config" / "collector.json"
 HISTORY_CONFIG_PATH = ROOT / "history_collector" / "config.json"
 DATASOURCE_UID = "32DK0lc4z"
-EXPECTED_RAW_QUERIES = 80
-EXPECTED_UNIQUE_SERIES = 64
 
 
 class SyncError(ValueError):
@@ -113,10 +111,15 @@ def extract_dcn_targets(dashboard: dict[str, Any]) -> dict[str, Any]:
 def build_plan() -> tuple[dict[str, str], dict[str, Any]]:
     dashboard, registry, history = read_json(DASHBOARD_PATH), read_json(REGISTRY_PATH), read_json(HISTORY_CONFIG_PATH)
     parsed = extract_dcn_targets(dashboard)
-    if parsed["raw_count"] != EXPECTED_RAW_QUERIES or len(parsed["records"]) != EXPECTED_UNIQUE_SERIES:
+    if parsed["panel_count"] <= 0 or parsed["raw_count"] <= 0 or not parsed["records"]:
         raise SyncError(
-            f"Topology changed: expected {EXPECTED_RAW_QUERIES} raw/{EXPECTED_UNIQUE_SERIES} unique; "
-            f"found {parsed['raw_count']}/{len(parsed['records'])}. Review the source dashboard and Registry policy before syncing."
+            "The source dashboard contains no supported time-series targets; "
+            "refusing to replace the existing DCN Registry with an empty topology."
+        )
+    if parsed["raw_count"] < len(parsed["records"]):
+        raise SyncError(
+            f"Invalid dashboard topology: {parsed['raw_count']} query references produced "
+            f"{len(parsed['records'])} unique series."
         )
     outputs, generated, filenames = {}, [], []
     dashboard_slug = re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", parsed["dashboard_title"].casefold())).strip("-")
@@ -264,9 +267,13 @@ def main(argv: list[str] | None = None) -> int:
             item["series_id"]: item for item in actual_registry.get("series", [])
             if item.get("dashboard_source") == "mci-dc"
         }
-        if len(actual_registry.get("series", [])) != 106:
+        expected_series_rows = expected_registry.get("series", [])
+        actual_series_rows = actual_registry.get("series", [])
+        if len(actual_series_rows) != len(expected_series_rows):
             drift.append("config/collector.json:registry_entry_count")
-        if sum(1 for item in actual_registry.get("series", []) if item.get("enabled")) != 92:
+        if sum(1 for item in actual_series_rows if item.get("enabled") is True) != sum(
+            1 for item in expected_series_rows if item.get("enabled") is True
+        ):
             drift.append("config/collector.json:enabled_count")
         if set(actual_dcn) != set(expected_dcn):
             drift.append("config/collector.json:dcn_series_ids")
@@ -287,17 +294,31 @@ def main(argv: list[str] | None = None) -> int:
         expected_history = json.loads(outputs["history_collector/config.json"])
         actual_history = read_json(HISTORY_CONFIG_PATH)
         expected_files = {Path(item["query_file"]).name for item in expected_dcn.values()}
-        actual_files = set(actual_history.get("source", {}).get("panel_files", []))
-        if len(actual_files) != 94 or not expected_files.issubset(actual_files):
+        expected_history_files = list(expected_history.get("source", {}).get("panel_files") or [])
+        actual_history_files = list(actual_history.get("source", {}).get("panel_files") or [])
+        actual_files = set(actual_history_files)
+        if (
+            actual_files != set(expected_history_files)
+            or len(actual_history_files) != len(actual_files)
+            or not expected_files.issubset(actual_files)
+        ):
             drift.append("history_collector/config.json:panel_files")
         actual_subdirs = actual_history.get("output", {}).get("panel_subdirectories", {})
         for filename in expected_files:
             if actual_subdirs.get(filename) != "DCN":
                 drift.append(f"history_collector/config.json:panel_subdirectories.{filename}")
-        if actual_history.get("version") != 3:
+        if actual_history.get("version") != expected_history.get("version"):
             drift.append("history_collector/config.json:version")
         print(json.dumps(summary, ensure_ascii=False, indent=2))
         if args.write:
+            for relative, content in outputs.items():
+                path = (ROOT / relative).resolve()
+                if ROOT.resolve() not in path.parents:
+                    raise SyncError(f"Refusing to write outside repository root: {relative!r}")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                temporary = path.with_name(path.name + ".tmp")
+                temporary.write_text(content, encoding="utf-8")
+                temporary.replace(path)
             print(f"Wrote {len(outputs)} files.")
             return 0
         if drift:
