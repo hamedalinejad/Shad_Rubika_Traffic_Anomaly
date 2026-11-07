@@ -58,6 +58,14 @@ def _normalize_field_name(value: Any) -> str:
     return "".join(ch for ch in str(value or "").casefold() if ch.isalnum())
 
 
+def _field_matches(field: dict[str, Any], candidates: Sequence[str]) -> bool:
+    """Match both the raw SQL field name and Grafana's configured display aliases."""
+    names = [field.get("name")]
+    config = field.get("config") if isinstance(field.get("config"), dict) else {}
+    names.extend((config.get("displayName"), config.get("displayNameFromDS")))
+    return any(_match_name(str(name or ""), candidates) for name in names if name is not None)
+
+
 def _match_name(name: str, candidates: Sequence[str]) -> bool:
     normalized = _normalize_field_name(name)
     if not normalized:
@@ -137,15 +145,16 @@ def extract_last_point(
         if isinstance(fields_meta, list) and isinstance(values_matrix, list):
             for fm in fields_meta:
                 if isinstance(fm, dict):
-                    seen_field_names.append(str(fm.get("name") or ""))
+                    config = fm.get("config") if isinstance(fm.get("config"), dict) else {}
+                    seen_field_names.extend(str(v) for v in (fm.get("name"), config.get("displayName"), config.get("displayNameFromDS")) if v)
             time_idx = value_idx = None
             for i, fm in enumerate(fields_meta):
                 if not isinstance(fm, dict):
                     continue
                 name = str(fm.get("name") or "")
-                if time_idx is None and _match_name(name, time_field_names):
+                if time_idx is None and _field_matches(fm, time_field_names):
                     time_idx = i
-                if value_idx is None and _match_name(name, value_field_names):
+                if value_idx is None and _field_matches(fm, value_field_names):
                     value_idx = i
             if time_idx is None or value_idx is None:
                 continue
@@ -163,11 +172,12 @@ def extract_last_point(
                     if not isinstance(f, dict):
                         continue
                     name = str(f.get("name") or "")
-                    seen_field_names.append(name)
+                    config = f.get("config") if isinstance(f.get("config"), dict) else {}
+                    seen_field_names.extend(str(v) for v in (name, config.get("displayName"), config.get("displayNameFromDS")) if v)
                     vals = _field_values(f)
-                    if time_vals is None and _match_name(name, time_field_names):
+                    if time_vals is None and _field_matches(f, time_field_names):
                         time_vals = vals
-                    if value_vals is None and _match_name(name, value_field_names):
+                    if value_vals is None and _field_matches(f, value_field_names):
                         value_vals = vals
 
         if not time_vals or not value_vals:
