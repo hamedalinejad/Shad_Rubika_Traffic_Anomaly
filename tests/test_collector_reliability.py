@@ -1,0 +1,202 @@
+"""Regression tests for the production Collector's intake and runtime safeguards.
+
+Run with:
+    python -m unittest discover -s tests -p "test_*.py" -v
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from collector.bus import PointBus
+from collector.extract import ExtractError, _to_ms, extract_last_point
+from collector.resilience import EndpointCircuitBreaker
+from collector.schedule import IRAN, SeriesSchedule, next_collect_at
+from collector.schema import TrafficPoint
+from process_utils import is_process_alive
+
+
+class GrafanaFrameExtractionTests(unittest.TestCase):
+    def test_extracts_alias_and_latest_timestamp_from_schema_frame(self) -> None:
+        payload = {
+            "results": {
+                "I": {
+                    "frames": [{
+                        "schema": {
+                            "fields": [
+                                {"name": "clock*1000", "type": "number"},
+                                {"name": "Secure-1-IN", "type": "number"},
+                            ]
+                        },
+                        "data": {
+                            "values": [
+                                [1_800_000_000_000, 1_800_000_120_000],
+                                [100, 250],
+                            ]
+                        },
+                    }]
+                }
+            }
+        }
+        self.assertEqual(
+            extract_last_point(
+                payload,
+                time_field_names=["time", "clock*1000", "timestamp_ms"],
+                value_field_names=["Secure-1-IN", "value", "Value"],
+            ),
+            (1_800_000_120_000, 250.0),
+        )
+
+    def test_accepts_time_typed_iso_field_and_unaliased_numeric_value(self) -> None:
+        payload = {
+            "results": {
+                "I": {
+                    "frames": [{
+                        "schema": {
+                            "fields": [
+                                {"name": "source_time", "type": "time"},
+                                {"name": "column_2", "type": "number"},
+                            ]
+                        },
+                        "data": {
+                            "values": [
+                                ["2026-11-07T12:00:00.000Z"],
+                                ["9876"],
+                            ]
+                        },
+                    }]
+                }
+            }
+        }
+        timestamp = int(
+            datetime(2026, 11, 7, 12, 0, tzinfo=timezone.utc).timestamp() * 1000
+        )
+        self.assertEqual(
+            extract_last_point(
+                payload,
+                time_field_names=["time", "clock*1000"],
+                value_field_names=["Secure-1-IN", "value"],
+            ),
+            (timestamp, 9876.0),
+        )
+
+    def test_timestamp_parser_accepts_epoch_seconds_and_iso(self) -> None:
+        self.assertEqual(_to_ms("1783197060"), 1_783_197_060_000)
+        expected = int(
+            datetime(2026, 7, 5, 0, 1, tzinfo=timezone.utc).timestamp() * 1000
+        )
+        self.assertEqual(_to_ms("2026-07-05T00:01:00.000Z"), expected)
+        self.assertIsNone(_to_ms(True))
+
+    def test_unusable_frame_reports_shape_instead_of_silently_returning(self) -> None:
+        payload = {
+            "results": {
+                "I": {
+                    "frames": [{
+                        "schema": {"fields": [{"name": "mystery"}]},
+                        "data": {"values": [[]]},
+                    }]
+                }
+            }
+        }
+        with self.assertRaisesRegex(ExtractError, "frame_shapes"):
+            extract_last_point(payload, ["time"], ["Secure-1-IN"])
+
+
+class PointBusPersistenceTests(unittest.TestCase):
+    def test_insert_is_idempotent_and_tables_share_one_database_safely(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            database = Path(tmp) / "points.sqlite"
+            first = PointBus(database, "points_secure_in")
+            second = first.for_table("points_secure_out")
+
+            point_in = TrafficPoint(
+                series_id="DCN_819522_SECURE_1_IN",
+                source_timestamp_ms=1_800_000_000_000,
+                value_raw=12345,
+                source="grafana_ds_query",
+            )
+            point_out = TrafficPoint(
+                series_id="DCN_819522_SECURE_1_OUT",
+                source_timestamp_ms=1_800_000_000_000,
+                value_raw=67890,
+                source="grafana_ds_query",
+            )
+
+            self.assertEqual(first.publish_detailed(point_in), (True, False, None))
+            inserted, conflict, stored = first.publish_detailed(point_in)
+            self.assertFalse(inserted)
+            self.assertFalse(conflict)
+            self.assertEqual(stored, 12345.0)
+
+            self.assertEqual(second.publish_detailed(point_out), (True, False, None))
+            self.assertEqual(first.stats()["total"], 1)
+            self.assertEqual(second.stats()["total"], 1)
+
+
+class CircuitBreakerConcurrencyTests(unittest.TestCase):
+    def test_late_success_cannot_close_a_newer_open_generation(self) -> None:
+        breaker = EndpointCircuitBreaker(failure_threshold=1, cooldown_seconds=30)
+        allowed_a, _, _, permit_a = breaker.acquire_permit()
+        allowed_b, _, _, permit_b = breaker.acquire_permit()
+        self.assertTrue(allowed_a)
+        self.assertTrue(allowed_b)
+        self.assertIsNotNone(permit_a)
+        self.assertIsNotNone(permit_b)
+
+        breaker.record_failure("endpoint unavailable", permit=permit_b)
+        breaker.record_success(permit=permit_a)
+        self.assertEqual(breaker.snapshot()["state"], "open")
+
+    def test_only_one_half_open_probe_is_admitted(self) -> None:
+        breaker = EndpointCircuitBreaker(
+            failure_threshold=1,
+            cooldown_seconds=1,
+            probe_timeout_seconds=10,
+        )
+        allowed, _, _, permit = breaker.acquire_permit()
+        self.assertTrue(allowed)
+        breaker.record_failure("temporary outage", permit=permit)
+        breaker._opened_until = time.monotonic() - 0.01
+
+        probe_allowed, _, _, probe_permit = breaker.acquire_permit()
+        second_allowed, reason, _, second_permit = breaker.acquire_permit()
+        self.assertTrue(probe_allowed)
+        self.assertIsNotNone(probe_permit)
+        self.assertFalse(second_allowed)
+        self.assertIsNone(second_permit)
+        self.assertIn("probe", str(reason))
+        breaker.record_success(permit=probe_permit)
+        self.assertEqual(breaker.snapshot()["state"], "closed")
+
+
+class ProcessAndScheduleTests(unittest.TestCase):
+    def test_pid_validation_and_current_process(self) -> None:
+        self.assertTrue(is_process_alive(os.getpid()))
+        self.assertFalse(is_process_alive(0))
+        self.assertFalse(is_process_alive(-1))
+        self.assertFalse(is_process_alive(True))
+        self.assertFalse(is_process_alive("not-a-pid"))
+
+    @unittest.skipUnless(os.name == "nt", "Windows process creation identity is Win32-specific")
+    def test_recycled_pid_is_not_mistaken_for_the_original_owner(self) -> None:
+        # This process necessarily started after a timestamp one day in the past.
+        self.assertFalse(
+            is_process_alive(os.getpid(), expected_started_at=time.time() - 86_400)
+        )
+
+    def test_schedule_stays_on_even_minute_plus_configured_delay(self) -> None:
+        schedule = SeriesSchedule(collect_delay_seconds=25)
+        now = datetime(2026, 11, 7, 12, 0, 10, tzinfo=IRAN)
+        self.assertEqual(
+            next_collect_at(schedule, now, safety_margin_seconds=0),
+            datetime(2026, 11, 7, 12, 0, 25, tzinfo=IRAN),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
