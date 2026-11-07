@@ -27,6 +27,8 @@ jobs:
           python -m pip install -r requirements.txt
       - name: Compile project modules
         run: python -m compileall -q main.py process_utils.py collector core src history_collector web-dashboard/dashboard_api web-dashboard/server.py
+      - name: Run Collector reliability regression tests
+        run: python -m unittest discover -s tests -p "test_*.py" -v
       - name: Validate production configuration
         env:
           PYTHONPATH: web-dashboard
