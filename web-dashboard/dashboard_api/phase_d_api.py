@@ -308,6 +308,193 @@ def api_dcn_dashboard(limit: int = 180) -> dict[str, Any]:
             conn.close()
 
 
+
+
+def api_mci_wan_dashboard(limit: int = 180) -> dict[str, Any]:
+    """Reconstruct all MCI-WAN Grafana panels using the source JSON and Collector Bus."""
+    dashboard_path = ROOT / "Other-Data" / "dashboard-mci-wan.json"
+    if not dashboard_path.is_file():
+        return {"status": "unavailable", "error": "MCI-WAN source dashboard file is missing", "panels": []}
+    dashboard = _load_json(dashboard_path)
+    registry = _load_json(ROOT / "config" / "collector.json")
+    registry_rows = [
+        row for row in (registry.get("series") or [])
+        if isinstance(row, dict) and row.get("dashboard_source") == "mci-wan"
+    ]
+    by_itemid: dict[str, dict[str, Any]] = {}
+    waf_by_panel: dict[int, list[dict[str, Any]]] = {}
+    for row in registry_rows:
+        itemid = str(row.get("itemid") or "").strip()
+        if itemid:
+            if itemid in by_itemid:
+                raise ValueError(f"Duplicate MCI-WAN Registry itemid: {itemid}")
+            by_itemid[itemid] = row
+        else:
+            try:
+                panel_id = int(row.get("dashboard_panel_id"))
+            except (TypeError, ValueError):
+                continue
+            waf_by_panel.setdefault(panel_id, []).append(row)
+
+    try:
+        limit = max(1, min(int(limit), 1000))
+    except (TypeError, ValueError):
+        limit = 180
+
+    db_path = _resolve_bus_path()
+    conn: sqlite3.Connection | None = None
+    if db_path.is_file():
+        conn = sqlite3.connect(str(db_path), timeout=15)
+        conn.row_factory = sqlite3.Row
+
+    series_cache: dict[str, dict[str, Any]] = {}
+
+    def load_row(row: dict[str, Any] | None, itemid: str | None, label: str) -> dict[str, Any]:
+        if row is None:
+            return {
+                "series_id": None, "itemid": itemid, "label": label,
+                "enabled": False, "status": "unregistered",
+                "reason": "source signal has no matching MCI-WAN Collector Registry entry", "points": [],
+            }
+        sid = str(row.get("series_id") or "").strip()
+        if sid in series_cache:
+            return {**series_cache[sid], "label": label or series_cache[sid]["label"]}
+        result: dict[str, Any] = {
+            "series_id": sid, "itemid": itemid, "label": label or str(row.get("axis_name") or sid),
+            "enabled": row.get("enabled") is True, "status": "no_data", "reason": None, "points": [],
+        }
+        if row.get("enabled") is not True:
+            result.update(status="disabled", reason="series is disabled in Collector Registry")
+            series_cache[sid] = result
+            return {**result, "label": label or result["label"]}
+        table = str(row.get("bus_table") or "").strip()
+        if conn is None:
+            result.update(status="bus_unavailable", reason="Collector SQLite database is not available")
+            series_cache[sid] = result
+            return {**result, "label": label or result["label"]}
+        if not table or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table):
+            result.update(status="invalid_registry", reason="invalid or missing Bus table in Collector Registry")
+            series_cache[sid] = result
+            return {**result, "label": label or result["label"]}
+        try:
+            columns = [str(x[1]) for x in conn.execute(f"PRAGMA table_info([{table}])").fetchall()]
+            if not columns:
+                result.update(status="table_missing", reason=f"Bus table {table} has not been created yet")
+                series_cache[sid] = result
+                return {**result, "label": label or result["label"]}
+            column_set = set(columns)
+            if "source_timestamp_ms" in column_set and "timestamp_ms" in column_set:
+                ts_expr = "COALESCE(source_timestamp_ms, timestamp_ms)"
+            elif "source_timestamp_ms" in column_set:
+                ts_expr = "source_timestamp_ms"
+            elif "timestamp_ms" in column_set:
+                ts_expr = "timestamp_ms"
+            else:
+                result.update(status="invalid_bus_schema", reason="Bus table has no supported timestamp column")
+                series_cache[sid] = result
+                return {**result, "label": label or result["label"]}
+            if "series_id" in column_set:
+                rows = conn.execute(
+                    f"SELECT * FROM [{table}] WHERE series_id = ? ORDER BY {ts_expr} DESC LIMIT ?",
+                    (sid, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    f"SELECT * FROM [{table}] ORDER BY {ts_expr} DESC LIMIT ?", (limit,)
+                ).fetchall()
+            points = []
+            for raw in rows:
+                data = dict(raw)
+                timestamp_value = data.get("source_timestamp_ms")
+                if timestamp_value is None:
+                    timestamp_value = data.get("timestamp_ms")
+                timestamp_ms = _positive_epoch_ms(timestamp_value)
+                if timestamp_ms is None:
+                    continue
+                value_raw = data.get("value_raw")
+                if value_raw is None:
+                    value_raw = data.get("value")
+                if isinstance(value_raw, bool):
+                    continue
+                try:
+                    value = float(value_raw)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if not math.isfinite(value):
+                    continue
+                points.append({
+                    "timestamp_ms": timestamp_ms,
+                    "value": value,
+                    "grid_status": data.get("grid_status") or "unknown",
+                    "source_lag_seconds": data.get("source_lag_seconds"),
+                })
+            points.reverse()
+            result["points"] = points
+            result["status"] = "ready" if points else "no_data"
+            result["reason"] = None if points else "no samples have been stored for this series yet"
+        except sqlite3.Error as exc:
+            result.update(status="query_error", reason=f"{type(exc).__name__}: {exc}")
+        series_cache[sid] = result
+        return {**result, "label": label or result["label"]}
+
+    panels: list[dict[str, Any]] = []
+    raw_query_count = 0
+    try:
+        elements = (dashboard.get("spec") or {}).get("elements") or {}
+        for element_key, wrapper in elements.items():
+            panel_spec = (wrapper or {}).get("spec") or {}
+            query_wrappers = ((panel_spec.get("data") or {}).get("spec") or {}).get("queries") or []
+            if not query_wrappers:
+                continue
+            try:
+                panel_id = int(panel_spec.get("id"))
+            except (TypeError, ValueError):
+                match = re.search(r"panel-(\d+)", str(element_key))
+                if not match:
+                    continue
+                panel_id = int(match.group(1))
+            panel_series: list[dict[str, Any]] = []
+            for query_wrapper in query_wrappers:
+                raw_query_count += 1
+                query_spec = (query_wrapper or {}).get("spec") or {}
+                query = query_spec.get("query") or {}
+                query_data = query.get("spec") or {}
+                sql = str(query_data.get("rawSql") or "")
+                if str(query.get("group") or "").casefold() == "mysql":
+                    item_match = re.search(r"\bitemid\s*=\s*['\"]?(\d+)['\"]?", sql, re.IGNORECASE)
+                    alias_match = re.search(r"\bvalue\s+as\s+'([^']+)'", sql, re.IGNORECASE)
+                    alias = alias_match.group(1).strip() if alias_match else ""
+                    itemid = item_match.group(1) if item_match else ""
+                    panel_series.append(load_row(by_itemid.get(itemid), itemid or None, alias or itemid))
+            # WAF queries dynamically choose top policies in Grafana. The Registry's
+            # explicitly configured policy series are the line identities in this UI.
+            if panel_id in {35, 36}:
+                for row in sorted(waf_by_panel.get(panel_id, []), key=lambda x: str(x.get("axis_name") or "").casefold()):
+                    panel_series.append(load_row(row, None, str(row.get("axis_name") or row.get("series_id"))))
+            panels.append({
+                "panel_id": panel_id,
+                "title": str(panel_spec.get("title") or f"Panel {panel_id}"),
+                "viz_type": str(((panel_spec.get("vizConfig") or {}).get("group") or "timeseries")),
+                "series": panel_series,
+            })
+        panels.sort(key=lambda x: x["panel_id"])
+        return {
+            "status": "ok",
+            "dashboard_title": str((dashboard.get("spec") or {}).get("title") or "MCI-WAN"),
+            "dashboard_name": str((dashboard.get("metadata") or {}).get("name") or ""),
+            "panel_count": len(panels),
+            "raw_query_count": raw_query_count,
+            "unique_series_count": len(series_cache),
+            "registry_series_count": len(registry_rows),
+            "ready_series_count": sum(1 for x in series_cache.values() if x.get("status") == "ready"),
+            "point_limit_per_series": limit,
+            "panels": panels,
+        }
+    finally:
+        if conn is not None:
+            conn.close()
+
+
 def api_points(series_id: str, limit: int = 200) -> dict[str, Any]:
     sid = str(series_id or "").strip()
     series = {s["series_id"]: s for s in _collector_series()}
