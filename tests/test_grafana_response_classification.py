@@ -25,6 +25,42 @@ class GrafanaResponseClassificationTests(unittest.TestCase):
         self.assertNotIsInstance(caught.exception, NoDataError)
         self.assertIn("malformed structure", str(caught.exception))
 
+    def test_non_success_status_is_not_accepted_even_with_partial_frame(self) -> None:
+        payload = {
+            "results": {
+                "A": {
+                    "status": 500,
+                    "frames": [{
+                        "schema": {"fields": [
+                            {"name": "time", "type": "time"},
+                            {"name": "value", "type": "number"},
+                        ]},
+                        "data": {"values": [[1800000000000], [42]]},
+                    }],
+                }
+            }
+        }
+        with self.assertRaisesRegex(ExtractError, "non-success query status"):
+            extract_last_point(payload, ["time"], ["value"])
+
+    def test_mismatched_frame_columns_are_schema_errors(self) -> None:
+        payload = {
+            "results": {
+                "A": {
+                    "status": 200,
+                    "frames": [{
+                        "schema": {"fields": [
+                            {"name": "time", "type": "time"},
+                            {"name": "value", "type": "number"},
+                        ]},
+                        "data": {"values": [[1800000000000]]},
+                    }],
+                }
+            }
+        }
+        with self.assertRaisesRegex(ExtractError, "column counts differ"):
+            extract_last_point(payload, ["time"], ["value"])
+
     def test_structured_empty_frame_is_source_no_data(self) -> None:
         payload = {
             "results": {
