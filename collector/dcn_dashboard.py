@@ -124,15 +124,33 @@ def build_plan() -> tuple[dict[str, str], dict[str, Any]]:
         alias_slug = slug(target["alias"])
         stem = f"dcn_{target['itemid']}_{alias_slug}"
         filename, query_path = f"{stem}.json", f"config/queries/{stem}.json"
-        sql = (
-            f"SELECT clock*1000 AS time, value AS {chr(96)}{target['alias']}{chr(96)} "
-            f"FROM zabbix.history_uint WHERE itemid = '{target['itemid']}' "
-            "ORDER BY clock DESC LIMIT 10"
+        is_secure_1_in = (
+            str(target["itemid"]) == "819522"
+            and str(target["alias"]).casefold() == "secure-1-in"
         )
+        if is_secure_1_in:
+            # Keep this query aligned with both source-dashboard panels (11 and 12).
+            # Some Grafana/MySQL datasource versions expose different frame labels
+            # when the SQL is rewritten with an explicit time alias/backtick alias.
+            sql = (
+                f"SELECT clock*1000, value AS '{target['alias']}' "
+                f"FROM zabbix.history_uint WHERE itemid = '{target['itemid']}' "
+                "ORDER BY clock DESC LIMIT 10"
+            )
+            query_ref_id = str(target.get("ref_id") or "I")
+            query_from = "now-6h"
+        else:
+            sql = (
+                f"SELECT clock*1000 AS time, value AS {chr(96)}{target['alias']}{chr(96)} "
+                f"FROM zabbix.history_uint WHERE itemid = '{target['itemid']}' "
+                "ORDER BY clock DESC LIMIT 10"
+            )
+            query_ref_id = "A"
+            query_from = "now-15m"
         outputs[query_path] = render_json({
-            "from": "now-15m", "to": "now",
+            "from": query_from, "to": "now",
             "queries": [{
-                "refId": "A", "datasource": {"type": "mysql", "uid": target["uid"]},
+                "refId": query_ref_id, "datasource": {"type": "mysql", "uid": target["uid"]},
                 "rawSql": sql, "format": "table", "rawQuery": True,
                 "maxDataPoints": 50, "intervalMs": 120000,
             }],
