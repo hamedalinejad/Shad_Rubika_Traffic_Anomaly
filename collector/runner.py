@@ -37,6 +37,7 @@ from collector.schema import TrafficPoint
 from collector.time_normalize import check_grid_timestamp_ms
 from collector import ui
 from collector.time_display import fmt_iran, ms_to_utc, now_pair
+from process_utils import is_process_alive
 from collector.schedule import SeriesSchedule, seconds_until_next_collect, next_collect_at, describe_next_collect, iran_now
 from src.utils import ROOT_DIR, setup_logger
 
@@ -1303,23 +1304,8 @@ class CollectorLoopAlreadyRunning(RuntimeError):
 
 
 def _collector_process_is_alive(pid: Any) -> bool:
-    try:
-        value = int(pid)
-    except (TypeError, ValueError, OverflowError):
-        return False
-    if value <= 0:
-        return False
-    try:
-        os.kill(value, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OverflowError:
-        return False
-    except OSError as exc:
-        return exc.errno != getattr(__import__("errno"), "ESRCH", 3)
+    """Use native process inspection on Windows; never signal a service PID."""
+    return is_process_alive(pid)
 
 
 @contextmanager
