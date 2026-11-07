@@ -184,6 +184,16 @@ def extract_last_point(
     ]
     if query_errors:
         raise ExtractError("Grafana query execution error: " + "; ".join(query_errors))
+    non_success_statuses = [
+        f"{ref}: status={block.get('status')}"
+        for ref, block in results.items()
+        if block.get("status") not in (None, 200, "200")
+    ]
+    if non_success_statuses:
+        raise ExtractError(
+            "Grafana returned a non-success query status: "
+            + "; ".join(non_success_statuses)
+        )
 
     missing_frames = [
         str(ref) for ref, block in results.items()
