@@ -31,7 +31,7 @@ from collector.config_loader import (
 from collector.events import EventStore
 from collector.progress import ParallelCollectionProgress
 from collector.resilience import get_endpoint_circuit
-from collector.extract import ExtractError, NoDataError, extract_last_point
+from collector.extract import ExtractError, GrafanaQueryError, NoDataError, extract_last_point
 from collector.grafana_client import GrafanaClient, GrafanaClientError
 from collector.schema import TrafficPoint
 from collector.time_normalize import check_grid_timestamp_ms
@@ -323,6 +323,8 @@ def _event_kind_from_error(exc: Exception) -> str:
         if exc.kind == "config":
             return "auth_config"
         return "query_fail"
+    if isinstance(exc, GrafanaQueryError):
+        return "query_fail"
     if isinstance(exc, ExtractError):
         return "extract_fail"
     return "collect_exception"
@@ -605,6 +607,20 @@ def _collect_series_once(
             or defaults.get("value_field_names")
             or ["value"],
         )
+    except GrafanaQueryError as e:
+        queries = body.get("queries") if isinstance(body.get("queries"), list) else []
+        first_query = queries[0] if queries and isinstance(queries[0], dict) else {}
+        datasource = first_query.get("datasource") if isinstance(first_query.get("datasource"), dict) else {}
+        detail = {
+            "query_file": str(series.get("query_file") or ""),
+            "itemid": str(series.get("itemid") or ""),
+            "source_table": str(series.get("source_table") or ""),
+            "datasource_uid": str(datasource.get("uid") or ""),
+            "query_ref_id": str(first_query.get("refId") or ""),
+            "endpoint": client.endpoint_name,
+        }
+        _safe_emit(events, "error", "query_fail", str(e), series_id=series_id, detail=detail)
+        raise
     except NoDataError as e:
         queries = body.get("queries") if isinstance(body.get("queries"), list) else []
         first_query = queries[0] if queries and isinstance(queries[0], dict) else {}
@@ -1171,6 +1187,12 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                             final_state = "CIRCUIT OPEN"
                             final_detail = f"{attempt_error.kind} · circuit cooldown {snapshot['cooldown_remaining_seconds']:.1f}s · {attempt_error}"
                             break
+                    elif isinstance(attempt_error, GrafanaQueryError):
+                        # Grafana returned an explicit datasource/SQL failure. Retrying
+                        # the same SQL in this cycle cannot repair a syntax/config error.
+                        retryable = False
+                        final_state = "INVALID QUERY"
+                        final_detail = str(attempt_error)
                     elif isinstance(attempt_error, NoDataError):
                         # A successful empty SQL result is not a transport fault.
                         # Repeating the same query inside this cycle cannot repair a
@@ -1193,6 +1215,9 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                             final_detail = (
                                 f"{attempt_error} · No same-cycle retry; the next scheduled poll will recheck."
                             )
+                        elif isinstance(attempt_error, GrafanaQueryError):
+                            final_state = "INVALID QUERY"
+                            final_detail = str(attempt_error)
                         else:
                             final_state = "FAILED"
                         break
@@ -1224,7 +1249,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                         ) > float(poll.get("interval_seconds") or 120)
                     ),
                 )
-            if last_error is not None and not cycle_had_new_point and final_state not in {"CIRCUIT OPEN", "NO DATA"}:
+            if last_error is not None and not cycle_had_new_point and final_state not in {"CIRCUIT OPEN", "NO DATA", "INVALID QUERY"}:
                 _safe_emit(events, "error", "collect_failed", str(last_error), series_id=sid, detail={"kind": getattr(last_error, "kind", type(last_error).__name__), "attempts": attempts_made, "endpoint": endpoint_name})
             if cycle_had_new_point and last_error is not None:
                 final_state = "NEW OFF-GRID" if (new_point_result or {}).get("grid_status") == "off_grid" else "NEW"
