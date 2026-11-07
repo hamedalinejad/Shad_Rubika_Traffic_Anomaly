@@ -26,7 +26,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
       - name: Compile project modules
-        run: python -m compileall -q main.py collector core src history_collector web-dashboard/dashboard_api web-dashboard/server.py
+        run: python -m compileall -q main.py process_utils.py collector core src history_collector web-dashboard/dashboard_api web-dashboard/server.py
       - name: Validate production configuration
         env:
           PYTHONPATH: web-dashboard
