@@ -1188,7 +1188,13 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                         retryable = False
                     final_detail = f"{type(attempt_error).__name__}: {attempt_error}"
                     if not retryable or error_attempts_made >= error_retries:
-                        final_state = "FAILED"
+                        if isinstance(attempt_error, NoDataError):
+                            final_state = "NO DATA"
+                            final_detail = (
+                                f"{attempt_error} · No same-cycle retry; the next scheduled poll will recheck."
+                            )
+                        else:
+                            final_state = "FAILED"
                         break
                     remaining_budget = cycle_deadline - time.monotonic()
                     delay = _retry_delay_seconds(base_delay, error_attempts_made, max_seconds=max_backoff, jitter_seconds=jitter_seconds)
