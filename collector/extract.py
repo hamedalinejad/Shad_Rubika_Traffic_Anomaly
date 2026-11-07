@@ -185,6 +185,27 @@ def extract_last_point(
     if query_errors:
         raise ExtractError("Grafana query execution error: " + "; ".join(query_errors))
 
+    missing_frames = [
+        str(ref) for ref, block in results.items()
+        if "frames" not in block or not isinstance(block.get("frames"), list)
+    ]
+    if missing_frames:
+        raise ExtractError(
+            "Grafana result block is missing a valid frames array: "
+            + ", ".join(missing_frames)
+        )
+    invalid_frames = [
+        f"{ref}[{index}]"
+        for ref, block in results.items()
+        for index, frame in enumerate(block["frames"])
+        if not isinstance(frame, dict)
+    ]
+    if invalid_frames:
+        raise ExtractError(
+            "Grafana response contains malformed frame(s): "
+            + ", ".join(invalid_frames)
+        )
+
     frames = _frames_from_response(payload)
     if not frames:
         refs = ", ".join(str(ref) for ref in results) or "none"
