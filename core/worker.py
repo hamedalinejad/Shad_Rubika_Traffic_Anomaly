@@ -403,8 +403,12 @@ class CoreWorker:
         return tables
 
     @staticmethod
-    def _pid_is_alive(pid: int) -> bool:
-        return is_process_alive(pid)
+    def _pid_is_alive(pid: int, expected_started_at: Any = None) -> bool:
+        return is_process_alive(
+            pid,
+            expected_started_at=expected_started_at,
+            reuse_tolerance_seconds=0.25,
+        )
 
     @contextmanager
     def _exclusive_cycle_lock(self) -> Iterator[None]:
@@ -463,7 +467,14 @@ class CoreWorker:
                     except FileNotFoundError:
                         pass
                     continue
-                if self._pid_is_alive(owner_pid):
+                try:
+                    # The lock file is created by its owner after that process
+                    # starts. If Windows has reused this PID for a newer process,
+                    # the new process creation time is later than the lock mtime.
+                    lock_started_at = lock_path.stat().st_mtime
+                except FileNotFoundError:
+                    continue
+                if self._pid_is_alive(owner_pid, expected_started_at=lock_started_at):
                     raise RuntimeError(
                         f"Another Core process is already active (PID {owner_pid}; lock {lock_path}). "
                         "Run only one Core loop against a given alerts database."
