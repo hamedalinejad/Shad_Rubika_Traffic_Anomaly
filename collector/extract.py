@@ -236,6 +236,21 @@ def extract_last_point(
         data = frame.get("data") or {}
         values_matrix = data.get("values") if isinstance(data, dict) else None
         if isinstance(fields_meta, list) and isinstance(values_matrix, list):
+            if len(fields_meta) != len(values_matrix):
+                raise ExtractError(
+                    "Grafana data frame field/value column counts differ "
+                    f"({len(fields_meta)} fields, {len(values_matrix)} columns)"
+                )
+            if any(not isinstance(field, dict) for field in fields_meta):
+                raise ExtractError("Grafana data frame contains malformed field metadata")
+            if any(not isinstance(column_values, list) for column_values in values_matrix):
+                raise ExtractError("Grafana data frame contains a non-list value column")
+            value_lengths = {len(column_values) for column_values in values_matrix}
+            if len(value_lengths) > 1:
+                raise ExtractError(
+                    "Grafana data frame columns have inconsistent row counts: "
+                    + str(sorted(value_lengths))
+                )
             has_structured_frame = True
             frame_diagnostics.append(
                 f"fields={[str(x.get('name') or '?') if isinstance(x, dict) else '?' for x in fields_meta]}, "
