@@ -468,12 +468,16 @@ class CoreWorker:
                         pass
                     continue
                 try:
-                    # The lock file is created by its owner after that process
-                    # starts. If Windows has reused this PID for a newer process,
-                    # the new process creation time is later than the lock mtime.
-                    lock_started_at = lock_path.stat().st_mtime
-                except FileNotFoundError:
-                    continue
+                    lock_parts = existing.split("\\t")
+                    lock_started_at = (
+                        float(lock_parts[2])
+                        if len(lock_parts) >= 3 else lock_path.stat().st_mtime
+                    )
+                except (ValueError, OSError):
+                    try:
+                        lock_started_at = lock_path.stat().st_mtime
+                    except FileNotFoundError:
+                        continue
                 if self._pid_is_alive(owner_pid, expected_started_at=lock_started_at):
                     raise RuntimeError(
                         f"Another Core process is already active (PID {owner_pid}; lock {lock_path}). "
