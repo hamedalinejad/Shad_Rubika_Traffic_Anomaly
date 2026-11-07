@@ -546,7 +546,10 @@ def _read_process_heartbeat(config: dict, interval_seconds: int) -> dict:
         process_alive = None
         if pid is not None:
             try:
-                process_alive = is_process_alive(pid)
+                process_alive = is_process_alive(
+                    pid,
+                    expected_started_at=payload.get("started_at_utc"),
+                )
             except Exception:
                 # Process telemetry is observational and must never break the
                 # dashboard health endpoint or mark a live collector as stopped.
@@ -567,7 +570,6 @@ def _read_process_heartbeat(config: dict, interval_seconds: int) -> dict:
             "age_seconds": age_seconds,
             "pid": pid,
             "process_alive": process_alive,
-            "recorded_status": recorded_status,
             "hostname": str(payload.get("hostname") or "") or None,
             "phase": str(payload.get("phase") or "unknown"),
             "cycle_count": max(0, _int_or_default(payload.get("cycle_count"), 0)),
