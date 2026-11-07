@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 import os
+import math
 
 
 def _int_or_default(value: Any, default: int) -> int:
@@ -18,7 +19,7 @@ def _int_or_default(value: Any, default: int) -> int:
         numeric = float(value)
     except (TypeError, ValueError, OverflowError):
         return default
-    if not __import__("math").isfinite(numeric) or numeric != parsed:
+    if not math.isfinite(numeric) or numeric != parsed:
         return default
     return parsed
 
