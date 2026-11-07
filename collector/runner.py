@@ -1303,9 +1303,9 @@ class CollectorLoopAlreadyRunning(RuntimeError):
     """Raised when another collector daemon already owns the project lock."""
 
 
-def _collector_process_is_alive(pid: Any) -> bool:
-    """Use native process inspection on Windows; never signal a service PID."""
-    return is_process_alive(pid)
+def _collector_process_is_alive(pid: Any, expected_started_at: Any = None) -> bool:
+    """Check both PID liveness and the original process creation time."""
+    return is_process_alive(pid, expected_started_at=expected_started_at)
 
 
 @contextmanager
@@ -1347,19 +1347,44 @@ def _collector_loop_process_lock() -> Iterator[None]:
                 owner = json.loads(existing)
             except (TypeError, json.JSONDecodeError):
                 owner = {}
-            if isinstance(owner, dict) and _collector_process_is_alive(owner.get("pid")):
-                raise CollectorLoopAlreadyRunning(
-                    f"Another Collector loop is already running (PID {owner.get('pid')}, host {owner.get('hostname') or 'unknown'})."
-                )
-            if not owner:
+
+            owner_pid = None
+            if isinstance(owner, dict):
+                try:
+                    candidate_pid = int(owner.get("pid"))
+                    if candidate_pid > 0:
+                        owner_pid = candidate_pid
+                except (TypeError, ValueError, OverflowError):
+                    owner_pid = None
+
+            if owner_pid is not None:
+                owner_host = str(owner.get("hostname") or "").strip()
+                local_host = socket.gethostname()
+                if owner_host and owner_host.casefold() != local_host.casefold():
+                    raise CollectorLoopAlreadyRunning(
+                        f"Collector lock belongs to host {owner_host} (PID {owner_pid}); "
+                        "do not remove a lock owned by another host."
+                    )
+                if _collector_process_is_alive(
+                    owner_pid,
+                    expected_started_at=owner.get("started_at_utc"),
+                ):
+                    raise CollectorLoopAlreadyRunning(
+                        f"Another Collector loop is already running (PID {owner_pid}, host {owner_host or 'unknown'})."
+                    )
+            else:
+                # A just-created or partially written lock must not be removed
+                # while its owner is still publishing the JSON record.
                 try:
                     lock_age = max(0.0, time.time() - lock_path.stat().st_mtime)
                 except FileNotFoundError:
                     continue
                 if lock_age < 15:
                     raise CollectorLoopAlreadyRunning(
-                        "Another Collector process is initializing its loop lock."
+                        "Collector lock is invalid or still initializing; retry after the 15-second safety window."
                     )
+
+            # Re-read before unlinking: a competing process may have replaced it.
             try:
                 if lock_path.read_text(encoding="utf-8") == existing:
                     lock_path.unlink()
@@ -1389,6 +1414,9 @@ def cmd_loop() -> None:
             _cmd_loop(cfg)
     except CollectorLoopAlreadyRunning as exc:
         ui.error(str(exc))
+        # A zero exit code made launch_all.bat close the window silently, hiding
+        # the lock conflict and making it look as though Collector had crashed.
+        raise SystemExit(2) from exc
 
 
 def _cmd_loop(cfg: dict[str, Any]) -> None:
