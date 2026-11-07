@@ -23,12 +23,15 @@ class CollectorStatusFreshnessTests(unittest.TestCase):
                 "stale_slack_seconds": 120,
                 "stale_error_slack_seconds": 300,
             },
-            {"stale_slack_seconds": 240},
+            {
+                "schedule": {"stale_slack_seconds": 240},
+                "expected_lag_seconds": 360,
+            },
             120,
         )
-        self.assertEqual(expected, 300)
-        self.assertEqual(warn, 540)
-        self.assertEqual(stale, 600)
+        self.assertEqual(expected, 360)
+        self.assertEqual(warn, 600)
+        self.assertEqual(stale, 660)
 
     def test_fresh_delayed_stale_future_and_never_seen_are_distinct(self) -> None:
         self.assertEqual(_series_freshness_state(None, 100, 200), "never_seen")
