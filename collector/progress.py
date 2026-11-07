@@ -74,7 +74,7 @@ class ParallelCollectionProgress:
                 TimeElapsedColumn(),
                 console=ui.console,
                 expand=True,
-                refresh_per_second=8,
+                refresh_per_second=2,
                 transient=False,
             )
             self._progress_task_id = self._progress.add_task(
@@ -83,7 +83,7 @@ class ParallelCollectionProgress:
             self._live = Live(
                 self._render_group(),
                 console=ui.console,
-                refresh_per_second=8,
+                refresh_per_second=2,
                 transient=False,
                 vertical_overflow="visible",
             )
@@ -171,7 +171,10 @@ class ParallelCollectionProgress:
             rich = self._rich_enabled
         if live is not None and rich:
             try:
-                live.update(self._render_group(), refresh=True)
+                # Let Rich coalesce updates on its refresh thread. For 92 rows,
+                # forcing a full terminal redraw for every state transition can
+                # block the preflight/worker threads longer than the data queries.
+                live.update(self._render_group(), refresh=False)
             except Exception:
                 # Rendering failure must never be a collection failure.
                 self._rich_enabled = False
