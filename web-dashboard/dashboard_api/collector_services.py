@@ -58,15 +58,15 @@ def _series_age_thresholds(
 
     expected_lag = max(
         0,
-        _int_or_default(schedule.get("expected_lag_seconds"), interval_seconds * 2),
+        _int_or_default(schedule.get("expected_lag_seconds"), 300),
     )
     warn_age = expected_lag + max(
         0,
-        _int_or_default(schedule.get("stale_slack_seconds"), interval_seconds),
+        _int_or_default(schedule.get("stale_slack_seconds"), 120),
     )
     stale_age = expected_lag + max(
         0,
-        _int_or_default(schedule.get("stale_error_slack_seconds"), interval_seconds * 2),
+        _int_or_default(schedule.get("stale_error_slack_seconds"), 300),
     )
     return expected_lag, warn_age, stale_age
 
@@ -278,7 +278,7 @@ def _collector_status_payload() -> dict:
                 interval_seconds,
             )
         except Exception:
-            expected_lag, warn_age, stale_age = interval_seconds * 2, interval_seconds * 3, interval_seconds * 5
+            expected_lag, warn_age, stale_age = 300, 420, 600
         entry = {
             "series_id": series_id,
             "enabled": bool(item.get("enabled", True)),
