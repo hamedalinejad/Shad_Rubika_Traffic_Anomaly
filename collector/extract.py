@@ -53,12 +53,16 @@ def _frames_from_response(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return frames
 
 
+def _normalize_field_name(value: Any) -> str:
+    """Normalize SQL/Grafana field labels while preserving exact semantic matching."""
+    return "".join(ch for ch in str(value or "").casefold() if ch.isalnum())
+
+
 def _match_name(name: str, candidates: Sequence[str]) -> bool:
-    n = (name or "").strip().lower()
-    for c in candidates:
-        if n == (c or "").strip().lower():
-            return True
-    return False
+    normalized = _normalize_field_name(name)
+    if not normalized:
+        return False
+    return any(normalized == _normalize_field_name(candidate) for candidate in candidates)
 
 
 _EPOCH_UTC = datetime(1970, 1, 1, tzinfo=timezone.utc)
