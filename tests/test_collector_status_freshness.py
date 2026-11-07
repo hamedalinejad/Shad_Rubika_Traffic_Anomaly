@@ -27,14 +27,13 @@ class CollectorStatusFreshnessTests(unittest.TestCase):
                 "schedule": {"stale_slack_seconds": 240},
                 "expected_lag_seconds": 360,
             },
-            120,
         )
         self.assertEqual(expected, 360)
         self.assertEqual(warn, 600)
         self.assertEqual(stale, 660)
 
     def test_default_thresholds_match_series_schedule_defaults(self) -> None:
-        self.assertEqual(_series_age_thresholds(None, None, 120), (300, 420, 600))
+        self.assertEqual(_series_age_thresholds(None, None), (300, 420, 600))
 
     def test_fresh_delayed_stale_future_and_never_seen_are_distinct(self) -> None:
         self.assertEqual(_series_freshness_state(None, 100, 200), "never_seen")
