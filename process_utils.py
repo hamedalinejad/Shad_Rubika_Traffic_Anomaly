@@ -127,7 +127,7 @@ def is_process_alive(
     pid: object,
     *,
     expected_started_at: Any = None,
-    reuse_tolerance_seconds: float = 1.5,
+    reuse_tolerance_seconds: float = 0.25,
 ) -> bool:
     """Check whether PID is alive and still belongs to the lock/heartbeat owner.
 
