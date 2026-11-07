@@ -31,7 +31,7 @@ from collector.config_loader import (
 from collector.events import EventStore
 from collector.progress import ParallelCollectionProgress
 from collector.resilience import get_endpoint_circuit
-from collector.extract import ExtractError, extract_last_point
+from collector.extract import ExtractError, NoDataError, extract_last_point
 from collector.grafana_client import GrafanaClient, GrafanaClientError
 from collector.schema import TrafficPoint
 from collector.time_normalize import check_grid_timestamp_ms
@@ -605,9 +605,35 @@ def _collect_series_once(
             or defaults.get("value_field_names")
             or ["value"],
         )
+    except NoDataError as e:
+        queries = body.get("queries") if isinstance(body.get("queries"), list) else []
+        first_query = queries[0] if queries and isinstance(queries[0], dict) else {}
+        datasource = first_query.get("datasource") if isinstance(first_query.get("datasource"), dict) else {}
+        detail = {
+            "query_file": str(series.get("query_file") or ""),
+            "itemid": str(series.get("itemid") or ""),
+            "source_table": str(series.get("source_table") or ""),
+            "datasource_uid": str(datasource.get("uid") or ""),
+            "query_ref_id": str(first_query.get("refId") or ""),
+            "endpoint": client.endpoint_name,
+            "diagnosis": "empty_result",
+            "next_action": "Check Zabbix item status/value_type, source history table and lastclock; next scheduled poll will retry.",
+        }
+        _emit_status_transition(
+            events, series_id, "source_data", "empty", "source_no_data", "error",
+            f"Grafana query returned no source rows. {e}", detail,
+        )
+        raise
     except ExtractError as e:
         _safe_emit(events, "error", "extract_fail", str(e), series_id=series_id)
         raise
+
+    if _last_status_by_series.get((series_id, "source_data")) == "empty":
+        _emit_status_transition(
+            events, series_id, "source_data", "available", "source_data_restored", "info",
+            "Grafana returned usable source rows again; empty-data state cleared.",
+            {"query_file": str(series.get("query_file") or ""), "itemid": str(series.get("itemid") or "")},
+        )
 
     # Preserve the exact source timestamp. Exact-grid membership is diagnostic only;
     # Core maps the unchanged timestamp to the nearest Baseline slot.
@@ -1145,6 +1171,15 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                             final_state = "CIRCUIT OPEN"
                             final_detail = f"{attempt_error.kind} · circuit cooldown {snapshot['cooldown_remaining_seconds']:.1f}s · {attempt_error}"
                             break
+                    elif isinstance(attempt_error, NoDataError):
+                        # A successful empty SQL result is not a transport fault.
+                        # Repeating the same query inside this cycle cannot repair a
+                        # missing/disabled item or a wrong Zabbix history table.
+                        retryable = False
+                        final_state = "NO DATA"
+                        final_detail = (
+                            f"{attempt_error} · No same-cycle retry; the next scheduled poll will recheck."
+                        )
                     elif isinstance(attempt_error, ExtractError):
                         retryable = True
                     elif isinstance(attempt_error, sqlite3.OperationalError):
@@ -1183,7 +1218,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                         ) > float(poll.get("interval_seconds") or 120)
                     ),
                 )
-            if last_error is not None and not cycle_had_new_point and final_state != "CIRCUIT OPEN":
+            if last_error is not None and not cycle_had_new_point and final_state not in {"CIRCUIT OPEN", "NO DATA"}:
                 _safe_emit(events, "error", "collect_failed", str(last_error), series_id=sid, detail={"kind": getattr(last_error, "kind", type(last_error).__name__), "attempts": attempts_made, "endpoint": endpoint_name})
             if cycle_had_new_point and last_error is not None:
                 final_state = "NEW OFF-GRID" if (new_point_result or {}).get("grid_status") == "off_grid" else "NEW"
@@ -1233,7 +1268,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
 
     final_results.sort(key=lambda item: display_ids.index(item["progress_id"]) if item.get("progress_id") in display_ids else len(display_ids))
     collected = sum(1 for item in final_results if item.get("status") == "collected")
-    hard_failure_states = {"FAILED", "CIRCUIT OPEN", "QUEUE TIMEOUT", "INVALID QUERY"}
+    hard_failure_states = {"FAILED", "CIRCUIT OPEN", "QUEUE TIMEOUT", "INVALID QUERY", "NO DATA"}
     failed = sum(
         1 for item in final_results
         if item.get("status") != "collected" or item.get("final_state") in hard_failure_states
@@ -1556,7 +1591,7 @@ def _cmd_loop(cfg: dict[str, Any]) -> None:
                 fail_rows = [
                     r for r in (cycle_summary.get("results") or [])
                     if str(r.get("final_state") or r.get("status") or "").upper() in {
-                        "FAILED", "CIRCUIT OPEN", "INVALID QUERY", "QUEUE TIMEOUT", "RETRY EXHAUSTED"
+                        "FAILED", "CIRCUIT OPEN", "INVALID QUERY", "QUEUE TIMEOUT", "RETRY EXHAUSTED", "NO DATA"
                     } or r.get("status") == "failed"
                 ]
                 issue_fp = tuple(sorted(
