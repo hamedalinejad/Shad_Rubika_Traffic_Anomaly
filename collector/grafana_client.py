@@ -278,4 +278,6 @@ class GrafanaClient:
             data = json.load(f)
         if not isinstance(data, dict):
             raise GrafanaClientError(f"Query file must be object: {path}", kind="config")
+        # Internal History Collector metadata is not part of the Grafana ds/query payload.
+        data.pop("history", None)
         return data

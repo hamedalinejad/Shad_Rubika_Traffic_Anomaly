@@ -102,6 +102,25 @@ def load_panel_query(path: Path) -> PanelQueryFile:
             if isinstance(max_points, bool) or not isinstance(max_points, int) or max_points < 0:
                 raise QueryConfigurationError(f"{path.name}: queries[{index}].maxDataPoints must be a non-negative integer")
         _basic_select_check(sql, path.name, index)
+    history_cfg = data.get("history") or {}
+    if history_cfg:
+        if not isinstance(history_cfg, dict):
+            raise QueryConfigurationError(f"{path.name}: history metadata must be an object")
+        filter_mode = str(history_cfg.get("filter_mode") or "sql_bounds")
+        if filter_mode not in {"sql_bounds", "grafana_macro"}:
+            raise QueryConfigurationError(f"{path.name}: unsupported history.filter_mode={filter_mode!r}")
+        if filter_mode == "grafana_macro":
+            required_column = str(history_cfg.get("time_column") or "").strip()
+            for index, query in enumerate(queries):
+                sql = str(query.get("rawSql") or "")
+                if "$__timeFilter(" not in sql:
+                    raise QueryConfigurationError(
+                        f"{path.name}: queries[{index}] must contain $__timeFilter(...) when history.filter_mode is grafana_macro"
+                    )
+                if required_column and required_column.casefold() not in sql.casefold():
+                    raise QueryConfigurationError(
+                        f"{path.name}: queries[{index}] does not use history.time_column={required_column!r}"
+                    )
     return PanelQueryFile(path=path, definition=data, sha256=hashlib.sha256(content.encode("utf-8")).hexdigest())
 
 
@@ -308,6 +327,9 @@ def build_request_body(
     max_data_points_cap: int,
 ) -> dict[str, Any]:
     body = dict(panel.definition)
+    history_cfg = panel.definition.get("history") or {}
+    filter_mode = str(history_cfg.get("filter_mode") or "sql_bounds")
+    body.pop("history", None)
     query_specs: list[dict[str, Any]] = []
     duration = max(0, end_epoch_seconds - start_epoch_seconds)
     points_estimate = max(1, duration // expected_step_seconds + 2)
@@ -315,9 +337,17 @@ def build_request_body(
 
     for index, original in enumerate(panel.definition["queries"]):
         query = dict(original)
-        query["rawSql"] = build_historical_sql(
-            str(original["rawSql"]), start_epoch_seconds, end_epoch_seconds
-        )
+        if filter_mode == "grafana_macro":
+            raw_sql = str(original["rawSql"])
+            if "$__timeFilter(" not in raw_sql:
+                raise QueryConfigurationError(
+                    f"{panel.name}: queries[{index}] must use $__timeFilter(...) for Grafana-managed history bounds"
+                )
+            query["rawSql"] = raw_sql
+        else:
+            query["rawSql"] = build_historical_sql(
+                str(original["rawSql"]), start_epoch_seconds, end_epoch_seconds
+            )
         query["refId"] = str(query.get("refId") or chr(ord("A") + min(index, 25)))
         original_max_points = query.get("maxDataPoints", 0)
         if isinstance(original_max_points, bool) or not isinstance(original_max_points, int) or original_max_points < 0:

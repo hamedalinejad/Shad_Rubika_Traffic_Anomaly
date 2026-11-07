@@ -90,6 +90,12 @@ export async function fetchDcnDashboard(limit = 180): Promise<any> {
   return fetchJson("/api/dcn/dashboard?" + qs.toString());
 }
 
+
+export async function fetchMciWanDashboard(limit = 180): Promise<any> {
+  const qs = new URLSearchParams({ limit: String(limit) });
+  return fetchJson("/api/mci-wan/dashboard?" + qs.toString());
+}
+
 export async function fetchMonitorStatus(): Promise<any> {
   return fetchJson("/api/core/monitor-status");
 }

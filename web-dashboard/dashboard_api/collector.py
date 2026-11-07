@@ -10,6 +10,18 @@ def handle_collector_get(handler, path: str, parsed, services: dict) -> bool:
         except Exception as exc:
             handler.send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
         return True
+    if path == "/api/mci-wan/dashboard":
+        from dashboard_api.phase_d_api import api_mci_wan_dashboard
+        query = parse_qs(parsed.query)
+        try:
+            limit = int((query.get("limit") or ["180"])[0])
+        except (TypeError, ValueError):
+            limit = 180
+        try:
+            handler.send_json(200, api_mci_wan_dashboard(limit=limit))
+        except Exception as exc:
+            handler.send_json(500, {"status": "error", "error": f"{type(exc).__name__}: {exc}", "panels": []})
+        return True
     if path == "/api/dcn/dashboard":
         from dashboard_api.phase_d_api import api_dcn_dashboard
         query = parse_qs(parsed.query)

@@ -120,7 +120,7 @@ function Chart({ series }: { series: DcnSeries[] }) {
         ).join(" ");
         return (
           <path
-            key={item.series_id || item.itemid || item.label}
+            key={(item.series_id || item.itemid || item.label) + "-" + index}
             className="dcn-chart-line"
             d={path}
             stroke={LINE_COLORS[index % LINE_COLORS.length]}
