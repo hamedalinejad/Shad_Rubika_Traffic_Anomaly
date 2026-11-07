@@ -86,18 +86,18 @@ def audit_registry_query(
         if expected_uid and actual_uid != expected_uid:
             issues.append(f"{source_name} datasource UID mismatch ({filename}): expected {expected_uid}, got {actual_uid or '(missing)'}")
 
-        item_match = re.search(r"\\bitemid\\s*=\\s*['\"]?(\\d+)['\"]?", sql, re.IGNORECASE)
+        item_match = re.search(r"\bitemid\s*=\s*['\"]?(\d+)['\"]?", sql, re.IGNORECASE)
         if not item_match or item_match.group(1) != itemid:
             issues.append(f"{source_name} itemid mismatch ({filename}): Registry={itemid}, SQL={item_match.group(1) if item_match else '(missing)'}")
 
         expected_table = str(row.get("source_table") or "").strip()
-        table_match = re.search(r"\\bFROM\\s+(?:zabbix\\s*\\.\\s*)?([A-Za-z_][A-Za-z0-9_]*)", sql, re.IGNORECASE)
+        table_match = re.search(r"\bFROM\s+(?:zabbix\s*\.\s*)?([A-Za-z_][A-Za-z0-9_]*)", sql, re.IGNORECASE)
         if expected_table and (not table_match or table_match.group(1).casefold() != expected_table.casefold()):
             issues.append(f"{source_name} source table mismatch ({filename}): Registry={expected_table}, SQL={table_match.group(1) if table_match else '(missing)'}")
 
-        if not re.search(r"\\bORDER\\s+BY\\s+clock\\s+DESC\\b", sql, re.IGNORECASE):
+        if not re.search(r"\bORDER\s+BY\s+clock\s+DESC\b", sql, re.IGNORECASE):
             issues.append(f"{source_name} latest-point SQL must use ORDER BY clock DESC ({filename})")
-        if not re.search(r"\\bLIMIT\\s+\\d+\\b", sql, re.IGNORECASE):
+        if not re.search(r"\bLIMIT\s+\d+\b", sql, re.IGNORECASE):
             issues.append(f"{source_name} latest-point SQL must use a finite LIMIT ({filename})")
         checked["mysql"] += 1
         return
@@ -111,14 +111,14 @@ def audit_registry_query(
         return
 
     query = candidates[0]
-    sql = re.sub(r"\\s+", " ", str(query.get("rawSql") or "")).casefold()
+    sql = re.sub(r"\s+", " ", str(query.get("rawSql") or "")).casefold()
     datasource = query.get("datasource") or {}
     expected_uid = str(row.get("datasource_uid") or "").strip()
     actual_uid = str(datasource.get("uid") or "").strip()
     if expected_uid and actual_uid != expected_uid:
         issues.append(f"{source_name} MSSQL datasource UID mismatch ({filename}): expected {expected_uid}, got {actual_uid or '(missing)'}")
 
-    time_column = re.sub(r"\\s+", " ", str((definition.get("history") or {}).get("time_column") or "")).casefold()
+    time_column = re.sub(r"\s+", " ", str((definition.get("history") or {}).get("time_column") or "")).casefold()
     if not time_column or time_column not in sql:
         issues.append(f"{source_name} WAF query is missing its configured history.time_column ({filename})")
     if "$__timefilter(dateadd(" in sql:
