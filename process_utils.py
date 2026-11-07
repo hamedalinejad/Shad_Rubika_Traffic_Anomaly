@@ -65,6 +65,8 @@ def is_process_alive(pid: object) -> bool:
     Unknown access/errors are treated conservatively as alive so a transient
     process-inspection failure cannot delete another service's lock.
     """
+    if isinstance(pid, bool):
+        return False
     try:
         value = int(pid)
     except (TypeError, ValueError, OverflowError):
