@@ -562,7 +562,11 @@ def _collect_series_once(
     bus_override: PointBus | None = None,
 ) -> tuple[GrafanaClient, dict[str, Any]]:
     series_id = series["series_id"]
-    bus = bus_override or bus or _series_bus(cfg, series)
+    # Keep the shared base Bus handle, but do not create/migrate this series table
+    # during serial preflight. Resolve its table only after Grafana has returned a
+    # usable point, so new DCN tables cannot block legacy panels before intake.
+    base_bus = bus
+    bus = bus_override
     body = query_body if query_body is not None else GrafanaClient.load_query_body(series)
 
     try:
@@ -656,6 +660,14 @@ def _collect_series_once(
         query_identity=str(series.get("query_file") or series_id),
         grid_status=grid_status,
     )
+    if bus is None:
+        if base_bus is None:
+            raise RuntimeError(f"No base PointBus is available for series {series_id}")
+        table = series.get("bus_table")
+        if not isinstance(table, str) or not table.strip():
+            raise ValueError(f"series {series_id!r} has no Registry bus_table")
+        bus = base_bus if table == base_bus.table else base_bus.for_table(table)
+
     detailed_publish = getattr(bus, "publish_detailed", None)
     value_conflict = False
     stored_value = None
@@ -803,7 +815,6 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
     if disabled_n and not quiet:
         ui.dim(f"Panels disabled in config: {disabled_n} (not collected this cycle)")
     base_bus = _bus(cfg)
-    bus_cache: dict[str, PointBus] = {base_bus.table: base_bus}
     prepared_clients: dict[str, GrafanaClient] = {}
     client_errors: dict[str, Exception] = {}
     endpoint_semaphores: dict[str, threading.BoundedSemaphore] = {}
@@ -814,7 +825,6 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
     seen_series_ids: set[str] = set()
     emitted_preflight_errors: set[tuple[str, str, str]] = set()
     start_clock = time.monotonic()
-    cycle_deadline = start_clock + cycle_budget
 
     try:
         breaker_threshold = max(1, int(resilience_cfg.get("failure_threshold") or 3))
@@ -869,10 +879,10 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                 if not isinstance(table_value, str) or not table_value.strip():
                     raise ValueError(f"{sid}: Registry bus_table is missing")
                 table = table_value
-                if table not in bus_cache:
-                    # for_table creates/migrates the Registry table once; its migration
-                    # marker makes subsequent cycle setup a constant-time schema check.
-                    bus_cache[table] = base_bus.for_table(table)
+                # Validate the Registry identifier without touching SQLite here.
+                # Table creation/migration is deferred until a valid Grafana point
+                # arrives in the worker, preserving priority for existing panels.
+                PointBus._safe_table(table)
                 preflight_stage = "credentials"
                 if client_key not in prepared_clients and client_key not in client_errors:
                     try:
@@ -900,7 +910,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                     "progress_id": display_id, "series": series, "series_id": sid,
                     "endpoint": endpoint, "endpoint_name": ep_name, "base_url": base_url,
                     "endpoint_key": endpoint_key, "client_key": client_key,
-                    "query_body": query_body, "bus": bus_cache[table],
+                    "query_body": query_body, "bus_table": table,
                     "semaphore": endpoint_semaphores[endpoint_key],
                     "circuit": endpoint_breakers[endpoint_key],
                 })
@@ -980,7 +990,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                         try:
                             client, result = _collect_series_once(
                                 cfg, client, base_bus, events, job["series"], phase_sec,
-                                query_body=job["query_body"], bus_override=job["bus"],
+                                query_body=job["query_body"], bus_override=None,
                             )
                             circuit.record_success(permit=permit)
                         except GrafanaClientError as exc:
@@ -1189,6 +1199,16 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                 "endpoint": endpoint_name,
             }
 
+        # Serial preflight is not collection time. In particular, opening/migrating
+        # dozens of newly registered DCN Bus tables must not consume the 110s
+        # request window and cause every panel to be skipped before its first query.
+        preflight_duration = time.monotonic() - start_clock
+        execution_started = time.monotonic()
+        cycle_deadline = execution_started + cycle_budget
+        logger.info(
+            "collector preflight complete series=%d jobs=%d duration=%.3fs; request budget=%.1fs",
+            len(series_list), len(jobs), preflight_duration, cycle_budget,
+        )
         with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="grafana-series") as executor:
             future_map = {executor.submit(collect_job, job): job for job in jobs}
             for future in as_completed(future_map):
@@ -1237,6 +1257,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
             logger.exception("Could not read final points bus statistics")
             ui.warn(f"Points bus statistics unavailable: {exc}")
     duration = time.monotonic() - start_clock
+    execution_duration = time.monotonic() - execution_started
     # Show detailed table when not quiet, or when quiet but something failed.
     if (not quiet) or failed > 0:
         if final_table is not None and ui.console is not None:
@@ -1249,6 +1270,8 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
         ui.kv_table("Batch results", [
             ("Panels enabled", len(series_list)),
             ("Workers / endpoint cap", f"{max_workers} / {max_per_endpoint}"),
+            ("Preflight", f"{preflight_duration:.1f}s"),
+            ("Request execution", f"{execution_duration:.1f}s / {cycle_budget:.0f}s budget"),
             ("Cycle budget", f"{cycle_budget:.0f}s"),
             ("Panel responses accepted", collected),
             ("Failed / preflight rejected", failed),
@@ -1263,7 +1286,10 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
         "total": len(series_list), "collected": collected, "failed": failed,
         "budget_skips": budget_skips, "timeouts": timeouts,
         "new_points": new_points, "duplicates": duplicates, "warnings": warnings,
-        "duration_seconds": round(duration, 3), "max_workers": max_workers,
+        "duration_seconds": round(duration, 3),
+        "preflight_duration_seconds": round(preflight_duration, 3),
+        "execution_duration_seconds": round(execution_duration, 3),
+        "max_workers": max_workers,
         "max_per_endpoint": max_per_endpoint, "cycle_budget_seconds": cycle_budget,
         "results": final_results,
     }

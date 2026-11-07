@@ -4217,6 +4217,6 @@
   "intake": {
     "cycle_budget_seconds": 110,
     "prefer_priority_order": true,
-    "note": "94 enabled series collected by priority. Worker pool scales to enabled series; per-endpoint HTTP concurrency remains bounded. Keep cycle budget below the 120s sampling grid."
+    "note": "92 enabled series collected by priority. Worker pool scales to enabled series; per-endpoint HTTP concurrency remains bounded. Keep cycle budget below the 120s sampling grid."
   }
 }

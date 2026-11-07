@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate MCI-DC Live/History Collector assets from the Grafana v2 export."""
+"""Collector-owned DCN dashboard asset generator and consistency validator."""
 from __future__ import annotations
 import argparse, json, re, sys
 from pathlib import Path
@@ -286,7 +286,7 @@ def main(argv: list[str] | None = None) -> int:
             print("Generated DCN assets are out of sync:", file=sys.stderr)
             for item in drift:
                 print(f"  - {item}", file=sys.stderr)
-            print("Run: python scripts/sync_dcn_dashboard.py --write", file=sys.stderr)
+            print("Run: python -m collector.dcn_dashboard --write", file=sys.stderr)
             return 1
         print(f"DCN generated assets are in sync ({len(outputs)} files).")
         return 0
