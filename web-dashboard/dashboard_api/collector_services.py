@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any
 import os
 import math
+from process_utils import is_process_alive
 
 
 def _int_or_default(value: Any, default: int) -> int:
@@ -537,14 +538,11 @@ def _read_process_heartbeat(config: dict, interval_seconds: int) -> dict:
         process_alive = None
         if pid is not None:
             try:
-                os.kill(pid, 0)
-                process_alive = True
-            except ProcessLookupError:
-                process_alive = False
-            except PermissionError:
-                process_alive = True
-            except OSError as exc:
-                process_alive = exc.errno != getattr(__import__("errno"), "ESRCH", 3)
+                process_alive = is_process_alive(pid)
+            except Exception:
+                # Process telemetry is observational and must never break the
+                # dashboard health endpoint or mark a live collector as stopped.
+                process_alive = None
 
         status = recorded_status
         if age_raw < -5 or (pid is None and recorded_status in {"starting", "running", "degraded"}):
