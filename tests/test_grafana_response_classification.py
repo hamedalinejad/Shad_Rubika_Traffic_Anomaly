@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from collector.extract import ExtractError, NoDataError, extract_last_point
+from collector.extract import ExtractError, GrafanaQueryError, NoDataError, extract_last_point
 
 
 class GrafanaResponseClassificationTests(unittest.TestCase):
@@ -24,6 +24,19 @@ class GrafanaResponseClassificationTests(unittest.TestCase):
             extract_last_point(payload, ["time"], ["value"])
         self.assertNotIsInstance(caught.exception, NoDataError)
         self.assertIn("malformed structure", str(caught.exception))
+
+    def test_datasource_sql_error_has_its_own_exception_type(self) -> None:
+        payload = {
+            "results": {
+                "A": {
+                    "status": 500,
+                    "error": "Incorrect syntax near ')'.",
+                    "frames": [],
+                }
+            }
+        }
+        with self.assertRaisesRegex(GrafanaQueryError, "Incorrect syntax"):
+            extract_last_point(payload, ["time"], ["value"])
 
     def test_non_success_status_is_not_accepted_even_with_partial_frame(self) -> None:
         payload = {
