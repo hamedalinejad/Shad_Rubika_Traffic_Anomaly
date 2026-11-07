@@ -8,6 +8,14 @@ from __future__ import annotations
 from typing import Any
 import os
 import math
+import sys
+from pathlib import Path
+
+# Make project-root utilities available even when server.py is launched directly.
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
 from process_utils import is_process_alive
 
 
