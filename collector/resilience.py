@@ -107,6 +107,41 @@ class EndpointCircuitBreaker:
             self._legacy_probe = False
             self._last_reason = None
 
+    def record_neutral(
+        self,
+        permit: tuple[int, bool] | None,
+        reason: str = "inconclusive endpoint probe",
+    ) -> None:
+        """Record a non-endpoint failure without falsely closing a half-open circuit.
+
+        A panel-level timeout while the circuit is half-open does not prove that
+        Grafana is healthy. Release the probe and retain a short open cooldown so
+        another panel cannot immediately fan out traffic to an unhealthy endpoint.
+        In the normal closed state, neutral outcomes clear the consecutive
+        endpoint-failure streak but do not change circuit state.
+        """
+        if permit is None:
+            return
+        now = time.monotonic()
+        with self._lock:
+            generation, is_probe = permit
+            if generation != self._generation:
+                return
+            if is_probe:
+                if self._state != "half_open":
+                    return
+                self._state = "open"
+                self._opened_until = now + self.base_cooldown
+                self._generation += 1
+                self._probe_in_flight = False
+                self._probe_started_at = 0.0
+                self._legacy_probe = False
+                self._last_reason = str(reason)[:400]
+                return
+            if self._state == "closed":
+                self._failures = 0
+                self._last_reason = None
+
     def record_failure(
         self,
         reason: str,
