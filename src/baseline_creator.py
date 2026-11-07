@@ -11,7 +11,9 @@ import json
 import logging
 import os
 import re
+import socket
 import tempfile
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -25,7 +27,8 @@ from history_collector.config import (
 )
 from history_collector.query_loader import discover_panel_files
 from history_collector.runner import main as run_history_collector
-from history_collector.storage import make_output_paths
+from history_collector.storage import file_sha256
+from process_utils import is_process_alive
 
 from src.baseline import BaselineBuilder
 from src.panel_context import PanelContext
@@ -78,7 +81,7 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
 
 
 def _load_creator_settings() -> dict[str, Any]:
-    """Optional operator overrides from config/baseline_creator.json."""
+    """Load strictly validated operator overrides; never silently ignore bad settings."""
     settings = {
         "start_date": START_DATE,
         "start_datetime": START_DATETIME,
@@ -89,30 +92,66 @@ def _load_creator_settings() -> dict[str, Any]:
     if not path.is_file():
         return settings
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError) as exc:
-        logger.warning("baseline_creator.json ignored: %s", exc)
-        return settings
+        raise RuntimeError(f"Cannot read baseline creator settings {path}: {exc}") from exc
     if not isinstance(payload, dict):
-        return settings
-    if payload.get("start_date"):
-        settings["start_date"] = str(payload["start_date"]).strip()[:10]
-        settings["start_datetime"] = str(
-            payload.get("start_datetime") or (settings["start_date"] + "T00:00:00")
+        raise RuntimeError(f"Baseline creator settings must be a JSON object: {path}")
+
+    start_date = payload.get("start_date", settings["start_date"])
+    if not isinstance(start_date, str) or not start_date.strip():
+        raise RuntimeError("baseline_creator.start_date must be an ISO YYYY-MM-DD date.")
+    try:
+        parsed_date = datetime.strptime(start_date.strip(), "%Y-%m-%d").date()
+    except ValueError as exc:
+        raise RuntimeError("baseline_creator.start_date must use YYYY-MM-DD.") from exc
+    if parsed_date.isoformat() != start_date.strip():
+        raise RuntimeError("baseline_creator.start_date must use zero-padded YYYY-MM-DD.")
+
+    start_datetime = payload.get(
+        "start_datetime", f"{parsed_date.isoformat()}T00:00:00"
+    )
+    if not isinstance(start_datetime, str) or not start_datetime.strip():
+        raise RuntimeError("baseline_creator.start_datetime must be a non-empty ISO datetime.")
+    normalized_start = start_datetime.strip()
+    if normalized_start.endswith(("Z", "z")):
+        normalized_start = normalized_start[:-1] + "+00:00"
+    try:
+        datetime.fromisoformat(normalized_start)
+    except ValueError as exc:
+        raise RuntimeError(
+            "baseline_creator.start_datetime must be a valid ISO-8601 datetime."
+        ) from exc
+
+    baseline_cfg = _read_json(CONFIG_DIR / "baseline.json")
+    min_window = int((baseline_cfg.get("window") or {}).get("min_days") or 1)
+    if isinstance(min_window, bool) or min_window < 1:
+        raise RuntimeError("baseline.window.min_days must be a positive integer.")
+    days = payload.get("baseline_window_days", settings["baseline_window_days"])
+    if isinstance(days, bool) or not isinstance(days, int):
+        raise RuntimeError("baseline_creator.baseline_window_days must be an integer.")
+    if not min_window <= days <= 3650:
+        raise RuntimeError(
+            f"baseline_creator.baseline_window_days must be between {min_window} and 3650."
         )
-    try:
-        days = int(payload.get("baseline_window_days") or settings["baseline_window_days"])
-        if days > 0:
-            settings["baseline_window_days"] = days
-    except (TypeError, ValueError):
-        pass
-    try:
-        n = int(payload.get("max_fill_missing_points") or settings["max_fill_missing_points"])
-        if n >= 0:
-            settings["max_fill_missing_points"] = n
-    except (TypeError, ValueError):
-        pass
+    max_fill = payload.get(
+        "max_fill_missing_points", settings["max_fill_missing_points"]
+    )
+    if isinstance(max_fill, bool) or not isinstance(max_fill, int):
+        raise RuntimeError("baseline_creator.max_fill_missing_points must be an integer.")
+    if not 0 <= max_fill <= 720:
+        raise RuntimeError(
+            "baseline_creator.max_fill_missing_points must be between 0 and 720."
+        )
+
+    settings.update({
+        "start_date": parsed_date.isoformat(),
+        "start_datetime": start_datetime.strip(),
+        "baseline_window_days": days,
+        "max_fill_missing_points": max_fill,
+    })
     return settings
+
 
 def _build_panel_specs(
     history_config: dict[str, Any],
@@ -248,67 +287,77 @@ def _save_run_report(
 
 @contextmanager
 def _exclusive_creator_lock():
-    """Prevent overlapping automatic runs from racing on shared panel files."""
+    """Prevent overlapping Baseline builds, including stale/recycled PID locks."""
     lock_path = ROOT_DIR / "data" / "runtime" / "baseline_creator.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     token = uuid.uuid4().hex
+    started_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    hostname = socket.gethostname()
     payload = {
         "pid": os.getpid(),
+        "hostname": hostname,
         "token": token,
-        "started_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "started_at_utc": started_at,
     }
-    def _pid_alive(pid: Any) -> bool:
+
+    def _read_lock() -> tuple[dict[str, Any], str]:
         try:
-            pid_i = int(pid)
-        except (TypeError, ValueError):
-            return False
-        if pid_i <= 0:
-            return False
-        try:
-            os.kill(pid_i, 0)
-        except ProcessLookupError:
-            return False
-        except PermissionError:
-            # Process exists but we cannot signal it — treat as alive.
-            return True
-        except OSError:
-            return False
-        return True
+            raw = lock_path.read_text(encoding="utf-8")
+            value = json.loads(raw)
+            return (value if isinstance(value, dict) else {}), raw
+        except (OSError, json.JSONDecodeError):
+            return {}, ""
 
     try:
         descriptor = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     except FileExistsError as exc:
-        try:
-            existing = json.loads(lock_path.read_text(encoding="utf-8"))
-        except Exception:
-            existing = {}
-        existing_pid = existing.get("pid")
-        if existing_pid is not None and not _pid_alive(existing_pid):
-            logger.warning(
-                "Removing stale Baseline Creator lock (dead pid=%s): %s",
-                existing_pid, lock_path,
-            )
-            try:
-                lock_path.unlink(missing_ok=True)
-            except OSError as unlink_exc:
-                raise RuntimeError(
-                    f"Stale lock could not be removed: {lock_path}"
-                ) from unlink_exc
-            try:
-                descriptor = os.open(
-                    str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600
-                )
-            except FileExistsError as exc2:
-                raise RuntimeError(
-                    "Another automatic Baseline Creator run started while clearing a stale lock. "
-                    f"Lock: {lock_path}"
-                ) from exc2
-        else:
+        existing, observed_raw = _read_lock()
+        existing_host = str(existing.get("hostname") or "").strip()
+        if existing_host and existing_host != hostname:
             raise RuntimeError(
-                "Another automatic Baseline Creator run is active, or a stale lock remains. "
-                f"Lock: {lock_path}; PID: {existing.get('pid', 'unknown')}. "
-                "If you are sure no run is active, delete the lock file and retry."
+                "A Baseline Creator lock belongs to another host; refusing to remove it. "
+                f"Lock: {lock_path}; host: {existing_host}."
             ) from exc
+
+        existing_pid = existing.get("pid")
+        owner_alive = is_process_alive(
+            existing_pid,
+            expected_started_at=existing.get("started_at_utc"),
+        ) if existing_pid is not None else False
+        try:
+            lock_age = max(0.0, time.time() - lock_path.stat().st_mtime)
+        except FileNotFoundError:
+            lock_age = 0.0
+
+        if owner_alive:
+            raise RuntimeError(
+                "Another Baseline Creator run is active. "
+                f"Lock: {lock_path}; PID: {existing_pid}."
+            ) from exc
+        if lock_age < 15:
+            raise RuntimeError(
+                "A Baseline Creator lock is incomplete or too recent to recover safely. "
+                f"Lock: {lock_path}; age={lock_age:.1f}s. Retry after startup recovery."
+            ) from exc
+
+        # Re-read before removal: another process may already have replaced the
+        # stale lock with a new owner's token.
+        _current, current_raw = _read_lock()
+        if current_raw != observed_raw:
+            raise RuntimeError(
+                "Baseline Creator lock changed during stale-lock recovery; retry the run."
+            ) from exc
+        try:
+            lock_path.unlink()
+        except FileNotFoundError:
+            pass
+        try:
+            descriptor = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError as exc2:
+            raise RuntimeError(
+                "Another Baseline Creator run started while recovering a stale lock. "
+                f"Lock: {lock_path}"
+            ) from exc2
 
     try:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -316,7 +365,7 @@ def _exclusive_creator_lock():
         os.fsync(descriptor)
     except Exception:
         try:
-            os.unlink(lock_path)
+            lock_path.unlink(missing_ok=True)
         except OSError:
             pass
         raise
@@ -326,12 +375,95 @@ def _exclusive_creator_lock():
     try:
         yield
     finally:
-        try:
-            current = json.loads(lock_path.read_text(encoding="utf-8"))
-            if current.get("token") == token:
+        current, _raw = _read_lock()
+        if current.get("token") == token:
+            try:
                 lock_path.unlink(missing_ok=True)
-        except (OSError, json.JSONDecodeError, AttributeError):
-            logger.warning("Automatic Baseline Creator lock could not be safely removed: %s", lock_path)
+            except OSError:
+                logger.warning(
+                    "Automatic Baseline Creator lock could not be safely removed: %s",
+                    lock_path,
+                )
+
+
+def _resolve_collected_panel_artifact(
+    spec: dict[str, str],
+    record: dict[str, Any] | None,
+    raw_root: Path,
+) -> tuple[Path, Path, dict[str, Any]]:
+    """Resolve only a successful, hash-verified artifact from this Collector run."""
+    if not isinstance(record, dict) or record.get("status") != "downloaded":
+        status = record.get("status") if isinstance(record, dict) else "missing"
+        detail = record.get("error") if isinstance(record, dict) else None
+        raise RuntimeError(
+            f"Raw Collector did not complete {spec['query_file']} "
+            f"(status={status}{'; ' + str(detail) if detail else ''})."
+        )
+
+    allowed_root = (raw_root / spec["panel_folder"]).resolve()
+
+    def _inside_panel(value: Any, label: str) -> Path:
+        if not isinstance(value, str) or not value.strip():
+            raise RuntimeError(f"Collector manifest has no {label} path for {spec['query_file']}.")
+        candidate = Path(value).expanduser()
+        if not candidate.is_absolute():
+            candidate = (ROOT_DIR / candidate).resolve()
+        else:
+            candidate = candidate.resolve()
+        try:
+            candidate.relative_to(allowed_root)
+        except ValueError as exc:
+            raise RuntimeError(
+                f"Collector {label} path escapes the target panel folder: {candidate}"
+            ) from exc
+        return candidate
+
+    csv_path = _inside_panel(record.get("csv"), "CSV")
+    metadata_path = _inside_panel(record.get("metadata_file"), "metadata")
+    if not csv_path.is_file() or csv_path.stat().st_size <= 0:
+        raise RuntimeError(f"Collector CSV is missing or empty: {csv_path}")
+    expected_sidecar = csv_path.with_name(csv_path.stem + ".metadata.json")
+    if metadata_path != expected_sidecar or not metadata_path.is_file():
+        raise RuntimeError(
+            f"Collector metadata sidecar is missing or does not match its CSV: {metadata_path}"
+        )
+    metadata = _read_json(metadata_path)
+    panel_context = metadata.get("panel_context") if isinstance(metadata, dict) else None
+    metadata_range = metadata.get("range") if isinstance(metadata, dict) else None
+    actual_hash = file_sha256(csv_path)
+    expected_panel_hash = str(record.get("panel_file_sha256") or "")
+    expected_content_hash = str(record.get("content_sha256") or "")
+    row_count = metadata.get("row_count") if isinstance(metadata, dict) else None
+
+    checks = {
+        "panel_file": metadata.get("panel_file") == spec["query_file"],
+        "panel_definition_hash": bool(expected_panel_hash)
+            and metadata.get("panel_sha256") == expected_panel_hash,
+        "series_id": isinstance(panel_context, dict)
+            and str(panel_context.get("series_id") or "").strip() == spec["series_id"],
+        "CSV content hash": bool(expected_content_hash)
+            and expected_content_hash == actual_hash
+            and metadata.get("content_sha256") == actual_hash,
+        "row count": isinstance(row_count, int)
+            and not isinstance(row_count, bool)
+            and row_count > 0
+            and row_count == record.get("rows"),
+        "request provenance": isinstance(metadata.get("request_sql_sha256"), list)
+            and bool(metadata.get("request_sql_sha256")),
+        "time range": isinstance(metadata_range, dict)
+            and bool(metadata_range.get("start_local"))
+            and bool(metadata_range.get("end_local"))
+            and bool(metadata_range.get("timezone")),
+        "immutable artifact": metadata.get("immutable") is True,
+    }
+    failed = [name for name, passed in checks.items() if not passed]
+    if failed:
+        raise RuntimeError(
+            f"Collector artifact validation failed for {spec['query_file']}: "
+            + ", ".join(failed)
+        )
+    return csv_path, metadata_path, metadata
+
 
 def _run_automatic_baseline_creator_locked(
     *,
@@ -387,7 +519,22 @@ def _run_automatic_baseline_creator_locked(
 
     timezone_name = str(history_raw.get("timezone") or "Asia/Tehran")
     local_timezone = resolve_timezone(timezone_name)
-    requested_end = datetime.now(local_timezone).isoformat(timespec="seconds")
+    start_text = str(settings["start_datetime"]).strip()
+    normalized_start = start_text[:-1] + "+00:00" if start_text.endswith(("Z", "z")) else start_text
+    parsed_start = datetime.fromisoformat(normalized_start)
+    parsed_start_local = (
+        parsed_start.replace(tzinfo=local_timezone)
+        if parsed_start.tzinfo is None
+        else parsed_start.astimezone(local_timezone)
+    )
+    if parsed_start_local.date().isoformat() != settings["start_date"]:
+        raise RuntimeError(
+            "baseline_creator.start_date must match the local calendar date of start_datetime."
+        )
+    now_local = datetime.now(local_timezone)
+    if parsed_start_local > now_local:
+        raise RuntimeError("Baseline Creator start_datetime cannot be in the future.")
+    requested_end = now_local.isoformat(timespec="seconds")
 
     # Use an ephemeral config so a manual Historical Collector configuration is
     # never overwritten by an automatic run.
@@ -465,18 +612,11 @@ def _run_automatic_baseline_creator_locked(
         discovered = {
             panel.name: panel for panel in discover_panel_files(collector_cfg)
         }
-        expected_outputs: dict[str, tuple[Path, Path]] = {}
         for spec in specs:
-            query_file = spec["query_file"]
-            panel = discovered.get(query_file)
-            if panel is None:
-                raise RuntimeError(f"Collector did not resolve active query {query_file}.")
-            raw_panel_dir = (
-                collector_cfg.output_dir / automatic_config["output"]["panel_subdirectories"][query_file]
-            )
-            expected_outputs[query_file] = make_output_paths(
-                raw_panel_dir, query_file, collector_cfg.start, collector_cfg.end
-            )
+            if spec["query_file"] not in discovered:
+                raise RuntimeError(
+                    f"Collector did not resolve active query {spec['query_file']}."
+                )
 
         print("=" * 78)
         print("AUTOMATIC BASELINE CREATOR")
@@ -493,25 +633,57 @@ def _run_automatic_baseline_creator_locked(
         report["current_stage"] = "collecting"
         if progress_callback:
             progress_callback(report, "collecting", None)
+        effective_history_manifest_path = (
+            Path(history_manifest_path).expanduser().resolve()
+            if history_manifest_path is not None
+            else (DATA_RAW / "collection_manifest.json").resolve()
+        )
         collector_args = [
             "--config", str(temp_config_path),
             "--yes",
             "--use-configured-range",
+            "--run-id", f"{run_id}_history",
             "--output-dir", str(DATA_RAW),
+            "--manifest-path", str(effective_history_manifest_path),
         ]
         if history_progress_path is not None:
             collector_args.extend(["--progress-file", str(history_progress_path)])
-        if history_manifest_path is not None:
-            collector_args.extend(["--manifest-path", str(history_manifest_path)])
         if stop_file is not None:
             collector_args.extend(["--stop-file", str(stop_file)])
-        collector_exit_code = run_history_collector(collector_args)
-        report["collector_exit_code"] = int(collector_exit_code)
-        # Exit 130 means the operator stopped the Grafana collector. In that
-        # case, finish Baselines only for panels whose CSV download completed.
-        # A stop requested after collection (during Baseline building) must
-        # stop the build before the next panel even though its CSV already exists.
-        collection_stopped = int(collector_exit_code) == 130
+        collector_exit_code = int(run_history_collector(collector_args))
+        report["collector_exit_code"] = collector_exit_code
+        report["history_collection_manifest"] = _relative(effective_history_manifest_path)
+        collection_manifest = _read_json(effective_history_manifest_path)
+        if collection_manifest is None:
+            raise RuntimeError(
+                "Raw Collector did not produce a readable collection_manifest.json; "
+                "Baseline publication is blocked."
+            )
+        if collection_manifest.get("run_id") != f"{run_id}_history":
+            raise RuntimeError(
+                "Raw Collector manifest run_id does not match this Baseline Creator run; "
+                "refusing to consume potentially stale results."
+            )
+        if collector_exit_code not in {0, 1, 130}:
+            raise RuntimeError(
+                f"Raw Collector failed with exit code {collector_exit_code}; "
+                "no Baseline will be published from leftover files."
+            )
+        collection_records: dict[str, dict[str, Any]] = {}
+        for item in collection_manifest.get("panels") or []:
+            if not isinstance(item, dict):
+                continue
+            panel_file = str(item.get("panel_file") or "")
+            if panel_file in collection_records:
+                raise RuntimeError(
+                    f"Raw Collector manifest contains duplicate panel entry: {panel_file}"
+                )
+            collection_records[panel_file] = item
+        report["history_collection_status"] = collection_manifest.get("status")
+        report["history_collection_summary"] = collection_manifest.get("summary") or {}
+        # Exit 130 means the operator stopped Grafana collection. Only artifacts
+        # explicitly marked downloaded in this exact run may continue to Baseline.
+        collection_stopped = collector_exit_code == 130
 
         print()
         print("[2/4] Preparing, fixing the time grid, and applying bounded gap fill...")
@@ -520,9 +692,19 @@ def _run_automatic_baseline_creator_locked(
             progress_callback(report, "preparing_and_building", None)
         for index, spec in enumerate(specs, start=1):
             query_file = spec["query_file"]
-            csv_path, metadata_path = expected_outputs[query_file]
+            collection_record = collection_records.get(query_file)
+            csv_path: Path | None = None
+            metadata_path: Path | None = None
+            collection_metadata: dict[str, Any] = {}
+            artifact_error: str | None = None
+            try:
+                csv_path, metadata_path, collection_metadata = _resolve_collected_panel_artifact(
+                    spec, collection_record, DATA_RAW
+                )
+            except Exception as exc:
+                artifact_error = f"{type(exc).__name__}: {exc}"
             stop_requested = bool(stop_file is not None and stop_file.is_file())
-            csv_available = csv_path.is_file() and csv_path.stat().st_size > 0
+            csv_available = csv_path is not None
             should_skip = (
                 (stop_requested and not collection_stopped)
                 or (collection_stopped and not csv_available)
@@ -557,33 +739,18 @@ def _run_automatic_baseline_creator_locked(
                 "panel_title": spec["panel_title"],
                 "panel_folder": spec["panel_folder"],
                 "query_file": query_file,
-                "raw_csv": _relative(csv_path),
-                "metadata_file": _relative(metadata_path),
+                "raw_csv": _relative(csv_path) if csv_path is not None else None,
+                "metadata_file": _relative(metadata_path) if metadata_path is not None else None,
                 "status": "FAILED",
             }
 
             try:
-                if not csv_path.is_file() or csv_path.stat().st_size <= 0:
+                if csv_path is None or metadata_path is None:
                     panel_result["stage"] = "collection"
-                    panel_result["error"] = (
-                        "Historical Collector did not produce a non-empty CSV for this panel."
+                    raise RuntimeError(
+                        artifact_error or "Raw Collector did not return a verified CSV artifact."
                     )
-                    report["panels"].append(panel_result)
-                    report["failed_panels"] = sum(
-                        item["status"] != "COMPLETED" for item in report["panels"]
-                    )
-                    _save_run_report(report, versioned_report, latest_report)
-                    if progress_callback:
-                        progress_callback(report, "preparing_and_building", spec["series_id"])
-                    print(f"  [{index}/{len(specs)}] FAILED collection: {spec['series_id']}")
-                    continue
-
-                metadata: dict[str, Any] = {}
-                if metadata_path.is_file():
-                    try:
-                        metadata = _read_json(metadata_path)
-                    except Exception as exc:
-                        panel_result["metadata_warning"] = str(exc)
+                metadata = collection_metadata
                 panel_result["downloaded_rows"] = int(metadata.get("row_count") or 0)
 
                 context = _make_panel_context(spec)

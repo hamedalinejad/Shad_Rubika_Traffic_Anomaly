@@ -157,32 +157,58 @@ class HistoricalDataPreparer:
         self.invalid_input_rows = 0
         for file_path in input_files:
             logger.info(f"  Reading: {file_path.name}")
-            df = pd.read_csv(file_path, header=None)
+            # Read as text first and remove the standard CSV header before
+            # numeric conversion. Otherwise the header's NaN can force large
+            # integer counters into float64 and merge distinct values > 2**53.
+            df = pd.read_csv(
+                file_path,
+                header=None,
+                dtype="string",
+                keep_default_na=False,
+            )
+            if df.shape[1] < 2:
+                self.invalid_input_rows += len(df)
+                continue
             df = df.iloc[:, :2].copy()
+            first_cell = str(df.iloc[0, 0]).strip().casefold() if len(df) else ""
+            second_cell = str(df.iloc[0, 1]).strip().casefold() if len(df) else ""
+            if first_cell in {"timestamp_ms", "timestamp", "time"} and second_cell in {
+                "value", "traffic", "bytes"
+            }:
+                df = df.iloc[1:].copy()
             df.columns = ["timestamp_ms", "value"]
-            boolean_value_mask = df["value"].map(
-                lambda value: isinstance(value, (bool, np.bool_))
-            ).to_numpy(dtype=bool)
-            df["timestamp_ms"] = pd.to_numeric(df["timestamp_ms"], errors="coerce")
-            df["value"] = pd.to_numeric(df["value"], errors="coerce")
-            numeric = df[["timestamp_ms", "value"]].to_numpy(dtype=np.float64, copy=False)
-            finite_mask = np.isfinite(numeric).all(axis=1)
+            timestamp_text = df["timestamp_ms"].str.strip()
+            value_text = df["value"].str.strip()
+            timestamp_text_ok = timestamp_text.str.fullmatch(r"[+-]?\d+").fillna(False)
+            value_text_ok = value_text.str.fullmatch(
+                r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
+            ).fillna(False)
+            valid_text = (timestamp_text_ok & value_text_ok).to_numpy(dtype=bool)
+            self.invalid_input_rows += int((~valid_text).sum())
+            df = df.loc[valid_text].copy()
+            if df.empty:
+                continue
+            df["timestamp_ms"] = pd.to_numeric(df["timestamp_ms"], errors="raise")
+            df["value"] = pd.to_numeric(df["value"], errors="raise")
             timestamp_reasons = df["timestamp_ms"].map(grid_timestamp_error)
             valid_timestamp_mask = (
                 timestamp_reasons.isna()
                 | timestamp_reasons.isin(OFF_GRID_TIMESTAMP_REASONS)
             ).to_numpy(dtype=bool)
-            valid_rows = finite_mask & valid_timestamp_mask & ~boolean_value_mask
-            self.invalid_input_rows = getattr(self, "invalid_input_rows", 0) + int((~valid_rows).sum())
-            df = df.loc[valid_rows].copy()
+            self.invalid_input_rows += int((~valid_timestamp_mask).sum())
+            df = df.loc[valid_timestamp_mask].copy()
             frames.append(df)
 
+        if not frames:
+            raise RuntimeError(
+                "No finite rows with valid source timestamps were found in the selected raw CSV files."
+            )
         df = pd.concat(frames, ignore_index=True)
         if df.empty:
             raise RuntimeError(
                 "No finite rows with valid source timestamps were found in the selected raw CSV files."
             )
-        df = df.sort_values("timestamp_ms").reset_index(drop=True)
+        df = df.sort_values("timestamp_ms", kind="mergesort").reset_index(drop=True)
         if self.invalid_input_rows:
             logger.warning(
                 "  Excluded %s rows with non-finite values or invalid source timestamps.",
@@ -199,12 +225,12 @@ class HistoricalDataPreparer:
             kept_rows: list[dict] = []
             for ts, group in groups:
                 values = group["value"].tolist()
-                unique_vals = {float(v) for v in values}
+                unique_vals = {v.item() if isinstance(v, np.generic) else v for v in values}
                 if len(group) == 1:
                     kept_rows.append(
                         {
                             "timestamp_ms": int(ts),
-                            "value": float(values[0]),
+                            "value": values[0],
                             "point_source": "observed",
                         }
                     )
@@ -214,17 +240,17 @@ class HistoricalDataPreparer:
                     kept_rows.append(
                         {
                             "timestamp_ms": int(ts),
-                            "value": float(values[0]),
+                            "value": values[0],
                             "point_source": "observed",
                         }
                     )
                     continue
                 # Conflict: do not silently overwrite. Keep first for audit, mark conflict.
-                first_val = float(values[0])
+                first_val = values[0].item() if isinstance(values[0], np.generic) else values[0]
                 conflicts.append(
                     {
                         "timestamp_ms": int(ts),
-                        "values": [float(v) for v in values],
+                        "values": [v.item() if isinstance(v, np.generic) else v for v in values],
                         "kept_value": first_val,
                         "policy": "retain_first_exclude_from_baseline",
                     }
@@ -745,6 +771,7 @@ class HistoricalDataPreparer:
             "series_id", "timestamp_ms", "value", "date", "time", "year", "month",
             "weekday", "weekday_index", "hour", "minute", "slot_index", "is_valid",
             "baseline_date", "baseline_slot_timestamp_ms", "baseline_slot_offset_ms",
+            "point_source",
         ]
         out = df[[col for col in out_cols if col in df.columns]].copy()
         parquet_path = self.historical_dir / f"{self.series_id.lower()}_historical.parquet"
@@ -792,6 +819,11 @@ class HistoricalDataPreparer:
         self.historical_dir.mkdir(parents=True, exist_ok=True)
         self.reports_dir.mkdir(parents=True, exist_ok=True)
 
+        df_to_save = self.df.copy()
+        if "point_source" not in df_to_save.columns:
+            # Legacy files without provenance are unknown, not proven observed.
+            df_to_save["point_source"] = "unknown"
+
         columns = [
             "series_id",
             "timestamp_ms",
@@ -809,14 +841,12 @@ class HistoricalDataPreparer:
             "baseline_date",
             "baseline_slot_timestamp_ms",
             "baseline_slot_offset_ms",
+            "point_source",
         ]
 
-        df_final = self.df[columns].copy()
+        df_final = df_to_save[columns].copy()
 
         parquet_path = self.historical_dir / f"{self.series_id.lower()}_historical.parquet"
-        if "point_source" not in df_final.columns:
-            df_final = df_final.copy()
-            df_final["point_source"] = "observed"
         df_final.to_parquet(parquet_path, index=False)
 
         csv_path = self.historical_dir / f"{self.series_id.lower()}_historical.csv"
@@ -900,7 +930,9 @@ class HistoricalDataPreparer:
                 if group["value"].nunique(dropna=False) <= 1:
                     row = group.iloc[[0]].copy()
                     if "point_source" not in row.columns:
-                        row["point_source"] = "observed"
+                        row["point_source"] = "unknown"
+                    elif group["point_source"].astype(str).str.casefold().eq("conflict").any():
+                        row["point_source"] = "conflict"
                     parts.append(row)
                 else:
                     row = group.iloc[[0]].copy()
@@ -924,7 +956,7 @@ class HistoricalDataPreparer:
         timestamps = df["timestamp_ms"].to_numpy(dtype=np.int64, copy=False)
         values = df["value"].to_numpy(dtype=np.float64, copy=False)
 
-        point_sources = df["point_source"].to_numpy(dtype=object) if "point_source" in df.columns else np.full(len(df), "observed", dtype=object)
+        point_sources = df["point_source"].to_numpy(dtype=object) if "point_source" in df.columns else np.full(len(df), "unknown", dtype=object)
 
         for index in range(len(df) - 1):
             left_ts = int(timestamps[index])
@@ -995,11 +1027,11 @@ class HistoricalDataPreparer:
 
         if "point_source" not in df.columns:
             df = df.copy()
-            df["point_source"] = "observed"
+            df["point_source"] = "unknown"
         else:
             df = df.copy()
-            df["point_source"] = df["point_source"].fillna("observed").astype(str)
-            df.loc[df["point_source"].str.strip() == "", "point_source"] = "observed"
+            df["point_source"] = df["point_source"].fillna("unknown").astype(str)
+            df.loc[df["point_source"].str.strip() == "", "point_source"] = "unknown"
 
         if inserted_rows:
             combined = pd.concat(
@@ -1019,9 +1051,9 @@ class HistoricalDataPreparer:
 
         if "point_source" not in rebuilt.columns:
             rebuilt = rebuilt.copy()
-            rebuilt["point_source"] = "observed"
+            rebuilt["point_source"] = "unknown"
         rebuilt["point_source"] = (
-            rebuilt["point_source"].fillna("observed").astype(str)
+            rebuilt["point_source"].fillna("unknown").astype(str)
         )
         rebuilt.loc[
             ~rebuilt["point_source"].isin(["observed", "interpolated", "repaired", "conflict", "unknown"]),

@@ -25,7 +25,7 @@ from .query_loader import (
     discover_panel_files,
     load_panel_query,
 )
-from .storage import epoch_ms_to_datetime, file_sha256, make_output_paths, safe_name, write_csv, write_metadata
+from .storage import StorageError, epoch_ms_to_datetime, file_sha256, make_output_paths, safe_name, write_csv, write_metadata
 
 
 def _series_catalog(cfg: CollectorConfig) -> dict[str, dict[str, Any]]:
@@ -415,35 +415,92 @@ def collect_panel(
     # Grafana so a valid existing artifact can be reused while the source is
     # offline, and never issue unnecessary history requests on a rerun.
     if csv_path.exists() and not overwrite:
+        # A CSV is reusable only when its sidecar proves that it was produced
+        # from this exact query definition and this exact requested range.
+        # A missing/old sidecar may be the residue of a crash after CSV commit;
+        # never silently treat that partial artifact as a successful download.
         existing_hash = file_sha256(csv_path)
-        existing_rows: int | None = None
-        metadata_matches = False
-        if metadata_path.is_file():
-            try:
-                existing_metadata = json.loads(metadata_path.read_text(encoding="utf-8-sig"))
-                metadata_matches = (
-                    isinstance(existing_metadata, dict)
-                    and str(existing_metadata.get("content_sha256") or "") == existing_hash
-                )
-                row_count = existing_metadata.get("row_count") if metadata_matches else None
-                if isinstance(row_count, int) and not isinstance(row_count, bool) and row_count >= 0:
-                    existing_rows = row_count
-            except (OSError, json.JSONDecodeError, TypeError, ValueError):
-                existing_rows = None
+        if not metadata_path.is_file():
+            raise StorageError(
+                "An immutable raw CSV already exists but its metadata sidecar is missing. "
+                f"Refusing unsafe reuse: {csv_path}. Preserve the file; use a new run/output "
+                "directory or explicitly enable overwrite after review."
+            )
+        try:
+            existing_metadata = json.loads(
+                metadata_path.read_text(encoding="utf-8-sig")
+            )
+        except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+            raise StorageError(
+                f"Existing raw CSV metadata is unreadable; refusing unsafe reuse: {metadata_path}"
+            ) from exc
+        if not isinstance(existing_metadata, dict):
+            raise StorageError(
+                f"Existing raw CSV metadata is not an object; refusing unsafe reuse: {metadata_path}"
+            )
+
+        metadata_range = existing_metadata.get("range")
+        metadata_context = existing_metadata.get("panel_context")
+        expected_sql_hashes = [
+            hashlib.sha256(str(query.get("rawSql", "")).encode("utf-8")).hexdigest()
+            for query in body.get("queries", [])
+        ]
+        expected_series_id = (
+            str((panel_info or {}).get("series_id") or "").strip()
+        )
+        checks = {
+            "content_sha256": existing_metadata.get("content_sha256") == existing_hash,
+            "panel_file": existing_metadata.get("panel_file") == panel.name,
+            "panel_sha256": existing_metadata.get("panel_sha256") == panel.sha256,
+            "request_sql_sha256": existing_metadata.get("request_sql_sha256") == expected_sql_hashes,
+            "range_start": isinstance(metadata_range, dict)
+                and metadata_range.get("start_local") == out_start.isoformat(),
+            "range_end": isinstance(metadata_range, dict)
+                and metadata_range.get("end_local") == out_end.isoformat(),
+            "range_end_inclusive": isinstance(metadata_range, dict)
+                and metadata_range.get("end_inclusive") is bool(
+                    cfg.raw.get("range", {}).get("end_inclusive", True)
+                ),
+            "range_timezone": isinstance(metadata_range, dict)
+                and metadata_range.get("timezone") == cfg.timezone_name,
+            "csv_file": existing_metadata.get("csv_file") == csv_path.name,
+            "immutable": existing_metadata.get("immutable") is True,
+        }
+        if expected_series_id:
+            checks["series_id"] = (
+                isinstance(metadata_context, dict)
+                and str(metadata_context.get("series_id") or "").strip() == expected_series_id
+            )
+        row_count = existing_metadata.get("row_count")
+        checks["row_count"] = (
+            isinstance(row_count, int)
+            and not isinstance(row_count, bool)
+            and row_count > 0
+        )
+        failed_checks = [name for name, passed in checks.items() if not passed]
+        if failed_checks:
+            raise StorageError(
+                "An immutable raw CSV exists, but its metadata does not match the current "
+                f"query/range/content ({', '.join(failed_checks)}). Refusing to reuse or "
+                f"overwrite it: {csv_path}. Preserve the artifact and use a new output "
+                "directory, or explicitly enable overwrite after review."
+            )
         return {
             "panel": panel.name,
             "status": "downloaded",
-            "rows": existing_rows if existing_rows is not None else 0,
+            "rows": row_count,
             "csv": str(csv_path),
             "skipped_existing": True,
             "reused_existing_file": True,
-            "existing_row_count_known": existing_rows is not None,
-            "metadata_matches_content": metadata_matches,
+            "existing_row_count_known": True,
+            "metadata_matches_content": True,
             "content_sha256": existing_hash,
-            "metadata_file": str(metadata_path) if metadata_path.is_file() else None,
+            "metadata_file": str(metadata_path),
             "immutable": True,
-            "range_label": range_label,
-            "invalid": 0,
+            "range_label": str(metadata_range.get("label") or range_label),
+            "invalid": int(existing_metadata.get("invalid_pairs_skipped") or 0),
+            "first_timestamp_ms": existing_metadata.get("first_timestamp_ms"),
+            "last_timestamp_ms": existing_metadata.get("last_timestamp_ms"),
         }
     # Reaching this point means there is no immutable CSV to reuse.
     payload = client.query(body)
