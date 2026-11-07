@@ -274,7 +274,7 @@ def _collector_status_payload() -> dict:
         try:
             expected_lag, warn_age, stale_age = _series_age_thresholds(
                 config.get("schedule"),
-                item.get("schedule"),
+                item,
                 interval_seconds,
             )
         except Exception:
