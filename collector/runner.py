@@ -284,10 +284,10 @@ def _record_endpoint_circuit_failure(
 ) -> None:
     counts, force_open, cooldown = _endpoint_failure_policy(error, circuit)
     if not counts:
-        if error.kind == "timeout":
-            circuit.record_neutral(permit=permit, reason=str(error))
-        else:
-            circuit.record_success(permit=permit)
+        # Panel-local HTTP/extract errors are not endpoint health successes.
+        # In half-open state keep the circuit protected until a real successful
+        # panel response proves that Grafana is healthy again.
+        circuit.record_neutral(permit=permit, reason=str(error))
         return
     opened = circuit.record_failure(
         str(error),
