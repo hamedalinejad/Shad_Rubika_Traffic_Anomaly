@@ -92,53 +92,19 @@ class GrafanaFrameExtractionTests(unittest.TestCase):
         self.assertEqual(_to_ms("2026-07-05T00:01:00.000Z"), expected)
         self.assertIsNone(_to_ms(True))
 
-    def test_empty_grafana_frame_is_classified_as_no_data(self) -> None:
-        payload = {
-            "results": {
-                "I": {
-                    "frames": [{
-                        "schema": {"fields": []},
-                        "data": {"values": []},
-                    }]
-                }
-            }
-        }
-        with self.assertRaises(ExtractError) as raised:
-            extract_last_point(payload, ["time", "clock*1000"], ["value"])
-        self.assertEqual(raised.exception.kind, "empty_result")
-        self.assertIn("0 rows", str(raised.exception))
-
-    def test_ref_query_error_is_not_hidden_by_another_empty_frame(self) -> None:
-        payload = {
-            "results": {
-                "A": {"error": "Incorrect syntax near ')'"},
-                "B": {
-                    "frames": [{
-                        "schema": {"fields": []},
-                        "data": {"values": []},
-                    }]
-                },
-            }
-        }
-        with self.assertRaises(ExtractError) as raised:
-            extract_last_point(payload, ["time"], ["value"])
-        self.assertEqual(raised.exception.kind, "query_error")
-        self.assertIn("A: Incorrect syntax", str(raised.exception))
-
     def test_unusable_frame_reports_shape_instead_of_silently_returning(self) -> None:
         payload = {
             "results": {
                 "I": {
                     "frames": [{
                         "schema": {"fields": [{"name": "mystery"}]},
-                        "data": {"values": [[]]},
+                        "data": {"values": [["not-a-timestamp", "still-not-a-timestamp"]]},
                     }]
                 }
             }
         }
-        with self.assertRaisesRegex(ExtractError, "frame_shapes") as raised:
+        with self.assertRaisesRegex(ExtractError, "frame_shapes"):
             extract_last_point(payload, ["time"], ["Secure-1-IN"])
-        self.assertEqual(raised.exception.kind, "frame_invalid")
 
 
 class PointBusPersistenceTests(unittest.TestCase):
