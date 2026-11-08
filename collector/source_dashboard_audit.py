@@ -132,8 +132,8 @@ def panel_queries(dashboard: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def audit() -> dict[str, Any]:
-    dcn = read_json(ROOT / "Other-Data" / "dashbord-dcn.json")
-    wan = read_json(ROOT / "Other-Data" / "dashboard-mci-wan.json")
+    dcn = read_json(ROOT / "Other-Data" / "grafana-mci-dcn.json")
+    wan = read_json(ROOT / "Other-Data" / "grafana-mci-wan.json")
     rubika = read_json(ROOT / "Other-Data" / "grafana-rubika.json")
     keyhan = read_json(ROOT / "Other-Data" / "grafana-keyhan-users.json")
     registry = read_json(ROOT / "config" / "collector.json")
