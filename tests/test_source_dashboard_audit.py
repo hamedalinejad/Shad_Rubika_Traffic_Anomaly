@@ -7,6 +7,7 @@ from pathlib import Path
 
 from collector.source_dashboard_audit import (
     audit_mysql_query_file,
+    audit_panel_transformations,
     audit_waf_query_file,
     panel_queries,
 )
@@ -122,6 +123,82 @@ class SourceDashboardQueryAuditTests(unittest.TestCase):
             }), encoding="utf-8")
             issues = audit_waf_query_file(path, row, expected_device_scope="= TDC-WAF")
             self.assertTrue(any("device scope" in issue for issue in issues))
+
+    def test_transformation_audit_catches_datetime_format_mismatch(self) -> None:
+        dashboard = {
+            "spec": {
+                "elements": {
+                    "panel-10": {
+                        "spec": {
+                            "id": 10,
+                            "title": "BDC UltraSecure",
+                            "data": {
+                                "spec": {
+                                    "queries": [{
+                                        "spec": {
+                                            "query": {
+                                                "spec": {
+                                                    "rawSql": (
+                                                        "SELECT FROM_UNIXTIME(clock, '%y - %m - %d %h:%i - %p'), "
+                                                        "value AS 'M-1_128' FROM zabbix.history_uint WHERE itemid='805324'"
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }],
+                                    "transformations": [{
+                                        "group": "convertFieldType",
+                                        "spec": {
+                                            "options": {
+                                                "conversions": [{
+                                                    "dateFormat": "YYYY-MM-DD HH:mm-am",
+                                                    "destinationType": "time",
+                                                    "targetField": "FROM_UNIXTIME(clock, '%y - %m - %d %h:%i - %p')",
+                                                }]
+                                            }
+                                        },
+                                    }],
+                                }
+                            },
+                        }
+                    }
+                }
+            }
+        }
+        warnings: list[str] = []
+        findings = audit_panel_transformations("mci-dc", dashboard, warnings)
+        self.assertEqual(len(findings), 1)
+        self.assertIn("date conversion mismatch", findings[0])
+
+    def test_transformation_audit_catches_duplicate_itemid_in_calculated_sum(self) -> None:
+        dashboard = {
+            "spec": {
+                "elements": {
+                    "panel-17": {
+                        "spec": {
+                            "id": 17,
+                            "title": "DDOS-806",
+                            "data": {
+                                "spec": {
+                                    "queries": [
+                                        {"spec": {"query": {"spec": {"rawSql": "SELECT clock*1000, value AS 's.1' FROM zabbix.history_uint WHERE itemid='684061'"}}}},
+                                        {"spec": {"query": {"spec": {"rawSql": "SELECT clock*1000, value AS 's.2' FROM zabbix.history_uint WHERE itemid='684061'"}}}},
+                                    ],
+                                    "transformations": [{
+                                        "group": "calculateField",
+                                        "spec": {"options": {"mode": "reduceRow", "reduce": {"include": ["s.1", "s.2"], "reducer": "sum"}}},
+                                    }],
+                                }
+                            },
+                        }
+                    }
+                }
+            }
+        }
+        warnings: list[str] = []
+        findings = audit_panel_transformations("mci-wan", dashboard, warnings)
+        self.assertEqual(len(findings), 1)
+        self.assertIn("double-counts", findings[0])
 
     def test_source_export_raw_sql_is_authoritative_but_builder_drift_is_visible(self) -> None:
         dashboard = {
