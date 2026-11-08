@@ -18,7 +18,7 @@ class CollectorConcurrencyConfigTests(unittest.TestCase):
 
     def test_production_registry_accepts_200_workers_and_endpoint_requests(self) -> None:
         cfg = copy.deepcopy(self.config)
-        self.assertEqual(cfg["parallel"]["max_workers"], 200)
+        self.assertEqual(cfg["parallel"]["max_workers"], 256)
         self.assertEqual(cfg["parallel"]["max_per_endpoint"], 200)
         self.assertEqual(cfg["endpoints"]["main"]["max_concurrent_requests"], 200)
         self.assertIs(validate_collector_registry(cfg), cfg)
@@ -31,13 +31,13 @@ class CollectorConcurrencyConfigTests(unittest.TestCase):
 
     def test_endpoint_limit_cannot_exceed_worker_pool(self) -> None:
         cfg = copy.deepcopy(self.config)
-        cfg["endpoints"]["main"]["max_concurrent_requests"] = 201
+        cfg["endpoints"]["main"]["max_concurrent_requests"] = 257
         with self.assertRaisesRegex(RegistryError, "cannot exceed parallel.max_workers"):
             validate_collector_registry(cfg)
 
     def test_per_endpoint_parallelism_cannot_exceed_global_workers(self) -> None:
         cfg = copy.deepcopy(self.config)
-        cfg["parallel"]["max_per_endpoint"] = 201
+        cfg["parallel"]["max_per_endpoint"] = 257
         with self.assertRaisesRegex(RegistryError, "max_per_endpoint cannot exceed"):
             validate_collector_registry(cfg)
 
