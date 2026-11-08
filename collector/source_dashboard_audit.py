@@ -363,9 +363,12 @@ def _dashboard_summary(
         )
 
     # Detect duplicate item IDs with different aliases in the same panel.
+    # Timeshift comparison refs intentionally reuse the same ItemID under the
+    # label "Old data"; they are not a second live measurement identity.
     by_panel_item: dict[tuple[int, str], list[dict[str, Any]]] = defaultdict(list)
     for query in mysql_queries:
-        by_panel_item[(query["panel_id"], str(query["itemid"]))].append(query)
+        if query["shape"] != "historical_comparison":
+            by_panel_item[(query["panel_id"], str(query["itemid"]))].append(query)
     for (panel_id, itemid), group in by_panel_item.items():
         if len(group) > 1 and len({str(q["alias"] or "").casefold() for q in group}) > 1:
             refs = ", ".join(f"{q['ref_id']}={q['alias']}" for q in group)
@@ -485,7 +488,13 @@ def audit() -> dict[str, Any]:
                 expected_source_alias = str(row.get("source_axis_alias") or row.get("axis_name") or "").strip()
                 if source_aliases and expected_source_alias and expected_source_alias not in source_aliases:
                     warnings.append(
-                        f"{sid}: source dashboard alias {sorted(source_aliases)!r} differs from canonical Collector axis {expected_source_alias!r}"
+                        f"{sid}: source dashboard alias {sorted(source_aliases)!r} differs from source identity alias {expected_source_alias!r}"
+                    )
+                canonical_axis = str(row.get("axis_name") or "").strip()
+                preserved_source_alias = str(row.get("source_axis_alias") or "").strip()
+                if preserved_source_alias and canonical_axis and preserved_source_alias.casefold() != canonical_axis.casefold():
+                    warnings.append(
+                        f"{sid}: source export alias {preserved_source_alias!r} differs from canonical Collector axis {canonical_axis!r}; Collector query file uses the canonical axis"
                     )
 
         if filename.casefold() in history_files:
