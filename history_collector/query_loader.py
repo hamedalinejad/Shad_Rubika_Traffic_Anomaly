@@ -107,16 +107,34 @@ def load_panel_query(path: Path) -> PanelQueryFile:
         if not isinstance(history_cfg, dict):
             raise QueryConfigurationError(f"{path.name}: history metadata must be an object")
         filter_mode = str(history_cfg.get("filter_mode") or "sql_bounds")
-        if filter_mode not in {"sql_bounds", "grafana_macro"}:
+        supported_modes = {"sql_bounds", "grafana_macro", "grafana_time_bounds"}
+        if filter_mode not in supported_modes:
             raise QueryConfigurationError(f"{path.name}: unsupported history.filter_mode={filter_mode!r}")
-        if filter_mode == "grafana_macro":
+        if filter_mode in {"grafana_macro", "grafana_time_bounds"}:
             required_column = str(history_cfg.get("time_column") or "").strip()
             for index, query in enumerate(queries):
                 sql = str(query.get("rawSql") or "")
-                if "$__timeFilter(" not in sql:
-                    raise QueryConfigurationError(
-                        f"{path.name}: queries[{index}] must contain $__timeFilter(...) when history.filter_mode is grafana_macro"
+                if filter_mode == "grafana_macro":
+                    macro_starts = re.findall(r"\$__timeFilter\s*\(", sql, re.IGNORECASE)
+                    simple_macros = re.findall(
+                        r"\$__timeFilter\s*\(\s*(?:\[[^\]]+\]|[A-Za-z_][A-Za-z0-9_$]*)(?:\.(?:\[[^\]]+\]|[A-Za-z_][A-Za-z0-9_$]*))*\s*\)",
+                        sql,
+                        re.IGNORECASE,
                     )
+                    if not macro_starts or len(macro_starts) != len(simple_macros):
+                        raise QueryConfigurationError(
+                            f"{path.name}: queries[{index}] uses an unsafe $__timeFilter expression. "
+                            "Pass a simple column only; function calls/commas must use grafana_time_bounds "
+                            "with $__timeFrom() and $__timeTo()."
+                        )
+                else:
+                    if not re.search(r"\$__timeFrom\s*\(\s*\)", sql, re.IGNORECASE) or not re.search(
+                        r"\$__timeTo\s*\(\s*\)", sql, re.IGNORECASE
+                    ):
+                        raise QueryConfigurationError(
+                            f"{path.name}: queries[{index}] must use both $__timeFrom() and $__timeTo() "
+                            "when history.filter_mode is grafana_time_bounds"
+                        )
                 if required_column and required_column.casefold() not in sql.casefold():
                     raise QueryConfigurationError(
                         f"{path.name}: queries[{index}] does not use history.time_column={required_column!r}"
@@ -337,11 +355,25 @@ def build_request_body(
 
     for index, original in enumerate(panel.definition["queries"]):
         query = dict(original)
-        if filter_mode == "grafana_macro":
+        if filter_mode in {"grafana_macro", "grafana_time_bounds"}:
             raw_sql = str(original["rawSql"])
-            if "$__timeFilter(" not in raw_sql:
+            if filter_mode == "grafana_macro":
+                macro_starts = re.findall(r"\$__timeFilter\s*\(", raw_sql, re.IGNORECASE)
+                simple_macros = re.findall(
+                    r"\$__timeFilter\s*\(\s*(?:\[[^\]]+\]|[A-Za-z_][A-Za-z0-9_$]*)(?:\.(?:\[[^\]]+\]|[A-Za-z_][A-Za-z0-9_$]*))*\s*\)",
+                    raw_sql,
+                    re.IGNORECASE,
+                )
+                if not macro_starts or len(macro_starts) != len(simple_macros):
+                    raise QueryConfigurationError(
+                        f"{panel.name}: queries[{index}] has an unsafe $__timeFilter expression"
+                    )
+            elif not (
+                re.search(r"\$__timeFrom\s*\(\s*\)", raw_sql, re.IGNORECASE)
+                and re.search(r"\$__timeTo\s*\(\s*\)", raw_sql, re.IGNORECASE)
+            ):
                 raise QueryConfigurationError(
-                    f"{panel.name}: queries[{index}] must use $__timeFilter(...) for Grafana-managed history bounds"
+                    f"{panel.name}: queries[{index}] must use $__timeFrom() and $__timeTo()"
                 )
             query["rawSql"] = raw_sql
         else:

@@ -125,6 +125,93 @@ def audit() -> dict[str, Any]:
         if filename.casefold() not in history_files:
             issues.append(f"MCI-WAN query not selected for History Collector: {filename}")
 
+    # Query health: source coverage alone is not enough if an enabled
+    # Registry entry contains a broken SQL macro or an unbounded latest-point query.
+    waf_rows = [
+        row for row in wan_rows
+        if not row.get("itemid") and int(row.get("dashboard_panel_id") or 0) in {35, 36}
+    ]
+    waf_valid = 0
+    for row in waf_rows:
+        filename = Path(str(row.get("query_file") or "")).name
+        query_path = query_dir / filename
+        try:
+            definition = read_json(query_path)
+            history_cfg = definition.get("history") or {}
+            sql_values = [
+                str(query.get("rawSql") or "")
+                for query in definition.get("queries") or []
+                if isinstance(query, dict)
+            ]
+            if history_cfg.get("filter_mode") != "grafana_time_bounds":
+                issues.append(f"WAF query must use grafana_time_bounds: {filename}")
+            if not sql_values:
+                issues.append(f"WAF query has no SQL statements: {filename}")
+            for sql in sql_values:
+                normalized_sql = sql.casefold()
+                if "$__timefilter(dateadd(" in normalized_sql:
+                    issues.append(f"WAF query contains unsafe nested $__timeFilter(DATEADD(...)): {filename}")
+                if "$__timefrom()" not in normalized_sql or "$__timeto()" not in normalized_sql:
+                    issues.append(f"WAF query is missing explicit Grafana time bounds: {filename}")
+                if "dateadd(minute, -210, dt) between $__timefrom() and $__timeto()" not in normalized_sql:
+                    issues.append(f"WAF query time bounds do not match the shifted dt expression: {filename}")
+            if history_cfg.get("filter_mode") == "grafana_time_bounds" and sql_values and all(
+                "$__timefilter(dateadd(" not in sql.casefold()
+                and "$__timefrom()" in sql.casefold()
+                and "$__timeto()" in sql.casefold()
+                for sql in sql_values
+            ):
+                waf_valid += 1
+        except (OSError, ValueError, TypeError) as exc:
+            issues.append(f"Cannot validate WAF query {filename}: {exc}")
+
+    expected_mysql_queries = {
+        "819593": "Receive-IG",
+        "819596": "Transmit-IG",
+        "667134": "TEH-BDC-F02-RE128-MCI-FWL-FG6000F-01",
+    }
+    mysql_query_checks = 0
+    rows_by_itemid = {
+        str(row.get("itemid")): row for row in wan_rows if row.get("itemid")
+    }
+    for itemid, expected_alias in expected_mysql_queries.items():
+        row = rows_by_itemid.get(itemid)
+        if row is None:
+            issues.append(f"MCI-WAN itemid {itemid} has no Registry row")
+            continue
+        filename = Path(str(row.get("query_file") or "")).name
+        try:
+            definition = read_json(query_dir / filename)
+            queries = definition.get("queries") or []
+            sql = str(queries[0].get("rawSql") or "") if queries and isinstance(queries[0], dict) else ""
+            normalized_sql = sql.casefold()
+            if "order by clock desc limit 10" not in normalized_sql:
+                issues.append(f"MCI-WAN itemid {itemid} query must order newest-first and limit live reads to 10: {filename}")
+            if not re.search(r"clock\s*\*\s*1000\s+AS\s+time\b", normalized_sql):
+                issues.append(f"MCI-WAN itemid {itemid} query must expose clock*1000 AS time: {filename}")
+            if expected_alias.casefold() not in normalized_sql:
+                issues.append(f"MCI-WAN itemid {itemid} query alias changed: expected {expected_alias!r}")
+            if "history_uint" not in normalized_sql:
+                issues.append(f"MCI-WAN itemid {itemid} query history table changed; verify Zabbix value_type: {filename}")
+            if "order by clock desc limit 10" in normalized_sql and "history_uint" in normalized_sql:
+                mysql_query_checks += 1
+        except (OSError, ValueError, TypeError, IndexError) as exc:
+            issues.append(f"Cannot validate MCI-WAN query for itemid {itemid}: {exc}")
+
+    dcn_missing_row = next((row for row in dcn_rows if str(row.get("itemid")) == "819522"), None)
+    if dcn_missing_row is None:
+        issues.append("DCN itemid 819522 has no Registry row")
+    else:
+        filename = Path(str(dcn_missing_row.get("query_file") or "")).name
+        try:
+            definition = read_json(query_dir / filename)
+            sql = str((definition.get("queries") or [{}])[0].get("rawSql") or "")
+            normalized_sql = sql.casefold()
+            if "order by clock desc limit 10" not in normalized_sql or "clock*1000 as time" not in normalized_sql:
+                issues.append(f"DCN itemid 819522 latest-point query is not normalized: {filename}")
+        except (OSError, ValueError, TypeError, IndexError) as exc:
+            issues.append(f"Cannot validate DCN itemid 819522 query: {exc}")
+
     return {
         "dcn": {
             "panels": len((dcn.get("spec") or {}).get("elements") or {}),
@@ -140,6 +227,13 @@ def audit() -> dict[str, Any]:
             "waf_policy_series": len(waf_by_panel.get(35, [])) + len(waf_by_panel.get(36, [])),
         },
         "history_query_files": len(history_files),
+        "query_health": {
+            "waf_queries_checked": len(waf_rows),
+            "waf_queries_valid": waf_valid,
+            "mci_wan_latest_queries_checked": len(expected_mysql_queries),
+            "mci_wan_latest_queries_valid": mysql_query_checks,
+            "dcn_819522_checked": dcn_missing_row is not None,
+        },
         "issues": issues,
     }
 

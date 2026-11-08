@@ -20,7 +20,10 @@ from typing import Any, Optional, Sequence
 
 
 class ExtractError(Exception):
-    pass
+    def __init__(self, message: str, *, kind: str = "frame_invalid", details: dict[str, Any] | None = None):
+        super().__init__(message)
+        self.kind = kind
+        self.details = details or {}
 
 
 def _field_values(field: dict[str, Any]) -> list[Any]:
@@ -155,27 +158,53 @@ def _to_value(val: Any) -> Optional[float]:
     return number
 
 
+def _result_error_details(payload: dict[str, Any]) -> list[str]:
+    """Keep per-Ref SQL/Datasource errors visible even if other Refs return frames."""
+    results = payload.get("results")
+    errors: list[str] = []
+    if isinstance(results, dict):
+        for ref_id, block in results.items():
+            if not isinstance(block, dict):
+                continue
+            error = block.get("error")
+            status = block.get("status")
+            if error:
+                errors.append(f"{ref_id}: {error}")
+            elif status not in (None, 200, "200", "success", "SUCCESS"):
+                errors.append(f"{ref_id}: Grafana result status={status}")
+    if payload.get("error"):
+        errors.append(f"response: {payload['error']}")
+    return errors
+
+
 def extract_last_point(
     payload: dict[str, Any],
     time_field_names: Sequence[str],
     value_field_names: Sequence[str],
 ) -> tuple[int, float]:
+    results = payload.get("results")
+    if not isinstance(results, dict):
+        raise ExtractError("Grafana ds/query response is missing a valid results object", kind="frame_invalid")
+
+    result_errors = _result_error_details(payload)
     frames = _frames_from_response(payload)
     if not frames:
-        results = payload.get("results") or {}
-        errors = []
-        if isinstance(results, dict):
-            for ref, block in results.items():
-                if isinstance(block, dict) and block.get("error"):
-                    errors.append(f"{ref}: {block.get('error')}")
+        if result_errors:
+            raise ExtractError(
+                "Grafana query/Datasource error: " + "; ".join(result_errors),
+                kind="query_error",
+                details={"result_errors": result_errors, "frame_count": 0},
+            )
         raise ExtractError(
-            "No frames in ds/query response"
-            + (f" ({'; '.join(errors)})" if errors else "")
+            "Grafana returned no data frames (0 rows). Check item history and the selected time range.",
+            kind="empty_result",
+            details={"result_errors": [], "frame_count": 0},
         )
 
     best: Optional[tuple[int, float]] = None
     seen_field_names: list[str] = []
     frame_diagnostics: list[str] = []
+    saw_nonempty_arrays = False
 
     for frame in frames:
         schema = frame.get("schema") or {}
@@ -183,10 +212,12 @@ def extract_last_point(
         data = frame.get("data") or {}
         values_matrix = data.get("values") if isinstance(data, dict) else None
         if isinstance(fields_meta, list) and isinstance(values_matrix, list):
+            lengths = [len(x) if isinstance(x, list) else -1 for x in values_matrix]
             frame_diagnostics.append(
                 f"fields={[str(x.get('name') or '?') if isinstance(x, dict) else '?' for x in fields_meta]}, "
-                f"lengths={[len(x) if isinstance(x, list) else -1 for x in values_matrix]}"
+                f"lengths={lengths}"
             )
+            saw_nonempty_arrays = saw_nonempty_arrays or any(length > 0 for length in lengths)
 
         time_vals: Optional[list[Any]] = None
         value_vals: Optional[list[Any]] = None
@@ -195,7 +226,9 @@ def extract_last_point(
             for fm in fields_meta:
                 if isinstance(fm, dict):
                     config = fm.get("config") if isinstance(fm.get("config"), dict) else {}
-                    seen_field_names.extend(str(v) for v in (fm.get("name"), config.get("displayName"), config.get("displayNameFromDS")) if v)
+                    seen_field_names.extend(
+                        str(v) for v in (fm.get("name"), config.get("displayName"), config.get("displayNameFromDS")) if v
+                    )
             time_idx = value_idx = None
             for i, fm in enumerate(fields_meta):
                 if not isinstance(fm, dict):
@@ -206,28 +239,19 @@ def extract_last_point(
                 if value_idx is None and _field_matches(fm, value_field_names):
                     value_idx = i
 
-            # Some Grafana/MySQL frame versions rename the timestamp column.
-            # Identify it by its actual values, but only when the first column
-            # contains a valid epoch/ISO timestamp.
             if time_idx is None and values_matrix and isinstance(values_matrix[0], list) and values_matrix[0]:
                 if _to_ms(values_matrix[0][0]) is not None:
                     time_idx = 0
 
-            # If the datasource strips the configured display alias, accept a
-            # single unambiguous numeric measurement column instead.
             if value_idx is None and time_idx is not None:
                 numeric_candidates = []
                 for i, values in enumerate(values_matrix[:len(fields_meta)]):
-                    if i == time_idx or not isinstance(values, list):
-                        continue
-                    if any(_to_value(item) is not None for item in values):
+                    if i != time_idx and isinstance(values, list) and any(_to_value(item) is not None for item in values):
                         numeric_candidates.append(i)
                 if len(numeric_candidates) == 1:
                     value_idx = numeric_candidates[0]
 
-            if time_idx is None or value_idx is None:
-                continue
-            if time_idx >= len(values_matrix) or value_idx >= len(values_matrix):
+            if time_idx is None or value_idx is None or max(time_idx, value_idx) >= len(values_matrix):
                 continue
             t_arr = values_matrix[time_idx]
             v_arr = values_matrix[value_idx]
@@ -242,8 +266,11 @@ def extract_last_point(
                         continue
                     name = str(f.get("name") or "")
                     config = f.get("config") if isinstance(f.get("config"), dict) else {}
-                    seen_field_names.extend(str(v) for v in (name, config.get("displayName"), config.get("displayNameFromDS")) if v)
+                    seen_field_names.extend(
+                        str(v) for v in (name, config.get("displayName"), config.get("displayNameFromDS")) if v
+                    )
                     vals = _field_values(f)
+                    saw_nonempty_arrays = saw_nonempty_arrays or bool(vals)
                     field_type = str(f.get("type") or "").strip().casefold()
                     if time_vals is None and (field_type == "time" or _field_matches(f, time_field_names)):
                         time_vals = vals
@@ -257,35 +284,51 @@ def extract_last_point(
                 if value_vals is None and time_vals is not None:
                     numeric_candidates = []
                     for field in fields:
-                        if not isinstance(field, dict):
-                            continue
-                        values = _field_values(field)
-                        if values is time_vals:
-                            continue
-                        if any(_to_value(item) is not None for item in values):
-                            numeric_candidates.append(values)
+                        if isinstance(field, dict):
+                            values = _field_values(field)
+                            if values is not time_vals and any(_to_value(item) is not None for item in values):
+                                numeric_candidates.append(values)
                     if len(numeric_candidates) == 1:
                         value_vals = numeric_candidates[0]
 
         if not time_vals or not value_vals:
             continue
-
-        n = min(len(time_vals), len(value_vals))
-        for i in range(n):
+        for i in range(min(len(time_vals), len(value_vals))):
             ts_ms = _to_ms(time_vals[i])
             val = _to_value(value_vals[i])
-            if ts_ms is None or val is None:
-                continue
-            if best is None or ts_ms > best[0]:
+            if ts_ms is not None and val is not None and (best is None or ts_ms > best[0]):
                 best = (ts_ms, val)
 
     if best is None:
         unique_names = sorted({n for n in seen_field_names if n})
-        raise ExtractError(
-            "Could not find a usable time/value pair "
-            f"(time={list(time_field_names)}, value={list(value_field_names)}"
+        details = {
+            "result_errors": result_errors,
+            "frame_count": len(frames),
+            "frame_shapes": frame_diagnostics[:8],
+            "frame_fields": unique_names,
+            "saw_nonempty_arrays": saw_nonempty_arrays,
+        }
+        if result_errors:
+            kind = "query_error"
+            heading = "Grafana returned a query/Datasource error"
+        elif not saw_nonempty_arrays:
+            kind = "empty_result"
+            heading = "Grafana returned an empty result (0 rows)"
+        else:
+            kind = "frame_invalid"
+            heading = "Grafana returned rows, but no usable timestamp/value pair could be extracted"
+        message = (
+            f"{heading} (time={list(time_field_names)}, value={list(value_field_names)}"
             + (f", frame_fields={unique_names}" if unique_names else "")
             + (f", frame_shapes={frame_diagnostics[:4]}" if frame_diagnostics else "")
-            + ")"
+            + (f", result_errors={result_errors}" if result_errors else "")
+            + ")."
         )
+        if kind == "empty_result":
+            message += (
+                " Check item existence/status, Zabbix value_type/history table, retention and time range; "
+                "the Collector does not silently switch history tables."
+            )
+        raise ExtractError(message, kind=kind, details=details)
     return best
+

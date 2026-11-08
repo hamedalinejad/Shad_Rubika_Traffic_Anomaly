@@ -2,7 +2,7 @@
   "from": "now-15m",
   "to": "now",
   "history": {
-    "filter_mode": "grafana_macro",
+    "filter_mode": "grafana_time_bounds",
     "time_column": "DATEADD(MINUTE, -210, dt)"
   },
   "queries": [
@@ -12,7 +12,7 @@
         "type": "mssql",
         "uid": "7xyVBsZSk"
       },
-      "rawSql": "SELECT CAST(DATEDIFF(SECOND, '1970-01-01', DATEADD(MINUTE, -210, dt)) AS BIGINT) * 1000 AS [clock*1000], [count] AS [value] FROM WAF_history WHERE policyname = 'GS252_MyApp' AND device = 'TDC-WAF' AND $__timeFilter(DATEADD(MINUTE, -210, dt)) ORDER BY dt ASC",
+      "rawSql": "SELECT CAST(DATEDIFF(SECOND, '1970-01-01', DATEADD(MINUTE, -210, dt)) AS BIGINT) * 1000 AS [clock*1000], [count] AS [value] FROM WAF_history WHERE policyname = 'GS252_MyApp' AND device = 'TDC-WAF' AND DATEADD(MINUTE, -210, dt) BETWEEN $__timeFrom() AND $__timeTo() ORDER BY dt ASC",
       "format": "table",
       "rawQuery": true,
       "maxDataPoints": 500,

@@ -606,7 +606,23 @@ def _collect_series_once(
             or ["value"],
         )
     except ExtractError as e:
-        _safe_emit(events, "error", "extract_fail", str(e), series_id=series_id)
+        query_specs = body.get("queries") if isinstance(body, dict) else []
+        query_specs = query_specs if isinstance(query_specs, list) else []
+        diagnostic = {
+            "kind": e.kind,
+            "query_file": str(series.get("query_file") or ""),
+            "ref_ids": [str(item.get("refId") or "") for item in query_specs if isinstance(item, dict)],
+            "datasource_uids": sorted({
+                str((item.get("datasource") or {}).get("uid") or "")
+                for item in query_specs if isinstance(item, dict)
+                and isinstance(item.get("datasource"), dict)
+                and item["datasource"].get("uid")
+            }),
+            "frame_diagnostics": e.details,
+        }
+        level = "warn" if e.kind == "empty_result" else "error"
+        event_type = "no_data" if e.kind == "empty_result" else "extract_fail"
+        _safe_emit(events, level, event_type, str(e), series_id=series_id, detail=diagnostic)
         raise
 
     # Preserve the exact source timestamp. Exact-grid membership is diagnostic only;
@@ -1146,14 +1162,25 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                             final_detail = f"{attempt_error.kind} · circuit cooldown {snapshot['cooldown_remaining_seconds']:.1f}s · {attempt_error}"
                             break
                     elif isinstance(attempt_error, ExtractError):
-                        retryable = True
+                        # Empty results and malformed SQL/frames are deterministic
+                        # for this poll. Repeating the same request immediately only
+                        # burns the collection-cycle budget; the next scheduled poll
+                        # is the appropriate retry for a genuinely not-yet-written item.
+                        retryable = False
+                        final_state = {
+                            "empty_result": "NO DATA",
+                            "query_error": "QUERY ERROR",
+                            "frame_invalid": "FRAME INVALID",
+                        }.get(attempt_error.kind, "EXTRACT ERROR")
+                        final_detail = str(attempt_error)
                     elif isinstance(attempt_error, sqlite3.OperationalError):
                         retryable = any(token in str(attempt_error).lower() for token in ("locked", "busy", "temporarily"))
                     else:
                         retryable = False
                     final_detail = f"{type(attempt_error).__name__}: {attempt_error}"
                     if not retryable or error_attempts_made >= error_retries:
-                        final_state = "FAILED"
+                        if not isinstance(attempt_error, ExtractError):
+                            final_state = "FAILED"
                         break
                     remaining_budget = cycle_deadline - time.monotonic()
                     delay = _retry_delay_seconds(base_delay, error_attempts_made, max_seconds=max_backoff, jitter_seconds=jitter_seconds)
@@ -1184,7 +1211,21 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                     ),
                 )
             if last_error is not None and not cycle_had_new_point and final_state != "CIRCUIT OPEN":
-                _safe_emit(events, "error", "collect_failed", str(last_error), series_id=sid, detail={"kind": getattr(last_error, "kind", type(last_error).__name__), "attempts": attempts_made, "endpoint": endpoint_name})
+                error_kind = getattr(last_error, "kind", type(last_error).__name__)
+                is_empty_result = isinstance(last_error, ExtractError) and error_kind == "empty_result"
+                _safe_emit(
+                    events,
+                    "warn" if is_empty_result else "error",
+                    "collect_no_data" if is_empty_result else "collect_failed",
+                    str(last_error),
+                    series_id=sid,
+                    detail={
+                        "kind": error_kind,
+                        "attempts": attempts_made,
+                        "endpoint": endpoint_name,
+                        "query_file": str(job["series"].get("query_file") or ""),
+                    },
+                )
             if cycle_had_new_point and last_error is not None:
                 final_state = "NEW OFF-GRID" if (new_point_result or {}).get("grid_status") == "off_grid" else "NEW"
                 final_detail += f" · point saved; later retry failed: {last_error}"
