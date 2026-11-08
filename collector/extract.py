@@ -1,13 +1,13 @@
 """
-Extract newest (timestamp_ms, value) from Grafana /api/ds/query response.
+Extract all usable (timestamp_ms, value) samples from Grafana /api/ds/query response.
 
 Early collector (d97379f) took the last non-null pair from the end of the
 arrays (Grafana typically returns time ascending). Later ORDER BY DESC + LIMIT
 changed frame order and could surface a point one slot older than the panel.
 
 Strategy now:
-  - scan all usable pairs
-  - return the maximum timestamp (true newest in the payload)
+  - scan every usable pair in every returned frame
+  - deduplicate timestamps and return the full batch in ascending order
   - require configured field names; a bad alias is a configuration error, not a silent fallback
 """
 
@@ -167,11 +167,11 @@ def _to_value(val: Any) -> Optional[float]:
     return number
 
 
-def extract_last_point(
+def extract_points(
     payload: dict[str, Any],
     time_field_names: Sequence[str],
     value_field_names: Sequence[str],
-) -> tuple[int, float]:
+) -> list[tuple[int, float]]:
     results = payload.get("results")
     if not isinstance(results, dict):
         raise FieldMappingError("Grafana ds/query response is missing the results object")
@@ -187,7 +187,7 @@ def extract_last_point(
         refs = ", ".join(str(ref) for ref in results) or "none"
         raise EmptyResultError(f"Grafana query returned no frames (result refs: {refs})")
 
-    best: Optional[tuple[int, float]] = None
+    points_by_timestamp: dict[int, float] = {}
     seen_field_names: list[str] = []
     frame_diagnostics: list[str] = []
     has_any_rows = False
@@ -294,10 +294,10 @@ def extract_last_point(
             val = _to_value(value_vals[i])
             if ts_ms is None or val is None:
                 continue
-            if best is None or ts_ms > best[0]:
-                best = (ts_ms, val)
+            # Retain first value for duplicate logical timestamps in one batch.
+            points_by_timestamp.setdefault(ts_ms, val)
 
-    if best is None:
+    if not points_by_timestamp:
         unique_names = sorted({n for n in seen_field_names if n})
         message = (
             "Could not find a usable time/value pair "
@@ -312,4 +312,13 @@ def extract_last_point(
                 + (f" (frame_shapes={frame_diagnostics[:4]})" if frame_diagnostics else "")
             )
         raise FieldMappingError(message)
-    return best
+    return sorted(points_by_timestamp.items(), key=lambda item: item[0])
+
+
+def extract_last_point(
+    payload: dict[str, Any],
+    time_field_names: Sequence[str],
+    value_field_names: Sequence[str],
+) -> tuple[int, float]:
+    """Compatibility wrapper returning the newest sample from a full batch."""
+    return extract_points(payload, time_field_names, value_field_names)[-1]

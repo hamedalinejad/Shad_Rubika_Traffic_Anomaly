@@ -93,3 +93,18 @@ The 256-worker global pool is constrained to 200 concurrent requests per endpoin
 ## Remaining external confirmation
 
 The only unresolved source identity in the four exports is MCI-WAN panel 17 Ref B (s.2, ItemID 684061). The audit exposes it as a warning and prevents a guessed mapping. A live production run is still required to verify actual Zabbix sample availability and latency.
+
+
+## Follow-up remediation — 2026-11-09
+
+### Multi-row Grafana intake
+
+Live intake extracts every usable time/value pair from the bounded Grafana response, deduplicates timestamps, sorts the batch oldest-to-newest, and publishes every row to SQLite Bus. The existing unique key `(series_id, timestamp_ms)` keeps overlapping ten-row windows idempotent. The newest sample still controls freshness retries; historical backfill does not falsely satisfy the wait-for-next-live-sample rule. `extract_last_point` remains as a compatibility wrapper.
+
+### Zabbix numeric history table selection
+
+The five enabled items now resolve `items.value_type` and left-join only the matching numeric history table (`history` for float or `history_uint` for unsigned values): `819522`, `819553`, `819593`, `819596`, and `667134`. Numeric floats are stored in `history`; unsigned numeric values are stored in `history_uint`. Only the applicable table should return rows. Actual value_type and sample availability remain unverified until the read-only diagnostic is run on live Zabbix.
+
+### DDOS-806 panel 17 — s.2 unresolved
+
+The Grafana export still assigns ItemID `684061` to both refs A/s.1 and B/s.2. The Collector retains only the established s.1 mapping. `684069` is listed as a diagnostic candidate only; it is not registered or collected until Zabbix host, item name/key, value_type and samples confirm that it is DDOS-806 s.2.

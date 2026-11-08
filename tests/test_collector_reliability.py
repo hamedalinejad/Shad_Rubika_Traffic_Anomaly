@@ -20,6 +20,7 @@ from collector.extract import (
     FieldMappingError,
     _to_ms,
     extract_last_point,
+    extract_points,
 )
 from collector.resilience import EndpointCircuitBreaker
 from collector.schedule import IRAN, SeriesSchedule, next_collect_at
@@ -57,6 +58,18 @@ class GrafanaFrameExtractionTests(unittest.TestCase):
             ),
             (1_800_000_120_000, 250.0),
         )
+
+    def test_extracts_all_ten_samples_in_ascending_timestamp_order(self) -> None:
+        oldest = 1_800_000_000_000
+        timestamps = [oldest + index * 120_000 for index in range(10)]
+        values = [100 + index for index in range(10)]
+        payload = {"results": {"A": {"frames": [{
+            "schema": {"fields": [{"name": "time", "type": "time"}, {"name": "Metric", "type": "number"}]},
+            "data": {"values": [list(reversed(timestamps)), list(reversed(values))]},
+        }]}}}
+        expected = list(zip(timestamps, [float(value) for value in values]))
+        self.assertEqual(extract_points(payload, ["time"], ["Metric"]), expected)
+        self.assertEqual(extract_last_point(payload, ["time"], ["Metric"]), expected[-1])
 
     def test_accepts_time_typed_iso_field_and_unaliased_numeric_value(self) -> None:
         payload = {
@@ -169,6 +182,7 @@ class PointBusPersistenceTests(unittest.TestCase):
             self.assertEqual(second.publish_detailed(point_out), (True, False, None))
             self.assertEqual(first.stats()["total"], 1)
             self.assertEqual(second.stats()["total"], 1)
+
 
 
 class CircuitBreakerConcurrencyTests(unittest.TestCase):

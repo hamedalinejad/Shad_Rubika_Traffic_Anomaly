@@ -36,7 +36,7 @@ from collector.extract import (
     EmptyResultError,
     ExtractError,
     FieldMappingError,
-    extract_last_point,
+    extract_points,
 )
 from collector.grafana_client import GrafanaClient, GrafanaClientError
 from collector.schema import TrafficPoint
@@ -610,7 +610,7 @@ def _collect_series_once(
     extract_started = time.monotonic()
     try:
         defaults = cfg.get("defaults") or {}
-        ts_raw, val = extract_last_point(
+        raw_points = extract_points(
             payload,
             time_field_names=series.get("time_field_names")
             or defaults.get("time_field_names")
@@ -619,6 +619,7 @@ def _collect_series_once(
             or defaults.get("value_field_names")
             or ["value"],
         )
+        ts_raw, val = raw_points[-1]
         extract_duration_seconds = time.monotonic() - extract_started
     except DataSourceQueryError as e:
         _emit_status_transition(
@@ -710,16 +711,6 @@ def _collect_series_once(
         _last_status_by_series.pop((series_id, "lag"), None)
 
     source_lag_seconds = (collected_at_ms - int(ts_raw)) / 1000.0
-    point = TrafficPoint(
-        series_id=series_id,
-        source_timestamp_ms=int(ts_raw),
-        value_raw=val,
-        source="grafana_ds_query",
-        collected_at_utc=collected_at_utc,
-        source_lag_seconds=source_lag_seconds,
-        query_identity=str(series.get("query_file") or series_id),
-        grid_status=grid_status,
-    )
     if bus is None:
         if base_bus is None:
             raise RuntimeError(f"No base PointBus is available for series {series_id}")
@@ -728,76 +719,111 @@ def _collect_series_once(
             raise ValueError(f"series {series_id!r} has no Registry bus_table")
         bus = base_bus if table == base_bus.table else base_bus.for_table(table)
 
+    # Persist the complete Grafana batch oldest-to-newest. Bus uniqueness makes
+    # overlap between adjacent bounded queries idempotent.
+    published_rows: list[tuple[TrafficPoint, bool, bool, Any]] = []
     detailed_publish = getattr(bus, "publish_detailed", None)
-    value_conflict = False
-    stored_value = None
-    if callable(detailed_publish):
-        inserted, value_conflict, stored_value = detailed_publish(point)
-    else:
-        inserted = bus.publish(point)
+    for sample_ts, sample_val in raw_points:
+        sample_grid = check_grid_timestamp_ms(sample_ts, phase_sec=phase_sec)
+        sample_grid_status = "on_grid" if sample_grid.on_grid else "off_grid"
+        sample_point = TrafficPoint(
+            series_id=series_id,
+            source_timestamp_ms=int(sample_ts),
+            value_raw=sample_val,
+            source="grafana_ds_query",
+            collected_at_utc=collected_at_utc,
+            source_lag_seconds=(collected_at_ms - int(sample_ts)) / 1000.0,
+            query_identity=str(series.get("query_file") or series_id),
+            grid_status=sample_grid_status,
+        )
+        if callable(detailed_publish):
+            was_inserted, was_conflict, stored = detailed_publish(sample_point)
+        else:
+            was_inserted, was_conflict, stored = bus.publish(sample_point), False, None
+        published_rows.append((sample_point, bool(was_inserted), bool(was_conflict), stored))
+
+    newest_point, inserted, latest_conflict, latest_stored_value = published_rows[-1]
+    inserted_count = sum(1 for _point, was_inserted, _conflict, _stored in published_rows if was_inserted)
+    duplicate_count = len(published_rows) - inserted_count
+    conflict_rows = [
+        (row_point, row_stored)
+        for row_point, _was_inserted, was_conflict, row_stored in published_rows
+        if was_conflict
+    ]
+    value_conflict = bool(conflict_rows)
+    stored_value = latest_stored_value if latest_conflict else (
+        conflict_rows[-1][1] if conflict_rows else None
+    )
 
     if inserted:
         if not stale_level:
             _emit_status_transition(
                 events, series_id, "sample", "new_fresh", "new_fresh", "info",
-                f"A new {grid_status} source sample was stored within the configured freshness window.",
-                {"timestamp_ms": int(ts_raw), "lag_seconds": lag, "grid_status": grid_status},
+                f"A new {grid_status} newest source sample was stored within the configured freshness window.",
+                {"timestamp_ms": int(ts_raw), "lag_seconds": lag, "grid_status": grid_status,
+                 "batch_rows": len(published_rows), "inserted_rows": inserted_count},
             )
-        # Success path: no per-point event spam; progress UI and app.log show the write.
-        logger.info(
-            "collect series=%s ts=%s value=%s lag=%.0fs query=%.3fs extract=%.3fs inserted=true",
-            series_id,
-            point.timestamp_ms,
-            point.value,
-            lag,
-            query_duration_seconds,
-            extract_duration_seconds,
-        )
-    elif value_conflict:
+    elif latest_conflict:
         _emit_status_transition(
             events, series_id, "sample", "duplicate", "duplicate_no_new_sample", "warn",
-            "Poll returned an already stored source timestamp; no new point was inserted.",
+            "Newest source timestamp already exists with a different value; first stored value retained.",
             {"timestamp_ms": int(ts_raw), "lag_seconds": lag, "value_conflict": True},
         )
-        signature = (point.timestamp_ms, float(point.value), float(stored_value) if stored_value is not None else None)
+    else:
+        _emit_status_transition(
+            events, series_id, "sample", "duplicate", "duplicate_no_new_sample", "info",
+            "Newest source timestamp already exists; previous newest point remains unchanged.",
+            {"timestamp_ms": int(ts_raw), "lag_seconds": lag, "batch_rows": len(published_rows)},
+        )
+
+    if conflict_rows:
+        signature = tuple(
+            (pt.timestamp_ms, float(pt.value), float(v) if v is not None else None)
+            for pt, v in conflict_rows
+        )
         if _last_value_conflict_signature.get(series_id) != signature:
             _safe_emit(
-                events,
-                "warn",
-                "point_value_conflict",
-                "Same timestamp received with a different value; first stored value was retained.",
+                events, "warn", "point_value_conflict",
+                "One or more returned samples conflict with first-write-wins Bus values.",
                 series_id=series_id,
                 detail={
-                    "source_timestamp_ms": point.source_timestamp_ms,
-                    "timestamp_ms": point.source_timestamp_ms,
-                    "incoming_value": point.value_raw,
-                    "stored_value": stored_value,
-                    "lag_seconds": lag,
+                    "conflicts": [
+                        {"timestamp_ms": pt.timestamp_ms, "incoming_value": pt.value, "stored_value": v}
+                        for pt, v in conflict_rows
+                    ],
                     "policy": "retain_first_no_overwrite",
                 },
             )
             _last_value_conflict_signature[series_id] = signature
     else:
-        _emit_status_transition(
-            events, series_id, "sample", "duplicate", "duplicate_no_new_sample", "info",
-            "Poll returned no new source timestamp; the previous point remains unchanged.",
-            {"timestamp_ms": int(ts_raw), "lag_seconds": lag},
-        )
         _last_value_conflict_signature.pop(series_id, None)
+
+    if inserted_count:
+        logger.info(
+            "collect series=%s rows=%d inserted=%d duplicates=%d newest_ts=%s newest_value=%s newest_lag=%.0fs newest_inserted=%s query=%.3fs extract=%.3fs",
+            series_id, len(published_rows), inserted_count, duplicate_count,
+            newest_point.timestamp_ms, newest_point.value, lag, inserted,
+            query_duration_seconds, extract_duration_seconds,
+        )
 
     return client, {
         "series_id": series_id,
-        "timestamp_ms": point.timestamp_ms,
-        "value": point.value,
+        "timestamp_ms": newest_point.timestamp_ms,
+        "value": newest_point.value,
+        # "inserted" retains newest-row semantics for freshness retry decisions.
         "inserted": inserted,
+        "inserted_count": inserted_count,
+        "row_count": len(published_rows),
+        "duplicate_count": duplicate_count,
+        "backfilled_count": max(0, inserted_count - int(inserted)),
         "value_conflict": value_conflict,
         "stored_value": stored_value,
-        "grid_status": point.grid_status,
-        "off_grid": point.grid_status == "off_grid",
+        "grid_status": newest_point.grid_status,
+        "off_grid": newest_point.grid_status == "off_grid",
         "offset_sec": 0.0,
         "lag_seconds": lag,
-        "collected_at_utc": point.collected_at_utc,
-        "source_lag_seconds": point.source_lag_seconds,
+        "collected_at_utc": newest_point.collected_at_utc,
+        "source_lag_seconds": newest_point.source_lag_seconds,
         "query_duration_seconds": round(query_duration_seconds, 3),
         "extract_duration_seconds": round(extract_duration_seconds, 3),
     }
@@ -1111,9 +1137,13 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                     # Clear a transient error from a previous attempt after recovery.
                     last_error = None
                     last_result = result
-                    if result.get("inserted"):
+                    if result.get("inserted") or result.get("inserted_count"):
                         new_point_result = result
-                    cycle_had_new_point = cycle_had_new_point or bool(result.get("inserted"))
+                    cycle_had_new_point = (
+                        cycle_had_new_point
+                        or bool(result.get("inserted"))
+                        or bool(result.get("inserted_count"))
+                    )
                     retry_lag_threshold = _retry_lag_threshold(cfg, job["series"])
                     source_interval = float(
                         (job["series"].get("schedule") or {}).get("source_interval_seconds")

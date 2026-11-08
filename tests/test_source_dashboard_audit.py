@@ -33,6 +33,25 @@ class SourceDashboardQueryAuditTests(unittest.TestCase):
             }), encoding="utf-8")
             self.assertEqual(audit_mysql_query_file(path, row), [])
 
+    def test_mysql_audit_accepts_value_type_aware_join_query(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "query.json"
+            row = {"itemid": "819593", "axis_name": "Receive-IG", "datasource_uid": "32DK0lc4z",
+                   "collector_history_tables": ["history", "history_uint"]}
+            path.write_text(json.dumps({"queries": [{
+                "refId": "A", "datasource": {"type": "mysql", "uid": "32DK0lc4z"},
+                "rawQuery": True, "format": "table",
+                "rawSql": (
+                    "SELECT q.clock*1000 AS time, q.value AS `Receive-IG` FROM ("
+                    "SELECT COALESCE(h.clock,hu.clock) AS clock, COALESCE(h.value,hu.value) AS value "
+                    "FROM zabbix.items AS i "
+                    "LEFT JOIN zabbix.history AS h ON h.itemid=i.itemid AND i.value_type=0 "
+                    "LEFT JOIN zabbix.history_uint AS hu ON hu.itemid=i.itemid AND i.value_type=3 "
+                    "WHERE i.itemid='819593') AS q ORDER BY time DESC LIMIT 10"
+                ),
+            }]}), encoding="utf-8")
+            self.assertEqual(audit_mysql_query_file(path, row), [])
+
     def test_mysql_audit_catches_itemid_alias_and_unbounded_query_drift(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "query.json"
