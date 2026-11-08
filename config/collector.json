@@ -2070,7 +2070,8 @@
       ],
       "source_panel_titles": [
         "TDC - FG- Public"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819453_PUBLIC_602",
@@ -2111,7 +2112,8 @@
       ],
       "source_panel_titles": [
         "TDC - FG- Public"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819450_SEMISECURE_601",
@@ -2152,7 +2154,8 @@
       ],
       "source_panel_titles": [
         "TDC - FG- SemiSecure"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819451_SEMISECURE_602",
@@ -2193,7 +2196,8 @@
       ],
       "source_panel_titles": [
         "TDC - FG- SemiSecure"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819447_SECURE_601",
@@ -2234,7 +2238,8 @@
       ],
       "source_panel_titles": [
         "TDC - FG- Secure"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819449_SECURE_602",
@@ -2275,7 +2280,8 @@
       ],
       "source_panel_titles": [
         "TDC - FG- Secure"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819446_ULTRASECURE_601",
@@ -2316,7 +2322,8 @@
       ],
       "source_panel_titles": [
         "TDC - FG- UltraSecure"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819448_ULTRASECURE_602",
@@ -2357,7 +2364,8 @@
       ],
       "source_panel_titles": [
         "TDC - FG- UltraSecure"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_771819_M_1_128",
@@ -2398,7 +2406,8 @@
       ],
       "source_panel_titles": [
         "BDC - FG - Public"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_771820_M_2_228",
@@ -2439,7 +2448,8 @@
       ],
       "source_panel_titles": [
         "BDC - FG - Public"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_772122_M1_128",
@@ -2480,7 +2490,8 @@
       ],
       "source_panel_titles": [
         "BDC - FG- SemiSecure"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_772123_M2_228",
@@ -2521,7 +2532,8 @@
       ],
       "source_panel_titles": [
         "BDC - FG- SemiSecure"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805273_M_2_228",
@@ -2562,7 +2574,8 @@
       ],
       "source_panel_titles": [
         "BDC - FG- Secure"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805274_M_1_128",
@@ -2603,7 +2616,8 @@
       ],
       "source_panel_titles": [
         "BDC - FG- Secure"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805324_M_1_128",
@@ -2644,7 +2658,8 @@
       ],
       "source_panel_titles": [
         "BDC - FG- UltraSecure"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805325_M_2_228",
@@ -2685,7 +2700,8 @@
       ],
       "source_panel_titles": [
         "BDC - FG- UltraSecure"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819522_SECURE_1_IN",
@@ -2728,7 +2744,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819553_SECURE_2_IN",
@@ -2771,7 +2788,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819561_SECURE_1_OUT",
@@ -2814,7 +2832,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819562_SECURE_2_OUT",
@@ -2857,7 +2876,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819655_PUBLIC_2_IN",
@@ -2900,7 +2920,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819658_PUBLIC_2_OUT",
@@ -2943,7 +2964,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819726_PUBLIC_1_IN",
@@ -2986,7 +3008,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819729_PUBLIC_1_OUT",
@@ -3029,7 +3052,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819781_SEMISECURE_1_IN",
@@ -3072,7 +3096,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819782_SEMISECURE_2_IN",
@@ -3115,7 +3140,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819793_SEMISECURE_1_OUT",
@@ -3158,7 +3184,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819794_SEMISECURE_2_OUT",
@@ -3201,7 +3228,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819835_ULTRASECURE_1_IN",
@@ -3244,7 +3272,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819836_ULTRASECURE_2_IN",
@@ -3287,7 +3316,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819841_ULTRASECURE_1_OUT",
@@ -3330,7 +3360,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819842_ULTRASECURE_2_OUT",
@@ -3373,7 +3404,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_771776_PUBLIC_1_IN",
@@ -3414,7 +3446,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_771777_PUBLIC_2_IN",
@@ -3455,7 +3488,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_771782_PUBLIC_1_OUT",
@@ -3496,7 +3530,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_771783_PUBLIC_2_OUT",
@@ -3537,7 +3572,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_772132_SEMISECURE_1_IN",
@@ -3578,7 +3614,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_772133_SEMISECURE_2_IN",
@@ -3619,7 +3656,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_772138_SEMISECURE_1_OUT",
@@ -3660,7 +3698,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_772139_SEMISECURE_2_OUT",
@@ -3701,7 +3740,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805237_SECURE_1_IN",
@@ -3742,7 +3782,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805238_SECURE_2_IN",
@@ -3783,7 +3824,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805243_SECURE_1_OUT",
@@ -3824,7 +3866,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805244_SECURE_2_OUT",
@@ -3865,7 +3908,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805279_ULTRASECURE_1_IN",
@@ -3906,7 +3950,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805280_ULTRASECURE_2_IN",
@@ -3947,7 +3992,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805285_ULTRASECURE_1_OUT",
@@ -3988,7 +4034,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805286_ULTRASECURE_2_OUT",
@@ -4029,7 +4076,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_771802_PUBLIC_1_IN",
@@ -4070,7 +4118,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_771803_PUBLIC_2_IN",
@@ -4111,7 +4160,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_771808_PUBLIC_1_OUT",
@@ -4152,7 +4202,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_771809_PUBLIC_2_OUT",
@@ -4193,7 +4244,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_772151_SEMISECURE_1_IN",
@@ -4234,7 +4286,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_772152_SEMISECURE_2_IN",
@@ -4275,7 +4328,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_772157_SEMISECURE_1_OUT",
@@ -4316,7 +4370,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_772158_SEMISECURE_2_OUT",
@@ -4357,7 +4412,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805255_SECURE_1_IN",
@@ -4398,7 +4454,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805256_SECURE_2_IN",
@@ -4439,7 +4496,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805261_SECURE_1_OUT",
@@ -4480,7 +4538,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805262_SECURE_2_OUT",
@@ -4521,7 +4580,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805297_ULTRASECURE_1_IN",
@@ -4562,7 +4622,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805298_ULTRASECURE_2_IN",
@@ -4603,7 +4664,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805303_ULTRASECURE_1_OUT",
@@ -4644,7 +4706,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805304_ULTRASECURE_2_OUT",
@@ -4685,7 +4748,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "MCI_WAN_819593_RECEIVE_IG",
