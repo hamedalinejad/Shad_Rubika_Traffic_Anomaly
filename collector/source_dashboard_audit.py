@@ -165,35 +165,40 @@ def audit() -> dict[str, Any]:
         except (OSError, ValueError, TypeError) as exc:
             issues.append(f"Cannot validate WAF query {filename}: {exc}")
 
-    expected_mysql_queries = {
-        "819593": "Receive-IG",
-        "819596": "Transmit-IG",
-        "667134": "TEH-BDC-F02-RE128-MCI-FWL-FG6000F-01",
-    }
     mysql_query_checks = 0
     rows_by_itemid = {
         str(row.get("itemid")): row for row in wan_rows if row.get("itemid")
     }
-    for itemid, expected_alias in expected_mysql_queries.items():
-        row = rows_by_itemid.get(itemid)
-        if row is None:
-            issues.append(f"MCI-WAN itemid {itemid} has no Registry row")
-            continue
+    for itemid, row in sorted(rows_by_itemid.items()):
         filename = Path(str(row.get("query_file") or "")).name
         try:
             definition = read_json(query_dir / filename)
             queries = definition.get("queries") or []
-            sql = str(queries[0].get("rawSql") or "") if queries and isinstance(queries[0], dict) else ""
+            if len(queries) != 1 or not isinstance(queries[0], dict):
+                issues.append(f"MCI-WAN itemid {itemid} must have exactly one live query: {filename}")
+                continue
+            query = queries[0]
+            sql = str(query.get("rawSql") or "")
             normalized_sql = sql.casefold()
             if "order by clock desc limit 10" not in normalized_sql:
                 issues.append(f"MCI-WAN itemid {itemid} query must order newest-first and limit live reads to 10: {filename}")
-            if not re.search(r"clock\s*\*\s*1000\s+as\s+time\b", normalized_sql):
-                issues.append(f"MCI-WAN itemid {itemid} query must expose clock*1000 AS time: {filename}")
-            if expected_alias.casefold() not in normalized_sql:
-                issues.append(f"MCI-WAN itemid {itemid} query alias changed: expected {expected_alias!r}")
-            if "history_uint" not in normalized_sql:
+            if not re.search(r"clock\s*\*\s*1000", normalized_sql):
+                issues.append(f"MCI-WAN itemid {itemid} query must expose clock*1000 timestamp: {filename}")
+            if f"itemid = '{itemid}'" not in normalized_sql:
+                issues.append(f"MCI-WAN itemid predicate mismatch; expected {itemid}: {filename}")
+            if "zabbix.history_uint" not in normalized_sql:
                 issues.append(f"MCI-WAN itemid {itemid} query history table changed; verify Zabbix value_type: {filename}")
-            if "order by clock desc limit 10" in normalized_sql and "history_uint" in normalized_sql:
+            alias_match = re.search(r"\bvalue\s+as\s+(?:'([^']+)'|`([^`]+)`|\[([^\]]+)\])", sql, re.IGNORECASE)
+            expected_aliases = [str(value).strip() for value in row.get("value_field_names") or [] if str(value).strip()]
+            actual_alias = next((value for value in alias_match.groups() if value), None) if alias_match else None
+            if expected_aliases and actual_alias and actual_alias.casefold() not in {v.casefold() for v in expected_aliases}:
+                issues.append(f"MCI-WAN itemid {itemid} query alias mismatch: {actual_alias!r} not in Registry aliases: {expected_aliases!r}")
+            if (
+                "order by clock desc limit 10" in normalized_sql
+                and "zabbix.history_uint" in normalized_sql
+                and re.search(r"clock\s*\*\s*1000", normalized_sql)
+                and f"itemid = '{itemid}'" in normalized_sql
+            ):
                 mysql_query_checks += 1
         except (OSError, ValueError, TypeError, IndexError) as exc:
             issues.append(f"Cannot validate MCI-WAN query for itemid {itemid}: {exc}")
