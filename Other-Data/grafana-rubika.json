@@ -2,47 +2,49 @@
   "apiVersion": "dashboard.grafana.app/v2",
   "kind": "Dashboard",
   "metadata": {
+    "name": "5oujDq14k",
+    "namespace": "default",
+    "uid": "NVffC7lYd9CqpaFnUtonbZg0JbnXu3EColoQxA5c5XQX",
+    "resourceVersion": "1780211986188000",
+    "generation": 99,
+    "creationTimestamp": "2023-02-22T03:11:29Z",
+    "labels": {
+      "grafana.app/deprecatedInternalID": "10"
+    },
     "annotations": {
       "grafana.app/createdBy": "user:u000000001",
       "grafana.app/folder": "tYNeDq1Vk",
       "grafana.app/saved-from-ui": "Grafana v13.0.1 (a100054f21)",
       "grafana.app/updatedBy": "user:u000000001",
-      "grafana.app/updatedTimestamp": "2026-05-31T07:19:46Z"
-    },
-    "creationTimestamp": "2023-02-22T03:11:29Z",
-    "generation": 99,
-    "labels": {
-      "grafana.app/deprecatedInternalID": "10"
-    },
-    "name": "5oujDq14k",
-    "namespace": "default",
-    "resourceVersion": "1780211986188000",
-    "uid": "NVffC7lYd9CqpaFnUtonbZg0JbnXu3EColoQxA5c5XQX"
+      "grafana.app/updatedTimestamp": "2026-05-31T07:19:46Z",
+      "grafana.app/folderTitle": "Rubika",
+      "grafana.app/folderUrl": "/dashboards/f/tYNeDq1Vk/rubika"
+    }
   },
   "spec": {
     "annotations": [
       {
         "kind": "AnnotationQuery",
         "spec": {
-          "builtIn": true,
-          "enable": true,
-          "hide": true,
-          "iconColor": "rgba(0, 211, 255, 1)",
-          "name": "Annotations & Alerts",
           "query": {
+            "kind": "DataQuery",
+            "group": "grafana",
+            "version": "v0",
             "datasource": {
               "name": "-- Grafana --"
             },
-            "group": "grafana",
-            "kind": "DataQuery",
             "spec": {
               "limit": 100,
               "matchAny": false,
               "tags": [],
               "type": "dashboard"
-            },
-            "version": "v0"
-          }
+            }
+          },
+          "enable": true,
+          "hide": true,
+          "iconColor": "rgba(0, 211, 255, 1)",
+          "name": "Annotations & Alerts",
+          "builtIn": true
         }
       }
     ],
@@ -52,6 +54,10 @@
       "panel-10": {
         "kind": "Panel",
         "spec": {
+          "id": 10,
+          "title": "KDC",
+          "description": "",
+          "links": [],
           "data": {
             "kind": "QueryGroup",
             "spec": {
@@ -59,13 +65,13 @@
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
                         "format": "table",
@@ -88,18 +94,17 @@
                           ],
                           "limit": 50
                         }
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "A"
+                    "refId": "A",
+                    "hidden": false
                   }
                 }
               ],
-              "queryOptions": {},
               "transformations": [
                 {
-                  "group": "convertFieldType",
                   "kind": "Transformation",
+                  "group": "convertFieldType",
                   "spec": {
                     "options": {
                       "conversions": [
@@ -112,23 +117,47 @@
                     }
                   }
                 }
-              ]
+              ],
+              "queryOptions": {}
             }
           },
-          "description": "",
-          "id": 10,
-          "links": [],
-          "title": "KDC",
-          "transparent": true,
           "vizConfig": {
-            "group": "timeseries",
             "kind": "VizConfig",
+            "group": "timeseries",
+            "version": "13.0.1",
             "spec": {
+              "options": {
+                "annotations": {
+                  "clustering": -1,
+                  "multiLane": false
+                },
+                "legend": {
+                  "calcs": [],
+                  "displayMode": "list",
+                  "placement": "bottom",
+                  "showLegend": false
+                },
+                "tooltip": {
+                  "hideZeros": false,
+                  "mode": "multi",
+                  "sort": "none"
+                }
+              },
               "fieldConfig": {
                 "defaults": {
+                  "unit": "bps",
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "value": 0,
+                        "color": "green"
+                      }
+                    ]
+                  },
                   "color": {
-                    "fixedColor": "light-orange",
-                    "mode": "fixed"
+                    "mode": "fixed",
+                    "fixedColor": "light-orange"
                   },
                   "custom": {
                     "axisBorderShow": false,
@@ -163,45 +192,22 @@
                     "thresholdsStyle": {
                       "mode": "off"
                     }
-                  },
-                  "thresholds": {
-                    "mode": "absolute",
-                    "steps": [
-                      {
-                        "color": "green",
-                        "value": 0
-                      }
-                    ]
-                  },
-                  "unit": "bps"
+                  }
                 },
                 "overrides": []
-              },
-              "options": {
-                "annotations": {
-                  "clustering": -1,
-                  "multiLane": false
-                },
-                "legend": {
-                  "calcs": [],
-                  "displayMode": "list",
-                  "placement": "bottom",
-                  "showLegend": false
-                },
-                "tooltip": {
-                  "hideZeros": false,
-                  "mode": "multi",
-                  "sort": "none"
-                }
               }
-            },
-            "version": "13.0.1"
-          }
+            }
+          },
+          "transparent": true
         }
       },
       "panel-11": {
         "kind": "Panel",
         "spec": {
+          "id": 11,
+          "title": "BDC",
+          "description": "",
+          "links": [],
           "data": {
             "kind": "QueryGroup",
             "spec": {
@@ -209,13 +215,13 @@
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
                         "format": "table",
@@ -238,18 +244,17 @@
                           ],
                           "limit": 50
                         }
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "A"
+                    "refId": "A",
+                    "hidden": false
                   }
                 }
               ],
-              "queryOptions": {},
               "transformations": [
                 {
-                  "group": "convertFieldType",
                   "kind": "Transformation",
+                  "group": "convertFieldType",
                   "spec": {
                     "options": {
                       "conversions": [
@@ -262,23 +267,47 @@
                     }
                   }
                 }
-              ]
+              ],
+              "queryOptions": {}
             }
           },
-          "description": "",
-          "id": 11,
-          "links": [],
-          "title": "BDC",
-          "transparent": true,
           "vizConfig": {
-            "group": "timeseries",
             "kind": "VizConfig",
+            "group": "timeseries",
+            "version": "13.0.1",
             "spec": {
+              "options": {
+                "annotations": {
+                  "clustering": -1,
+                  "multiLane": false
+                },
+                "legend": {
+                  "calcs": [],
+                  "displayMode": "list",
+                  "placement": "bottom",
+                  "showLegend": false
+                },
+                "tooltip": {
+                  "hideZeros": false,
+                  "mode": "multi",
+                  "sort": "none"
+                }
+              },
               "fieldConfig": {
                 "defaults": {
+                  "unit": "bps",
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "value": 0,
+                        "color": "green"
+                      }
+                    ]
+                  },
                   "color": {
-                    "fixedColor": "light-orange",
-                    "mode": "fixed"
+                    "mode": "fixed",
+                    "fixedColor": "light-orange"
                   },
                   "custom": {
                     "axisBorderShow": false,
@@ -314,45 +343,22 @@
                     "thresholdsStyle": {
                       "mode": "off"
                     }
-                  },
-                  "thresholds": {
-                    "mode": "absolute",
-                    "steps": [
-                      {
-                        "color": "green",
-                        "value": 0
-                      }
-                    ]
-                  },
-                  "unit": "bps"
+                  }
                 },
                 "overrides": []
-              },
-              "options": {
-                "annotations": {
-                  "clustering": -1,
-                  "multiLane": false
-                },
-                "legend": {
-                  "calcs": [],
-                  "displayMode": "list",
-                  "placement": "bottom",
-                  "showLegend": false
-                },
-                "tooltip": {
-                  "hideZeros": false,
-                  "mode": "multi",
-                  "sort": "none"
-                }
               }
-            },
-            "version": "13.0.1"
-          }
+            }
+          },
+          "transparent": true
         }
       },
       "panel-12": {
         "kind": "Panel",
         "spec": {
+          "id": 12,
+          "title": "MSH",
+          "description": "",
+          "links": [],
           "data": {
             "kind": "QueryGroup",
             "spec": {
@@ -360,13 +366,13 @@
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
                         "format": "table",
@@ -389,18 +395,17 @@
                           ],
                           "limit": 50
                         }
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "A"
+                    "refId": "A",
+                    "hidden": false
                   }
                 }
               ],
-              "queryOptions": {},
               "transformations": [
                 {
-                  "group": "convertFieldType",
                   "kind": "Transformation",
+                  "group": "convertFieldType",
                   "spec": {
                     "options": {
                       "conversions": [
@@ -413,23 +418,47 @@
                     }
                   }
                 }
-              ]
+              ],
+              "queryOptions": {}
             }
           },
-          "description": "",
-          "id": 12,
-          "links": [],
-          "title": "MSH",
-          "transparent": true,
           "vizConfig": {
-            "group": "timeseries",
             "kind": "VizConfig",
+            "group": "timeseries",
+            "version": "13.0.1",
             "spec": {
+              "options": {
+                "annotations": {
+                  "clustering": -1,
+                  "multiLane": false
+                },
+                "legend": {
+                  "calcs": [],
+                  "displayMode": "list",
+                  "placement": "bottom",
+                  "showLegend": false
+                },
+                "tooltip": {
+                  "hideZeros": false,
+                  "mode": "multi",
+                  "sort": "none"
+                }
+              },
               "fieldConfig": {
                 "defaults": {
+                  "unit": "bps",
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "value": 0,
+                        "color": "green"
+                      }
+                    ]
+                  },
                   "color": {
-                    "fixedColor": "light-orange",
-                    "mode": "fixed"
+                    "mode": "fixed",
+                    "fixedColor": "light-orange"
                   },
                   "custom": {
                     "axisBorderShow": false,
@@ -464,45 +493,22 @@
                     "thresholdsStyle": {
                       "mode": "off"
                     }
-                  },
-                  "thresholds": {
-                    "mode": "absolute",
-                    "steps": [
-                      {
-                        "color": "green",
-                        "value": 0
-                      }
-                    ]
-                  },
-                  "unit": "bps"
+                  }
                 },
                 "overrides": []
-              },
-              "options": {
-                "annotations": {
-                  "clustering": -1,
-                  "multiLane": false
-                },
-                "legend": {
-                  "calcs": [],
-                  "displayMode": "list",
-                  "placement": "bottom",
-                  "showLegend": false
-                },
-                "tooltip": {
-                  "hideZeros": false,
-                  "mode": "multi",
-                  "sort": "none"
-                }
               }
-            },
-            "version": "13.0.1"
-          }
+            }
+          },
+          "transparent": true
         }
       },
       "panel-13": {
         "kind": "Panel",
         "spec": {
+          "id": 13,
+          "title": "SHZ",
+          "description": "",
+          "links": [],
           "data": {
             "kind": "QueryGroup",
             "spec": {
@@ -510,13 +516,13 @@
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
                         "format": "table",
@@ -539,18 +545,17 @@
                           ],
                           "limit": 50
                         }
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "A"
+                    "refId": "A",
+                    "hidden": false
                   }
                 }
               ],
-              "queryOptions": {},
               "transformations": [
                 {
-                  "group": "convertFieldType",
                   "kind": "Transformation",
+                  "group": "convertFieldType",
                   "spec": {
                     "options": {
                       "conversions": [
@@ -563,23 +568,47 @@
                     }
                   }
                 }
-              ]
+              ],
+              "queryOptions": {}
             }
           },
-          "description": "",
-          "id": 13,
-          "links": [],
-          "title": "SHZ",
-          "transparent": true,
           "vizConfig": {
-            "group": "timeseries",
             "kind": "VizConfig",
+            "group": "timeseries",
+            "version": "13.0.1",
             "spec": {
+              "options": {
+                "annotations": {
+                  "clustering": -1,
+                  "multiLane": false
+                },
+                "legend": {
+                  "calcs": [],
+                  "displayMode": "list",
+                  "placement": "bottom",
+                  "showLegend": false
+                },
+                "tooltip": {
+                  "hideZeros": false,
+                  "mode": "multi",
+                  "sort": "none"
+                }
+              },
               "fieldConfig": {
                 "defaults": {
+                  "unit": "bps",
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "value": 0,
+                        "color": "green"
+                      }
+                    ]
+                  },
                   "color": {
-                    "fixedColor": "light-orange",
-                    "mode": "fixed"
+                    "mode": "fixed",
+                    "fixedColor": "light-orange"
                   },
                   "custom": {
                     "axisBorderShow": false,
@@ -614,45 +643,22 @@
                     "thresholdsStyle": {
                       "mode": "off"
                     }
-                  },
-                  "thresholds": {
-                    "mode": "absolute",
-                    "steps": [
-                      {
-                        "color": "green",
-                        "value": 0
-                      }
-                    ]
-                  },
-                  "unit": "bps"
+                  }
                 },
                 "overrides": []
-              },
-              "options": {
-                "annotations": {
-                  "clustering": -1,
-                  "multiLane": false
-                },
-                "legend": {
-                  "calcs": [],
-                  "displayMode": "list",
-                  "placement": "bottom",
-                  "showLegend": false
-                },
-                "tooltip": {
-                  "hideZeros": false,
-                  "mode": "multi",
-                  "sort": "none"
-                }
               }
-            },
-            "version": "13.0.1"
-          }
+            }
+          },
+          "transparent": true
         }
       },
       "panel-14": {
         "kind": "Panel",
         "spec": {
+          "id": 14,
+          "title": "ESF",
+          "description": "",
+          "links": [],
           "data": {
             "kind": "QueryGroup",
             "spec": {
@@ -660,13 +666,13 @@
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
                         "format": "table",
@@ -689,18 +695,17 @@
                           ],
                           "limit": 50
                         }
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "A"
+                    "refId": "A",
+                    "hidden": false
                   }
                 }
               ],
-              "queryOptions": {},
               "transformations": [
                 {
-                  "group": "convertFieldType",
                   "kind": "Transformation",
+                  "group": "convertFieldType",
                   "spec": {
                     "options": {
                       "conversions": [
@@ -713,23 +718,47 @@
                     }
                   }
                 }
-              ]
+              ],
+              "queryOptions": {}
             }
           },
-          "description": "",
-          "id": 14,
-          "links": [],
-          "title": "ESF",
-          "transparent": true,
           "vizConfig": {
-            "group": "timeseries",
             "kind": "VizConfig",
+            "group": "timeseries",
+            "version": "13.0.1",
             "spec": {
+              "options": {
+                "annotations": {
+                  "clustering": -1,
+                  "multiLane": false
+                },
+                "legend": {
+                  "calcs": [],
+                  "displayMode": "list",
+                  "placement": "bottom",
+                  "showLegend": false
+                },
+                "tooltip": {
+                  "hideZeros": false,
+                  "mode": "multi",
+                  "sort": "none"
+                }
+              },
               "fieldConfig": {
                 "defaults": {
+                  "unit": "bps",
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "value": 0,
+                        "color": "green"
+                      }
+                    ]
+                  },
                   "color": {
-                    "fixedColor": "light-orange",
-                    "mode": "fixed"
+                    "mode": "fixed",
+                    "fixedColor": "light-orange"
                   },
                   "custom": {
                     "axisBorderShow": false,
@@ -764,45 +793,22 @@
                     "thresholdsStyle": {
                       "mode": "off"
                     }
-                  },
-                  "thresholds": {
-                    "mode": "absolute",
-                    "steps": [
-                      {
-                        "color": "green",
-                        "value": 0
-                      }
-                    ]
-                  },
-                  "unit": "bps"
+                  }
                 },
                 "overrides": []
-              },
-              "options": {
-                "annotations": {
-                  "clustering": -1,
-                  "multiLane": false
-                },
-                "legend": {
-                  "calcs": [],
-                  "displayMode": "list",
-                  "placement": "bottom",
-                  "showLegend": false
-                },
-                "tooltip": {
-                  "hideZeros": false,
-                  "mode": "multi",
-                  "sort": "none"
-                }
               }
-            },
-            "version": "13.0.1"
-          }
+            }
+          },
+          "transparent": true
         }
       },
       "panel-16": {
         "kind": "Panel",
         "spec": {
+          "id": 16,
+          "title": "FG-County_Current",
+          "description": "",
+          "links": [],
           "data": {
             "kind": "QueryGroup",
             "spec": {
@@ -810,13 +816,13 @@
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
                         "format": "table",
@@ -839,18 +845,17 @@
                           ],
                           "limit": 50
                         }
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "A"
+                    "refId": "A",
+                    "hidden": false
                   }
                 }
               ],
-              "queryOptions": {},
               "transformations": [
                 {
-                  "group": "convertFieldType",
                   "kind": "Transformation",
+                  "group": "convertFieldType",
                   "spec": {
                     "options": {
                       "conversions": [
@@ -863,35 +868,15 @@
                     }
                   }
                 }
-              ]
+              ],
+              "queryOptions": {}
             }
           },
-          "description": "",
-          "id": 16,
-          "links": [],
-          "title": "FG-County_Current",
           "vizConfig": {
-            "group": "stat",
             "kind": "VizConfig",
+            "group": "stat",
+            "version": "13.0.1",
             "spec": {
-              "fieldConfig": {
-                "defaults": {
-                  "color": {
-                    "mode": "thresholds"
-                  },
-                  "thresholds": {
-                    "mode": "absolute",
-                    "steps": [
-                      {
-                        "color": "dark-purple",
-                        "value": 0
-                      }
-                    ]
-                  },
-                  "unit": "short"
-                },
-                "overrides": []
-              },
               "options": {
                 "colorMode": "value",
                 "graphMode": "area",
@@ -906,15 +891,36 @@
                 "showPercentChange": false,
                 "textMode": "auto",
                 "wideLayout": true
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "short",
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "value": 0,
+                        "color": "dark-purple"
+                      }
+                    ]
+                  },
+                  "color": {
+                    "mode": "thresholds"
+                  }
+                },
+                "overrides": []
               }
-            },
-            "version": "13.0.1"
+            }
           }
         }
       },
       "panel-17": {
         "kind": "Panel",
         "spec": {
+          "id": 17,
+          "title": "RDC",
+          "description": "",
+          "links": [],
           "data": {
             "kind": "QueryGroup",
             "spec": {
@@ -922,13 +928,13 @@
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
                         "format": "table",
@@ -951,54 +957,22 @@
                           ],
                           "limit": 50
                         }
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "A"
+                    "refId": "A",
+                    "hidden": false
                   }
                 }
               ],
-              "queryOptions": {},
-              "transformations": []
+              "transformations": [],
+              "queryOptions": {}
             }
           },
-          "description": "",
-          "id": 17,
-          "links": [],
-          "title": "RDC",
-          "transparent": true,
           "vizConfig": {
-            "group": "gauge",
             "kind": "VizConfig",
+            "group": "gauge",
+            "version": "13.0.1",
             "spec": {
-              "fieldConfig": {
-                "defaults": {
-                  "color": {
-                    "mode": "thresholds"
-                  },
-                  "max": 3200000000000,
-                  "min": 0,
-                  "thresholds": {
-                    "mode": "percentage",
-                    "steps": [
-                      {
-                        "color": "green",
-                        "value": 0
-                      },
-                      {
-                        "color": "#EAB839",
-                        "value": 50
-                      },
-                      {
-                        "color": "red",
-                        "value": 80
-                      }
-                    ]
-                  },
-                  "unit": "bps"
-                },
-                "overrides": []
-              },
               "options": {
                 "barShape": "flat",
                 "barWidthFactor": 0.5,
@@ -1024,15 +998,47 @@
                 "sizing": "auto",
                 "sparkline": false,
                 "textMode": "auto"
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "bps",
+                  "min": 0,
+                  "max": 3200000000000,
+                  "thresholds": {
+                    "mode": "percentage",
+                    "steps": [
+                      {
+                        "value": 0,
+                        "color": "green"
+                      },
+                      {
+                        "value": 50,
+                        "color": "#EAB839"
+                      },
+                      {
+                        "value": 80,
+                        "color": "red"
+                      }
+                    ]
+                  },
+                  "color": {
+                    "mode": "thresholds"
+                  }
+                },
+                "overrides": []
               }
-            },
-            "version": "13.0.1"
-          }
+            }
+          },
+          "transparent": true
         }
       },
       "panel-18": {
         "kind": "Panel",
         "spec": {
+          "id": 18,
+          "title": "KDC",
+          "description": "",
+          "links": [],
           "data": {
             "kind": "QueryGroup",
             "spec": {
@@ -1040,13 +1046,13 @@
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
                         "format": "table",
@@ -1069,54 +1075,22 @@
                           ],
                           "limit": 50
                         }
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "A"
+                    "refId": "A",
+                    "hidden": false
                   }
                 }
               ],
-              "queryOptions": {},
-              "transformations": []
+              "transformations": [],
+              "queryOptions": {}
             }
           },
-          "description": "",
-          "id": 18,
-          "links": [],
-          "title": "KDC",
-          "transparent": true,
           "vizConfig": {
-            "group": "gauge",
             "kind": "VizConfig",
+            "group": "gauge",
+            "version": "13.0.1",
             "spec": {
-              "fieldConfig": {
-                "defaults": {
-                  "color": {
-                    "mode": "thresholds"
-                  },
-                  "max": 1680000000000,
-                  "min": 0,
-                  "thresholds": {
-                    "mode": "percentage",
-                    "steps": [
-                      {
-                        "color": "green",
-                        "value": 0
-                      },
-                      {
-                        "color": "#EAB839",
-                        "value": 50
-                      },
-                      {
-                        "color": "red",
-                        "value": 80
-                      }
-                    ]
-                  },
-                  "unit": "bps"
-                },
-                "overrides": []
-              },
               "options": {
                 "barShape": "flat",
                 "barWidthFactor": 0.5,
@@ -1142,15 +1116,47 @@
                 "sizing": "auto",
                 "sparkline": false,
                 "textMode": "auto"
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "bps",
+                  "min": 0,
+                  "max": 1680000000000,
+                  "thresholds": {
+                    "mode": "percentage",
+                    "steps": [
+                      {
+                        "value": 0,
+                        "color": "green"
+                      },
+                      {
+                        "value": 50,
+                        "color": "#EAB839"
+                      },
+                      {
+                        "value": 80,
+                        "color": "red"
+                      }
+                    ]
+                  },
+                  "color": {
+                    "mode": "thresholds"
+                  }
+                },
+                "overrides": []
               }
-            },
-            "version": "13.0.1"
-          }
+            }
+          },
+          "transparent": true
         }
       },
       "panel-19": {
         "kind": "Panel",
         "spec": {
+          "id": 19,
+          "title": "BDC",
+          "description": "",
+          "links": [],
           "data": {
             "kind": "QueryGroup",
             "spec": {
@@ -1158,13 +1164,13 @@
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
                         "format": "table",
@@ -1187,54 +1193,22 @@
                           ],
                           "limit": 50
                         }
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "A"
+                    "refId": "A",
+                    "hidden": false
                   }
                 }
               ],
-              "queryOptions": {},
-              "transformations": []
+              "transformations": [],
+              "queryOptions": {}
             }
           },
-          "description": "",
-          "id": 19,
-          "links": [],
-          "title": "BDC",
-          "transparent": true,
           "vizConfig": {
-            "group": "gauge",
             "kind": "VizConfig",
+            "group": "gauge",
+            "version": "13.0.1",
             "spec": {
-              "fieldConfig": {
-                "defaults": {
-                  "color": {
-                    "mode": "thresholds"
-                  },
-                  "max": 1000000000000,
-                  "min": 0,
-                  "thresholds": {
-                    "mode": "percentage",
-                    "steps": [
-                      {
-                        "color": "green",
-                        "value": 0
-                      },
-                      {
-                        "color": "#EAB839",
-                        "value": 50
-                      },
-                      {
-                        "color": "red",
-                        "value": 80
-                      }
-                    ]
-                  },
-                  "unit": "bps"
-                },
-                "overrides": []
-              },
               "options": {
                 "barShape": "flat",
                 "barWidthFactor": 0.5,
@@ -1260,15 +1234,47 @@
                 "sizing": "auto",
                 "sparkline": false,
                 "textMode": "auto"
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "bps",
+                  "min": 0,
+                  "max": 1000000000000,
+                  "thresholds": {
+                    "mode": "percentage",
+                    "steps": [
+                      {
+                        "value": 0,
+                        "color": "green"
+                      },
+                      {
+                        "value": 50,
+                        "color": "#EAB839"
+                      },
+                      {
+                        "value": 80,
+                        "color": "red"
+                      }
+                    ]
+                  },
+                  "color": {
+                    "mode": "thresholds"
+                  }
+                },
+                "overrides": []
               }
-            },
-            "version": "13.0.1"
-          }
+            }
+          },
+          "transparent": true
         }
       },
       "panel-2": {
         "kind": "Panel",
         "spec": {
+          "id": 2,
+          "title": "SHAD-Sessions",
+          "description": "",
+          "links": [],
           "data": {
             "kind": "QueryGroup",
             "spec": {
@@ -1276,13 +1282,13 @@
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
                         "format": "table",
@@ -1305,22 +1311,22 @@
                           ],
                           "limit": 50
                         }
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "A"
+                    "refId": "A",
+                    "hidden": false
                   }
                 },
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
                         "format": "table",
@@ -1343,18 +1349,17 @@
                           ],
                           "limit": 50
                         }
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "B"
+                    "refId": "B",
+                    "hidden": false
                   }
                 }
               ],
-              "queryOptions": {},
               "transformations": [
                 {
-                  "group": "convertFieldType",
                   "kind": "Transformation",
+                  "group": "convertFieldType",
                   "spec": {
                     "options": {
                       "conversions": [
@@ -1375,20 +1380,47 @@
                     }
                   }
                 }
-              ]
+              ],
+              "queryOptions": {}
             }
           },
-          "description": "",
-          "id": 2,
-          "links": [],
-          "title": "SHAD-Sessions",
-          "transparent": true,
           "vizConfig": {
-            "group": "timeseries",
             "kind": "VizConfig",
+            "group": "timeseries",
+            "version": "13.0.1",
             "spec": {
+              "options": {
+                "annotations": {
+                  "clustering": -1,
+                  "multiLane": false
+                },
+                "legend": {
+                  "calcs": [],
+                  "displayMode": "list",
+                  "placement": "bottom",
+                  "showLegend": true
+                },
+                "timezone": [
+                  "browser"
+                ],
+                "tooltip": {
+                  "hideZeros": false,
+                  "mode": "multi",
+                  "sort": "none"
+                }
+              },
               "fieldConfig": {
                 "defaults": {
+                  "unit": "short",
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "value": 0,
+                        "color": "#65dd55"
+                      }
+                    ]
+                  },
                   "color": {
                     "mode": "thresholds"
                   },
@@ -1428,17 +1460,7 @@
                     "thresholdsStyle": {
                       "mode": "off"
                     }
-                  },
-                  "thresholds": {
-                    "mode": "absolute",
-                    "steps": [
-                      {
-                        "color": "#65dd55",
-                        "value": 0
-                      }
-                    ]
-                  },
-                  "unit": "short"
+                  }
                 },
                 "overrides": [
                   {
@@ -1471,35 +1493,19 @@
                     ]
                   }
                 ]
-              },
-              "options": {
-                "annotations": {
-                  "clustering": -1,
-                  "multiLane": false
-                },
-                "legend": {
-                  "calcs": [],
-                  "displayMode": "list",
-                  "placement": "bottom",
-                  "showLegend": true
-                },
-                "timezone": [
-                  "browser"
-                ],
-                "tooltip": {
-                  "hideZeros": false,
-                  "mode": "multi",
-                  "sort": "none"
-                }
               }
-            },
-            "version": "13.0.1"
-          }
+            }
+          },
+          "transparent": true
         }
       },
       "panel-20": {
         "kind": "Panel",
         "spec": {
+          "id": 20,
+          "title": "MSH",
+          "description": "",
+          "links": [],
           "data": {
             "kind": "QueryGroup",
             "spec": {
@@ -1507,13 +1513,13 @@
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
                         "format": "table",
@@ -1536,54 +1542,22 @@
                           ],
                           "limit": 50
                         }
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "A"
+                    "refId": "A",
+                    "hidden": false
                   }
                 }
               ],
-              "queryOptions": {},
-              "transformations": []
+              "transformations": [],
+              "queryOptions": {}
             }
           },
-          "description": "",
-          "id": 20,
-          "links": [],
-          "title": "MSH",
-          "transparent": true,
           "vizConfig": {
-            "group": "gauge",
             "kind": "VizConfig",
+            "group": "gauge",
+            "version": "13.0.1",
             "spec": {
-              "fieldConfig": {
-                "defaults": {
-                  "color": {
-                    "mode": "thresholds"
-                  },
-                  "max": 400000000000,
-                  "min": 0,
-                  "thresholds": {
-                    "mode": "percentage",
-                    "steps": [
-                      {
-                        "color": "green",
-                        "value": 0
-                      },
-                      {
-                        "color": "#EAB839",
-                        "value": 50
-                      },
-                      {
-                        "color": "red",
-                        "value": 80
-                      }
-                    ]
-                  },
-                  "unit": "bps"
-                },
-                "overrides": []
-              },
               "options": {
                 "barShape": "flat",
                 "barWidthFactor": 0.5,
@@ -1609,15 +1583,47 @@
                 "sizing": "auto",
                 "sparkline": false,
                 "textMode": "auto"
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "bps",
+                  "min": 0,
+                  "max": 400000000000,
+                  "thresholds": {
+                    "mode": "percentage",
+                    "steps": [
+                      {
+                        "value": 0,
+                        "color": "green"
+                      },
+                      {
+                        "value": 50,
+                        "color": "#EAB839"
+                      },
+                      {
+                        "value": 80,
+                        "color": "red"
+                      }
+                    ]
+                  },
+                  "color": {
+                    "mode": "thresholds"
+                  }
+                },
+                "overrides": []
               }
-            },
-            "version": "13.0.1"
-          }
+            }
+          },
+          "transparent": true
         }
       },
       "panel-21": {
         "kind": "Panel",
         "spec": {
+          "id": 21,
+          "title": "SHZ",
+          "description": "",
+          "links": [],
           "data": {
             "kind": "QueryGroup",
             "spec": {
@@ -1625,13 +1631,13 @@
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
                         "format": "table",
@@ -1654,54 +1660,22 @@
                           ],
                           "limit": 50
                         }
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "A"
+                    "refId": "A",
+                    "hidden": false
                   }
                 }
               ],
-              "queryOptions": {},
-              "transformations": []
+              "transformations": [],
+              "queryOptions": {}
             }
           },
-          "description": "",
-          "id": 21,
-          "links": [],
-          "title": "SHZ",
-          "transparent": true,
           "vizConfig": {
-            "group": "gauge",
             "kind": "VizConfig",
+            "group": "gauge",
+            "version": "13.0.1",
             "spec": {
-              "fieldConfig": {
-                "defaults": {
-                  "color": {
-                    "mode": "thresholds"
-                  },
-                  "max": 200200000000,
-                  "min": 0,
-                  "thresholds": {
-                    "mode": "percentage",
-                    "steps": [
-                      {
-                        "color": "green",
-                        "value": 0
-                      },
-                      {
-                        "color": "#EAB839",
-                        "value": 50
-                      },
-                      {
-                        "color": "red",
-                        "value": 80
-                      }
-                    ]
-                  },
-                  "unit": "bps"
-                },
-                "overrides": []
-              },
               "options": {
                 "barShape": "flat",
                 "barWidthFactor": 0.5,
@@ -1727,15 +1701,47 @@
                 "sizing": "auto",
                 "sparkline": false,
                 "textMode": "auto"
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "bps",
+                  "min": 0,
+                  "max": 200200000000,
+                  "thresholds": {
+                    "mode": "percentage",
+                    "steps": [
+                      {
+                        "value": 0,
+                        "color": "green"
+                      },
+                      {
+                        "value": 50,
+                        "color": "#EAB839"
+                      },
+                      {
+                        "value": 80,
+                        "color": "red"
+                      }
+                    ]
+                  },
+                  "color": {
+                    "mode": "thresholds"
+                  }
+                },
+                "overrides": []
               }
-            },
-            "version": "13.0.1"
-          }
+            }
+          },
+          "transparent": true
         }
       },
       "panel-22": {
         "kind": "Panel",
         "spec": {
+          "id": 22,
+          "title": "ESF",
+          "description": "",
+          "links": [],
           "data": {
             "kind": "QueryGroup",
             "spec": {
@@ -1743,13 +1749,13 @@
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
                         "format": "table",
@@ -1772,54 +1778,22 @@
                           ],
                           "limit": 50
                         }
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "A"
+                    "refId": "A",
+                    "hidden": false
                   }
                 }
               ],
-              "queryOptions": {},
-              "transformations": []
+              "transformations": [],
+              "queryOptions": {}
             }
           },
-          "description": "",
-          "id": 22,
-          "links": [],
-          "title": "ESF",
-          "transparent": true,
           "vizConfig": {
-            "group": "gauge",
             "kind": "VizConfig",
+            "group": "gauge",
+            "version": "13.0.1",
             "spec": {
-              "fieldConfig": {
-                "defaults": {
-                  "color": {
-                    "mode": "thresholds"
-                  },
-                  "max": 400000000000,
-                  "min": 0,
-                  "thresholds": {
-                    "mode": "percentage",
-                    "steps": [
-                      {
-                        "color": "green",
-                        "value": 0
-                      },
-                      {
-                        "color": "#EAB839",
-                        "value": 50
-                      },
-                      {
-                        "color": "red",
-                        "value": 80
-                      }
-                    ]
-                  },
-                  "unit": "bps"
-                },
-                "overrides": []
-              },
               "options": {
                 "barShape": "flat",
                 "barWidthFactor": 0.5,
@@ -1845,15 +1819,47 @@
                 "sizing": "auto",
                 "sparkline": false,
                 "textMode": "auto"
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "bps",
+                  "min": 0,
+                  "max": 400000000000,
+                  "thresholds": {
+                    "mode": "percentage",
+                    "steps": [
+                      {
+                        "value": 0,
+                        "color": "green"
+                      },
+                      {
+                        "value": 50,
+                        "color": "#EAB839"
+                      },
+                      {
+                        "value": 80,
+                        "color": "red"
+                      }
+                    ]
+                  },
+                  "color": {
+                    "mode": "thresholds"
+                  }
+                },
+                "overrides": []
               }
-            },
-            "version": "13.0.1"
-          }
+            }
+          },
+          "transparent": true
         }
       },
       "panel-23": {
         "kind": "Panel",
         "spec": {
+          "id": 23,
+          "title": "TBR",
+          "description": "",
+          "links": [],
           "data": {
             "kind": "QueryGroup",
             "spec": {
@@ -1861,13 +1867,13 @@
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
                         "format": "table",
@@ -1890,54 +1896,22 @@
                           ],
                           "limit": 50
                         }
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "A"
+                    "refId": "A",
+                    "hidden": false
                   }
                 }
               ],
-              "queryOptions": {},
-              "transformations": []
+              "transformations": [],
+              "queryOptions": {}
             }
           },
-          "description": "",
-          "id": 23,
-          "links": [],
-          "title": "TBR",
-          "transparent": true,
           "vizConfig": {
-            "group": "gauge",
             "kind": "VizConfig",
+            "group": "gauge",
+            "version": "13.0.1",
             "spec": {
-              "fieldConfig": {
-                "defaults": {
-                  "color": {
-                    "mode": "thresholds"
-                  },
-                  "max": 400000000000,
-                  "min": 0,
-                  "thresholds": {
-                    "mode": "percentage",
-                    "steps": [
-                      {
-                        "color": "green",
-                        "value": 0
-                      },
-                      {
-                        "color": "#EAB839",
-                        "value": 50
-                      },
-                      {
-                        "color": "red",
-                        "value": 80
-                      }
-                    ]
-                  },
-                  "unit": "bps"
-                },
-                "overrides": []
-              },
               "options": {
                 "barShape": "flat",
                 "barWidthFactor": 0.5,
@@ -1963,15 +1937,47 @@
                 "sizing": "auto",
                 "sparkline": false,
                 "textMode": "auto"
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "bps",
+                  "min": 0,
+                  "max": 400000000000,
+                  "thresholds": {
+                    "mode": "percentage",
+                    "steps": [
+                      {
+                        "value": 0,
+                        "color": "green"
+                      },
+                      {
+                        "value": 50,
+                        "color": "#EAB839"
+                      },
+                      {
+                        "value": 80,
+                        "color": "red"
+                      }
+                    ]
+                  },
+                  "color": {
+                    "mode": "thresholds"
+                  }
+                },
+                "overrides": []
               }
-            },
-            "version": "13.0.1"
-          }
+            }
+          },
+          "transparent": true
         }
       },
       "panel-26": {
         "kind": "Panel",
         "spec": {
+          "id": 26,
+          "title": "MAX",
+          "description": "",
+          "links": [],
           "data": {
             "kind": "QueryGroup",
             "spec": {
@@ -1979,13 +1985,13 @@
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "dataset": "zabbix",
                         "editorMode": "code",
@@ -2046,18 +2052,17 @@
                           "whereString": "itemid = '771910'"
                         },
                         "table": "history_uint"
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "A"
+                    "refId": "A",
+                    "hidden": false
                   }
                 }
               ],
-              "queryOptions": {},
               "transformations": [
                 {
-                  "group": "convertFieldType",
                   "kind": "Transformation",
+                  "group": "convertFieldType",
                   "spec": {
                     "options": {
                       "conversions": [
@@ -2070,36 +2075,15 @@
                     }
                   }
                 }
-              ]
+              ],
+              "queryOptions": {}
             }
           },
-          "description": "",
-          "id": 26,
-          "links": [],
-          "title": "MAX",
           "vizConfig": {
-            "group": "stat",
             "kind": "VizConfig",
+            "group": "stat",
+            "version": "13.0.1",
             "spec": {
-              "fieldConfig": {
-                "defaults": {
-                  "color": {
-                    "fixedColor": "semi-dark-orange",
-                    "mode": "fixed"
-                  },
-                  "thresholds": {
-                    "mode": "absolute",
-                    "steps": [
-                      {
-                        "color": "green",
-                        "value": 0
-                      }
-                    ]
-                  },
-                  "unit": "bps"
-                },
-                "overrides": []
-              },
               "options": {
                 "colorMode": "background",
                 "graphMode": "none",
@@ -2117,15 +2101,37 @@
                 },
                 "textMode": "value",
                 "wideLayout": true
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "bps",
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "value": 0,
+                        "color": "green"
+                      }
+                    ]
+                  },
+                  "color": {
+                    "mode": "fixed",
+                    "fixedColor": "semi-dark-orange"
+                  }
+                },
+                "overrides": []
               }
-            },
-            "version": "13.0.1"
+            }
           }
         }
       },
       "panel-27": {
         "kind": "Panel",
         "spec": {
+          "id": 27,
+          "title": "MAX",
+          "description": "",
+          "links": [],
           "data": {
             "kind": "QueryGroup",
             "spec": {
@@ -2133,13 +2139,13 @@
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "dataset": "zabbix",
                         "editorMode": "code",
@@ -2200,18 +2206,17 @@
                           "whereString": "itemid = '771910'"
                         },
                         "table": "history_uint"
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "A"
+                    "refId": "A",
+                    "hidden": false
                   }
                 }
               ],
-              "queryOptions": {},
               "transformations": [
                 {
-                  "group": "convertFieldType",
                   "kind": "Transformation",
+                  "group": "convertFieldType",
                   "spec": {
                     "options": {
                       "conversions": [
@@ -2224,36 +2229,15 @@
                     }
                   }
                 }
-              ]
+              ],
+              "queryOptions": {}
             }
           },
-          "description": "",
-          "id": 27,
-          "links": [],
-          "title": "MAX",
           "vizConfig": {
-            "group": "stat",
             "kind": "VizConfig",
+            "group": "stat",
+            "version": "13.0.1",
             "spec": {
-              "fieldConfig": {
-                "defaults": {
-                  "color": {
-                    "fixedColor": "semi-dark-orange",
-                    "mode": "fixed"
-                  },
-                  "thresholds": {
-                    "mode": "absolute",
-                    "steps": [
-                      {
-                        "color": "#1f6916",
-                        "value": 0
-                      }
-                    ]
-                  },
-                  "unit": "bps"
-                },
-                "overrides": []
-              },
               "options": {
                 "colorMode": "background",
                 "graphMode": "none",
@@ -2271,15 +2255,37 @@
                 },
                 "textMode": "value",
                 "wideLayout": true
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "bps",
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "value": 0,
+                        "color": "#1f6916"
+                      }
+                    ]
+                  },
+                  "color": {
+                    "mode": "fixed",
+                    "fixedColor": "semi-dark-orange"
+                  }
+                },
+                "overrides": []
               }
-            },
-            "version": "13.0.1"
+            }
           }
         }
       },
       "panel-28": {
         "kind": "Panel",
         "spec": {
+          "id": 28,
+          "title": "MAX",
+          "description": "",
+          "links": [],
           "data": {
             "kind": "QueryGroup",
             "spec": {
@@ -2287,13 +2293,13 @@
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "dataset": "zabbix",
                         "editorMode": "code",
@@ -2354,18 +2360,17 @@
                           "whereString": "itemid = '771910'"
                         },
                         "table": "history_uint"
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "A"
+                    "refId": "A",
+                    "hidden": false
                   }
                 }
               ],
-              "queryOptions": {},
               "transformations": [
                 {
-                  "group": "convertFieldType",
                   "kind": "Transformation",
+                  "group": "convertFieldType",
                   "spec": {
                     "options": {
                       "conversions": [
@@ -2378,36 +2383,15 @@
                     }
                   }
                 }
-              ]
+              ],
+              "queryOptions": {}
             }
           },
-          "description": "",
-          "id": 28,
-          "links": [],
-          "title": "MAX",
           "vizConfig": {
-            "group": "stat",
             "kind": "VizConfig",
+            "group": "stat",
+            "version": "13.0.1",
             "spec": {
-              "fieldConfig": {
-                "defaults": {
-                  "color": {
-                    "fixedColor": "semi-dark-orange",
-                    "mode": "fixed"
-                  },
-                  "thresholds": {
-                    "mode": "absolute",
-                    "steps": [
-                      {
-                        "color": "#1f6916",
-                        "value": 0
-                      }
-                    ]
-                  },
-                  "unit": "bps"
-                },
-                "overrides": []
-              },
               "options": {
                 "colorMode": "background",
                 "graphMode": "none",
@@ -2425,15 +2409,37 @@
                 },
                 "textMode": "value",
                 "wideLayout": true
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "bps",
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "value": 0,
+                        "color": "#1f6916"
+                      }
+                    ]
+                  },
+                  "color": {
+                    "mode": "fixed",
+                    "fixedColor": "semi-dark-orange"
+                  }
+                },
+                "overrides": []
               }
-            },
-            "version": "13.0.1"
+            }
           }
         }
       },
       "panel-29": {
         "kind": "Panel",
         "spec": {
+          "id": 29,
+          "title": "MAX",
+          "description": "",
+          "links": [],
           "data": {
             "kind": "QueryGroup",
             "spec": {
@@ -2441,13 +2447,13 @@
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "dataset": "zabbix",
                         "editorMode": "code",
@@ -2508,18 +2514,17 @@
                           "whereString": "itemid = '771910'"
                         },
                         "table": "history_uint"
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "A"
+                    "refId": "A",
+                    "hidden": false
                   }
                 }
               ],
-              "queryOptions": {},
               "transformations": [
                 {
-                  "group": "convertFieldType",
                   "kind": "Transformation",
+                  "group": "convertFieldType",
                   "spec": {
                     "options": {
                       "conversions": [
@@ -2532,36 +2537,15 @@
                     }
                   }
                 }
-              ]
+              ],
+              "queryOptions": {}
             }
           },
-          "description": "",
-          "id": 29,
-          "links": [],
-          "title": "MAX",
           "vizConfig": {
-            "group": "stat",
             "kind": "VizConfig",
+            "group": "stat",
+            "version": "13.0.1",
             "spec": {
-              "fieldConfig": {
-                "defaults": {
-                  "color": {
-                    "fixedColor": "semi-dark-orange",
-                    "mode": "fixed"
-                  },
-                  "thresholds": {
-                    "mode": "absolute",
-                    "steps": [
-                      {
-                        "color": "#1f6916",
-                        "value": 0
-                      }
-                    ]
-                  },
-                  "unit": "bps"
-                },
-                "overrides": []
-              },
               "options": {
                 "colorMode": "background",
                 "graphMode": "none",
@@ -2579,15 +2563,37 @@
                 },
                 "textMode": "value",
                 "wideLayout": true
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "bps",
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "value": 0,
+                        "color": "#1f6916"
+                      }
+                    ]
+                  },
+                  "color": {
+                    "mode": "fixed",
+                    "fixedColor": "semi-dark-orange"
+                  }
+                },
+                "overrides": []
               }
-            },
-            "version": "13.0.1"
+            }
           }
         }
       },
       "panel-30": {
         "kind": "Panel",
         "spec": {
+          "id": 30,
+          "title": "MAX",
+          "description": "",
+          "links": [],
           "data": {
             "kind": "QueryGroup",
             "spec": {
@@ -2595,13 +2601,13 @@
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "dataset": "zabbix",
                         "editorMode": "code",
@@ -2662,18 +2668,17 @@
                           "whereString": "itemid = '771910'"
                         },
                         "table": "history_uint"
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "A"
+                    "refId": "A",
+                    "hidden": false
                   }
                 }
               ],
-              "queryOptions": {},
               "transformations": [
                 {
-                  "group": "convertFieldType",
                   "kind": "Transformation",
+                  "group": "convertFieldType",
                   "spec": {
                     "options": {
                       "conversions": [
@@ -2686,36 +2691,15 @@
                     }
                   }
                 }
-              ]
+              ],
+              "queryOptions": {}
             }
           },
-          "description": "",
-          "id": 30,
-          "links": [],
-          "title": "MAX",
           "vizConfig": {
-            "group": "stat",
             "kind": "VizConfig",
+            "group": "stat",
+            "version": "13.0.1",
             "spec": {
-              "fieldConfig": {
-                "defaults": {
-                  "color": {
-                    "fixedColor": "semi-dark-orange",
-                    "mode": "fixed"
-                  },
-                  "thresholds": {
-                    "mode": "absolute",
-                    "steps": [
-                      {
-                        "color": "#1f6916",
-                        "value": 0
-                      }
-                    ]
-                  },
-                  "unit": "bps"
-                },
-                "overrides": []
-              },
               "options": {
                 "colorMode": "background",
                 "graphMode": "none",
@@ -2733,15 +2717,37 @@
                 },
                 "textMode": "value",
                 "wideLayout": true
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "bps",
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "value": 0,
+                        "color": "#1f6916"
+                      }
+                    ]
+                  },
+                  "color": {
+                    "mode": "fixed",
+                    "fixedColor": "semi-dark-orange"
+                  }
+                },
+                "overrides": []
               }
-            },
-            "version": "13.0.1"
+            }
           }
         }
       },
       "panel-31": {
         "kind": "Panel",
         "spec": {
+          "id": 31,
+          "title": "MAX",
+          "description": "",
+          "links": [],
           "data": {
             "kind": "QueryGroup",
             "spec": {
@@ -2749,13 +2755,13 @@
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "dataset": "zabbix",
                         "editorMode": "code",
@@ -2816,18 +2822,17 @@
                           "whereString": "itemid = '771910'"
                         },
                         "table": "history_uint"
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "A"
+                    "refId": "A",
+                    "hidden": false
                   }
                 }
               ],
-              "queryOptions": {},
               "transformations": [
                 {
-                  "group": "convertFieldType",
                   "kind": "Transformation",
+                  "group": "convertFieldType",
                   "spec": {
                     "options": {
                       "conversions": [
@@ -2840,36 +2845,15 @@
                     }
                   }
                 }
-              ]
+              ],
+              "queryOptions": {}
             }
           },
-          "description": "",
-          "id": 31,
-          "links": [],
-          "title": "MAX",
           "vizConfig": {
-            "group": "stat",
             "kind": "VizConfig",
+            "group": "stat",
+            "version": "13.0.1",
             "spec": {
-              "fieldConfig": {
-                "defaults": {
-                  "color": {
-                    "fixedColor": "semi-dark-orange",
-                    "mode": "fixed"
-                  },
-                  "thresholds": {
-                    "mode": "absolute",
-                    "steps": [
-                      {
-                        "color": "#1f6916",
-                        "value": 0
-                      }
-                    ]
-                  },
-                  "unit": "bps"
-                },
-                "overrides": []
-              },
               "options": {
                 "colorMode": "background",
                 "graphMode": "none",
@@ -2887,15 +2871,37 @@
                 },
                 "textMode": "value",
                 "wideLayout": true
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "bps",
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "value": 0,
+                        "color": "#1f6916"
+                      }
+                    ]
+                  },
+                  "color": {
+                    "mode": "fixed",
+                    "fixedColor": "semi-dark-orange"
+                  }
+                },
+                "overrides": []
               }
-            },
-            "version": "13.0.1"
+            }
           }
         }
       },
       "panel-32": {
         "kind": "Panel",
         "spec": {
+          "id": 32,
+          "title": "MAX",
+          "description": "",
+          "links": [],
           "data": {
             "kind": "QueryGroup",
             "spec": {
@@ -2903,13 +2909,13 @@
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "dataset": "zabbix",
                         "editorMode": "code",
@@ -2970,18 +2976,17 @@
                           "whereString": "itemid = '771910'"
                         },
                         "table": "history_uint"
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "A"
+                    "refId": "A",
+                    "hidden": false
                   }
                 }
               ],
-              "queryOptions": {},
               "transformations": [
                 {
-                  "group": "convertFieldType",
                   "kind": "Transformation",
+                  "group": "convertFieldType",
                   "spec": {
                     "options": {
                       "conversions": [
@@ -2994,36 +2999,15 @@
                     }
                   }
                 }
-              ]
+              ],
+              "queryOptions": {}
             }
           },
-          "description": "",
-          "id": 32,
-          "links": [],
-          "title": "MAX",
           "vizConfig": {
-            "group": "stat",
             "kind": "VizConfig",
+            "group": "stat",
+            "version": "13.0.1",
             "spec": {
-              "fieldConfig": {
-                "defaults": {
-                  "color": {
-                    "fixedColor": "semi-dark-orange",
-                    "mode": "fixed"
-                  },
-                  "thresholds": {
-                    "mode": "absolute",
-                    "steps": [
-                      {
-                        "color": "#1f6916",
-                        "value": 0
-                      }
-                    ]
-                  },
-                  "unit": "bps"
-                },
-                "overrides": []
-              },
               "options": {
                 "colorMode": "background",
                 "graphMode": "none",
@@ -3041,15 +3025,37 @@
                 },
                 "textMode": "value",
                 "wideLayout": true
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "bps",
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "value": 0,
+                        "color": "#1f6916"
+                      }
+                    ]
+                  },
+                  "color": {
+                    "mode": "fixed",
+                    "fixedColor": "semi-dark-orange"
+                  }
+                },
+                "overrides": []
               }
-            },
-            "version": "13.0.1"
+            }
           }
         }
       },
       "panel-33": {
         "kind": "Panel",
         "spec": {
+          "id": 33,
+          "title": "FG County MAX",
+          "description": "",
+          "links": [],
           "data": {
             "kind": "QueryGroup",
             "spec": {
@@ -3057,13 +3063,13 @@
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "dataset": "zabbix",
                         "editorMode": "code",
@@ -3124,18 +3130,17 @@
                           "whereString": "itemid = '771910'"
                         },
                         "table": "history_uint"
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "A"
+                    "refId": "A",
+                    "hidden": false
                   }
                 }
               ],
-              "queryOptions": {},
               "transformations": [
                 {
-                  "group": "convertFieldType",
                   "kind": "Transformation",
+                  "group": "convertFieldType",
                   "spec": {
                     "options": {
                       "conversions": [
@@ -3148,36 +3153,15 @@
                     }
                   }
                 }
-              ]
+              ],
+              "queryOptions": {}
             }
           },
-          "description": "",
-          "id": 33,
-          "links": [],
-          "title": "FG County MAX",
           "vizConfig": {
-            "group": "stat",
             "kind": "VizConfig",
+            "group": "stat",
+            "version": "13.0.1",
             "spec": {
-              "fieldConfig": {
-                "defaults": {
-                  "color": {
-                    "fixedColor": "red",
-                    "mode": "fixed"
-                  },
-                  "thresholds": {
-                    "mode": "absolute",
-                    "steps": [
-                      {
-                        "color": "#1f6916",
-                        "value": 0
-                      }
-                    ]
-                  },
-                  "unit": "short"
-                },
-                "overrides": []
-              },
               "options": {
                 "colorMode": "background",
                 "graphMode": "none",
@@ -3195,15 +3179,37 @@
                 },
                 "textMode": "value",
                 "wideLayout": true
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "short",
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "value": 0,
+                        "color": "#1f6916"
+                      }
+                    ]
+                  },
+                  "color": {
+                    "mode": "fixed",
+                    "fixedColor": "red"
+                  }
+                },
+                "overrides": []
               }
-            },
-            "version": "13.0.1"
+            }
           }
         }
       },
       "panel-34": {
         "kind": "Panel",
         "spec": {
+          "id": 34,
+          "title": "TBR",
+          "description": "",
+          "links": [],
           "data": {
             "kind": "QueryGroup",
             "spec": {
@@ -3211,13 +3217,13 @@
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
                         "format": "table",
@@ -3240,18 +3246,17 @@
                           ],
                           "limit": 50
                         }
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "A"
+                    "refId": "A",
+                    "hidden": false
                   }
                 }
               ],
-              "queryOptions": {},
               "transformations": [
                 {
-                  "group": "convertFieldType",
                   "kind": "Transformation",
+                  "group": "convertFieldType",
                   "spec": {
                     "options": {
                       "conversions": [
@@ -3264,23 +3269,47 @@
                     }
                   }
                 }
-              ]
+              ],
+              "queryOptions": {}
             }
           },
-          "description": "",
-          "id": 34,
-          "links": [],
-          "title": "TBR",
-          "transparent": true,
           "vizConfig": {
-            "group": "timeseries",
             "kind": "VizConfig",
+            "group": "timeseries",
+            "version": "13.0.1",
             "spec": {
+              "options": {
+                "annotations": {
+                  "clustering": -1,
+                  "multiLane": false
+                },
+                "legend": {
+                  "calcs": [],
+                  "displayMode": "list",
+                  "placement": "bottom",
+                  "showLegend": false
+                },
+                "tooltip": {
+                  "hideZeros": false,
+                  "mode": "multi",
+                  "sort": "none"
+                }
+              },
               "fieldConfig": {
                 "defaults": {
+                  "unit": "bps",
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "value": 0,
+                        "color": "green"
+                      }
+                    ]
+                  },
                   "color": {
-                    "fixedColor": "light-orange",
-                    "mode": "fixed"
+                    "mode": "fixed",
+                    "fixedColor": "light-orange"
                   },
                   "custom": {
                     "axisBorderShow": false,
@@ -3315,45 +3344,22 @@
                     "thresholdsStyle": {
                       "mode": "off"
                     }
-                  },
-                  "thresholds": {
-                    "mode": "absolute",
-                    "steps": [
-                      {
-                        "color": "green",
-                        "value": 0
-                      }
-                    ]
-                  },
-                  "unit": "bps"
+                  }
                 },
                 "overrides": []
-              },
-              "options": {
-                "annotations": {
-                  "clustering": -1,
-                  "multiLane": false
-                },
-                "legend": {
-                  "calcs": [],
-                  "displayMode": "list",
-                  "placement": "bottom",
-                  "showLegend": false
-                },
-                "tooltip": {
-                  "hideZeros": false,
-                  "mode": "multi",
-                  "sort": "none"
-                }
               }
-            },
-            "version": "13.0.1"
-          }
+            }
+          },
+          "transparent": true
         }
       },
       "panel-4": {
         "kind": "Panel",
         "spec": {
+          "id": 4,
+          "title": "SHAD-Traffic",
+          "description": "",
+          "links": [],
           "data": {
             "kind": "QueryGroup",
             "spec": {
@@ -3361,13 +3367,13 @@
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
                         "format": "table",
@@ -3390,22 +3396,22 @@
                           ],
                           "limit": 50
                         }
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "A"
+                    "refId": "A",
+                    "hidden": false
                   }
                 },
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
                         "format": "table",
@@ -3428,22 +3434,22 @@
                           ],
                           "limit": 50
                         }
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "B"
+                    "refId": "B",
+                    "hidden": false
                   }
                 },
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
                         "format": "table",
@@ -3466,22 +3472,22 @@
                           ],
                           "limit": 50
                         }
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "C"
+                    "refId": "C",
+                    "hidden": false
                   }
                 },
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
                         "format": "table",
@@ -3504,18 +3510,17 @@
                           ],
                           "limit": 50
                         }
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "D"
+                    "refId": "D",
+                    "hidden": false
                   }
                 }
               ],
-              "queryOptions": {},
               "transformations": [
                 {
-                  "group": "convertFieldType",
                   "kind": "Transformation",
+                  "group": "convertFieldType",
                   "spec": {
                     "options": {
                       "conversions": [
@@ -3536,20 +3541,47 @@
                     }
                   }
                 }
-              ]
+              ],
+              "queryOptions": {}
             }
           },
-          "description": "",
-          "id": 4,
-          "links": [],
-          "title": "SHAD-Traffic",
-          "transparent": true,
           "vizConfig": {
-            "group": "timeseries",
             "kind": "VizConfig",
+            "group": "timeseries",
+            "version": "13.0.1",
             "spec": {
+              "options": {
+                "annotations": {
+                  "clustering": -1,
+                  "multiLane": false
+                },
+                "legend": {
+                  "calcs": [],
+                  "displayMode": "list",
+                  "placement": "bottom",
+                  "showLegend": true
+                },
+                "timezone": [
+                  "browser"
+                ],
+                "tooltip": {
+                  "hideZeros": false,
+                  "mode": "multi",
+                  "sort": "none"
+                }
+              },
               "fieldConfig": {
                 "defaults": {
+                  "unit": "bps",
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "value": 0,
+                        "color": "green"
+                      }
+                    ]
+                  },
                   "color": {
                     "mode": "palette-classic"
                   },
@@ -3589,17 +3621,7 @@
                     "thresholdsStyle": {
                       "mode": "off"
                     }
-                  },
-                  "thresholds": {
-                    "mode": "absolute",
-                    "steps": [
-                      {
-                        "color": "green",
-                        "value": 0
-                      }
-                    ]
-                  },
-                  "unit": "bps"
+                  }
                 },
                 "overrides": [
                   {
@@ -3632,35 +3654,19 @@
                     ]
                   }
                 ]
-              },
-              "options": {
-                "annotations": {
-                  "clustering": -1,
-                  "multiLane": false
-                },
-                "legend": {
-                  "calcs": [],
-                  "displayMode": "list",
-                  "placement": "bottom",
-                  "showLegend": true
-                },
-                "timezone": [
-                  "browser"
-                ],
-                "tooltip": {
-                  "hideZeros": false,
-                  "mode": "multi",
-                  "sort": "none"
-                }
               }
-            },
-            "version": "13.0.1"
-          }
+            }
+          },
+          "transparent": true
         }
       },
       "panel-5": {
         "kind": "Panel",
         "spec": {
+          "id": 5,
+          "title": "SHAD-Traffic_Current",
+          "description": "",
+          "links": [],
           "data": {
             "kind": "QueryGroup",
             "spec": {
@@ -3668,13 +3674,13 @@
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "dataset": "zabbix",
                         "editorMode": "code",
@@ -3735,22 +3741,22 @@
                           "whereString": "itemid = '771910'"
                         },
                         "table": "history_uint"
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "A"
+                    "refId": "A",
+                    "hidden": false
                   }
                 },
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "dataset": "zabbix",
                         "editorMode": "code",
@@ -3811,22 +3817,22 @@
                           "whereString": "itemid = '771911'"
                         },
                         "table": "history_uint"
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "B"
+                    "refId": "B",
+                    "hidden": false
                   }
                 },
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "dataset": "zabbix",
                         "editorMode": "code",
@@ -3887,18 +3893,17 @@
                           "whereString": "itemid = '771912'"
                         },
                         "table": "history_uint"
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "C"
+                    "refId": "C",
+                    "hidden": false
                   }
                 }
               ],
-              "queryOptions": {},
               "transformations": [
                 {
-                  "group": "convertFieldType",
                   "kind": "Transformation",
+                  "group": "convertFieldType",
                   "spec": {
                     "options": {
                       "conversions": [
@@ -3911,36 +3916,15 @@
                     }
                   }
                 }
-              ]
+              ],
+              "queryOptions": {}
             }
           },
-          "description": "",
-          "id": 5,
-          "links": [],
-          "title": "SHAD-Traffic_Current",
           "vizConfig": {
-            "group": "stat",
             "kind": "VizConfig",
+            "group": "stat",
+            "version": "13.0.1",
             "spec": {
-              "fieldConfig": {
-                "defaults": {
-                  "color": {
-                    "fixedColor": "green",
-                    "mode": "palette-classic"
-                  },
-                  "thresholds": {
-                    "mode": "absolute",
-                    "steps": [
-                      {
-                        "color": "green",
-                        "value": 0
-                      }
-                    ]
-                  },
-                  "unit": "bps"
-                },
-                "overrides": []
-              },
               "options": {
                 "colorMode": "value",
                 "graphMode": "none",
@@ -3957,15 +3941,37 @@
                 "showPercentChange": false,
                 "textMode": "auto",
                 "wideLayout": true
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "bps",
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "value": 0,
+                        "color": "green"
+                      }
+                    ]
+                  },
+                  "color": {
+                    "mode": "palette-classic",
+                    "fixedColor": "green"
+                  }
+                },
+                "overrides": []
               }
-            },
-            "version": "13.0.1"
+            }
           }
         }
       },
       "panel-6": {
         "kind": "Panel",
         "spec": {
+          "id": 6,
+          "title": "SHAD-Sessions_Current",
+          "description": "",
+          "links": [],
           "data": {
             "kind": "QueryGroup",
             "spec": {
@@ -3973,13 +3979,13 @@
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "dataset": "zabbix",
                         "editorMode": "builder",
@@ -4040,18 +4046,17 @@
                           "whereString": "itemid = '771818'"
                         },
                         "table": "history_uint"
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "A"
+                    "refId": "A",
+                    "hidden": false
                   }
                 }
               ],
-              "queryOptions": {},
               "transformations": [
                 {
-                  "group": "convertFieldType",
                   "kind": "Transformation",
+                  "group": "convertFieldType",
                   "spec": {
                     "options": {
                       "conversions": [
@@ -4064,35 +4069,15 @@
                     }
                   }
                 }
-              ]
+              ],
+              "queryOptions": {}
             }
           },
-          "description": "",
-          "id": 6,
-          "links": [],
-          "title": "SHAD-Sessions_Current",
           "vizConfig": {
-            "group": "stat",
             "kind": "VizConfig",
+            "group": "stat",
+            "version": "13.0.1",
             "spec": {
-              "fieldConfig": {
-                "defaults": {
-                  "color": {
-                    "mode": "thresholds"
-                  },
-                  "thresholds": {
-                    "mode": "absolute",
-                    "steps": [
-                      {
-                        "color": "green",
-                        "value": 0
-                      }
-                    ]
-                  },
-                  "unit": "short"
-                },
-                "overrides": []
-              },
               "options": {
                 "colorMode": "value",
                 "graphMode": "area",
@@ -4107,15 +4092,36 @@
                 "showPercentChange": false,
                 "textMode": "auto",
                 "wideLayout": true
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "short",
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "value": 0,
+                        "color": "green"
+                      }
+                    ]
+                  },
+                  "color": {
+                    "mode": "thresholds"
+                  }
+                },
+                "overrides": []
               }
-            },
-            "version": "13.0.1"
+            }
           }
         }
       },
       "panel-7": {
         "kind": "Panel",
         "spec": {
+          "id": 7,
+          "title": "SHAD-Traffic (top)",
+          "description": "",
+          "links": [],
           "data": {
             "kind": "QueryGroup",
             "spec": {
@@ -4123,13 +4129,13 @@
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "dataset": "zabbix",
                         "editorMode": "code",
@@ -4190,22 +4196,22 @@
                           "whereString": "itemid = '771910'"
                         },
                         "table": "history_uint"
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "A"
+                    "refId": "A",
+                    "hidden": false
                   }
                 },
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "dataset": "zabbix",
                         "editorMode": "code",
@@ -4266,22 +4272,22 @@
                           "whereString": "itemid = '771910'"
                         },
                         "table": "history_uint"
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "B"
+                    "refId": "B",
+                    "hidden": false
                   }
                 },
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "dataset": "zabbix",
                         "editorMode": "code",
@@ -4342,18 +4348,17 @@
                           "whereString": "itemid = '771910'"
                         },
                         "table": "history_uint"
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "C"
+                    "refId": "C",
+                    "hidden": false
                   }
                 }
               ],
-              "queryOptions": {},
               "transformations": [
                 {
-                  "group": "convertFieldType",
                   "kind": "Transformation",
+                  "group": "convertFieldType",
                   "spec": {
                     "options": {
                       "conversions": [
@@ -4366,32 +4371,48 @@
                     }
                   }
                 }
-              ]
+              ],
+              "queryOptions": {}
             }
           },
-          "description": "",
-          "id": 7,
-          "links": [],
-          "title": "SHAD-Traffic (top)",
           "vizConfig": {
-            "group": "stat",
             "kind": "VizConfig",
+            "group": "stat",
+            "version": "13.0.1",
             "spec": {
+              "options": {
+                "colorMode": "value",
+                "graphMode": "none",
+                "justifyMode": "auto",
+                "orientation": "horizontal",
+                "percentChangeColorMode": "standard",
+                "reduceOptions": {
+                  "calcs": [],
+                  "fields": "/.*/",
+                  "values": true
+                },
+                "showPercentChange": false,
+                "text": {
+                  "valueSize": 0
+                },
+                "textMode": "value",
+                "wideLayout": true
+              },
               "fieldConfig": {
                 "defaults": {
-                  "color": {
-                    "mode": "palette-classic"
-                  },
+                  "unit": "bps",
                   "thresholds": {
                     "mode": "absolute",
                     "steps": [
                       {
-                        "color": "green",
-                        "value": 0
+                        "value": 0,
+                        "color": "green"
                       }
                     ]
                   },
-                  "unit": "bps"
+                  "color": {
+                    "mode": "palette-classic"
+                  }
                 },
                 "overrides": [
                   {
@@ -4440,33 +4461,18 @@
                     ]
                   }
                 ]
-              },
-              "options": {
-                "colorMode": "value",
-                "graphMode": "none",
-                "justifyMode": "auto",
-                "orientation": "horizontal",
-                "percentChangeColorMode": "standard",
-                "reduceOptions": {
-                  "calcs": [],
-                  "fields": "/.*/",
-                  "values": true
-                },
-                "showPercentChange": false,
-                "text": {
-                  "valueSize": 0
-                },
-                "textMode": "value",
-                "wideLayout": true
               }
-            },
-            "version": "13.0.1"
+            }
           }
         }
       },
       "panel-8": {
         "kind": "Panel",
         "spec": {
+          "id": 8,
+          "title": "SHAD-Session (top)",
+          "description": "",
+          "links": [],
           "data": {
             "kind": "QueryGroup",
             "spec": {
@@ -4474,13 +4480,13 @@
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "dataset": "zabbix",
                         "editorMode": "code",
@@ -4541,18 +4547,17 @@
                           "whereString": "itemid = '771910'"
                         },
                         "table": "history_uint"
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "A"
+                    "refId": "A",
+                    "hidden": false
                   }
                 }
               ],
-              "queryOptions": {},
               "transformations": [
                 {
-                  "group": "convertFieldType",
                   "kind": "Transformation",
+                  "group": "convertFieldType",
                   "spec": {
                     "options": {
                       "conversions": [
@@ -4565,35 +4570,15 @@
                     }
                   }
                 }
-              ]
+              ],
+              "queryOptions": {}
             }
           },
-          "description": "",
-          "id": 8,
-          "links": [],
-          "title": "SHAD-Session (top)",
           "vizConfig": {
-            "group": "stat",
             "kind": "VizConfig",
+            "group": "stat",
+            "version": "13.0.1",
             "spec": {
-              "fieldConfig": {
-                "defaults": {
-                  "color": {
-                    "mode": "palette-classic"
-                  },
-                  "thresholds": {
-                    "mode": "absolute",
-                    "steps": [
-                      {
-                        "color": "green",
-                        "value": 0
-                      }
-                    ]
-                  },
-                  "unit": "short"
-                },
-                "overrides": []
-              },
               "options": {
                 "colorMode": "value",
                 "graphMode": "none",
@@ -4608,15 +4593,36 @@
                 "showPercentChange": false,
                 "textMode": "value",
                 "wideLayout": true
+              },
+              "fieldConfig": {
+                "defaults": {
+                  "unit": "short",
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "value": 0,
+                        "color": "green"
+                      }
+                    ]
+                  },
+                  "color": {
+                    "mode": "palette-classic"
+                  }
+                },
+                "overrides": []
               }
-            },
-            "version": "13.0.1"
+            }
           }
         }
       },
       "panel-9": {
         "kind": "Panel",
         "spec": {
+          "id": 9,
+          "title": "RDC",
+          "description": "",
+          "links": [],
           "data": {
             "kind": "QueryGroup",
             "spec": {
@@ -4624,13 +4630,13 @@
                 {
                   "kind": "PanelQuery",
                   "spec": {
-                    "hidden": false,
                     "query": {
+                      "kind": "DataQuery",
+                      "group": "mysql",
+                      "version": "v0",
                       "datasource": {
                         "name": "32DK0lc4z"
                       },
-                      "group": "mysql",
-                      "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
                         "format": "table",
@@ -4653,18 +4659,17 @@
                           ],
                           "limit": 50
                         }
-                      },
-                      "version": "v0"
+                      }
                     },
-                    "refId": "A"
+                    "refId": "A",
+                    "hidden": false
                   }
                 }
               ],
-              "queryOptions": {},
               "transformations": [
                 {
-                  "group": "convertFieldType",
                   "kind": "Transformation",
+                  "group": "convertFieldType",
                   "spec": {
                     "options": {
                       "conversions": [
@@ -4677,23 +4682,47 @@
                     }
                   }
                 }
-              ]
+              ],
+              "queryOptions": {}
             }
           },
-          "description": "",
-          "id": 9,
-          "links": [],
-          "title": "RDC",
-          "transparent": true,
           "vizConfig": {
-            "group": "timeseries",
             "kind": "VizConfig",
+            "group": "timeseries",
+            "version": "13.0.1",
             "spec": {
+              "options": {
+                "annotations": {
+                  "clustering": -1,
+                  "multiLane": false
+                },
+                "legend": {
+                  "calcs": [],
+                  "displayMode": "list",
+                  "placement": "bottom",
+                  "showLegend": false
+                },
+                "tooltip": {
+                  "hideZeros": false,
+                  "mode": "multi",
+                  "sort": "none"
+                }
+              },
               "fieldConfig": {
                 "defaults": {
+                  "unit": "bps",
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "value": 0,
+                        "color": "green"
+                      }
+                    ]
+                  },
                   "color": {
-                    "fixedColor": "light-orange",
                     "mode": "fixed",
+                    "fixedColor": "light-orange",
                     "seriesBy": "last"
                   },
                   "custom": {
@@ -4733,40 +4762,13 @@
                     "thresholdsStyle": {
                       "mode": "off"
                     }
-                  },
-                  "thresholds": {
-                    "mode": "absolute",
-                    "steps": [
-                      {
-                        "color": "green",
-                        "value": 0
-                      }
-                    ]
-                  },
-                  "unit": "bps"
+                  }
                 },
                 "overrides": []
-              },
-              "options": {
-                "annotations": {
-                  "clustering": -1,
-                  "multiLane": false
-                },
-                "legend": {
-                  "calcs": [],
-                  "displayMode": "list",
-                  "placement": "bottom",
-                  "showLegend": false
-                },
-                "tooltip": {
-                  "hideZeros": false,
-                  "mode": "multi",
-                  "sort": "none"
-                }
               }
-            },
-            "version": "13.0.1"
-          }
+            }
+          },
+          "transparent": true
         }
       }
     },
@@ -4777,378 +4779,378 @@
           {
             "kind": "GridLayoutItem",
             "spec": {
+              "x": 0,
+              "y": 0,
+              "width": 21,
+              "height": 12,
               "element": {
                 "kind": "ElementReference",
                 "name": "panel-4"
-              },
-              "height": 12,
-              "width": 21,
-              "x": 0,
-              "y": 0
+              }
             }
           },
           {
             "kind": "GridLayoutItem",
             "spec": {
+              "x": 21,
+              "y": 0,
+              "width": 3,
+              "height": 8,
               "element": {
                 "kind": "ElementReference",
                 "name": "panel-7"
-              },
-              "height": 8,
-              "width": 3,
-              "x": 21,
-              "y": 0
+              }
             }
           },
           {
             "kind": "GridLayoutItem",
             "spec": {
+              "x": 21,
+              "y": 8,
+              "width": 3,
+              "height": 8,
               "element": {
                 "kind": "ElementReference",
                 "name": "panel-5"
-              },
-              "height": 8,
-              "width": 3,
-              "x": 21,
-              "y": 8
+              }
             }
           },
           {
             "kind": "GridLayoutItem",
             "spec": {
+              "x": 0,
+              "y": 12,
+              "width": 21,
+              "height": 11,
               "element": {
                 "kind": "ElementReference",
                 "name": "panel-2"
-              },
-              "height": 11,
-              "width": 21,
-              "x": 0,
-              "y": 12
+              }
             }
           },
           {
             "kind": "GridLayoutItem",
             "spec": {
+              "x": 21,
+              "y": 16,
+              "width": 3,
+              "height": 4,
               "element": {
                 "kind": "ElementReference",
                 "name": "panel-6"
-              },
-              "height": 4,
-              "width": 3,
-              "x": 21,
-              "y": 16
+              }
             }
           },
           {
             "kind": "GridLayoutItem",
             "spec": {
+              "x": 21,
+              "y": 20,
+              "width": 3,
+              "height": 3,
               "element": {
                 "kind": "ElementReference",
                 "name": "panel-8"
-              },
-              "height": 3,
-              "width": 3,
-              "x": 21,
-              "y": 20
+              }
             }
           },
           {
             "kind": "GridLayoutItem",
             "spec": {
+              "x": 0,
+              "y": 23,
+              "width": 3,
+              "height": 5,
               "element": {
                 "kind": "ElementReference",
                 "name": "panel-9"
-              },
-              "height": 5,
-              "width": 3,
-              "x": 0,
-              "y": 23
+              }
             }
           },
           {
             "kind": "GridLayoutItem",
             "spec": {
+              "x": 3,
+              "y": 23,
+              "width": 3,
+              "height": 5,
               "element": {
                 "kind": "ElementReference",
                 "name": "panel-10"
-              },
-              "height": 5,
-              "width": 3,
-              "x": 3,
-              "y": 23
+              }
             }
           },
           {
             "kind": "GridLayoutItem",
             "spec": {
+              "x": 6,
+              "y": 23,
+              "width": 3,
+              "height": 5,
               "element": {
                 "kind": "ElementReference",
                 "name": "panel-11"
-              },
-              "height": 5,
-              "width": 3,
-              "x": 6,
-              "y": 23
+              }
             }
           },
           {
             "kind": "GridLayoutItem",
             "spec": {
+              "x": 9,
+              "y": 23,
+              "width": 3,
+              "height": 5,
               "element": {
                 "kind": "ElementReference",
                 "name": "panel-12"
-              },
-              "height": 5,
-              "width": 3,
-              "x": 9,
-              "y": 23
+              }
             }
           },
           {
             "kind": "GridLayoutItem",
             "spec": {
+              "x": 12,
+              "y": 23,
+              "width": 3,
+              "height": 5,
               "element": {
                 "kind": "ElementReference",
                 "name": "panel-13"
-              },
-              "height": 5,
-              "width": 3,
-              "x": 12,
-              "y": 23
+              }
             }
           },
           {
             "kind": "GridLayoutItem",
             "spec": {
+              "x": 15,
+              "y": 23,
+              "width": 3,
+              "height": 5,
               "element": {
                 "kind": "ElementReference",
                 "name": "panel-14"
-              },
-              "height": 5,
-              "width": 3,
-              "x": 15,
-              "y": 23
+              }
             }
           },
           {
             "kind": "GridLayoutItem",
             "spec": {
+              "x": 18,
+              "y": 23,
+              "width": 3,
+              "height": 5,
               "element": {
                 "kind": "ElementReference",
                 "name": "panel-34"
-              },
-              "height": 5,
-              "width": 3,
-              "x": 18,
-              "y": 23
+              }
             }
           },
           {
             "kind": "GridLayoutItem",
             "spec": {
+              "x": 21,
+              "y": 23,
+              "width": 3,
+              "height": 5,
               "element": {
                 "kind": "ElementReference",
                 "name": "panel-16"
-              },
-              "height": 5,
-              "width": 3,
-              "x": 21,
-              "y": 23
+              }
             }
           },
           {
             "kind": "GridLayoutItem",
             "spec": {
+              "x": 0,
+              "y": 28,
+              "width": 3,
+              "height": 5,
               "element": {
                 "kind": "ElementReference",
                 "name": "panel-17"
-              },
-              "height": 5,
-              "width": 3,
-              "x": 0,
-              "y": 28
+              }
             }
           },
           {
             "kind": "GridLayoutItem",
             "spec": {
+              "x": 3,
+              "y": 28,
+              "width": 3,
+              "height": 5,
               "element": {
                 "kind": "ElementReference",
                 "name": "panel-18"
-              },
-              "height": 5,
-              "width": 3,
-              "x": 3,
-              "y": 28
+              }
             }
           },
           {
             "kind": "GridLayoutItem",
             "spec": {
+              "x": 6,
+              "y": 28,
+              "width": 3,
+              "height": 5,
               "element": {
                 "kind": "ElementReference",
                 "name": "panel-19"
-              },
-              "height": 5,
-              "width": 3,
-              "x": 6,
-              "y": 28
+              }
             }
           },
           {
             "kind": "GridLayoutItem",
             "spec": {
+              "x": 9,
+              "y": 28,
+              "width": 3,
+              "height": 5,
               "element": {
                 "kind": "ElementReference",
                 "name": "panel-20"
-              },
-              "height": 5,
-              "width": 3,
-              "x": 9,
-              "y": 28
+              }
             }
           },
           {
             "kind": "GridLayoutItem",
             "spec": {
+              "x": 12,
+              "y": 28,
+              "width": 3,
+              "height": 5,
               "element": {
                 "kind": "ElementReference",
                 "name": "panel-21"
-              },
-              "height": 5,
-              "width": 3,
-              "x": 12,
-              "y": 28
+              }
             }
           },
           {
             "kind": "GridLayoutItem",
             "spec": {
+              "x": 15,
+              "y": 28,
+              "width": 3,
+              "height": 5,
               "element": {
                 "kind": "ElementReference",
                 "name": "panel-22"
-              },
-              "height": 5,
-              "width": 3,
-              "x": 15,
-              "y": 28
+              }
             }
           },
           {
             "kind": "GridLayoutItem",
             "spec": {
+              "x": 18,
+              "y": 28,
+              "width": 3,
+              "height": 5,
               "element": {
                 "kind": "ElementReference",
                 "name": "panel-23"
-              },
-              "height": 5,
-              "width": 3,
-              "x": 18,
-              "y": 28
+              }
             }
           },
           {
             "kind": "GridLayoutItem",
             "spec": {
+              "x": 21,
+              "y": 28,
+              "width": 3,
+              "height": 5,
               "element": {
                 "kind": "ElementReference",
                 "name": "panel-33"
-              },
-              "height": 5,
-              "width": 3,
-              "x": 21,
-              "y": 28
+              }
             }
           },
           {
             "kind": "GridLayoutItem",
             "spec": {
+              "x": 0,
+              "y": 33,
+              "width": 3,
+              "height": 4,
               "element": {
                 "kind": "ElementReference",
                 "name": "panel-26"
-              },
-              "height": 4,
-              "width": 3,
-              "x": 0,
-              "y": 33
+              }
             }
           },
           {
             "kind": "GridLayoutItem",
             "spec": {
+              "x": 3,
+              "y": 33,
+              "width": 3,
+              "height": 4,
               "element": {
                 "kind": "ElementReference",
                 "name": "panel-27"
-              },
-              "height": 4,
-              "width": 3,
-              "x": 3,
-              "y": 33
+              }
             }
           },
           {
             "kind": "GridLayoutItem",
             "spec": {
+              "x": 6,
+              "y": 33,
+              "width": 3,
+              "height": 4,
               "element": {
                 "kind": "ElementReference",
                 "name": "panel-28"
-              },
-              "height": 4,
-              "width": 3,
-              "x": 6,
-              "y": 33
+              }
             }
           },
           {
             "kind": "GridLayoutItem",
             "spec": {
+              "x": 9,
+              "y": 33,
+              "width": 3,
+              "height": 4,
               "element": {
                 "kind": "ElementReference",
                 "name": "panel-29"
-              },
-              "height": 4,
-              "width": 3,
-              "x": 9,
-              "y": 33
+              }
             }
           },
           {
             "kind": "GridLayoutItem",
             "spec": {
+              "x": 12,
+              "y": 33,
+              "width": 3,
+              "height": 4,
               "element": {
                 "kind": "ElementReference",
                 "name": "panel-30"
-              },
-              "height": 4,
-              "width": 3,
-              "x": 12,
-              "y": 33
+              }
             }
           },
           {
             "kind": "GridLayoutItem",
             "spec": {
+              "x": 15,
+              "y": 33,
+              "width": 3,
+              "height": 4,
               "element": {
                 "kind": "ElementReference",
                 "name": "panel-31"
-              },
-              "height": 4,
-              "width": 3,
-              "x": 15,
-              "y": 33
+              }
             }
           },
           {
             "kind": "GridLayoutItem",
             "spec": {
+              "x": 18,
+              "y": 33,
+              "width": 3,
+              "height": 4,
               "element": {
                 "kind": "ElementReference",
                 "name": "panel-32"
-              },
-              "height": 4,
-              "width": 3,
-              "x": 18,
-              "y": 33
+              }
             }
           }
         ]
@@ -5159,6 +5161,9 @@
     "preload": false,
     "tags": [],
     "timeSettings": {
+      "timezone": "browser",
+      "from": "now-6h",
+      "to": "now",
       "autoRefresh": "5m",
       "autoRefreshIntervals": [
         "5s",
@@ -5173,38 +5178,29 @@
         "2h",
         "1d"
       ],
-      "fiscalYearStartMonth": 0,
-      "from": "now-6h",
       "hideTimepicker": false,
-      "timezone": "browser",
-      "to": "now"
+      "fiscalYearStartMonth": 0
     },
     "title": "Rubika - Main",
     "variables": [
       {
         "kind": "CustomVariable",
         "spec": {
-          "allowCustomValue": true,
+          "name": "Timeshift",
+          "query": "Last Week : 604800,\nLast Day : 86400",
           "current": {
             "text": "Last week",
             "value": "86400"
           },
-          "hide": "dontHide",
-          "includeAll": false,
-          "multi": false,
-          "name": "Timeshift",
           "options": [],
-          "query": "Last Week : 604800,\nLast Day : 86400",
+          "multi": false,
+          "includeAll": false,
+          "hide": "dontHide",
           "skipUrlSync": false,
+          "allowCustomValue": true,
           "valuesFormat": "csv"
         }
       }
     ]
-  },
-  "status": {
-    "conversion": {
-      "failed": false,
-      "storedVersion": "v0alpha1"
-    }
   }
 }
