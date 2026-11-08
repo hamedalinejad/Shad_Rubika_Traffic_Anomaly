@@ -6220,7 +6220,10 @@
       "stale_warning": "Source point exceeded the per-series freshness warning threshold",
       "stale_error": "Source point exceeded the per-series freshness error threshold",
       "transport_failure": "Grafana transport/request failed independently of source-data freshness",
-      "future_source_timestamp": "Source timestamp is ahead of collector time; possible clock skew."
+      "future_source_timestamp": "Source timestamp is ahead of collector time; possible clock skew.",
+      "datasource_query_error": "Grafana datasource returned a query execution error; no sample was accepted.",
+      "source_empty_result": "Grafana query completed but returned no frames or sample rows.",
+      "field_mapping_error": "Grafana returned rows but the configured time/value columns could not be mapped."
     }
   },
   "events_store": {
@@ -6261,6 +6264,6 @@
   "intake": {
     "cycle_budget_seconds": 110,
     "prefer_priority_order": true,
-    "note": "92 enabled series collected by priority. Worker pool scales to enabled series; per-endpoint HTTP concurrency remains bounded. Keep cycle budget below the 120s sampling grid."
+    "note": "140 enabled series are collected in priority order (2 legacy + 74 MCI-WAN + 64 MCI-DC). Worker pool scales to enabled series; per-endpoint HTTP concurrency remains bounded. Keep cycle budget below the 120s sampling grid."
   }
 }

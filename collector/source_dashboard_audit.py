@@ -17,6 +17,90 @@ def read_json(path: Path) -> dict[str, Any]:
     return value
 
 
+def _sql_alias(sql: str) -> str | None:
+    pattern = re.compile(
+        r"\bvalue\s+as\s+(?:'([^']+)'|\"([^\"]+)\"|\x60([^\x60]+)\x60|\[([^\]]+)\])",
+        re.IGNORECASE,
+    )
+    match = pattern.search(sql)
+    if not match:
+        return None
+    return next((value.strip() for value in match.groups() if value is not None), None)
+
+
+def audit_mysql_query_file(path: Path, row: dict[str, Any]) -> list[str]:
+    """Verify a Registry MySQL series still matches its checked-in query definition."""
+    issues: list[str] = []
+    try:
+        definition = read_json(path)
+    except Exception as exc:
+        return [f"{path.name}: cannot read query definition: {type(exc).__name__}: {exc}"]
+    queries = definition.get("queries")
+    if not isinstance(queries, list) or len(queries) != 1 or not isinstance(queries[0], dict):
+        return [f"{path.name}: expected exactly one MySQL query for one Collector series"]
+    query = queries[0]
+    sql = str(query.get("rawSql") or "")
+    datasource = query.get("datasource") or {}
+    expected_itemid = str(row.get("itemid") or "").strip()
+    expected_alias = str(row.get("axis_name") or "").strip()
+    expected_uid = str(row.get("datasource_uid") or "").strip()
+    actual_uid = str(datasource.get("uid") or "").strip()
+    item_match = re.search(r"\bitemid\s*=\s*['\"]?(\d+)['\"]?", sql, re.IGNORECASE)
+    actual_itemid = item_match.group(1) if item_match else None
+    actual_alias = _sql_alias(sql)
+    if str(datasource.get("type") or "").casefold() != "mysql":
+        issues.append(f"{path.name}: datasource.type must be mysql")
+    if not expected_uid or actual_uid != expected_uid:
+        issues.append(f"{path.name}: datasource UID {actual_uid!r} does not match Registry UID {expected_uid!r}")
+    if actual_itemid != expected_itemid:
+        issues.append(f"{path.name}: SQL itemid {actual_itemid!r} does not match Registry itemid {expected_itemid!r}")
+    if not actual_alias or actual_alias.casefold() != expected_alias.casefold():
+        issues.append(f"{path.name}: SQL value alias {actual_alias!r} does not match Registry axis_name {expected_alias!r}")
+    if not re.search(r"\bfrom\s+zabbix\s*\.\s*history_uint\b", sql, re.IGNORECASE):
+        issues.append(f"{path.name}: SQL must read from zabbix.history_uint")
+    if not re.search(r"\border\s+by\s+clock\s+desc\b", sql, re.IGNORECASE):
+        issues.append(f"{path.name}: live SQL must order newest Zabbix clock first")
+    if not re.search(r"\blimit\s+\d+\b", sql, re.IGNORECASE):
+        issues.append(f"{path.name}: live SQL must include a finite LIMIT")
+    return issues
+
+
+def audit_waf_query_file(path: Path, row: dict[str, Any]) -> list[str]:
+    """Verify one fixed WAF policy query and its Grafana time-range contract."""
+    issues: list[str] = []
+    try:
+        definition = read_json(path)
+    except Exception as exc:
+        return [f"{path.name}: cannot read WAF query definition: {type(exc).__name__}: {exc}"]
+    queries = definition.get("queries")
+    if not isinstance(queries, list) or len(queries) != 1 or not isinstance(queries[0], dict):
+        return [f"{path.name}: expected exactly one WAF query for one Collector series"]
+    query = queries[0]
+    sql = str(query.get("rawSql") or "")
+    datasource = query.get("datasource") or {}
+    expected_uid = str(row.get("datasource_uid") or "").strip()
+    actual_uid = str(datasource.get("uid") or "").strip()
+    expected_policy = str(row.get("axis_name") or "").strip()
+    policy_match = re.search(r"\bpolicyname\s*=\s*'([^']+)'", sql, re.IGNORECASE)
+    actual_policy = policy_match.group(1).strip() if policy_match else None
+    if str(datasource.get("type") or "").casefold() != "mssql":
+        issues.append(f"{path.name}: datasource.type must be mssql")
+    if not expected_uid or actual_uid != expected_uid:
+        issues.append(f"{path.name}: datasource UID {actual_uid!r} does not match Registry UID {expected_uid!r}")
+    if not actual_policy or actual_policy.casefold() != expected_policy.casefold():
+        issues.append(f"{path.name}: SQL policyname {actual_policy!r} does not match Registry axis_name {expected_policy!r}")
+    history = definition.get("history") or {}
+    if history.get("filter_mode") != "grafana_from_to":
+        issues.append(f"{path.name}: WAF history filter_mode must be grafana_from_to")
+    if history.get("time_column") != "DATEADD(MINUTE, -210, dt)":
+        issues.append(f"{path.name}: WAF history.time_column must use the canonical -210-minute expression")
+    if "DATEADD(MINUTE, -210, dt) BETWEEN $__timeFrom() AND $__timeTo()" not in sql:
+        issues.append(f"{path.name}: SQL must filter the shifted dt expression with explicit Grafana time bounds")
+    if "$__timeFilter(" in sql:
+        issues.append(f"{path.name}: unsafe $__timeFilter macro must not wrap DATEADD")
+    return issues
+
+
 def panel_queries(dashboard: dict[str, Any]) -> list[dict[str, Any]]:
     output: list[dict[str, Any]] = []
     for key, wrapped in ((dashboard.get("spec") or {}).get("elements") or {}).items():
@@ -38,6 +122,9 @@ def panel_queries(dashboard: dict[str, Any]) -> list[dict[str, Any]]:
                 "panel_id": panel_id,
                 "ref_id": str(spec.get("refId") or ""),
                 "group": str(query.get("group") or ""),
+                "datasource_uid": str((query.get("datasource") or {}).get("name") or (query.get("datasource") or {}).get("uid") or "").strip(),
+                "dataset": str((query.get("spec") or {}).get("dataset") or ""),
+                "table": str((query.get("spec") or {}).get("table") or ""),
                 "itemid": itemid.group(1) if itemid else None,
                 "alias": alias.group(1).strip() if alias else None,
             })
@@ -72,13 +159,27 @@ def audit() -> dict[str, Any]:
         )
     for itemid in sorted(dcn_itemids - dcn_registered):
         issues.append(f"DCN itemid {itemid} has no Registry mapping")
+    source_dcn = {
+        (str(query["itemid"]), str(query["alias"] or "").casefold()): query
+        for query in dcn_queries
+        if query["itemid"] and query["group"].casefold() == "mysql"
+    }
     for row in dcn_rows:
         if row.get("enabled") is not True:
             issues.append(f"DCN source series is disabled: {row.get('series_id')}")
             continue
         filename = Path(str(row.get("query_file") or "")).name
-        if not filename or not (query_dir / filename).is_file():
+        query_path = query_dir / filename if filename else None
+        if query_path is None or not query_path.is_file():
             issues.append(f"DCN query file missing: {filename or row.get('series_id')}")
+        else:
+            issues.extend(audit_mysql_query_file(query_path, row))
+        source_key = (str(row.get("itemid") or ""), str(row.get("axis_name") or "").casefold())
+        source = source_dcn.get(source_key)
+        if source is None:
+            issues.append(f"DCN Registry identity has no matching source dashboard query: {source_key!r}")
+        elif str(row.get("datasource_uid") or "") != source["datasource_uid"]:
+            issues.append(f"DCN Registry datasource UID differs from source dashboard for {row.get('series_id')}")
         if filename.casefold() not in history_files:
             issues.append(f"DCN query not selected for History Collector: {filename}")
 
@@ -115,13 +216,30 @@ def audit() -> dict[str, Any]:
         issues.append(
             f"MCI-WAN BDC WAF panel 36 expected 7 policy series, found {len(waf_by_panel.get(36, []))}"
         )
+    source_wan = {
+        (str(query["itemid"]), str(query["alias"] or "").casefold()): query
+        for query in wan_mysql
+        if query["itemid"]
+    }
     for row in wan_rows:
         if row.get("enabled") is not True:
             issues.append(f"MCI-WAN source series is disabled: {row.get('series_id')}")
             continue
         filename = Path(str(row.get("query_file") or "")).name
-        if not filename or not (query_dir / filename).is_file():
+        query_path = query_dir / filename if filename else None
+        if query_path is None or not query_path.is_file():
             issues.append(f"MCI-WAN query file missing: {filename or row.get('series_id')}")
+        elif row.get("itemid"):
+            issues.extend(audit_mysql_query_file(query_path, row))
+        else:
+            issues.extend(audit_waf_query_file(query_path, row))
+        if row.get("itemid"):
+            source_key = (str(row.get("itemid") or ""), str(row.get("axis_name") or "").casefold())
+            source = source_wan.get(source_key)
+            if source is None:
+                issues.append(f"MCI-WAN Registry identity has no matching source dashboard query: {source_key!r}")
+            elif str(row.get("datasource_uid") or "") != source["datasource_uid"]:
+                issues.append(f"MCI-WAN Registry datasource UID differs from source dashboard for {row.get('series_id')}")
         if filename.casefold() not in history_files:
             issues.append(f"MCI-WAN query not selected for History Collector: {filename}")
 
