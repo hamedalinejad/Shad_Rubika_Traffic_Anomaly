@@ -70,11 +70,11 @@ def discover_panel_files(cfg: CollectorConfig) -> list[Path]:
 
 def _where_predicate(sql: str) -> str:
     """Return the top-level WHERE predicate, excluding trailing grouping/order clauses."""
-    where = re.search(r"\\bWHERE\\b", sql, re.IGNORECASE)
+    where = re.search(r"\bWHERE\b", sql, re.IGNORECASE)
     if where is None:
         return ""
     predicate = sql[where.end():]
-    tail = re.search(r"\\b(?:GROUP\\s+BY|HAVING|ORDER\\s+BY)\\b", predicate, re.IGNORECASE)
+    tail = re.search(r"\b(?:GROUP\s+BY|HAVING|ORDER\s+BY)\b", predicate, re.IGNORECASE)
     return predicate[:tail.start()] if tail else predicate
 
 
@@ -93,7 +93,7 @@ def _validate_grafana_history_filter(
         raise QueryConfigurationError(f"{prefix} must put its Grafana time filter in a WHERE clause")
 
     if mode == "grafana_macro":
-        match = re.search(r"\\$__timeFilter\\s*\\(([^)]*)\\)", sql, re.IGNORECASE)
+        match = re.search(r"\$__timeFilter\s*\(([^)]*)\)", sql, re.IGNORECASE)
         if match is None or match.group(0) not in predicate:
             raise QueryConfigurationError(
                 f"{prefix} must contain $__timeFilter(column) inside WHERE when history.filter_mode is grafana_macro"

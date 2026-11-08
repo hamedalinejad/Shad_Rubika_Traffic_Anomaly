@@ -105,7 +105,7 @@ class GrafanaFrameExtractionTests(unittest.TestCase):
                 "I": {
                     "frames": [{
                         "schema": {"fields": [{"name": "mystery"}]},
-                        "data": {"values": [[]]},
+                        "data": {"values": [[1_800_000_000_000], [45]]},
                     }]
                 }
             }
