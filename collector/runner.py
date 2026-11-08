@@ -1011,6 +1011,8 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
             freshness_attempts_made = 0
             error_attempts_made = 0
             began = time.monotonic()
+            queue_wait_seconds_total = 0.0
+            attempt_processing_seconds_total = 0.0
             final_state = "FAILED"
             final_detail = "No collection attempt completed"
             retry_exhausted = False
@@ -1025,7 +1027,9 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                     progress.update(display_id, endpoint=endpoint_name, state=final_state, attempt=f"{attempt}/{retries}", detail=final_detail)
                     break
                 progress.update(display_id, endpoint=endpoint_name, state="WAIT SLOT", attempt=f"{attempt}/{retries}", detail="Waiting for endpoint concurrency permit")
+                slot_wait_started = time.monotonic()
                 acquired = semaphore.acquire(timeout=min(queue_timeout, max(0.1, remaining_before_slot - 1.0)))
+                queue_wait_seconds_total += time.monotonic() - slot_wait_started
                 if not acquired:
                     if time.monotonic() >= cycle_deadline - 1.0:
                         final_state = "BUDGET SKIP"
@@ -1038,6 +1042,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                 result: dict[str, Any] | None = None
                 attempt_error: Exception | None = None
                 circuit_denied: tuple[str | None, float] | None = None
+                attempt_started = time.monotonic()
                 try:
                     allowed, reason, remaining, permit = circuit.acquire_permit()
                     if not allowed:
@@ -1072,6 +1077,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                             circuit.record_success(permit=permit)
                             attempt_error = exc
                 finally:
+                    attempt_processing_seconds_total += time.monotonic() - attempt_started
                     client.timeout = configured_request_timeout
                     semaphore.release()
 
@@ -1273,6 +1279,25 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                 else "collected" if last_result is not None or cycle_had_new_point
                 else "failed"
             )
+            duration_seconds = round(time.monotonic() - began, 3)
+            query_duration_seconds = float((last_result or {}).get("query_duration_seconds") or 0.0)
+            logger.info(
+                "collector_series_result series=%s endpoint=%s state=%s attempts=%d "
+                "duration=%.3fs queue_wait=%.3fs attempt_time=%.3fs query=%.3fs "
+                "timestamp_ms=%s lag_seconds=%s inserted=%s error=%s",
+                sid,
+                endpoint_name,
+                final_state,
+                attempts_made,
+                duration_seconds,
+                queue_wait_seconds_total,
+                attempt_processing_seconds_total,
+                query_duration_seconds,
+                (last_result or {}).get("timestamp_ms"),
+                (last_result or {}).get("lag_seconds"),
+                bool(cycle_had_new_point),
+                str(last_error)[:300] if last_error else "",
+            )
             return {
                 "progress_id": display_id, "series_id": sid,
                 "status": result_status,
@@ -1281,7 +1306,10 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                 "cycle_had_new_point": cycle_had_new_point,
                 "new_point_result": new_point_result,
                 "retry_exhausted": retry_exhausted,
-                "duration_seconds": round(time.monotonic() - began, 3),
+                "duration_seconds": duration_seconds,
+                "queue_wait_seconds": round(queue_wait_seconds_total, 3),
+                "attempt_processing_seconds": round(attempt_processing_seconds_total, 3),
+                "query_duration_seconds": round(query_duration_seconds, 3),
                 "endpoint": endpoint_name,
             }
 
