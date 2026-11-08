@@ -579,15 +579,22 @@ def _collect_series_once(
     bus = bus_override
     body = query_body if query_body is not None else GrafanaClient.load_query_body(series)
 
+    query_started = time.monotonic()
     try:
         payload = client.query(body)
+        query_duration_seconds = time.monotonic() - query_started
         _last_status_by_series.pop((series_id, "transport"), None)
         collected_at_ms = time.time_ns() // 1_000_000
         collected_at = ms_to_utc(collected_at_ms)
         collected_at_utc = collected_at.isoformat(timespec="milliseconds").replace("+00:00", "Z")
     except GrafanaClientError as e:
+        query_duration_seconds = time.monotonic() - query_started
         et = _event_kind_from_error(e)
-        transport_detail = {"kind": e.kind, "status": e.status, "endpoint": client.endpoint_name}
+        transport_detail = {
+            "kind": e.kind, "status": e.status, "endpoint": client.endpoint_name,
+            "query_duration_seconds": round(query_duration_seconds, 3),
+            "query_file": str(series.get("query_file") or ""),
+        }
         _safe_emit(events, "error", et, str(e), series_id=series_id, detail=transport_detail)
         _emit_status_transition(
             events, series_id, "transport", "failed", "transport_failure", "error",
@@ -600,6 +607,7 @@ def _collect_series_once(
         # the replacement would never be returned.
         raise
 
+    extract_started = time.monotonic()
     try:
         defaults = cfg.get("defaults") or {}
         ts_raw, val = extract_last_point(
@@ -611,12 +619,18 @@ def _collect_series_once(
             or defaults.get("value_field_names")
             or ["value"],
         )
+        extract_duration_seconds = time.monotonic() - extract_started
     except DataSourceQueryError as e:
         _emit_status_transition(
             events, series_id, "source_result", "query_error",
             "datasource_query_error", "error",
             f"Grafana returned a datasource/query error: {e}",
-            {"query_file": str(series.get("query_file") or ""), "endpoint": client.endpoint_name},
+            {
+                "query_file": str(series.get("query_file") or ""),
+                "endpoint": client.endpoint_name,
+                "query_duration_seconds": round(query_duration_seconds, 3),
+                "extract_duration_seconds": round(time.monotonic() - extract_started, 3),
+            },
         )
         raise
     except EmptyResultError as e:
@@ -624,7 +638,12 @@ def _collect_series_once(
             events, series_id, "source_result", "empty",
             "source_empty_result", "warn",
             f"Grafana query completed but returned no samples: {e}",
-            {"query_file": str(series.get("query_file") or ""), "endpoint": client.endpoint_name},
+            {
+                "query_file": str(series.get("query_file") or ""),
+                "endpoint": client.endpoint_name,
+                "query_duration_seconds": round(query_duration_seconds, 3),
+                "extract_duration_seconds": round(time.monotonic() - extract_started, 3),
+            },
         )
         raise
     except FieldMappingError as e:
@@ -632,7 +651,12 @@ def _collect_series_once(
             events, series_id, "source_result", "field_mapping_error",
             "field_mapping_error", "error",
             f"Grafana returned rows that could not be mapped: {e}",
-            {"query_file": str(series.get("query_file") or ""), "endpoint": client.endpoint_name},
+            {
+                "query_file": str(series.get("query_file") or ""),
+                "endpoint": client.endpoint_name,
+                "query_duration_seconds": round(query_duration_seconds, 3),
+                "extract_duration_seconds": round(time.monotonic() - extract_started, 3),
+            },
         )
         raise
     except ExtractError as e:
@@ -721,11 +745,13 @@ def _collect_series_once(
             )
         # Success path: no per-point event spam; progress UI and app.log show the write.
         logger.info(
-            "collect %s ts=%s value=%s lag=%.0fs",
+            "collect series=%s ts=%s value=%s lag=%.0fs query=%.3fs extract=%.3fs inserted=true",
             series_id,
             point.timestamp_ms,
             point.value,
             lag,
+            query_duration_seconds,
+            extract_duration_seconds,
         )
     elif value_conflict:
         _emit_status_transition(
@@ -772,6 +798,8 @@ def _collect_series_once(
         "lag_seconds": lag,
         "collected_at_utc": point.collected_at_utc,
         "source_lag_seconds": point.source_lag_seconds,
+        "query_duration_seconds": round(query_duration_seconds, 3),
+        "extract_duration_seconds": round(extract_duration_seconds, 3),
     }
 
 
