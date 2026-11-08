@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-DASHBOARD_PATH = ROOT / "Other-Data" / "dashbord-dcn.json"
+DASHBOARD_PATH = ROOT / "Other-Data" / "grafana-mci-dcn.json"
 REGISTRY_PATH = ROOT / "config" / "collector.json"
 HISTORY_CONFIG_PATH = ROOT / "history_collector" / "config.json"
 DATASOURCE_UID = "32DK0lc4z"
