@@ -143,6 +143,7 @@ def panel_queries(dashboard: dict[str, Any]) -> list[dict[str, Any]]:
                     for item in transformations
                     if isinstance(item, dict)
                 ],
+                "transformation_specs": transformations,
             })
     return output
 
@@ -295,6 +296,134 @@ def _rubika_exclusion_reason(query: dict[str, Any]) -> str | None:
     return None
 
 
+def _audit_panel_transformations(
+    name: str,
+    dashboard: dict[str, Any],
+    warnings: list[str],
+) -> list[str]:
+    """Inspect Grafana field conversions and calculated fields, not just SQL refs."""
+    findings: list[str] = []
+    for key, wrapped in ((dashboard.get("spec") or {}).get("elements") or {}).items():
+        panel = (wrapped or {}).get("spec") or {}
+        try:
+            panel_id = int(panel.get("id"))
+        except (TypeError, ValueError):
+            continue
+        title = str(panel.get("title") or key)
+        data_spec = (panel.get("data") or {}).get("spec") or {}
+        query_specs = [
+            ((wrapper or {}).get("spec") or {}).get("query") or {}
+            for wrapper in data_spec.get("queries") or []
+        ]
+        sql_by_alias: dict[str, list[str]] = defaultdict(list)
+        itemids_by_alias: dict[str, set[str]] = defaultdict(set)
+        all_sql: list[str] = []
+        for query in query_specs:
+            query_spec = query.get("spec") or {}
+            sql = str(query_spec.get("rawSql") or "")
+            all_sql.append(sql)
+            alias = _sql_alias(sql)
+            itemid = _sql_itemid(sql)
+            if alias:
+                sql_by_alias[alias.casefold()].append(sql)
+                if itemid:
+                    itemids_by_alias[alias.casefold()].add(itemid)
+
+        for transform in data_spec.get("transformations") or []:
+            if not isinstance(transform, dict):
+                continue
+            group = str(transform.get("group") or "")
+            options = ((transform.get("spec") or {}).get("options") or {})
+            if group == "convertFieldType":
+                for conversion in options.get("conversions") or []:
+                    if not isinstance(conversion, dict):
+                        continue
+                    target = str(conversion.get("targetField") or "").strip()
+                    date_format = str(conversion.get("dateFormat") or "").strip()
+                    if not target:
+                        message = (
+                            f"{name} panel {panel_id} ({title}) has convertFieldType with an empty targetField"
+                        )
+                        findings.append(message)
+                        warnings.append(message)
+                        continue
+                    if target.casefold() == "clock*1000":
+                        projections = []
+                        for sql in all_sql:
+                            match = re.search(r"\bSELECT\b(.*?)\bFROM\b", sql, re.IGNORECASE | re.DOTALL)
+                            if match:
+                                projections.append(match.group(1))
+                        if not any(re.search(r"\bclock\s*\*\s*1000\b", projection, re.IGNORECASE) for projection in projections):
+                            if not any("$timeshift" in sql.casefold() for sql in all_sql):
+                                message = (
+                                    f"{name} panel {panel_id} ({title}) converts clock*1000, "
+                                    "but no source query SELECTs that field"
+                                )
+                                findings.append(message)
+                                warnings.append(message)
+                    if "from_unixtime" in target.casefold() and date_format:
+                        sql_formats = [
+                            match.group(1)
+                            for sql in all_sql
+                            for match in re.finditer(
+                                r"FROM_UNIXTIME\s*\(\s*clock\s*,\s*'([^']+)'",
+                                sql,
+                                re.IGNORECASE,
+                            )
+                        ]
+                        for sql_format in sql_formats:
+                            incompatible = (
+                                ("%y" in sql_format.casefold() and "YYYY" in date_format)
+                                or ("%h" in sql_format.casefold() and "HH" in date_format)
+                                or (" - " in sql_format and " - " not in date_format)
+                            )
+                            if incompatible:
+                                message = (
+                                    f"{name} panel {panel_id} ({title}) date conversion mismatch: "
+                                    f"MySQL FROM_UNIXTIME format={sql_format!r}, Grafana dateFormat={date_format!r}"
+                                )
+                                findings.append(message)
+                                warnings.append(message)
+                                break
+            elif group == "calculateField":
+                reduce = options.get("reduce") or {}
+                included = [
+                    str(value).strip().casefold()
+                    for value in reduce.get("include") or []
+                    if str(value).strip()
+                ]
+                if not included:
+                    continue
+                duplicates = {
+                    alias: sorted(values)
+                    for alias, values in itemids_by_alias.items()
+                    if alias in included and len(values) == 1
+                }
+                id_to_aliases: dict[str, list[str]] = defaultdict(list)
+                for alias in included:
+                    for itemid in itemids_by_alias.get(alias, set()):
+                        id_to_aliases[itemid].append(alias)
+                repeated = {
+                    itemid: aliases for itemid, aliases in id_to_aliases.items()
+                    if len(aliases) > 1
+                }
+                if repeated:
+                    message = (
+                        f"{name} panel {panel_id} ({title}) calculateField includes duplicate source ItemID(s) "
+                        f"{repeated}; the reduceRow sum double-counts those inputs"
+                    )
+                    findings.append(message)
+                    warnings.append(message)
+                else:
+                    message = (
+                        f"{name} panel {panel_id} ({title}) calculates a derived sum from "
+                        f"{len(included)} raw fields; Collector stores the raw inputs, not a separate derived series"
+                    )
+                    findings.append(message)
+                    warnings.append(message)
+    return findings
+
+
 def _dashboard_summary(
     name: str,
     dashboard: dict[str, Any],
@@ -434,6 +563,9 @@ def audit() -> dict[str, Any]:
         summaries[name] = _dashboard_summary(
             name, dashboards[name], source_queries[name], source_rows[name],
             warnings=warnings, issues=issues,
+        )
+        summaries[name]["transformation_findings"] = _audit_panel_transformations(
+            name, dashboards[name], warnings
         )
 
     # Validate every Registry row's exact dashboard identity and its executable
