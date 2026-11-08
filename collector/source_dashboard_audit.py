@@ -188,16 +188,26 @@ def audit_mysql_query_file(
     history_tables = {
         table.casefold()
         for table in re.findall(
-            r"\bfrom\s+zabbix\s*\.\s*(history(?:_uint)?)\b",
+            r"\b(?:from|join)\s+zabbix\s*\.\s*(history(?:_uint)?)\b",
             sql,
             re.IGNORECASE,
         )
     }
     if history_tables == {"history", "history_uint"}:
-        if not re.search(r"\bunion\s+all\b", sql, re.IGNORECASE):
-            issues.append(f"{path.name}: numeric history fallback must combine the tables with UNION ALL")
+        if not re.search(r"\bfrom\s+zabbix\s*\.\s*items\b", sql, re.IGNORECASE):
+            issues.append(f"{path.name}: value_type-aware SQL must resolve items.value_type")
+        if not re.search(r"\bleft\s+join\s+zabbix\s*\.\s*history\s+as\s+h\b", sql, re.IGNORECASE):
+            issues.append(f"{path.name}: value_type-aware SQL must left-join zabbix.history")
+        if not re.search(r"\bleft\s+join\s+zabbix\s*\.\s*history_uint\s+as\s+hu\b", sql, re.IGNORECASE):
+            issues.append(f"{path.name}: value_type-aware SQL must left-join zabbix.history_uint")
+        if not re.search(r"\bi\.\s*value_type\s*=\s*0\b", sql, re.IGNORECASE):
+            issues.append(f"{path.name}: float history join must be gated by value_type=0")
+        if not re.search(r"\bi\.\s*value_type\s*=\s*3\b", sql, re.IGNORECASE):
+            issues.append(f"{path.name}: unsigned history join must be gated by value_type=3")
+        if not re.search(r"\bcoalesce\s*\(", sql, re.IGNORECASE):
+            issues.append(f"{path.name}: value_type-aware SQL must coalesce the selected numeric sample")
         if not re.search(r"\border\s+by\s+time\s+desc\b", sql, re.IGNORECASE):
-            issues.append(f"{path.name}: value_type-aware SQL must order combined rows by time DESC")
+            issues.append(f"{path.name}: value_type-aware SQL must order latest rows by time DESC")
         if set(row.get("collector_history_tables") or []) != history_tables:
             issues.append(f"{path.name}: Registry collector_history_tables must declare history and history_uint")
     elif history_tables == {"history_uint"}:

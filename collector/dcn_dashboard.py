@@ -129,16 +129,22 @@ def build_plan() -> tuple[dict[str, str], dict[str, Any]]:
         filename, query_path = f"{stem}.json", f"config/queries/{stem}.json"
         value_type_aware = str(target["itemid"]) in {"819522", "819553"}
         if value_type_aware:
-            # Zabbix numeric values are in history (float, value_type=0) or
-            # history_uint (unsigned, value_type=3); only the relevant table has rows.
+            # Resolve Zabbix value_type first, then join only the applicable
+            # numeric history table. The derived table also lets History Collector
+            # inject unambiguous outer clock bounds.
             safe_alias = str(target["alias"]).replace("`", "``")
             sql = (
-                f"SELECT clock*1000 AS time, value AS `{safe_alias}` "
-                f"FROM zabbix.history WHERE itemid = '{target['itemid']}' "
-                "UNION ALL "
-                f"SELECT clock*1000 AS time, value AS `{safe_alias}` "
-                f"FROM zabbix.history_uint WHERE itemid = '{target['itemid']}' "
-                "ORDER BY time DESC LIMIT 10"
+                f"SELECT q.clock*1000 AS time, q.value AS `{safe_alias}` "
+                "FROM ("
+                "SELECT COALESCE(h.clock, hu.clock) AS clock, "
+                "COALESCE(h.value, hu.value) AS value "
+                "FROM zabbix.items AS i "
+                "LEFT JOIN zabbix.history AS h "
+                "ON h.itemid = i.itemid AND i.value_type = 0 "
+                "LEFT JOIN zabbix.history_uint AS hu "
+                "ON hu.itemid = i.itemid AND i.value_type = 3 "
+                f"WHERE i.itemid = '{target['itemid']}'"
+                ") AS q ORDER BY time DESC LIMIT 10"
             )
             query_ref_id = str(target.get("ref_id") or "A")
             query_from = "now-15m"

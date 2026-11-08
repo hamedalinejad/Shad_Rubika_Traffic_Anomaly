@@ -103,7 +103,7 @@ Live intake extracts every usable time/value pair from the bounded Grafana respo
 
 ### Zabbix numeric history table selection
 
-The five enabled items now query both numeric Zabbix history tables through `UNION ALL` and a shared descending timestamp limit: `819522`, `819553`, `819593`, `819596`, and `667134`. Numeric floats are stored in `history`; unsigned numeric values are stored in `history_uint`. Only the applicable table should return rows. Actual value_type and sample availability remain unverified until the read-only diagnostic is run on live Zabbix.
+The five enabled items now resolve `items.value_type` and left-join only the matching numeric history table (`history` for float or `history_uint` for unsigned values): `819522`, `819553`, `819593`, `819596`, and `667134`. Numeric floats are stored in `history`; unsigned numeric values are stored in `history_uint`. Only the applicable table should return rows. Actual value_type and sample availability remain unverified until the read-only diagnostic is run on live Zabbix.
 
 ### DDOS-806 panel 17 — s.2 unresolved
 
