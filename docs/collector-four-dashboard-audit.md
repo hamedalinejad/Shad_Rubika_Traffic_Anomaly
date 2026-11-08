@@ -67,6 +67,15 @@ The two TDC panels (11 and 12) contain the same 16 ItemID/alias query pairs. Reg
 
 The three Grafana WAF top-policy discovery references (one TDC and two BDC) expand to twelve policy-specific Collector queries. The individual queries preserve the outer device scope from the source panel and use the corrected shifted-time filter. The Registry's active state and operational notes have been reconciled so enabled WAF series are no longer described as currently disabled.
 
+### Grafana transformation defects
+
+The audit also inspects panel transformations, not only SQL:
+
+- DCN panels 4–10 use a MySQL FROM_UNIXTIME format of %y - %m - %d %h:%i - %p, but the Grafana convertFieldType transformation declares YYYY-MM-DD HH:mm-am. The two formats are incompatible. The Collector query files for these signals return numeric clock milliseconds, so this is a source-dashboard display issue rather than a live Collector timestamp issue.
+- Rubika panel 5 has a convertFieldType rule with an empty targetField. Panel 6 asks Grafana to convert clock*1000 although its current-value SQL selects only value. These are stale/ineffective transformations on display-only current panels.
+- MCI-WAN panel 17 calculates a row sum across s.1–s.8 while s.1 and s.2 both use ItemID 684061. That transformation double-counts the same source ItemID. The correct ItemID for s.2 remains unresolved.
+- MCI-WAN panel 23 also calculates a derived row sum. Collector currently persists the raw input series, not a separate derived-sum series; the dashboard audit makes that distinction explicit.
+
 ## Runtime diagnostics
 
 Each live series now logs its final state, attempts, total elapsed time, endpoint-slot wait, accumulated attempt time, accumulated successful Grafana query time, timestamp, lag and insertion outcome. Each cycle logs total query time, p95 successful query latency, aggregate queue wait and the ten slowest series. This is intended to make the next server log sufficient to distinguish slow Grafana requests, queue pressure, freshness retries, source-empty responses and local processing time.
