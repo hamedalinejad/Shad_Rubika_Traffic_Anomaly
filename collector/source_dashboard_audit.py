@@ -184,7 +184,8 @@ def audit() -> dict[str, Any]:
                 issues.append(f"MCI-WAN itemid {itemid} query must order newest-first and limit live reads to 10: {filename}")
             if not re.search(r"clock\s*\*\s*1000", normalized_sql):
                 issues.append(f"MCI-WAN itemid {itemid} query must expose clock*1000 timestamp: {filename}")
-            if f"itemid = '{itemid}'" not in normalized_sql:
+            itemid_pattern = r"\bitemid\s*=\s*'?" + re.escape(itemid) + r"'?(?:\b|$)"
+            if not re.search(itemid_pattern, normalized_sql):
                 issues.append(f"MCI-WAN itemid predicate mismatch; expected {itemid}: {filename}")
             if "zabbix.history_uint" not in normalized_sql:
                 issues.append(f"MCI-WAN itemid {itemid} query history table changed; verify Zabbix value_type: {filename}")
@@ -197,7 +198,7 @@ def audit() -> dict[str, Any]:
                 "order by clock desc limit 10" in normalized_sql
                 and "zabbix.history_uint" in normalized_sql
                 and re.search(r"clock\s*\*\s*1000", normalized_sql)
-                and f"itemid = '{itemid}'" in normalized_sql
+                and re.search(itemid_pattern, normalized_sql)
             ):
                 mysql_query_checks += 1
         except (OSError, ValueError, TypeError, IndexError) as exc:
