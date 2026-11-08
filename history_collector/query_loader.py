@@ -103,7 +103,7 @@ def _validate_grafana_history_filter(
                 f"{prefix} passes a comma-containing expression to $__timeFilter; use grafana_from_to with explicit boundaries"
             )
     elif mode == "grafana_from_to":
-        if re.search(r"\$__timeFilter\s*\(", sql, re.IGNORECASE):
+        if re.search(r"\\$__timeFilter\\s*\\(", sql, re.IGNORECASE):
             raise QueryConfigurationError(
                 f"{prefix} must use $__timeFrom() and $__timeTo(), not $__timeFilter(), in grafana_from_to mode"
             )

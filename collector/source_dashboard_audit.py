@@ -59,7 +59,7 @@ def audit_mysql_query_file(path: Path, row: dict[str, Any]) -> list[str]:
     if not re.search(r"\bfrom\s+zabbix\s*\.\s*history_uint\b", sql, re.IGNORECASE):
         issues.append(f"{path.name}: SQL must read from zabbix.history_uint")
     if not re.search(r"\border\s+by\s+clock\s+desc\b", sql, re.IGNORECASE):
-        issues.append(f"{path.name}: live SQL must order newest Zabbix clock first")
+        issues.append(f"{path.name}: live SQL must include ORDER BY clock DESC to select the newest Zabbix rows")
     if not re.search(r"\blimit\s+\d+\b", sql, re.IGNORECASE):
         issues.append(f"{path.name}: live SQL must include a finite LIMIT")
     return issues
