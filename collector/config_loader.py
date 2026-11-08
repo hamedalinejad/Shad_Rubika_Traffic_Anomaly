@@ -196,10 +196,32 @@ def validate_collector_registry(cfg: dict, *, path_hint: str | Path | None = Non
     finite_number(poll_cfg, "retry_delay_seconds", 8, minimum=0.1)
     finite_number(poll_cfg, "freshness_retry_delay_seconds", 15, minimum=2.0)
 
+    parallel_limits: dict[str, int] = {}
     for key, default in (("max_workers", 8), ("max_per_endpoint", 2)):
         value = _as_strict_int(parallel_cfg.get(key, default), path=f"{hint}: parallel.{key}")
-        if value < 1:
-            raise RegistryError(f"{hint}: parallel.{key} must be >= 1")
+        if not 1 <= value <= 256:
+            raise RegistryError(f"{hint}: parallel.{key} must be between 1 and 256")
+        parallel_limits[key] = value
+    if parallel_limits["max_per_endpoint"] > parallel_limits["max_workers"]:
+        raise RegistryError(
+            f"{hint}: parallel.max_per_endpoint cannot exceed parallel.max_workers"
+        )
+    for endpoint_name, endpoint_cfg in endpoints_cfg.items():
+        raw_limit = endpoint_cfg.get("max_concurrent_requests")
+        if raw_limit is None:
+            continue
+        endpoint_limit = _as_strict_int(
+            raw_limit,
+            path=f"{hint}: endpoints.{endpoint_name}.max_concurrent_requests",
+        )
+        if not 1 <= endpoint_limit <= 256:
+            raise RegistryError(
+                f"{hint}: endpoints.{endpoint_name}.max_concurrent_requests must be between 1 and 256"
+            )
+        if endpoint_limit > parallel_limits["max_workers"]:
+            raise RegistryError(
+                f"{hint}: endpoints.{endpoint_name}.max_concurrent_requests cannot exceed parallel.max_workers"
+            )
     finite_number(parallel_cfg, "queue_timeout_seconds", 50, minimum=0.1)
     finite_number(parallel_cfg, "retry_backoff_max_seconds", 30, minimum=0.1)
     finite_number(parallel_cfg, "retry_jitter_seconds", 1, minimum=0)
