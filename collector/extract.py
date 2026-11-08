@@ -20,7 +20,19 @@ from typing import Any, Optional, Sequence
 
 
 class ExtractError(Exception):
-    pass
+    """Base class for Grafana response extraction failures."""
+
+
+class DataSourceQueryError(ExtractError):
+    """Grafana returned an explicit datasource/query execution error."""
+
+
+class EmptyResultError(ExtractError):
+    """The query completed but Grafana returned no rows or no frames."""
+
+
+class FieldMappingError(ExtractError):
+    """Rows were returned but the configured time/value fields could not be mapped."""
 
 
 def _field_values(field: dict[str, Any]) -> list[Any]:
@@ -160,22 +172,25 @@ def extract_last_point(
     time_field_names: Sequence[str],
     value_field_names: Sequence[str],
 ) -> tuple[int, float]:
+    results = payload.get("results")
+    if not isinstance(results, dict):
+        raise FieldMappingError("Grafana ds/query response is missing the results object")
+    query_errors = [
+        f"{ref}: {str(block.get('error'))[:400]}"
+        for ref, block in results.items()
+        if isinstance(block, dict) and block.get("error")
+    ]
     frames = _frames_from_response(payload)
     if not frames:
-        results = payload.get("results") or {}
-        errors = []
-        if isinstance(results, dict):
-            for ref, block in results.items():
-                if isinstance(block, dict) and block.get("error"):
-                    errors.append(f"{ref}: {block.get('error')}")
-        raise ExtractError(
-            "No frames in ds/query response"
-            + (f" ({'; '.join(errors)})" if errors else "")
-        )
+        if query_errors:
+            raise DataSourceQueryError("Grafana datasource query failed: " + "; ".join(query_errors))
+        refs = ", ".join(str(ref) for ref in results) or "none"
+        raise EmptyResultError(f"Grafana query returned no frames (result refs: {refs})")
 
     best: Optional[tuple[int, float]] = None
     seen_field_names: list[str] = []
     frame_diagnostics: list[str] = []
+    has_any_rows = False
 
     for frame in frames:
         schema = frame.get("schema") or {}
@@ -183,10 +198,12 @@ def extract_last_point(
         data = frame.get("data") or {}
         values_matrix = data.get("values") if isinstance(data, dict) else None
         if isinstance(fields_meta, list) and isinstance(values_matrix, list):
+            lengths = [len(x) if isinstance(x, list) else -1 for x in values_matrix]
             frame_diagnostics.append(
                 f"fields={[str(x.get('name') or '?') if isinstance(x, dict) else '?' for x in fields_meta]}, "
-                f"lengths={[len(x) if isinstance(x, list) else -1 for x in values_matrix]}"
+                f"lengths={lengths}"
             )
+            has_any_rows = has_any_rows or any(length > 0 for length in lengths)
 
         time_vals: Optional[list[Any]] = None
         value_vals: Optional[list[Any]] = None
@@ -237,6 +254,7 @@ def extract_last_point(
         else:
             fields = frame.get("fields")
             if isinstance(fields, list):
+                has_any_rows = has_any_rows or any(bool(_field_values(f)) for f in fields if isinstance(f, dict))
                 for f in fields:
                     if not isinstance(f, dict):
                         continue
@@ -281,11 +299,17 @@ def extract_last_point(
 
     if best is None:
         unique_names = sorted({n for n in seen_field_names if n})
-        raise ExtractError(
+        message = (
             "Could not find a usable time/value pair "
             f"(time={list(time_field_names)}, value={list(value_field_names)}"
             + (f", frame_fields={unique_names}" if unique_names else "")
             + (f", frame_shapes={frame_diagnostics[:4]}" if frame_diagnostics else "")
             + ")"
         )
+        if not has_any_rows:
+            raise EmptyResultError(
+                "Grafana query returned frames but no sample rows"
+                + (f" (frame_shapes={frame_diagnostics[:4]})" if frame_diagnostics else "")
+            )
+        raise FieldMappingError(message)
     return best

@@ -68,6 +68,61 @@ def discover_panel_files(cfg: CollectorConfig) -> list[Path]:
     return sorted(chosen, key=lambda p: p.name.casefold())
 
 
+def _where_predicate(sql: str) -> str:
+    """Return the top-level WHERE predicate, excluding trailing grouping/order clauses."""
+    where = re.search(r"\\bWHERE\\b", sql, re.IGNORECASE)
+    if where is None:
+        return ""
+    predicate = sql[where.end():]
+    tail = re.search(r"\\b(?:GROUP\\s+BY|HAVING|ORDER\\s+BY)\\b", predicate, re.IGNORECASE)
+    return predicate[:tail.start()] if tail else predicate
+
+
+def _validate_grafana_history_filter(
+    sql: str,
+    *,
+    mode: str,
+    required_column: str,
+    path_name: str,
+    query_index: int,
+) -> None:
+    """Validate Grafana time macros without accepting the MSSQL comma-truncation trap."""
+    predicate = _where_predicate(sql)
+    prefix = f"{path_name}: queries[{query_index}]"
+    if not predicate:
+        raise QueryConfigurationError(f"{prefix} must put its Grafana time filter in a WHERE clause")
+
+    if mode == "grafana_macro":
+        match = re.search(r"\\$__timeFilter\\s*\\(([^)]*)\\)", sql, re.IGNORECASE)
+        if match is None or match.group(0) not in predicate:
+            raise QueryConfigurationError(
+                f"{prefix} must contain $__timeFilter(column) inside WHERE when history.filter_mode is grafana_macro"
+            )
+        if "," in match.group(1):
+            raise QueryConfigurationError(
+                f"{prefix} passes a comma-containing expression to $__timeFilter; use grafana_from_to with explicit boundaries"
+            )
+    elif mode == "grafana_from_to":
+        if re.search(r"\\$__timeFilter\\s*\\(", sql, re.IGNORECASE):
+            raise QueryConfigurationError(
+                f"{prefix} must use $__timeFrom() and $__timeTo(), not $__timeFilter(), in grafana_from_to mode"
+            )
+        for macro in ("$__timeFrom()", "$__timeTo()"):
+            if sql.count(macro) != 1:
+                raise QueryConfigurationError(
+                    f"{prefix} must contain exactly one {macro} macro in grafana_from_to mode"
+                )
+            if macro not in predicate:
+                raise QueryConfigurationError(
+                    f"{prefix} must place {macro} inside the WHERE predicate"
+                )
+
+    if required_column and required_column.casefold() not in predicate.casefold():
+        raise QueryConfigurationError(
+            f"{prefix} does not apply history.time_column={required_column!r} inside WHERE"
+        )
+
+
 def load_panel_query(path: Path) -> PanelQueryFile:
     try:
         content = path.read_text(encoding="utf-8-sig")
@@ -107,20 +162,18 @@ def load_panel_query(path: Path) -> PanelQueryFile:
         if not isinstance(history_cfg, dict):
             raise QueryConfigurationError(f"{path.name}: history metadata must be an object")
         filter_mode = str(history_cfg.get("filter_mode") or "sql_bounds")
-        if filter_mode not in {"sql_bounds", "grafana_macro"}:
+        if filter_mode not in {"sql_bounds", "grafana_macro", "grafana_from_to"}:
             raise QueryConfigurationError(f"{path.name}: unsupported history.filter_mode={filter_mode!r}")
-        if filter_mode == "grafana_macro":
+        if filter_mode in {"grafana_macro", "grafana_from_to"}:
             required_column = str(history_cfg.get("time_column") or "").strip()
             for index, query in enumerate(queries):
-                sql = str(query.get("rawSql") or "")
-                if "$__timeFilter(" not in sql:
-                    raise QueryConfigurationError(
-                        f"{path.name}: queries[{index}] must contain $__timeFilter(...) when history.filter_mode is grafana_macro"
-                    )
-                if required_column and required_column.casefold() not in sql.casefold():
-                    raise QueryConfigurationError(
-                        f"{path.name}: queries[{index}] does not use history.time_column={required_column!r}"
-                    )
+                _validate_grafana_history_filter(
+                    str(query.get("rawSql") or ""),
+                    mode=filter_mode,
+                    required_column=required_column,
+                    path_name=path.name,
+                    query_index=index,
+                )
     return PanelQueryFile(path=path, definition=data, sha256=hashlib.sha256(content.encode("utf-8")).hexdigest())
 
 
@@ -337,12 +390,15 @@ def build_request_body(
 
     for index, original in enumerate(panel.definition["queries"]):
         query = dict(original)
-        if filter_mode == "grafana_macro":
+        if filter_mode in {"grafana_macro", "grafana_from_to"}:
             raw_sql = str(original["rawSql"])
-            if "$__timeFilter(" not in raw_sql:
-                raise QueryConfigurationError(
-                    f"{panel.name}: queries[{index}] must use $__timeFilter(...) for Grafana-managed history bounds"
-                )
+            _validate_grafana_history_filter(
+                raw_sql,
+                mode=filter_mode,
+                required_column=str(history_cfg.get("time_column") or "").strip(),
+                path_name=panel.name,
+                query_index=index,
+            )
             query["rawSql"] = raw_sql
         else:
             query["rawSql"] = build_historical_sql(

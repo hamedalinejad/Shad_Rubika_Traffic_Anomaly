@@ -10,7 +10,32 @@ from history_collector.query_loader import build_request_body, discover_panel_fi
 
 
 class MssqlHistoryMacroTests(unittest.TestCase):
-    def test_mssql_grafana_time_filter_is_preserved_without_mysql_clock_bounds(self) -> None:
+    def test_rejects_comma_containing_column_inside_mssql_time_filter_macro(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            queries = root / "queries"
+            queries.mkdir()
+            definition = {
+                "history": {
+                    "filter_mode": "grafana_macro",
+                    "time_column": "DATEADD(MINUTE, -210, dt)",
+                },
+                "queries": [{
+                    "refId": "A",
+                    "datasource": {"type": "mssql", "uid": "7xyVBsZSk"},
+                    "rawSql": (
+                        "SELECT clock*1000, [count] FROM WAF_history "
+                        "WHERE $__timeFilter(DATEADD(MINUTE, -210, dt))"
+                    ),
+                }],
+            }
+            path = queries / "unsafe.json"
+            path.write_text(json.dumps(definition), encoding="utf-8")
+            from history_collector.query_loader import QueryConfigurationError
+            with self.assertRaisesRegex(QueryConfigurationError, "comma-containing expression"):
+                load_panel_query(path)
+
+    def test_mssql_explicit_time_bounds_are_preserved_without_mysql_clock_bounds(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             queries = root / "queries"
@@ -19,7 +44,7 @@ class MssqlHistoryMacroTests(unittest.TestCase):
                 "from": "now-15m",
                 "to": "now",
                 "history": {
-                    "filter_mode": "grafana_macro",
+                    "filter_mode": "grafana_from_to",
                     "time_column": "DATEADD(MINUTE, -210, dt)",
                 },
                 "queries": [{
@@ -29,7 +54,7 @@ class MssqlHistoryMacroTests(unittest.TestCase):
                         "SELECT CAST(DATEDIFF(SECOND, '1970-01-01', "
                         "DATEADD(MINUTE, -210, dt)) AS BIGINT) * 1000 AS [clock*1000], "
                         "[count] AS [value] FROM WAF_history WHERE policyname = 'P1' "
-                        "AND $__timeFilter(DATEADD(MINUTE, -210, dt)) ORDER BY dt ASC"
+                        "AND DATEADD(MINUTE, -210, dt) BETWEEN $__timeFrom() AND $__timeTo() ORDER BY dt ASC"
                     ),
                     "format": "table",
                     "rawQuery": True,
@@ -62,7 +87,7 @@ class MssqlHistoryMacroTests(unittest.TestCase):
                 max_data_points_cap=10000,
             )
         self.assertNotIn("history", body)
-        self.assertIn("$__timeFilter(DATEADD(MINUTE, -210, dt))", body["queries"][0]["rawSql"])
+        self.assertIn("DATEADD(MINUTE, -210, dt) BETWEEN $__timeFrom() AND $__timeTo()", body["queries"][0]["rawSql"])
         self.assertNotIn("clock >=", body["queries"][0]["rawSql"].lower())
 
 

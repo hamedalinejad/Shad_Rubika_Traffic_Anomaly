@@ -31,7 +31,13 @@ from collector.config_loader import (
 from collector.events import EventStore
 from collector.progress import ParallelCollectionProgress
 from collector.resilience import get_endpoint_circuit
-from collector.extract import ExtractError, extract_last_point
+from collector.extract import (
+    DataSourceQueryError,
+    EmptyResultError,
+    ExtractError,
+    FieldMappingError,
+    extract_last_point,
+)
 from collector.grafana_client import GrafanaClient, GrafanaClientError
 from collector.schema import TrafficPoint
 from collector.time_normalize import check_grid_timestamp_ms
@@ -605,9 +611,35 @@ def _collect_series_once(
             or defaults.get("value_field_names")
             or ["value"],
         )
+    except DataSourceQueryError as e:
+        _emit_status_transition(
+            events, series_id, "source_result", "query_error",
+            "datasource_query_error", "error",
+            f"Grafana returned a datasource/query error: {e}",
+            {"query_file": str(series.get("query_file") or ""), "endpoint": client.endpoint_name},
+        )
+        raise
+    except EmptyResultError as e:
+        _emit_status_transition(
+            events, series_id, "source_result", "empty",
+            "source_empty_result", "warn",
+            f"Grafana query completed but returned no samples: {e}",
+            {"query_file": str(series.get("query_file") or ""), "endpoint": client.endpoint_name},
+        )
+        raise
+    except FieldMappingError as e:
+        _emit_status_transition(
+            events, series_id, "source_result", "field_mapping_error",
+            "field_mapping_error", "error",
+            f"Grafana returned rows that could not be mapped: {e}",
+            {"query_file": str(series.get("query_file") or ""), "endpoint": client.endpoint_name},
+        )
+        raise
     except ExtractError as e:
         _safe_emit(events, "error", "extract_fail", str(e), series_id=series_id)
         raise
+
+    _last_status_by_series.pop((series_id, "source_result"), None)
 
     # Preserve the exact source timestamp. Exact-grid membership is diagnostic only;
     # Core maps the unchanged timestamp to the nearest Baseline slot.
@@ -1145,8 +1177,25 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                             final_state = "CIRCUIT OPEN"
                             final_detail = f"{attempt_error.kind} · circuit cooldown {snapshot['cooldown_remaining_seconds']:.1f}s · {attempt_error}"
                             break
+                    elif isinstance(attempt_error, EmptyResultError):
+                        # A completed query with zero rows is an observed source
+                        # condition, not a transport/extraction failure. Do not
+                        # spend the cycle budget polling the same empty result.
+                        final_state = "EMPTY RESULT"
+                        final_detail = str(attempt_error)
+                        break
+                    elif isinstance(attempt_error, DataSourceQueryError):
+                        final_state = "QUERY ERROR"
+                        final_detail = str(attempt_error)
+                        break
+                    elif isinstance(attempt_error, FieldMappingError):
+                        final_state = "FIELD MAPPING ERROR"
+                        final_detail = str(attempt_error)
+                        break
                     elif isinstance(attempt_error, ExtractError):
-                        retryable = True
+                        final_state = "EXTRACT ERROR"
+                        final_detail = str(attempt_error)
+                        break
                     elif isinstance(attempt_error, sqlite3.OperationalError):
                         retryable = any(token in str(attempt_error).lower() for token in ("locked", "busy", "temporarily"))
                     else:
@@ -1183,7 +1232,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                         ) > float(poll.get("interval_seconds") or 120)
                     ),
                 )
-            if last_error is not None and not cycle_had_new_point and final_state != "CIRCUIT OPEN":
+            if last_error is not None and not isinstance(last_error, EmptyResultError) and not cycle_had_new_point and final_state != "CIRCUIT OPEN":
                 _safe_emit(events, "error", "collect_failed", str(last_error), series_id=sid, detail={"kind": getattr(last_error, "kind", type(last_error).__name__), "attempts": attempts_made, "endpoint": endpoint_name})
             if cycle_had_new_point and last_error is not None:
                 final_state = "NEW OFF-GRID" if (new_point_result or {}).get("grid_status") == "off_grid" else "NEW"
@@ -1191,9 +1240,14 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
             elif last_error is not None and final_state == "FAILED":
                 final_detail = str(last_error)
             progress.update(display_id, endpoint=endpoint_name, state=final_state, attempt=f"{attempts_made}/{retries}", detail=final_detail)
+            result_status = (
+                "empty" if isinstance(last_error, EmptyResultError)
+                else "collected" if last_result is not None or cycle_had_new_point
+                else "failed"
+            )
             return {
                 "progress_id": display_id, "series_id": sid,
-                "status": "collected" if last_result is not None or cycle_had_new_point else "failed",
+                "status": result_status,
                 "final_state": final_state, "error": str(last_error) if last_error else None,
                 "attempts": attempts_made, "last_result": last_result,
                 "cycle_had_new_point": cycle_had_new_point,
@@ -1233,10 +1287,16 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
 
     final_results.sort(key=lambda item: display_ids.index(item["progress_id"]) if item.get("progress_id") in display_ids else len(display_ids))
     collected = sum(1 for item in final_results if item.get("status") == "collected")
-    hard_failure_states = {"FAILED", "CIRCUIT OPEN", "QUEUE TIMEOUT", "INVALID QUERY"}
+    hard_failure_states = {
+        "FAILED", "CIRCUIT OPEN", "QUEUE TIMEOUT", "INVALID QUERY",
+        "QUERY ERROR", "FIELD MAPPING ERROR", "EXTRACT ERROR",
+    }
+    empty_results = sum(1 for item in final_results if item.get("status") == "empty")
+    query_errors = sum(1 for item in final_results if item.get("final_state") == "QUERY ERROR")
+    mapping_errors = sum(1 for item in final_results if item.get("final_state") == "FIELD MAPPING ERROR")
     failed = sum(
         1 for item in final_results
-        if item.get("status") != "collected" or item.get("final_state") in hard_failure_states
+        if item.get("status") not in {"collected", "empty"} or item.get("final_state") in hard_failure_states
     )
     budget_skips = sum(1 for item in final_results if item.get("final_state") == "BUDGET SKIP")
     timeouts = sum(
@@ -1277,7 +1337,10 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
             ("Preflight", f"{preflight_duration:.1f}s"),
             ("Request execution", f"{execution_duration:.1f}s / {cycle_budget:.0f}s budget"),
             ("Cycle budget", f"{cycle_budget:.0f}s"),
-            ("Panel responses accepted", collected),
+            ("Panel responses with samples", collected),
+            ("Valid empty query results", empty_results),
+            ("Datasource query errors", query_errors),
+            ("Field mapping errors", mapping_errors),
             ("Failed / preflight rejected", failed),
             ("Budget skips", budget_skips),
             ("Timeout-like failures", timeouts),
@@ -1287,7 +1350,8 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
             ("Duration", f"{duration:.1f}s"),
         ])
     summary = {
-        "total": len(series_list), "collected": collected, "failed": failed,
+        "total": len(series_list), "collected": collected, "empty_results": empty_results,
+        "query_errors": query_errors, "mapping_errors": mapping_errors, "failed": failed,
         "budget_skips": budget_skips, "timeouts": timeouts,
         "new_points": new_points, "duplicates": duplicates, "warnings": warnings,
         "duration_seconds": round(duration, 3),
@@ -1298,7 +1362,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
         "results": final_results,
     }
     # Preserve the prior loop contract: a cycle with zero valid panel responses is a failed cycle.
-    if collected == 0:
+    if collected + empty_results == 0:
         raise SystemExit(1)
     return summary
 

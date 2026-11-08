@@ -13,7 +13,14 @@ import unittest
 from pathlib import Path
 
 from collector.bus import PointBus
-from collector.extract import ExtractError, _to_ms, extract_last_point
+from collector.extract import (
+    DataSourceQueryError,
+    EmptyResultError,
+    ExtractError,
+    FieldMappingError,
+    _to_ms,
+    extract_last_point,
+)
 from collector.resilience import EndpointCircuitBreaker
 from collector.schedule import IRAN, SeriesSchedule, next_collect_at
 from collector.schema import TrafficPoint
@@ -92,7 +99,7 @@ class GrafanaFrameExtractionTests(unittest.TestCase):
         self.assertEqual(_to_ms("2026-07-05T00:01:00.000Z"), expected)
         self.assertIsNone(_to_ms(True))
 
-    def test_unusable_frame_reports_shape_instead_of_silently_returning(self) -> None:
+    def test_nonempty_frame_with_unmapped_fields_reports_field_mapping_error(self) -> None:
         payload = {
             "results": {
                 "I": {
@@ -103,7 +110,33 @@ class GrafanaFrameExtractionTests(unittest.TestCase):
                 }
             }
         }
-        with self.assertRaisesRegex(ExtractError, "frame_shapes"):
+        with self.assertRaisesRegex(FieldMappingError, "frame_shapes"):
+            extract_last_point(payload, ["time"], ["Secure-1-IN"])
+
+    def test_empty_grafana_frame_is_classified_as_empty_result(self) -> None:
+        payload = {
+            "results": {
+                "I": {
+                    "frames": [{
+                        "schema": {"fields": []},
+                        "data": {"values": []},
+                    }]
+                }
+            }
+        }
+        with self.assertRaisesRegex(EmptyResultError, "no sample rows"):
+            extract_last_point(payload, ["time"], ["Secure-1-IN"])
+
+    def test_datasource_sql_error_is_not_misclassified_as_empty_or_field_mapping(self) -> None:
+        payload = {
+            "results": {
+                "I": {
+                    "error": "query failed: Incorrect syntax near ')'.",
+                    "frames": [],
+                }
+            }
+        }
+        with self.assertRaisesRegex(DataSourceQueryError, "Incorrect syntax"):
             extract_last_point(payload, ["time"], ["Secure-1-IN"])
 
 
