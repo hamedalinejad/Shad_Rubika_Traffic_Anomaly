@@ -296,7 +296,7 @@ def _rubika_exclusion_reason(query: dict[str, Any]) -> str | None:
     return None
 
 
-def _audit_panel_transformations(
+def audit_panel_transformations(
     name: str,
     dashboard: dict[str, Any],
     warnings: list[str],
@@ -564,7 +564,7 @@ def audit() -> dict[str, Any]:
             name, dashboards[name], source_queries[name], source_rows[name],
             warnings=warnings, issues=issues,
         )
-        summaries[name]["transformation_findings"] = _audit_panel_transformations(
+        summaries[name]["transformation_findings"] = audit_panel_transformations(
             name, dashboards[name], warnings
         )
 
