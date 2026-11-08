@@ -127,21 +127,21 @@ def build_plan() -> tuple[dict[str, str], dict[str, Any]]:
         alias_slug = slug(target["alias"])
         stem = f"dcn_{target['itemid']}_{alias_slug}"
         filename, query_path = f"{stem}.json", f"config/queries/{stem}.json"
-        is_secure_1_in = (
-            str(target["itemid"]) == "819522"
-            and str(target["alias"]).casefold() == "secure-1-in"
-        )
-        if is_secure_1_in:
-            # Keep this query aligned with both source-dashboard panels (11 and 12).
-            # Some Grafana/MySQL datasource versions expose different frame labels
-            # when the SQL is rewritten with an explicit time alias/backtick alias.
+        value_type_aware = str(target["itemid"]) in {"819522", "819553"}
+        if value_type_aware:
+            # Zabbix numeric values are in history (float, value_type=0) or
+            # history_uint (unsigned, value_type=3); only the relevant table has rows.
+            safe_alias = str(target["alias"]).replace("`", "``")
             sql = (
-                f"SELECT clock*1000, value AS '{target['alias']}' "
+                f"SELECT clock*1000 AS time, value AS `{safe_alias}` "
+                f"FROM zabbix.history WHERE itemid = '{target['itemid']}' "
+                "UNION ALL "
+                f"SELECT clock*1000 AS time, value AS `{safe_alias}` "
                 f"FROM zabbix.history_uint WHERE itemid = '{target['itemid']}' "
-                "ORDER BY clock DESC LIMIT 10"
+                "ORDER BY time DESC LIMIT 10"
             )
-            query_ref_id = str(target.get("ref_id") or "I")
-            query_from = "now-6h"
+            query_ref_id = str(target.get("ref_id") or "A")
+            query_from = "now-15m"
         else:
             sql = (
                 f"SELECT clock*1000 AS time, value AS {chr(96)}{target['alias']}{chr(96)} "
@@ -172,6 +172,7 @@ def build_plan() -> tuple[dict[str, str], dict[str, Any]]:
             "bus_table": f"points_{stem}", "priority": 90, "baseline_folder": stem,
             "dashboard_source": "mci-dc", "dashboard_resource_uid": parsed["dashboard_resource_uid"],
             "datasource_uid": target["uid"], "source_dataset": target["dataset"], "source_table": target["table"],
+            **({"collector_history_tables": ["history", "history_uint"]} if value_type_aware else {}),
             "source_query_ref_id": target["ref_id"],
             "source_query_key": f"{target['uid']}:{target['dataset']}.{target['table']}:{target['itemid']}:{target['alias']}",
             "source_panel_ids": target["source_panel_ids"], "source_panel_titles": target["source_panel_titles"],
@@ -283,6 +284,7 @@ def main(argv: list[str] | None = None) -> int:
             "itemid", "panel_title", "axis_name", "bus_table", "priority",
             "baseline_folder", "datasource_uid", "source_dataset", "source_table",
             "source_query_ref_id", "source_query_key", "source_panel_ids",
+            "collector_history_tables",
             "source_panel_titles",
         )
         for series_id in set(actual_dcn).intersection(expected_dcn):

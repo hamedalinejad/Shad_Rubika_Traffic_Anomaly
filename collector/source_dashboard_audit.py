@@ -41,7 +41,10 @@ def _sql_alias(sql: str) -> str | None:
 
 
 def _sql_itemid(sql: str) -> str | None:
-    matches = re.findall(r"\bitemid\s*=\s*['\"]?(\d+)['\"]?", sql, re.IGNORECASE)
+    # One ItemID may appear in both branches of the approved numeric-table UNION.
+    matches = list(dict.fromkeys(
+        re.findall(r"\bitemid\s*=\s*['\"]?(\d+)['\"]?", sql, re.IGNORECASE)
+    ))
     return matches[0] if len(matches) == 1 else None
 
 
@@ -182,12 +185,28 @@ def audit_mysql_query_file(
         issues.append(f"{path.name}: SQL itemid {actual_itemid!r} does not match Registry itemid {expected_itemid!r}")
     if not actual_alias or actual_alias.casefold() != expected_alias.casefold():
         issues.append(f"{path.name}: SQL value alias {actual_alias!r} does not match Registry axis_name {expected_alias!r}")
-    if not re.search(r"\bfrom\s+zabbix\s*\.\s*history_uint\b", sql, re.IGNORECASE):
-        issues.append(f"{path.name}: SQL must read from zabbix.history_uint")
+    history_tables = {
+        table.casefold()
+        for table in re.findall(
+            r"\bfrom\s+zabbix\s*\.\s*(history(?:_uint)?)\b",
+            sql,
+            re.IGNORECASE,
+        )
+    }
+    if history_tables == {"history", "history_uint"}:
+        if not re.search(r"\bunion\s+all\b", sql, re.IGNORECASE):
+            issues.append(f"{path.name}: numeric history fallback must combine the tables with UNION ALL")
+        if not re.search(r"\border\s+by\s+time\s+desc\b", sql, re.IGNORECASE):
+            issues.append(f"{path.name}: value_type-aware SQL must order combined rows by time DESC")
+        if set(row.get("collector_history_tables") or []) != history_tables:
+            issues.append(f"{path.name}: Registry collector_history_tables must declare history and history_uint")
+    elif history_tables == {"history_uint"}:
+        if not re.search(r"\border\s+by\s+clock\s+desc\b", sql, re.IGNORECASE):
+            issues.append(f"{path.name}: live SQL must include ORDER BY clock DESC")
+    else:
+        issues.append(f"{path.name}: unsupported Zabbix history table set {sorted(history_tables)}")
     if not re.search(r"\bclock\s*\*\s*1000\b", sql, re.IGNORECASE):
-        issues.append(f"{path.name}: SQL must return the original Zabbix clock as epoch milliseconds")
-    if not re.search(r"\border\s+by\s+clock\s+desc\b", sql, re.IGNORECASE):
-        issues.append(f"{path.name}: live SQL must include ORDER BY clock DESC to select the newest Zabbix rows")
+        issues.append(f"{path.name}: SQL must return epoch milliseconds")
     limit_match = re.search(r"\blimit\s+(\d+)\b", sql, re.IGNORECASE)
     if not limit_match:
         issues.append(f"{path.name}: live SQL must include a finite LIMIT")

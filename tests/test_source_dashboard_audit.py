@@ -33,6 +33,22 @@ class SourceDashboardQueryAuditTests(unittest.TestCase):
             }), encoding="utf-8")
             self.assertEqual(audit_mysql_query_file(path, row), [])
 
+    def test_mysql_audit_accepts_value_type_aware_history_union(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "query.json"
+            row = {"itemid": "819593", "axis_name": "Receive-IG", "datasource_uid": "32DK0lc4z",
+                   "collector_history_tables": ["history", "history_uint"]}
+            path.write_text(json.dumps({"queries": [{
+                "refId": "A", "datasource": {"type": "mysql", "uid": "32DK0lc4z"},
+                "rawQuery": True, "format": "table",
+                "rawSql": (
+                    "SELECT clock*1000 AS time, value AS `Receive-IG` FROM zabbix.history WHERE itemid='819593' "
+                    "UNION ALL SELECT clock*1000 AS time, value AS `Receive-IG` FROM zabbix.history_uint "
+                    "WHERE itemid='819593' ORDER BY time DESC LIMIT 10"
+                ),
+            }]}), encoding="utf-8")
+            self.assertEqual(audit_mysql_query_file(path, row), [])
+
     def test_mysql_audit_catches_itemid_alias_and_unbounded_query_drift(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "query.json"

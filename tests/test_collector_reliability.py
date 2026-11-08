@@ -7,12 +7,15 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import os
+import sqlite3
 import tempfile
 import time
 import unittest
 from pathlib import Path
 
 from collector.bus import PointBus
+from collector.events import EventStore
+from collector.runner import _collect_series_once
 from collector.extract import (
     DataSourceQueryError,
     EmptyResultError,
@@ -20,6 +23,7 @@ from collector.extract import (
     FieldMappingError,
     _to_ms,
     extract_last_point,
+    extract_points,
 )
 from collector.resilience import EndpointCircuitBreaker
 from collector.schedule import IRAN, SeriesSchedule, next_collect_at
@@ -57,6 +61,18 @@ class GrafanaFrameExtractionTests(unittest.TestCase):
             ),
             (1_800_000_120_000, 250.0),
         )
+
+    def test_extracts_all_ten_samples_in_ascending_timestamp_order(self) -> None:
+        oldest = 1_800_000_000_000
+        timestamps = [oldest + index * 120_000 for index in range(10)]
+        values = [100 + index for index in range(10)]
+        payload = {"results": {"A": {"frames": [{
+            "schema": {"fields": [{"name": "time", "type": "time"}, {"name": "Metric", "type": "number"}]},
+            "data": {"values": [list(reversed(timestamps)), list(reversed(values))]},
+        }]}}}
+        expected = list(zip(timestamps, [float(value) for value in values]))
+        self.assertEqual(extract_points(payload, ["time"], ["Metric"]), expected)
+        self.assertEqual(extract_last_point(payload, ["time"], ["Metric"]), expected[-1])
 
     def test_accepts_time_typed_iso_field_and_unaliased_numeric_value(self) -> None:
         payload = {
@@ -169,6 +185,47 @@ class PointBusPersistenceTests(unittest.TestCase):
             self.assertEqual(second.publish_detailed(point_out), (True, False, None))
             self.assertEqual(first.stats()["total"], 1)
             self.assertEqual(second.stats()["total"], 1)
+
+
+
+class MultiPointCollectionTests(unittest.TestCase):
+    def test_collect_persists_all_rows_oldest_first_and_overlap_is_idempotent(self) -> None:
+        now_ms = time.time_ns() // 1_000_000
+        latest_ms = (now_ms // 120_000) * 120_000 + 60_000
+        if latest_ms > now_ms:
+            latest_ms -= 120_000
+        timestamps = [latest_ms - (9 - i) * 120_000 for i in range(10)]
+        values = [float(1000 + i) for i in range(10)]
+        payload = {"results": {"A": {"frames": [{
+            "schema": {"fields": [{"name": "time", "type": "time"}, {"name": "Metric", "type": "number"}]},
+            "data": {"values": [list(reversed(timestamps)), list(reversed(values))]},
+        }]}}}
+        class FakeGrafanaClient:
+            endpoint_name = "main"
+            def query(self, _body):
+                return payload
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            bus = PointBus(root / "bus.sqlite", "points_multi")
+            events = EventStore(root / "events.sqlite")
+            cfg = {"defaults": {"time_field_names": ["time"], "value_field_names": ["Metric"]}}
+            series = {
+                "series_id": "TEST_MULTI_POINT", "bus_table": "points_multi",
+                "query_file": "test_multi.json", "time_field_names": ["time"],
+                "value_field_names": ["Metric"],
+                "schedule": {"expected_lag_seconds": 300, "stale_slack_seconds": 120, "stale_error_slack_seconds": 300},
+            }
+            _client, first = _collect_series_once(cfg, FakeGrafanaClient(), bus, events, series, 60, query_body={})
+            self.assertEqual((first["row_count"], first["inserted_count"], first["duplicate_count"]), (10,10,0))
+            self.assertTrue(first["inserted"])
+            with sqlite3.connect(bus.db_path) as conn:
+                rows=conn.execute("SELECT timestamp_ms,value FROM points_multi ORDER BY id").fetchall()
+            self.assertEqual([r[0] for r in rows],timestamps)
+            self.assertEqual([r[1] for r in rows],values)
+            _client, second = _collect_series_once(cfg, FakeGrafanaClient(), bus, events, series, 60, query_body={})
+            self.assertEqual((second["row_count"], second["inserted_count"], second["duplicate_count"]), (10,0,10))
+            self.assertFalse(second["inserted"])
+            self.assertEqual(bus.stats()["total"],10)
 
 
 class CircuitBreakerConcurrencyTests(unittest.TestCase):

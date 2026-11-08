@@ -2745,7 +2745,11 @@
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
       ],
-      "datasource_type": "mysql"
+      "datasource_type": "mysql",
+      "collector_history_tables": [
+        "history",
+        "history_uint"
+      ]
     },
     {
       "series_id": "DCN_819553_SECURE_2_IN",
@@ -2789,7 +2793,11 @@
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
       ],
-      "datasource_type": "mysql"
+      "datasource_type": "mysql",
+      "collector_history_tables": [
+        "history",
+        "history_uint"
+      ]
     },
     {
       "series_id": "DCN_819561_SECURE_1_OUT",
@@ -4792,7 +4800,11 @@
       "panel_title": "MCI - Tohid - E805-ASR1013R-01",
       "source_query_ref_id": "A",
       "source_query_key": "32DK0lc4z:zabbix.history_uint:819593",
-      "note": "MCI-WAN itemid 819593; alias=Receive-IG; source panels=13"
+      "note": "MCI-WAN itemid 819593; alias=Receive-IG; source panels=13",
+      "collector_history_tables": [
+        "history",
+        "history_uint"
+      ]
     },
     {
       "series_id": "MCI_WAN_819596_TRANSMIT_IG",
@@ -4835,7 +4847,11 @@
       "panel_title": "MCI - Tohid - E805-ASR1013R-01",
       "source_query_ref_id": "B",
       "source_query_key": "32DK0lc4z:zabbix.history_uint:819596",
-      "note": "MCI-WAN itemid 819596; alias=Transmit-IG; source panels=13"
+      "note": "MCI-WAN itemid 819596; alias=Transmit-IG; source panels=13",
+      "collector_history_tables": [
+        "history",
+        "history_uint"
+      ]
     },
     {
       "series_id": "MCI_WAN_684061_S_1",
@@ -6297,7 +6313,11 @@
       "panel_title": "MCI - BABAI - FG-Sessions ",
       "source_query_ref_id": "A",
       "source_query_key": "32DK0lc4z:zabbix.history_uint:667134",
-      "note": "MCI-WAN itemid 667134; alias=TEH-BDC-F02-RE128-MCI-FWL-FG6000F-01; source panels=4"
+      "note": "MCI-WAN itemid 667134; alias=TEH-BDC-F02-RE128-MCI-FWL-FG6000F-01; source panels=4",
+      "collector_history_tables": [
+        "history",
+        "history_uint"
+      ]
     },
     {
       "series_id": "SHAD_RUBIKA_RDC",
