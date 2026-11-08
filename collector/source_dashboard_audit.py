@@ -187,7 +187,7 @@ def audit() -> dict[str, Any]:
             normalized_sql = sql.casefold()
             if "order by clock desc limit 10" not in normalized_sql:
                 issues.append(f"MCI-WAN itemid {itemid} query must order newest-first and limit live reads to 10: {filename}")
-            if not re.search(r"clock\s*\*\s*1000\s+AS\s+time\b", normalized_sql):
+            if not re.search(r"clock\s*\*\s*1000\s+as\s+time\b", normalized_sql):
                 issues.append(f"MCI-WAN itemid {itemid} query must expose clock*1000 AS time: {filename}")
             if expected_alias.casefold() not in normalized_sql:
                 issues.append(f"MCI-WAN itemid {itemid} query alias changed: expected {expected_alias!r}")
