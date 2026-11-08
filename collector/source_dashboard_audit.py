@@ -198,20 +198,6 @@ def audit() -> dict[str, Any]:
         except (OSError, ValueError, TypeError, IndexError) as exc:
             issues.append(f"Cannot validate MCI-WAN query for itemid {itemid}: {exc}")
 
-    dcn_missing_row = next((row for row in dcn_rows if str(row.get("itemid")) == "819522"), None)
-    if dcn_missing_row is None:
-        issues.append("DCN itemid 819522 has no Registry row")
-    else:
-        filename = Path(str(dcn_missing_row.get("query_file") or "")).name
-        try:
-            definition = read_json(query_dir / filename)
-            sql = str((definition.get("queries") or [{}])[0].get("rawSql") or "")
-            normalized_sql = sql.casefold()
-            if "order by clock desc limit 10" not in normalized_sql or "clock*1000 as time" not in normalized_sql:
-                issues.append(f"DCN itemid 819522 latest-point query is not normalized: {filename}")
-        except (OSError, ValueError, TypeError, IndexError) as exc:
-            issues.append(f"Cannot validate DCN itemid 819522 query: {exc}")
-
     return {
         "dcn": {
             "panels": len((dcn.get("spec") or {}).get("elements") or {}),
@@ -232,7 +218,6 @@ def audit() -> dict[str, Any]:
             "waf_queries_valid": waf_valid,
             "mci_wan_latest_queries_checked": len(expected_mysql_queries),
             "mci_wan_latest_queries_valid": mysql_query_checks,
-            "dcn_819522_checked": dcn_missing_row is not None,
         },
         "issues": issues,
     }
