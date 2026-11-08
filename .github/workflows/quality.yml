@@ -49,7 +49,7 @@ jobs:
           PY
       - name: Validate Collector-owned DCN dashboard assets
         run: python -m collector.dcn_dashboard --check
-      - name: Validate complete DCN and MCI-WAN source dashboard coverage
+      - name: Validate all four Grafana source dashboards and Collector coverage
         run: python -m collector.source_dashboard_audit --check
 
   dashboard:
