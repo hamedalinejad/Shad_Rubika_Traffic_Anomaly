@@ -3,7 +3,7 @@
   "to": "now",
   "queries": [
     {
-      "refId": "A",
+      "refId": "K",
       "datasource": {
         "type": "mysql",
         "uid": "32DK0lc4z"
