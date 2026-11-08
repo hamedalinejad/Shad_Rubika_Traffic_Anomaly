@@ -1,1 +1,22 @@
-PLACEHOLDER
+{
+  "version": "4.1-BROKEN-RESTORE-REQUIRED",
+  "description": "EMERGENCY: previous push replaced collector with PLACEHOLDER. Restore config/collector.json from commit 1aedb4f70ca7480378bfb897c880c55f7c64e41f then merge config/series_rubika_keyhan_additions.json using scripts/merge_rubika_keyhan_series.py",
+  "series": [],
+  "endpoints": {
+    "main": {
+      "base_url": "http://172.21.19.40:3000",
+      "auth_mode": "basic",
+      "timeout_seconds": 45,
+      "verify_tls": false
+    }
+  },
+  "defaults": {
+    "auth_mode": "basic",
+    "username_env": "GRAFANA_USER",
+    "password_env": "GRAFANA_PASSWORD",
+    "timeout_seconds": 45,
+    "verify_tls": false,
+    "time_field_names": ["clock*1000", "time", "Time"],
+    "value_field_names": ["value", "Value"]
+  }
+}
