@@ -265,6 +265,7 @@ def audit() -> dict[str, Any]:
         source_rows = [
             row for row in rows
             if str(row.get("dashboard_uid") or "") == expected_uid
+            and str(row.get("datasource_uid") or "").strip()
         ]
         source_by_panel_item = {
             (int(query["panel_id"]), str(query["itemid"])): query
