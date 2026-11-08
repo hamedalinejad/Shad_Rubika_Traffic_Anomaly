@@ -822,7 +822,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
     # collect_job owns its retry timer, so a sleeping series occupies a worker.
     # Give each enabled series a worker slot; endpoint semaphores below remain
     # the strict limit on simultaneous Grafana HTTP requests.
-    max_workers = max(1, min(128, max(configured_workers, enabled_series_count)))
+    max_workers = max(1, min(256, max(configured_workers, enabled_series_count)))
     try:
         max_per_endpoint = max(1, min(max_workers, int(parallel_cfg.get("max_per_endpoint") or 4)))
     except (TypeError, ValueError):
