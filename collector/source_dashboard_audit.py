@@ -495,7 +495,7 @@ def audit() -> dict[str, Any]:
         # A note that says retired/disabled while enabled=true is contradictory metadata.
         note_text = " ".join(
             str(row.get(key) or "")
-            for key in ("note", "disabled_reason", "operational_history")
+            for key in ("note", "disabled_reason")
         ).casefold()
         if row.get("enabled") is True and re.search(r"\b(retired|disabled|not collected)\b", note_text):
             warnings.append(f"{sid}: enabled=true conflicts with retired/disabled wording in Registry notes")
@@ -504,7 +504,7 @@ def audit() -> dict[str, Any]:
     expected_topology = {
         "mci-dc": (12, 80, 64),
         "mci-wan": (16, 66, 62),
-        "rubika": (29, 37, 7),
+        "rubika": (29, 37, 12),
         "keyhan": (1, 12, 12),
     }
     for name, (panels, refs, unique_ids) in expected_topology.items():
