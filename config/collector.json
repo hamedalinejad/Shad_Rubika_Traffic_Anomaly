@@ -1,6 +1,6 @@
 {
-  "version": "4.2",
-  "description": "Production Collector Registry: restored baseline registry plus Rubika regional and Keyhan Users coverage; endpoint concurrency configured for 200.",
+  "version": "4.3",
+  "description": "Collector Registry with complete four-dashboard source identity metadata and explicit 200-way endpoint concurrency.",
   "poll": {
     "interval_seconds": 120,
     "retry_count": 2,
@@ -77,7 +77,21 @@
       },
       "bus_table": "points",
       "priority": 10,
-      "baseline_folder": "shad_traffic"
+      "baseline_folder": "shad_traffic",
+      "dashboard_source": "rubika",
+      "datasource_uid": "32DK0lc4z",
+      "datasource_type": "mysql",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_panel_ids": [
+        4
+      ],
+      "source_panel_titles": [
+        "SHAD-Traffic"
+      ],
+      "source_query_ref_id": "A",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:771910",
+      "source_axis_alias": "Shad-Trraffic"
     },
     {
       "series_id": "SHAD_RUBIKA_SESSIONS",
@@ -110,7 +124,21 @@
         "retry_lag_tolerance_seconds": 90
       },
       "priority": 20,
-      "baseline_folder": "shad_sessions"
+      "baseline_folder": "shad_sessions",
+      "dashboard_source": "rubika",
+      "datasource_uid": "32DK0lc4z",
+      "datasource_type": "mysql",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_panel_ids": [
+        2
+      ],
+      "source_panel_titles": [
+        "SHAD-Sessions"
+      ],
+      "source_query_ref_id": "A",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:771818",
+      "source_axis_alias": "Shad-Sessions"
     },
     {
       "series_id": "MCI_TOHID_FG_SESSIONS_RE608",
@@ -615,14 +643,13 @@
       "axis_name": "GS1_mci",
       "policy_name": "GS1_mci",
       "datasource_type": "mssql",
-      "note": "MCI-WAN TDC WAF Top Policies; policy=GS1_mci; live + historical time-series",
+      "note": "MCI-WAN TDC WAF Top Policies; policy=GS1_mci; live + historical time-series Current Registry state: enabled; query uses explicit shifted-time bounds. Monitor MSSQL latency and timeout events.",
       "schedule": {
         "phase_minute_mod": 0,
         "collect_delay_seconds": 25,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 90
       },
-      "disabled_reason": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint.",
       "priority": 55,
       "baseline_folder": "mci_tdc_waf_policy_gs1_mci",
       "dashboard_source": "mci-wan",
@@ -636,7 +663,8 @@
       ],
       "datasource_uid": "7xyVBsZSk",
       "source_dataset": "FG-Sessions",
-      "source_table": "WAF_history"
+      "source_table": "WAF_history",
+      "operational_history": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint."
     },
     {
       "series_id": "MCI_TDC_WAF_POLICY_NS76_NOBAT",
@@ -662,14 +690,13 @@
       "axis_name": "NS76_Nobat",
       "policy_name": "NS76_Nobat",
       "datasource_type": "mssql",
-      "note": "MCI-WAN TDC WAF Top Policies; policy=NS76_Nobat; live + historical time-series",
+      "note": "MCI-WAN TDC WAF Top Policies; policy=NS76_Nobat; live + historical time-series Current Registry state: enabled; query uses explicit shifted-time bounds. Monitor MSSQL latency and timeout events.",
       "schedule": {
         "phase_minute_mod": 0,
         "collect_delay_seconds": 25,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 90
       },
-      "disabled_reason": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint.",
       "priority": 55,
       "baseline_folder": "mci_tdc_waf_policy_ns76_nobat",
       "dashboard_source": "mci-wan",
@@ -683,7 +710,8 @@
       ],
       "datasource_uid": "7xyVBsZSk",
       "source_dataset": "FG-Sessions",
-      "source_table": "WAF_history"
+      "source_table": "WAF_history",
+      "operational_history": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint."
     },
     {
       "series_id": "MCI_TDC_WAF_POLICY_GS252_MYAPP",
@@ -709,14 +737,13 @@
       "axis_name": "GS252_MyApp",
       "policy_name": "GS252_MyApp",
       "datasource_type": "mssql",
-      "note": "MCI-WAN TDC WAF Top Policies; policy=GS252_MyApp; live + historical time-series",
+      "note": "MCI-WAN TDC WAF Top Policies; policy=GS252_MyApp; live + historical time-series Current Registry state: enabled; query uses explicit shifted-time bounds. Monitor MSSQL latency and timeout events.",
       "schedule": {
         "phase_minute_mod": 0,
         "collect_delay_seconds": 25,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 90
       },
-      "disabled_reason": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint.",
       "priority": 55,
       "baseline_folder": "mci_tdc_waf_policy_gs252_myapp",
       "dashboard_source": "mci-wan",
@@ -730,7 +757,8 @@
       ],
       "datasource_uid": "7xyVBsZSk",
       "source_dataset": "FG-Sessions",
-      "source_table": "WAF_history"
+      "source_table": "WAF_history",
+      "operational_history": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint."
     },
     {
       "series_id": "MCI_TDC_WAF_POLICY_GS51_MAP",
@@ -756,14 +784,13 @@
       "axis_name": "GS51_Map",
       "policy_name": "GS51_Map",
       "datasource_type": "mssql",
-      "note": "MCI-WAN TDC WAF Top Policies; policy=GS51_Map; live + historical time-series",
+      "note": "MCI-WAN TDC WAF Top Policies; policy=GS51_Map; live + historical time-series Current Registry state: enabled; query uses explicit shifted-time bounds. Monitor MSSQL latency and timeout events.",
       "schedule": {
         "phase_minute_mod": 0,
         "collect_delay_seconds": 25,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 90
       },
-      "disabled_reason": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint.",
       "priority": 55,
       "baseline_folder": "mci_tdc_waf_policy_gs51_map",
       "dashboard_source": "mci-wan",
@@ -777,7 +804,8 @@
       ],
       "datasource_uid": "7xyVBsZSk",
       "source_dataset": "FG-Sessions",
-      "source_table": "WAF_history"
+      "source_table": "WAF_history",
+      "operational_history": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint."
     },
     {
       "series_id": "MCI_TDC_WAF_POLICY_NS98_FEEDBACK",
@@ -803,14 +831,13 @@
       "axis_name": "NS98_Feedback",
       "policy_name": "NS98_Feedback",
       "datasource_type": "mssql",
-      "note": "MCI-WAN TDC WAF Top Policies; policy=NS98_Feedback; live + historical time-series",
+      "note": "MCI-WAN TDC WAF Top Policies; policy=NS98_Feedback; live + historical time-series Current Registry state: enabled; query uses explicit shifted-time bounds. Monitor MSSQL latency and timeout events.",
       "schedule": {
         "phase_minute_mod": 0,
         "collect_delay_seconds": 25,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 90
       },
-      "disabled_reason": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint.",
       "priority": 55,
       "baseline_folder": "mci_tdc_waf_policy_ns98_feedback",
       "dashboard_source": "mci-wan",
@@ -824,7 +851,8 @@
       ],
       "datasource_uid": "7xyVBsZSk",
       "source_dataset": "FG-Sessions",
-      "source_table": "WAF_history"
+      "source_table": "WAF_history",
+      "operational_history": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint."
     },
     {
       "series_id": "MCI_BABAI_FW_SESSIONS_R129",
@@ -944,14 +972,13 @@
       "axis_name": "NS85_Ebcom_02",
       "policy_name": "NS85_Ebcom_02",
       "datasource_type": "mssql",
-      "note": "MCI-WAN BDC WAF Top Policies; policy=NS85_Ebcom_02; live + historical time-series",
+      "note": "MCI-WAN BDC WAF Top Policies; policy=NS85_Ebcom_02; live + historical time-series Current Registry state: enabled; query uses explicit shifted-time bounds. Monitor MSSQL latency and timeout events.",
       "schedule": {
         "phase_minute_mod": 0,
         "collect_delay_seconds": 25,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 90
       },
-      "disabled_reason": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint.",
       "priority": 55,
       "baseline_folder": "mci_bdc_waf_policy_ns85_ebcom_02",
       "dashboard_source": "mci-wan",
@@ -965,7 +992,8 @@
       ],
       "datasource_uid": "7xyVBsZSk",
       "source_dataset": "FG-Sessions",
-      "source_table": "WAF_history"
+      "source_table": "WAF_history",
+      "operational_history": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint."
     },
     {
       "series_id": "MCI_BDC_WAF_POLICY_NS65_NEWSHOP",
@@ -991,14 +1019,13 @@
       "axis_name": "NS65_NewShop",
       "policy_name": "NS65_NewShop",
       "datasource_type": "mssql",
-      "note": "MCI-WAN BDC WAF Top Policies; policy=NS65_NewShop; live + historical time-series",
+      "note": "MCI-WAN BDC WAF Top Policies; policy=NS65_NewShop; live + historical time-series Current Registry state: enabled; query uses explicit shifted-time bounds. Monitor MSSQL latency and timeout events.",
       "schedule": {
         "phase_minute_mod": 0,
         "collect_delay_seconds": 25,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 90
       },
-      "disabled_reason": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint.",
       "priority": 55,
       "baseline_folder": "mci_bdc_waf_policy_ns65_newshop",
       "dashboard_source": "mci-wan",
@@ -1012,7 +1039,8 @@
       ],
       "datasource_uid": "7xyVBsZSk",
       "source_dataset": "FG-Sessions",
-      "source_table": "WAF_history"
+      "source_table": "WAF_history",
+      "operational_history": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint."
     },
     {
       "series_id": "MCI_BDC_WAF_POLICY_GS85_EBCOM_02",
@@ -1038,14 +1066,13 @@
       "axis_name": "GS85_Ebcom_02",
       "policy_name": "GS85_Ebcom_02",
       "datasource_type": "mssql",
-      "note": "MCI-WAN BDC WAF Top Policies; policy=GS85_Ebcom_02; live + historical time-series",
+      "note": "MCI-WAN BDC WAF Top Policies; policy=GS85_Ebcom_02; live + historical time-series Current Registry state: enabled; query uses explicit shifted-time bounds. Monitor MSSQL latency and timeout events.",
       "schedule": {
         "phase_minute_mod": 0,
         "collect_delay_seconds": 25,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 90
       },
-      "disabled_reason": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint.",
       "priority": 55,
       "baseline_folder": "mci_bdc_waf_policy_gs85_ebcom_02",
       "dashboard_source": "mci-wan",
@@ -1059,7 +1086,8 @@
       ],
       "datasource_uid": "7xyVBsZSk",
       "source_dataset": "FG-Sessions",
-      "source_table": "WAF_history"
+      "source_table": "WAF_history",
+      "operational_history": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint."
     },
     {
       "series_id": "MCI_BDC_WAF_POLICY_NS91_ZTRACKER",
@@ -1085,14 +1113,13 @@
       "axis_name": "NS91_ZTracker",
       "policy_name": "NS91_ZTracker",
       "datasource_type": "mssql",
-      "note": "MCI-WAN BDC WAF Top Policies; policy=NS91_ZTracker; live + historical time-series",
+      "note": "MCI-WAN BDC WAF Top Policies; policy=NS91_ZTracker; live + historical time-series Current Registry state: enabled; query uses explicit shifted-time bounds. Monitor MSSQL latency and timeout events.",
       "schedule": {
         "phase_minute_mod": 0,
         "collect_delay_seconds": 25,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 90
       },
-      "disabled_reason": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint.",
       "priority": 55,
       "baseline_folder": "mci_bdc_waf_policy_ns91_ztracker",
       "dashboard_source": "mci-wan",
@@ -1106,7 +1133,8 @@
       ],
       "datasource_uid": "7xyVBsZSk",
       "source_dataset": "FG-Sessions",
-      "source_table": "WAF_history"
+      "source_table": "WAF_history",
+      "operational_history": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint."
     },
     {
       "series_id": "MCI_BDC_WAF_POLICY_GS91_ZTRACKER",
@@ -1132,14 +1160,13 @@
       "axis_name": "GS91_ZTracker",
       "policy_name": "GS91_ZTracker",
       "datasource_type": "mssql",
-      "note": "MCI-WAN BDC WAF Top Policies; policy=GS91_ZTracker; live + historical time-series",
+      "note": "MCI-WAN BDC WAF Top Policies; policy=GS91_ZTracker; live + historical time-series Current Registry state: enabled; query uses explicit shifted-time bounds. Monitor MSSQL latency and timeout events.",
       "schedule": {
         "phase_minute_mod": 0,
         "collect_delay_seconds": 25,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 90
       },
-      "disabled_reason": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint.",
       "priority": 55,
       "baseline_folder": "mci_bdc_waf_policy_gs91_ztracker",
       "dashboard_source": "mci-wan",
@@ -1153,7 +1180,8 @@
       ],
       "datasource_uid": "7xyVBsZSk",
       "source_dataset": "FG-Sessions",
-      "source_table": "WAF_history"
+      "source_table": "WAF_history",
+      "operational_history": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint."
     },
     {
       "series_id": "MCI_BDC_WAF_POLICY_NS40_PRDAPINEWMY",
@@ -1179,14 +1207,13 @@
       "axis_name": "NS40_PrdapiNewMy",
       "policy_name": "NS40_PrdapiNewMy",
       "datasource_type": "mssql",
-      "note": "MCI-WAN BDC WAF Top Policies; policy=NS40_PrdapiNewMy; live + historical time-series",
+      "note": "MCI-WAN BDC WAF Top Policies; policy=NS40_PrdapiNewMy; live + historical time-series Current Registry state: enabled; query uses explicit shifted-time bounds. Monitor MSSQL latency and timeout events.",
       "schedule": {
         "phase_minute_mod": 0,
         "collect_delay_seconds": 25,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 90
       },
-      "disabled_reason": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint.",
       "priority": 55,
       "baseline_folder": "mci_bdc_waf_policy_ns40_prdapinewmy",
       "dashboard_source": "mci-wan",
@@ -1200,7 +1227,8 @@
       ],
       "datasource_uid": "7xyVBsZSk",
       "source_dataset": "FG-Sessions",
-      "source_table": "WAF_history"
+      "source_table": "WAF_history",
+      "operational_history": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint."
     },
     {
       "series_id": "MCI_BDC_WAF_POLICY_GS40_PRDAPINEWMY",
@@ -1226,14 +1254,13 @@
       "axis_name": "GS40_PrdapiNewMy",
       "policy_name": "GS40_PrdapiNewMy",
       "datasource_type": "mssql",
-      "note": "MCI-WAN BDC WAF Top Policies; policy=GS40_PrdapiNewMy; live + historical time-series",
+      "note": "MCI-WAN BDC WAF Top Policies; policy=GS40_PrdapiNewMy; live + historical time-series Current Registry state: enabled; query uses explicit shifted-time bounds. Monitor MSSQL latency and timeout events.",
       "schedule": {
         "phase_minute_mod": 0,
         "collect_delay_seconds": 25,
         "expected_lag_seconds": 300,
         "retry_lag_tolerance_seconds": 90
       },
-      "disabled_reason": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint.",
       "priority": 55,
       "baseline_folder": "mci_bdc_waf_policy_gs40_prdapinewmy",
       "dashboard_source": "mci-wan",
@@ -1247,7 +1274,8 @@
       ],
       "datasource_uid": "7xyVBsZSk",
       "source_dataset": "FG-Sessions",
-      "source_table": "WAF_history"
+      "source_table": "WAF_history",
+      "operational_history": "Temporarily disabled: TDC/BDC WAF Top Policies panels cause multi-second MSSQL timeouts and previously cascaded load on the shared Grafana endpoint."
     },
     {
       "series_id": "MCI_TOHID_E806_ASR1013L_RX_IG",
@@ -1928,7 +1956,7 @@
       "dashboard_url": "http://172.21.19.40:3000/d/5oujDq14k/rubika-main",
       "panel_id": 4,
       "itemid": "771912",
-      "note": "Main dashboard Shad traffic IN / Zabbix history_uint itemid 771912; retired from live collection: canonical traffic series is SHAD_RUBIKA_TRAFFIC; historical Bus rows and artifacts are retained and are not deleted",
+      "note": "Live collection is enabled for the separate direction series; preserve historical Bus rows and artifacts.",
       "panel_title": "SHAD-Traffic IN",
       "axis_name": "Shad-Traffic_IN",
       "schedule": {
@@ -1939,7 +1967,21 @@
       },
       "bus_table": "points_shad_traffic_in",
       "priority": 15,
-      "baseline_folder": "shad_traffic_in"
+      "baseline_folder": "shad_traffic_in",
+      "dashboard_source": "rubika",
+      "datasource_uid": "32DK0lc4z",
+      "datasource_type": "mysql",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_panel_ids": [
+        4
+      ],
+      "source_panel_titles": [
+        "SHAD-Traffic"
+      ],
+      "source_query_ref_id": "C",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:771912",
+      "source_axis_alias": "Shad-Trraffic_IN"
     },
     {
       "series_id": "SHAD_RUBIKA_TRAFFIC_OUT",
@@ -1962,7 +2004,7 @@
       "dashboard_url": "http://172.21.19.40:3000/d/5oujDq14k/rubika-main",
       "panel_id": 4,
       "itemid": "771911",
-      "note": "Main dashboard Shad traffic OUT / Zabbix history_uint itemid 771911; retired from live collection: canonical traffic series is SHAD_RUBIKA_TRAFFIC; historical Bus rows and artifacts are retained and are not deleted",
+      "note": "Live collection is enabled for the separate direction series; preserve historical Bus rows and artifacts.",
       "panel_title": "SHAD-Traffic OUT",
       "axis_name": "Shad-Traffic_OUT",
       "schedule": {
@@ -1973,7 +2015,21 @@
       },
       "bus_table": "points_shad_traffic_out",
       "priority": 15,
-      "baseline_folder": "shad_traffic_out"
+      "baseline_folder": "shad_traffic_out",
+      "dashboard_source": "rubika",
+      "datasource_uid": "32DK0lc4z",
+      "datasource_type": "mysql",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint",
+      "source_panel_ids": [
+        4
+      ],
+      "source_panel_titles": [
+        "SHAD-Traffic"
+      ],
+      "source_query_ref_id": "B",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:771911",
+      "source_axis_alias": "Shad-Traffic_OUT"
     },
     {
       "series_id": "DCN_819452_PUBLIC_601",
@@ -2014,7 +2070,8 @@
       ],
       "source_panel_titles": [
         "TDC - FG- Public"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819453_PUBLIC_602",
@@ -2055,7 +2112,8 @@
       ],
       "source_panel_titles": [
         "TDC - FG- Public"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819450_SEMISECURE_601",
@@ -2096,7 +2154,8 @@
       ],
       "source_panel_titles": [
         "TDC - FG- SemiSecure"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819451_SEMISECURE_602",
@@ -2137,7 +2196,8 @@
       ],
       "source_panel_titles": [
         "TDC - FG- SemiSecure"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819447_SECURE_601",
@@ -2178,7 +2238,8 @@
       ],
       "source_panel_titles": [
         "TDC - FG- Secure"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819449_SECURE_602",
@@ -2219,7 +2280,8 @@
       ],
       "source_panel_titles": [
         "TDC - FG- Secure"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819446_ULTRASECURE_601",
@@ -2260,7 +2322,8 @@
       ],
       "source_panel_titles": [
         "TDC - FG- UltraSecure"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819448_ULTRASECURE_602",
@@ -2301,7 +2364,8 @@
       ],
       "source_panel_titles": [
         "TDC - FG- UltraSecure"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_771819_M_1_128",
@@ -2342,7 +2406,8 @@
       ],
       "source_panel_titles": [
         "BDC - FG - Public"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_771820_M_2_228",
@@ -2383,7 +2448,8 @@
       ],
       "source_panel_titles": [
         "BDC - FG - Public"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_772122_M1_128",
@@ -2424,7 +2490,8 @@
       ],
       "source_panel_titles": [
         "BDC - FG- SemiSecure"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_772123_M2_228",
@@ -2465,7 +2532,8 @@
       ],
       "source_panel_titles": [
         "BDC - FG- SemiSecure"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805273_M_2_228",
@@ -2506,7 +2574,8 @@
       ],
       "source_panel_titles": [
         "BDC - FG- Secure"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805274_M_1_128",
@@ -2547,7 +2616,8 @@
       ],
       "source_panel_titles": [
         "BDC - FG- Secure"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805324_M_1_128",
@@ -2588,7 +2658,8 @@
       ],
       "source_panel_titles": [
         "BDC - FG- UltraSecure"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805325_M_2_228",
@@ -2629,7 +2700,8 @@
       ],
       "source_panel_titles": [
         "BDC - FG- UltraSecure"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819522_SECURE_1_IN",
@@ -2672,7 +2744,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819553_SECURE_2_IN",
@@ -2715,7 +2788,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819561_SECURE_1_OUT",
@@ -2758,7 +2832,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819562_SECURE_2_OUT",
@@ -2801,7 +2876,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819655_PUBLIC_2_IN",
@@ -2844,7 +2920,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819658_PUBLIC_2_OUT",
@@ -2887,7 +2964,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819726_PUBLIC_1_IN",
@@ -2930,7 +3008,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819729_PUBLIC_1_OUT",
@@ -2973,7 +3052,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819781_SEMISECURE_1_IN",
@@ -3016,7 +3096,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819782_SEMISECURE_2_IN",
@@ -3059,7 +3140,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819793_SEMISECURE_1_OUT",
@@ -3102,7 +3184,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819794_SEMISECURE_2_OUT",
@@ -3145,7 +3228,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819835_ULTRASECURE_1_IN",
@@ -3188,7 +3272,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819836_ULTRASECURE_2_IN",
@@ -3231,7 +3316,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819841_ULTRASECURE_1_OUT",
@@ -3274,7 +3360,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_819842_ULTRASECURE_2_OUT",
@@ -3317,7 +3404,8 @@
       "source_panel_titles": [
         "TDC - 7710_705_L2",
         "TDC - 7710_706_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_771776_PUBLIC_1_IN",
@@ -3358,7 +3446,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_771777_PUBLIC_2_IN",
@@ -3399,7 +3488,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_771782_PUBLIC_1_OUT",
@@ -3440,7 +3530,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_771783_PUBLIC_2_OUT",
@@ -3481,7 +3572,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_772132_SEMISECURE_1_IN",
@@ -3522,7 +3614,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_772133_SEMISECURE_2_IN",
@@ -3563,7 +3656,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_772138_SEMISECURE_1_OUT",
@@ -3604,7 +3698,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_772139_SEMISECURE_2_OUT",
@@ -3645,7 +3740,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805237_SECURE_1_IN",
@@ -3686,7 +3782,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805238_SECURE_2_IN",
@@ -3727,7 +3824,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805243_SECURE_1_OUT",
@@ -3768,7 +3866,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805244_SECURE_2_OUT",
@@ -3809,7 +3908,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805279_ULTRASECURE_1_IN",
@@ -3850,7 +3950,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805280_ULTRASECURE_2_IN",
@@ -3891,7 +3992,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805285_ULTRASECURE_1_OUT",
@@ -3932,7 +4034,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805286_ULTRASECURE_2_OUT",
@@ -3973,7 +4076,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_127_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_771802_PUBLIC_1_IN",
@@ -4014,7 +4118,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_771803_PUBLIC_2_IN",
@@ -4055,7 +4160,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_771808_PUBLIC_1_OUT",
@@ -4096,7 +4202,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_771809_PUBLIC_2_OUT",
@@ -4137,7 +4244,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_772151_SEMISECURE_1_IN",
@@ -4178,7 +4286,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_772152_SEMISECURE_2_IN",
@@ -4219,7 +4328,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_772157_SEMISECURE_1_OUT",
@@ -4260,7 +4370,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_772158_SEMISECURE_2_OUT",
@@ -4301,7 +4412,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805255_SECURE_1_IN",
@@ -4342,7 +4454,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805256_SECURE_2_IN",
@@ -4383,7 +4496,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805261_SECURE_1_OUT",
@@ -4424,7 +4538,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805262_SECURE_2_OUT",
@@ -4465,7 +4580,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805297_ULTRASECURE_1_IN",
@@ -4506,7 +4622,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805298_ULTRASECURE_2_IN",
@@ -4547,7 +4664,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805303_ULTRASECURE_1_OUT",
@@ -4588,7 +4706,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "DCN_805304_ULTRASECURE_2_OUT",
@@ -4629,7 +4748,8 @@
       ],
       "source_panel_titles": [
         "BDC - 7710_227_L2"
-      ]
+      ],
+      "datasource_type": "mysql"
     },
     {
       "series_id": "MCI_WAN_819593_RECEIVE_IG",
@@ -6214,7 +6334,16 @@
       "datasource_uid": "32DK0lc4z",
       "datasource_type": "mysql",
       "source_dataset": "zabbix",
-      "source_table": "history_uint"
+      "source_table": "history_uint",
+      "dashboard_source": "rubika",
+      "source_panel_ids": [
+        9
+      ],
+      "source_panel_titles": [
+        "RDC"
+      ],
+      "source_query_ref_id": "A",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:820656"
     },
     {
       "series_id": "SHAD_RUBIKA_KDC",
@@ -6251,7 +6380,16 @@
       "datasource_uid": "32DK0lc4z",
       "datasource_type": "mysql",
       "source_dataset": "zabbix",
-      "source_table": "history_uint"
+      "source_table": "history_uint",
+      "dashboard_source": "rubika",
+      "source_panel_ids": [
+        10
+      ],
+      "source_panel_titles": [
+        "KDC"
+      ],
+      "source_query_ref_id": "A",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:820657"
     },
     {
       "series_id": "SHAD_RUBIKA_BDC",
@@ -6288,7 +6426,16 @@
       "datasource_uid": "32DK0lc4z",
       "datasource_type": "mysql",
       "source_dataset": "zabbix",
-      "source_table": "history_uint"
+      "source_table": "history_uint",
+      "dashboard_source": "rubika",
+      "source_panel_ids": [
+        11
+      ],
+      "source_panel_titles": [
+        "BDC"
+      ],
+      "source_query_ref_id": "A",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:820658"
     },
     {
       "series_id": "SHAD_RUBIKA_MSH",
@@ -6325,7 +6472,16 @@
       "datasource_uid": "32DK0lc4z",
       "datasource_type": "mysql",
       "source_dataset": "zabbix",
-      "source_table": "history_uint"
+      "source_table": "history_uint",
+      "dashboard_source": "rubika",
+      "source_panel_ids": [
+        12
+      ],
+      "source_panel_titles": [
+        "MSH"
+      ],
+      "source_query_ref_id": "A",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:820659"
     },
     {
       "series_id": "SHAD_RUBIKA_SHZ",
@@ -6362,7 +6518,16 @@
       "datasource_uid": "32DK0lc4z",
       "datasource_type": "mysql",
       "source_dataset": "zabbix",
-      "source_table": "history_uint"
+      "source_table": "history_uint",
+      "dashboard_source": "rubika",
+      "source_panel_ids": [
+        13
+      ],
+      "source_panel_titles": [
+        "SHZ"
+      ],
+      "source_query_ref_id": "A",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:820660"
     },
     {
       "series_id": "SHAD_RUBIKA_ESF",
@@ -6399,7 +6564,16 @@
       "datasource_uid": "32DK0lc4z",
       "datasource_type": "mysql",
       "source_dataset": "zabbix",
-      "source_table": "history_uint"
+      "source_table": "history_uint",
+      "dashboard_source": "rubika",
+      "source_panel_ids": [
+        14
+      ],
+      "source_panel_titles": [
+        "ESF"
+      ],
+      "source_query_ref_id": "A",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:820661"
     },
     {
       "series_id": "SHAD_RUBIKA_TBR",
@@ -6436,7 +6610,16 @@
       "datasource_uid": "32DK0lc4z",
       "datasource_type": "mysql",
       "source_dataset": "zabbix",
-      "source_table": "history_uint"
+      "source_table": "history_uint",
+      "dashboard_source": "rubika",
+      "source_panel_ids": [
+        34
+      ],
+      "source_panel_titles": [
+        "TBR"
+      ],
+      "source_query_ref_id": "A",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:831267"
     },
     {
       "series_id": "SHAD_RUBIKA_COUNTY_SESSIONS",
@@ -6473,7 +6656,16 @@
       "datasource_uid": "32DK0lc4z",
       "datasource_type": "mysql",
       "source_dataset": "zabbix",
-      "source_table": "history_uint"
+      "source_table": "history_uint",
+      "dashboard_source": "rubika",
+      "source_panel_ids": [
+        16
+      ],
+      "source_panel_titles": [
+        "FG-County_Current"
+      ],
+      "source_query_ref_id": "A",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:820663"
     },
     {
       "series_id": "KEYHAN_GOV_MASTER",
@@ -6510,7 +6702,16 @@
       "datasource_uid": "32DK0lc4z",
       "datasource_type": "mysql",
       "source_dataset": "zabbix",
-      "source_table": "history_uint"
+      "source_table": "history_uint",
+      "dashboard_source": "keyhan-users",
+      "source_panel_ids": [
+        2
+      ],
+      "source_panel_titles": [
+        "Keyhan Users"
+      ],
+      "source_query_ref_id": "A",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:846150"
     },
     {
       "series_id": "KEYHAN_GOV_SLAVE",
@@ -6534,7 +6735,7 @@
       "panel_title": "Keyhan Users",
       "axis_name": "Gov Salve",
       "itemid": "846151",
-      "note": "Keyhan Gov Slave / 846151",
+      "note": "Keyhan Gov Slave; source export alias is preserved exactly as 'Gov Salve'.",
       "schedule": {
         "phase_minute_mod": 0,
         "collect_delay_seconds": 25,
@@ -6547,7 +6748,16 @@
       "datasource_uid": "32DK0lc4z",
       "datasource_type": "mysql",
       "source_dataset": "zabbix",
-      "source_table": "history_uint"
+      "source_table": "history_uint",
+      "dashboard_source": "keyhan-users",
+      "source_panel_ids": [
+        2
+      ],
+      "source_panel_titles": [
+        "Keyhan Users"
+      ],
+      "source_query_ref_id": "B",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:846151"
     },
     {
       "series_id": "KEYHAN_IT_MASTER",
@@ -6584,7 +6794,16 @@
       "datasource_uid": "32DK0lc4z",
       "datasource_type": "mysql",
       "source_dataset": "zabbix",
-      "source_table": "history_uint"
+      "source_table": "history_uint",
+      "dashboard_source": "keyhan-users",
+      "source_panel_ids": [
+        2
+      ],
+      "source_panel_titles": [
+        "Keyhan Users"
+      ],
+      "source_query_ref_id": "C",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:846152"
     },
     {
       "series_id": "KEYHAN_IT_SLAVE",
@@ -6621,7 +6840,16 @@
       "datasource_uid": "32DK0lc4z",
       "datasource_type": "mysql",
       "source_dataset": "zabbix",
-      "source_table": "history_uint"
+      "source_table": "history_uint",
+      "dashboard_source": "keyhan-users",
+      "source_panel_ids": [
+        2
+      ],
+      "source_panel_titles": [
+        "Keyhan Users"
+      ],
+      "source_query_ref_id": "D",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:846153"
     },
     {
       "series_id": "KEYHAN_CC_MASTER",
@@ -6658,7 +6886,16 @@
       "datasource_uid": "32DK0lc4z",
       "datasource_type": "mysql",
       "source_dataset": "zabbix",
-      "source_table": "history_uint"
+      "source_table": "history_uint",
+      "dashboard_source": "keyhan-users",
+      "source_panel_ids": [
+        2
+      ],
+      "source_panel_titles": [
+        "Keyhan Users"
+      ],
+      "source_query_ref_id": "F",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:846155"
     },
     {
       "series_id": "KEYHAN_CC_SLAVE",
@@ -6695,7 +6932,16 @@
       "datasource_uid": "32DK0lc4z",
       "datasource_type": "mysql",
       "source_dataset": "zabbix",
-      "source_table": "history_uint"
+      "source_table": "history_uint",
+      "dashboard_source": "keyhan-users",
+      "source_panel_ids": [
+        2
+      ],
+      "source_panel_titles": [
+        "Keyhan Users"
+      ],
+      "source_query_ref_id": "G",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:846156"
     },
     {
       "series_id": "KEYHAN_OMC_MASTER",
@@ -6732,7 +6978,16 @@
       "datasource_uid": "32DK0lc4z",
       "datasource_type": "mysql",
       "source_dataset": "zabbix",
-      "source_table": "history_uint"
+      "source_table": "history_uint",
+      "dashboard_source": "keyhan-users",
+      "source_panel_ids": [
+        2
+      ],
+      "source_panel_titles": [
+        "Keyhan Users"
+      ],
+      "source_query_ref_id": "H",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:846159"
     },
     {
       "series_id": "KEYHAN_OMC_SLAVE",
@@ -6769,7 +7024,16 @@
       "datasource_uid": "32DK0lc4z",
       "datasource_type": "mysql",
       "source_dataset": "zabbix",
-      "source_table": "history_uint"
+      "source_table": "history_uint",
+      "dashboard_source": "keyhan-users",
+      "source_panel_ids": [
+        2
+      ],
+      "source_panel_titles": [
+        "Keyhan Users"
+      ],
+      "source_query_ref_id": "I",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:846160"
     },
     {
       "series_id": "KEYHAN_PROVINCES_1",
@@ -6806,7 +7070,16 @@
       "datasource_uid": "32DK0lc4z",
       "datasource_type": "mysql",
       "source_dataset": "zabbix",
-      "source_table": "history_uint"
+      "source_table": "history_uint",
+      "dashboard_source": "keyhan-users",
+      "source_panel_ids": [
+        2
+      ],
+      "source_panel_titles": [
+        "Keyhan Users"
+      ],
+      "source_query_ref_id": "K",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:846162"
     },
     {
       "series_id": "KEYHAN_PROVINCES_2",
@@ -6843,7 +7116,16 @@
       "datasource_uid": "32DK0lc4z",
       "datasource_type": "mysql",
       "source_dataset": "zabbix",
-      "source_table": "history_uint"
+      "source_table": "history_uint",
+      "dashboard_source": "keyhan-users",
+      "source_panel_ids": [
+        2
+      ],
+      "source_panel_titles": [
+        "Keyhan Users"
+      ],
+      "source_query_ref_id": "L",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:846163"
     },
     {
       "series_id": "KEYHAN_PROVINCES_3",
@@ -6880,7 +7162,16 @@
       "datasource_uid": "32DK0lc4z",
       "datasource_type": "mysql",
       "source_dataset": "zabbix",
-      "source_table": "history_uint"
+      "source_table": "history_uint",
+      "dashboard_source": "keyhan-users",
+      "source_panel_ids": [
+        2
+      ],
+      "source_panel_titles": [
+        "Keyhan Users"
+      ],
+      "source_query_ref_id": "M",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:846164"
     },
     {
       "series_id": "KEYHAN_PROVINCES_4",
@@ -6917,7 +7208,16 @@
       "datasource_uid": "32DK0lc4z",
       "datasource_type": "mysql",
       "source_dataset": "zabbix",
-      "source_table": "history_uint"
+      "source_table": "history_uint",
+      "dashboard_source": "keyhan-users",
+      "source_panel_ids": [
+        2
+      ],
+      "source_panel_titles": [
+        "Keyhan Users"
+      ],
+      "source_query_ref_id": "N",
+      "source_query_key": "32DK0lc4z:zabbix.history_uint:846165"
     }
   ],
   "events": {
@@ -6983,12 +7283,12 @@
     "note": "Iran wall-clock contract: samples are labelled on odd minutes (:01,:03,:05...). Poll at even-minute boundary +25s. Expected source lag is ~300s; retry tolerance is 90s. Stale warning/error thresholds remain separate."
   },
   "parallel": {
-    "max_workers": 200,
+    "max_workers": 256,
     "max_per_endpoint": 200,
     "queue_timeout_seconds": 50,
     "retry_backoff_max_seconds": 30,
     "retry_jitter_seconds": 1,
-    "note": "Worker pool and per-endpoint request cap are configured at 200. Runtime remains bounded by the 120-second collection grid, cycle deadline, endpoint circuit breaker, per-request timeout and bounded retry policy."
+    "note": "Global worker pool allows up to 256 concurrent jobs; each endpoint is independently capped at 200 requests. The 120-second collection grid and cycle deadline remain authoritative."
   },
   "resilience": {
     "failure_threshold": 3,

@@ -579,15 +579,22 @@ def _collect_series_once(
     bus = bus_override
     body = query_body if query_body is not None else GrafanaClient.load_query_body(series)
 
+    query_started = time.monotonic()
     try:
         payload = client.query(body)
+        query_duration_seconds = time.monotonic() - query_started
         _last_status_by_series.pop((series_id, "transport"), None)
         collected_at_ms = time.time_ns() // 1_000_000
         collected_at = ms_to_utc(collected_at_ms)
         collected_at_utc = collected_at.isoformat(timespec="milliseconds").replace("+00:00", "Z")
     except GrafanaClientError as e:
+        query_duration_seconds = time.monotonic() - query_started
         et = _event_kind_from_error(e)
-        transport_detail = {"kind": e.kind, "status": e.status, "endpoint": client.endpoint_name}
+        transport_detail = {
+            "kind": e.kind, "status": e.status, "endpoint": client.endpoint_name,
+            "query_duration_seconds": round(query_duration_seconds, 3),
+            "query_file": str(series.get("query_file") or ""),
+        }
         _safe_emit(events, "error", et, str(e), series_id=series_id, detail=transport_detail)
         _emit_status_transition(
             events, series_id, "transport", "failed", "transport_failure", "error",
@@ -600,6 +607,7 @@ def _collect_series_once(
         # the replacement would never be returned.
         raise
 
+    extract_started = time.monotonic()
     try:
         defaults = cfg.get("defaults") or {}
         ts_raw, val = extract_last_point(
@@ -611,12 +619,18 @@ def _collect_series_once(
             or defaults.get("value_field_names")
             or ["value"],
         )
+        extract_duration_seconds = time.monotonic() - extract_started
     except DataSourceQueryError as e:
         _emit_status_transition(
             events, series_id, "source_result", "query_error",
             "datasource_query_error", "error",
             f"Grafana returned a datasource/query error: {e}",
-            {"query_file": str(series.get("query_file") or ""), "endpoint": client.endpoint_name},
+            {
+                "query_file": str(series.get("query_file") or ""),
+                "endpoint": client.endpoint_name,
+                "query_duration_seconds": round(query_duration_seconds, 3),
+                "extract_duration_seconds": round(time.monotonic() - extract_started, 3),
+            },
         )
         raise
     except EmptyResultError as e:
@@ -624,7 +638,12 @@ def _collect_series_once(
             events, series_id, "source_result", "empty",
             "source_empty_result", "warn",
             f"Grafana query completed but returned no samples: {e}",
-            {"query_file": str(series.get("query_file") or ""), "endpoint": client.endpoint_name},
+            {
+                "query_file": str(series.get("query_file") or ""),
+                "endpoint": client.endpoint_name,
+                "query_duration_seconds": round(query_duration_seconds, 3),
+                "extract_duration_seconds": round(time.monotonic() - extract_started, 3),
+            },
         )
         raise
     except FieldMappingError as e:
@@ -632,7 +651,12 @@ def _collect_series_once(
             events, series_id, "source_result", "field_mapping_error",
             "field_mapping_error", "error",
             f"Grafana returned rows that could not be mapped: {e}",
-            {"query_file": str(series.get("query_file") or ""), "endpoint": client.endpoint_name},
+            {
+                "query_file": str(series.get("query_file") or ""),
+                "endpoint": client.endpoint_name,
+                "query_duration_seconds": round(query_duration_seconds, 3),
+                "extract_duration_seconds": round(time.monotonic() - extract_started, 3),
+            },
         )
         raise
     except ExtractError as e:
@@ -721,11 +745,13 @@ def _collect_series_once(
             )
         # Success path: no per-point event spam; progress UI and app.log show the write.
         logger.info(
-            "collect %s ts=%s value=%s lag=%.0fs",
+            "collect series=%s ts=%s value=%s lag=%.0fs query=%.3fs extract=%.3fs inserted=true",
             series_id,
             point.timestamp_ms,
             point.value,
             lag,
+            query_duration_seconds,
+            extract_duration_seconds,
         )
     elif value_conflict:
         _emit_status_transition(
@@ -772,6 +798,8 @@ def _collect_series_once(
         "lag_seconds": lag,
         "collected_at_utc": point.collected_at_utc,
         "source_lag_seconds": point.source_lag_seconds,
+        "query_duration_seconds": round(query_duration_seconds, 3),
+        "extract_duration_seconds": round(extract_duration_seconds, 3),
     }
 
 
@@ -983,6 +1011,9 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
             freshness_attempts_made = 0
             error_attempts_made = 0
             began = time.monotonic()
+            queue_wait_seconds_total = 0.0
+            attempt_processing_seconds_total = 0.0
+            query_duration_seconds_total = 0.0
             final_state = "FAILED"
             final_detail = "No collection attempt completed"
             retry_exhausted = False
@@ -997,7 +1028,9 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                     progress.update(display_id, endpoint=endpoint_name, state=final_state, attempt=f"{attempt}/{retries}", detail=final_detail)
                     break
                 progress.update(display_id, endpoint=endpoint_name, state="WAIT SLOT", attempt=f"{attempt}/{retries}", detail="Waiting for endpoint concurrency permit")
+                slot_wait_started = time.monotonic()
                 acquired = semaphore.acquire(timeout=min(queue_timeout, max(0.1, remaining_before_slot - 1.0)))
+                queue_wait_seconds_total += time.monotonic() - slot_wait_started
                 if not acquired:
                     if time.monotonic() >= cycle_deadline - 1.0:
                         final_state = "BUDGET SKIP"
@@ -1010,6 +1043,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                 result: dict[str, Any] | None = None
                 attempt_error: Exception | None = None
                 circuit_denied: tuple[str | None, float] | None = None
+                attempt_started = time.monotonic()
                 try:
                     allowed, reason, remaining, permit = circuit.acquire_permit()
                     if not allowed:
@@ -1044,6 +1078,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                             circuit.record_success(permit=permit)
                             attempt_error = exc
                 finally:
+                    attempt_processing_seconds_total += time.monotonic() - attempt_started
                     client.timeout = configured_request_timeout
                     semaphore.release()
 
@@ -1072,6 +1107,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                     break
 
                 if result is not None:
+                    query_duration_seconds_total += float(result.get("query_duration_seconds") or 0.0)
                     # Clear a transient error from a previous attempt after recovery.
                     last_error = None
                     last_result = result
@@ -1245,6 +1281,25 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                 else "collected" if last_result is not None or cycle_had_new_point
                 else "failed"
             )
+            duration_seconds = round(time.monotonic() - began, 3)
+            query_duration_seconds = query_duration_seconds_total
+            logger.info(
+                "collector_series_result series=%s endpoint=%s state=%s attempts=%d "
+                "duration=%.3fs queue_wait=%.3fs attempt_time=%.3fs query=%.3fs "
+                "timestamp_ms=%s lag_seconds=%s inserted=%s error=%s",
+                sid,
+                endpoint_name,
+                final_state,
+                attempts_made,
+                duration_seconds,
+                queue_wait_seconds_total,
+                attempt_processing_seconds_total,
+                query_duration_seconds,
+                (last_result or {}).get("timestamp_ms"),
+                (last_result or {}).get("lag_seconds"),
+                bool(cycle_had_new_point),
+                str(last_error)[:300] if last_error else "",
+            )
             return {
                 "progress_id": display_id, "series_id": sid,
                 "status": result_status,
@@ -1253,7 +1308,10 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                 "cycle_had_new_point": cycle_had_new_point,
                 "new_point_result": new_point_result,
                 "retry_exhausted": retry_exhausted,
-                "duration_seconds": round(time.monotonic() - began, 3),
+                "duration_seconds": duration_seconds,
+                "queue_wait_seconds": round(queue_wait_seconds_total, 3),
+                "attempt_processing_seconds": round(attempt_processing_seconds_total, 3),
+                "query_duration_seconds": round(query_duration_seconds, 3),
                 "endpoint": endpoint_name,
             }
 
@@ -1322,6 +1380,49 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
             ui.warn(f"Points bus statistics unavailable: {exc}")
     duration = time.monotonic() - start_clock
     execution_duration = time.monotonic() - execution_started
+    query_durations = sorted(
+        float(item.get("query_duration_seconds") or 0.0)
+        for item in final_results
+        if float(item.get("query_duration_seconds") or 0.0) > 0
+    )
+    p95_query_seconds = (
+        query_durations[min(len(query_durations) - 1, int(0.95 * (len(query_durations) - 1)))]
+        if query_durations else 0.0
+    )
+    total_query_seconds = sum(query_durations)
+    total_queue_wait_seconds = sum(float(item.get("queue_wait_seconds") or 0.0) for item in final_results)
+    slowest_series = sorted(
+        (
+            {
+                "series_id": item.get("series_id"),
+                "state": item.get("final_state"),
+                "duration_seconds": float(item.get("duration_seconds") or 0.0),
+                "queue_wait_seconds": float(item.get("queue_wait_seconds") or 0.0),
+                "query_duration_seconds": float(item.get("query_duration_seconds") or 0.0),
+                "attempts": int(item.get("attempts") or 0),
+            }
+            for item in final_results
+        ),
+        key=lambda item: item["duration_seconds"],
+        reverse=True,
+    )[:10]
+    logger.info(
+        "collector_cycle_summary total=%d enabled=%d collected=%d empty=%d failed=%d "
+        "new_points=%d duplicates=%d budget_skips=%d timeouts=%d workers=%d endpoint_cap=%d "
+        "preflight=%.3fs execution=%.3fs total=%.3fs query_total=%.3fs query_p95=%.3fs "
+        "queue_wait_total=%.3fs",
+        len(series_list), len(series_list), collected, empty_results, failed,
+        new_points, duplicates, budget_skips, timeouts, max_workers, max_per_endpoint,
+        preflight_duration, execution_duration, duration, total_query_seconds,
+        p95_query_seconds, total_queue_wait_seconds,
+    )
+    for slow in slowest_series:
+        logger.info(
+            "collector_slowest_series series=%s state=%s duration=%.3fs queue_wait=%.3fs "
+            "query=%.3fs attempts=%d",
+            slow["series_id"], slow["state"], slow["duration_seconds"],
+            slow["queue_wait_seconds"], slow["query_duration_seconds"], slow["attempts"],
+        )
     # Show detailed table when not quiet, or when quiet but something failed.
     if (not quiet) or failed > 0:
         if final_table is not None and ui.console is not None:
@@ -1359,6 +1460,10 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
         "execution_duration_seconds": round(execution_duration, 3),
         "max_workers": max_workers,
         "max_per_endpoint": max_per_endpoint, "cycle_budget_seconds": cycle_budget,
+        "total_query_seconds": round(total_query_seconds, 3),
+        "p95_query_seconds": round(p95_query_seconds, 3),
+        "total_queue_wait_seconds": round(total_queue_wait_seconds, 3),
+        "slowest_series": slowest_series,
         "results": final_results,
     }
     # Preserve the prior loop contract: a cycle with zero valid panel responses is a failed cycle.
