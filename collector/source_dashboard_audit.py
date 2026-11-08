@@ -120,6 +120,7 @@ def panel_queries(dashboard: dict[str, Any]) -> list[dict[str, Any]]:
             alias = re.search(r"\bvalue\s+as\s+'([^']+)'", sql, re.IGNORECASE)
             output.append({
                 "panel_id": panel_id,
+                "panel_title": str(panel.get("title") or key),
                 "ref_id": str(spec.get("refId") or ""),
                 "group": str(query.get("group") or ""),
                 "datasource_uid": str((query.get("datasource") or {}).get("name") or (query.get("datasource") or {}).get("uid") or "").strip(),
@@ -132,8 +133,10 @@ def panel_queries(dashboard: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def audit() -> dict[str, Any]:
-    dcn = read_json(ROOT / "Other-Data" / "dashbord-dcn.json")
-    wan = read_json(ROOT / "Other-Data" / "dashboard-mci-wan.json")
+    dcn = read_json(ROOT / "Other-Data" / "grafana-mci-dcn.json")
+    wan = read_json(ROOT / "Other-Data" / "grafana-mci-wan.json")
+    rubika = read_json(ROOT / "Other-Data" / "grafana-rubika.json")
+    keyhan = read_json(ROOT / "Other-Data" / "grafana-keyhan-users.json")
     registry = read_json(ROOT / "config" / "collector.json")
     history = read_json(ROOT / "history_collector" / "config.json")
     rows = [row for row in (registry.get("series") or []) if isinstance(row, dict)]
@@ -243,6 +246,71 @@ def audit() -> dict[str, Any]:
         if filename.casefold() not in history_files:
             issues.append(f"MCI-WAN query not selected for History Collector: {filename}")
 
+    # New Rubika regional and Keyhan dashboards are independent source exports.
+    # Match the exact panel + itemid (not merely an itemid reused in other panels),
+    # then verify the checked-in live query definition against the Registry row.
+    additional_sources = (
+        ("rubika", rubika, "5oujDq14k", "Rubika"),
+        ("keyhan", keyhan, "mCkqe264k", "Keyhan"),
+    )
+    additional_summary: dict[str, Any] = {}
+    for source_key, dashboard, expected_uid, source_label in additional_sources:
+        actual_uid = str((dashboard.get("metadata") or {}).get("name") or "")
+        if actual_uid != expected_uid:
+            issues.append(f"{source_label} dashboard UID changed: expected {expected_uid!r}, found {actual_uid!r}")
+        source_queries = panel_queries(dashboard)
+        source_mysql = [
+            query for query in source_queries
+            if query["group"].casefold() == "mysql" and query["itemid"]
+        ]
+        source_rows = [
+            row for row in rows
+            if str(row.get("dashboard_uid") or "") == expected_uid
+            and str(row.get("datasource_uid") or "").strip()
+        ]
+        source_by_panel_item = {
+            (int(query["panel_id"]), str(query["itemid"])): query
+            for query in source_mysql
+        }
+        for row in source_rows:
+            sid = str(row.get("series_id") or "?")
+            if row.get("enabled") is not True:
+                issues.append(f"{source_label} source series is disabled: {sid}")
+                continue
+            try:
+                panel_id = int(row.get("panel_id"))
+            except (TypeError, ValueError):
+                issues.append(f"{source_label} series {sid} has invalid/missing panel_id")
+                continue
+            itemid = str(row.get("itemid") or "")
+            source = source_by_panel_item.get((panel_id, itemid))
+            if source is None:
+                issues.append(
+                    f"{source_label} Registry identity has no matching source query: "
+                    f"series={sid}, panel_id={panel_id}, itemid={itemid}"
+                )
+                continue
+            expected_axis = str(row.get("axis_name") or "").strip()
+            source_axis = str(source.get("alias") or source.get("panel_title") or "").strip()
+            if source_axis.casefold() != expected_axis.casefold():
+                issues.append(
+                    f"{source_label} axis mismatch for {sid}: source={source_axis!r}, Registry={expected_axis!r}"
+                )
+            if str(row.get("datasource_uid") or "") != source["datasource_uid"]:
+                issues.append(f"{source_label} Registry datasource UID differs from source dashboard for {sid}")
+            filename = Path(str(row.get("query_file") or "")).name
+            query_path = ROOT / "config" / "queries" / filename if filename else None
+            if query_path is None or not query_path.is_file():
+                issues.append(f"{source_label} query file missing: {filename or sid}")
+            else:
+                issues.extend(audit_mysql_query_file(query_path, row))
+        additional_summary[source_key] = {
+            "panels": len((dashboard.get("spec") or {}).get("elements") or {}),
+            "query_references": len(source_queries),
+            "mysql_itemids": len({str(query["itemid"]) for query in source_mysql}),
+            "registered_series": len(source_rows),
+        }
+
     return {
         "dcn": {
             "panels": len((dcn.get("spec") or {}).get("elements") or {}),
@@ -257,6 +325,7 @@ def audit() -> dict[str, Any]:
             "registered_series": len(wan_rows),
             "waf_policy_series": len(waf_by_panel.get(35, [])) + len(waf_by_panel.get(36, [])),
         },
+        "additional_dashboards": additional_summary,
         "history_query_files": len(history_files),
         "issues": issues,
     }
