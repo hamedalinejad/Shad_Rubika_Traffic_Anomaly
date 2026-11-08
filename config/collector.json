@@ -6210,7 +6210,11 @@
       },
       "priority": 30,
       "baseline_folder": "shad_rdc",
-      "bus_table": "points_shad_rubika_rdc"
+      "bus_table": "points_shad_rubika_rdc",
+      "datasource_uid": "32DK0lc4z",
+      "datasource_type": "mysql",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint"
     },
     {
       "series_id": "SHAD_RUBIKA_KDC",
@@ -6243,7 +6247,11 @@
       },
       "priority": 30,
       "baseline_folder": "shad_kdc",
-      "bus_table": "points_shad_rubika_kdc"
+      "bus_table": "points_shad_rubika_kdc",
+      "datasource_uid": "32DK0lc4z",
+      "datasource_type": "mysql",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint"
     },
     {
       "series_id": "SHAD_RUBIKA_BDC",
@@ -6276,7 +6284,11 @@
       },
       "priority": 30,
       "baseline_folder": "shad_bdc",
-      "bus_table": "points_shad_rubika_bdc"
+      "bus_table": "points_shad_rubika_bdc",
+      "datasource_uid": "32DK0lc4z",
+      "datasource_type": "mysql",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint"
     },
     {
       "series_id": "SHAD_RUBIKA_MSH",
@@ -6309,7 +6321,11 @@
       },
       "priority": 30,
       "baseline_folder": "shad_msh",
-      "bus_table": "points_shad_rubika_msh"
+      "bus_table": "points_shad_rubika_msh",
+      "datasource_uid": "32DK0lc4z",
+      "datasource_type": "mysql",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint"
     },
     {
       "series_id": "SHAD_RUBIKA_SHZ",
@@ -6342,7 +6358,11 @@
       },
       "priority": 30,
       "baseline_folder": "shad_shz",
-      "bus_table": "points_shad_rubika_shz"
+      "bus_table": "points_shad_rubika_shz",
+      "datasource_uid": "32DK0lc4z",
+      "datasource_type": "mysql",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint"
     },
     {
       "series_id": "SHAD_RUBIKA_ESF",
@@ -6375,7 +6395,11 @@
       },
       "priority": 30,
       "baseline_folder": "shad_esf",
-      "bus_table": "points_shad_rubika_esf"
+      "bus_table": "points_shad_rubika_esf",
+      "datasource_uid": "32DK0lc4z",
+      "datasource_type": "mysql",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint"
     },
     {
       "series_id": "SHAD_RUBIKA_TBR",
@@ -6408,7 +6432,11 @@
       },
       "priority": 30,
       "baseline_folder": "shad_tbr",
-      "bus_table": "points_shad_rubika_tbr"
+      "bus_table": "points_shad_rubika_tbr",
+      "datasource_uid": "32DK0lc4z",
+      "datasource_type": "mysql",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint"
     },
     {
       "series_id": "SHAD_RUBIKA_COUNTY_SESSIONS",
@@ -6441,7 +6469,11 @@
       },
       "priority": 30,
       "baseline_folder": "shad_county_sessions",
-      "bus_table": "points_shad_rubika_county_sessions"
+      "bus_table": "points_shad_rubika_county_sessions",
+      "datasource_uid": "32DK0lc4z",
+      "datasource_type": "mysql",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint"
     },
     {
       "series_id": "KEYHAN_GOV_MASTER",
@@ -6474,7 +6506,11 @@
       },
       "priority": 40,
       "baseline_folder": "keyhan_gov_master",
-      "bus_table": "points_keyhan_gov_master"
+      "bus_table": "points_keyhan_gov_master",
+      "datasource_uid": "32DK0lc4z",
+      "datasource_type": "mysql",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint"
     },
     {
       "series_id": "KEYHAN_GOV_SLAVE",
@@ -6507,7 +6543,11 @@
       },
       "priority": 40,
       "baseline_folder": "keyhan_gov_slave",
-      "bus_table": "points_keyhan_gov_slave"
+      "bus_table": "points_keyhan_gov_slave",
+      "datasource_uid": "32DK0lc4z",
+      "datasource_type": "mysql",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint"
     },
     {
       "series_id": "KEYHAN_IT_MASTER",
@@ -6540,7 +6580,11 @@
       },
       "priority": 40,
       "baseline_folder": "keyhan_it_master",
-      "bus_table": "points_keyhan_it_master"
+      "bus_table": "points_keyhan_it_master",
+      "datasource_uid": "32DK0lc4z",
+      "datasource_type": "mysql",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint"
     },
     {
       "series_id": "KEYHAN_IT_SLAVE",
@@ -6573,7 +6617,11 @@
       },
       "priority": 40,
       "baseline_folder": "keyhan_it_slave",
-      "bus_table": "points_keyhan_it_slave"
+      "bus_table": "points_keyhan_it_slave",
+      "datasource_uid": "32DK0lc4z",
+      "datasource_type": "mysql",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint"
     },
     {
       "series_id": "KEYHAN_CC_MASTER",
@@ -6606,7 +6654,11 @@
       },
       "priority": 40,
       "baseline_folder": "keyhan_cc_master",
-      "bus_table": "points_keyhan_cc_master"
+      "bus_table": "points_keyhan_cc_master",
+      "datasource_uid": "32DK0lc4z",
+      "datasource_type": "mysql",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint"
     },
     {
       "series_id": "KEYHAN_CC_SLAVE",
@@ -6639,7 +6691,11 @@
       },
       "priority": 40,
       "baseline_folder": "keyhan_cc_slave",
-      "bus_table": "points_keyhan_cc_slave"
+      "bus_table": "points_keyhan_cc_slave",
+      "datasource_uid": "32DK0lc4z",
+      "datasource_type": "mysql",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint"
     },
     {
       "series_id": "KEYHAN_OMC_MASTER",
@@ -6672,7 +6728,11 @@
       },
       "priority": 40,
       "baseline_folder": "keyhan_omc_master",
-      "bus_table": "points_keyhan_omc_master"
+      "bus_table": "points_keyhan_omc_master",
+      "datasource_uid": "32DK0lc4z",
+      "datasource_type": "mysql",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint"
     },
     {
       "series_id": "KEYHAN_OMC_SLAVE",
@@ -6705,7 +6765,11 @@
       },
       "priority": 40,
       "baseline_folder": "keyhan_omc_slave",
-      "bus_table": "points_keyhan_omc_slave"
+      "bus_table": "points_keyhan_omc_slave",
+      "datasource_uid": "32DK0lc4z",
+      "datasource_type": "mysql",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint"
     },
     {
       "series_id": "KEYHAN_PROVINCES_1",
@@ -6738,7 +6802,11 @@
       },
       "priority": 40,
       "baseline_folder": "keyhan_provinces_1",
-      "bus_table": "points_keyhan_provinces_1"
+      "bus_table": "points_keyhan_provinces_1",
+      "datasource_uid": "32DK0lc4z",
+      "datasource_type": "mysql",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint"
     },
     {
       "series_id": "KEYHAN_PROVINCES_2",
@@ -6771,7 +6839,11 @@
       },
       "priority": 40,
       "baseline_folder": "keyhan_provinces_2",
-      "bus_table": "points_keyhan_provinces_2"
+      "bus_table": "points_keyhan_provinces_2",
+      "datasource_uid": "32DK0lc4z",
+      "datasource_type": "mysql",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint"
     },
     {
       "series_id": "KEYHAN_PROVINCES_3",
@@ -6804,7 +6876,11 @@
       },
       "priority": 40,
       "baseline_folder": "keyhan_provinces_3",
-      "bus_table": "points_keyhan_provinces_3"
+      "bus_table": "points_keyhan_provinces_3",
+      "datasource_uid": "32DK0lc4z",
+      "datasource_type": "mysql",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint"
     },
     {
       "series_id": "KEYHAN_PROVINCES_4",
@@ -6837,7 +6913,11 @@
       },
       "priority": 40,
       "baseline_folder": "keyhan_provinces_4",
-      "bus_table": "points_keyhan_provinces_4"
+      "bus_table": "points_keyhan_provinces_4",
+      "datasource_uid": "32DK0lc4z",
+      "datasource_type": "mysql",
+      "source_dataset": "zabbix",
+      "source_table": "history_uint"
     }
   ],
   "events": {
