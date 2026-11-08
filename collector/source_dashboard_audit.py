@@ -120,6 +120,7 @@ def panel_queries(dashboard: dict[str, Any]) -> list[dict[str, Any]]:
             alias = re.search(r"\bvalue\s+as\s+'([^']+)'", sql, re.IGNORECASE)
             output.append({
                 "panel_id": panel_id,
+                "panel_title": str(panel.get("title") or key),
                 "ref_id": str(spec.get("refId") or ""),
                 "group": str(query.get("group") or ""),
                 "datasource_uid": str((query.get("datasource") or {}).get("name") or (query.get("datasource") or {}).get("uid") or "").strip(),
