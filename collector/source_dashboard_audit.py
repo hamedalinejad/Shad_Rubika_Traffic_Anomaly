@@ -509,6 +509,12 @@ def audit() -> dict[str, Any]:
         if row.get("enabled") is True and re.search(r"\b(retired|disabled|not collected)\b", note_text):
             warnings.append(f"{sid}: enabled=true conflicts with retired/disabled wording in Registry notes")
 
+    if live_only:
+        issues.append(
+            f"{len(live_only)} enabled Collector series are missing from History Collector selection: "
+            + ", ".join(live_only)
+        )
+
     # Explicit topology expectations protect against silently truncated exports.
     expected_topology = {
         "mci-dc": (12, 80, 64),
