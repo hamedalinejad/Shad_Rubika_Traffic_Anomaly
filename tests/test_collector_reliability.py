@@ -98,7 +98,7 @@ class GrafanaFrameExtractionTests(unittest.TestCase):
                 "I": {
                     "frames": [{
                         "schema": {"fields": [{"name": "mystery"}]},
-                        "data": {"values": [[]]},
+                        "data": {"values": [["not-a-timestamp", "still-not-a-timestamp"]]},
                     }]
                 }
             }
