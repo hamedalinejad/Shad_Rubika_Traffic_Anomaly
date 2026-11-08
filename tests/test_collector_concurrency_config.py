@@ -16,7 +16,7 @@ class CollectorConcurrencyConfigTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.config = json.loads((ROOT / "config" / "collector.json").read_text(encoding="utf-8"))
 
-    def test_production_registry_accepts_200_workers_and_endpoint_requests(self) -> None:
+    def test_production_registry_accepts_256_workers_and_200_endpoint_requests(self) -> None:
         cfg = copy.deepcopy(self.config)
         self.assertEqual(cfg["parallel"]["max_workers"], 256)
         self.assertEqual(cfg["parallel"]["max_per_endpoint"], 200)
