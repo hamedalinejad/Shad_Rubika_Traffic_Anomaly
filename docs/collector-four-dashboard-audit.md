@@ -82,13 +82,13 @@ Each live series now logs its final state, attempts, total elapsed time, endpoin
 
 ## Capacity
 
-- parallel.max_workers = 200
+- parallel.max_workers = 256
 - parallel.max_per_endpoint = 200
 - endpoints.main.max_concurrent_requests = 200
 - Runtime hard ceiling: 256 workers / endpoint requests.
 - Cycle budget remains bounded below the 120-second poll grid.
 
-The 200 setting is a concurrency ceiling. Actual sustainable throughput must still be measured against the production Grafana/MSSQL/Zabbix environment.
+The 256-worker global pool is constrained to 200 concurrent requests per endpoint. Actual sustainable throughput must still be measured against the production Grafana/MSSQL/Zabbix environment.
 
 ## Remaining external confirmation
 
