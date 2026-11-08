@@ -7283,12 +7283,12 @@
     "note": "Iran wall-clock contract: samples are labelled on odd minutes (:01,:03,:05...). Poll at even-minute boundary +25s. Expected source lag is ~300s; retry tolerance is 90s. Stale warning/error thresholds remain separate."
   },
   "parallel": {
-    "max_workers": 200,
+    "max_workers": 256,
     "max_per_endpoint": 200,
     "queue_timeout_seconds": 50,
     "retry_backoff_max_seconds": 30,
     "retry_jitter_seconds": 1,
-    "note": "Worker pool and per-endpoint request cap are configured at 200. Runtime remains bounded by the 120-second collection grid, cycle deadline, endpoint circuit breaker, per-request timeout and bounded retry policy."
+    "note": "Global worker pool allows up to 256 concurrent jobs; each endpoint is independently capped at 200 requests. The 120-second collection grid and cycle deadline remain authoritative."
   },
   "resilience": {
     "failure_threshold": 3,
