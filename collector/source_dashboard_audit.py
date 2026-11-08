@@ -221,7 +221,7 @@ def audit() -> dict[str, Any]:
         "query_health": {
             "waf_queries_checked": len(waf_rows),
             "waf_queries_valid": waf_valid,
-            "mci_wan_latest_queries_checked": len(expected_mysql_queries),
+            "mci_wan_latest_queries_checked": len(rows_by_itemid),
             "mci_wan_latest_queries_valid": mysql_query_checks,
         },
         "issues": issues,
