@@ -1013,6 +1013,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
             began = time.monotonic()
             queue_wait_seconds_total = 0.0
             attempt_processing_seconds_total = 0.0
+            query_duration_seconds_total = 0.0
             final_state = "FAILED"
             final_detail = "No collection attempt completed"
             retry_exhausted = False
@@ -1106,6 +1107,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                     break
 
                 if result is not None:
+                    query_duration_seconds_total += float(result.get("query_duration_seconds") or 0.0)
                     # Clear a transient error from a previous attempt after recovery.
                     last_error = None
                     last_result = result
@@ -1280,7 +1282,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                 else "failed"
             )
             duration_seconds = round(time.monotonic() - began, 3)
-            query_duration_seconds = float((last_result or {}).get("query_duration_seconds") or 0.0)
+            query_duration_seconds = query_duration_seconds_total
             logger.info(
                 "collector_series_result series=%s endpoint=%s state=%s attempts=%d "
                 "duration=%.3fs queue_wait=%.3fs attempt_time=%.3fs query=%.3fs "
