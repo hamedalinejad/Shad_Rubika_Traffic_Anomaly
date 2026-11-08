@@ -1378,6 +1378,49 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
             ui.warn(f"Points bus statistics unavailable: {exc}")
     duration = time.monotonic() - start_clock
     execution_duration = time.monotonic() - execution_started
+    query_durations = sorted(
+        float(item.get("query_duration_seconds") or 0.0)
+        for item in final_results
+        if float(item.get("query_duration_seconds") or 0.0) > 0
+    )
+    p95_query_seconds = (
+        query_durations[min(len(query_durations) - 1, int(0.95 * (len(query_durations) - 1)))]
+        if query_durations else 0.0
+    )
+    total_query_seconds = sum(query_durations)
+    total_queue_wait_seconds = sum(float(item.get("queue_wait_seconds") or 0.0) for item in final_results)
+    slowest_series = sorted(
+        (
+            {
+                "series_id": item.get("series_id"),
+                "state": item.get("final_state"),
+                "duration_seconds": float(item.get("duration_seconds") or 0.0),
+                "queue_wait_seconds": float(item.get("queue_wait_seconds") or 0.0),
+                "query_duration_seconds": float(item.get("query_duration_seconds") or 0.0),
+                "attempts": int(item.get("attempts") or 0),
+            }
+            for item in final_results
+        ),
+        key=lambda item: item["duration_seconds"],
+        reverse=True,
+    )[:10]
+    logger.info(
+        "collector_cycle_summary total=%d enabled=%d collected=%d empty=%d failed=%d "
+        "new_points=%d duplicates=%d budget_skips=%d timeouts=%d workers=%d endpoint_cap=%d "
+        "preflight=%.3fs execution=%.3fs total=%.3fs query_total=%.3fs query_p95=%.3fs "
+        "queue_wait_total=%.3fs",
+        len(series_list), len(series_list), collected, empty_results, failed,
+        new_points, duplicates, budget_skips, timeouts, max_workers, max_per_endpoint,
+        preflight_duration, execution_duration, duration, total_query_seconds,
+        p95_query_seconds, total_queue_wait_seconds,
+    )
+    for slow in slowest_series:
+        logger.info(
+            "collector_slowest_series series=%s state=%s duration=%.3fs queue_wait=%.3fs "
+            "query=%.3fs attempts=%d",
+            slow["series_id"], slow["state"], slow["duration_seconds"],
+            slow["queue_wait_seconds"], slow["query_duration_seconds"], slow["attempts"],
+        )
     # Show detailed table when not quiet, or when quiet but something failed.
     if (not quiet) or failed > 0:
         if final_table is not None and ui.console is not None:
@@ -1415,6 +1458,10 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
         "execution_duration_seconds": round(execution_duration, 3),
         "max_workers": max_workers,
         "max_per_endpoint": max_per_endpoint, "cycle_budget_seconds": cycle_budget,
+        "total_query_seconds": round(total_query_seconds, 3),
+        "p95_query_seconds": round(p95_query_seconds, 3),
+        "total_queue_wait_seconds": round(total_queue_wait_seconds, 3),
+        "slowest_series": slowest_series,
         "results": final_results,
     }
     # Preserve the prior loop contract: a cycle with zero valid panel responses is a failed cycle.
