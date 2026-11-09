@@ -261,7 +261,7 @@ export function CollectorConfigPage() {
     try {
       const result = await postCollectorConfig(revision, pending);
       await refresh();
-      setMessage(`Saved ${result.changed_count} setting(s). Restart both collector processes to apply.`);
+      setMessage(`Saved ${result.changed_count} setting(s). Restart Live Collector, History Collector, and Core Engine to apply.`);
     } catch (reason) {
       setError(errorMessage(reason));
       if (errorMessage(reason).includes("revision_mismatch")) await refresh();
@@ -334,7 +334,7 @@ export function CollectorConfigPage() {
       </div>
       <div style={{ display: "flex", gap: 8, alignItems: "flex-start", padding: 12, borderRadius: 10, background: "var(--surface-soft)", color: "var(--muted)", fontSize: 10 }}>
         <AlertTriangle size={16} style={{ flexShrink: 0 }} />
-        <span>Settings are saved safely and existing historical data is not deleted. Restart Live Collector and History Collector after saving; both load their settings at startup.</span>
+        <span>Settings are saved safely and existing historical data is not deleted. Restart Live Collector, History Collector, and Core Engine after saving; they load Registry settings at startup.</span>
       </div>
     </div>
   );
