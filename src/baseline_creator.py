@@ -7,10 +7,12 @@ data. Folder names come from Core's explicit baseline.panel_map.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
 import re
+import shutil
 import socket
 import tempfile
 import time
@@ -180,6 +182,11 @@ def _build_panel_specs(
         row for row in registry_rows
         if isinstance(row, dict) and row.get("enabled") is True
     ]
+    registry_by_series = {
+        str(row.get("series_id") or "").strip(): row
+        for row in enabled_registry
+        if str(row.get("series_id") or "").strip()
+    }
     if not catalog_rows:
         catalog_rows = [
             {
@@ -251,11 +258,21 @@ def _build_panel_specs(
 
         seen_series.add(series_id)
         seen_folders.add(folder.casefold())
+        registry_row = registry_by_series.get(series_id) or {}
         specs.append({
             "query_file": query_file,
             "series_id": series_id,
             "panel_folder": folder,
             "panel_title": str(meta.get("panel_title") or series_id),
+            "query_identity": str(registry_row.get("source_query_key") or query_file),
+            "dashboard_uid": str(registry_row.get("dashboard_uid") or ""),
+            "dashboard_url": str(registry_row.get("dashboard_url") or ""),
+            "panel_id": str(registry_row.get("panel_id") or ""),
+            "itemid": str(registry_row.get("itemid") or ""),
+            "datasource_uid": str(registry_row.get("datasource_uid") or ""),
+            "datasource_type": str(registry_row.get("datasource_type") or ""),
+            "source_dataset": str(registry_row.get("source_dataset") or ""),
+            "source_table": str(registry_row.get("source_table") or ""),
         })
 
     if not specs:
@@ -464,6 +481,160 @@ def _resolve_collected_panel_artifact(
         )
     return csv_path, metadata_path, metadata
 
+
+
+
+def _atomic_copy_file(source: Path, destination: Path) -> str:
+    """Copy one immutable artifact atomically and return its SHA-256."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_name(f".{destination.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        shutil.copy2(source, temporary)
+        with temporary.open("rb") as handle:
+            os.fsync(handle.fileno())
+        os.replace(temporary, destination)
+    finally:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return file_sha256(destination)
+
+
+def _publish_historical_version(
+    *,
+    context: PanelContext,
+    run_id: str,
+    spec: dict[str, str],
+    historical_path: Path,
+    raw_csv: Path,
+    raw_metadata_path: Path,
+    raw_metadata: dict[str, Any],
+    collection_manifest: dict[str, Any],
+    collection_manifest_path: Path,
+    validation: dict[str, Any],
+    preparer: HistoricalDataPreparer,
+    settings: dict[str, Any],
+    query_hash: str,
+) -> dict[str, Any]:
+    """Publish an immutable, checksummed prepared-history snapshot per panel/run."""
+    history_root = context.historical_dir
+    versions_root = history_root / "versions"
+    versions_root.mkdir(parents=True, exist_ok=True)
+    final_dir = versions_root / run_id
+    if final_dir.exists():
+        raise FileExistsError(f"Historical version already exists: {final_dir}")
+    temporary_dir = Path(tempfile.mkdtemp(prefix=f".history_{run_id}_", dir=str(versions_root)))
+    try:
+        parquet_source = historical_path
+        csv_source = context.historical_csv()
+        if not parquet_source.is_file() or parquet_source.stat().st_size <= 0:
+            raise FileNotFoundError(f"Prepared historical Parquet is missing: {parquet_source}")
+        parquet_target = temporary_dir / "historical.parquet"
+        parquet_hash = _atomic_copy_file(parquet_source, parquet_target)
+        csv_hash = None
+        if csv_source.is_file() and csv_source.stat().st_size > 0:
+            csv_target = temporary_dir / "historical.csv"
+            csv_hash = _atomic_copy_file(csv_source, csv_target)
+        raw_hash = file_sha256(raw_csv)
+        metadata_hash = file_sha256(raw_metadata_path)
+        history_manifest_hash = file_sha256(collection_manifest_path)
+        query_context = raw_metadata.get("panel_context") if isinstance(raw_metadata.get("panel_context"), dict) else {}
+        manifest = {
+            "schema_version": 1,
+            "history_version_id": run_id,
+            "created_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+            "series_id": spec["series_id"],
+            "panel_folder": spec["panel_folder"],
+            "panel_title": spec["panel_title"],
+            "query_identity": spec.get("query_identity") or spec["query_file"],
+            "query_definition": {
+                "file": spec["query_file"],
+                "sha256": query_hash,
+                "request_sql_sha256": list(raw_metadata.get("request_sql_sha256") or []),
+                "panel_definition_sha256": str(raw_metadata.get("panel_sha256") or ""),
+            },
+            "source_context": {
+                "dashboard_uid": spec.get("dashboard_uid") or query_context.get("dashboard_uid"),
+                "dashboard_url": spec.get("dashboard_url") or "",
+                "panel_id": spec.get("panel_id") or query_context.get("panel_id"),
+                "itemid": spec.get("itemid") or "",
+                "datasource_uid": spec.get("datasource_uid") or "",
+                "datasource_type": spec.get("datasource_type") or "",
+                "source_dataset": spec.get("source_dataset") or "",
+                "source_table": spec.get("source_table") or "",
+            },
+            "collection": {
+                "run_id": collection_manifest.get("run_id"),
+                "status": collection_manifest.get("status"),
+                "manifest_path": _relative(collection_manifest_path),
+                "manifest_sha256": history_manifest_hash,
+                "requested_range": collection_manifest.get("range"),
+                "raw_csv": _relative(raw_csv),
+                "raw_csv_sha256": raw_hash,
+                "raw_metadata": _relative(raw_metadata_path),
+                "raw_metadata_sha256": metadata_hash,
+                "raw_rows": int(raw_metadata.get("row_count") or 0),
+            },
+            "prepared_artifacts": {
+                "parquet": "historical.parquet",
+                "parquet_sha256": parquet_hash,
+                "csv": "historical.csv" if csv_hash else None,
+                "csv_sha256": csv_hash,
+                "rows": int(len(preparer.df)) if preparer.df is not None else 0,
+                "timestamp_min_ms": int(preparer.df["timestamp_ms"].min()) if preparer.df is not None and len(preparer.df) else None,
+                "timestamp_max_ms": int(preparer.df["timestamp_ms"].max()) if preparer.df is not None and len(preparer.df) else None,
+                "raw_timestamps_modified": False,
+            },
+            "quality": {
+                "validation_status": validation.get("status"),
+                "validation": validation,
+                "duplicate_rows_collapsed": int(getattr(preparer, "duplicate_collapsed", 0)),
+                "conflict_rows": len(getattr(preparer, "conflicts", []) or []),
+                "gap_fill_method": "linear",
+                "max_fill_missing_points": int(settings["max_fill_missing_points"]),
+                "interpolated_excluded_from_baseline": True,
+                "timezone": str(raw_metadata.get("range", {}).get("timezone") or "Asia/Tehran"),
+            },
+            "configuration_sha256": {
+                "collector_registry": file_sha256(CONFIG_DIR / "collector.json"),
+                "core": file_sha256(CONFIG_DIR / "core.json"),
+                "baseline": file_sha256(CONFIG_DIR / "baseline.json"),
+                "baseline_creator": file_sha256(CONFIG_DIR / "baseline_creator.json"),
+            },
+        }
+        _write_json_atomic(temporary_dir / "manifest.json", manifest)
+        os.replace(temporary_dir, final_dir)
+        temporary_dir = None
+        pointer_path = history_root / "active.json"
+        previous_id = None
+        try:
+            previous = json.loads(pointer_path.read_text(encoding="utf-8"))
+            previous_id = previous.get("history_version_id") if isinstance(previous, dict) else None
+        except (OSError, json.JSONDecodeError):
+            pass
+        _write_json_atomic(pointer_path, {
+            "history_version_id": run_id,
+            "previous_history_version_id": previous_id,
+            "series_id": spec["series_id"],
+            "activated_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        })
+        return {
+            "history_version_id": run_id,
+            "history_version_dir": _relative(final_dir),
+            "history_manifest": _relative(final_dir / "manifest.json"),
+            "historical_parquet": _relative(final_dir / "historical.parquet"),
+            "historical_parquet_sha256": parquet_hash,
+            "historical_csv": _relative(final_dir / "historical.csv") if csv_hash else None,
+            "historical_csv_sha256": csv_hash,
+            "raw_csv_sha256": raw_hash,
+            "raw_metadata_sha256": metadata_hash,
+            "query_hash": query_hash,
+            "query_identity": spec.get("query_identity") or spec["query_file"],
+        }
+    finally:
+        if temporary_dir is not None and temporary_dir.exists():
+            shutil.rmtree(temporary_dir, ignore_errors=True)
 
 def _run_automatic_baseline_creator_locked(
     *,
@@ -794,6 +965,24 @@ def _run_automatic_baseline_creator_locked(
                         "Historical validation returned NOT_READY; baseline was not replaced."
                     )
 
+                query_path = (ROOT_DIR / str((history_raw.get("source") or {}).get("queries_dir", "config/queries")) / query_file).resolve()
+                query_hash = file_sha256(query_path)
+                history_version = _publish_historical_version(
+                    context=context,
+                    run_id=run_id,
+                    spec=spec,
+                    historical_path=historical_path,
+                    raw_csv=csv_path,
+                    raw_metadata_path=metadata_path,
+                    raw_metadata=collection_metadata,
+                    collection_manifest=collection_manifest,
+                    collection_manifest_path=effective_history_manifest_path,
+                    validation=validation,
+                    preparer=preparer,
+                    settings=settings,
+                    query_hash=query_hash,
+                )
+                panel_result["history_version"] = history_version
                 print(
                     f"  [{index}/{len(specs)}] Building {settings['baseline_window_days']}-day baseline: "
                     f"{spec['series_id']}"
@@ -813,6 +1002,27 @@ def _run_automatic_baseline_creator_locked(
                 builder.load_historical()
                 builder.apply_window()
                 baseline_frame = builder.compute_baseline()
+                builder.meta["source_provenance"] = {
+                    **history_version,
+                    "query_definition": {
+                        "file": query_file,
+                        "sha256": query_hash,
+                        "request_sql_sha256": list(collection_metadata.get("request_sql_sha256") or []),
+                        "panel_definition_sha256": str(collection_metadata.get("panel_sha256") or ""),
+                    },
+                    "source_context": {
+                        "dashboard_uid": spec.get("dashboard_uid") or "",
+                        "dashboard_url": spec.get("dashboard_url") or "",
+                        "panel_id": spec.get("panel_id") or "",
+                        "itemid": spec.get("itemid") or "",
+                        "datasource_uid": spec.get("datasource_uid") or "",
+                        "datasource_type": spec.get("datasource_type") or "",
+                        "source_dataset": spec.get("source_dataset") or "",
+                        "source_table": spec.get("source_table") or "",
+                    },
+                    "baseline_window_days": window_days,
+                    "baseline_timezone": timezone_name,
+                }
                 panel_result["rows_excluded_interpolated"] = int(
                     builder.meta.get("rows_excluded_interpolated") or 0
                 )
