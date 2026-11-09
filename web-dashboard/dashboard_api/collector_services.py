@@ -213,17 +213,29 @@ def _collector_status_payload() -> dict:
                 "total": 0, "pending": 0, "processed": 0, "expected_lag_seconds": None,
             })
             continue
-        schedule = item.get("schedule") or {}
-        try:
-            expected_lag = max(
-                interval_seconds,
-                _int_or_default(schedule.get("expected_lag_seconds"), interval_seconds * 2)
-                + _int_or_default(schedule.get("retry_lag_tolerance_seconds"), 0),
-            )
-            warn_age = expected_lag + max(interval_seconds, _int_or_default(schedule.get("stale_slack_seconds"), interval_seconds))
-            stale_age = max(warn_age + interval_seconds, expected_lag + _int_or_default(schedule.get("stale_error_slack_seconds"), interval_seconds * 2))
-        except Exception:
-            expected_lag, warn_age, stale_age = interval_seconds * 2, interval_seconds * 3, interval_seconds * 5
+        schedule = item.get("schedule") if isinstance(item.get("schedule"), dict) else {}
+        global_schedule = config.get("schedule") if isinstance(config.get("schedule"), dict) else {}
+        # Source data is about five minutes behind wall time; one more poll interval
+        # can elapse before the next collection cycle sees that same source point.
+        raw_expected_lag = schedule.get("expected_lag_seconds")
+        if raw_expected_lag is None: raw_expected_lag = item.get("expected_lag_seconds")
+        if raw_expected_lag is None: raw_expected_lag = global_schedule.get("expected_lag_seconds")
+        raw_retry_tolerance = schedule.get("retry_lag_tolerance_seconds")
+        if raw_retry_tolerance is None: raw_retry_tolerance = item.get("retry_lag_tolerance_seconds")
+        if raw_retry_tolerance is None: raw_retry_tolerance = global_schedule.get("retry_lag_tolerance_seconds", 0)
+        raw_stale_slack = schedule.get("stale_slack_seconds")
+        if raw_stale_slack is None: raw_stale_slack = item.get("stale_slack_seconds")
+        if raw_stale_slack is None: raw_stale_slack = global_schedule.get("stale_slack_seconds", interval_seconds)
+        raw_stale_error_slack = schedule.get("stale_error_slack_seconds")
+        if raw_stale_error_slack is None: raw_stale_error_slack = item.get("stale_error_slack_seconds")
+        if raw_stale_error_slack is None: raw_stale_error_slack = global_schedule.get("stale_error_slack_seconds", interval_seconds * 2)
+        expected_source_lag = max(0, _int_or_default(raw_expected_lag, interval_seconds * 2))
+        retry_tolerance = max(0, _int_or_default(raw_retry_tolerance, 0))
+        expected_lag = max(interval_seconds, expected_source_lag + retry_tolerance)
+        warn_age = expected_lag + interval_seconds
+        stale_slack = max(interval_seconds, _int_or_default(raw_stale_slack, interval_seconds))
+        stale_error_slack = max(interval_seconds, _int_or_default(raw_stale_error_slack, interval_seconds * 2))
+        stale_age = max(warn_age + stale_slack, expected_lag + stale_error_slack)
         entry = {
             "series_id": series_id,
             "enabled": bool(item.get("enabled", True)),
