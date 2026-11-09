@@ -147,7 +147,7 @@ export function LiveCollectorPage() {
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 11 }}>
             <thead><tr>
               <th align="left">Series ID</th><th align="left">State</th><th align="left">Source age</th>
-              <th align="left">Expected lag</th><th align="left">Points</th><th align="left">Pending</th><th align="left">Bus table</th>
+              <th align="left">Expected lag / freshness</th><th align="left">Points</th><th align="left">Pending</th><th align="left">Bus table</th>
             </tr></thead>
             <tbody>
               {series.map((item: any) => (
@@ -155,7 +155,7 @@ export function LiveCollectorPage() {
                   <td><strong>{item.series_id}</strong><br /><span style={{ color: "var(--muted)", fontSize: 9 }}>{item.endpoint}</span></td>
                   <td><strong style={{ color: tone(item.status) }}>{item.status}</strong>{item.error && <><br /><small style={{ color: "#b42335" }}>{item.error}</small></>}</td>
                   <td>{item.age_seconds != null ? Number(item.age_seconds).toFixed(1) + " s" : "—"}</td>
-                  <td>{item.expected_lag_seconds ?? "—"} s</td>
+                  <td>{item.expected_source_lag_seconds ?? item.expected_lag_seconds ?? "—"} s<br /><small style={{ color: "var(--muted)", fontSize: 9 }}>fresh ≤ {item.fresh_age_seconds ?? "—"} s · stale &gt; {item.stale_age_seconds ?? "—"} s</small></td>
                   <td>{Number(item.total || 0).toLocaleString("en-GB")}</td>
                   <td>{Number(item.pending || 0).toLocaleString("en-GB")}</td>
                   <td>{item.table}</td>
