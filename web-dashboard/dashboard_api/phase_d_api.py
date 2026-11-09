@@ -678,7 +678,8 @@ def _parse_utc_age_seconds(value: Any, now: datetime | None = None) -> float | N
 
 
 def _normalized_path(value: Any) -> str:
-    return os.path.normcase(str(Path(str(value)).expanduser().resolve()))
+    # Lexical normalization avoids filesystem access for Windows/network paths.
+    return os.path.normcase(os.path.abspath(os.path.expanduser(str(value))))
 
 
 def _core_runtime_payload(core_cfg: dict[str, Any], series: list[dict[str, Any]]) -> dict[str, Any]:
@@ -870,111 +871,150 @@ def _core_processing_ledger(core_cfg: dict[str, Any]) -> dict[str, Any]:
 
 
 def api_monitor_status() -> dict[str, Any]:
-    """Service/series health only — no alert severity history."""
-    from core.system_status import SeriesHealthTracker, effective_status_params, classify_series_health
+    """Service/series health with isolated diagnostics; one bad SQLite/path cannot break the page."""
+    from core.system_status import SeriesHealthTracker, effective_status_params
 
+    diagnostics: list[dict[str, str]] = []
     series = _collector_series()
-    # last points from bus for freshness
     tracker = SeriesHealthTracker()
     db = _resolve_bus_path()
-    health_rows = []
-    if db.is_file():
-        conn = sqlite3.connect(str(db), timeout=15)
-        conn.row_factory = sqlite3.Row
+    db_available = False
+    try:
+        db_available = db.is_file()
+    except OSError as exc:
+        diagnostics.append({"stage": "bus_file_check", "error": f"{type(exc).__name__}: {exc}"})
+
+    if db_available:
+        conn = None
         try:
-            for s in series:
-                if not s.get("enabled"):
+            conn = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=5)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA query_only = ON")
+            for item in series:
+                if not item.get("enabled"):
                     continue
-                table = s.get("bus_table")
-                if not table:
+                sid = str(item.get("series_id") or "")
+                table = str(item.get("bus_table") or "")
+                if not table or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table):
+                    diagnostics.append({"stage": "bus_series_schema", "series_id": sid, "error": "invalid_or_missing_bus_table"})
                     continue
                 try:
-                    cols = [r[1] for r in conn.execute(f"PRAGMA table_info([{table}])").fetchall()]
-                    ts_expr = (
-                        "COALESCE(source_timestamp_ms, timestamp_ms)"
-                        if {"source_timestamp_ms", "timestamp_ms"}.issubset(set(cols))
-                        else ("source_timestamp_ms" if "source_timestamp_ms" in cols else "timestamp_ms")
-                    )
-                    pending_bus_rows = None
-                    if "processed" in cols:
-                        if "series_id" in cols:
-                            pending_bus_rows = int(conn.execute(
+                    columns = [str(row[1]) for row in conn.execute(f"PRAGMA table_info([{table}])").fetchall()]
+                    if not columns:
+                        diagnostics.append({"stage": "bus_series_schema", "series_id": sid, "error": f"table_missing:{table}"})
+                        continue
+                    column_set = set(columns)
+                    if "source_timestamp_ms" in column_set and "timestamp_ms" in column_set:
+                        ts_expr = "COALESCE(source_timestamp_ms, timestamp_ms)"
+                    elif "source_timestamp_ms" in column_set:
+                        ts_expr = "source_timestamp_ms"
+                    elif "timestamp_ms" in column_set:
+                        ts_expr = "timestamp_ms"
+                    else:
+                        diagnostics.append({"stage": "bus_series_schema", "series_id": sid, "error": "timestamp_column_missing"})
+                        continue
+                    if "processed" in column_set:
+                        if "series_id" in column_set:
+                            item["_pending_bus_rows"] = int(conn.execute(
                                 f"SELECT COUNT(*) FROM [{table}] WHERE processed = 0 AND series_id = ?",
-                                (s["series_id"],),
+                                (sid,),
                             ).fetchone()[0] or 0)
                         else:
-                            pending_bus_rows = int(conn.execute(
+                            item["_pending_bus_rows"] = int(conn.execute(
                                 f"SELECT COUNT(*) FROM [{table}] WHERE processed = 0"
                             ).fetchone()[0] or 0)
-                    if "series_id" in cols:
+                    if "series_id" in column_set:
                         row = conn.execute(
                             f"SELECT {ts_expr} AS ts FROM [{table}] WHERE series_id = ? ORDER BY {ts_expr} DESC LIMIT 1",
-                            (s["series_id"],),
+                            (sid,),
                         ).fetchone()
                     else:
                         row = conn.execute(
                             f"SELECT {ts_expr} AS ts FROM [{table}] ORDER BY {ts_expr} DESC LIMIT 1"
                         ).fetchone()
                     if row and row["ts"] is not None:
-                        valid_source_ts = _positive_epoch_ms(row["ts"])
-                        if valid_source_ts is not None:
-                            tracker.observe(s["series_id"], valid_source_ts)
-                    s["_pending_bus_rows"] = pending_bus_rows
-                except Exception:
-                    continue
+                        timestamp = _positive_epoch_ms(row["ts"])
+                        if timestamp is not None:
+                            tracker.observe(sid, timestamp)
+                except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
+                    diagnostics.append({"stage": "bus_series_query", "series_id": sid, "error": f"{type(exc).__name__}: {exc}"})
+        except (sqlite3.Error, OSError) as exc:
+            diagnostics.append({"stage": "bus_connection", "error": f"{type(exc).__name__}: {exc}"})
         finally:
-            conn.close()
+            if conn is not None:
+                try:
+                    conn.close()
+                except (sqlite3.Error, OSError) as exc:
+                    diagnostics.append({"stage": "bus_close", "error": f"{type(exc).__name__}: {exc}"})
 
-    core_cfg = _load_json(ROOT / "config" / "core.json")
+    try:
+        core_cfg = _load_json(ROOT / "config" / "core.json")
+    except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+        diagnostics.append({"stage": "core_config", "error": f"{type(exc).__name__}: {exc}"})
+        core_cfg = {}
     now_ms = int(time.time() * 1000)
-    core_runtime = _core_runtime_payload(core_cfg, series)
+    try:
+        core_runtime = _core_runtime_payload(core_cfg, series)
+    except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
+        diagnostics.append({"stage": "core_runtime", "error": f"{type(exc).__name__}: {exc}"})
+        core_runtime = {"status": "unknown", "available": False, "restart_required": False, "resource_mismatches": [], "error": str(exc)}
     monitoring_started_at_ms = None
     started_age = _parse_utc_age_seconds(core_runtime.get("worker_started_at_utc"))
     if started_age is not None:
         monitoring_started_at_ms = now_ms - int(started_age * 1000)
-    processing_ledger = _core_processing_ledger(core_cfg)
+    processing_ledger = _core_processing_ledger(core_cfg) if core_cfg else {
+        "available": False, "error": "Core configuration unavailable", "total": 0,
+        "retrying": 0, "quarantined": 0, "recovered": 0, "recent_quarantined": [],
+    }
 
-    for s in series:
-        if not s.get("enabled"):
+    health_rows = []
+    for item in series:
+        if not item.get("enabled"):
             continue
-        params = effective_status_params(
-            core_cfg,
-            s["series_id"],
-            registry_expected_lag=s.get("expected_lag_seconds"),
-            interval_seconds=int(s.get("interval_seconds") or 120),
-        )
-        h = tracker.health_for(
-            s["series_id"],
-            core_cfg,
-            registry_expected_lag=s.get("expected_lag_seconds"),
-            interval_seconds=int(s.get("interval_seconds") or 120),
-            now_ms=now_ms,
-            monitoring_started_at_ms=monitoring_started_at_ms,
-        )
-        health_rows.append({
-            "series_id": s["series_id"],
-            "display_name": s["display_name"],
-            "state": h.get("state"),
-            "missed_slots": h.get("missed_slots"),
-            "raw_age_seconds": h.get("raw_age_seconds"),
-            "effective_age_seconds": h.get("effective_age_seconds"),
-            "pending_bus_rows": s.get("_pending_bus_rows"),
-            "params": params,
-        })
+        sid = str(item["series_id"])
+        try:
+            interval = max(1, int(item.get("interval_seconds") or 120))
+            params = effective_status_params(
+                core_cfg, sid,
+                registry_expected_lag=item.get("expected_lag_seconds"),
+                interval_seconds=interval,
+            )
+            health = tracker.health_for(
+                sid, core_cfg,
+                registry_expected_lag=item.get("expected_lag_seconds"),
+                interval_seconds=interval,
+                now_ms=now_ms,
+                monitoring_started_at_ms=monitoring_started_at_ms,
+            )
+            health_rows.append({
+                "series_id": sid, "display_name": item.get("display_name") or sid,
+                "state": health.get("state"), "missed_slots": health.get("missed_slots"),
+                "raw_age_seconds": health.get("raw_age_seconds"),
+                "effective_age_seconds": health.get("effective_age_seconds"),
+                "pending_bus_rows": item.get("_pending_bus_rows"), "params": params,
+            })
+        except (ValueError, TypeError, OverflowError) as exc:
+            diagnostics.append({"stage": "series_health", "series_id": sid, "error": f"{type(exc).__name__}: {exc}"})
 
+    try:
+        bus_exists = db.is_file()
+    except OSError:
+        bus_exists = False
+    try:
+        detections_exists = _detections_db().is_file()
+    except OSError:
+        detections_exists = False
     return {
         "ts_unix": time.time(),
         "services": {
-            "dashboard_api": "up",
-            "bus_sqlite": _resolve_bus_path().is_file(),
-            "detections_sqlite": _detections_db().is_file(),
+            "dashboard_api": "up", "bus_sqlite": bus_exists,
+            "detections_sqlite": detections_exists,
             "core_worker": core_runtime.get("status", "unknown"),
             "core_restart_required": bool(core_runtime.get("restart_required")),
         },
-        "core_runtime": core_runtime,
-        "processing_ledger": processing_ledger,
-        "series_health": health_rows,
-        "series_health_count": len(health_rows),
+        "core_runtime": core_runtime, "processing_ledger": processing_ledger,
+        "series_health": health_rows, "series_health_count": len(health_rows),
+        "diagnostics": diagnostics, "diagnostic_count": len(diagnostics),
     }
 
 
