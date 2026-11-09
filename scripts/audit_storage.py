@@ -470,6 +470,12 @@ def audit_artifacts(registry: dict[str, Any]) -> dict[str, Any]:
                         "path": relative(query_path), "exists": query_path.is_file(),
                         "sha256_matches": bool(query_path.is_file() and query_hash and sha256_file(query_path) == query_hash),
                     }
+                    query_snapshot_path = project_path(query.get("snapshot"))
+                    query_snapshot_hash = str(query.get("snapshot_sha256") or query_hash)
+                    source_checks["query_definition_snapshot"] = {
+                        "path": relative(query_snapshot_path), "exists": query_snapshot_path.is_file(),
+                        "sha256_matches": bool(query_snapshot_path.is_file() and query_snapshot_hash and sha256_file(query_snapshot_path) == query_snapshot_hash),
+                    }
                     panel["baseline"]["source_checks"] = source_checks
                     if not all(value["exists"] and value["sha256_matches"] for value in source_checks.values()):
                         panel["baseline"]["issue"] = "baseline_source_lineage_missing_or_checksum_mismatch"
@@ -527,6 +533,12 @@ def audit_artifacts(registry: dict[str, Any]) -> dict[str, Any]:
                     "current_sha256": current_query_hash,
                     "history_sha256": history_query_hash,
                     "matches": bool(current_query_hash and current_query_hash == history_query_hash),
+                }
+                query_snapshot_path = project_path(version / str(query_definition.get("snapshot") or ""))
+                query_snapshot_hash = str(query_definition.get("snapshot_sha256") or history_query_hash)
+                history_checks["query_definition_snapshot"] = {
+                    "path": relative(query_snapshot_path), "exists": query_snapshot_path.is_file(),
+                    "sha256_matches": bool(query_snapshot_path.is_file() and query_snapshot_hash and sha256_file(query_snapshot_path) == query_snapshot_hash),
                 }
                 panel["historical"]["source_checks"] = history_checks
                 if (
