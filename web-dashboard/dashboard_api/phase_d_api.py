@@ -1122,3 +1122,196 @@ def api_rule_config_post(payload: dict[str, Any]) -> dict[str, Any]:
         raise
     new_rev = hashlib.sha256(path.read_bytes()).hexdigest()
     return {"ok": True, "revision": new_rev, "rules": {"rules": normalized}}
+
+
+def api_source_dashboard(source: str, limit: int = 180) -> dict[str, Any]:
+    """Reconstruct Keyhan, Shad, and Rubika source dashboards from Grafana JSON + Bus."""
+    definitions = {
+        "keyhan-users": ("grafana-keyhan-users.json", "Keyhan Users"),
+        "rubika": ("grafana-rubika.json", "Rubika"),
+        "shad": ("grafana-rubika.json", "Shad"),
+    }
+    if source not in definitions:
+        return {"status": "unavailable", "error": "unknown_dashboard_source", "panels": []}
+    filename, fallback_title = definitions[source]
+    dashboard_path = ROOT / "Other-Data" / filename
+    if not dashboard_path.is_file():
+        return {"status": "unavailable", "error": f"source dashboard file is missing: {filename}", "panels": []}
+    dashboard = _load_json(dashboard_path)
+    registry = _load_json(ROOT / "config" / "collector.json")
+    registry_rows = [
+        row for row in (registry.get("series") or [])
+        if isinstance(row, dict)
+        and row.get("dashboard_source") == ("rubika" if source == "shad" else source)
+        and (source != "shad" or str(row.get("series_id") or "").upper().startswith("SHAD_"))
+    ]
+    by_itemid: dict[str, dict[str, Any]] = {}
+    for row in registry_rows:
+        itemid = str(row.get("itemid") or "").strip()
+        if not itemid:
+            continue
+        if itemid in by_itemid:
+            raise ValueError(f"Duplicate {source} Registry itemid: {itemid}")
+        by_itemid[itemid] = row
+
+    try:
+        limit = max(1, min(int(limit), 1000))
+    except (TypeError, ValueError):
+        limit = 180
+    db_path = _resolve_bus_path()
+    conn: sqlite3.Connection | None = None
+    if db_path.is_file():
+        conn = sqlite3.connect(str(db_path), timeout=15)
+        conn.row_factory = sqlite3.Row
+    cache: dict[str, dict[str, Any]] = {}
+
+    def load_row(itemid: str, query_alias: str, panel_title: str) -> dict[str, Any]:
+        row = by_itemid.get(itemid)
+        if row is None:
+            return {
+                "series_id": None, "itemid": itemid or None,
+                "label": query_alias or panel_title, "enabled": False,
+                "status": "unregistered", "reason": "source signal has no matching Collector Registry entry",
+                "points": [],
+            }
+        sid = str(row.get("series_id") or "").strip()
+        label = query_alias or str(row.get("axis_name") or panel_title or sid)
+        if sid in cache:
+            return {**cache[sid], "label": label}
+        result: dict[str, Any] = {
+            "series_id": sid, "itemid": itemid, "label": label,
+            "enabled": row.get("enabled") is True, "status": "no_data",
+            "reason": None, "points": [],
+        }
+        if row.get("enabled") is not True:
+            result.update(status="disabled", reason="series is disabled in Collector Registry")
+            cache[sid] = result
+            return result
+        table = str(row.get("bus_table") or "").strip()
+        if conn is None:
+            result.update(status="bus_unavailable", reason="Collector SQLite database is not available")
+            cache[sid] = result
+            return result
+        if not table or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table):
+            result.update(status="invalid_registry", reason="invalid or missing Bus table in Collector Registry")
+            cache[sid] = result
+            return result
+        try:
+            columns = [str(col[1]) for col in conn.execute(f"PRAGMA table_info([{table}])").fetchall()]
+            if not columns:
+                result.update(status="table_missing", reason=f"Bus table {table} has not been created yet")
+                cache[sid] = result
+                return result
+            colset = set(columns)
+            if "source_timestamp_ms" in colset and "timestamp_ms" in colset:
+                ts_expr = "COALESCE(source_timestamp_ms, timestamp_ms)"
+            elif "source_timestamp_ms" in colset:
+                ts_expr = "source_timestamp_ms"
+            elif "timestamp_ms" in colset:
+                ts_expr = "timestamp_ms"
+            else:
+                result.update(status="invalid_bus_schema", reason="Bus table has no supported timestamp column")
+                cache[sid] = result
+                return result
+            if "series_id" in colset:
+                rows = conn.execute(
+                    f"SELECT * FROM [{table}] WHERE series_id = ? ORDER BY {ts_expr} DESC LIMIT ?",
+                    (sid, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    f"SELECT * FROM [{table}] ORDER BY {ts_expr} DESC LIMIT ?", (limit,)
+                ).fetchall()
+            points = []
+            for raw in rows:
+                data = dict(raw)
+                timestamp = data.get("source_timestamp_ms")
+                if timestamp is None:
+                    timestamp = data.get("timestamp_ms")
+                timestamp_ms = _positive_epoch_ms(timestamp)
+                raw_value = data.get("value_raw")
+                if raw_value is None:
+                    raw_value = data.get("value")
+                if timestamp_ms is None or isinstance(raw_value, bool):
+                    continue
+                try:
+                    value = float(raw_value)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if not math.isfinite(value):
+                    continue
+                points.append({
+                    "timestamp_ms": timestamp_ms, "value": value,
+                    "grid_status": data.get("grid_status") or "unknown",
+                    "source_lag_seconds": data.get("source_lag_seconds"),
+                })
+            points.reverse()
+            result.update(points=points, status="ready" if points else "no_data",
+                          reason=None if points else "no samples have been stored for this series yet")
+        except sqlite3.Error as exc:
+            result.update(status="query_error", reason=f"{type(exc).__name__}: {exc}")
+        cache[sid] = result
+        return {**result, "label": label}
+
+    panels: list[dict[str, Any]] = []
+    raw_query_count = 0
+    try:
+        elements = (dashboard.get("spec") or {}).get("elements") or {}
+        for element_key, wrapper in elements.items():
+            panel_spec = (wrapper or {}).get("spec") or {}
+            query_wrappers = ((panel_spec.get("data") or {}).get("spec") or {}).get("queries") or []
+            if not query_wrappers:
+                continue
+            try:
+                panel_id = int(panel_spec.get("id"))
+            except (TypeError, ValueError):
+                match = re.search(r"panel-(\d+)", str(element_key))
+                if not match:
+                    continue
+                panel_id = int(match.group(1))
+            panel_series = []
+            for query_wrapper in query_wrappers:
+                query_spec = (query_wrapper or {}).get("spec") or {}
+                query = query_spec.get("query") or {}
+                if str(query.get("group") or "").casefold() != "mysql":
+                    continue
+                sql = str((query.get("spec") or {}).get("rawSql") or "")
+                # Grafana's Timeshift comparison query is not a separately collected source.
+                if "$Timeshift" in sql or re.search(r"\bOld data\b", sql, re.IGNORECASE):
+                    continue
+                item_match = re.search(r"\bitemid\s*=\s*['\"]?(\d+)['\"]?", sql, re.IGNORECASE)
+                if not item_match:
+                    panel_series.append({
+                        "series_id": None, "itemid": None, "label": "Unparsed Grafana query",
+                        "enabled": False, "status": "invalid_source_query",
+                        "reason": "query does not expose a supported itemid", "points": [],
+                    })
+                    continue
+                itemid = item_match.group(1)
+                alias_match = re.search(r"\bvalue\s+AS\s+['\"]([^'\"]+)['\"]", sql, re.IGNORECASE)
+                row = by_itemid.get(itemid)
+                alias = alias_match.group(1).strip() if alias_match else (
+                    str(row.get("axis_name") or panel_spec.get("title") or itemid) if row else str(panel_spec.get("title") or itemid)
+                )
+                raw_query_count += 1
+                panel_series.append(load_row(itemid, alias, str(panel_spec.get("title") or "")))
+            if panel_series:
+                panels.append({
+                    "panel_id": panel_id,
+                    "title": str(panel_spec.get("title") or f"Panel {panel_id}"),
+                    "viz_type": str(((panel_spec.get("vizConfig") or {}).get("group") or "timeseries")),
+                    "series": panel_series,
+                })
+        panels.sort(key=lambda item: item["panel_id"])
+        return {
+            "status": "ok",
+            "dashboard_title": str((dashboard.get("spec") or {}).get("title") or fallback_title),
+            "dashboard_name": str((dashboard.get("metadata") or {}).get("name") or ""),
+            "panel_count": len(panels), "raw_query_count": raw_query_count,
+            "unique_series_count": len(cache), "registry_series_count": len(registry_rows),
+            "ready_series_count": sum(1 for item in cache.values() if item.get("status") == "ready"),
+            "point_limit_per_series": limit, "panels": panels,
+        }
+    finally:
+        if conn is not None:
+            conn.close()
