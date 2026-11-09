@@ -1156,10 +1156,26 @@ class EvaluationStore:
                         DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
                     point_id INTEGER,
                     detail_json TEXT,
+                    bus_table TEXT,
+                    query_identity TEXT,
+                    query_hash TEXT,
+                    grid_status TEXT,
                     UNIQUE(series_id, source_timestamp_ms, rule_id, rule_version)
                 )
                 """
             )
+            # Forward-only migration: preserve every historical Evaluation row.
+            existing_columns = {
+                str(row[1]) for row in conn.execute("PRAGMA table_info(evaluations)").fetchall()
+            }
+            for column, declaration in (
+                ("bus_table", "TEXT"),
+                ("query_identity", "TEXT"),
+                ("query_hash", "TEXT"),
+                ("grid_status", "TEXT"),
+            ):
+                if column not in existing_columns:
+                    conn.execute(f"ALTER TABLE evaluations ADD COLUMN {column} {declaration}")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_eval_series_ts "
                 "ON evaluations(series_id, source_timestamp_ms)"
@@ -1167,6 +1183,10 @@ class EvaluationStore:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_eval_rule "
                 "ON evaluations(rule_id, result)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_eval_bus_point "
+                "ON evaluations(bus_table, point_id)"
             )
             conn.commit()
 
@@ -1205,8 +1225,9 @@ class EvaluationStore:
                     rule_id, family, rule_version, result,
                     actual_value, previous_value, baseline_id,
                     threshold_json, reason_code, reason_text,
-                    config_revision, point_id, detail_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    config_revision, point_id, detail_json,
+                    bus_table, query_identity, query_hash, grid_status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(series_id, source_timestamp_ms, rule_id, rule_version) DO NOTHING
                 """,
                 (
@@ -1226,6 +1247,10 @@ class EvaluationStore:
                     row.get("config_revision"),
                     point_id,
                     detail_json,
+                    row.get("bus_table"),
+                    row.get("query_identity"),
+                    row.get("query_hash"),
+                    row.get("grid_status"),
                 ),
             )
             if cursor.rowcount == 0:
@@ -1278,8 +1303,9 @@ class EvaluationStore:
                             rule_id, family, rule_version, result,
                             actual_value, previous_value, baseline_id,
                             threshold_json, reason_code, reason_text,
-                            config_revision, point_id, detail_json
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            config_revision, point_id, detail_json,
+                            bus_table, query_identity, query_hash, grid_status
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT(series_id, source_timestamp_ms, rule_id, rule_version) DO NOTHING
                         """,
                         (
@@ -1293,6 +1319,10 @@ class EvaluationStore:
                             row.get("config_revision"),
                             point_id,
                             detail_json,
+                            row.get("bus_table"),
+                            row.get("query_identity"),
+                            row.get("query_hash"),
+                            row.get("grid_status"),
                         ),
                     )
                     if cursor.rowcount == 0:
