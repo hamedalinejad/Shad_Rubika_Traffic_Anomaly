@@ -443,6 +443,7 @@ def audit_artifacts(registry: dict[str, Any]) -> dict[str, Any]:
                     "artifact_sha256_matches": bool(expected and expected == actual),
                     "manifest_series_id_matches": str(manifest.get("series_id") or "") == series_id,
                     "query_identity": manifest.get("query_identity"),
+                    "query_identity_matches_registry": str(manifest.get("query_identity") or "") == str(item.get("query_identity") or ""),
                     "query_hash": manifest.get("query_hash"),
                     "ready_slots": manifest.get("ready_slots"),
                     "total_slots": manifest.get("total_slots"),
@@ -496,6 +497,8 @@ def audit_artifacts(registry: dict[str, Any]) -> dict[str, Any]:
                     panel["baseline"]["issue"] = "active_baseline_artifact_missing_or_checksum_mismatch"
                 if str(manifest.get("series_id") or "") != series_id:
                     panel["baseline"]["issue"] = "active_baseline_series_id_mismatch"
+                if str(manifest.get("query_identity") or "") != str(item.get("query_identity") or ""):
+                    panel["baseline"]["issue"] = "active_baseline_query_identity_mismatch"
             except Exception as exc:
                 panel["baseline"]["issue"] = f"{type(exc).__name__}:{exc}"
         if historical_dir.is_dir():
@@ -525,6 +528,7 @@ def audit_artifacts(registry: dict[str, Any]) -> dict[str, Any]:
                     "manifest_series_id_matches": str(manifest.get("series_id") or "") == series_id,
                     "rows": (manifest.get("prepared_artifacts") or {}).get("rows"),
                     "query_identity": manifest.get("query_identity"),
+                    "query_identity_matches_registry": str(manifest.get("query_identity") or "") == str(item.get("query_identity") or ""),
                     "query_hash": (manifest.get("query_definition") or {}).get("sha256"),
                 })
                 collection = manifest.get("collection") if isinstance(manifest.get("collection"), dict) else {}
@@ -557,6 +561,7 @@ def audit_artifacts(registry: dict[str, Any]) -> dict[str, Any]:
                 if (
                     not artifact.is_file() or not expected or expected != actual
                     or str(manifest.get("series_id") or "") != series_id
+                    or str(manifest.get("query_identity") or "") != str(item.get("query_identity") or "")
                     or not all(value.get("exists") and value.get("sha256_matches") for key, value in history_checks.items() if key != "registry_query")
                     or not history_checks["registry_query"]["matches"]
                 ):
