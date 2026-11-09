@@ -875,9 +875,17 @@ def api_monitor_status() -> dict[str, Any]:
     from core.system_status import SeriesHealthTracker, effective_status_params
 
     diagnostics: list[dict[str, str]] = []
-    series = _collector_series()
+    try:
+        series = _collector_series()
+    except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+        diagnostics.append({"stage": "collector_registry", "error": f"{type(exc).__name__}: {exc}"})
+        series = []
     tracker = SeriesHealthTracker()
-    db = _resolve_bus_path()
+    try:
+        db = _resolve_bus_path()
+    except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+        diagnostics.append({"stage": "bus_config", "error": f"{type(exc).__name__}: {exc}"})
+        db = ROOT / "data" / "bus" / "points.sqlite"
     db_available = False
     try:
         db_available = db.is_file()
