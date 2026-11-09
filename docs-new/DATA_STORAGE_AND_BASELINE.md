@@ -11,7 +11,6 @@
 | `data/raw/{panel_folder}/` | Immutable CSV + metadata sidecar used by automatic Baseline creation. | History Collector / Baseline Creator |
 | `data/historical/{panel_folder}/` | Prepared history, now retained as immutable versions plus a latest pointer. | Baseline Creator |
 | `data/baseline/{panel_folder}/` | Immutable Baseline versions plus an active pointer consumed by Core. | Baseline Creator |
-| `data/reports/storage_audit/` | Versioned and latest read-only storage audit reports. | Storage audit utility |
 
 New raw extracts use a versioned `__rawv2__` filename segment. This keeps
 legacy immutable CSVs intact while the extractor records Grafana RefID + frame +
@@ -106,8 +105,8 @@ The Baseline manifest carries this lineage forward (including the archived Query
 JSON snapshot and its checksum) and adds its own artifact
 checksum, window, minimum READY sample count and slot-quality metrics.
 Core validates the Baseline artifact, lineage manifest and Query definition
-before activation. Full hashing of large source files is performed by the
-read-only audit utility, not on every Core restart.
+before activation. Full source-file hashing belongs to the explicit health /
+maintenance workflow, not every Core restart.
 
 ## 4. Baseline calculation contract
 
@@ -140,38 +139,22 @@ read-only audit utility, not on every Core restart.
   alignment must be checked by the audit before assuming all enabled series
   have usable history.
 
-## 5. Read-only database and artifact audit
+## 5. Operational verification
 
-Run on the Windows host from the project root (or invoke by full path):
+Database and artifact verification must remain part of the existing Core /
+System Health workflow. Do not add standalone maintenance scripts under
+`scripts/` for this purpose. Database checks must use read-only SQLite
+connections while the services are running; any schema migration remains owned
+by the component that owns that database.
 
-```powershell
-python scripts/audit_storage.py
-```
-
-The utility does not modify any SQLite database or source artifact. After deploying
-these changes, start Core once so its additive Evaluation schema migration can
-run (it makes a SQLite backup first), then run the audit. It checks:
-- SQLite `integrity_check`, journal mode, file/WAL/SHM sizes and tables;
-- Registry-to-Bus table mapping, required columns and unique keys;
-- duplicate source keys, raw timestamp/value alias mismatches, null fields,
-  pending/processed counts and query-hash coverage;
-- Evaluation results, source-point/query provenance coverage, and sampled
-  cross-database links from Evaluation rows back to exact Bus points;
-- Core retry/quarantine state and malformed sampled event details;
-- active Baseline/history pointers, version counts, artifact checksums,
-  query definition hashes and full source-lineage checksums.
-
-Reports are written to:
-- `data/reports/storage_audit/latest.json`
-- `data/reports/storage_audit/storage_audit_{UTC timestamp}.json`
-
-A non-zero exit code means one or more issues need review. Missing Baselines or
-history versions are reported as coverage gaps; they are not silently treated
-as valid artifacts.
+The Registry, Bus, Evaluation, History and Baseline checks should be surfaced
+through their existing modules and health reporting path. A health report must
+identify the exact database path, table, series and provenance link involved;
+it must never silently repair or rewrite production data.
 
 ## 6. Important migration note
 
 This repository does not contain the live SQLite files from the Windows server.
 The code and schemas can be audited here, but actual row counts, file integrity,
 WAL state, missing samples and per-panel Baseline coverage must be established
-by running `scripts/audit_storage.py` against the real `data/` directory.
+against the real `data/` directory through the existing health workflow.
