@@ -675,6 +675,10 @@ def main(argv: list[str] | None = None) -> int:
             initial_manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
             if isinstance(initial_manifest, dict):
                 manifest = initial_manifest
+                # Publish the real worker PID before any slow config/query preflight.
+                manifest["process_id"] = os.getpid()
+                manifest["worker_started_at_utc"] = _utc_iso()
+                _write_json_atomic(manifest_path, manifest)
         except (OSError, json.JSONDecodeError, UnicodeDecodeError):
             manifest = None
 
