@@ -526,12 +526,16 @@ def _start_collection(days: Any) -> dict[str, Any]:
                 _write_json_atomic(manifest_path, initial)
                 raise HistoryApiError(f"Cannot launch the History Collector: {exc}") from exc
 
-        initial["process_id"] = process.pid
+        # The child may already have updated the initial manifest (including a
+        # startup failure). Merge the PID into the latest on-disk version rather
+        # than overwriting it with this parent's stale in-memory copy.
+        recorded = _read_json(manifest_path) or initial
+        recorded["process_id"] = process.pid
         # Record immediately after Popen returns. The process creation time is
         # just before this timestamp, making PID-reuse checks reliable without
         # confusing a freshly launched process for a recycled PID.
-        initial["process_launch_observed_at_utc"] = _utc_now()
-        _write_json_atomic(manifest_path, initial)
+        recorded["process_launch_observed_at_utc"] = _utc_now()
+        _write_json_atomic(manifest_path, recorded)
         _ACTIVE_JOB = {
             "process": process,
             "run_dir": str(run_dir),
