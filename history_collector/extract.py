@@ -242,7 +242,7 @@ def extract_points(payload: dict[str, Any], tz: Any) -> tuple[list[dict[str, Any
                 label_token = ",".join(
                     f"{key}={labels[key]}" for key in sorted(labels, key=lambda value: str(value))
                 )
-            series_parts = [part for part in (ref_id, frame_index, frame_name if frame_name != "unnamed" else "", field_name, label_token) if part]
+            series_parts = [part for part in (ref_id, frame_index, frame_name if frame_name != "unnamed" else "", str(value_index), field_name, label_token) if part]
             series_name = ":".join(series_parts)
             for idx in range(count):
                 ts = _timestamp_ms(time_values[idx], tz)
