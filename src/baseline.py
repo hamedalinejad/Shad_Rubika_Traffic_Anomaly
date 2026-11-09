@@ -524,6 +524,46 @@ class BaselineBuilder:
             baseline_root = DATA_BASELINE
 
         source_provenance = self.meta.get("source_provenance") if isinstance(self.meta.get("source_provenance"), dict) else {}
+        if not source_provenance and self.panel is not None:
+            # Manual builds can inherit provenance only when the mutable
+            # compatibility Parquet is byte-identical to the active history version.
+            try:
+                from core.baseline_versions import sha256_file
+                pointer_path = self.historical_dir / "active.json"
+                pointer = json.loads(pointer_path.read_text(encoding="utf-8")) if pointer_path.is_file() else {}
+                history_id = str(pointer.get("history_version_id") or "") if isinstance(pointer, dict) else ""
+                history_dir = self.historical_dir / "versions" / history_id if history_id else None
+                history_manifest_path = history_dir / "manifest.json" if history_dir else None
+                history_manifest = json.loads(history_manifest_path.read_text(encoding="utf-8")) if history_manifest_path and history_manifest_path.is_file() else {}
+                active_history_artifact = history_dir / "historical.parquet" if history_dir else None
+                current_history_artifact = self.historical_dir / f"{self.series_id.lower()}_historical.parquet"
+                prepared = history_manifest.get("prepared_artifacts") if isinstance(history_manifest.get("prepared_artifacts"), dict) else {}
+                if (
+                    str(history_manifest.get("series_id") or "") == self.series_id
+                    and active_history_artifact is not None
+                    and active_history_artifact.is_file()
+                    and current_history_artifact.is_file()
+                    and sha256_file(active_history_artifact) == sha256_file(current_history_artifact)
+                ):
+                    collection = history_manifest.get("collection") if isinstance(history_manifest.get("collection"), dict) else {}
+                    query_definition = history_manifest.get("query_definition") if isinstance(history_manifest.get("query_definition"), dict) else {}
+                    source_provenance = {
+                        "history_version_id": history_id,
+                        "history_manifest": short_path(history_manifest_path),
+                        "history_manifest_sha256": sha256_file(history_manifest_path),
+                        "historical_parquet": short_path(active_history_artifact),
+                        "historical_parquet_sha256": str(prepared.get("parquet_sha256") or ""),
+                        "raw_csv": str(collection.get("raw_csv") or ""),
+                        "raw_csv_sha256": str(collection.get("raw_csv_sha256") or ""),
+                        "raw_metadata": str(collection.get("raw_metadata") or ""),
+                        "raw_metadata_sha256": str(collection.get("raw_metadata_sha256") or ""),
+                        "query_identity": str(history_manifest.get("query_identity") or ""),
+                        "query_hash": str(query_definition.get("sha256") or ""),
+                        "query_definition": query_definition,
+                        "source_context": history_manifest.get("source_context") or {},
+                    }
+            except (OSError, ValueError, TypeError, json.JSONDecodeError):
+                source_provenance = {}
         identity = build_manifest_identity(
             baseline_id=str(version),
             series_id=str(self.series_id),
