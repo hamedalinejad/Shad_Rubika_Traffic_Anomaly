@@ -293,6 +293,7 @@ def audit_evaluation_bus_links(bus_path: Path, evaluation_path: Path, *, sample_
     try:
         eval_tables = {str(row[0]) for row in evaluations.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "evaluations" not in eval_tables:
+            report["issues"].append("evaluations_table_missing")
             return report
         eval_cols = table_columns(evaluations, "evaluations")
         required = {"bus_table", "point_id", "series_id", "source_timestamp_ms"}
