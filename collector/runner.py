@@ -4,6 +4,7 @@ Collector runner — bounded parallel collection, meaningful events, resilient l
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import random
@@ -26,6 +27,7 @@ from collector.config_loader import (
     resolve_endpoint,
     resolve_events_path,
     resolve_events_table,
+    resolve_query_file_path,
     event_policy,
 )
 from collector.events import EventStore
@@ -578,6 +580,15 @@ def _collect_series_once(
     base_bus = bus
     bus = bus_override
     body = query_body if query_body is not None else GrafanaClient.load_query_body(series)
+    query_file_value = str(series.get("query_file") or "").strip()
+    query_identity = str(series.get("source_query_key") or query_file_value or series_id)
+    query_hash = ""
+    if query_file_value:
+        try:
+            query_hash = hashlib.sha256(resolve_query_file_path(query_file_value).read_bytes()).hexdigest()
+        except OSError as exc:
+            # Collection remains available, but provenance is explicitly incomplete.
+            logger.warning("Could not hash Registry query file series=%s query=%s: %s", series_id, query_file_value, exc)
 
     query_started = time.monotonic()
     try:
@@ -733,7 +744,8 @@ def _collect_series_once(
             source="grafana_ds_query",
             collected_at_utc=collected_at_utc,
             source_lag_seconds=(collected_at_ms - int(sample_ts)) / 1000.0,
-            query_identity=str(series.get("query_file") or series_id),
+            query_identity=query_identity,
+            query_hash=query_hash,
             grid_status=sample_grid_status,
         )
         if callable(detailed_publish):
