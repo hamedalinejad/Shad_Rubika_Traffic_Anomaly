@@ -268,6 +268,7 @@ export function RulesConfigPage() {
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [text, setText] = useState("");
+  const [dirty, setDirty] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -276,6 +277,7 @@ export function RulesConfigPage() {
       setRules(Array.isArray(list) ? list : []);
       setRevision(data.revision || "");
       setText(JSON.stringify(list, null, 2));
+      setDirty(false);
       setError(null);
       setInfo(null);
     } catch (e) {
@@ -286,6 +288,21 @@ export function RulesConfigPage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (dirty) return;
+      void (async () => {
+        try {
+          const latest = await fetchRulesConfig();
+          if (latest.revision && latest.revision !== revision) await load();
+        } catch {
+          // Keep the existing editor state during transient network failures.
+        }
+      })();
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [dirty, revision, load]);
 
   async function save() {
     try {
@@ -318,9 +335,10 @@ export function RulesConfigPage() {
           </div>
         ))}
       </div>
+      {dirty && <p style={{ fontSize: 11, color: "var(--muted)" }}>Automatic refresh is paused while local edits are unsaved.</p>}
       <textarea
         value={text}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => { setText(e.target.value); setDirty(true); }}
         rows={18}
         style={{ width: "100%", fontFamily: "monospace", fontSize: 12 }}
       />
