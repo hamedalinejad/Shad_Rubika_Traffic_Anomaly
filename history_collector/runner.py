@@ -592,9 +592,9 @@ def collect_panel_adaptive(
         epochs = _epochs_from_bounds(start, end, end_inclusive)
         body = _panel_request(panel, cfg, epochs)
         if index == 0:
-            print(f"  range[{label}]: {start.isoformat()} → {end.isoformat()}")
+            print(f"  range[{label}]: {start.isoformat()} -> {end.isoformat()}")
         else:
-            print(f"  adaptive retry[{label}]: {start.isoformat()} → {end.isoformat()}")
+            print(f"  adaptive retry[{label}]: {start.isoformat()} -> {end.isoformat()}")
         try:
             result = collect_panel(
                 panel,
@@ -817,7 +817,7 @@ def main(argv: list[str] | None = None) -> int:
         total_panels = len(panels)
         print("=" * 78)
         print("HISTORY COLLECTOR — panel confirmation")
-        print(f"Range : {cfg.start.isoformat()}  →  {cfg.end.isoformat()}  ({cfg.timezone_name})")
+        print(f"Range : {cfg.start.isoformat()}  ->  {cfg.end.isoformat()}  ({cfg.timezone_name})")
         print(f"Panels configured: {total_panels}")
         if args.confirm_panels:
             print("Per-panel confirmation is enabled. Nothing downloads without approval.")
@@ -851,10 +851,10 @@ def main(argv: list[str] | None = None) -> int:
             if confirmed:
                 accepted.append(panel)
                 panel_by_name[panel.name]["status"] = "queued"
-                print("  → queued")
+                print("  -> queued")
             else:
                 panel_by_name[panel.name]["status"] = "skipped"
-                print("  → skipped")
+                print("  -> skipped")
             _persist_run_state(manifest, manifest_path, progress_path)
 
         if not accepted:
