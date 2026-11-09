@@ -215,6 +215,9 @@ def process_point(
             family = "live" if rid.startswith("live.") else ("baseline" if rid.startswith("baseline.") else "")
             detail = dict(item.get("detail")) if isinstance(item.get("detail"), dict) else {}
             detail["grid_status"] = "off_grid" if is_off_grid else "on_grid"
+            detail["bus_table"] = point.get("_table") or point.get("bus_table")
+            detail["query_identity"] = point.get("query_identity") or ""
+            detail["query_hash"] = point.get("query_hash") or ""
             detail["baseline_slot_timestamp_ms"] = feat.get("baseline_slot_timestamp_ms")
             detail["baseline_slot_offset_ms"] = feat.get("baseline_slot_offset_ms")
             eval_rows.append({
@@ -233,6 +236,10 @@ def process_point(
                 "reason_text": item.get("reason"),
                 "config_revision": config_revision,
                 "point_id": point.get("id") or point.get("bus_id"),
+                "bus_table": point.get("_table") or point.get("bus_table"),
+                "query_identity": point.get("query_identity") or "",
+                "query_hash": point.get("query_hash") or "",
+                "grid_status": detail["grid_status"],
                 "detail": detail,
             })
         try:
