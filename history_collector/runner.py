@@ -9,6 +9,7 @@ import re
 import sys
 import tempfile
 import time
+import traceback
 import uuid
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -949,6 +950,7 @@ def main(argv: list[str] | None = None) -> int:
                     "message": f"Unexpected {type(exc).__name__}: {exc}",
                 })
                 print(f"  UNEXPECTED ERROR: {type(exc).__name__}: {exc}", file=sys.stderr)
+                traceback.print_exc(file=sys.stderr)
                 if not continue_on_error:
                     _persist_run_state(manifest, manifest_path, progress_path)
                     break
@@ -1011,6 +1013,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     except Exception as exc:
         print(f"FATAL: unexpected {type(exc).__name__}: {exc}", file=sys.stderr)
+        traceback.print_exc(file=sys.stderr)
         if manifest is not None and manifest_path is not None and progress_path is not None:
             manifest["status"] = "failed"
             manifest["fatal_error"] = f"{type(exc).__name__}: {exc}"
