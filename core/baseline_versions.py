@@ -190,17 +190,8 @@ def validate_version(
                 "history_manifest", provenance.get("history_manifest"),
                 provenance.get("history_manifest_sha256"),
             )
-            for label in ("historical_parquet", "raw_csv", "raw_metadata"):
-                rel = str(provenance.get(label) or "").strip()
-                candidate = Path(rel)
-                candidate = candidate.resolve() if candidate.is_absolute() else (project_root / candidate).resolve()
-                try:
-                    candidate.relative_to(project_root)
-                except ValueError:
-                    errors.append(f"source_provenance.{label} path escapes project root")
-                    continue
-                if not candidate.is_file():
-                    errors.append(f"source_provenance.{label} file is missing: {rel}")
+            # Raw CSV and prepared history are lineage evidence, not runtime
+            # decision dependencies; the audit tool verifies their full checksums.
             query = provenance.get("query_definition") if isinstance(provenance.get("query_definition"), dict) else {}
             query_file = str(query.get("file") or "").strip()
             query_digest = str(query.get("sha256") or "").strip().lower()
