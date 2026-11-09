@@ -213,6 +213,8 @@ def validate_version(
                     errors.append("history manifest query_identity does not match Baseline manifest")
                 if str(history_query.get("sha256") or "") != str(manifest.get("query_hash") or ""):
                     errors.append("history manifest query hash does not match Baseline manifest")
+                if history_query.get("snapshot") and str(history_query.get("snapshot_sha256") or "") != str(manifest.get("query_hash") or ""):
+                    errors.append("history manifest Query snapshot hash does not match Baseline manifest")
             except Exception as exc:
                 errors.append(f"source_provenance.history_manifest cross-check failed: {type(exc).__name__}: {exc}")
             # Raw CSV and prepared history are lineage evidence, not runtime
@@ -224,6 +226,12 @@ def validate_version(
                 errors.append("source_provenance.query_definition file/hash is missing")
             else:
                 verify_source_file("query_definition", f"config/queries/{Path(query_file).name}", query_digest)
+                if query.get("snapshot"):
+                    verify_source_file(
+                        "query_definition_snapshot",
+                        query.get("snapshot"),
+                        query.get("snapshot_sha256") or query_digest,
+                    )
             if str(manifest.get("query_hash") or "") != query_digest:
                 errors.append("manifest.query_hash does not match source_provenance.query_definition.sha256")
             if not str(manifest.get("query_identity") or "").strip():
