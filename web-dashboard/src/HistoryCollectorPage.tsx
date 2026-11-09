@@ -106,6 +106,10 @@ export function HistoryCollectorPage() {
       ]);
       setInfo(infoData);
       setCurrent(statusData.current || null);
+      if (selectedKey && statusData.current) {
+        const liveKey = String(statusData.current.date || "") + "/" + String(statusData.current.run_id || "");
+        if (liveKey === selectedKey) setDetail(statusData.current);
+      }
       setCollections(collectionsData.items || []);
       setFolders(collectionsData.folders || []);
       setError("");
@@ -114,7 +118,7 @@ export function HistoryCollectorPage() {
     } finally {
       refreshInFlight.current = false;
     }
-  }, []);
+  }, [selectedKey]);
 
   useEffect(() => {
     void refresh();
