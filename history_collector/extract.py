@@ -201,10 +201,17 @@ def extract_points(payload: dict[str, Any], tz: Any) -> tuple[list[dict[str, Any
             if name in time_names or ftype == "time":
                 time_index = i
                 break
-        if time_index is None and arrays and arrays[0]:
-            # Repository query files use table SELECTs whose first column is clock*1000.
-            if _timestamp_ms(arrays[0][0], tz) is not None:
-                time_index = 0
+        if time_index is None:
+            # Some Grafana frame encoders reorder columns or omit type metadata.
+            # Accept only one unambiguous column whose first non-null value is a
+            # valid epoch/ISO timestamp; never guess when a metric is also epoch-like.
+            time_candidates = []
+            for index, values in enumerate(arrays[:len(fields)]):
+                first_value = next((value for value in values if value is not None), None)
+                if first_value is not None and _timestamp_ms(first_value, tz) is not None:
+                    time_candidates.append(index)
+            if len(time_candidates) == 1:
+                time_index = time_candidates[0]
         if time_index is None or time_index >= len(arrays):
             invalid_count += max((len(a) for a in arrays), default=1)
             continue
