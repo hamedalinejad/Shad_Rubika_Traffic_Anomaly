@@ -236,6 +236,21 @@ def validate_version(
                 errors.append("manifest.query_hash does not match source_provenance.query_definition.sha256")
             if not str(manifest.get("query_identity") or "").strip():
                 errors.append("manifest.query_identity is missing for a provenance-backed Baseline")
+            try:
+                registry_payload = json.loads((project_root / "config" / "collector.json").read_text(encoding="utf-8"))
+                registry_row = next(
+                    (row for row in registry_payload.get("series", [])
+                     if isinstance(row, dict) and str(row.get("series_id") or "").strip() == str(series_id)),
+                    None,
+                )
+                if registry_row is None:
+                    errors.append("Baseline series_id is no longer present in Collector Registry")
+                else:
+                    expected_identity = str(registry_row.get("source_query_key") or registry_row.get("query_file") or "").strip()
+                    if expected_identity != str(manifest.get("query_identity") or "").strip():
+                        errors.append("Baseline query_identity does not match current Collector Registry")
+            except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+                errors.append(f"Collector Registry identity validation failed: {type(exc).__name__}: {exc}")
             sql_hashes = query.get("request_sql_sha256") or []
             if not isinstance(sql_hashes, list) or any(
                 not re.fullmatch(r"[0-9a-f]{64}", str(item).lower()) for item in sql_hashes
