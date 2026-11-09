@@ -537,6 +537,9 @@ export function BaselineStudioPage() {
                       {typeof item.baseline_slot_coverage_ratio === "number"
                         ? (item.baseline_slot_coverage_ratio * 100).toFixed(1) + "% observed"
                         : ""}
+                      {item.baseline_source_interval_seconds
+                        ? " · source " + item.baseline_source_interval_seconds + "s"
+                        : ""}
                     </small>
                   </td>
                   <td>{item.baseline_file || item.baseline_version || "—"}</td>
