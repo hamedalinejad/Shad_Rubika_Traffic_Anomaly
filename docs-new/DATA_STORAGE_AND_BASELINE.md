@@ -93,7 +93,8 @@ build must not replace the last good Baseline.
 Each automatic history manifest records:
 - Registry series and panel folder;
 - dashboard/panel/datasource identity;
-- exact query-file SHA-256 and SQL request hashes;
+- exact query-file SHA-256 and SQL request hashes, with the complete Query JSON
+  copied into the immutable history version as `query_definition.json`;
 - raw CSV and metadata sidecar paths + SHA-256;
 - exact History Collector run and manifest checksum;
 - prepared Parquet/CSV checksums and row/time range;
@@ -101,7 +102,8 @@ Each automatic history manifest records:
 - hashes of the Collector Registry, Core config, Baseline config and
   Baseline Creator config.
 
-The Baseline manifest carries this lineage forward and adds its own artifact
+The Baseline manifest carries this lineage forward (including the archived Query
+JSON snapshot and its checksum) and adds its own artifact
 checksum, window, minimum READY sample count and slot-quality metrics.
 Core validates the Baseline artifact, lineage manifest and Query definition
 before activation. Full hashing of large source files is performed by the
