@@ -123,7 +123,11 @@ def _get_frames(payload: dict[str, Any]) -> list[dict[str, Any]]:
             errors.append(f"{ref_id}: {result.get('error')}")
         raw_frames = result.get("frames")
         if isinstance(raw_frames, list):
-            frames.extend(frame for frame in raw_frames if isinstance(frame, dict))
+            for frame in raw_frames:
+                if isinstance(frame, dict):
+                    enriched = dict(frame)
+                    enriched["_grafana_ref_id"] = str(ref_id)
+                    frames.append(enriched)
     if errors:
         raise ResponseExtractionError("Grafana query result error: " + "; ".join(errors))
     if not frames:
@@ -185,7 +189,9 @@ def extract_points(payload: dict[str, Any], tz: Any) -> tuple[list[dict[str, Any
 
     for frame in frames:
         fields, arrays = _field_arrays(frame)
-        frame_name = str((frame.get("schema") or {}).get("name") or frame.get("name") or "unnamed")
+        schema_name = str((frame.get("schema") or {}).get("name") or "").strip()
+        frame_name = schema_name or str(frame.get("name") or "").strip() or "unnamed"
+        ref_id = str(frame.get("_grafana_ref_id") or "").strip()
         field_names = [str(field.get("name") or "?") for field in fields]
         lengths = [len(values) for values in arrays]
         frame_diagnostics.append(
@@ -227,7 +233,15 @@ def extract_points(payload: dict[str, Any], tz: Any) -> tuple[list[dict[str, Any
         for value_index in ordered_value_indices:
             value_values = arrays[value_index]
             count = min(len(time_values), len(value_values))
-            series_name = str(fields[value_index].get("name") or f"series_{value_index}").strip()
+            field_name = str(fields[value_index].get("name") or f"series_{value_index}").strip()
+            labels = fields[value_index].get("labels")
+            label_token = ""
+            if isinstance(labels, dict) and labels:
+                label_token = ",".join(
+                    f"{key}={labels[key]}" for key in sorted(labels, key=lambda value: str(value))
+                )
+            series_parts = [part for part in (ref_id, frame_name if frame_name != "unnamed" else "", field_name, label_token) if part]
+            series_name = ":".join(series_parts)
             for idx in range(count):
                 ts = _timestamp_ms(time_values[idx], tz)
                 raw_value = _raw_value(value_values[idx])
