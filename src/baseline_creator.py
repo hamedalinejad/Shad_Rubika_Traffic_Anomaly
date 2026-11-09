@@ -971,6 +971,12 @@ def _run_automatic_baseline_creator_locked(
 
                 query_path = (ROOT_DIR / str((history_raw.get("source") or {}).get("queries_dir", "config/queries")) / query_file).resolve()
                 query_hash = file_sha256(query_path)
+                collected_query_hash = str(collection_metadata.get("panel_sha256") or "")
+                if not collected_query_hash or collected_query_hash != query_hash:
+                    raise RuntimeError(
+                        "Query definition changed between History collection and Baseline preparation; "
+                        f"refusing to attach mismatched provenance for {query_file}."
+                    )
                 history_version = _publish_historical_version(
                     context=context,
                     run_id=run_id,
