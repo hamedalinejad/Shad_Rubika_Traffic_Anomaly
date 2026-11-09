@@ -102,6 +102,8 @@ if __name__ == "__main__":
             crash_path = ROOT / "data" / "logs" / "core-crash.log"
             crash_path.parent.mkdir(parents=True, exist_ok=True)
             with crash_path.open("a", encoding="utf-8") as handle:
+                handle.write("\n" + "=" * 78 + "\n")
+                handle.write(datetime.now(timezone.utc).isoformat(timespec="seconds") + " UTC\n")
                 traceback.print_exception(type(exc), exc, exc.__traceback__, file=handle)
                 handle.flush()
         except OSError:
