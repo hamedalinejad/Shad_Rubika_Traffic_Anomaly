@@ -1191,7 +1191,7 @@ def api_source_dashboard(source: str, limit: int = 180) -> dict[str, Any]:
         row for row in (registry.get("series") or [])
         if isinstance(row, dict)
         and row.get("dashboard_source") == ("rubika" if source == "shad" else source)
-        and (source != "shad" or str(row.get("series_id") or "").upper().startswith("SHAD_"))
+        and (source != "shad" or any(token in str(row.get("series_id") or "").upper() for token in ("TRAFFIC", "SESSIONS")))
     ]
     by_itemid: dict[str, dict[str, Any]] = {}
     for row in registry_rows:
@@ -1336,8 +1336,10 @@ def api_source_dashboard(source: str, limit: int = 180) -> dict[str, Any]:
                     })
                     continue
                 itemid = item_match.group(1)
-                alias_match = re.search(r"\bvalue\s+AS\s+['\"]([^'\"]+)['\"]", sql, re.IGNORECASE)
                 row = by_itemid.get(itemid)
+                if source == "shad" and row is None:
+                    continue
+                alias_match = re.search(r"\bvalue\s+AS\s+['\"]([^'\"]+)['\"]", sql, re.IGNORECASE)
                 alias = alias_match.group(1).strip() if alias_match else (
                     str(row.get("axis_name") or panel_spec.get("title") or itemid) if row else str(panel_spec.get("title") or itemid)
                 )
