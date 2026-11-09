@@ -223,12 +223,19 @@ def extract_points(
                 if value_idx is None and _field_matches(fm, value_field_names):
                     value_idx = i
 
-            # Some Grafana/MySQL frame versions rename the timestamp column.
-            # Identify it by its actual values, but only when the first column
-            # contains a valid epoch/ISO timestamp.
-            if time_idx is None and values_matrix and isinstance(values_matrix[0], list) and values_matrix[0]:
-                if _to_ms(values_matrix[0][0]) is not None:
-                    time_idx = 0
+            # Some Grafana/MySQL frames rename or reorder the timestamp column.
+            # If field metadata did not identify it, scan all columns and accept
+            # only one unambiguous epoch/ISO timestamp candidate.
+            if time_idx is None and isinstance(values_matrix, list):
+                time_candidates = []
+                for i, values in enumerate(values_matrix[:len(fields_meta)]):
+                    if not isinstance(values, list):
+                        continue
+                    first_value = next((value for value in values if value is not None), None)
+                    if first_value is not None and _to_ms(first_value) is not None:
+                        time_candidates.append(i)
+                if len(time_candidates) == 1:
+                    time_idx = time_candidates[0]
 
             # If the datasource strips the configured display alias, accept a
             # single unambiguous numeric measurement column instead.
