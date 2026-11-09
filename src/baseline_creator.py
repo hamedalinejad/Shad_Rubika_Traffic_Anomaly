@@ -1065,6 +1065,12 @@ def _run_automatic_baseline_creator_locked(
                 panel_result["baseline_insufficient_slots"] = int(
                     builder.meta.get("insufficient_slots") or 0
                 )
+                panel_result["baseline_observed_slots"] = int(builder.meta.get("observed_slots") or 0)
+                panel_result["baseline_missing_slots"] = int(builder.meta.get("missing_slots") or 0)
+                panel_result["baseline_slot_coverage_ratio"] = float(builder.meta.get("slot_coverage_ratio") or 0.0)
+                panel_result["baseline_ready_coverage_ratio"] = float(builder.meta.get("ready_coverage_ratio") or 0.0)
+                panel_result["baseline_observed_ready_ratio"] = float(builder.meta.get("observed_ready_ratio") or 0.0)
+                panel_result["baseline_weekday_coverage"] = builder.meta.get("weekday_coverage") or {}
                 panel_result["baseline_window_start"] = builder.meta.get("window_start")
                 panel_result["baseline_window_end"] = builder.meta.get("window_end")
                 panel_result["baseline_version"] = builder.meta.get("baseline_version")
