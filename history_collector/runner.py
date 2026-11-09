@@ -40,8 +40,6 @@ def _series_catalog(cfg: CollectorConfig) -> dict[str, dict[str, Any]]:
     for item in registry.get("series") or []:
         if not isinstance(item, dict):
             continue
-        if item.get("enabled") is False:
-            continue
         qf = str(item.get("query_file") or "").strip().replace(chr(92), "/")
         if not qf:
             continue
@@ -49,6 +47,7 @@ def _series_catalog(cfg: CollectorConfig) -> dict[str, dict[str, Any]]:
         stem = Path(qf).stem
         meta = {
             "series_id": str(item.get("series_id") or "").strip(),
+            "enabled": item.get("enabled", True) is True,
             "panel_title": str(item.get("panel_title") or ""),
             "axis_name": str(item.get("axis_name") or ""),
             "query_file": qf,
@@ -741,6 +740,17 @@ def main(argv: list[str] | None = None) -> int:
         start_s, end_s, _start_ms, _end_ms = epochs
         adaptive_on = bool((cfg.raw.get("runtime") or {}).get("adaptive_range_enabled", True))
         catalog = _series_catalog(cfg)
+        disabled_panel_files = []
+        enabled_panels = []
+        for panel in panels:
+            meta = catalog.get(panel.name.casefold()) or catalog.get(panel.panel_id.casefold())
+            if meta and meta.get("enabled") is False:
+                disabled_panel_files.append(panel.name)
+            else:
+                enabled_panels.append(panel)
+        panels = enabled_panels
+        if not panels:
+            raise ConfigurationError("No enabled panel query files remain after applying config/collector.json Registry switches.")
         panel_entries = [_panel_manifest_entry(panel, catalog) for panel in panels]
         manifest = {
             "schema_version": 1,
@@ -766,6 +776,7 @@ def main(argv: list[str] | None = None) -> int:
                 "configured_panel_count": len(cfg.panel_files),
                 "valid_panel_count": len(panels),
                 "invalid_panel_files_skipped": invalid_panel_count,
+                "disabled_panel_files_skipped": disabled_panel_files,
                 "selected_panel_files": [panel.name for panel in panels],
             },
             "grafana": {
