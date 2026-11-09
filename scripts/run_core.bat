@@ -13,6 +13,7 @@ echo Starting Core loop...
 set "RC=%ERRORLEVEL%"
 echo.
 if not "%RC%"=="0" echo ERROR: Core loop exited with code %RC%.
+echo Core log: data\logs\core.log
 echo Crash report: data\logs\core-crash.log
 echo Native fault log: data\logs\core-faulthandler.log
 echo Core process ended. This window will stay open so the exit reason remains visible.
