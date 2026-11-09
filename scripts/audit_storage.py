@@ -503,7 +503,7 @@ def main() -> int:
     ]
     stores = core.get("stores") or {}
     bus_cfg = collector.get("bus") or {}
-    events_cfg = collector.get("events_store") or {}
+    events_cfg = collector.get("events") or collector.get("events_store") or {}
     database_specs = [
         (project_path(bus_cfg.get("sqlite_path"), "data/bus/points.sqlite"), "point_bus", registry_tables),
         (project_path(events_cfg.get("sqlite_path"), "data/events/collector_events.sqlite"), "events", None),
