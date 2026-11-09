@@ -237,6 +237,15 @@ export function CollectorConfigPage() {
   }, [items, filter, source]);
 
   const enabledCount = items.filter((item) => draft[item.series_id] === true).length;
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      // Keep the registry view live, but never overwrite unsaved user toggles.
+      if (pending.length === 0 && !saving && !loading) void refresh();
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [pending.length, saving, loading, refresh]);
+
   const groups = useMemo(() => {
     const map = new Map<string, RegistryItem[]>();
     for (const item of visible) {
