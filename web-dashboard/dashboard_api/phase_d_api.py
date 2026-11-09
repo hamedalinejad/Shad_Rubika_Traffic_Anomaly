@@ -1355,7 +1355,7 @@ def api_source_dashboard(source: str, limit: int = 180) -> dict[str, Any]:
         panels.sort(key=lambda item: item["panel_id"])
         return {
             "status": "ok",
-            "dashboard_title": str((dashboard.get("spec") or {}).get("title") or fallback_title),
+            "dashboard_title": fallback_title if source == "shad" else str((dashboard.get("spec") or {}).get("title") or fallback_title),
             "dashboard_name": str((dashboard.get("metadata") or {}).get("name") or ""),
             "panel_count": len(panels), "raw_query_count": raw_query_count,
             "unique_series_count": len(cache), "registry_series_count": len(registry_rows),
