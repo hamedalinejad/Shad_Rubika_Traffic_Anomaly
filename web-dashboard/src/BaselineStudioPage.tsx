@@ -515,6 +515,7 @@ export function BaselineStudioPage() {
                 <th>Status</th>
                 <th>Window</th>
                 <th>READY slots</th>
+                <th>Week coverage</th>
                 <th>Published artifact</th>
                 <th>Result / error</th>
               </tr>
@@ -527,12 +528,23 @@ export function BaselineStudioPage() {
                   <td><RunStatus status={item.status} /></td>
                   <td>{item.baseline_window_start || "—"}<br /><small>→ {item.baseline_window_end || "—"}</small></td>
                   <td>{item.baseline_ready_slots ?? item.ready_slots ?? "—"}</td>
+                  <td>
+                    {typeof item.baseline_ready_coverage_ratio === "number"
+                      ? (item.baseline_ready_coverage_ratio * 100).toFixed(1) + "% READY"
+                      : "—"}
+                    <br />
+                    <small>
+                      {typeof item.baseline_slot_coverage_ratio === "number"
+                        ? (item.baseline_slot_coverage_ratio * 100).toFixed(1) + "% observed"
+                        : ""}
+                    </small>
+                  </td>
                   <td>{item.baseline_file || item.baseline_version || "—"}</td>
                   <td>{item.error || item.reason || (item.status === "COMPLETED" ? "Published" : "—")}</td>
                 </tr>
               ))}
               {!shownPanels.length && (
-                <tr><td colSpan={7} className="baseline-muted">Panel results will appear after the worker loads the Registry and starts processing.</td></tr>
+                <tr><td colSpan={8} className="baseline-muted">Panel results will appear after the worker loads the Registry and starts processing.</td></tr>
               )}
             </tbody>
           </table>
