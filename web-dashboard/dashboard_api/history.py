@@ -65,16 +65,38 @@ def _load_history_settings() -> tuple[dict[str, Any], Path, str, int]:
     query_dir = Path(str(source.get("queries_dir") or "config/queries"))
     if not query_dir.is_absolute():
         query_dir = (PROJECT_ROOT / query_dir).resolve()
+    available_files = sorted((item for item in query_dir.glob("*.json") if item.is_file()), key=lambda item: item.name.casefold())
+    available_by_name = {item.name.casefold(): item for item in available_files}
+    available_by_stem = {item.stem.casefold(): item for item in available_files}
     if selected == ["*"]:
-        panel_count = len(list(query_dir.glob("*.json")))
+        selected_files = list(available_files)
     else:
-        available = {item.name.casefold() for item in query_dir.glob("*.json")}
-        available_stems = {Path(name).stem.casefold() for name in available}
-        panel_count = sum(
-            1 for item in selected
-            if isinstance(item, str)
-            and (item.casefold() in available or Path(item).stem.casefold() in available_stems)
-        )
+        selected_files = []
+        seen_files = set()
+        for selector in selected:
+            if not isinstance(selector, str):
+                continue
+            path_match = available_by_name.get(selector.casefold())
+            if path_match is None and not selector.casefold().endswith(".json"):
+                path_match = available_by_stem.get(Path(selector).stem.casefold())
+            if path_match is not None and path_match.name.casefold() not in seen_files:
+                selected_files.append(path_match)
+                seen_files.add(path_match.name.casefold())
+    # The shared Collector Registry is authoritative for which query files remain active.
+    registry_path = PROJECT_ROOT / "config" / "collector.json"
+    try:
+        registry = json.loads(registry_path.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise HistoryApiError(f"Cannot read Collector Registry for History Collector: {exc}") from exc
+    enabled_query_files = {
+        Path(str(row.get("query_file") or "").replace(chr(92), "/")).name.casefold()
+        for row in (registry.get("series") or [])
+        if isinstance(row, dict) and row.get("enabled") is True and row.get("query_file")
+    }
+    if enabled_query_files:
+        panel_count = sum(1 for item in selected_files if item.name.casefold() in enabled_query_files)
+    else:
+        panel_count = len(selected_files)
     if panel_count < 1:
         raise HistoryApiError("No configured History Collector query files were found.")
     return config, output_root, timezone_name, panel_count
@@ -233,7 +255,7 @@ def _started_age_seconds(manifest: dict[str, Any]) -> float | None:
 def _live_run_from_disk(output_root: Path) -> dict[str, Any] | None:
     active_statuses = {"starting", "running", "stopping"}
     for run_dir in _iter_runs(output_root):
-        result = _read_run(run_dir)
+        result = _read_run(run_dir, include_log=True)
         if not result:
             continue
         manifest = result["manifest"]
@@ -284,7 +306,7 @@ def _current_run(output_root: Path) -> dict[str, Any] | None:
         job = _ACTIVE_JOB
         if job:
             run_dir = Path(job["run_dir"])
-            result = _read_run(run_dir)
+            result = _read_run(run_dir, include_log=True)
             process = job.get("process")
             if process is not None:
                 return_code = process.poll()
