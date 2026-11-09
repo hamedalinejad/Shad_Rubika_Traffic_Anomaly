@@ -298,6 +298,7 @@ export function HistoryCollectorPage() {
                   <div><span>To</span><strong>{manifest.requested_range?.end_local || "—"}</strong></div>
                   <div><span>Started</span><strong>{timeLabel(manifest.started_at_utc || manifest.started_at_local)}</strong></div>
                   <div><span>Finished</span><strong>{timeLabel(manifest.completed_at_utc)}</strong></div>
+                  <div><span>Worker exit code</span><strong>{manifest.process_exit_code ?? "—"}</strong></div>
                   <div style={{ gridColumn: "1 / -1" }}><span>Output folder</span><strong>{manifest.storage?.output_directory || "—"}</strong></div>
                   {activePanel && <div style={{ gridColumn: "1 / -1" }}><span>Current panel</span><strong>{activePanel}</strong></div>}
                 </div>
