@@ -554,7 +554,7 @@ def _publish_historical_version(
         history_manifest_hash = file_sha256(collection_manifest_path)
         query_context = raw_metadata.get("panel_context") if isinstance(raw_metadata.get("panel_context"), dict) else {}
         manifest = {
-            "schema_version": 1,
+            "schema_version": 2,
             "history_version_id": run_id,
             "created_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
             "series_id": spec["series_id"],
