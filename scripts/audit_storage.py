@@ -22,6 +22,7 @@ from urllib.parse import quote
 ROOT = Path(__file__).resolve().parents[1]
 SAFE_TABLE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 SAFE_FOLDER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,120}$")
+SAFE_VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 
 
 def utc_now() -> str:
@@ -360,6 +361,8 @@ def audit_artifacts(registry: dict[str, Any]) -> dict[str, Any]:
             try:
                 pointer = read_json(baseline_active)
                 baseline_id = str(pointer.get("baseline_id") or "")
+                if not SAFE_VERSION.fullmatch(baseline_id):
+                    raise ValueError(f"unsafe active Baseline ID: {baseline_id!r}")
                 version = baseline_dir / "versions" / baseline_id
                 manifest_path = version / "manifest.json"
                 artifact_path = version / "baseline.parquet"
@@ -420,6 +423,8 @@ def audit_artifacts(registry: dict[str, Any]) -> dict[str, Any]:
             try:
                 pointer = read_json(historical_active)
                 history_id = str(pointer.get("history_version_id") or "")
+                if not SAFE_VERSION.fullmatch(history_id):
+                    raise ValueError(f"unsafe active history version ID: {history_id!r}")
                 version = historical_dir / "versions" / history_id
                 manifest_path = version / "manifest.json"
                 manifest = read_json(manifest_path)
