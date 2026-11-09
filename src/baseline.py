@@ -474,21 +474,48 @@ class BaselineBuilder:
             },
         }
 
+        expected_full_week_slots = 7 * 720
+        observed_slots = int(len(baseline))
+        ready_slots = ready
         if len(baseline):
             self.meta["count_min"] = int(baseline["count"].min())
             self.meta["count_max"] = int(baseline["count"].max())
             self.meta["count_median"] = float(baseline["count"].median())
             self.meta["median_of_medians"] = float(baseline["median"].median())
-            self.meta["ready_ratio"] = round(ready / len(baseline), 4)
-            # Expected slots for full week coverage
-            self.meta["expected_full_week_slots"] = 7 * 720
+            # Backward-compatible ratio: READY among observed weekday/slot groups.
+            self.meta["ready_ratio"] = round(ready / observed_slots, 4)
+            weekday_coverage = {}
+            for weekday in range(7):
+                subset = baseline.loc[baseline["weekday_index"] == weekday]
+                weekday_coverage[str(weekday)] = {
+                    "observed_slots": int(subset["slot_index"].nunique()),
+                    "ready_slots": int((subset["status"] == "READY").sum()),
+                    "expected_slots": 720,
+                }
         else:
             self.meta["count_min"] = 0
             self.meta["count_max"] = 0
             self.meta["count_median"] = 0.0
             self.meta["median_of_medians"] = None
             self.meta["ready_ratio"] = 0.0
-            self.meta["expected_full_week_slots"] = 7 * 720
+            weekday_coverage = {
+                str(weekday): {"observed_slots": 0, "ready_slots": 0, "expected_slots": 720}
+                for weekday in range(7)
+            }
+
+        self.meta["observed_slots"] = observed_slots
+        self.meta["missing_slots"] = max(0, expected_full_week_slots - observed_slots)
+        self.meta["expected_full_week_slots"] = expected_full_week_slots
+        self.meta["slot_coverage_ratio"] = round(
+            min(1.0, observed_slots / expected_full_week_slots), 4
+        )
+        self.meta["ready_coverage_ratio"] = round(
+            ready_slots / expected_full_week_slots, 4
+        )
+        self.meta["observed_ready_ratio"] = round(
+            ready_slots / observed_slots, 4
+        ) if observed_slots else 0.0
+        self.meta["weekday_coverage"] = weekday_coverage
 
         self.baseline = baseline
         return baseline
@@ -502,6 +529,8 @@ class BaselineBuilder:
         """
         if self.baseline is None or self.baseline.empty:
             raise RuntimeError("No baseline to save.")
+        if int(self.meta.get("ready_slots") or 0) < 1:
+            raise RuntimeError("Baseline has no READY slots; refusing to publish an unusable reference.")
 
         import time
         from core.baseline_contract import build_manifest_identity, build_manifest_quality
@@ -597,6 +626,13 @@ class BaselineBuilder:
             "ready_slots": int(self.meta.get("ready_slots") or 0),
             "insufficient_slots": int(self.meta.get("insufficient_slots") or 0),
             "ready_ratio": float(self.meta.get("ready_ratio") or 0.0),
+            "observed_slots": int(self.meta.get("observed_slots") or 0),
+            "missing_slots": int(self.meta.get("missing_slots") or 0),
+            "expected_full_week_slots": int(self.meta.get("expected_full_week_slots") or 5040),
+            "slot_coverage_ratio": float(self.meta.get("slot_coverage_ratio") or 0.0),
+            "ready_coverage_ratio": float(self.meta.get("ready_coverage_ratio") or 0.0),
+            "observed_ready_ratio": float(self.meta.get("observed_ready_ratio") or 0.0),
+            "weekday_coverage": self.meta.get("weekday_coverage") or {},
         }
         self.meta["manifest"] = manifest
 
