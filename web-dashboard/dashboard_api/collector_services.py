@@ -249,7 +249,11 @@ def _collector_status_payload() -> dict:
             "total": 0,
             "pending": 0,
             "processed": 0,
+            "expected_source_lag_seconds": expected_source_lag,
             "expected_lag_seconds": expected_lag,
+            "poll_interval_seconds": interval_seconds,
+            "retry_lag_tolerance_seconds": retry_tolerance,
+            "fresh_age_seconds": warn_age,
             "warn_age_seconds": warn_age,
             "stale_age_seconds": stale_age,
             "error": None,
@@ -308,6 +312,8 @@ def _collector_status_payload() -> dict:
                                     entry["status"] = "disabled"
                                 elif entry["age_seconds"] < 0:
                                     entry["status"] = "future"
+                                elif entry["age_seconds"] <= entry["fresh_age_seconds"]:
+                                    entry["status"] = "fresh"
                                 elif entry["age_seconds"] <= entry["stale_age_seconds"]:
                                     entry["status"] = "delayed"
                                 else:
