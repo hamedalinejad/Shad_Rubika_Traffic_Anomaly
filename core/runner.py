@@ -28,16 +28,22 @@ def _write_status_line(text: str) -> None:
     width = _term_width()
     line = text.replace("\n", " ").replace("\r", " ")
     if len(line) >= width:
-        line = line[: max(0, width - 2)] + "…"
+        line = line[: max(0, width - 5)] + "..."
     else:
         line = line.ljust(width - 1)
-    sys.stdout.write("\r" + line)
-    sys.stdout.flush()
+    try:
+        sys.stdout.write("\r" + line)
+        sys.stdout.flush()
+    except (OSError, UnicodeError):
+        pass
 
 
 def _end_status_line() -> None:
-    sys.stdout.write("\n")
-    sys.stdout.flush()
+    try:
+        sys.stdout.write("\n")
+        sys.stdout.flush()
+    except (OSError, UnicodeError):
+        pass
 
 
 def _print_stats_line(stats: dict, *, prefix: str = "") -> str:
@@ -140,7 +146,7 @@ def cmd_loop() -> None:
                 flag = "ERROR" if errors else ("MATCH" if matches else "OK")
                 reload_mark = " CFG-RELOADED" if stats.get("config_reloaded") else ""
                 status = (
-                    f"● {flag}  {_utc_clock()}  cycle={cycle}  "
+                    f"CORE {flag}  {_utc_clock()}  cycle={cycle}  "
                     f"fetched={stats.get('fetched', 0)}  "
                     f"processed={stats.get('processed', 0)}  "
                     f"matches={matches}  errors={errors}{reload_mark}"
