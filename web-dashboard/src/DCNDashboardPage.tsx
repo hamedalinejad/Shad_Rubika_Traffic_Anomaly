@@ -218,7 +218,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
           <div>
             <div className="eyebrow">{dashboardType === "mci-wan" ? "MCI WAN · SOURCE DASHBOARD REPLICA" : "MCI DATA CENTER · SOURCE DASHBOARD REPLICA"}</div>
             <h2 style={{ margin: "5px 0 4px" }}>{data?.dashboard_title || (dashboardType === "mci-wan" ? "MCI-WAN Dashboard" : "DCN Dashboard")}</h2>
-            <p className="dcn-source-note">Panel layout and signal definitions are read from {dashboardType === "mci-wan" ? "Other-Data/dashboard-mci-wan.json" : "Other-Data/dashbord-dcn.json"}. Bus data is refreshed every 30 seconds.</p>
+            <p className="dcn-source-note">Panel layout and signal definitions are read from {dashboardType === "mci-wan" ? "Other-Data/grafana-mci-wan.json" : "Other-Data/grafana-mci-dcn.json"}. Bus data is refreshed every 30 seconds.</p>
           </div>
           <Waves size={25} color="var(--blue)" />
         </div>
