@@ -93,10 +93,7 @@ def _load_history_settings() -> tuple[dict[str, Any], Path, str, int]:
         for row in (registry.get("series") or [])
         if isinstance(row, dict) and row.get("enabled") is True and row.get("query_file")
     }
-    if enabled_query_files:
-        panel_count = sum(1 for item in selected_files if item.name.casefold() in enabled_query_files)
-    else:
-        panel_count = len(selected_files)
+    panel_count = sum(1 for item in selected_files if item.name.casefold() in enabled_query_files)
     if panel_count < 1:
         raise HistoryApiError("No configured History Collector query files were found.")
     return config, output_root, timezone_name, panel_count
@@ -182,7 +179,7 @@ def _iter_runs(output_root: Path) -> list[Path]:
 
 def _latest_run(output_root: Path) -> dict[str, Any] | None:
     for run_dir in _iter_runs(output_root):
-        result = _read_run(run_dir)
+        result = _read_run(run_dir, include_log=True)
         if result is not None:
             return result
     return None
