@@ -1344,7 +1344,14 @@ def api_source_dashboard(source: str, limit: int = 180) -> dict[str, Any]:
                     str(row.get("axis_name") or panel_spec.get("title") or itemid) if row else str(panel_spec.get("title") or itemid)
                 )
                 raw_query_count += 1
-                panel_series.append(load_row(itemid, alias, str(panel_spec.get("title") or "")))
+                sql_lower = sql.casefold()
+                display_mode = "max" if "order by value desc" in sql_lower else (
+                    "current" if "order by clock desc" in sql_lower else "timeseries"
+                )
+                panel_series.append({
+                    **load_row(itemid, alias, str(panel_spec.get("title") or "")),
+                    "display_mode": display_mode,
+                })
             if panel_series:
                 panels.append({
                     "panel_id": panel_id,
