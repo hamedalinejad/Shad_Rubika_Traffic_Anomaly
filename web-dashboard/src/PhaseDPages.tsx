@@ -89,7 +89,11 @@ export function SeriesPage() {
     }
   }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+    const timer = window.setInterval(() => void load(), 15000);
+    return () => window.clearInterval(timer);
+  }, [load]);
 
   useEffect(() => {
     setPoints([]);
@@ -187,6 +191,8 @@ export function BaselinePage() {
 
   useEffect(() => {
     void refresh();
+    const timer = window.setInterval(() => void refresh(), 30000);
+    return () => window.clearInterval(timer);
   }, [refresh]);
 
   async function onActivate(targetSeriesId: string, baselineId: string) {
@@ -367,7 +373,11 @@ export function EvaluationsPage() {
     setSelected(null);
     setNextCursor(null);
     void load();
-    return () => { requestSequence.current += 1; };
+    const timer = window.setInterval(() => void load(), 8000);
+    return () => {
+      window.clearInterval(timer);
+      requestSequence.current += 1;
+    };
   }, [load]);
 
   function refresh() {
