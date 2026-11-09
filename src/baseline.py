@@ -627,12 +627,25 @@ class BaselineBuilder:
         # Also write report under panel reports if available
         try:
             report_path = self.reports_dir / "baseline_report.json"
+            versioned_report_path = self.reports_dir / f"baseline_report_{version}.json"
             report_path.parent.mkdir(parents=True, exist_ok=True)
             import json
-            with report_path.open("w", encoding="utf-8") as handle:
-                json.dump(self.meta, handle, ensure_ascii=False, indent=2, allow_nan=False)
-                handle.write("\n")
+            report_payload = json.dumps(self.meta, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+            for target in (versioned_report_path, report_path):
+                temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+                try:
+                    with temporary.open("w", encoding="utf-8", newline="\n") as handle:
+                        handle.write(report_payload)
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                    os.replace(temporary, target)
+                finally:
+                    try:
+                        temporary.unlink(missing_ok=True)
+                    except OSError:
+                        pass
             self.meta["files"]["report"] = short_path(report_path)
+            self.meta["files"]["versioned_report"] = short_path(versioned_report_path)
         except OSError:
             pass
         return art
