@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertCircle, RefreshCw, Search, Waves } from "lucide-react";
-import { errorMessage, fetchDcnDashboard, fetchMciWanDashboard } from "./api/client";
+import { errorMessage, fetchDcnDashboard, fetchMciWanDashboard, fetchSourceDashboard } from "./api/client";
 
 type DcnPoint = {
   timestamp_ms: number;
@@ -176,7 +176,7 @@ function PanelCard({ panel, search }: { panel: DcnPanel; search: string }) {
   );
 }
 
-export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "dcn" | "mci-wan" }) {
+export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "dcn" | "mci-wan" | "keyhan-users" | "shad" | "rubika" }) {
   const [data, setData] = useState<DcnPayload | null>(null);
   const [limit, setLimit] = useState("180");
   const [search, setSearch] = useState("");
@@ -186,8 +186,8 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const result = dashboardType === "mci-wan" ? await fetchMciWanDashboard(Number(limit)) : await fetchDcnDashboard(Number(limit));
-      if (result.status !== "ok") throw new Error(result.error || "DCN dashboard data is unavailable.");
+      const result = dashboardType === "mci-wan" ? await fetchMciWanDashboard(Number(limit)) : dashboardType === "dcn" ? await fetchDcnDashboard(Number(limit)) : await fetchSourceDashboard(dashboardType, Number(limit));
+      if (result.status !== "ok") throw new Error(result.error || "Source dashboard data is unavailable.");
       setData(result as DcnPayload);
       setError("");
     } catch (reason) {
@@ -216,9 +216,9 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
       <div className="phase-d-panel">
         <div className="dcn-panel-heading">
           <div>
-            <div className="eyebrow">{dashboardType === "mci-wan" ? "MCI WAN · SOURCE DASHBOARD REPLICA" : "MCI DATA CENTER · SOURCE DASHBOARD REPLICA"}</div>
+            <div className="eyebrow">{dashboardType === "mci-wan" ? "MCI WAN · SOURCE DASHBOARD REPLICA" : dashboardType === "dcn" ? "MCI DATA CENTER · SOURCE DASHBOARD REPLICA" : dashboardType === "keyhan-users" ? "KEYHAN USERS · SOURCE DASHBOARD REPLICA" : dashboardType === "shad" ? "SHAD · SOURCE DASHBOARD REPLICA" : "RUBIKA · SOURCE DASHBOARD REPLICA"}</div>
             <h2 style={{ margin: "5px 0 4px" }}>{data?.dashboard_title || (dashboardType === "mci-wan" ? "MCI-WAN Dashboard" : "DCN Dashboard")}</h2>
-            <p className="dcn-source-note">Panel layout and signal definitions are read from {dashboardType === "mci-wan" ? "Other-Data/grafana-mci-wan.json" : "Other-Data/grafana-mci-dcn.json"}. Bus data is refreshed every 30 seconds.</p>
+            <p className="dcn-source-note">Panel layout and signal definitions are read from {dashboardType === "mci-wan" ? "Other-Data/grafana-mci-wan.json" : dashboardType === "dcn" ? "Other-Data/grafana-mci-dcn.json" : dashboardType === "keyhan-users" ? "Other-Data/grafana-keyhan-users.json" : "Other-Data/grafana-rubika.json"}. Bus data is refreshed every 30 seconds.</p>
           </div>
           <Waves size={25} color="var(--blue)" />
         </div>
