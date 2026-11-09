@@ -1402,7 +1402,7 @@ def api_collector_config_get() -> dict[str, Any]:
         "disabled_count": sum(1 for row in items if not row["enabled"]),
         "revision": hashlib.sha256(raw).hexdigest(),
         "restart_required": True,
-        "note": "Saving updates the Registry. Restart Live Collector and History Collector to reload their in-memory configuration.",
+        "note": "Saving updates the Registry. Restart Live Collector, History Collector, and Core Engine to reload their in-memory configuration.",
     }
 
 
