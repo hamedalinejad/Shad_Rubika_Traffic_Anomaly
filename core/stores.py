@@ -8,6 +8,8 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
+from collector.sqlite_support import backup_sqlite_file
+
 
 
 def _strict_sqlite_integer(value: Any, field: str, *, minimum: int = 0) -> int:
@@ -1133,6 +1135,21 @@ class EvaluationStore:
         return conn
 
     def _init(self) -> None:
+        # Back up the existing database before adding provenance columns.
+        if self.db_path.is_file():
+            probe = sqlite3.connect(str(self.db_path), timeout=30)
+            try:
+                exists = probe.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='evaluations'"
+                ).fetchone() is not None
+                columns = {str(row[1]) for row in probe.execute("PRAGMA table_info(evaluations)").fetchall()} if exists else set()
+            finally:
+                probe.close()
+            required = {"bus_table", "query_identity", "query_hash", "grid_status"}
+            if exists and not required.issubset(columns):
+                backup = backup_sqlite_file(self.db_path, reason="evaluation_provenance_migration")
+                if backup is None:
+                    raise RuntimeError("Evaluation provenance migration backup could not be created")
         with self._connect() as conn:
             conn.execute(
                 """
