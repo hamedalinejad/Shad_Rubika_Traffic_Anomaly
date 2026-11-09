@@ -440,9 +440,37 @@ def audit_artifacts(registry: dict[str, Any]) -> dict[str, Any]:
                     "artifact_sha256_matches": bool(expected and expected == actual),
                     "manifest_series_id_matches": str(manifest.get("series_id") or "") == series_id,
                     "rows": (manifest.get("prepared_artifacts") or {}).get("rows"),
+                    "query_identity": manifest.get("query_identity"),
+                    "query_hash": (manifest.get("query_definition") or {}).get("sha256"),
                 })
-                if not artifact.is_file() or not expected or expected != actual:
-                    panel["historical"]["issue"] = "active_history_artifact_missing_or_checksum_mismatch"
+                collection = manifest.get("collection") if isinstance(manifest.get("collection"), dict) else {}
+                query_definition = manifest.get("query_definition") if isinstance(manifest.get("query_definition"), dict) else {}
+                history_checks = {}
+                for label, path_key, hash_key in (
+                    ("raw_csv", "raw_csv", "raw_csv_sha256"),
+                    ("raw_metadata", "raw_metadata", "raw_metadata_sha256"),
+                    ("collection_manifest", "manifest_path", "manifest_sha256"),
+                ):
+                    source_path = project_path(collection.get(path_key))
+                    source_hash = str(collection.get(hash_key) or "")
+                    exists = source_path.is_file()
+                    matches = bool(exists and source_hash and sha256_file(source_path) == source_hash)
+                    history_checks[label] = {"path": relative(source_path), "exists": exists, "sha256_matches": matches}
+                current_query_hash = str(item.get("query_sha256") or "")
+                history_query_hash = str(query_definition.get("sha256") or "")
+                history_checks["registry_query"] = {
+                    "current_sha256": current_query_hash,
+                    "history_sha256": history_query_hash,
+                    "matches": bool(current_query_hash and current_query_hash == history_query_hash),
+                }
+                panel["historical"]["source_checks"] = history_checks
+                if (
+                    not artifact.is_file() or not expected or expected != actual
+                    or str(manifest.get("series_id") or "") != series_id
+                    or not all(value.get("exists") and value.get("sha256_matches") for key, value in history_checks.items() if key != "registry_query")
+                    or not history_checks["registry_query"]["matches"]
+                ):
+                    panel["historical"]["issue"] = "active_history_artifact_or_source_lineage_invalid"
             except Exception as exc:
                 panel["historical"]["issue"] = f"{type(exc).__name__}:{exc}"
         panel["legacy_historical_mirror_exists"] = (
