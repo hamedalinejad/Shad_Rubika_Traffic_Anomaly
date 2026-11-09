@@ -381,6 +381,30 @@ def audit_artifacts(registry: dict[str, Any]) -> dict[str, Any]:
                     "ready_ratio": manifest.get("ready_ratio"),
                     "source_provenance_present": isinstance(manifest.get("source_provenance"), dict),
                 })
+                provenance = manifest.get("source_provenance") if isinstance(manifest.get("source_provenance"), dict) else None
+                if provenance:
+                    source_checks = {}
+                    for label, path_key, hash_key in (
+                        ("historical_parquet", "historical_parquet", "historical_parquet_sha256"),
+                        ("history_manifest", "history_manifest", "history_manifest_sha256"),
+                        ("raw_csv", "raw_csv", "raw_csv_sha256"),
+                        ("raw_metadata", "raw_metadata", "raw_metadata_sha256"),
+                    ):
+                        source_path = project_path(provenance.get(path_key))
+                        expected_source_hash = str(provenance.get(hash_key) or "")
+                        exists = source_path.is_file()
+                        matches = bool(exists and expected_source_hash and sha256_file(source_path) == expected_source_hash)
+                        source_checks[label] = {"path": relative(source_path), "exists": exists, "sha256_matches": matches}
+                    query = provenance.get("query_definition") if isinstance(provenance.get("query_definition"), dict) else {}
+                    query_path = project_path(Path("config/queries") / Path(str(query.get("file") or "")).name)
+                    query_hash = str(query.get("sha256") or "")
+                    source_checks["query_definition"] = {
+                        "path": relative(query_path), "exists": query_path.is_file(),
+                        "sha256_matches": bool(query_path.is_file() and query_hash and sha256_file(query_path) == query_hash),
+                    }
+                    panel["baseline"]["source_checks"] = source_checks
+                    if not all(value["exists"] and value["sha256_matches"] for value in source_checks.values()):
+                        panel["baseline"]["issue"] = "baseline_source_lineage_missing_or_checksum_mismatch"
                 if not artifact_path.is_file() or not expected or expected != actual:
                     panel["baseline"]["issue"] = "active_baseline_artifact_missing_or_checksum_mismatch"
                 if str(manifest.get("series_id") or "") != series_id:
