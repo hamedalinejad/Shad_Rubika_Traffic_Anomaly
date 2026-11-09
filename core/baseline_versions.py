@@ -208,6 +208,11 @@ def validate_version(
                     errors.append("history manifest raw CSV hash does not match Baseline provenance")
                 if str(collection.get("raw_metadata_sha256") or "") != str(provenance.get("raw_metadata_sha256") or ""):
                     errors.append("history manifest raw metadata hash does not match Baseline provenance")
+                history_query = history_manifest.get("query_definition") if isinstance(history_manifest.get("query_definition"), dict) else {}
+                if str(history_manifest.get("query_identity") or "") != str(manifest.get("query_identity") or ""):
+                    errors.append("history manifest query_identity does not match Baseline manifest")
+                if str(history_query.get("sha256") or "") != str(manifest.get("query_hash") or ""):
+                    errors.append("history manifest query hash does not match Baseline manifest")
             except Exception as exc:
                 errors.append(f"source_provenance.history_manifest cross-check failed: {type(exc).__name__}: {exc}")
             # Raw CSV and prepared history are lineage evidence, not runtime
