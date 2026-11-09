@@ -6,6 +6,7 @@ import json
 import shutil
 import sys
 import time
+import traceback
 from datetime import datetime, timezone
 from typing import Any
 
@@ -136,7 +137,8 @@ def cmd_loop() -> None:
                     stats = worker.run_once()
                 except Exception as exc:
                     _end_status_line()
-                    print(f"CORE CYCLE ERROR: {type(exc).__name__}: {exc}")
+                    print(f"CORE CYCLE ERROR: {type(exc).__name__}: {exc}", file=sys.stderr)
+                    traceback.print_exc(file=sys.stderr)
                     elapsed = time.monotonic() - started
                     time.sleep(max(0.5, worker.poll_seconds - elapsed))
                     continue
