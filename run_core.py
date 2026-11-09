@@ -92,7 +92,7 @@ if __name__ == "__main__":
                 crash_path = ROOT / "data" / "logs" / "core-crash.log"
                 crash_path.parent.mkdir(parents=True, exist_ok=True)
                 with crash_path.open("a", encoding="utf-8") as handle:
-                    handle.write(f"SystemExit with code {exit_code} at {datetime.now(timezone.utc).isoformat()} UTC\\n")
+                    handle.write(f"SystemExit with code {exit_code} at {datetime.now(timezone.utc).isoformat()} UTC\n")
                     handle.flush()
             except OSError:
                 pass
