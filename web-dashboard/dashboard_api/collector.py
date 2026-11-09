@@ -3,6 +3,13 @@ from __future__ import annotations
 from urllib.parse import parse_qs
 
 def handle_collector_get(handler, path: str, parsed, services: dict) -> bool:
+    if path == "/api/collector/config":
+        from dashboard_api.phase_d_api import api_collector_config_get
+        try:
+            handler.send_json(200, api_collector_config_get())
+        except Exception as exc:
+            handler.send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
+        return True
     if path == "/api/series":
         from dashboard_api.phase_d_api import api_series
         try:
