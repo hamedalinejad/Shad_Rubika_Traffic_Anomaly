@@ -6,12 +6,14 @@ import json
 import shutil
 import sys
 import time
-import traceback
 from datetime import datetime, timezone
 from typing import Any
 
 from core.config import load_core_config, resolve_path
 from core.worker import CoreWorker
+from core.logging_util import get_logger
+
+log = get_logger("core.runner")
 
 
 def _term_width() -> int:
@@ -137,8 +139,7 @@ def cmd_loop() -> None:
                     stats = worker.run_once()
                 except Exception as exc:
                     _end_status_line()
-                    print(f"CORE CYCLE ERROR: {type(exc).__name__}: {exc}", file=sys.stderr)
-                    traceback.print_exc(file=sys.stderr)
+                    log.exception("Core cycle failed: %s", exc)
                     elapsed = time.monotonic() - started
                     time.sleep(max(0.5, worker.poll_seconds - elapsed))
                     continue
