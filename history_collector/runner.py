@@ -742,16 +742,20 @@ def main(argv: list[str] | None = None) -> int:
         adaptive_on = bool((cfg.raw.get("runtime") or {}).get("adaptive_range_enabled", True))
         catalog = _series_catalog(cfg)
         disabled_panel_files = []
+        unregistered_panel_files = []
         enabled_panels = []
         for panel in panels:
             meta = catalog.get(panel.name.casefold()) or catalog.get(panel.panel_id.casefold())
-            if meta and meta.get("enabled") is False:
+            if meta is None:
+                # Registry is the single source of truth; do not collect orphan query files.
+                unregistered_panel_files.append(panel.name)
+            elif meta.get("enabled") is False:
                 disabled_panel_files.append(panel.name)
             else:
                 enabled_panels.append(panel)
         panels = enabled_panels
         if not panels:
-            raise ConfigurationError("No enabled panel query files remain after applying config/collector.json Registry switches.")
+            raise ConfigurationError("No enabled, registered panel query files remain after applying config/collector.json Registry switches.")
         panel_entries = [_panel_manifest_entry(panel, catalog) for panel in panels]
         manifest = {
             "schema_version": 1,
@@ -778,6 +782,7 @@ def main(argv: list[str] | None = None) -> int:
                 "valid_panel_count": len(panels),
                 "invalid_panel_files_skipped": invalid_panel_count,
                 "disabled_panel_files_skipped": disabled_panel_files,
+                "unregistered_panel_files_skipped": unregistered_panel_files,
                 "selected_panel_files": [panel.name for panel in panels],
             },
             "grafana": {
