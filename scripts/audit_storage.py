@@ -282,6 +282,71 @@ def audit_database(path: Path, kind: str, registry_tables: list[dict[str, str]] 
     return report
 
 
+def audit_evaluation_bus_links(bus_path: Path, evaluation_path: Path, *, sample_limit: int = 5000) -> dict[str, Any]:
+    """Verify the newest Evaluation rows resolve to their exact Bus table/point."""
+    report = {"sample_limit": sample_limit, "checked": 0, "missing_bus_points": 0, "identity_mismatches": 0, "query_hash_mismatches": 0, "issues": []}
+    if not bus_path.is_file() or not evaluation_path.is_file():
+        report["issues"].append("bus_or_evaluation_database_missing")
+        return report
+    bus = readonly_connection(bus_path)
+    evaluations = readonly_connection(evaluation_path)
+    try:
+        eval_tables = {str(row[0]) for row in evaluations.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "evaluations" not in eval_tables:
+            return report
+        eval_cols = table_columns(evaluations, "evaluations")
+        required = {"bus_table", "point_id", "series_id", "source_timestamp_ms"}
+        if not required.issubset(eval_cols):
+            report["issues"].append("evaluation_bus_link_columns_missing")
+            return report
+        rows = evaluations.execute(
+            """SELECT series_id, source_timestamp_ms, point_id, bus_table, query_identity, query_hash
+               FROM evaluations
+               WHERE bus_table IS NOT NULL AND trim(bus_table) != '' AND point_id IS NOT NULL
+               ORDER BY evaluation_id DESC LIMIT ?""",
+            (int(sample_limit),),
+        ).fetchall()
+        for row in rows:
+            report["checked"] += 1
+            table = str(row["bus_table"] or "")
+            if not SAFE_TABLE.fullmatch(table):
+                report["missing_bus_points"] += 1
+                continue
+            exists = bus.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+            if not exists:
+                report["missing_bus_points"] += 1
+                continue
+            point = bus.execute(
+                f'SELECT series_id, source_timestamp_ms, query_identity, query_hash FROM "{table}" WHERE id=?',
+                (int(row["point_id"]),),
+            ).fetchone()
+            if point is None:
+                report["missing_bus_points"] += 1
+                continue
+            if str(point["series_id"] or "") != str(row["series_id"] or "") or int(point["source_timestamp_ms"] or 0) != int(row["source_timestamp_ms"] or 0):
+                report["identity_mismatches"] += 1
+            eval_identity = str(row["query_identity"] or "")
+            bus_identity = str(point["query_identity"] or "")
+            if eval_identity and bus_identity and eval_identity != bus_identity:
+                report["identity_mismatches"] += 1
+            eval_hash = str(row["query_hash"] or "")
+            bus_hash = str(point["query_hash"] or "")
+            if eval_hash and bus_hash and eval_hash != bus_hash:
+                report["query_hash_mismatches"] += 1
+        if report["missing_bus_points"]:
+            report["issues"].append("evaluation_points_missing_from_bus")
+        if report["identity_mismatches"]:
+            report["issues"].append("evaluation_bus_identity_mismatch")
+        if report["query_hash_mismatches"]:
+            report["issues"].append("evaluation_bus_query_hash_mismatch")
+    except sqlite3.Error as exc:
+        report["issues"].append(f"evaluation_bus_link_query_failed:{type(exc).__name__}:{exc}")
+    finally:
+        evaluations.close()
+        bus.close()
+    return report
+
+
 def audit_registry(collector: dict[str, Any]) -> dict[str, Any]:
     rows = [row for row in collector.get("series", []) if isinstance(row, dict)]
     seen_series: set[str] = set()
@@ -517,6 +582,8 @@ def main() -> int:
     report["databases"] = databases
     for db in databases:
         report["issues"].extend(f"{db['kind']}:{issue}" for issue in db.get("issues", []))
+    report["evaluation_bus_links"] = audit_evaluation_bus_links(database_specs[0][0], database_specs[2][0])
+    report["issues"].extend(f"evaluation_bus_links:{issue}" for issue in report["evaluation_bus_links"].get("issues", []))
 
     artifacts = audit_artifacts(registry)
     report["artifacts"] = artifacts
