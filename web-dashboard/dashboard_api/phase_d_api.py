@@ -1315,3 +1315,97 @@ def api_source_dashboard(source: str, limit: int = 180) -> dict[str, Any]:
     finally:
         if conn is not None:
             conn.close()
+
+
+def api_collector_config_get() -> dict[str, Any]:
+    import hashlib
+    path = ROOT / "config" / "collector.json"
+    raw = path.read_bytes()
+    cfg = json.loads(raw.decode("utf-8"))
+    items = []
+    for row in cfg.get("series") or []:
+        if not isinstance(row, dict) or not str(row.get("series_id") or "").strip():
+            continue
+        items.append({
+            "series_id": str(row["series_id"]),
+            "display_name": str(row.get("display_name") or row.get("panel_title") or row["series_id"]),
+            "panel_title": str(row.get("panel_title") or ""),
+            "axis_name": str(row.get("axis_name") or ""),
+            "dashboard_source": str(row.get("dashboard_source") or "other"),
+            "endpoint": str(row.get("endpoint") or ""),
+            "enabled": row.get("enabled", True) is True,
+            "bus_table": str(row.get("bus_table") or row.get("table") or ""),
+        })
+    items.sort(key=lambda row: (row["dashboard_source"], row["panel_title"].casefold(), row["series_id"]))
+    return {
+        "items": items, "count": len(items),
+        "enabled_count": sum(1 for row in items if row["enabled"]),
+        "disabled_count": sum(1 for row in items if not row["enabled"]),
+        "revision": hashlib.sha256(raw).hexdigest(),
+        "restart_required": True,
+        "note": "Saving updates the Registry. Restart Live Collector and History Collector to reload their in-memory configuration.",
+    }
+
+
+def api_collector_config_post(payload: dict[str, Any]) -> dict[str, Any]:
+    import hashlib
+    import os
+    import tempfile
+
+    path = ROOT / "config" / "collector.json"
+    raw = path.read_bytes()
+    current_revision = hashlib.sha256(raw).hexdigest()
+    expected = str(payload.get("expected_revision") or "").strip()
+    if not expected:
+        return {"ok": False, "error": "expected_revision_required", "status": 400}
+    if expected != current_revision:
+        return {"ok": False, "error": "revision_mismatch", "status": 409, "current_revision": current_revision}
+    changes = payload.get("changes")
+    if not isinstance(changes, list) or not changes:
+        return {"ok": False, "error": "changes_must_be_a_non_empty_array", "status": 400}
+    cfg = json.loads(raw.decode("utf-8"))
+    rows = cfg.get("series")
+    if not isinstance(rows, list):
+        return {"ok": False, "error": "collector_registry_series_missing", "status": 500}
+    by_id = {
+        str(row.get("series_id") or "").strip(): row
+        for row in rows if isinstance(row, dict) and str(row.get("series_id") or "").strip()
+    }
+    seen: set[str] = set()
+    for change in changes:
+        if not isinstance(change, dict):
+            return {"ok": False, "error": "each_change_must_be_an_object", "status": 400}
+        sid = str(change.get("series_id") or "").strip()
+        enabled = change.get("enabled")
+        if not sid or sid in seen or sid not in by_id or not isinstance(enabled, bool):
+            return {"ok": False, "error": f"invalid_series_change:{sid or 'missing_id'}", "status": 400}
+        seen.add(sid)
+    for change in changes:
+        by_id[str(change["series_id"]).strip()]["enabled"] = change["enabled"]
+    try:
+        from collector.config_loader import validate_collector_registry
+        validate_collector_registry(cfg, path_hint=str(path))
+    except Exception as exc:
+        return {"ok": False, "error": f"registry_validation_failed:{type(exc).__name__}:{exc}", "status": 400}
+    serialized = json.dumps(cfg, indent=2, ensure_ascii=False) + "\n"
+    fd, temporary = tempfile.mkstemp(prefix="collector-", suffix=".json", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(serialized)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    except Exception:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+    new_revision = hashlib.sha256(path.read_bytes()).hexdigest()
+    return {
+        "ok": True, "revision": new_revision,
+        "changed_count": len(changes),
+        "enabled_count": sum(1 for row in by_id.values() if row.get("enabled") is True),
+        "disabled_count": sum(1 for row in by_id.values() if row.get("enabled") is False),
+        "restart_required": True,
+    }
