@@ -1467,4 +1467,5 @@ def api_collector_config_post(payload: dict[str, Any]) -> dict[str, Any]:
         "enabled_count": sum(1 for row in by_id.values() if row.get("enabled") is True),
         "disabled_count": sum(1 for row in by_id.values() if row.get("enabled") is False),
         "restart_required": True,
+        "restart_targets": ["Live Collector", "History Collector", "Core Engine"],
     }
