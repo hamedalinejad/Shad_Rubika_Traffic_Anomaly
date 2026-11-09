@@ -605,7 +605,12 @@ class BaselineBuilder:
                     and sha256_file(active_history_artifact) == sha256_file(current_history_artifact)
                 ):
                     collection = history_manifest.get("collection") if isinstance(history_manifest.get("collection"), dict) else {}
-                    query_definition = history_manifest.get("query_definition") if isinstance(history_manifest.get("query_definition"), dict) else {}
+                    query_definition = dict(
+                        history_manifest.get("query_definition")
+                        if isinstance(history_manifest.get("query_definition"), dict) else {}
+                    )
+                    if query_definition.get("snapshot"):
+                        query_definition["snapshot"] = short_path(history_dir / str(query_definition["snapshot"]))
                     source_provenance = {
                         "history_version_id": history_id,
                         "history_manifest": short_path(history_manifest_path),
