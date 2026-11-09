@@ -461,6 +461,7 @@ export function SystemStatusPage() {
   const ledger = data?.processing_ledger || {};
   const resourceMismatches = Array.isArray(runtime.resource_mismatches) ? runtime.resource_mismatches : [];
   const recentQuarantined = Array.isArray(ledger.recent_quarantined) ? ledger.recent_quarantined : [];
+  const diagnostics = Array.isArray(data?.diagnostics) ? data.diagnostics : [];
   const totalPendingBusRows = rows.reduce(
     (total: number, item: any) => total + Number(item.pending_bus_rows || 0),
     0,
@@ -510,6 +511,17 @@ export function SystemStatusPage() {
       {runtime.config_reload_status === "invalid" && runtime.config_reload_error && (
         <div className="core-runtime-warning" role="alert">
           <strong>Core config reload rejected:</strong> {runtime.config_reload_error}
+        </div>
+      )}
+      {diagnostics.length > 0 && (
+        <div className="core-runtime-warning" role="status" style={{ marginTop: 10 }}>
+          <strong>Health diagnostics · {diagnostics.length}</strong>
+          <p style={{ margin: "5px 0", fontSize: 10 }}>A subsystem could not be inspected. The rest of the System Health page remains available.</p>
+          {diagnostics.slice(0, 30).map((item: any, index: number) => (
+            <div key={String(item.stage) + "-" + String(item.series_id || index)} style={{ marginTop: 5, overflowWrap: "anywhere" }}>
+              <strong>{item.stage || "diagnostic"}</strong>{item.series_id ? " · " + item.series_id : ""} · {item.error || "unknown error"}
+            </div>
+          ))}
         </div>
       )}
       {ledger.error && <Err error={"Core processing ledger: " + ledger.error} />}
