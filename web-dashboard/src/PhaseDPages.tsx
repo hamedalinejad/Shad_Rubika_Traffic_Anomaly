@@ -361,6 +361,7 @@ export function EvaluationsPage() {
   const [loading, setLoading] = useState(false);
   const requestSequence = useRef(0);
   const manualPaging = useRef(false);
+  const [browsingHistory, setBrowsingHistory] = useState(false);
 
   const load = useCallback(async (pageCursor?: number, append = false) => {
     const requestId = ++requestSequence.current;
@@ -392,6 +393,7 @@ export function EvaluationsPage() {
     setSelected(null);
     setNextCursor(null);
     manualPaging.current = false;
+    setBrowsingHistory(false);
     void load();
     const timer = window.setInterval(() => {
       if (!manualPaging.current) void load();
@@ -404,6 +406,7 @@ export function EvaluationsPage() {
 
   function refresh() {
     manualPaging.current = false;
+    setBrowsingHistory(false);
     setSelected(null);
     setNextCursor(null);
     void load();
@@ -412,6 +415,7 @@ export function EvaluationsPage() {
   return (
     <Panel title="Evaluations">
       <Err error={error} />
+      {browsingHistory && <p style={{ margin: "0 0 10px", fontSize: 10, color: "var(--muted)" }}>Browsing older pages · automatic latest-page refresh is paused. Select Refresh to return to live mode.</p>}
       <div style={{ display: "flex", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
         <input placeholder="series_id" value={seriesId} onChange={(event) => setSeriesId(event.target.value)} />
         <select value={result} onChange={(event) => setResult(event.target.value)}>
@@ -423,6 +427,7 @@ export function EvaluationsPage() {
           onClick={() => {
             if (nextCursor != null) {
               manualPaging.current = true;
+              setBrowsingHistory(true);
               void load(nextCursor, true);
             }
           }}>
