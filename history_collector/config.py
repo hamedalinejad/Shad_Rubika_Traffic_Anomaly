@@ -145,9 +145,7 @@ def load_config(path: str | Path | None = None) -> CollectorConfig:
     retries = grafana_cfg.get("retries", 2)
     if not isinstance(retries, int) or isinstance(retries, bool) or retries < 0 or retries > 10:
         raise ConfigurationError("grafana.retries must be an integer between 0 and 10")
-    max_bytes = output_cfg.get("max_response_bytes")
-    if max_bytes is None:
-        max_bytes = grafana_cfg.get("max_response_bytes", 268435456)
+    max_bytes = grafana_cfg.get("max_response_bytes", 268435456)
     if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or max_bytes < 1024:
         raise ConfigurationError("grafana.max_response_bytes must be an integer >= 1024")
     interval = output_cfg.get("interval_seconds", 120)
