@@ -13,6 +13,10 @@
 | `data/baseline/{panel_folder}/` | Immutable Baseline versions plus an active pointer consumed by Core. | Baseline Creator |
 | `data/reports/storage_audit/` | Versioned and latest read-only storage audit reports. | Storage audit utility |
 
+New raw extracts use a versioned `__rawv2__` filename segment. This keeps
+legacy immutable CSVs intact while the extractor records Grafana RefID + frame +
+field/label identity in `series_name` and the metadata sidecar.
+
 The Collector Registry (`config/collector.json`) is the source of truth for
 `series_id`, `bus_table`, `baseline_folder`, query file and dashboard source
 identity. Folder and table names must never be inferred from a query filename.
@@ -112,6 +116,10 @@ read-only audit utility, not on every Core restart.
 - Raw source timestamps and values are never rewritten to fit the grid.
 - Slot mapping is derived separately; multiple samples on one date/slot are
   reduced to the latest source observation for that date/slot.
+- Each automatic Baseline input must resolve to exactly one Grafana query RefID
+  and exactly one output series. Multi-query or multi-series panel outputs are
+  rejected rather than silently pooled into a false reference; they need an
+  explicit one-series Registry mapping before they can be baselined.
 - Interpolated and conflicting observations are excluded from statistics.
   Repaired/unknown legacy observations are explicitly counted in provenance.
 - A slot is READY only when its own weekday/slot group has at least the
