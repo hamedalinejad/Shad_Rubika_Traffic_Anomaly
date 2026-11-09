@@ -116,7 +116,7 @@ def _resolve_bus_path() -> Path:
 
 def api_dcn_dashboard(limit: int = 180) -> dict[str, Any]:
     """Render the original Grafana DCN panel topology from Collector Bus data."""
-    dashboard_path = ROOT / "Other-Data" / "dashbord-dcn.json"
+    dashboard_path = ROOT / "Other-Data" / "grafana-mci-dcn.json"
     if not dashboard_path.is_file():
         return {"status": "unavailable", "error": "DCN source dashboard file is missing", "panels": []}
 
@@ -312,7 +312,7 @@ def api_dcn_dashboard(limit: int = 180) -> dict[str, Any]:
 
 def api_mci_wan_dashboard(limit: int = 180) -> dict[str, Any]:
     """Reconstruct all MCI-WAN Grafana panels using the source JSON and Collector Bus."""
-    dashboard_path = ROOT / "Other-Data" / "dashboard-mci-wan.json"
+    dashboard_path = ROOT / "Other-Data" / "grafana-mci-wan.json"
     if not dashboard_path.is_file():
         return {"status": "unavailable", "error": "MCI-WAN source dashboard file is missing", "panels": []}
     dashboard = _load_json(dashboard_path)
