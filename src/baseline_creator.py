@@ -467,6 +467,7 @@ def _resolve_collected_panel_artifact(
             and row_count == record.get("rows"),
         "request provenance": isinstance(metadata.get("request_sql_sha256"), list)
             and bool(metadata.get("request_sql_sha256")),
+        "current extractor schema": metadata.get("extractor_schema_version") == 2,
         # One Registry series must map to one Grafana query ref and one output
         # series. Flattening multiple refs/labels would mix unrelated metrics.
         "single query ref": isinstance(panel_context, dict)
