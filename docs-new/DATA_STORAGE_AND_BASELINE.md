@@ -148,12 +148,15 @@ Run on the Windows host from the project root (or invoke by full path):
 python scripts/audit_storage.py
 ```
 
-The utility does not modify any SQLite database or source artifact. It checks:
+The utility does not modify any SQLite database or source artifact. After deploying
+these changes, start Core once so its additive Evaluation schema migration can
+run (it makes a SQLite backup first), then run the audit. It checks:
 - SQLite `integrity_check`, journal mode, file/WAL/SHM sizes and tables;
 - Registry-to-Bus table mapping, required columns and unique keys;
 - duplicate source keys, raw timestamp/value alias mismatches, null fields,
   pending/processed counts and query-hash coverage;
-- Evaluation results and source-point/query provenance coverage;
+- Evaluation results, source-point/query provenance coverage, and sampled
+  cross-database links from Evaluation rows back to exact Bus points;
 - Core retry/quarantine state and malformed sampled event details;
 - active Baseline/history pointers, version counts, artifact checksums,
   query definition hashes and full source-lineage checksums.
