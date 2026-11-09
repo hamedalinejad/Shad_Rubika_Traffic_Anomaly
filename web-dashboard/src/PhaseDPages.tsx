@@ -360,6 +360,7 @@ export function EvaluationsPage() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const requestSequence = useRef(0);
+  const manualPaging = useRef(false);
 
   const load = useCallback(async (pageCursor?: number, append = false) => {
     const requestId = ++requestSequence.current;
@@ -390,8 +391,11 @@ export function EvaluationsPage() {
     setItems([]);
     setSelected(null);
     setNextCursor(null);
+    manualPaging.current = false;
     void load();
-    const timer = window.setInterval(() => void load(), 8000);
+    const timer = window.setInterval(() => {
+      if (!manualPaging.current) void load();
+    }, 8000);
     return () => {
       window.clearInterval(timer);
       requestSequence.current += 1;
@@ -399,6 +403,7 @@ export function EvaluationsPage() {
   }, [load]);
 
   function refresh() {
+    manualPaging.current = false;
     setSelected(null);
     setNextCursor(null);
     void load();
@@ -415,7 +420,12 @@ export function EvaluationsPage() {
         </select>
         <button type="button" onClick={refresh} disabled={loading}>Refresh</button>
         <button type="button" disabled={nextCursor == null || loading}
-          onClick={() => { if (nextCursor != null) void load(nextCursor, true); }}>
+          onClick={() => {
+            if (nextCursor != null) {
+              manualPaging.current = true;
+              void load(nextCursor, true);
+            }
+          }}>
           {loading ? "Loading…" : "Next page"}
         </button>
       </div>
