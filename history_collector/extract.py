@@ -123,10 +123,11 @@ def _get_frames(payload: dict[str, Any]) -> list[dict[str, Any]]:
             errors.append(f"{ref_id}: {result.get('error')}")
         raw_frames = result.get("frames")
         if isinstance(raw_frames, list):
-            for frame in raw_frames:
+            for frame_index, frame in enumerate(raw_frames):
                 if isinstance(frame, dict):
                     enriched = dict(frame)
                     enriched["_grafana_ref_id"] = str(ref_id)
+                    enriched["_grafana_frame_index"] = int(frame_index)
                     frames.append(enriched)
     if errors:
         raise ResponseExtractionError("Grafana query result error: " + "; ".join(errors))
@@ -192,6 +193,7 @@ def extract_points(payload: dict[str, Any], tz: Any) -> tuple[list[dict[str, Any
         schema_name = str((frame.get("schema") or {}).get("name") or "").strip()
         frame_name = schema_name or str(frame.get("name") or "").strip() or "unnamed"
         ref_id = str(frame.get("_grafana_ref_id") or "").strip()
+        frame_index = str(frame.get("_grafana_frame_index") if frame.get("_grafana_frame_index") is not None else "").strip()
         field_names = [str(field.get("name") or "?") for field in fields]
         lengths = [len(values) for values in arrays]
         frame_diagnostics.append(
@@ -240,7 +242,7 @@ def extract_points(payload: dict[str, Any], tz: Any) -> tuple[list[dict[str, Any
                 label_token = ",".join(
                     f"{key}={labels[key]}" for key in sorted(labels, key=lambda value: str(value))
                 )
-            series_parts = [part for part in (ref_id, frame_name if frame_name != "unnamed" else "", field_name, label_token) if part]
+            series_parts = [part for part in (ref_id, frame_index, frame_name if frame_name != "unnamed" else "", field_name, label_token) if part]
             series_name = ":".join(series_parts)
             for idx in range(count):
                 ts = _timestamp_ms(time_values[idx], tz)
