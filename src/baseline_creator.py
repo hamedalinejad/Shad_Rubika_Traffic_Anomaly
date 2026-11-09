@@ -490,7 +490,8 @@ def _atomic_copy_file(source: Path, destination: Path) -> str:
     temporary = destination.with_name(f".{destination.name}.{uuid.uuid4().hex}.tmp")
     try:
         shutil.copy2(source, temporary)
-        with temporary.open("rb") as handle:
+        with temporary.open("rb+") as handle:
+            handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, destination)
     finally:
@@ -623,11 +624,14 @@ def _publish_historical_version(
             "history_version_id": run_id,
             "history_version_dir": _relative(final_dir),
             "history_manifest": _relative(final_dir / "manifest.json"),
+            "history_manifest_sha256": file_sha256(final_dir / "manifest.json"),
             "historical_parquet": _relative(final_dir / "historical.parquet"),
             "historical_parquet_sha256": parquet_hash,
             "historical_csv": _relative(final_dir / "historical.csv") if csv_hash else None,
             "historical_csv_sha256": csv_hash,
+            "raw_csv": _relative(raw_csv),
             "raw_csv_sha256": raw_hash,
+            "raw_metadata": _relative(raw_metadata_path),
             "raw_metadata_sha256": metadata_hash,
             "query_hash": query_hash,
             "query_identity": spec.get("query_identity") or spec["query_file"],
