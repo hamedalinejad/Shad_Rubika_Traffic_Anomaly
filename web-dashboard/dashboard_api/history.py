@@ -277,7 +277,6 @@ def _live_run_from_disk(output_root: Path) -> dict[str, Any] | None:
             # The API writes the initial manifest just before spawning and then
             # publishes the PID. Allow that short startup hand-off window.
             result = _read_run(run_dir, include_log=True) or result
-            result = _read_run(run_dir, include_log=True) or result
             result["active"] = True
             result["run_dir"] = run_dir
             return result
@@ -286,6 +285,7 @@ def _live_run_from_disk(output_root: Path) -> dict[str, Any] | None:
             or manifest.get("started_at_utc")
         )
         if pid is not None and _pid_alive(pid, expected_started_at):
+            result = _read_run(run_dir, include_log=True) or result
             result["active"] = True
             result["run_dir"] = run_dir
             return result
