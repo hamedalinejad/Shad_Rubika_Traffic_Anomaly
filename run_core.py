@@ -85,7 +85,17 @@ if __name__ == "__main__":
         _fault_handle = None
     try:
         raise SystemExit(_boot())
-    except SystemExit:
+    except SystemExit as exc:
+        exit_code = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+        if exit_code != 0:
+            try:
+                crash_path = ROOT / "data" / "logs" / "core-crash.log"
+                crash_path.parent.mkdir(parents=True, exist_ok=True)
+                with crash_path.open("a", encoding="utf-8") as handle:
+                    handle.write(f"SystemExit with code {exit_code} at {datetime.now(timezone.utc).isoformat()} UTC\\n")
+                    handle.flush()
+            except OSError:
+                pass
         raise
     except Exception as exc:
         try:
