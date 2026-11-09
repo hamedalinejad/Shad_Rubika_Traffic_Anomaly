@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import math
 import os
 import sqlite3
@@ -94,7 +95,8 @@ def api_series() -> dict[str, Any]:
 def _resolve_config_path(raw: Any, default: str) -> Path:
     value = str(raw or default)
     path = Path(value).expanduser()
-    return path.resolve() if path.is_absolute() else (ROOT / path).resolve()
+    candidate = path if path.is_absolute() else (ROOT / path)
+    return Path(os.path.abspath(str(candidate)))
 
 
 def _baseline_root() -> Path:
@@ -739,7 +741,7 @@ def _core_runtime_payload(core_cfg: dict[str, Any], series: list[dict[str, Any]]
     opened = opened if isinstance(opened, dict) else {}
     stores = core_cfg.get("stores") or {}
     expected = {
-        "bus.sqlite_path": str(_resolve_bus_path().resolve()),
+        "bus.sqlite_path": str(_resolve_bus_path()),
         "stores.evaluations_sqlite": str(_resolve_config_path(
             stores.get("evaluations_sqlite") or stores.get("detections_sqlite"),
             "data/core/detections.sqlite",
