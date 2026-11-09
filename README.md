@@ -88,7 +88,7 @@ raw_collector/
       DCN/                 (for query files mapped to the DCN subfolder)
 ```
 
-`collection_manifest.json` records the requested interval, exact run timestamps, timezone, source/configuration details, every selected query and its hash, per-panel status, row count, actual first/last data timestamps, output paths, SHA-256 checksums, durations, and errors. It is updated atomically throughout the run. `progress.json` is a compact live status snapshot. For remote access, the History Collector page accepts `DASHBOARD_API_TOKEN` in the browser tab; the token stays in page memory and is not written to local storage or the repository. The server still validates the token and the configured HTTPS Origin.
+`collection_manifest.json` records the requested interval, exact run timestamps, timezone, source/configuration details, every selected query and its hash, per-panel status, row count, actual first/last data timestamps, output paths, SHA-256 checksums, durations, and errors. It is updated atomically throughout the run. `progress.json` is a compact live status snapshot. For remote access, authentication is handled centrally by the Dashboard server; the History Collector page does not expose or store a separate API-token field. The server still validates the configured token and HTTPS Origin.
 
 
 ## Baseline Studio (web + CLI)
