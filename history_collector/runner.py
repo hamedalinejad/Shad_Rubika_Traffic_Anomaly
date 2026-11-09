@@ -29,7 +29,7 @@ from .storage import StorageError, epoch_ms_to_datetime, file_sha256, make_outpu
 
 
 def _series_catalog(cfg: CollectorConfig) -> dict[str, dict[str, Any]]:
-    """Map query filename / stem → series metadata from Collector Registry only.
+    """Map query filename / stem -> series metadata from Collector Registry only.
 
     A4.2.2: history_collector must not maintain a parallel series_catalog.
     """
@@ -653,6 +653,15 @@ def build_parser() -> Any:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Windows consoles may use legacy code pages (for example cp1252). Prevent
+    # diagnostic output from aborting a collection on non-representable glyphs.
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(errors="backslashreplace")
+            except (OSError, ValueError):
+                pass
     args = build_parser().parse_args(argv)
     manifest: dict[str, Any] | None = None
     manifest_path: Path | None = None
