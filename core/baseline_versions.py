@@ -190,6 +190,26 @@ def validate_version(
                 "history_manifest", provenance.get("history_manifest"),
                 provenance.get("history_manifest_sha256"),
             )
+            # Cross-check the checksummed history manifest against the Baseline
+            # manifest so paths/hashes cannot be accidentally mixed across runs.
+            history_rel = str(provenance.get("history_manifest") or "").strip()
+            try:
+                history_path = Path(history_rel)
+                history_path = history_path.resolve() if history_path.is_absolute() else (project_root / history_path).resolve()
+                history_path.relative_to(project_root)
+                history_manifest = json.loads(history_path.read_text(encoding="utf-8"))
+                if str(history_manifest.get("series_id") or "") != str(series_id):
+                    errors.append("history manifest series_id does not match Baseline series_id")
+                prepared = history_manifest.get("prepared_artifacts") if isinstance(history_manifest.get("prepared_artifacts"), dict) else {}
+                collection = history_manifest.get("collection") if isinstance(history_manifest.get("collection"), dict) else {}
+                if str(prepared.get("parquet_sha256") or "") != str(provenance.get("historical_parquet_sha256") or ""):
+                    errors.append("history manifest historical Parquet hash does not match Baseline provenance")
+                if str(collection.get("raw_csv_sha256") or "") != str(provenance.get("raw_csv_sha256") or ""):
+                    errors.append("history manifest raw CSV hash does not match Baseline provenance")
+                if str(collection.get("raw_metadata_sha256") or "") != str(provenance.get("raw_metadata_sha256") or ""):
+                    errors.append("history manifest raw metadata hash does not match Baseline provenance")
+            except Exception as exc:
+                errors.append(f"source_provenance.history_manifest cross-check failed: {type(exc).__name__}: {exc}")
             # Raw CSV and prepared history are lineage evidence, not runtime
             # decision dependencies; the audit tool verifies their full checksums.
             query = provenance.get("query_definition") if isinstance(provenance.get("query_definition"), dict) else {}
