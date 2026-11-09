@@ -166,6 +166,7 @@ class BaselineBuilder:
 
         self.panel = panel
         self.series_id = resolved_series_id.strip()
+        self.source_interval_seconds = self._resolve_source_interval_seconds(self.series_id)
         self.window_days = window_days
         self.min_samples = min_samples
         try:
@@ -186,6 +187,32 @@ class BaselineBuilder:
             self.historical_dir = DATA_HISTORICAL
             self.baseline_dir = DATA_BASELINE
             self.reports_dir = DATA_REPORTS
+
+    @staticmethod
+    def _resolve_source_interval_seconds(series_id: str) -> int:
+        """Resolve the series' actual cadence from the canonical Collector Registry."""
+        try:
+            from src.utils import CONFIG_DIR
+            registry = json.loads((CONFIG_DIR / "collector.json").read_text(encoding="utf-8"))
+            poll = registry.get("poll") if isinstance(registry.get("poll"), dict) else {}
+            default_interval = int(poll.get("interval_seconds") or 120)
+            for item in registry.get("series") or []:
+                if not isinstance(item, dict) or str(item.get("series_id") or "").strip() != series_id:
+                    continue
+                schedule = item.get("schedule") if isinstance(item.get("schedule"), dict) else {}
+                raw = (
+                    schedule.get("source_interval_seconds")
+                    or item.get("source_interval_seconds")
+                    or item.get("interval_seconds")
+                    or default_interval
+                )
+                interval = int(raw)
+                if interval > 0 and float(raw) == interval:
+                    return interval
+                break
+        except (OSError, ValueError, TypeError, json.JSONDecodeError, OverflowError):
+            pass
+        return 120
 
     @staticmethod
     def _step(num: int, total: int, msg: str) -> None:
@@ -474,7 +501,8 @@ class BaselineBuilder:
             },
         }
 
-        expected_full_week_slots = 7 * 720
+        expected_slots_per_day = min(720, max(1, (86400 + self.source_interval_seconds - 1) // self.source_interval_seconds))
+        expected_full_week_slots = 7 * expected_slots_per_day
         observed_slots = int(len(baseline))
         ready_slots = ready
         if len(baseline):
@@ -490,7 +518,7 @@ class BaselineBuilder:
                 weekday_coverage[str(weekday)] = {
                     "observed_slots": int(subset["slot_index"].nunique()),
                     "ready_slots": int((subset["status"] == "READY").sum()),
-                    "expected_slots": 720,
+                    "expected_slots": expected_slots_per_day,
                 }
         else:
             self.meta["count_min"] = 0
@@ -499,10 +527,12 @@ class BaselineBuilder:
             self.meta["median_of_medians"] = None
             self.meta["ready_ratio"] = 0.0
             weekday_coverage = {
-                str(weekday): {"observed_slots": 0, "ready_slots": 0, "expected_slots": 720}
+                str(weekday): {"observed_slots": 0, "ready_slots": 0, "expected_slots": expected_slots_per_day}
                 for weekday in range(7)
             }
 
+        self.meta["source_interval_seconds"] = int(self.source_interval_seconds)
+        self.meta["expected_slots_per_day"] = int(expected_slots_per_day)
         self.meta["observed_slots"] = observed_slots
         self.meta["missing_slots"] = max(0, expected_full_week_slots - observed_slots)
         self.meta["expected_full_week_slots"] = expected_full_week_slots
@@ -629,6 +659,8 @@ class BaselineBuilder:
             "observed_slots": int(self.meta.get("observed_slots") or 0),
             "missing_slots": int(self.meta.get("missing_slots") or 0),
             "expected_full_week_slots": int(self.meta.get("expected_full_week_slots") or 5040),
+            "source_interval_seconds": int(self.meta.get("source_interval_seconds") or 120),
+            "expected_slots_per_day": int(self.meta.get("expected_slots_per_day") or 720),
             "slot_coverage_ratio": float(self.meta.get("slot_coverage_ratio") or 0.0),
             "ready_coverage_ratio": float(self.meta.get("ready_coverage_ratio") or 0.0),
             "observed_ready_ratio": float(self.meta.get("observed_ready_ratio") or 0.0),
