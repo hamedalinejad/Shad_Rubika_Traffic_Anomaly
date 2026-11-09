@@ -262,7 +262,7 @@ export function HistoryCollectorPage() {
               The collector requests the selected interval for every configured query. When the source contains only part of that interval, available points are saved and the manifest records the actual first and last timestamps returned by each query.
             </p>
             <div className="history-detail-grid" style={{ marginTop: 14 }}>
-              <div><span>Configured query files</span><strong>{info?.configured_panels ?? "—"}</strong></div>
+              <div><span>Enabled query files</span><strong>{info?.configured_panels ?? "—"}</strong></div>
               <div><span>Timezone</span><strong>{info?.timezone || "—"}</strong></div>
               <div style={{ gridColumn: "1 / -1" }}><span>History storage root</span><strong>{info?.output_root || "—"}</strong></div>
             </div>
@@ -400,6 +400,13 @@ export function HistoryCollectorPage() {
             </div>
           ) : (
             <p className="history-muted">Panel details will appear as soon as the Python worker validates the query files.</p>
+          )}
+          {manifest.fatal_error && (
+            <div role="alert" style={{ marginTop: 14, padding: 12, border: "1px solid #dc7b7b", borderRadius: 8, color: "#b42335" }}>
+              <strong>Worker terminated unexpectedly</strong>
+              <div style={{ marginTop: 5 }}>{manifest.fatal_error}</div>
+              {manifest.process_exit_code != null && <small>Process exit code: {manifest.process_exit_code}</small>}
+            </div>
           )}
           {manifest.errors?.length > 0 && (
             <div style={{ marginTop: 14 }}>
