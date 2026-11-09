@@ -116,6 +116,11 @@ read-only audit utility, not on every Core restart.
   Repaired/unknown legacy observations are explicitly counted in provenance.
 - A slot is READY only when its own weekday/slot group has at least the
   configured `min_samples_ready` observations (currently 3).
+- Coverage is measured against each series' Registry source cadence, not a
+  universal 5,040-slot denominator: expected slots/day is
+  `min(720, ceil(86400 / source_interval_seconds))`. Reports expose observed
+  slot coverage, READY coverage, and per-weekday coverage. The legacy
+  `ready_ratio` remains READY / observed groups for compatibility.
 - Statistics retained are median, MAD, P10, P90, count and status. Core's
   current Baseline rule consumes the READY median; descriptive statistics
   must not be represented as active detectors unless a rule explicitly uses
