@@ -309,9 +309,9 @@ export function CollectorConfigPage() {
             <option key={key} value={key}>{REGISTRY_SOURCE_LABELS[key] || key}</option>
           )}
         </select>
-        <button type="button" onClick={() => setVisible(true)} disabled={!visible.length}>Enable visible</button>
-        <button type="button" onClick={() => setVisible(false)} disabled={!visible.length}>Disable visible</button>
-        <button type="button" onClick={() => setDraft(Object.fromEntries(items.map((item) => [item.series_id, item.enabled])))} disabled={!pending.length}>Discard</button>
+        <button type="button" onClick={() => setVisible(true)} disabled={!visible.length || loading || saving}>Enable visible</button>
+        <button type="button" onClick={() => setVisible(false)} disabled={!visible.length || loading || saving}>Disable visible</button>
+        <button type="button" onClick={() => setDraft(Object.fromEntries(items.map((item) => [item.series_id, item.enabled])))} disabled={!pending.length || loading || saving}>Discard</button>
       </div>
       <div style={{ marginTop: 16 }}>
         {groups.map(([key, groupItems]) => (
@@ -331,7 +331,7 @@ export function CollectorConfigPage() {
                   </span>
                   <span style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
                     {changed && <small style={{ color: "#b7791f" }}>Modified</small>}
-                    <input type="checkbox" checked={enabled} onChange={(event) => setDraft((current) => ({ ...current, [item.series_id]: event.target.checked }))} aria-label={`Enable ${item.series_id}`} />
+                    <input type="checkbox" checked={enabled} disabled={loading || saving} onChange={(event) => setDraft((current) => ({ ...current, [item.series_id]: event.target.checked }))} aria-label={`Enable ${item.series_id}`} />
                     <small style={{ minWidth: 48, color: enabled ? "var(--green)" : "var(--muted)" }}>{enabled ? "Enabled" : "Disabled"}</small>
                   </span>
                 </label>
