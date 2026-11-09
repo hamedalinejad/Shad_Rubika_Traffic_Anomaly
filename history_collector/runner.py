@@ -26,7 +26,7 @@ from .query_loader import (
     discover_panel_files,
     load_panel_query,
 )
-from .storage import StorageError, epoch_ms_to_datetime, file_sha256, make_output_paths, safe_name, write_csv, write_metadata
+from .storage import RAW_EXTRACT_SCHEMA_VERSION, StorageError, epoch_ms_to_datetime, file_sha256, make_output_paths, safe_name, write_csv, write_metadata
 
 
 def _series_catalog(cfg: CollectorConfig) -> dict[str, dict[str, Any]]:
@@ -465,6 +465,7 @@ def collect_panel(
                 and metadata_range.get("timezone") == cfg.timezone_name,
             "csv_file": existing_metadata.get("csv_file") == csv_path.name,
             "immutable": existing_metadata.get("immutable") is True,
+            "extractor_schema_version": existing_metadata.get("extractor_schema_version") == RAW_EXTRACT_SCHEMA_VERSION,
         }
         if expected_series_id:
             checks["series_id"] = (
@@ -542,6 +543,7 @@ def collect_panel(
         "panel_output_dir": str(panel_output_dir),
         "content_sha256": csv_sha,
         "immutable": True,
+        "extractor_schema_version": RAW_EXTRACT_SCHEMA_VERSION,
     }
     metadata_warning: str | None = None
     if bool(cfg.raw.get("output", {}).get("write_metadata", True)):
