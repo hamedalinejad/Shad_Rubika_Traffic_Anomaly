@@ -88,6 +88,8 @@ def _load_history_settings() -> tuple[dict[str, Any], Path, str, int]:
         registry = json.loads(registry_path.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError) as exc:
         raise HistoryApiError(f"Cannot read Collector Registry for History Collector: {exc}") from exc
+    if not isinstance(registry, dict):
+        raise HistoryApiError("Collector Registry must be a JSON object.")
     enabled_query_files = {
         Path(str(row.get("query_file") or "").replace(chr(92), "/")).name.casefold()
         for row in (registry.get("series") or [])
