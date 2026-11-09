@@ -152,6 +152,9 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         from dashboard_api.core import handle_core_post
         if handle_core_post(self, path, parsed, globals()):
             return
+        from dashboard_api.collector import handle_collector_post
+        if handle_collector_post(self, path, parsed, globals()):
+            return
         from dashboard_api.history import handle_history_post
         if handle_history_post(self, path, parsed, globals()):
             return
@@ -182,7 +185,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             self.send_json(404, {
                 "error": f"Unknown API endpoint: {path}",
                 "available": [
-                    "/api/health", "/api/series", "/api/points", "/api/dcn/dashboard", "/api/mci-wan/dashboard", "/api/core/monitor-status", "/api/core/evaluations", "/api/core/baselines", "/api/core/rules-config", "/api/history/info", "/api/history/status", "/api/history/collections", "/api/history/start", "/api/history/stop", "/api/baselines/builder/info", "/api/baselines/builder/status", "/api/baselines/builder/runs", "/api/baselines/builder/start", "/api/baselines/builder/stop",
+                    "/api/health", "/api/series", "/api/points", "/api/collector/config", "/api/source-dashboard", "/api/dcn/dashboard", "/api/mci-wan/dashboard", "/api/core/monitor-status", "/api/core/evaluations", "/api/core/baselines", "/api/core/rules-config", "/api/history/info", "/api/history/status", "/api/history/collections", "/api/history/start", "/api/history/stop", "/api/baselines/builder/info", "/api/baselines/builder/status", "/api/baselines/builder/runs", "/api/baselines/builder/start", "/api/baselines/builder/stop",
                 ],
             })
             return
