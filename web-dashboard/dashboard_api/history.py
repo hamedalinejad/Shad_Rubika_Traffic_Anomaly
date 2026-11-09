@@ -54,6 +54,8 @@ def _load_history_settings() -> tuple[dict[str, Any], Path, str, int]:
         raise HistoryApiError("history_collector/config.json must contain a JSON object")
     output = config.get("output") or {}
     source = config.get("source") or {}
+    if not isinstance(output, dict) or not isinstance(source, dict):
+        raise HistoryApiError("History Collector output and source sections must be JSON objects.")
     output_value = output.get("directory") or "raw_collector"
     output_root = Path(str(output_value)).expanduser()
     if not output_root.is_absolute():
@@ -62,6 +64,8 @@ def _load_history_settings() -> tuple[dict[str, Any], Path, str, int]:
         output_root = output_root.resolve()
     timezone_name = str(config.get("timezone") or "Asia/Tehran")
     selected = source.get("panel_files") or []
+    if not isinstance(selected, list) or not selected:
+        raise HistoryApiError("source.panel_files must be a non-empty array.")
     query_dir = Path(str(source.get("queries_dir") or "config/queries"))
     if not query_dir.is_absolute():
         query_dir = (PROJECT_ROOT / query_dir).resolve()
@@ -73,15 +77,21 @@ def _load_history_settings() -> tuple[dict[str, Any], Path, str, int]:
     else:
         selected_files = []
         seen_files = set()
+        unknown_selectors = []
         for selector in selected:
-            if not isinstance(selector, str):
+            if not isinstance(selector, str) or not selector.strip():
+                unknown_selectors.append(str(selector))
                 continue
             path_match = available_by_name.get(selector.casefold())
             if path_match is None and not selector.casefold().endswith(".json"):
                 path_match = available_by_stem.get(Path(selector).stem.casefold())
-            if path_match is not None and path_match.name.casefold() not in seen_files:
+            if path_match is None:
+                unknown_selectors.append(selector)
+            elif path_match.name.casefold() not in seen_files:
                 selected_files.append(path_match)
                 seen_files.add(path_match.name.casefold())
+        if unknown_selectors:
+            raise HistoryApiError("History Collector query file(s) are missing: " + ", ".join(unknown_selectors[:20]))
     # The shared Collector Registry is authoritative for which query files remain active.
     registry_path = PROJECT_ROOT / "config" / "collector.json"
     try:
