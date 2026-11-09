@@ -215,6 +215,14 @@ export async function postBaselineBuilderStop(): Promise<any> {
   return postJson("/api/baselines/builder/stop", {});
 }
 
+export async function fetchCollectorConfig(): Promise<any> {
+  return fetchJson("/api/collector/config");
+}
+
+export async function postCollectorConfig(expectedRevision: string, changes: Array<{ series_id: string; enabled: boolean }>): Promise<any> {
+  return postJson("/api/collector/config", { expected_revision: expectedRevision, changes });
+}
+
 export async function fetchCollectorStatus(): Promise<any> {
   return fetchJson("/api/collector/status");
 }
