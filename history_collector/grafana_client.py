@@ -113,11 +113,21 @@ class GrafanaClient:
                     detail = exc.read(700).decode("utf-8", errors="replace")
                 except Exception:
                     detail = ""
-                kind = "auth" if status in (401, 403) else ("server" if status >= 500 else "http")
+                retryable = status in {408, 425, 429} or status >= 500
+                kind = "auth" if status in (401, 403) else ("rate_limit" if status == 429 else ("server" if status >= 500 else "http"))
                 error = GrafanaRequestError(f"Grafana HTTP {status} on /api/ds/query: {detail}", kind=kind, status=status)
-                if status < 500 or attempt >= self.retries:
+                if not retryable or attempt >= self.retries:
                     raise error from exc
                 last_error = error
+                retry_after_seconds = 0.0
+                try:
+                    retry_after_seconds = max(0.0, min(120.0, float(exc.headers.get("Retry-After", 0))))
+                except (TypeError, ValueError, AttributeError):
+                    retry_after_seconds = 0.0
+                delay = max(self.backoff * (2 ** attempt), retry_after_seconds)
+                if delay:
+                    time.sleep(delay)
+                continue
             except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, OSError) as exc:
                 error = GrafanaRequestError(f"Network/timeout error contacting Grafana: {exc}", kind="network")
                 if attempt >= self.retries:
