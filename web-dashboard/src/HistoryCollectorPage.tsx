@@ -92,40 +92,62 @@ export function HistoryCollectorPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const refreshInFlight = useRef(false);
+  const liveRefreshInFlight = useRef(false);
+  const listRefreshInFlight = useRef(false);
   const detailRequestSequence = useRef(0);
 
-  const refresh = useCallback(async () => {
-    if (refreshInFlight.current) return;
-    refreshInFlight.current = true;
+  const refreshLive = useCallback(async () => {
+    if (liveRefreshInFlight.current) return;
+    liveRefreshInFlight.current = true;
     try {
-      const [infoData, statusData, collectionsData] = await Promise.all([
-        fetchHistoryInfo(),
-        fetchHistoryStatus(),
-        fetchHistoryCollections(150),
-      ]);
-      setInfo(infoData);
+      const statusData = await fetchHistoryStatus();
       setCurrent(statusData.current || null);
       if (selectedKey && statusData.current) {
         const liveKey = String(statusData.current.date || "") + "/" + String(statusData.current.run_id || "");
         if (liveKey === selectedKey) setDetail(statusData.current);
       }
+      setError("");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "History status is unavailable.");
+    } finally {
+      liveRefreshInFlight.current = false;
+    }
+  }, [selectedKey]);
+
+  const refreshLists = useCallback(async () => {
+    if (listRefreshInFlight.current) return;
+    listRefreshInFlight.current = true;
+    try {
+      const [infoData, collectionsData] = await Promise.all([
+        fetchHistoryInfo(),
+        fetchHistoryCollections(150),
+      ]);
+      setInfo(infoData);
       setCollections(collectionsData.items || []);
       setFolders(collectionsData.folders || []);
       setError("");
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "History API is unavailable.");
+      setError(reason instanceof Error ? reason.message : "History collection index is unavailable.");
     } finally {
-      refreshInFlight.current = false;
+      listRefreshInFlight.current = false;
     }
-  }, [selectedKey]);
+  }, []);
+
+  const refresh = useCallback(async () => {
+    await Promise.all([refreshLive(), refreshLists()]);
+  }, [refreshLive, refreshLists]);
 
   useEffect(() => {
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), 2500);
+    void refreshLive();
+    const timer = window.setInterval(() => void refreshLive(), 2500);
     return () => window.clearInterval(timer);
-  }, [refresh]);
+  }, [refreshLive]);
 
+  useEffect(() => {
+    void refreshLists();
+    const timer = window.setInterval(() => void refreshLists(), 15000);
+    return () => window.clearInterval(timer);
+  }, [refreshLists]);
   const currentManifest = current?.manifest;
   const isRunning = Boolean(current?.active);
   const shownRun = selectedKey ? detail : current;
