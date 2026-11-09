@@ -524,6 +524,7 @@ def _publish_historical_version(
     preparer: HistoricalDataPreparer,
     settings: dict[str, Any],
     query_hash: str,
+    query_file_path: Path,
 ) -> dict[str, Any]:
     """Publish an immutable, checksummed prepared-history snapshot per panel/run."""
     history_root = context.historical_dir
@@ -540,6 +541,10 @@ def _publish_historical_version(
             raise FileNotFoundError(f"Prepared historical Parquet is missing: {parquet_source}")
         parquet_target = temporary_dir / "historical.parquet"
         parquet_hash = _atomic_copy_file(parquet_source, parquet_target)
+        query_snapshot = temporary_dir / "query_definition.json"
+        query_snapshot_hash = _atomic_copy_file(query_file_path, query_snapshot)
+        if query_snapshot_hash != query_hash:
+            raise RuntimeError("Query definition changed while the historical version snapshot was being published.")
         csv_hash = None
         if csv_source.is_file() and csv_source.stat().st_size > 0:
             csv_target = temporary_dir / "historical.csv"
@@ -559,6 +564,8 @@ def _publish_historical_version(
             "query_definition": {
                 "file": spec["query_file"],
                 "sha256": query_hash,
+                "snapshot": "query_definition.json",
+                "snapshot_sha256": query_snapshot_hash,
                 "request_sql_sha256": list(raw_metadata.get("request_sql_sha256") or []),
                 "panel_definition_sha256": str(raw_metadata.get("panel_sha256") or ""),
             },
@@ -646,6 +653,8 @@ def _publish_historical_version(
             "raw_metadata": _relative(raw_metadata_path),
             "raw_metadata_sha256": metadata_hash,
             "query_hash": query_hash,
+            "query_definition_snapshot": _relative(final_dir / "query_definition.json"),
+            "query_definition_snapshot_sha256": query_snapshot_hash,
             "query_identity": spec.get("query_identity") or spec["query_file"],
         }
     finally:
@@ -1003,6 +1012,7 @@ def _run_automatic_baseline_creator_locked(
                     preparer=preparer,
                     settings=settings,
                     query_hash=query_hash,
+                    query_file_path=query_path,
                 )
                 panel_result["history_version"] = history_version
                 print(
@@ -1029,6 +1039,8 @@ def _run_automatic_baseline_creator_locked(
                     "query_definition": {
                         "file": query_file,
                         "sha256": query_hash,
+                        "snapshot": history_version["query_definition_snapshot"],
+                        "snapshot_sha256": history_version["query_definition_snapshot_sha256"],
                         "request_sql_sha256": list(collection_metadata.get("request_sql_sha256") or []),
                         "panel_definition_sha256": str(collection_metadata.get("panel_sha256") or ""),
                     },
