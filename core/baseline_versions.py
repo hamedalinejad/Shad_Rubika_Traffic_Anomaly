@@ -156,6 +156,65 @@ def validate_version(
             f"sha256 mismatch: manifest={expected_sha[:16]}… actual={actual_sha[:16]}…"
         )
 
+    # New Baselines carry end-to-end lineage. Validate every retained source
+    # artifact before activation; legacy versions without provenance remain readable.
+    provenance = manifest.get("source_provenance")
+    if provenance is not None:
+        if not isinstance(provenance, dict):
+            errors.append("source_provenance must be an object")
+        else:
+            project_root = Path(__file__).resolve().parents[1]
+            def verify_source_file(label: str, path_value: Any, digest_value: Any) -> None:
+                rel = str(path_value or "").strip()
+                digest = str(digest_value or "").strip().lower()
+                if not rel or not digest:
+                    errors.append(f"source_provenance.{label} path/hash is missing")
+                    return
+                candidate = Path(rel)
+                candidate = candidate.resolve() if candidate.is_absolute() else (project_root / candidate).resolve()
+                try:
+                    candidate.relative_to(project_root)
+                except ValueError:
+                    errors.append(f"source_provenance.{label} path escapes project root")
+                    return
+                if not candidate.is_file():
+                    errors.append(f"source_provenance.{label} file is missing: {rel}")
+                    return
+                actual = sha256_file(candidate)
+                if actual != digest:
+                    errors.append(f"source_provenance.{label} sha256 mismatch")
+
+            verify_source_file(
+                "historical_parquet", provenance.get("historical_parquet"),
+                provenance.get("historical_parquet_sha256"),
+            )
+            verify_source_file(
+                "history_manifest", provenance.get("history_manifest"),
+                provenance.get("history_manifest_sha256"),
+            )
+            verify_source_file(
+                "raw_csv", provenance.get("raw_csv"), provenance.get("raw_csv_sha256"),
+            )
+            verify_source_file(
+                "raw_metadata", provenance.get("raw_metadata"), provenance.get("raw_metadata_sha256"),
+            )
+            query = provenance.get("query_definition") if isinstance(provenance.get("query_definition"), dict) else {}
+            query_file = str(query.get("file") or "").strip()
+            query_digest = str(query.get("sha256") or "").strip().lower()
+            if not query_file or not query_digest:
+                errors.append("source_provenance.query_definition file/hash is missing")
+            else:
+                verify_source_file("query_definition", f"config/queries/{Path(query_file).name}", query_digest)
+            if str(manifest.get("query_hash") or "") != query_digest:
+                errors.append("manifest.query_hash does not match source_provenance.query_definition.sha256")
+            if not str(manifest.get("query_identity") or "").strip():
+                errors.append("manifest.query_identity is missing for a provenance-backed Baseline")
+            sql_hashes = query.get("request_sql_sha256") or []
+            if not isinstance(sql_hashes, list) or any(
+                not re.fullmatch(r"[0-9a-f]{64}", str(item).lower()) for item in sql_hashes
+            ):
+                errors.append("source_provenance.request_sql_sha256 contains an invalid digest")
+
     # Row count / schema soft checks via parquet footer when possible
     row_count = None
     try:
