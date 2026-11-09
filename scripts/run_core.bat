@@ -1,5 +1,6 @@
 @echo off
 setlocal
+set "PYTHONIOENCODING=utf-8:backslashreplace"
 cd /d "%~dp0.."
 echo Working directory: %CD%
 set "PY="
@@ -12,6 +13,8 @@ echo Starting Core loop...
 set "RC=%ERRORLEVEL%"
 echo.
 if not "%RC%"=="0" echo ERROR: Core loop exited with code %RC%.
+echo Crash report: data\logs\core-crash.log
+echo Native fault log: data\logs\core-faulthandler.log
 echo Core process ended. This window will stay open so the exit reason remains visible.
 pause
 exit /b %RC%
