@@ -13,6 +13,9 @@ from pathlib import Path
 from typing import Any
 
 
+RAW_EXTRACT_SCHEMA_VERSION = 2
+
+
 class StorageError(OSError):
     pass
 
@@ -147,5 +150,5 @@ def make_output_paths(
 ) -> tuple[Path, Path]:
     start_token = start.strftime("%Y%m%dT%H%M%S")
     end_token = end.strftime("%Y%m%dT%H%M%S")
-    stem = f"{safe_name(Path(panel_file).stem)}__{start_token}__{end_token}"
+    stem = f"{safe_name(Path(panel_file).stem)}__rawv{RAW_EXTRACT_SCHEMA_VERSION}__{start_token}__{end_token}"
     return output_dir / f"{stem}.csv", output_dir / f"{stem}.metadata.json"
