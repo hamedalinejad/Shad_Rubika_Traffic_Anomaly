@@ -593,10 +593,12 @@ def main() -> int:
     ]
     stores = core.get("stores") or {}
     bus_cfg = collector.get("bus") or {}
-    events_cfg = collector.get("events") or collector.get("events_store") or {}
+    events_value = collector.get("events") or collector.get("events_store") or "data/events/collector_events.sqlite"
+    if isinstance(events_value, dict):
+        events_value = events_value.get("sqlite_path") or events_value.get("path") or "data/events/collector_events.sqlite"
     database_specs = [
         (project_path(bus_cfg.get("sqlite_path"), "data/bus/points.sqlite"), "point_bus", registry_tables),
-        (project_path(events_cfg.get("sqlite_path"), "data/events/collector_events.sqlite"), "events", None),
+        (project_path(events_value, "data/events/collector_events.sqlite"), "events", None),
         (project_path(stores.get("evaluations_sqlite"), "data/core/detections.sqlite"), "evaluations", None),
         (project_path(stores.get("alerts_sqlite"), "data/core/alerts.sqlite"), "core_state", None),
     ]
