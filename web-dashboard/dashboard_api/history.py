@@ -323,13 +323,17 @@ def _current_run(output_root: Path) -> dict[str, Any] | None:
                     if result is not None:
                         result["active"] = True
                     return result
-                if result is not None and result["manifest"].get("status") in {"starting", "running", "stopping"}:
+                if result is not None:
                     manifest = result["manifest"]
-                    manifest["status"] = "failed"
-                    manifest["fatal_error"] = "Collector process exited before writing a final state."
                     manifest["process_exit_code"] = return_code
-                    manifest["completed_at_utc"] = _utc_now()
-                    _write_json_atomic(_manifest_path(run_dir), manifest)
+                    if manifest.get("status") in {"starting", "running", "stopping"}:
+                        manifest["status"] = "failed"
+                        manifest["fatal_error"] = "Collector process exited before writing a final state."
+                        manifest["completed_at_utc"] = _utc_now()
+                    try:
+                        _write_json_atomic(_manifest_path(run_dir), manifest)
+                    except OSError as exc:
+                        result["status_persist_error"] = f"{type(exc).__name__}: {exc}"
                     result["manifest"] = manifest
             if result is not None:
                 result["active"] = False
