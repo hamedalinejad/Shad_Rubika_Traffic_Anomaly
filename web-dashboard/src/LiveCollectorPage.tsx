@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, AlertTriangle, CheckCircle2, Clock3, Database, Server } from "lucide-react";
-import { errorMessage, fetchCollectorStatus } from "./api/client";
+import { Activity, AlertTriangle, Check, CheckCircle2, Clock3, Database, RefreshCw, Save, Search, Server } from "lucide-react";
+import { errorMessage, fetchCollectorStatus, fetchCollectorConfig, postCollectorConfig } from "./api/client";
 
 type StatusPayload = {
   overall_state?: string;
@@ -182,5 +182,160 @@ export function LiveCollectorPage() {
         ) : <p style={{ fontSize: 11 }}>No recent collector events were recorded.</p>}
       </section>
     </>
+  );
+}
+
+
+type RegistryItem = {
+  series_id: string; display_name: string; panel_title: string; axis_name: string;
+  dashboard_source: string; endpoint: string; enabled: boolean; bus_table: string;
+};
+
+const REGISTRY_SOURCE_LABELS: Record<string, string> = {
+  "mci-dc": "MCI Data Center / DCN", "mci-wan": "MCI WAN",
+  "rubika": "Rubika", "keyhan-users": "Keyhan Users", "other": "Other sources",
+};
+
+export function CollectorConfigPage() {
+  const [items, setItems] = useState<RegistryItem[]>([]);
+  const [draft, setDraft] = useState<Record<string, boolean>>({});
+  const [revision, setRevision] = useState("");
+  const [filter, setFilter] = useState("");
+  const [source, setSource] = useState("all");
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    try {
+      const result = await fetchCollectorConfig();
+      const next = Array.isArray(result.items) ? result.items as RegistryItem[] : [];
+      setItems(next);
+      setDraft(Object.fromEntries(next.map((item) => [item.series_id, item.enabled])));
+      setRevision(String(result.revision || ""));
+      setError("");
+    } catch (reason) { setError(errorMessage(reason)); }
+    finally { setLoading(false); }
+  }, []);
+
+  useEffect(() => { void refresh(); }, [refresh]);
+
+  const pending = useMemo(() => items
+    .filter((item) => draft[item.series_id] !== item.enabled)
+    .map((item) => ({ series_id: item.series_id, enabled: draft[item.series_id] })),
+  [items, draft]);
+
+  const visible = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    return items.filter((item) =>
+      (source === "all" || item.dashboard_source === source) &&
+      (!q || [item.series_id, item.display_name, item.panel_title, item.axis_name, item.bus_table]
+        .some((value) => String(value || "").toLowerCase().includes(q))),
+    );
+  }, [items, filter, source]);
+
+  const enabledCount = items.filter((item) => draft[item.series_id] === true).length;
+  const groups = useMemo(() => {
+    const map = new Map<string, RegistryItem[]>();
+    for (const item of visible) {
+      const key = item.dashboard_source || "other";
+      if (!map.has(key)) map.set(key, []);
+      map.get(key)!.push(item);
+    }
+    return Array.from(map.entries());
+  }, [visible]);
+
+  function setVisible(enabled: boolean) {
+    setDraft((current) => {
+      const next = { ...current };
+      for (const item of visible) next[item.series_id] = enabled;
+      return next;
+    });
+  }
+
+  async function save() {
+    if (!pending.length || !revision) return;
+    setSaving(true); setError(""); setMessage("");
+    try {
+      const result = await postCollectorConfig(revision, pending);
+      await refresh();
+      setMessage(`Saved ${result.changed_count} setting(s). Restart both collector processes to apply.`);
+    } catch (reason) {
+      setError(errorMessage(reason));
+      if (errorMessage(reason).includes("revision_mismatch")) await refresh();
+    } finally { setSaving(false); }
+  }
+
+  return (
+    <div className="phase-d-panel">
+      <div style={{ display: "flex", justifyContent: "space-between", gap: 14, flexWrap: "wrap", alignItems: "flex-start" }}>
+        <div>
+          <div className="eyebrow">COLLECTOR CONTROL PLANE · REGISTRY</div>
+          <h2 style={{ margin: "5px 0" }}>Collector Configuration</h2>
+          <p style={{ margin: 0, fontSize: 11, color: "var(--muted)" }}>Manage individual source series in config/collector.json.</p>
+        </div>
+        <div style={{ display: "flex", gap: 8 }}>
+          <button type="button" onClick={() => void refresh()} disabled={loading || saving}><RefreshCw size={14} /> Refresh</button>
+          <button type="button" onClick={() => void save()} disabled={!pending.length || saving || loading}><Save size={14} /> {saving ? "Saving…" : `Save ${pending.length} change(s)`}</button>
+        </div>
+      </div>
+      {error && <p role="alert" style={{ color: "#b42335", fontSize: 12 }}>{error}</p>}
+      {message && <p role="status" style={{ color: "var(--green)", fontSize: 12 }}><Check size={14} /> {message}</p>}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(145px,1fr))", gap: 10, marginTop: 16 }}>
+        <div className="core-runtime-card"><span>TOTAL SERIES</span><strong>{items.length}</strong><small>Registry entries</small></div>
+        <div className="core-runtime-card"><span>ENABLED</span><strong>{enabledCount}</strong><small>Selected to collect</small></div>
+        <div className="core-runtime-card"><span>DISABLED</span><strong>{items.length - enabledCount}</strong><small>Excluded from collection</small></div>
+        <div className="core-runtime-card"><span>UNSAVED CHANGES</span><strong>{pending.length}</strong><small>Pending registry updates</small></div>
+      </div>
+      <div style={{ display: "flex", gap: 9, alignItems: "center", flexWrap: "wrap", marginTop: 16 }}>
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flex: 1, minWidth: 220 }}>
+          <Search size={15} color="var(--muted)" />
+          <input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Search series, panel, item…" aria-label="Search collector series" />
+        </div>
+        <select value={source} onChange={(event) => setSource(event.target.value)} aria-label="Filter dashboard source">
+          <option value="all">All dashboard sources</option>
+          {Array.from(new Set(items.map((item) => item.dashboard_source))).sort().map((key) =>
+            <option key={key} value={key}>{REGISTRY_SOURCE_LABELS[key] || key}</option>
+          )}
+        </select>
+        <button type="button" onClick={() => setVisible(true)} disabled={!visible.length}>Enable visible</button>
+        <button type="button" onClick={() => setVisible(false)} disabled={!visible.length}>Disable visible</button>
+        <button type="button" onClick={() => setDraft(Object.fromEntries(items.map((item) => [item.series_id, item.enabled])))} disabled={!pending.length}>Discard</button>
+      </div>
+      <div style={{ marginTop: 16 }}>
+        {groups.map(([key, groupItems]) => (
+          <section key={key} style={{ marginBottom: 18, border: "1px solid var(--line)", borderRadius: 12, overflow: "hidden" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "11px 13px", background: "var(--surface-soft)" }}>
+              <strong>{REGISTRY_SOURCE_LABELS[key] || key}</strong>
+              <span style={{ color: "var(--muted)", fontSize: 10 }}>{groupItems.filter((item) => draft[item.series_id]).length}/{groupItems.length} enabled</span>
+            </div>
+            {groupItems.map((item) => {
+              const enabled = draft[item.series_id] === true;
+              const changed = enabled !== item.enabled;
+              return (
+                <label key={item.series_id} style={{ display: "flex", justifyContent: "space-between", gap: 14, alignItems: "center", padding: "10px 13px", borderTop: "1px solid var(--line)", cursor: "pointer" }}>
+                  <span style={{ minWidth: 0 }}>
+                    <strong style={{ display: "block", fontSize: 11, overflowWrap: "anywhere" }}>{item.display_name || item.series_id}</strong>
+                    <small style={{ display: "block", color: "var(--muted)", marginTop: 3, fontSize: 9 }}>{item.series_id} · {item.bus_table || "no Bus table"}{item.axis_name ? ` · ${item.axis_name}` : ""}</small>
+                  </span>
+                  <span style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+                    {changed && <small style={{ color: "#b7791f" }}>Modified</small>}
+                    <input type="checkbox" checked={enabled} onChange={(event) => setDraft((current) => ({ ...current, [item.series_id]: event.target.checked }))} aria-label={`Enable ${item.series_id}`} />
+                    <small style={{ minWidth: 48, color: enabled ? "var(--green)" : "var(--muted)" }}>{enabled ? "Enabled" : "Disabled"}</small>
+                  </span>
+                </label>
+              );
+            })}
+          </section>
+        ))}
+        {!visible.length && <p style={{ textAlign: "center", color: "var(--muted)", padding: 24 }}>No collector series match this filter.</p>}
+      </div>
+      <div style={{ display: "flex", gap: 8, alignItems: "flex-start", padding: 12, borderRadius: 10, background: "var(--surface-soft)", color: "var(--muted)", fontSize: 10 }}>
+        <AlertTriangle size={16} style={{ flexShrink: 0 }} />
+        <span>Settings are saved safely and existing historical data is not deleted. Restart Live Collector and History Collector after saving; both load their settings at startup.</span>
+      </div>
+    </div>
   );
 }
