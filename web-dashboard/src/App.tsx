@@ -23,15 +23,16 @@ import {
 } from "./PhaseDPages";
 import { HistoryCollectorPage } from "./HistoryCollectorPage";
 import { BaselineStudioPage } from "./BaselineStudioPage";
-import { LiveCollectorPage } from "./LiveCollectorPage";
+import { CollectorConfigPage, LiveCollectorPage } from "./LiveCollectorPage";
 import { DCNDashboardPage, MciWanDashboardPage } from "./DCNDashboardPage";
 import "./App.css";
 
-type NavId = "series" | "live-collector" | "dcn-dashboard" | "mci-wan-dashboard" | "keyhan-dashboard" | "shad-dashboard" | "rubika-dashboard" | "baseline" | "rules" | "evaluations" | "system-status" | "history-collector" | "baseline-studio";
+type NavId = "series" | "live-collector" | "dcn-dashboard" | "mci-wan-dashboard" | "keyhan-dashboard" | "shad-dashboard" | "rubika-dashboard" | "collector-config" | "baseline" | "rules" | "evaluations" | "system-status" | "history-collector" | "baseline-studio";
 
 const NAV: { id: NavId; label: string; description: string; icon: typeof Activity }[] = [
   { id: "series", label: "Traffic series", description: "Live measurements and raw telemetry", icon: Activity },
   { id: "live-collector", label: "Live Collector", description: "Process heartbeat, enabled series and Bus telemetry", icon: Radio },
+  { id: "collector-config", label: "Collector Configuration", description: "Enable or disable individual collection series", icon: Settings2 },
   { id: "dcn-dashboard", label: "DCN Dashboard", description: "All source Grafana DCN panels and live metric graphs", icon: Waves },
   { id: "mci-wan-dashboard", label: "MCI-WAN Dashboard", description: "All source Grafana MCI-WAN panels, DDoS and WAF metrics", icon: Waves },
   { id: "keyhan-dashboard", label: "Keyhan Dashboard", description: "Keyhan user metrics and all source panels", icon: Waves },
@@ -147,6 +148,7 @@ export default function App() {
           <div className="page-view" key={nav}>
             {nav === "series" && <SeriesPage />}
             {nav === "live-collector" && <LiveCollectorPage />}
+            {nav === "collector-config" && <CollectorConfigPage />}
             {nav === "dcn-dashboard" && <DCNDashboardPage />}
             {nav === "mci-wan-dashboard" && <MciWanDashboardPage />}
             {nav === "keyhan-dashboard" && <DCNDashboardPage dashboardType="keyhan-users" />}
