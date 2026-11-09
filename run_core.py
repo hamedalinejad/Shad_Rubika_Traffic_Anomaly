@@ -80,6 +80,14 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except Exception as exc:
-        print(f"[FATAL] Core bootstrap failed: {exc}", file=sys.stderr)
+        try:
+            crash_path = ROOT / "data" / "logs" / "core-crash.log"
+            crash_path.parent.mkdir(parents=True, exist_ok=True)
+            with crash_path.open("a", encoding="utf-8") as handle:
+                traceback.print_exception(type(exc), exc, exc.__traceback__, file=handle)
+                handle.flush()
+        except OSError:
+            pass
+        print(f"[FATAL] Core process failed: {type(exc).__name__}: {exc}", file=sys.stderr)
         traceback.print_exc()
         raise SystemExit(1)
