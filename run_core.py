@@ -21,8 +21,10 @@ Default command when none is given: status
 
 from __future__ import annotations
 
+import faulthandler
 import sys
 import traceback
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -48,6 +50,13 @@ Examples:
 
 
 def _boot() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, 'reconfigure', None)
+        if callable(reconfigure):
+            try:
+                reconfigure(errors='backslashreplace')
+            except (OSError, ValueError):
+                pass
     argv = list(sys.argv[1:])
     if argv and argv[0] in ("-h", "--help", "help"):
         print(HELP.strip())
