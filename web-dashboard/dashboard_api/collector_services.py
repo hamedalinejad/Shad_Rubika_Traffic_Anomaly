@@ -215,8 +215,10 @@ def _collector_status_payload() -> dict:
             continue
         schedule = item.get("schedule") if isinstance(item.get("schedule"), dict) else {}
         global_schedule = config.get("schedule") if isinstance(config.get("schedule"), dict) else {}
-        # Source data is about five minutes behind wall time; one more poll interval
-        # can elapse before the next collection cycle sees that same source point.
+        # Match collector.runner._retry_lag_threshold(): expected source lag +
+        # retry tolerance + cadence grace for sources slower than the global poll.
+        # Then allow one full poll interval to observe the newly published sample.
+        # This is equivalent to adding max(poll_interval, source_interval).
         raw_expected_lag = schedule.get("expected_lag_seconds")
         if raw_expected_lag is None: raw_expected_lag = item.get("expected_lag_seconds")
         if raw_expected_lag is None: raw_expected_lag = global_schedule.get("expected_lag_seconds")
