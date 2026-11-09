@@ -246,7 +246,7 @@ def validate_version(
                 if registry_row is None:
                     errors.append("Baseline series_id is no longer present in Collector Registry")
                 else:
-                    expected_identity = str(registry_row.get("source_query_key") or registry_row.get("query_file") or "").strip()
+                    expected_identity = str(registry_row.get("source_query_key") or Path(str(registry_row.get("query_file") or "")).name).strip()
                     if expected_identity != str(manifest.get("query_identity") or "").strip():
                         errors.append("Baseline query_identity does not match current Collector Registry")
             except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
