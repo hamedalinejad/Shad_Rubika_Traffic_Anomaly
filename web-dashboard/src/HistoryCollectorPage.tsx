@@ -6,7 +6,6 @@ import {
   fetchHistoryStatus,
   postHistoryStart,
   postHistoryStop,
-  setDashboardApiToken,
 } from "./api/client";
 
 type HistoryInfo = {
@@ -84,8 +83,6 @@ function HistoryStatus({ status }: { status: unknown }) {
 
 export function HistoryCollectorPage() {
   const [days, setDays] = useState("90");
-  const [tokenDraft, setTokenDraft] = useState("");
-  const [tokenConfigured, setTokenConfigured] = useState(false);
   const [info, setInfo] = useState<HistoryInfo | null>(null);
   const [current, setCurrent] = useState<RunSnapshot | null>(null);
   const [collections, setCollections] = useState<CollectionSummary[]>([]);
@@ -138,13 +135,6 @@ export function HistoryCollectorPage() {
     () => collections.find((item) => item.date + "/" + item.run_id === selectedKey),
     [collections, selectedKey],
   );
-
-  function applyApiToken() {
-    setDashboardApiToken(tokenDraft);
-    setTokenConfigured(Boolean(tokenDraft.trim()));
-    setError("");
-    void refresh();
-  }
 
   async function beginCollection() {
     const parsed = Number(days);
@@ -226,28 +216,6 @@ export function HistoryCollectorPage() {
         </div>
         {error && <p style={{ color: "#c0392b", marginTop: 12 }}>{error}</p>}
         {notice && <p style={{ color: "#047857", marginTop: 12 }}>{notice}</p>}
-
-          <div className="history-auth">
-            <label>
-              Remote dashboard API token <span>(only required for protected remote access)</span>
-              <input
-                type="password"
-                autoComplete="off"
-                value={tokenDraft}
-                onChange={(event) => setTokenDraft(event.target.value)}
-                placeholder="Paste DASHBOARD_API_TOKEN"
-                aria-label="Dashboard API token"
-              />
-            </label>
-            <button type="button" onClick={applyApiToken}>Apply token</button>
-            <button
-              type="button"
-              onClick={() => { setTokenDraft(""); setDashboardApiToken(""); setTokenConfigured(false); void refresh(); }}
-            >
-              Clear
-            </button>
-            {tokenConfigured && <span className="history-auth-ok">Token set for this browser tab</span>}
-          </div>
 
         <div className="history-layout" style={{ marginTop: 16 }}>
           <div className="history-card">
