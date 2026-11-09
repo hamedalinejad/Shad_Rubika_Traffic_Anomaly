@@ -122,15 +122,16 @@ def audit_database(path: Path, kind: str, registry_tables: list[dict[str, str]] 
             for expected in registry_tables or []:
                 table = expected["bus_table"]
                 sid = expected["series_id"]
-                item: dict[str, Any] = {"table": table, "series_id_expected": sid}
+                item: dict[str, Any] = {"table": table, "series_id_expected": sid, "enabled": bool(expected.get("enabled", True))}
                 if not SAFE_TABLE.fullmatch(table):
                     item["status"] = "invalid_registry_table_name"
                     report["issues"].append(f"invalid_registry_table_name:{table}")
                     report["tables"].append(item)
                     continue
                 if table not in tables:
-                    item["status"] = "missing"
-                    report["issues"].append(f"registry_table_missing:{table}")
+                    item["status"] = "missing_disabled" if not item["enabled"] else "missing"
+                    if item["enabled"]:
+                        report["issues"].append(f"registry_table_missing:{table}")
                     report["tables"].append(item)
                     continue
                 cols = table_columns(conn, table)
@@ -216,7 +217,7 @@ def audit_database(path: Path, kind: str, registry_tables: list[dict[str, str]] 
                 if item.get("null_source_timestamp_rows", 0) or item.get("null_value_raw_rows", 0):
                     report["issues"].append(f"bus_raw_fields_null:{table}")
                 report["tables"].append(item)
-            unregistered = sorted(tables - {item["bus_table"] for item in (registry_tables or [])})
+            unregistered = sorted(tables - {item["bus_table"] for item in (registry_tables or [])} - {"_collector_schema_migrations"})
             report["unregistered_tables"] = unregistered
             if unregistered:
                 report["issues"].append("unregistered_bus_tables_present")
@@ -440,7 +441,7 @@ def main() -> int:
     report["registry"] = registry
     report["issues"].extend(registry["issues"])
     registry_tables = [
-        {"series_id": item["series_id"], "bus_table": item["bus_table"]}
+        {"series_id": item["series_id"], "bus_table": item["bus_table"], "enabled": item["enabled"]}
         for item in registry["items"]
     ]
     stores = core.get("stores") or {}
