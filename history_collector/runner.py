@@ -664,9 +664,19 @@ def main(argv: list[str] | None = None) -> int:
                 pass
     args = build_parser().parse_args(argv)
     manifest: dict[str, Any] | None = None
-    manifest_path: Path | None = None
-    progress_path: Path | None = None
-    stop_file: Path | None = None
+    manifest_path: Path | None = Path(args.manifest_path).expanduser().resolve() if args.manifest_path else None
+    progress_path: Path | None = Path(args.progress_file).expanduser().resolve() if args.progress_file else None
+    stop_file: Path | None = Path(args.stop_file).expanduser().resolve() if args.stop_file else None
+    # The dashboard creates an initial manifest before spawning this worker.
+    # Load it before config/query validation so startup failures can be reported
+    # in the same run record instead of leaving a phantom 'starting' status.
+    if manifest_path is not None and manifest_path.is_file():
+        try:
+            initial_manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+            if isinstance(initial_manifest, dict):
+                manifest = initial_manifest
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+            manifest = None
 
     try:
         cfg = load_config(args.config)
