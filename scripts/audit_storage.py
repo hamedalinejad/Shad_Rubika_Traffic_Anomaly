@@ -476,6 +476,19 @@ def audit_artifacts(registry: dict[str, Any]) -> dict[str, Any]:
                         "path": relative(query_snapshot_path), "exists": query_snapshot_path.is_file(),
                         "sha256_matches": bool(query_snapshot_path.is_file() and query_snapshot_hash and sha256_file(query_snapshot_path) == query_snapshot_hash),
                     }
+                    history_manifest_file = project_path(provenance.get("history_manifest"))
+                    try:
+                        history_payload = read_json(history_manifest_file)
+                        collection_payload = history_payload.get("collection") if isinstance(history_payload.get("collection"), dict) else {}
+                        collection_manifest_file = project_path(collection_payload.get("manifest_path"))
+                        collection_manifest_hash = str(collection_payload.get("manifest_sha256") or "")
+                        source_checks["collection_manifest"] = {
+                            "path": relative(collection_manifest_file),
+                            "exists": collection_manifest_file.is_file(),
+                            "sha256_matches": bool(collection_manifest_file.is_file() and collection_manifest_hash and sha256_file(collection_manifest_file) == collection_manifest_hash),
+                        }
+                    except Exception as exc:
+                        source_checks["collection_manifest"] = {"exists": False, "sha256_matches": False, "error": f"{type(exc).__name__}:{exc}"}
                     panel["baseline"]["source_checks"] = source_checks
                     if not all(value["exists"] and value["sha256_matches"] for value in source_checks.values()):
                         panel["baseline"]["issue"] = "baseline_source_lineage_missing_or_checksum_mismatch"
