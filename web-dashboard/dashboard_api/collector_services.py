@@ -237,9 +237,9 @@ def _collector_status_payload() -> dict:
         expected_source_lag = max(0, _int_or_default(raw_expected_lag, interval_seconds * 2))
         retry_tolerance = max(0, _int_or_default(raw_retry_tolerance, 0))
         expected_lag = max(interval_seconds, expected_source_lag + retry_tolerance)
-        warn_age = expected_lag + interval_seconds
-        stale_slack = max(interval_seconds, _int_or_default(raw_stale_slack, interval_seconds))
-        stale_error_slack = max(interval_seconds, _int_or_default(raw_stale_error_slack, interval_seconds * 2))
+        warn_age = expected_lag + cadence_window
+        stale_slack = max(cadence_window, _int_or_default(raw_stale_slack, cadence_window))
+        stale_error_slack = max(cadence_window, _int_or_default(raw_stale_error_slack, cadence_window * 2))
         stale_age = max(warn_age + stale_slack, expected_lag + stale_error_slack)
         entry = {
             "series_id": series_id,
@@ -257,6 +257,7 @@ def _collector_status_payload() -> dict:
             "expected_source_lag_seconds": expected_source_lag,
             "expected_lag_seconds": expected_lag,
             "poll_interval_seconds": interval_seconds,
+            "source_interval_seconds": source_interval,
             "retry_lag_tolerance_seconds": retry_tolerance,
             "fresh_age_seconds": warn_age,
             "warn_age_seconds": warn_age,
