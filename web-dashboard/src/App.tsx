@@ -27,13 +27,16 @@ import { LiveCollectorPage } from "./LiveCollectorPage";
 import { DCNDashboardPage, MciWanDashboardPage } from "./DCNDashboardPage";
 import "./App.css";
 
-type NavId = "series" | "live-collector" | "dcn-dashboard" | "mci-wan-dashboard" | "baseline" | "rules" | "evaluations" | "system-status" | "history-collector" | "baseline-studio";
+type NavId = "series" | "live-collector" | "dcn-dashboard" | "mci-wan-dashboard" | "keyhan-dashboard" | "shad-dashboard" | "rubika-dashboard" | "baseline" | "rules" | "evaluations" | "system-status" | "history-collector" | "baseline-studio";
 
 const NAV: { id: NavId; label: string; description: string; icon: typeof Activity }[] = [
   { id: "series", label: "Traffic series", description: "Live measurements and raw telemetry", icon: Activity },
   { id: "live-collector", label: "Live Collector", description: "Process heartbeat, enabled series and Bus telemetry", icon: Radio },
   { id: "dcn-dashboard", label: "DCN Dashboard", description: "All source Grafana DCN panels and live metric graphs", icon: Waves },
   { id: "mci-wan-dashboard", label: "MCI-WAN Dashboard", description: "All source Grafana MCI-WAN panels, DDoS and WAF metrics", icon: Waves },
+  { id: "keyhan-dashboard", label: "Keyhan Dashboard", description: "Keyhan user metrics and all source panels", icon: Waves },
+  { id: "shad-dashboard", label: "Shad Dashboard", description: "Shad traffic and session source panels", icon: Waves },
+  { id: "rubika-dashboard", label: "Rubika Dashboard", description: "Complete Rubika source dashboard and metrics", icon: Waves },
   { id: "baseline", label: "Baselines", description: "Reference versions and coverage", icon: Database },
   { id: "rules", label: "Rule studio", description: "Canonical detection configuration", icon: Settings2 },
   { id: "evaluations", label: "Evaluations", description: "Decision history and evidence", icon: Search },
@@ -146,6 +149,9 @@ export default function App() {
             {nav === "live-collector" && <LiveCollectorPage />}
             {nav === "dcn-dashboard" && <DCNDashboardPage />}
             {nav === "mci-wan-dashboard" && <MciWanDashboardPage />}
+            {nav === "keyhan-dashboard" && <DCNDashboardPage dashboardType="keyhan-users" />}
+            {nav === "shad-dashboard" && <DCNDashboardPage dashboardType="shad" />}
+            {nav === "rubika-dashboard" && <DCNDashboardPage dashboardType="rubika" />}
             {nav === "baseline" && <BaselinePage />}
             {nav === "rules" && <RulesConfigPage />}
             {nav === "evaluations" && <EvaluationsPage />}
