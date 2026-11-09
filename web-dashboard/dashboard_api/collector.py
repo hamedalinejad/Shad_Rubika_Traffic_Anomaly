@@ -99,3 +99,26 @@ def handle_collector_get(handler, path: str, parsed, services: dict) -> bool:
             handler.send_json(503, {"error": "Collector telemetry unavailable: " + str(exc)})
         return True
     return False
+
+
+def handle_collector_post(handler, path: str, parsed, services: dict) -> bool:
+    if path != "/api/collector/config":
+        return False
+    import json
+    from dashboard_api.phase_d_api import api_collector_config_post
+    try:
+        length = int(handler.headers.get("Content-Length") or 0)
+        if length <= 0 or length > 2_000_000:
+            handler.send_json(400, {"ok": False, "error": "invalid_request_body_size"})
+            return True
+        raw = handler.rfile.read(length)
+        payload = json.loads(raw.decode("utf-8"))
+        if not isinstance(payload, dict):
+            handler.send_json(400, {"ok": False, "error": "request_body_must_be_object"})
+            return True
+        result = api_collector_config_post(payload)
+        status = int(result.get("status") or (200 if result.get("ok") else 400))
+        handler.send_json(status, result)
+    except Exception as exc:
+        handler.send_json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+    return True
