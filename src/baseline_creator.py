@@ -467,6 +467,12 @@ def _resolve_collected_panel_artifact(
             and row_count == record.get("rows"),
         "request provenance": isinstance(metadata.get("request_sql_sha256"), list)
             and bool(metadata.get("request_sql_sha256")),
+        # One Registry series must map to one Grafana query ref and one output
+        # series. Flattening multiple refs/labels would mix unrelated metrics.
+        "single query ref": isinstance(panel_context, dict)
+            and int(panel_context.get("query_count") or 1) == 1,
+        "single output series": isinstance(metadata.get("series_names"), list)
+            and len({str(value).strip() for value in metadata.get("series_names") if str(value).strip()}) == 1,
         "time range": isinstance(metadata_range, dict)
             and bool(metadata_range.get("start_local"))
             and bool(metadata_range.get("end_local"))
@@ -576,6 +582,8 @@ def _publish_historical_version(
                 "raw_metadata": _relative(raw_metadata_path),
                 "raw_metadata_sha256": metadata_hash,
                 "raw_rows": int(raw_metadata.get("row_count") or 0),
+                "output_series_names": list(raw_metadata.get("series_names") or []),
+                "grafana_query_ref_ids": list(query_context.get("query_ref_ids") or []),
             },
             "prepared_artifacts": {
                 "parquet": "historical.parquet",
