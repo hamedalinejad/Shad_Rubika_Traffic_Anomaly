@@ -75,6 +75,14 @@ def _boot() -> int:
 
 
 if __name__ == "__main__":
+    _fault_handle = None
+    try:
+        fault_path = ROOT / "data" / "logs" / "core-faulthandler.log"
+        fault_path.parent.mkdir(parents=True, exist_ok=True)
+        _fault_handle = fault_path.open("a", encoding="utf-8", buffering=1)
+        faulthandler.enable(file=_fault_handle, all_threads=True)
+    except (OSError, RuntimeError, ValueError):
+        _fault_handle = None
     try:
         raise SystemExit(_boot())
     except SystemExit:
