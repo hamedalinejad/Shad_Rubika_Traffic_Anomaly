@@ -264,7 +264,7 @@ def _started_age_seconds(manifest: dict[str, Any]) -> float | None:
 def _live_run_from_disk(output_root: Path) -> dict[str, Any] | None:
     active_statuses = {"starting", "running", "stopping"}
     for run_dir in _iter_runs(output_root):
-        result = _read_run(run_dir, include_log=True)
+        result = _read_run(run_dir)
         if not result:
             continue
         manifest = result["manifest"]
@@ -276,6 +276,8 @@ def _live_run_from_disk(output_root: Path) -> dict[str, Any] | None:
         if pid is None and age is not None and age <= 120:
             # The API writes the initial manifest just before spawning and then
             # publishes the PID. Allow that short startup hand-off window.
+            result = _read_run(run_dir, include_log=True) or result
+            result = _read_run(run_dir, include_log=True) or result
             result["active"] = True
             result["run_dir"] = run_dir
             return result
