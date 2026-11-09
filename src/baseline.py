@@ -523,9 +523,12 @@ class BaselineBuilder:
             panel_folder = str(self.series_id).lower()
             baseline_root = DATA_BASELINE
 
+        source_provenance = self.meta.get("source_provenance") if isinstance(self.meta.get("source_provenance"), dict) else {}
         identity = build_manifest_identity(
             baseline_id=str(version),
             series_id=str(self.series_id),
+            query_identity=str(source_provenance.get("query_identity") or ""),
+            query_hash=str(source_provenance.get("query_hash") or (source_provenance.get("query_definition") or {}).get("sha256") or ""),
             window_start=str(self.meta.get("window_start") or ""),
             window_end=str(self.meta.get("window_end") or ""),
             min_samples_ready=int(self.min_samples),
@@ -541,6 +544,20 @@ class BaselineBuilder:
         manifest = {**identity, **quality, **{k: self.meta.get(k) for k in (
             "window_days", "window_start", "window_end", "group_key", "columns"
         )}}
+        if source_provenance:
+            manifest["source_provenance"] = source_provenance
+        manifest["quality_summary"] = {
+            "rows_loaded": int(self.meta.get("rows_loaded") or 0),
+            "rows_after_clean": int(self.meta.get("rows_after_clean") or 0),
+            "rows_in_window": int(self.meta.get("rows_in_window") or 0),
+            "rows_excluded_invalid_numeric_or_timestamp": int(self.meta.get("rows_excluded_invalid_numeric_or_timestamp") or 0),
+            "rows_excluded_interpolated": int(self.meta.get("rows_excluded_interpolated") or 0),
+            "rows_excluded_conflict": int(self.meta.get("rows_excluded_conflict") or 0),
+            "rows_collapsed_same_baseline_slot": int(self.meta.get("rows_collapsed_same_baseline_slot") or 0),
+            "ready_slots": int(self.meta.get("ready_slots") or 0),
+            "insufficient_slots": int(self.meta.get("insufficient_slots") or 0),
+            "ready_ratio": float(self.meta.get("ready_ratio") or 0.0),
+        }
         self.meta["manifest"] = manifest
 
         result = publish_version_from_dataframe(
