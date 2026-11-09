@@ -891,6 +891,7 @@ def main(argv: list[str] | None = None) -> int:
                         record["status"] = "not_started"
             manifest["status"] = "cancelled" if _stop_requested(stop_file) else "no_panels_approved"
             manifest["completed_at_utc"] = _utc_iso()
+            manifest["process_exit_code"] = 130 if _stop_requested(stop_file) else 0
             _persist_run_state(manifest, manifest_path, progress_path)
             print("No panels were approved; nothing was downloaded.")
             return 130 if manifest["status"] == "cancelled" else 0
@@ -900,6 +901,7 @@ def main(argv: list[str] | None = None) -> int:
                 panel_by_name[panel.name]["status"] = "dry_run"
             manifest["status"] = "dry_run"
             manifest["completed_at_utc"] = _utc_iso()
+            manifest["process_exit_code"] = 0
             _persist_run_state(manifest, manifest_path, progress_path)
             print("\nDry-run only; no Grafana requests were sent.")
             for panel in accepted:
@@ -986,6 +988,7 @@ def main(argv: list[str] | None = None) -> int:
             else ("completed_with_errors" if failed else "completed")
         )
         manifest["completed_at_utc"] = _utc_iso()
+        manifest["process_exit_code"] = 130 if manifest["status"] == "cancelled" else (1 if failed else 0)
         _persist_run_state(manifest, manifest_path, progress_path)
 
         print("\n" + "=" * 78)
@@ -1016,6 +1019,7 @@ def main(argv: list[str] | None = None) -> int:
         if manifest is not None and manifest_path is not None and progress_path is not None:
             manifest["status"] = "cancelled"
             manifest["completed_at_utc"] = _utc_iso()
+            manifest["process_exit_code"] = 130
             _persist_run_state(manifest, manifest_path, progress_path)
         return 130
     except (ConfigurationError, GrafanaRequestError) as exc:
@@ -1024,6 +1028,7 @@ def main(argv: list[str] | None = None) -> int:
             manifest["status"] = "failed"
             manifest["fatal_error"] = str(exc)
             manifest["completed_at_utc"] = _utc_iso()
+            manifest["process_exit_code"] = 2
             _persist_run_state(manifest, manifest_path, progress_path)
         return 2
     except Exception as exc:
@@ -1033,5 +1038,6 @@ def main(argv: list[str] | None = None) -> int:
             manifest["status"] = "failed"
             manifest["fatal_error"] = f"{type(exc).__name__}: {exc}"
             manifest["completed_at_utc"] = _utc_iso()
+            manifest["process_exit_code"] = 2
             _persist_run_state(manifest, manifest_path, progress_path)
         return 2
