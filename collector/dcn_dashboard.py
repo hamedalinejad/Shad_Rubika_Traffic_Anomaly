@@ -210,13 +210,13 @@ def build_plan() -> tuple[dict[str, str], dict[str, Any]]:
 
     new_history = json.loads(json.dumps(history))
     old_generated_files = {
-        Path(str(item.get("query_file") or "")).name
+        Path(str(item.get("query_file") or "")).name.casefold()
         for item in old_generated
         if item.get("query_file")
     }
     old_files = [
         name for name in new_history["source"]["panel_files"]
-        if Path(name).name not in old_generated_files
+        if Path(name).name.casefold() not in old_generated_files
     ]
     old_count = len(old_files)
     new_history["version"] = 3
