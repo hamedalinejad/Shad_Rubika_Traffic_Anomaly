@@ -185,8 +185,9 @@ class HistoricalDataPreparer:
                         .str.strip()
                     )
                     distinct_series = sorted({
-                        value for value in series_names.tolist()
-                        if value and value.casefold() not in {"nan", "none"}
+                        str(value).strip()
+                        for value in series_names.dropna().tolist()
+                        if str(value).strip().casefold() not in {"", "nan", "none"}
                     })
                     if len(distinct_series) > 1:
                         preview = ", ".join(distinct_series[:8])
