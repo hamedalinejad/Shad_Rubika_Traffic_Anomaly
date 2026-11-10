@@ -53,20 +53,33 @@ def handle_core_get(handler, path: str, parsed, services: dict) -> bool:
             raw = query.get(name, [None])[0]
             if raw in (None, ""):
                 return None
-            return int(raw)
+            try:
+                value = int(raw)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError(f"{name} must be an integer.") from exc
+            if value <= 0:
+                raise ValueError(f"{name} must be positive.")
+            return value
 
         try:
             limit = int(query.get("limit", ["50"])[0])
-        except Exception:
-            limit = 50
+            from_ms = _i("from_ms")
+            to_ms = _i("to_ms")
+            cursor = _i("cursor")
+            if from_ms is not None and to_ms is not None and from_ms > to_ms:
+                raise ValueError("from_ms must be less than or equal to to_ms.")
+        except (TypeError, ValueError, OverflowError) as exc:
+            handler.send_json(400, {"error": f"Invalid evaluation query: {exc}"})
+            return True
+
         try:
             handler.send_json(200, api_evaluations(
                 series_id=query.get("series_id", [None])[0],
-                from_ms=_i("from_ms"),
-                to_ms=_i("to_ms"),
+                from_ms=from_ms,
+                to_ms=to_ms,
                 rule_id=query.get("rule_id", [None])[0],
                 result=query.get("result", [None])[0],
-                cursor=_i("cursor"),
+                cursor=cursor,
                 limit=limit,
             ))
         except Exception as exc:
