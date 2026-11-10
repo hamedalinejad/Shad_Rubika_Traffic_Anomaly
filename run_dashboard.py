@@ -89,6 +89,9 @@ def main() -> None:
         requested_port = env_port
     host = str(args.host)
     port = int(requested_port)
+    if not 1 <= port <= 65535:
+        print(f"ERROR: Invalid TCP port {port}; expected a value between 1 and 65535.")
+        raise SystemExit(2)
 
     print(f"Requested bind: host={host}  port={port}")
     if os.environ.get("DASHBOARD_PORT"):
