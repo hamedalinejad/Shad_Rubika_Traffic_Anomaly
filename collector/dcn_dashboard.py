@@ -236,6 +236,18 @@ def build_plan() -> tuple[dict[str, str], dict[str, Any]]:
     )
     outputs["history_collector/config.json"] = render_json(new_history)
 
+    active_query_paths = {
+        str(item.get("query_file") or "").replace("\\", "/")
+        for item in existing + generated
+        if item.get("query_file")
+    }
+    stale_query_files = sorted({
+        str(item.get("query_file") or "").replace("\\", "/")
+        for item in old_generated
+        if item.get("query_file")
+        and str(item.get("query_file") or "").replace("\\", "/") not in active_query_paths
+    })
+
     return outputs, {
         "dashboard_title": parsed["dashboard_title"], "dashboard_name": parsed["dashboard_name"],
         "dashboard_resource_uid": parsed["dashboard_resource_uid"],
@@ -247,6 +259,7 @@ def build_plan() -> tuple[dict[str, str], dict[str, Any]]:
         "total_registry_entries": len(new_registry["series"]),
         "history_query_files": len(new_history["source"]["panel_files"]),
         "previous_generated_entries": len(old_generated),
+        "stale_query_files": stale_query_files,
     }
 
 
@@ -259,6 +272,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         outputs, summary = build_plan()
         drift = []
+        for relative in summary.get("stale_query_files", []):
+            stale_path = (ROOT / relative).resolve()
+            if ROOT.resolve() not in stale_path.parents:
+                raise SyncError(f"Refusing to inspect a path outside repository root: {relative!r}")
+            if stale_path.exists():
+                drift.append(f"{relative}:stale_generated_query")
         # Each query file must be reproducibly generated from the Grafana export.
         for relative, content in sorted(outputs.items()):
             if not relative.startswith("config/queries/"):
@@ -333,7 +352,15 @@ def main(argv: list[str] | None = None) -> int:
                 temporary = path.with_name(path.name + ".tmp")
                 temporary.write_text(content, encoding="utf-8")
                 temporary.replace(path)
-            print(f"Wrote {len(outputs)} files.")
+            deleted = 0
+            for relative in summary.get("stale_query_files", []):
+                path = (ROOT / relative).resolve()
+                if ROOT.resolve() not in path.parents:
+                    raise SyncError(f"Refusing to delete a path outside repository root: {relative!r}")
+                if path.is_file():
+                    path.unlink()
+                    deleted += 1
+            print(f"Wrote {len(outputs)} files; removed {deleted} stale generated query file(s).")
             return 0
         if drift:
             print("Generated DCN assets are out of sync:", file=sys.stderr)
