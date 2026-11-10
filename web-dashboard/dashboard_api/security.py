@@ -59,7 +59,12 @@ def authorize_api_request(handler, path: str, *, write: bool, host: str, api_tok
         return True
     auth_required = bool(api_token) or not is_loopback_host(host)
     protected_prefixes = ("/api/core/", "/api/history/", "/api/baselines/builder/")
-    if path.startswith(protected_prefixes) and auth_required:
+    # Collector configuration is mutable through POST. Origin validation is
+    # CSRF protection, not authentication: non-browser clients can forge it.
+    token_required = path.startswith(protected_prefixes) or (
+        write and path == "/api/collector/config"
+    )
+    if token_required and auth_required:
         header = str(handler.headers.get("Authorization") or "")
         supplied = header[7:].strip() if header.lower().startswith("bearer ") else ""
         if not api_token or not hmac.compare_digest(supplied, api_token):
