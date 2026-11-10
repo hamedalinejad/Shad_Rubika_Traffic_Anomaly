@@ -231,7 +231,7 @@ class BaselineBuilder:
             raise ValueError(
                 f"Collector Registry source interval for {series_id} is invalid: {raw!r}"
             ) from exc
-        if not math.isfinite(numeric) or numeric != interval or interval <= 0:
+        if numeric != interval or interval <= 0:
             raise ValueError(
                 f"Collector Registry source interval for {series_id} must be a positive integer; "
                 f"got {raw!r}."
