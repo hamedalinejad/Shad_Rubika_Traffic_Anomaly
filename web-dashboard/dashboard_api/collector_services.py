@@ -425,14 +425,19 @@ def _collector_status_payload() -> dict:
                 if rows:
                     event_store["latest_event_utc"] = str(rows[0]["created_at_utc"] or "")
                 cutoff = (datetime.now(timezone.utc) - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
-                event_store["error_count_15m"] = int(connection.execute(
-                    f"SELECT COUNT(*) FROM \"{events_table}\" WHERE lower(level) IN ('error','critical') AND created_at_utc >= ?",
+                severity_counts = connection.execute(
+                    f"""
+                    SELECT
+                        SUM(CASE WHEN lower(level) IN ('error', 'critical') THEN 1 ELSE 0 END) AS errors,
+                        SUM(CASE WHEN lower(level) IN ('warn', 'warning') THEN 1 ELSE 0 END) AS warnings
+                    FROM \"{events_table}\"
+                    WHERE created_at_utc >= ?
+                      AND lower(level) IN ('error', 'critical', 'warn', 'warning')
+                    """,
                     (cutoff,),
-                ).fetchone()[0] or 0)
-                event_store["warning_count_15m"] = int(connection.execute(
-                    f"SELECT COUNT(*) FROM \"{events_table}\" WHERE lower(level) IN ('warn','warning') AND created_at_utc >= ?",
-                    (cutoff,),
-                ).fetchone()[0] or 0)
+                ).fetchone()
+                event_store["error_count_15m"] = int(severity_counts["errors"] or 0)
+                event_store["warning_count_15m"] = int(severity_counts["warnings"] or 0)
         except (sqlite3.Error, OSError) as exc:
             event_store["readable"] = False
             event_store["error"] = str(exc)
