@@ -308,8 +308,17 @@ def extract_points(
             val = _to_value(value_vals[i])
             if ts_ms is None or val is None:
                 continue
-            # Retain first value for duplicate logical timestamps in one batch.
-            points_by_timestamp.setdefault(ts_ms, val)
+            # Collapse identical duplicates, but never hide conflicting values
+            # at the same source instant inside one Grafana response.
+            previous = points_by_timestamp.get(ts_ms)
+            if previous is not None:
+                if previous != val:
+                    raise FieldMappingError(
+                        f"Grafana returned conflicting values for timestamp_ms={ts_ms}: "
+                        f"{previous!r} vs {val!r}"
+                    )
+                continue
+            points_by_timestamp[ts_ms] = val
 
     if not points_by_timestamp:
         unique_names = sorted({n for n in seen_field_names if n})
