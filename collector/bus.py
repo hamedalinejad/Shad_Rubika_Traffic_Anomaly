@@ -196,6 +196,83 @@ class PointBus:
             """
         )
 
+        # Exact counters make dashboard totals independent of historical table
+        # size. Triggers update these values in the same transaction as each
+        # insert/processed-state change, so the counters cannot lag a commit.
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS collector_bus_stats (
+                table_name TEXT NOT NULL,
+                series_id TEXT NOT NULL,
+                total INTEGER NOT NULL DEFAULT 0 CHECK(total >= 0),
+                pending INTEGER NOT NULL DEFAULT 0 CHECK(pending >= 0 AND pending <= total),
+                PRIMARY KEY(table_name, series_id)
+            ) WITHOUT ROWID
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS collector_bus_stats_state (
+                table_name TEXT PRIMARY KEY,
+                initialized_at_utc TEXT NOT NULL
+                    DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+            ) WITHOUT ROWID
+            """
+        )
+        conn.execute(
+            f"""
+            CREATE TRIGGER IF NOT EXISTS trg_{table}_stats_insert
+            AFTER INSERT ON {table}
+            BEGIN
+                INSERT INTO collector_bus_stats(table_name, series_id, total, pending)
+                VALUES ('{table}', NEW.series_id, 1,
+                        CASE WHEN NEW.processed = 0 THEN 1 ELSE 0 END)
+                ON CONFLICT(table_name, series_id) DO UPDATE SET
+                    total = total + 1,
+                    pending = pending + excluded.pending;
+            END
+            """
+        )
+        conn.execute(
+            f"""
+            CREATE TRIGGER IF NOT EXISTS trg_{table}_stats_processed
+            AFTER UPDATE OF processed ON {table}
+            WHEN OLD.processed != NEW.processed
+            BEGIN
+                UPDATE collector_bus_stats
+                SET pending = pending
+                    + CASE WHEN NEW.processed = 0 THEN 1 ELSE 0 END
+                    - CASE WHEN OLD.processed = 0 THEN 1 ELSE 0 END
+                WHERE table_name = '{table}' AND series_id = NEW.series_id;
+            END
+            """
+        )
+        initialized = conn.execute(
+            "SELECT 1 FROM collector_bus_stats_state WHERE table_name = ?",
+            (table,),
+        ).fetchone()
+        if initialized is None:
+            # One-time bootstrap for existing databases. The state marker also
+            # distinguishes a genuinely empty table from an uninitialized one.
+            conn.execute(
+                "DELETE FROM collector_bus_stats WHERE table_name = ?",
+                (table,),
+            )
+            conn.execute(
+                f"""
+                INSERT INTO collector_bus_stats(table_name, series_id, total, pending)
+                SELECT ?, series_id, COUNT(*),
+                       SUM(CASE WHEN processed = 0 THEN 1 ELSE 0 END)
+                FROM {table}
+                GROUP BY series_id
+                """,
+                (table,),
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO collector_bus_stats_state(table_name) VALUES (?)",
+                (table,),
+            )
+
     def _init_db(self) -> None:
         self._ensure_table_once(self.table)
 
