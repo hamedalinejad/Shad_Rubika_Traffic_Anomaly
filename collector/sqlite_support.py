@@ -46,7 +46,7 @@ def backup_sqlite_file(db_path: Path, *, reason: str = "schema_migration") -> Pa
                 dst.close()
         finally:
             src.close()
-    except sqlite3.Error as exc:
+    except (sqlite3.Error, OSError) as exc:
         try:
             backup.unlink(missing_ok=True)
         except OSError:
