@@ -318,6 +318,8 @@ def _body(handler) -> dict[str, Any]:
     if length < 0 or length > MAX_BODY_BYTES:
         raise BaselineStudioError(f"Request body must be at most {MAX_BODY_BYTES} bytes.")
     raw = handler.rfile.read(length) if length else b"{}"
+    if length and len(raw) != length:
+        raise BaselineStudioError("Request body ended before Content-Length bytes were received.")
     try:
         value = json.loads(raw.decode("utf-8") or "{}")
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
