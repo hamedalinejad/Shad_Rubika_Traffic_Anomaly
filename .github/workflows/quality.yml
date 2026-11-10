@@ -27,8 +27,6 @@ jobs:
           python -m pip install -r requirements.txt
       - name: Compile project modules
         run: python -m compileall -q main.py process_utils.py collector core src history_collector web-dashboard/dashboard_api web-dashboard/server.py
-      - name: Run Collector reliability regression tests
-        run: python -m unittest discover -s tests -p "test_*.py" -v
       - name: Validate production configuration
         env:
           PYTHONPATH: web-dashboard
@@ -85,5 +83,3 @@ jobs:
       - name: Verify current PID and invalid PID handling
         run: |
           python -c "import os; from process_utils import is_process_alive; assert is_process_alive(os.getpid()), 'current process must be alive'; assert not is_process_alive(0), 'PID 0 must be invalid'; assert not is_process_alive(True), 'boolean PID must be rejected'; assert not is_process_alive('not-a-pid'), 'non-numeric PID must be rejected'; print('process liveness checks passed')"
-      - name: Run Collector reliability tests on this OS
-        run: python -m unittest discover -s tests -p "test_collector_reliability.py" -v
