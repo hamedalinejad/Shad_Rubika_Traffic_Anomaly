@@ -190,29 +190,53 @@ class BaselineBuilder:
 
     @staticmethod
     def _resolve_source_interval_seconds(series_id: str) -> int:
-        """Resolve the series' actual cadence from the canonical Collector Registry."""
-        try:
-            from src.utils import CONFIG_DIR
-            registry = json.loads((CONFIG_DIR / "collector.json").read_text(encoding="utf-8"))
+        """Resolve the series' actual cadence from the validated Collector Registry."""
+        from collector.config_loader import load_collector_config
+
+        registry = load_collector_config()
+        series_rows = registry.get("series")
+        if not isinstance(series_rows, list):
+            raise RuntimeError("Collector Registry series must be an array.")
+
+        matches = [
+            item for item in series_rows
+            if isinstance(item, dict)
+            and str(item.get("series_id") or "").strip() == series_id
+        ]
+        if len(matches) != 1:
+            raise RuntimeError(
+                f"Expected exactly one Collector Registry entry for {series_id!r}; "
+                f"found {len(matches)}."
+            )
+
+        item = matches[0]
+        schedule = item.get("schedule") if isinstance(item.get("schedule"), dict) else {}
+        raw = schedule.get("source_interval_seconds")
+        if raw is None:
+            raw = item.get("source_interval_seconds")
+        if raw is None:
+            raw = item.get("interval_seconds")
+        if raw is None:
             poll = registry.get("poll") if isinstance(registry.get("poll"), dict) else {}
-            default_interval = int(poll.get("interval_seconds") or 120)
-            for item in registry.get("series") or []:
-                if not isinstance(item, dict) or str(item.get("series_id") or "").strip() != series_id:
-                    continue
-                schedule = item.get("schedule") if isinstance(item.get("schedule"), dict) else {}
-                raw = (
-                    schedule.get("source_interval_seconds")
-                    or item.get("source_interval_seconds")
-                    or item.get("interval_seconds")
-                    or default_interval
-                )
-                interval = int(raw)
-                if interval > 0 and float(raw) == interval:
-                    return interval
-                break
-        except (OSError, ValueError, TypeError, json.JSONDecodeError, OverflowError):
-            pass
-        return 120
+            raw = poll.get("interval_seconds", 120)
+
+        if isinstance(raw, bool):
+            raise ValueError(
+                f"Collector Registry source interval for {series_id} must be a positive integer."
+            )
+        try:
+            interval = int(raw)
+            numeric = float(raw)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(
+                f"Collector Registry source interval for {series_id} is invalid: {raw!r}"
+            ) from exc
+        if not math.isfinite(numeric) or numeric != interval or interval <= 0:
+            raise ValueError(
+                f"Collector Registry source interval for {series_id} must be a positive integer; "
+                f"got {raw!r}."
+            )
+        return interval
 
     @staticmethod
     def _step(num: int, total: int, msg: str) -> None:
