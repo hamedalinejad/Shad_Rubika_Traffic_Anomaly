@@ -5,6 +5,8 @@ import json
 from urllib.parse import parse_qs
 
 # Legacy endpoints explicitly retired (D6.1)
+_MAX_REQUEST_BODY_BYTES = 1_048_576
+
 _RETIRED = {
     "/api/core/detections",
     "/api/core/alerts",
@@ -97,10 +99,25 @@ def handle_core_post(handler, path: str, parsed, services: dict) -> bool:
         return True
 
     def _body() -> dict:
-        length = int(handler.headers.get("Content-Length") or 0)
+        raw_length = handler.headers.get("Content-Length")
+        try:
+            length = int(raw_length) if raw_length is not None else 0
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("Content-Length must be a valid integer.") from exc
+        if length < 0 or length > _MAX_REQUEST_BODY_BYTES:
+            raise ValueError(
+                f"Request body must be between 0 and {_MAX_REQUEST_BODY_BYTES} bytes."
+            )
         raw = handler.rfile.read(length) if length else b"{}"
-        payload = json.loads(raw.decode("utf-8") or "{}")
-        return payload if isinstance(payload, dict) else {}
+        if len(raw) != length and length:
+            raise ValueError("Request body ended before Content-Length bytes were received.")
+        try:
+            payload = json.loads(raw.decode("utf-8") or "{}")
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError("Request body must contain valid UTF-8 JSON.") from exc
+        if not isinstance(payload, dict):
+            raise ValueError("Request body must be a JSON object.")
+        return payload
 
     if path == "/api/core/baselines/build":
         from dashboard_api.phase_d_api import api_baseline_build
@@ -108,6 +125,8 @@ def handle_core_post(handler, path: str, parsed, services: dict) -> bool:
             result = api_baseline_build(_body())
             status = int(result.get("status") or (200 if result.get("ok") else 400))
             handler.send_json(status, result)
+        except ValueError as exc:
+            handler.send_json(400, {"ok": False, "error": str(exc)})
         except Exception as exc:
             handler.send_json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
         return True
@@ -117,6 +136,8 @@ def handle_core_post(handler, path: str, parsed, services: dict) -> bool:
         try:
             result = api_baseline_activate(_body())
             handler.send_json(200 if result.get("ok") else 400, result)
+        except ValueError as exc:
+            handler.send_json(400, {"ok": False, "error": str(exc)})
         except Exception as exc:
             handler.send_json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
         return True
@@ -127,6 +148,8 @@ def handle_core_post(handler, path: str, parsed, services: dict) -> bool:
             result = api_rule_config_post(_body())
             status = int(result.get("status") or (200 if result.get("ok") else 400))
             handler.send_json(status, result)
+        except ValueError as exc:
+            handler.send_json(400, {"ok": False, "error": str(exc)})
         except Exception as exc:
             handler.send_json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
         return True
