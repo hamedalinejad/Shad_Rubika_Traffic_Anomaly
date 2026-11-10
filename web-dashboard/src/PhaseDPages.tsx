@@ -332,9 +332,9 @@ export function RulesConfigPage() {
     try {
       const parsed = JSON.parse(text);
       const data = await postRulesConfig(parsed, revision);
-      setInfo(`Saved. new revision=${data.revision}`);
       dirtyRef.current = false;
       await load(true);
+      setInfo(`Saved. new revision=${data.revision}`);
     } catch (e: any) {
       if (e?.status === 409) {
         setError("409 revision mismatch — reloading fresh config (not treated as success).");
