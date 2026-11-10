@@ -944,25 +944,42 @@ def api_monitor_status() -> dict[str, Any]:
                     else:
                         diagnostics.append({"stage": "bus_series_schema", "series_id": sid, "error": "timestamp_column_missing"})
                         continue
-                    if "processed" in column_set:
-                        if "series_id" in column_set:
-                            item["_pending_bus_rows"] = int(conn.execute(
-                                f"SELECT COUNT(*) FROM [{table}] WHERE processed = 0 AND series_id = ?",
-                                (sid,),
-                            ).fetchone()[0] or 0)
-                        else:
-                            item["_pending_bus_rows"] = int(conn.execute(
-                                f"SELECT COUNT(*) FROM [{table}] WHERE processed = 0"
-                            ).fetchone()[0] or 0)
+                    # Read pending count and latest source timestamp in one SQLite
+                    # statement. Each scalar subquery can use its own matching index.
+                    # This avoids two Python/SQLite round-trips for every enabled series.
+                    predicates: list[str] = []
+                    params: list[Any] = []
                     if "series_id" in column_set:
-                        row = conn.execute(
-                            f"SELECT {ts_expr} AS ts FROM [{table}] WHERE series_id = ? ORDER BY {ts_expr} DESC LIMIT 1",
-                            (sid,),
-                        ).fetchone()
+                        latest_filter = " WHERE series_id = ?"
+                        latest_params: list[Any] = [sid]
                     else:
-                        row = conn.execute(
-                            f"SELECT {ts_expr} AS ts FROM [{table}] ORDER BY {ts_expr} DESC LIMIT 1"
-                        ).fetchone()
+                        latest_filter = ""
+                        latest_params = []
+
+                    if "processed" in column_set:
+                        pending_filter = " WHERE processed = 0"
+                        pending_params: list[Any] = []
+                        if "series_id" in column_set:
+                            pending_filter += " AND series_id = ?"
+                            pending_params.append(sid)
+                        pending_sql = (
+                            f"(SELECT COUNT(*) FROM [{table}]{pending_filter})"
+                        )
+                        params.extend(pending_params)
+                    else:
+                        pending_sql = "NULL"
+
+                    latest_sql = (
+                        f"(SELECT {ts_expr} FROM [{table}]{latest_filter} "
+                        f"ORDER BY {ts_expr} DESC LIMIT 1)"
+                    )
+                    params.extend(latest_params)
+                    row = conn.execute(
+                        f"SELECT {pending_sql} AS pending, {latest_sql} AS ts",
+                        params,
+                    ).fetchone()
+                    if row is not None and row["pending"] is not None:
+                        item["_pending_bus_rows"] = int(row["pending"] or 0)
                     if row and row["ts"] is not None:
                         timestamp = _positive_epoch_ms(row["ts"])
                         if timestamp is not None:
