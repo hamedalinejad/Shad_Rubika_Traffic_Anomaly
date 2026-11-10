@@ -403,12 +403,20 @@ class PointBus:
                 conn.commit()
 
     def stats(self) -> dict[str, int]:
+        """Return exact per-table counters without scanning the point history."""
         with self._connection() as conn:
-            total = conn.execute(f"SELECT COUNT(*) FROM {self.table}").fetchone()[0]
-            pending = conn.execute(
-                f"SELECT COUNT(*) FROM {self.table} WHERE processed = 0"
-            ).fetchone()[0]
-        return {"total": int(total), "pending": int(pending), "processed": int(total) - int(pending)}
+            row = conn.execute(
+                """
+                SELECT COALESCE(SUM(total), 0) AS total,
+                       COALESCE(SUM(pending), 0) AS pending
+                FROM collector_bus_stats
+                WHERE table_name = ?
+                """,
+                (self.table,),
+            ).fetchone()
+        total = int(row["total"] or 0) if row is not None else 0
+        pending = int(row["pending"] or 0) if row is not None else 0
+        return {"total": total, "pending": pending, "processed": max(0, total - pending)}
 
     def recent(self, limit: int = 20) -> list[dict[str, Any]]:
         if isinstance(limit, bool) or not isinstance(limit, int) or not 0 <= limit <= 100_000:
