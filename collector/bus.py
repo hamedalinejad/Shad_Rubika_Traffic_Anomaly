@@ -186,6 +186,15 @@ class PointBus:
             ON {table}(processed, id)
             """
         )
+        # The System Status API orders by this exact fallback timestamp
+        # expression. An expression index lets SQLite seek the newest point
+        # instead of sorting/scanning the full historical table.
+        conn.execute(
+            f"""
+            CREATE INDEX IF NOT EXISTS idx_{table}_source_ts
+            ON {table}(COALESCE(source_timestamp_ms, timestamp_ms) DESC)
+            """
+        )
 
     def _init_db(self) -> None:
         self._ensure_table_once(self.table)
