@@ -631,11 +631,46 @@ class BaselineStore:
                 "mean": sum(ordered) / n, "max": ordered[-1],
             }
 
+        # Baseline coverage must use each series' actual source cadence.
+        # Versioned Baselines carry this value in quality_summary; legacy
+        # artifacts fall back to the validated Collector Registry.
+        source_intervals: dict[str, int] = {}
+        for series_id in grouped:
+            manifest = self._manifest_by_series.get(series_id) or {}
+            quality = manifest.get("quality_summary") if isinstance(manifest.get("quality_summary"), dict) else {}
+            raw_interval = quality.get("source_interval_seconds") or manifest.get("source_interval_seconds")
+            if isinstance(raw_interval, bool):
+                continue
+            try:
+                interval_number = float(raw_interval)
+                interval = int(interval_number)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if math.isfinite(interval_number) and interval_number == interval and interval > 0:
+                source_intervals[series_id] = interval
+
+        missing_intervals = set(grouped) - set(source_intervals)
+        if missing_intervals:
+            try:
+                from core.catalog import build_series_catalog
+                from core.config import load_core_config
+                catalog = build_series_catalog(load_core_config())
+                for series_id in missing_intervals:
+                    metadata = catalog.get(series_id) or {}
+                    interval = metadata.get("source_interval_seconds")
+                    if isinstance(interval, int) and not isinstance(interval, bool) and interval > 0:
+                        source_intervals[series_id] = interval
+            except Exception as exc:
+                log.warning("could not resolve legacy Baseline cadence from Collector Registry: %s", exc)
+
         series: dict[str, dict[str, Any]] = {}
         for series_id, item in grouped.items():
             counts = sorted(item.pop("sample_counts"))
             field_values = item.pop("field_values")
-            item["expected_slots"] = 7 * 720
+            interval = source_intervals.get(series_id, 120)
+            expected_slots_per_day = min(720, max(1, (86400 + interval - 1) // interval))
+            item["source_interval_seconds"] = interval
+            item["expected_slots"] = 7 * expected_slots_per_day
             item["missing_slots"] = max(0, item["expected_slots"] - item["slots_total"])
             item["slot_coverage_pct"] = round(item["slots_total"] / item["expected_slots"] * 100, 2)
             item["total_samples"] = sum(counts)
