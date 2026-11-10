@@ -191,10 +191,13 @@ class PointBus:
         # instead of sorting/scanning the full historical table.
         conn.execute(
             f"""
-            CREATE INDEX IF NOT EXISTS idx_{table}_source_ts
-            ON {table}(COALESCE(source_timestamp_ms, timestamp_ms) DESC)
+            CREATE INDEX IF NOT EXISTS idx_{table}_series_source_ts
+            ON {table}(series_id, COALESCE(source_timestamp_ms, timestamp_ms) DESC)
             """
         )
+        # Retire the earlier non-composite expression index after the
+        # series-prefixed index exists; it could not satisfy filtered lookups.
+        conn.execute(f"DROP INDEX IF EXISTS idx_{table}_source_ts")
 
         # Exact counters make dashboard totals independent of historical table
         # size. Triggers update these values in the same transaction as each
