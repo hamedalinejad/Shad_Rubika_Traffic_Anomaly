@@ -149,8 +149,9 @@ def build_plan() -> tuple[dict[str, str], dict[str, Any]]:
             query_ref_id = str(target.get("ref_id") or "A")
             query_from = "now-15m"
         else:
+            safe_alias = str(target["alias"]).replace("`", "``")
             sql = (
-                f"SELECT clock*1000 AS time, value AS {chr(96)}{target['alias']}{chr(96)} "
+                f"SELECT clock*1000 AS time, value AS `{safe_alias}` "
                 f"FROM zabbix.history_uint WHERE itemid = '{target['itemid']}' "
                 "ORDER BY clock DESC LIMIT 10"
             )
@@ -208,9 +209,14 @@ def build_plan() -> tuple[dict[str, str], dict[str, Any]]:
     outputs["config/collector.json"] = render_json(new_registry)
 
     new_history = json.loads(json.dumps(history))
+    old_generated_files = {
+        Path(str(item.get("query_file") or "")).name
+        for item in old_generated
+        if item.get("query_file")
+    }
     old_files = [
         name for name in new_history["source"]["panel_files"]
-        if not Path(name).name.casefold().startswith("dcn_")
+        if Path(name).name not in old_generated_files
     ]
     old_count = len(old_files)
     new_history["version"] = 3
@@ -218,7 +224,7 @@ def build_plan() -> tuple[dict[str, str], dict[str, Any]]:
         f"Historical collector selection: {old_count} existing query files plus {len(filenames)} DCN files; "
         "the configured source date range is preserved."
     )
-    new_history["source"]["panel_files"] = list(dict.fromkeys(new_history["source"]["panel_files"] + filenames))
+    new_history["source"]["panel_files"] = list(dict.fromkeys(old_files + filenames))
     subdirs = new_history.setdefault("output", {}).setdefault("panel_subdirectories", {})
     if not isinstance(subdirs, dict):
         raise SyncError("output.panel_subdirectories must be an object")
