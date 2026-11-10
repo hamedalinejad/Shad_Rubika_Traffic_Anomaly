@@ -947,7 +947,6 @@ def api_monitor_status() -> dict[str, Any]:
                     # Read pending count and latest source timestamp in one SQLite
                     # statement. Each scalar subquery can use its own matching index.
                     # This avoids two Python/SQLite round-trips for every enabled series.
-                    predicates: list[str] = []
                     params: list[Any] = []
                     if "series_id" in column_set:
                         latest_filter = " WHERE series_id = ?"
