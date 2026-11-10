@@ -263,6 +263,7 @@ def validate_collector_registry(cfg: dict, *, path_hint: str | Path | None = Non
     seen_ids: dict[str, int] = {}
     seen_tables: dict[str, str] = {}
     seen_folders: dict[str, str] = {}
+    seen_query_files: dict[str, str] = {}
     enabled_count = 0
 
     for index, item in enumerate(series):
@@ -410,8 +411,16 @@ def validate_collector_registry(cfg: dict, *, path_hint: str | Path | None = Non
                     f"{hint}: series[{index}] ({sid}).schedule.source_interval_seconds must be positive"
                 )
 
-        # query_file required for every entry (enabled or not) so Registry stays complete
-        _resolve_query_file(item.get("query_file"), series_id=sid, index=index)
+        # Query definitions are one-to-one with Registry series. On the Windows
+        # runtime, case-only path differences still resolve to the same file.
+        query_path = _resolve_query_file(item.get("query_file"), series_id=sid, index=index)
+        query_key = query_path.relative_to(_QUERIES_DIR).as_posix().casefold()
+        if query_key in seen_query_files and seen_query_files[query_key] != sid:
+            raise RegistryError(
+                f"{hint}: query_file {query_key!r} is assigned to both "
+                f"{seen_query_files[query_key]!r} and {sid!r}"
+            )
+        seen_query_files[query_key] = sid
 
         if enabled:
             enabled_count += 1
