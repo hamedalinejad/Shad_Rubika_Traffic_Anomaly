@@ -157,7 +157,7 @@ def read_recent_points(limit: int) -> dict:
                 "id": int(row["id"]),
                 "series_id": str(row["series_id"]),
                 "timestamp_ms": ts_ms,
-                "value": int(row["value"]),
+                "value": float(row["value"]),
                 "source": str(row["source"] or ""),
                 "processed": bool(row["processed"]),
                 "collected_at_utc": str(row["collected_at_utc"] or ""),
