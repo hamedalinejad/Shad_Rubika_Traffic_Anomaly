@@ -1209,7 +1209,6 @@ def api_source_dashboard(source: str, limit: int = 180) -> dict[str, Any]:
         row for row in (registry.get("series") or [])
         if isinstance(row, dict)
         and row.get("dashboard_source") == ("rubika" if source == "shad" else source)
-        and (source != "shad" or any(token in str(row.get("series_id") or "").upper() for token in ("TRAFFIC", "SESSIONS")))
     ]
     by_itemid: dict[str, dict[str, Any]] = {}
     for row in registry_rows:
@@ -1355,12 +1354,21 @@ def api_source_dashboard(source: str, limit: int = 180) -> dict[str, Any]:
                     continue
                 itemid = item_match.group(1)
                 row = by_itemid.get(itemid)
-                if source == "shad" and row is None:
-                    continue
                 alias_match = re.search(r"\bvalue\s+AS\s+['\"]([^'\"]+)['\"]", sql, re.IGNORECASE)
                 alias = alias_match.group(1).strip() if alias_match else (
                     str(row.get("axis_name") or panel_spec.get("title") or itemid) if row else str(panel_spec.get("title") or itemid)
                 )
+                # The Grafana v13 export contains both Rubika regional panels and
+                # Shad traffic/session panels. Several Shad queries reuse the same
+                # Zabbix itemids as the regional Registry entries; filter by the
+                # query's actual Shad label, not by the Registry series_id alone.
+                is_shad_query = "shad" in alias.casefold() or "shad" in str(panel_spec.get("title") or "").casefold()
+                if source == "shad" and not is_shad_query:
+                    continue
+                if source == "rubika" and is_shad_query:
+                    continue
+                if row is None:
+                    continue
                 raw_query_count += 1
                 sql_lower = sql.casefold()
                 display_mode = "max" if "order by value desc" in sql_lower else (
