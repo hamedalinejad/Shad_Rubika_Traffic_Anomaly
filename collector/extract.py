@@ -187,7 +187,17 @@ def extract_points(
         raise DataSourceQueryError(
             "Grafana datasource query failed: " + "; ".join(query_errors)
         )
+    if len(results) > 1:
+        raise FieldMappingError(
+            "A Collector Registry series must resolve to exactly one Grafana query ref; "
+            f"received {len(results)} refs: {', '.join(str(ref) for ref in results)}"
+        )
     frames = _frames_from_response(payload)
+    if len(frames) > 1:
+        raise FieldMappingError(
+            "A Collector Registry series must resolve to exactly one Grafana frame; "
+            f"received {len(frames)} frames. Split independent result series into separate Registry entries."
+        )
     if not frames:
         if query_errors:
             raise DataSourceQueryError("Grafana datasource query failed: " + "; ".join(query_errors))
