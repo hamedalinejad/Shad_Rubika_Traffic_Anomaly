@@ -337,9 +337,9 @@ export function RulesConfigPage() {
       setInfo(`Saved. new revision=${data.revision}`);
     } catch (e: any) {
       if (e?.status === 409) {
-        setError("409 revision mismatch — reloading fresh config (not treated as success).");
         dirtyRef.current = false;
         await load(true);
+        setError("409 revision mismatch — reloaded the current config; the unsaved changes were not applied.");
         return;
       }
       setError(errorMessage(e));
