@@ -10,6 +10,7 @@ import sqlite3
 import re
 import time
 import threading
+from contextlib import closing
 from functools import wraps
 from decimal import Decimal, InvalidOperation
 from datetime import datetime, timezone
@@ -851,7 +852,7 @@ def _core_processing_ledger(core_cfg: dict[str, Any]) -> dict[str, Any]:
     if not result["available"]:
         return result
     try:
-        with sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True, timeout=1.5) as connection:
+        with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True, timeout=1.5)) as connection:
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA query_only = ON")
             tables = {
