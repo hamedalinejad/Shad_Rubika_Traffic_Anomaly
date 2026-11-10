@@ -311,8 +311,24 @@ def _collector_status_payload() -> dict:
                             # Exact totals/pending are maintained transactionally by
                             # PointBus triggers; reading them is independent of history size.
                             stats_rows = connection.execute(
-                                "SELECT series_id, total, pending FROM collector_bus_stats "
-                                "WHERE table_name = ?",
+                                f"""
+                                SELECT s.series_id, s.total, s.pending,
+                                       COALESCE(latest.source_timestamp_ms, latest.timestamp_ms) AS timestamp_ms,
+                                       latest.collected_at_utc
+                                FROM collector_bus_stats AS s
+                                LEFT JOIN {quoted} AS latest
+                                  ON latest.id = (
+                                      SELECT candidate.id
+                                      FROM {quoted} AS candidate
+                                      WHERE candidate.series_id = s.series_id
+                                      ORDER BY COALESCE(
+                                          candidate.source_timestamp_ms,
+                                          candidate.timestamp_ms
+                                      ) DESC
+                                      LIMIT 1
+                                  )
+                                WHERE s.table_name = ?
+                                """,
                                 (table_name,),
                             ).fetchall()
                             point_store["total"] += sum(int(row["total"] or 0) for row in stats_rows)
@@ -321,24 +337,11 @@ def _collector_status_payload() -> dict:
                                 str(row["series_id"]): {
                                     "total": int(row["total"] or 0),
                                     "pending": int(row["pending"] or 0),
-                                    "timestamp_ms": None,
-                                    "collected_at_utc": None,
+                                    "timestamp_ms": row["timestamp_ms"],
+                                    "collected_at_utc": row["collected_at_utc"],
                                 }
                                 for row in stats_rows
                             }
-                            for entry in entries:
-                                row = by_series.get(entry["series_id"])
-                                if row is None:
-                                    continue
-                                latest = connection.execute(
-                                    f"SELECT COALESCE(source_timestamp_ms, timestamp_ms) AS timestamp_ms, "
-                                    f"collected_at_utc FROM {quoted} WHERE series_id = ? "
-                                    f"ORDER BY COALESCE(source_timestamp_ms, timestamp_ms) DESC LIMIT 1",
-                                    (entry["series_id"],),
-                                ).fetchone()
-                                if latest is not None:
-                                    row["timestamp_ms"] = latest["timestamp_ms"]
-                                    row["collected_at_utc"] = latest["collected_at_utc"]
                         else:
                             # Compatibility path for databases not yet initialized by
                             # the current PointBus schema. It is used only until startup
