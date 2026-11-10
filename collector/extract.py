@@ -180,6 +180,13 @@ def extract_points(
         for ref, block in results.items()
         if isinstance(block, dict) and block.get("error")
     ]
+    if query_errors:
+        # Never accept a partial multi-ref response as a complete series.
+        # Doing so can silently publish incomplete traffic when one Grafana
+        # query ref fails while another ref still returns frames.
+        raise DataSourceQueryError(
+            "Grafana datasource query failed: " + "; ".join(query_errors)
+        )
     frames = _frames_from_response(payload)
     if not frames:
         if query_errors:
