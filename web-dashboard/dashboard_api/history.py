@@ -164,29 +164,59 @@ def _read_run(run_dir: Path, *, include_log: bool = False) -> dict[str, Any] | N
     return result
 
 
+_RUN_LIST_CACHE_LOCK = threading.Lock()
+_RUN_LIST_CACHE: dict[str, tuple[float, list[Path]]] = {}
+_RUN_LIST_CACHE_TTL_SECONDS = 5.0
+
+
 def _iter_runs(output_root: Path) -> list[Path]:
     runs: list[Path] = []
     if not output_root.is_dir():
         return runs
     try:
-        day_dirs = sorted(
-            (item for item in output_root.iterdir() if item.is_dir() and _DATE_RE.fullmatch(item.name)),
-            key=lambda item: item.name,
-            reverse=True,
-        )
+        with os.scandir(output_root) as entries:
+            day_dirs = sorted(
+                (
+                    Path(entry.path) for entry in entries
+                    if entry.is_dir() and _DATE_RE.fullmatch(entry.name)
+                ),
+                key=lambda item: item.name,
+                reverse=True,
+            )
     except OSError:
         return runs
     for day_dir in day_dirs:
         try:
-            children = sorted(
-                (item for item in day_dir.iterdir() if item.is_dir() and _RUN_RE.fullmatch(item.name)),
-                key=lambda item: item.name,
-                reverse=True,
-            )
+            with os.scandir(day_dir) as entries:
+                children = sorted(
+                    (
+                        Path(entry.path) for entry in entries
+                        if entry.is_dir() and _RUN_RE.fullmatch(entry.name)
+                    ),
+                    key=lambda item: item.name,
+                    reverse=True,
+                )
         except OSError:
             continue
         runs.extend(children)
     return runs
+
+
+def _iter_runs_for_listing(output_root: Path) -> list[Path]:
+    """Cache directory names for the frequently polled history-list endpoint only.
+
+    Active-run detection and start-lock checks continue to use the uncached
+    _iter_runs() path, so a new run is never hidden from lifecycle decisions.
+    """
+    cache_key = str(output_root.resolve())
+    now = time.monotonic()
+    with _RUN_LIST_CACHE_LOCK:
+        cached = _RUN_LIST_CACHE.get(cache_key)
+        if cached and now - cached[0] < _RUN_LIST_CACHE_TTL_SECONDS:
+            return list(cached[1])
+        runs = _iter_runs(output_root)
+        _RUN_LIST_CACHE[cache_key] = (now, runs)
+        return list(runs)
 
 
 def _latest_run(output_root: Path) -> dict[str, Any] | None:
@@ -374,7 +404,7 @@ def _summary_item(run: dict[str, Any]) -> dict[str, Any]:
 
 
 def _collections_payload(output_root: Path, limit: int) -> dict[str, Any]:
-    runs = _iter_runs(output_root)
+    runs = _iter_runs_for_listing(output_root)
     items: list[dict[str, Any]] = []
     folder_counts: dict[str, int] = {}
     for run_dir in runs:
