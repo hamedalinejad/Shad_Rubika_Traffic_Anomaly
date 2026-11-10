@@ -6,6 +6,7 @@ seams, while the collector dashboard service implementation lives here.
 from __future__ import annotations
 
 from typing import Any
+from contextlib import closing
 import os
 import math
 import sys
@@ -71,7 +72,7 @@ def read_recent_events(limit: int) -> dict:
 
     db_uri = db_path.as_uri() + "?mode=ro"
     try:
-        with sqlite3.connect(db_uri, uri=True, timeout=3.0) as connection:
+        with closing(sqlite3.connect(db_uri, uri=True, timeout=3.0)) as connection:
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA query_only = ON")
             quoted_table = '"' + table.replace('"', '""') + '"'
@@ -123,7 +124,7 @@ def read_recent_points(limit: int) -> dict:
 
     db_uri = db_path.as_uri() + "?mode=ro"
     try:
-        with sqlite3.connect(db_uri, uri=True, timeout=3.0) as connection:
+        with closing(sqlite3.connect(db_uri, uri=True, timeout=3.0)) as connection:
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA query_only = ON")
             quoted_table = '"' + table.replace('"', '""') + '"'
@@ -276,7 +277,7 @@ def _collector_status_payload() -> dict:
     }
     if point_store["exists"]:
         try:
-            with sqlite3.connect(bus_path.as_uri() + "?mode=ro", uri=True, timeout=1.5) as connection:
+            with closing(sqlite3.connect(bus_path.as_uri() + "?mode=ro", uri=True, timeout=1.5)) as connection:
                 connection.row_factory = sqlite3.Row
                 connection.execute("PRAGMA query_only = ON")
                 tables = {
@@ -363,7 +364,7 @@ def _collector_status_payload() -> dict:
     }
     if event_store["exists"]:
         try:
-            with sqlite3.connect(events_path.as_uri() + "?mode=ro", uri=True, timeout=1.5) as connection:
+            with closing(sqlite3.connect(events_path.as_uri() + "?mode=ro", uri=True, timeout=1.5)) as connection:
                 connection.row_factory = sqlite3.Row
                 connection.execute("PRAGMA query_only = ON")
                 rows = connection.execute(
@@ -515,7 +516,7 @@ def check_store_health(db_path: Path, table: str) -> dict:
     db_uri = db_path.as_uri() + "?mode=ro"
     quoted_table = '"' + table.replace('"', '""') + '"'
     try:
-        with sqlite3.connect(db_uri, uri=True, timeout=1.5) as connection:
+        with closing(sqlite3.connect(db_uri, uri=True, timeout=1.5)) as connection:
             connection.execute("PRAGMA query_only = ON")
             connection.execute(f"SELECT 1 FROM {quoted_table} LIMIT 1").fetchone()
         result["readable"] = True
