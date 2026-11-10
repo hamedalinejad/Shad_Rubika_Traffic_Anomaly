@@ -72,8 +72,11 @@ export function SeriesPage() {
   const [points, setPoints] = useState<any[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string>("");
+  const listLoadInFlight = useRef(false);
 
   const load = useCallback(async () => {
+    if (listLoadInFlight.current) return;
+    listLoadInFlight.current = true;
     try {
       const data = await fetchSeriesList();
       const enabledItems = ((data.items || []) as SeriesItem[]).filter((item) => item.enabled !== false);
@@ -86,6 +89,8 @@ export function SeriesPage() {
       setError(null);
     } catch (reason) {
       setError(errorMessage(reason));
+    } finally {
+      listLoadInFlight.current = false;
     }
   }, []);
 
@@ -178,21 +183,27 @@ export function BaselinePage() {
   const [seriesId, setSeriesId] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  const requestSequence = useRef(0);
 
   const refresh = useCallback(async () => {
+    const requestId = ++requestSequence.current;
     try {
       const data = await fetchBaselines(seriesId || undefined);
+      if (requestId !== requestSequence.current) return;
       setItems(data.items || []);
       setError(null);
     } catch (e) {
-      setError(errorMessage(e));
+      if (requestId === requestSequence.current) setError(errorMessage(e));
     }
   }, [seriesId]);
 
   useEffect(() => {
     void refresh();
     const timer = window.setInterval(() => void refresh(), 30000);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearInterval(timer);
+      requestSequence.current += 1;
+    };
   }, [refresh]);
 
   async function onActivate(targetSeriesId: string, baselineId: string) {
@@ -269,35 +280,46 @@ export function RulesConfigPage() {
   const [info, setInfo] = useState<string | null>(null);
   const [text, setText] = useState("");
   const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const dirtyRef = useRef(false);
+  const loadSequence = useRef(0);
+  const pollInFlight = useRef(false);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (force = false) => {
+    const requestId = ++loadSequence.current;
     try {
       const data = await fetchRulesConfig();
+      if (requestId !== loadSequence.current || (!force && dirtyRef.current)) return;
       const list = data.rules?.rules || data.rules || [];
       setRules(Array.isArray(list) ? list : []);
       setRevision(data.revision || "");
       setText(JSON.stringify(list, null, 2));
+      dirtyRef.current = false;
       setDirty(false);
       setError(null);
       setInfo(null);
     } catch (e) {
-      setError(errorMessage(e));
+      if (requestId === loadSequence.current) setError(errorMessage(e));
     }
   }, []);
 
   useEffect(() => {
-    void load();
+    void load(true);
   }, [load]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
-      if (dirty) return;
+      if (dirtyRef.current || pollInFlight.current) return;
+      pollInFlight.current = true;
       void (async () => {
         try {
           const latest = await fetchRulesConfig();
+          if (dirtyRef.current) return;
           if (latest.revision && latest.revision !== revision) await load();
         } catch {
           // Keep the existing editor state during transient network failures.
+        } finally {
+          pollInFlight.current = false;
         }
       })();
     }, 15000);
@@ -305,18 +327,24 @@ export function RulesConfigPage() {
   }, [dirty, revision, load]);
 
   async function save() {
+    if (saving) return;
+    setSaving(true);
     try {
       const parsed = JSON.parse(text);
       const data = await postRulesConfig(parsed, revision);
       setInfo(`Saved. new revision=${data.revision}`);
-      await load();
+      dirtyRef.current = false;
+      await load(true);
     } catch (e: any) {
       if (e?.status === 409) {
         setError("409 revision mismatch — reloading fresh config (not treated as success).");
-        await load();
+        dirtyRef.current = false;
+        await load(true);
         return;
       }
       setError(errorMessage(e));
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -337,14 +365,15 @@ export function RulesConfigPage() {
       </div>
       {dirty && <p style={{ fontSize: 11, color: "var(--muted)" }}>Automatic refresh is paused while local edits are unsaved.</p>}
       <textarea
+        disabled={saving}
         value={text}
-        onChange={(e) => { setText(e.target.value); setDirty(true); }}
+        onChange={(e) => { dirtyRef.current = true; setText(e.target.value); setDirty(true); }}
         rows={18}
         style={{ width: "100%", fontFamily: "monospace", fontSize: 12 }}
       />
       <div style={{ marginTop: 8, display: "flex", gap: 8 }}>
-        <button type="button" onClick={() => void save()}>Save with expected_revision</button>
-        <button type="button" onClick={() => void load()}>Reload</button>
+        <button type="button" onClick={() => void save()} disabled={saving}>Save with expected_revision</button>
+        <button type="button" onClick={() => void load(true)} disabled={saving}>Reload</button>
       </div>
     </Panel>
   );
