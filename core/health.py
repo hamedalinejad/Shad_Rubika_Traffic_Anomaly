@@ -25,6 +25,7 @@ def build_health_report(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
         if not p.exists():
             return info
         info["size_bytes"] = p.stat().st_size
+        conn = None
         try:
             import sqlite3
             conn = sqlite3.connect(str(p))
@@ -39,9 +40,11 @@ def build_health_report(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
                 except Exception:
                     counts[t] = None
             info["row_counts"] = counts
-            conn.close()
         except Exception as exc:
             info["error"] = f"{type(exc).__name__}: {exc}"
+        finally:
+            if conn is not None:
+                conn.close()
         return info
 
     # Feature flags
