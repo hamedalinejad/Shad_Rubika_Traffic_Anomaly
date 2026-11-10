@@ -921,6 +921,22 @@ def api_monitor_status() -> dict[str, Any]:
             conn = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=5)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA query_only = ON")
+            stats_tables = {
+                str(row[0]) for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' "
+                    "AND name IN ('collector_bus_stats', 'collector_bus_stats_state')"
+                ).fetchall()
+            }
+            stats_ready = {
+                "collector_bus_stats", "collector_bus_stats_state"
+            }.issubset(stats_tables)
+            initialized_stats_tables = set()
+            if stats_ready:
+                initialized_stats_tables = {
+                    str(row[0]) for row in conn.execute(
+                        "SELECT table_name FROM collector_bus_stats_state"
+                    ).fetchall()
+                }
             for item in series:
                 if not item.get("enabled"):
                     continue
@@ -955,7 +971,18 @@ def api_monitor_status() -> dict[str, Any]:
                         latest_filter = ""
                         latest_params = []
 
-                    if "processed" in column_set:
+                    if (
+                        stats_ready
+                        and table in initialized_stats_tables
+                        and "series_id" in column_set
+                    ):
+                        # Counter values are committed atomically with Bus writes.
+                        pending_sql = (
+                            "(SELECT COALESCE((SELECT pending FROM collector_bus_stats "
+                            "WHERE table_name = ? AND series_id = ?), 0))"
+                        )
+                        params.extend([table, sid])
+                    elif "processed" in column_set:
                         pending_filter = " WHERE processed = 0"
                         pending_params: list[Any] = []
                         if "series_id" in column_set:
