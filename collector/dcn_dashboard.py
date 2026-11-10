@@ -370,7 +370,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print(f"DCN generated assets are in sync ({len(outputs)} files).")
         return 0
-    except (SyncError, KeyError, TypeError, ValueError) as exc:
+    except (SyncError, KeyError, TypeError, ValueError, OSError) as exc:
         print(f"DCN sync failed: {exc}", file=sys.stderr)
         return 2
 
