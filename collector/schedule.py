@@ -54,9 +54,16 @@ class SeriesSchedule:
         def configured_int(key: str, default: int) -> int:
             raw = base.get(key)
             value = default if raw is None else raw
-            if isinstance(value, bool) or not isinstance(value, int):
+            if isinstance(value, bool):
                 raise ValueError(f"schedule.{key} must be an integer")
-            return value
+            try:
+                parsed = int(value)
+                numeric = float(value)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError(f"schedule.{key} must be an integer") from exc
+            if not math.isfinite(numeric) or numeric != parsed:
+                raise ValueError(f"schedule.{key} must be an exact integer")
+            return parsed
 
         slot_seconds = configured_int("slot_seconds", 120)
         if slot_seconds != 120:
