@@ -247,6 +247,21 @@ class PointBus:
             END
             """
         )
+        conn.execute(
+            f"""
+            CREATE TRIGGER IF NOT EXISTS trg_{table}_stats_delete
+            AFTER DELETE ON {table}
+            BEGIN
+                UPDATE collector_bus_stats
+                SET total = total - 1,
+                    pending = pending - CASE WHEN OLD.processed = 0 THEN 1 ELSE 0 END
+                WHERE table_name = '{table}' AND series_id = OLD.series_id;
+                DELETE FROM collector_bus_stats
+                WHERE table_name = '{table}' AND series_id = OLD.series_id
+                  AND total <= 0;
+            END
+            """
+        )
         initialized = conn.execute(
             "SELECT 1 FROM collector_bus_stats_state WHERE table_name = ?",
             (table,),
