@@ -58,12 +58,11 @@ def authorize_api_request(handler, path: str, *, write: bool, host: str, api_tok
     if not path.startswith("/api/"):
         return True
     auth_required = bool(api_token) or not is_loopback_host(host)
-    protected_prefixes = ("/api/core/", "/api/history/", "/api/baselines/builder/")
-    # Collector configuration is mutable through POST. Origin validation is
-    # CSRF protection, not authentication: non-browser clients can forge it.
-    token_required = path.startswith(protected_prefixes) or (
-        write and path == "/api/collector/config"
-    )
+    # A remote/reverse-proxy deployment (or an explicitly token-protected
+    # local deployment) must authenticate every API route, including telemetry
+    # reads such as /api/series and /api/points. Origin checks below are CSRF
+    # protection for writes, not a substitute for bearer authentication.
+    token_required = True
     if token_required and auth_required:
         header = str(handler.headers.get("Authorization") or "")
         supplied = header[7:].strip() if header.lower().startswith("bearer ") else ""
