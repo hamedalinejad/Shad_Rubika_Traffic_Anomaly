@@ -428,13 +428,20 @@ def publish_version_from_dataframe(
                     "activation": activation,
                 }
 
+        mirror_error = None
         if export_current_mirror:
             # Optional mirror for ops/export only — not used as Core decision source.
+            # Its failure must not turn an already validated/activated version into
+            # a failed publication result.
             mirror = panel / "baseline_current.parquet"
-            shutil.copy2(artifact_path(root, panel_folder, baseline_id), mirror)
+            try:
+                shutil.copy2(artifact_path(root, panel_folder, baseline_id), mirror)
+            except OSError as exc:
+                mirror_error = f"{type(exc).__name__}: {exc}"
 
         return {
             "published": True,
+            "mirror_error": mirror_error,
             "activated": bool(activation and activation.get("activated")),
             "baseline_id": baseline_id,
             "version_dir": str(final_dir),
