@@ -519,20 +519,28 @@ def api_points(series_id: str, limit: int = 200) -> dict[str, Any]:
     if not meta.get("enabled", True):
         return {"series_id": sid, "items": [], "status": "unavailable", "reason": "series_disabled"}
     table = str(meta.get("bus_table") or "").strip()
+    if not table or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table):
+        return {"series_id": sid, "items": [], "status": "unavailable", "reason": "invalid_registry_table"}
     db = _resolve_bus_path()
-    if not table or not db.is_file():
+    if not db.is_file():
         return {"series_id": sid, "items": [], "status": "unavailable", "reason": "bus_unavailable"}
     limit = max(1, min(int(limit), 5000))
     conn = sqlite3.connect(str(db), timeout=15)
     conn.row_factory = sqlite3.Row
     try:
-        # Prefer source_timestamp_ms when present
-        cols = [r[1] for r in conn.execute(f"PRAGMA table_info([{table}])").fetchall()]
-        ts_expr = (
-            "COALESCE(source_timestamp_ms, timestamp_ms)"
-            if {"source_timestamp_ms", "timestamp_ms"}.issubset(set(cols))
-            else ("source_timestamp_ms" if "source_timestamp_ms" in cols else "timestamp_ms")
-        )
+        # Prefer source_timestamp_ms when present, but fail clearly for a
+        # missing table or a Bus schema without a supported timestamp column.
+        cols = [str(r[1]) for r in conn.execute(f"PRAGMA table_info([{table}])").fetchall()]
+        if not cols:
+            return {"series_id": sid, "items": [], "status": "unavailable", "reason": "bus_table_missing"}
+        if {"source_timestamp_ms", "timestamp_ms"}.issubset(set(cols)):
+            ts_expr = "COALESCE(source_timestamp_ms, timestamp_ms)"
+        elif "source_timestamp_ms" in cols:
+            ts_expr = "source_timestamp_ms"
+        elif "timestamp_ms" in cols:
+            ts_expr = "timestamp_ms"
+        else:
+            return {"series_id": sid, "items": [], "status": "unavailable", "reason": "invalid_bus_schema"}
         # Optional series_id filter
         if "series_id" in cols:
             rows = conn.execute(
