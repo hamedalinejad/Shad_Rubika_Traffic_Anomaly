@@ -641,7 +641,7 @@ export function SystemStatusPage() {
         <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
           <thead><tr>
             <th align="left">series</th><th align="left">source state</th><th align="left">missed slots</th>
-            <th align="left">raw age (s)</th><th align="left">effective age (s)</th>
+            <th align="left">pending Bus rows</th><th align="left">raw age (s)</th><th align="left">effective age (s)</th>
           </tr></thead>
           <tbody>
             {rows.map((row: any) => (
