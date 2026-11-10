@@ -976,19 +976,32 @@ class HistoricalDataPreparer:
         irregular_intervals = 0
         large_gap_samples: list[dict] = []
 
-        timestamps = df["timestamp_ms"].to_numpy(dtype=np.int64, copy=False)
-        values = df["value"].to_numpy(dtype=np.float64, copy=False)
+        # Source timestamps are intentionally immutable and may be seconds
+        # away from the 2-minute grid. Gap detection must therefore use the
+        # nearest Baseline slot computed by Option 3, not raw timestamp deltas.
+        df = self._rebuild_time_columns(df)
+        slot_rows = df.loc[df["is_valid"].fillna(False).astype(bool)].copy()
+        slot_rows = (
+            slot_rows.sort_values(["baseline_slot_timestamp_ms", "timestamp_ms"])
+            .drop_duplicates(subset=["baseline_slot_timestamp_ms"], keep="last")
+            .reset_index(drop=True)
+        )
+        timestamps = slot_rows["baseline_slot_timestamp_ms"].to_numpy(dtype=np.int64, copy=False)
+        values = slot_rows["value"].to_numpy(dtype=np.float64, copy=False)
+        point_sources = (
+            slot_rows["point_source"].to_numpy(dtype=object)
+            if "point_source" in slot_rows.columns
+            else np.full(len(slot_rows), "unknown", dtype=object)
+        )
 
-        point_sources = df["point_source"].to_numpy(dtype=object) if "point_source" in df.columns else np.full(len(df), "unknown", dtype=object)
-
-        for index in range(len(df) - 1):
-            left_ts = int(timestamps[index])
-            right_ts = int(timestamps[index + 1])
-            delta = right_ts - left_ts
+        for index in range(len(slot_rows) - 1):
+            left_slot_ts = int(timestamps[index])
+            right_slot_ts = int(timestamps[index + 1])
+            delta = right_slot_ts - left_slot_ts
             if delta <= EXPECTED_DELTA_MS:
                 continue
-            # Option 3 should have aligned samples to a stable grid. Do not
-            # manufacture data across intervals that are not exact grid multiples.
+            # Nearest-slot timestamps must be exact multiples of the configured
+            # grid. Keep a guard so malformed slot metadata cannot create data.
             if delta % EXPECTED_DELTA_MS != 0:
                 irregular_intervals += 1
                 continue
@@ -1010,8 +1023,8 @@ class HistoricalDataPreparer:
                 unfilled_missing_points += missing
                 if len(large_gap_samples) < 50:
                     large_gap_samples.append({
-                        "from_timestamp_ms": left_ts,
-                        "to_timestamp_ms": right_ts,
+                        "from_timestamp_ms": left_slot_ts,
+                        "to_timestamp_ms": right_slot_ts,
                         "missing_points": missing,
                         "reason": "conflicting_endpoint",
                     })
@@ -1022,8 +1035,8 @@ class HistoricalDataPreparer:
                 unfilled_missing_points += missing
                 if len(large_gap_samples) < 50:
                     large_gap_samples.append({
-                        "from_timestamp_ms": left_ts,
-                        "to_timestamp_ms": right_ts,
+                        "from_timestamp_ms": left_slot_ts,
+                        "to_timestamp_ms": right_slot_ts,
                         "missing_points": missing,
                     })
                 continue
@@ -1038,10 +1051,10 @@ class HistoricalDataPreparer:
                 )
                 if not np.isfinite(value):
                     raise RuntimeError(
-                        f"Gap interpolation produced a non-finite value between {left_ts} and {right_ts}"
+                        f"Gap interpolation produced a non-finite value between {left_slot_ts} and {right_slot_ts}"
                     )
                 inserted_rows.append({
-                    "timestamp_ms": left_ts + step * EXPECTED_DELTA_MS,
+                    "timestamp_ms": left_slot_ts + step * EXPECTED_DELTA_MS,
                     "value": value,
                     "series_id": self.series_id,
                     "point_source": "interpolated",
