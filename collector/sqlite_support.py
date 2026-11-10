@@ -6,7 +6,6 @@ Per-process write locks only serialize threads in this process.
 from __future__ import annotations
 
 import hashlib
-import shutil
 import sqlite3
 import threading
 from datetime import datetime, timezone
@@ -33,9 +32,10 @@ def backup_sqlite_file(db_path: Path, *, reason: str = "schema_migration") -> Pa
     db_path = Path(db_path)
     if not db_path.is_file():
         return None
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     backup = db_path.with_name(f"{db_path.name}.bak.{reason}.{stamp}")
-    # Use SQLite backup API when possible for a consistent snapshot under WAL.
+    # The SQLite backup API includes committed WAL content in a consistent
+    # snapshot. A raw copy of the main file is not a safe fallback in WAL mode.
     try:
         src = sqlite3.connect(str(db_path), timeout=60)
         try:
@@ -46,8 +46,14 @@ def backup_sqlite_file(db_path: Path, *, reason: str = "schema_migration") -> Pa
                 dst.close()
         finally:
             src.close()
-    except sqlite3.Error:
-        shutil.copy2(db_path, backup)
+    except sqlite3.Error as exc:
+        try:
+            backup.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise RuntimeError(
+            f"Consistent SQLite backup failed for {db_path}; schema migration was aborted: {exc}"
+        ) from exc
     # Retain only a small rolling set; backups are created only for real migrations.
     backups = sorted(
         db_path.parent.glob(f"{db_path.name}.bak.{reason}.*"),
