@@ -67,11 +67,17 @@ def _boot() -> int:
 
     try:
         from core.runner import main as runner_main
-        runner_main()
-        return 0
-    except ImportError:
+    except ModuleNotFoundError as exc:
+        # Fall back only when the runner module itself is absent. An import
+        # failure raised inside runner_main() is a real runtime error and
+        # must not silently switch the application to the legacy entrypoint.
+        if exc.name != "core.runner":
+            raise
         from core.main import main as package_main
         return int(package_main() or 0)
+
+    runner_main()
+    return 0
 
 
 if __name__ == "__main__":
