@@ -11,6 +11,7 @@ from typing import Any
 from src.utils import CONFIG_DIR, ROOT_DIR
 
 _TABLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_BASELINE_FOLDER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,120}$")
 _QUERIES_DIR = (ROOT_DIR / "config" / "queries").resolve()
 
 
@@ -292,14 +293,23 @@ def validate_collector_registry(cfg: dict, *, path_hint: str | Path | None = Non
             )
         seen_tables[table_key] = sid
 
-        folder = str(item.get("baseline_folder") or "").strip()
-        if not folder:
-            raise RegistryError(f"{hint}: series[{index}] ({sid}).baseline_folder is required")
-        if folder in seen_folders and seen_folders[folder] != sid:
+        raw_folder = item.get("baseline_folder")
+        if not isinstance(raw_folder, str):
             raise RegistryError(
-                f"{hint}: baseline_folder {folder!r} is used by both {seen_folders[folder]!r} and {sid!r}"
+                f"{hint}: series[{index}] ({sid}).baseline_folder must be a string"
             )
-        seen_folders[folder] = sid
+        folder = raw_folder.strip()
+        if not _BASELINE_FOLDER_RE.fullmatch(folder):
+            raise RegistryError(
+                f"{hint}: series[{index}] ({sid}).baseline_folder is not a safe single folder name: {raw_folder!r}"
+            )
+        folder_key = folder.casefold()
+        if folder_key in seen_folders and seen_folders[folder_key] != sid:
+            raise RegistryError(
+                f"{hint}: baseline_folder {folder!r} conflicts case-insensitively with "
+                f"{seen_folders[folder_key]!r} and {sid!r}"
+            )
+        seen_folders[folder_key] = sid
 
         endpoint_name = str(item.get("endpoint") or "main").strip()
         if endpoints_cfg:
