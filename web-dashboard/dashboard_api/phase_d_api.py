@@ -1153,16 +1153,18 @@ def api_rule_config_post(payload: dict[str, Any]) -> dict[str, Any]:
     # validate via core config_rules
     try:
         from core.rules.config_rules import validate_rules_section
-        from core.config import load_collector_config_required
-        active = set()
-        try:
-            coll = load_collector_config_required()
-            for item in coll.get("series") or []:
-                if isinstance(item, dict) and item.get("series_id") and item.get("enabled", True):
-                    active.add(str(item["series_id"]))
-        except Exception:
-            pass
-        normalized = validate_rules_section(new_rules, active_series_ids=active or None)
+        from collector.config_loader import load_collector_config
+        coll = load_collector_config()
+        active = {
+            str(item["series_id"])
+            for item in (coll.get("series") or [])
+            if isinstance(item, dict)
+            and item.get("series_id")
+            and item.get("enabled") is True
+        }
+        if not active:
+            raise ValueError("Collector Registry has no enabled series; Rule configuration cannot be validated.")
+        normalized = validate_rules_section(new_rules, active_series_ids=active)
     except Exception as exc:
         return {"ok": False, "error": f"validation_failed: {exc}", "status": 400}
 
