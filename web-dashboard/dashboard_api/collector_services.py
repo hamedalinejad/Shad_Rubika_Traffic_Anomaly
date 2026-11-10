@@ -297,12 +297,16 @@ def _collector_status_payload() -> dict:
                         continue
                     quoted = '"' + table_name.replace('"', '""') + '"'
                     try:
+                        # One grouped pass supplies per-series and store-wide counts.
+                        # Keep exact totals while avoiding separate full-table COUNT scans.
                         aggregate_rows = connection.execute(
                             f"SELECT series_id, COUNT(*) AS total, "
                             f"SUM(CASE WHEN processed = 0 THEN 1 ELSE 0 END) AS pending, "
                             f"MAX(timestamp_ms) AS timestamp_ms, MAX(collected_at_utc) AS collected_at_utc "
                             f"FROM {quoted} GROUP BY series_id"
                         ).fetchall()
+                        point_store["total"] += sum(int(row["total"] or 0) for row in aggregate_rows)
+                        point_store["pending"] += sum(int(row["pending"] or 0) for row in aggregate_rows)
                         by_series = {str(row["series_id"]): row for row in aggregate_rows}
                         for entry in entries:
                             row = by_series.get(entry["series_id"])
@@ -338,21 +342,9 @@ def _collector_status_payload() -> dict:
                 point_store["readable"] = not bool(point_store["table_errors"])
                 if point_store["table_errors"]:
                     point_store["error"] = "; ".join(point_store["table_errors"][:8])
-                point_store["total"] = 0
-                for table_name in table_groups:
-                    if table_name in tables:
-                        quoted = '"' + table_name.replace('"', '""') + '"'
-                        count_row = connection.execute(f"SELECT COUNT(*) FROM {quoted}").fetchone()
-                        point_store["total"] += int(count_row[0] or 0) if count_row else 0
-                pending_total = 0
-                for table_name in table_groups:
-                    if table_name in tables:
-                        quoted = '"' + table_name.replace('"', '""') + '"'
-                        pending_total += int(connection.execute(
-                            f"SELECT COUNT(*) FROM {quoted} WHERE processed=0"
-                        ).fetchone()[0] or 0)
-                point_store["pending"] = pending_total
-                point_store["processed"] = max(0, point_store["total"] - pending_total)
+                point_store["processed"] = max(
+                    0, point_store["total"] - point_store["pending"]
+                )
         except (sqlite3.Error, OSError) as exc:
             point_store["readable"] = False
             point_store["error"] = str(exc)
