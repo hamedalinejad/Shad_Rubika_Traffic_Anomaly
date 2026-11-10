@@ -285,6 +285,9 @@ def _collector_status_payload() -> dict:
                         "SELECT name FROM sqlite_master WHERE type='table'"
                     ).fetchall()
                 }
+                stats_schema_ready = {
+                    "collector_bus_stats", "collector_bus_stats_state"
+                }.issubset(tables)
                 for table_name, entries in table_groups.items():
                     if table_name not in tables:
                         for entry in entries:
@@ -297,17 +300,59 @@ def _collector_status_payload() -> dict:
                         continue
                     quoted = '"' + table_name.replace('"', '""') + '"'
                     try:
-                        # One grouped pass supplies per-series and store-wide counts.
-                        # Keep exact totals while avoiding separate full-table COUNT scans.
-                        aggregate_rows = connection.execute(
-                            f"SELECT series_id, COUNT(*) AS total, "
-                            f"SUM(CASE WHEN processed = 0 THEN 1 ELSE 0 END) AS pending, "
-                            f"MAX(timestamp_ms) AS timestamp_ms, MAX(collected_at_utc) AS collected_at_utc "
-                            f"FROM {quoted} GROUP BY series_id"
-                        ).fetchall()
-                        point_store["total"] += sum(int(row["total"] or 0) for row in aggregate_rows)
-                        point_store["pending"] += sum(int(row["pending"] or 0) for row in aggregate_rows)
-                        by_series = {str(row["series_id"]): row for row in aggregate_rows}
+                        initialized = None
+                        if stats_schema_ready:
+                            initialized = connection.execute(
+                                "SELECT 1 FROM collector_bus_stats_state WHERE table_name = ?",
+                                (table_name,),
+                            ).fetchone()
+
+                        if initialized is not None:
+                            # Exact totals/pending are maintained transactionally by
+                            # PointBus triggers; reading them is independent of history size.
+                            stats_rows = connection.execute(
+                                "SELECT series_id, total, pending FROM collector_bus_stats "
+                                "WHERE table_name = ?",
+                                (table_name,),
+                            ).fetchall()
+                            point_store["total"] += sum(int(row["total"] or 0) for row in stats_rows)
+                            point_store["pending"] += sum(int(row["pending"] or 0) for row in stats_rows)
+                            by_series = {
+                                str(row["series_id"]): {
+                                    "total": int(row["total"] or 0),
+                                    "pending": int(row["pending"] or 0),
+                                    "timestamp_ms": None,
+                                    "collected_at_utc": None,
+                                }
+                                for row in stats_rows
+                            }
+                            for entry in entries:
+                                row = by_series.get(entry["series_id"])
+                                if row is None:
+                                    continue
+                                latest = connection.execute(
+                                    f"SELECT COALESCE(source_timestamp_ms, timestamp_ms) AS timestamp_ms, "
+                                    f"collected_at_utc FROM {quoted} WHERE series_id = ? "
+                                    f"ORDER BY COALESCE(source_timestamp_ms, timestamp_ms) DESC LIMIT 1",
+                                    (entry["series_id"],),
+                                ).fetchone()
+                                if latest is not None:
+                                    row["timestamp_ms"] = latest["timestamp_ms"]
+                                    row["collected_at_utc"] = latest["collected_at_utc"]
+                        else:
+                            # Compatibility path for databases not yet initialized by
+                            # the current PointBus schema. It is used only until startup
+                            # creates and seeds the transactional counters.
+                            aggregate_rows = connection.execute(
+                                f"SELECT series_id, COUNT(*) AS total, "
+                                f"SUM(CASE WHEN processed = 0 THEN 1 ELSE 0 END) AS pending, "
+                                f"MAX(timestamp_ms) AS timestamp_ms, MAX(collected_at_utc) AS collected_at_utc "
+                                f"FROM {quoted} GROUP BY series_id"
+                            ).fetchall()
+                            point_store["total"] += sum(int(row["total"] or 0) for row in aggregate_rows)
+                            point_store["pending"] += sum(int(row["pending"] or 0) for row in aggregate_rows)
+                            by_series = {str(row["series_id"]): row for row in aggregate_rows}
+
                         for entry in entries:
                             row = by_series.get(entry["series_id"])
                             if row is None:
