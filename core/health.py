@@ -17,8 +17,16 @@ def build_health_report(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
         "detections": resolve_path(stores.get("detections_sqlite", "data/core/detections.sqlite")),
         "feedback": resolve_path((cfg.get("feedback") or {}).get("store_path", "data/core/alert_feedback.sqlite")),
     }
-    bus_cfg = cfg.get("bus") if isinstance(cfg.get("bus"), dict) else {}
-    bus_path = resolve_path(bus_cfg.get("sqlite_path") or bus_cfg.get("path") or "data/collector/bus.sqlite")
+    bus_config_error = None
+    try:
+        # The shared Bus path is owned by the Collector Registry, not core.json.
+        from collector.config_loader import load_collector_config, resolve_bus_path
+        bus_path = resolve_bus_path(load_collector_config())
+    except Exception as exc:
+        # Keep the health command useful during a Registry/configuration failure,
+        # but make the fallback explicit instead of silently reporting the wrong DB.
+        bus_path = resolve_path("data/bus/points.sqlite")
+        bus_config_error = f"{type(exc).__name__}: {exc}"
 
     def _sqlite_stats(p: Path) -> dict[str, Any]:
         info: dict[str, Any] = {"path": str(p), "exists": p.exists()}
@@ -28,7 +36,8 @@ def build_health_report(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
         conn = None
         try:
             import sqlite3
-            conn = sqlite3.connect(str(p))
+            conn = sqlite3.connect(p.as_uri() + "?mode=ro", uri=True, timeout=5)
+            conn.execute("PRAGMA query_only = ON")
             tables = [r[0] for r in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
             ).fetchall()]
@@ -82,5 +91,6 @@ def build_health_report(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
         "alert_error": alert_err,
         "feedback": {"status": "retired"},
         "stores": {k: _sqlite_stats(Path(v)) for k, v in paths.items()},
+        "bus_config_error": bus_config_error,
         "bus": _sqlite_stats(Path(bus_path)),
     }
