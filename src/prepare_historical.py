@@ -169,13 +169,35 @@ class HistoricalDataPreparer:
             if df.shape[1] < 2:
                 self.invalid_input_rows += len(df)
                 continue
-            df = df.iloc[:, :2].copy()
             first_cell = str(df.iloc[0, 0]).strip().casefold() if len(df) else ""
             second_cell = str(df.iloc[0, 1]).strip().casefold() if len(df) else ""
-            if first_cell in {"timestamp_ms", "timestamp", "time"} and second_cell in {
-                "value", "traffic", "bytes"
-            }:
+            has_header = (
+                first_cell in {"timestamp_ms", "timestamp", "time"}
+                and second_cell in {"value", "traffic", "bytes"}
+            )
+            if has_header:
+                header = [str(value).strip().casefold() for value in df.iloc[0].tolist()]
+                if "series_name" in header:
+                    series_index = header.index("series_name")
+                    series_names = (
+                        df.iloc[1:, series_index]
+                        .astype("string")
+                        .str.strip()
+                    )
+                    distinct_series = sorted({
+                        value for value in series_names.tolist()
+                        if value and value.casefold() not in {"nan", "none"}
+                    })
+                    if len(distinct_series) > 1:
+                        preview = ", ".join(distinct_series[:8])
+                        suffix = " ..." if len(distinct_series) > 8 else ""
+                        raise RuntimeError(
+                            f"{file_path.name} contains {len(distinct_series)} independent Grafana "
+                            f"series ({preview}{suffix}). A single Collector Registry entry must "
+                            "not merge multiple measurements into one Baseline."
+                        )
                 df = df.iloc[1:].copy()
+            df = df.iloc[:, :2].copy()
             df.columns = ["timestamp_ms", "value"]
             timestamp_text = df["timestamp_ms"].str.strip()
             value_text = df["value"].str.strip()
