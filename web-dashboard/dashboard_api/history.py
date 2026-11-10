@@ -533,13 +533,41 @@ def _start_collection(days: Any) -> dict[str, Any]:
         # The child may already have updated the initial manifest (including a
         # startup failure). Merge the PID into the latest on-disk version rather
         # than overwriting it with this parent's stale in-memory copy.
-        recorded = _read_json(manifest_path) or initial
-        recorded["process_id"] = process.pid
-        # Record immediately after Popen returns. The process creation time is
-        # just before this timestamp, making PID-reuse checks reliable without
-        # confusing a freshly launched process for a recycled PID.
-        recorded["process_launch_observed_at_utc"] = _utc_now()
-        _write_json_atomic(manifest_path, recorded)
+        try:
+            recorded = _read_json(manifest_path) or initial
+            recorded["process_id"] = process.pid
+            # Record immediately after Popen returns. The process creation time is
+            # just before this timestamp, making PID-reuse checks reliable without
+            # confusing a freshly launched process for a recycled PID.
+            recorded["process_launch_observed_at_utc"] = _utc_now()
+            _write_json_atomic(manifest_path, recorded)
+        except Exception as exc:
+            # If the run cannot be made discoverable on disk, stop the child
+            # instead of leaving an unmanaged History Collector process behind.
+            try:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        try:
+                            process.wait(timeout=5)
+                        except (OSError, subprocess.TimeoutExpired):
+                            pass
+            except OSError:
+                pass
+            failed = _read_json(manifest_path) or initial
+            failed["status"] = "failed"
+            failed["fatal_error"] = f"Unable to persist History Collector process identity; worker was stopped: {exc}"
+            failed["completed_at_utc"] = _utc_now()
+            try:
+                _write_json_atomic(manifest_path, failed)
+            except Exception:
+                pass
+            raise HistoryApiError(
+                f"Cannot record History Collector process identity; worker was stopped: {exc}"
+            ) from exc
         _ACTIVE_JOB = {
             "process": process,
             "run_dir": str(run_dir),
