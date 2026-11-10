@@ -9,12 +9,24 @@ import os
 import sqlite3
 import re
 import time
+import threading
+from functools import wraps
 from decimal import Decimal, InvalidOperation
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
+_CONFIG_WRITE_LOCK = threading.Lock()
+
+
+def _serialize_config_write(function):
+    """Prevent concurrent dashboard requests from losing config updates."""
+    @wraps(function)
+    def wrapped(*args, **kwargs):
+        with _CONFIG_WRITE_LOCK:
+            return function(*args, **kwargs)
+    return wrapped
 
 
 def _load_json(path: Path) -> dict[str, Any]:
@@ -1116,6 +1128,7 @@ def api_rule_config_get() -> dict[str, Any]:
     return {"rules": rules, "revision": revision, "path": str(path.relative_to(ROOT))}
 
 
+@_serialize_config_write
 def api_rule_config_post(payload: dict[str, Any]) -> dict[str, Any]:
     import hashlib
     import os
@@ -1406,6 +1419,7 @@ def api_collector_config_get() -> dict[str, Any]:
     }
 
 
+@_serialize_config_write
 def api_collector_config_post(payload: dict[str, Any]) -> dict[str, Any]:
     import hashlib
     import os
