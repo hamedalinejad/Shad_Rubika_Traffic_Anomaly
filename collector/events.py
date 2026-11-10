@@ -101,6 +101,16 @@ class EventStore:
                     f"CREATE INDEX IF NOT EXISTS idx_{self.table}_type "
                     f"ON {self.table}(event_type, id)"
                 )
+                # Match the operational dashboard's case-insensitive 15-minute
+                # severity filters and the EventStore's grouped severity counts.
+                conn.execute(
+                    f"CREATE INDEX IF NOT EXISTS idx_{self.table}_level_created "
+                    f"ON {self.table}(lower(level), created_at_utc)"
+                )
+                conn.execute(
+                    f"CREATE INDEX IF NOT EXISTS idx_{self.table}_level "
+                    f"ON {self.table}(level)"
+                )
                 conn.commit()
             _initialized_stores.add(key)
 
