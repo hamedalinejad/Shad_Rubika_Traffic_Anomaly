@@ -709,6 +709,13 @@ class BaselineBuilder:
         )
         if not result.get("published"):
             raise RuntimeError(f"Baseline publish failed: {result.get('errors') or result}")
+        if not result.get("activated"):
+            activation = result.get("activation") or {}
+            raise RuntimeError(
+                "Baseline version was written and validated but was not activated; "
+                "Core will continue using the previous active version. "
+                f"Activation details: {activation.get('errors') or activation}"
+            )
 
         art = (
             baseline_root / panel_folder / "versions" / str(version) / "baseline.parquet"
