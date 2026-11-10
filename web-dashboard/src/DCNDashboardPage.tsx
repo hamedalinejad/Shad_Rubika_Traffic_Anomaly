@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, RefreshCw, Search, Waves } from "lucide-react";
 import { errorMessage, fetchDcnDashboard, fetchMciWanDashboard, fetchSourceDashboard } from "./api/client";
 
@@ -199,25 +199,31 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const requestSequence = useRef(0);
 
   const refresh = useCallback(async () => {
+    const requestId = ++requestSequence.current;
     setLoading(true);
     try {
       const result = dashboardType === "mci-wan" ? await fetchMciWanDashboard(Number(limit)) : dashboardType === "dcn" ? await fetchDcnDashboard(Number(limit)) : await fetchSourceDashboard(dashboardType, Number(limit));
+      if (requestId !== requestSequence.current) return;
       if (result.status !== "ok") throw new Error(result.error || "Source dashboard data is unavailable.");
       setData(result as DcnPayload);
       setError("");
     } catch (reason) {
-      setError(errorMessage(reason));
+      if (requestId === requestSequence.current) setError(errorMessage(reason));
     } finally {
-      setLoading(false);
+      if (requestId === requestSequence.current) setLoading(false);
     }
   }, [limit, dashboardType]);
 
   useEffect(() => {
     void refresh();
     const timer = window.setInterval(() => void refresh(), 30000);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearInterval(timer);
+      requestSequence.current += 1;
+    };
   }, [refresh]);
 
   const filteredPanels = useMemo(() => (data?.panels || []).filter((panel) =>
