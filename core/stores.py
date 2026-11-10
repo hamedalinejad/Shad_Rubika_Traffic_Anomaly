@@ -4,12 +4,27 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
+from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
 from collector.sqlite_support import backup_sqlite_file
 
+
+
+
+
+
+@contextmanager
+def _managed_connection(factory):
+    """Keep sqlite transaction semantics and always close the connection."""
+    conn = factory()
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
 
 def _strict_sqlite_integer(value: Any, field: str, *, minimum: int = 0) -> int:
@@ -57,7 +72,7 @@ class DetectionStore:
         return conn
 
     def _init(self) -> None:
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS detections (
@@ -116,7 +131,7 @@ class DetectionStore:
         if slot is not None and slot > 719:
             raise ValueError("slot_index must be in [0, 719]")
         detail_json = json.dumps(row.get("detail") or {}, ensure_ascii=False, allow_nan=False)
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             cursor = conn.execute(
                 """
                 INSERT INTO detections (
@@ -154,7 +169,7 @@ class DetectionStore:
             raise ValueError("limit must not exceed 100000")
         if safe_limit == 0:
             return []
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             rows = conn.execute(
                 "SELECT * FROM detections ORDER BY id DESC LIMIT ?",
                 (safe_limit,),
@@ -166,7 +181,7 @@ class DetectionStore:
         sid = str(series_id)
         if sid in self._latest_timestamp_cache:
             return self._latest_timestamp_cache[sid]
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             row = conn.execute(
                 "SELECT MAX(timestamp_ms) AS timestamp_ms FROM detections WHERE series_id = ?",
                 (sid,),
@@ -213,7 +228,7 @@ class DetectionStore:
         Legacy rows do not prove that the AlertStore transition also finished;
         they remain eligible for retry so a missing alert can be repaired.
         """
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             row = conn.execute(
                 "SELECT * FROM detections WHERE series_id = ? AND timestamp_ms = ?",
                 (str(series_id), int(timestamp_ms)),
@@ -243,7 +258,7 @@ class DetectionStore:
         """
         series_id = str(record["series_id"])
         timestamp_ms = int(record["timestamp_ms"])
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             existing = conn.execute(
                 "SELECT detail_json FROM detections WHERE series_id = ? AND timestamp_ms = ?",
                 (series_id, timestamp_ms),
@@ -298,7 +313,7 @@ class AlertStore:
         return conn
 
     def _init(self) -> None:
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS alerts (
@@ -405,7 +420,7 @@ class AlertStore:
         safe_error = str(error or "unknown processing error")[:4000]
         table_name = str(bus_table)
         point_id = _strict_sqlite_integer(bus_id, "bus_id", minimum=1)
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             # Serialize read/increment/write so concurrent workers cannot lose attempts.
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
@@ -447,7 +462,7 @@ class AlertStore:
             return 0
         rows = [(str(table), _strict_sqlite_integer(bus_id, "bus_id", minimum=1)) for table, bus_id in items]
         changed = 0
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             for table, bus_id in rows:
                 cursor = conn.execute(
                     """
@@ -470,7 +485,7 @@ class AlertStore:
     ) -> list[dict[str, Any]]:
         """List retry, recovered and quarantined bus points for operator diagnosis."""
         limit = min(10000, _strict_sqlite_integer(limit, "limit", minimum=1))
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             if status:
                 rows = conn.execute(
                     """SELECT * FROM core_processing_failures
@@ -682,7 +697,7 @@ class AlertStore:
         title: str,
         detail: dict[str, Any] | None = None,
     ) -> str:
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             result = self._open_or_touch_on_connection(conn, series_id, direction, severity, title, detail)
             conn.commit()
             return result
@@ -697,7 +712,7 @@ class AlertStore:
         alert_id: int | None = None,
     ) -> int:
         """Resolve selected OPEN alerts, optionally scoped to rule or alert id."""
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             count = self._resolve_on_connection(
                 conn, series_id, direction, detail=detail, rule=rule, alert_id=alert_id
             )
@@ -714,7 +729,7 @@ class AlertStore:
         """Commit alert transitions and state atomically, then notify externally."""
         counts = {"opened": 0, "updated": 0, "resolved": 0}
         notifications: list[dict[str, Any]] = []
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             supported_actions = {"open", "open_or_touch", "touch", "resolve"}
             for action in actions:
                 if not isinstance(action, dict):
@@ -773,7 +788,7 @@ class AlertStore:
 
     def load_ops_states(self) -> dict[str, dict[str, Any]]:
         """Load persistent monitor state; a corrupt row does not block other series."""
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             rows = conn.execute("SELECT series_id, state_json FROM ops_series_state").fetchall()
         states: dict[str, dict[str, Any]] = {}
         for row in rows:
@@ -787,7 +802,7 @@ class AlertStore:
 
     def load_engine_state(self, engine_name: str) -> dict[str, Any]:
         """Load persisted state for a stateful detector/gate."""
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             row = conn.execute(
                 "SELECT state_json FROM core_engine_state WHERE engine_name = ?",
                 (str(engine_name),),
@@ -815,7 +830,7 @@ class AlertStore:
         ]
         if not rows:
             return
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             conn.executemany(
                 """
                 INSERT INTO core_engine_state (engine_name, state_json)
@@ -829,7 +844,7 @@ class AlertStore:
             conn.commit()
 
     def get_engine_states(self) -> list[dict[str, Any]]:
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             rows = conn.execute(
                 "SELECT engine_name, state_json, updated_at_utc FROM core_engine_state ORDER BY engine_name"
             ).fetchall()
@@ -847,7 +862,7 @@ class AlertStore:
         return result
 
     def get_ops_states(self) -> list[dict[str, Any]]:
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             rows = conn.execute(
                 "SELECT series_id, state_json, updated_at_utc FROM ops_series_state ORDER BY series_id"
             ).fetchall()
@@ -867,7 +882,7 @@ class AlertStore:
     def iter_open_alerts(self, batch_size: int = 1000):
         """Yield every OPEN alert in bounded memory for durable report exports."""
         batch_size = max(1, min(int(batch_size), 10000))
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             cursor = conn.execute(
                 "SELECT * FROM alerts WHERE status = 'OPEN' AND upper(series_id) NOT LIKE '%WAF_POLICY%' ORDER BY id ASC"
             )
@@ -882,7 +897,7 @@ class AlertStore:
         """Aggregate exact open-alert counts without materializing alert detail JSON."""
         counts = {"open": 0, "critical": 0, "warning": 0, "critical_signals": 0}
         signal_directions = {"SPIKE_UP", "SPIKE_DOWN", "MISSING"}
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             rows = conn.execute(
                 """
                 SELECT severity, direction, COUNT(*) AS count
@@ -904,7 +919,7 @@ class AlertStore:
         return counts
 
     def alert_history(self, limit: int = 100, *, series_id: str | None = None) -> list[dict[str, Any]]:
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             if series_id:
                 rows = conn.execute(
                     "SELECT * FROM alert_history WHERE series_id = ? ORDER BY id DESC LIMIT ?",
@@ -918,7 +933,7 @@ class AlertStore:
         return [dict(row) for row in rows]
 
     def open_alerts(self, limit: int = 50) -> list[dict[str, Any]]:
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             rows = conn.execute(
                 "SELECT * FROM alerts WHERE status = 'OPEN' ORDER BY last_seen_utc DESC LIMIT ?",
                 (int(limit),),
@@ -945,7 +960,7 @@ class CoreStateStore:
     def _init(self) -> None:
         # These two ledgers are the only tables the canonical Core runtime owns.
         # Existing alerts/alert_history/ops tables in old deployments are untouched.
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS core_processing_failures (
@@ -995,7 +1010,7 @@ class CoreStateStore:
         safe_error = str(error or "unknown processing error")[:4000]
         table_name = str(bus_table)
         point_id = int(bus_id)
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 "SELECT attempts FROM core_processing_failures WHERE bus_table = ? AND bus_id = ?",
@@ -1035,7 +1050,7 @@ class CoreStateStore:
         changed = 0
         if not items:
             return changed
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             for table, bus_id in items:
                 cursor = conn.execute(
                     """
@@ -1058,7 +1073,7 @@ class CoreStateStore:
     ) -> list[dict[str, Any]]:
         """List retrying, recovered and quarantined Bus points."""
         limit = max(1, min(int(limit), 10000))
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             if status:
                 rows = conn.execute(
                     """SELECT * FROM core_processing_failures
@@ -1075,7 +1090,7 @@ class CoreStateStore:
 
     def load_engine_state(self, engine_name: str) -> dict[str, Any]:
         """Load a persisted canonical per-series state checkpoint."""
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             row = conn.execute(
                 "SELECT state_json FROM core_engine_state WHERE engine_name = ?",
                 (str(engine_name),),
@@ -1099,7 +1114,7 @@ class CoreStateStore:
         ]
         if not rows:
             return
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             conn.executemany(
                 """
                 INSERT INTO core_engine_state (engine_name, state_json)
@@ -1150,7 +1165,7 @@ class EvaluationStore:
                 backup = backup_sqlite_file(self.db_path, reason="evaluation_provenance_migration")
                 if backup is None:
                     raise RuntimeError("Evaluation provenance migration backup could not be created")
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS evaluations (
@@ -1234,7 +1249,7 @@ class EvaluationStore:
             _strict_sqlite_integer(point_id_raw, "point_id", minimum=1)
             if point_id_raw is not None else None
         )
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             cursor = conn.execute(
                 """
                 INSERT INTO evaluations (
@@ -1286,7 +1301,7 @@ class EvaluationStore:
 
         inserted = 0
         duplicates = 0
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             try:
                 for row in rows:
                     series_id = str(row.get("series_id") or "").strip()
@@ -1353,11 +1368,11 @@ class EvaluationStore:
         return {"inserted": inserted, "duplicates": duplicates}
 
     def count(self) -> int:
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             return int(conn.execute("SELECT COUNT(*) FROM evaluations").fetchone()[0])
 
     def recent(self, limit: int = 50) -> list[dict[str, Any]]:
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             rows = conn.execute(
                 """
                 SELECT * FROM evaluations
