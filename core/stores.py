@@ -382,6 +382,12 @@ class AlertStore:
                 "CREATE INDEX IF NOT EXISTS idx_processing_failures_status_time "
                 "ON core_processing_failures(status, last_seen_utc DESC)"
             )
+            # System Status groups and filters by upper(status); this expression
+            # index prevents repeated full scans as the processing ledger grows.
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_processing_failures_status_upper_time "
+                "ON core_processing_failures(upper(status), last_seen_utc DESC, id DESC)"
+            )
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS ops_series_state (
