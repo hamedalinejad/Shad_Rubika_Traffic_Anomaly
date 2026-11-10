@@ -494,7 +494,33 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
                 raise BaselineStudioError(f"Cannot start Baseline worker: {exc}") from exc
         # Keep PID in its own file. Rewriting manifest after spawn can race
         # with the worker's first atomic progress update and clobber fresh state.
-        (run_dir / "worker.pid").write_text(str(process.pid), encoding="ascii")
+        try:
+            (run_dir / "worker.pid").write_text(str(process.pid), encoding="ascii")
+        except OSError as exc:
+            # Do not leave an unmanaged worker running when its PID cannot be
+            # persisted; the dashboard would otherwise be unable to find/stop it.
+            try:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=5)
+            except OSError:
+                pass
+            failed = _read_json(run_dir / "manifest.json") or initial
+            failed["status"] = "failed"
+            failed["stage"] = "startup_failed"
+            failed["finished_at_utc"] = _utc_now()
+            failed["fatal_error"] = f"Unable to persist worker PID; worker was stopped: {exc}"
+            try:
+                _write_json_atomic(run_dir / "manifest.json", failed)
+            except OSError:
+                pass
+            raise BaselineStudioError(
+                f"Cannot record Baseline worker PID; worker was stopped: {exc}"
+            ) from exc
         _ACTIVE_JOB = {"process": process, "run_dir": str(run_dir), "run_id": run_id}
 
     return {
