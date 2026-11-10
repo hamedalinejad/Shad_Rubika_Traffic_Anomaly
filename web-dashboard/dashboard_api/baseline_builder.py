@@ -506,7 +506,10 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
                         process.wait(timeout=5)
                     except subprocess.TimeoutExpired:
                         process.kill()
-                        process.wait(timeout=5)
+                        try:
+                            process.wait(timeout=5)
+                        except (OSError, subprocess.TimeoutExpired):
+                            pass
             except OSError:
                 pass
             failed = _read_json(run_dir / "manifest.json") or initial
