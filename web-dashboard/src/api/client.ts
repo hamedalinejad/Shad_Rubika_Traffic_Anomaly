@@ -32,47 +32,80 @@ async function parseJson(response: Response): Promise<any> {
   }
 }
 
-export async function fetchJson<T = any>(url: string, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(url, {
-    method: "GET",
-    cache: "no-store",
-    headers: requestHeaders({ Accept: "application/json" }),
-    signal,
-  });
-  const payload = await parseJson(response);
-  if (!response.ok) {
-    const msg =
-      typeof payload === "object" && payload && "error" in payload
-        ? String((payload as { error: string }).error)
-        : `Request failed with HTTP ${response.status}.`;
-    throw new Error(msg);
+function createRequestSignal(
+  externalSignal?: AbortSignal,
+  timeoutMs = 30_000,
+): { signal: AbortSignal; dispose: () => void } {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(
+    () => controller.abort(new Error(`API request timed out after ${timeoutMs} ms.`)),
+    timeoutMs,
+  );
+  const relayAbort = () => controller.abort(externalSignal?.reason);
+  if (externalSignal) {
+    if (externalSignal.aborted) relayAbort();
+    else externalSignal.addEventListener("abort", relayAbort, { once: true });
   }
-  return payload as T;
+  return {
+    signal: controller.signal,
+    dispose: () => {
+      window.clearTimeout(timeout);
+      externalSignal?.removeEventListener("abort", relayAbort);
+    },
+  };
+}
+
+export async function fetchJson<T = any>(url: string, signal?: AbortSignal): Promise<T> {
+  const request = createRequestSignal(signal);
+  try {
+    const response = await fetch(url, {
+      method: "GET",
+      cache: "no-store",
+      headers: requestHeaders({ Accept: "application/json" }),
+      signal: request.signal,
+    });
+    const payload = await parseJson(response);
+    if (!response.ok) {
+      const msg =
+        typeof payload === "object" && payload && "error" in payload
+          ? String((payload as { error: string }).error)
+          : `Request failed with HTTP ${response.status}.`;
+      throw new Error(msg);
+    }
+    return payload as T;
+  } finally {
+    request.dispose();
+  }
 }
 
 export async function postJson<T = any>(url: string, body: unknown, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(url, {
-    method: "POST",
-    cache: "no-store",
-    headers: requestHeaders({
-      Accept: "application/json",
-      "Content-Type": "application/json",
-    }),
-    body: JSON.stringify(body ?? {}),
-    signal,
-  });
-  const payload = await parseJson(response);
-  if (!response.ok) {
-    const err = new Error(
-      typeof payload === "object" && payload && "error" in payload
-        ? String((payload as { error: string }).error)
-        : `Request failed with HTTP ${response.status}.`,
-    ) as Error & { status?: number; payload?: unknown };
-    err.status = response.status;
-    err.payload = payload;
-    throw err;
+  const request = createRequestSignal(signal);
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      cache: "no-store",
+      headers: requestHeaders({
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      }),
+      body: JSON.stringify(body ?? {}),
+      signal: request.signal,
+    });
+    const payload = await parseJson(response);
+    if (!response.ok) {
+      const err = new Error(
+        typeof payload === "object" && payload && "error" in payload
+          ? String((payload as { error: string }).error)
+          : `Request failed with HTTP ${response.status}.`,
+      ) as Error & { status?: number; payload?: unknown };
+      err.status = response.status;
+      err.payload = payload;
+      throw err;
+    }
+    return payload as T;
+  } finally {
+    request.dispose();
   }
-  return payload as T;
 }
 
 export async function fetchSeriesList(): Promise<any> {
