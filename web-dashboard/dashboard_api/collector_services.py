@@ -569,6 +569,65 @@ def check_store_health(db_path: Path, table: str) -> dict:
         result["error"] = str(exc)
     return result
 
+def check_bus_store_health(db_path: Path, tables: list[str]) -> dict:
+    """Check all Registry Bus tables through one read-only SQLite connection."""
+    result = {
+        "exists": db_path.is_file(),
+        "readable": False,
+        "database": db_path.name,
+        "table": tables[0] if tables else None,
+        "tables_checked": [],
+        "error": None,
+    }
+    if not result["exists"]:
+        result["error"] = "Database file not found."
+        return result
+    if not tables:
+        result["error"] = "No enabled Bus tables are configured."
+        return result
+
+    db_uri = db_path.as_uri() + "?mode=ro"
+    checked: list[dict[str, Any]] = []
+    try:
+        with closing(sqlite3.connect(db_uri, uri=True, timeout=3.0)) as connection:
+            connection.execute("PRAGMA query_only = ON")
+            existing = {
+                str(row[0]) for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            for table in dict.fromkeys(str(value) for value in tables):
+                item = {"table": table, "readable": False, "error": None}
+                if not IDENTIFIER_RE.fullmatch(table):
+                    item["error"] = "Invalid SQLite table name."
+                elif table not in existing:
+                    item["error"] = "Configured Bus table does not exist."
+                else:
+                    quoted = '"' + table.replace('"', '""') + '"'
+                    try:
+                        connection.execute(
+                            f"SELECT 1 FROM {quoted} LIMIT 1"
+                        ).fetchone()
+                        item["readable"] = True
+                    except sqlite3.Error as exc:
+                        item["error"] = str(exc)
+                checked.append(item)
+    except (sqlite3.Error, OSError) as exc:
+        result["error"] = f"{type(exc).__name__}: {exc}"
+        result["tables_checked"] = checked
+        return result
+
+    failed = [item for item in checked if not item["readable"]]
+    result["tables_checked"] = checked
+    result["readable"] = bool(checked) and not failed
+    if failed:
+        result["error"] = "; ".join(
+            f"{item['table']}: {item['error'] or 'unreadable'}"
+            for item in failed
+        )
+    return result
+
+
 def _read_process_heartbeat(config: dict, interval_seconds: int) -> dict:
     """Read process heartbeat without claiming liveness from traffic freshness alone."""
     runtime = config.get("runtime") or {}
