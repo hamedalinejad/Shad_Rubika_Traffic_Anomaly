@@ -82,24 +82,32 @@ def compute_table_checksum(conn: sqlite3.Connection, table: str) -> dict[str, An
     cols = _table_columns(conn, table)
     ts_col = "source_timestamp_ms" if "source_timestamp_ms" in cols else "timestamp_ms"
     val_col = "value_raw" if "value_raw" in cols else "value"
-    rows = conn.execute(
+    cursor = conn.execute(
         f'SELECT series_id, "{ts_col}" AS ts, "{val_col}" AS val FROM {table} '
         f'ORDER BY series_id ASC, ts ASC, id ASC'
-    ).fetchall()
+    )
     h = hashlib.sha256()
-    for series_id, ts, val in rows:
-        # Preserve exact text form of the stored value (no float formatting drift for ints)
-        if val is None:
-            vtext = ""
-        elif isinstance(val, float) and val.is_integer():
-            vtext = str(int(val))
-        else:
-            vtext = str(val)
-        line = f"{series_id}\t{ts}\t{vtext}\n".encode("utf-8", errors="surrogateescape")
-        h.update(line)
+    row_count = 0
+    # Schema migration can run against a large, years-old Bus. Stream the
+    # checksum so its one-time verification never materializes the whole table.
+    while True:
+        rows = cursor.fetchmany(10_000)
+        if not rows:
+            break
+        row_count += len(rows)
+        for series_id, ts, val in rows:
+            # Preserve exact text form of the stored value (no float formatting drift for ints)
+            if val is None:
+                vtext = ""
+            elif isinstance(val, float) and val.is_integer():
+                vtext = str(int(val))
+            else:
+                vtext = str(val)
+            line = f"{series_id}\t{ts}\t{vtext}\n".encode("utf-8", errors="surrogateescape")
+            h.update(line)
     return {
         "table": table,
-        "row_count": len(rows),
+        "row_count": row_count,
         "sha256": h.hexdigest(),
         "ts_column": ts_col,
         "value_column": val_col,
