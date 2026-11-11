@@ -202,7 +202,13 @@ class GrafanaClient:
             raise GrafanaClientError(f"Timeout on {method} {path}", kind="timeout") from e
         except urllib.error.HTTPError as e:
             try:
-                detail = e.read().decode("utf-8", errors="replace")[:500]
+                # Bound error-body reads just like successful responses. An
+                # oversized Grafana error page must not bypass the response
+                # memory limit or allocate an unbounded buffer in a worker.
+                detail_bytes = e.read(501)
+                detail = detail_bytes[:500].decode("utf-8", errors="replace")
+                if len(detail_bytes) > 500:
+                    detail += "…"
             except Exception:
                 detail = ""
             kind = "unauthorized" if e.code in (401, 403) else "http"
