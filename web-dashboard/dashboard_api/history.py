@@ -250,7 +250,7 @@ def _history_start_lock(output_root: Path):
             break
         except FileExistsError:
             lock_owner = _read_json(lock_path) or {}
-            if lock_owner and _pid_alive(lock_owner.get("pid")):
+            if lock_owner and _pid_alive(lock_owner.get("pid"), lock_owner.get("created_at_utc")):
                 raise HistoryApiError("A history collection is already running or being initialized.")
             try:
                 lock_age = max(0.0, time.time() - lock_path.stat().st_mtime)
