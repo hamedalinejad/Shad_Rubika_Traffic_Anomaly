@@ -90,27 +90,8 @@ def handle_collector_get(handler, path: str, parsed, services: dict) -> bool:
             if not configured_tables:
                 configured_tables = [points_table]
 
-            table_health = [
-                services["check_store_health"](points_db, table)
-                for table in configured_tables
-            ]
-            failed_tables = [
-                item for item in table_health if not item.get("readable")
-            ]
-            points_health = {
-                "exists": points_db.is_file(),
-                "readable": bool(table_health) and not failed_tables,
-                "database": points_db.name,
-                "table": points_table,
-                "tables_checked": table_health,
-                "error": (
-                    "; ".join(
-                        f"{item.get('table')}: {item.get('error') or 'unreadable'}"
-                        for item in failed_tables
-                    )
-                    if failed_tables else None
-                ),
-            }
+            from dashboard_api.collector_services import check_bus_store_health
+            points_health = check_bus_store_health(points_db, configured_tables)
             stores_ok = events_health["readable"] and points_health["readable"]
             handler.send_json(200 if stores_ok else 503, {
                 "ok": stores_ok, "database": events_db.name, "table": events_table,
