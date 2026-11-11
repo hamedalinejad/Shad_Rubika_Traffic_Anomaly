@@ -240,9 +240,11 @@ def _active_run(reports_root: Path) -> dict[str, Any] | None:
             continue
         manifest = result["manifest"]
         if manifest.get("status") in {"starting", "running"}:
-            worker_pid = manifest.get("process_id")
+            identity = _read_json(run_dir / "worker_identity.json") or {}
+            worker_pid = identity.get("pid") or manifest.get("process_id")
             expected_started_at = (
-                manifest.get("started_at_utc") if worker_pid is not None else None
+                identity.get("launch_observed_at_utc")
+                or (manifest.get("started_at_utc") if manifest.get("process_id") is not None else None)
             )
             if worker_pid is None:
                 try:
@@ -495,6 +497,12 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
         # Keep PID in its own file. Rewriting manifest after spawn can race
         # with the worker's first atomic progress update and clobber fresh state.
         try:
+            _write_json_atomic(run_dir / "worker_identity.json", {
+                "pid": process.pid,
+                # Popen has returned, so this timestamp is safely after process
+                # creation and can be used to detect Windows PID reuse.
+                "launch_observed_at_utc": _utc_now(),
+            })
             (run_dir / "worker.pid").write_text(str(process.pid), encoding="ascii")
         except OSError as exc:
             # Do not leave an unmanaged worker running when its PID cannot be
