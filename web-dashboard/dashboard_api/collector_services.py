@@ -9,11 +9,14 @@ from typing import Any
 from contextlib import closing
 import os
 import math
+import re
+import sqlite3
 import sys
 from pathlib import Path
 
 # Make project-root utilities available even when server.py is launched directly.
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
+IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
