@@ -1,6 +1,7 @@
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
 import logging
+from logging.handlers import RotatingFileHandler
 
 # ------------------------------------------------------------
 # Paths
@@ -64,7 +65,14 @@ def setup_logger(name: str = "anomaly") -> logging.Logger:
         logger.addHandler(ch)
 
         # File: full INFO trail for audit
-        fh = logging.FileHandler(LOGS_DIR / "app.log", encoding="utf-8")
+        # Keep long-running Baseline/History workflows from growing app.log
+        # without bound. Retain a small, predictable audit window on disk.
+        fh = RotatingFileHandler(
+            LOGS_DIR / "app.log",
+            maxBytes=5 * 1024 * 1024,
+            backupCount=5,
+            encoding="utf-8",
+        )
         fh.setLevel(logging.INFO)
         fh.setFormatter(formatter)
         logger.addHandler(fh)
