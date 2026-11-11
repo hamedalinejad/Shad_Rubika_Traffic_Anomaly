@@ -47,6 +47,7 @@ from collector import ui
 from collector.time_display import fmt_iran, ms_to_utc, now_pair
 from process_utils import is_process_alive
 from collector.schedule import SeriesSchedule, seconds_until_next_collect, next_collect_at, describe_next_collect, iran_now
+from collector.raw_archive import run_if_due as run_raw_archive_if_due
 from src.utils import ROOT_DIR, setup_logger
 
 logger = setup_logger("collector")
@@ -1831,6 +1832,20 @@ def _cmd_loop(cfg: dict[str, Any]) -> None:
                 ui.error(f"cycle error: {exc}")
                 _safe_emit(events, "error", "cycle_error", str(exc))
                 logger.exception("cycle error")
+
+            # Move only acknowledged raw Bus rows older than the six-hour live window.
+            # Archive failures are isolated from collection and retried on the next cycle.
+            try:
+                archive_result = run_raw_archive_if_due(cfg)
+                if archive_result.get("status") == "success":
+                    logger.info(
+                        "Raw archive status=success rows_copied=%s rows_deleted=%s tables=%s",
+                        archive_result.get("rows_copied"),
+                        archive_result.get("rows_deleted"),
+                        archive_result.get("tables_processed"),
+                    )
+            except Exception:
+                logger.exception("Raw Collector archive cycle failed; live collection will continue")
 
             finished_utc = _utc_stamp()
             next_cycle_at = next_collect_at(sched)
