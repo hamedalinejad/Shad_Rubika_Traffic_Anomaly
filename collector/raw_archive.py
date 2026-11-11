@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -53,9 +54,19 @@ def _connect(path: Path) -> sqlite3.Connection:
     return conn
 
 
+@contextmanager
+def _managed(path: Path):
+    conn = _connect(path)
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
+
+
 def _initialize_archive(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with _connect(path) as conn:
+    with _managed(path) as conn:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute(
             """
@@ -148,10 +159,9 @@ def _archive_table(
     cutoff: str,
 ) -> tuple[int, int]:
     quoted = _safe_identifier(table)
-    with _connect(source_path) as source:
-        columns = _ensure_archive_table(source, _connect(archive_path_value), table)
-        # The archive connection is managed separately so the destination
-        # transaction is committed before source rows are ever deleted.
+    with _managed(source_path) as source, _managed(archive_path_value) as archive:
+        columns = _ensure_archive_table(source, archive, table)
+        # Destination schema is committed before any source row is selected.
     # Re-open connections explicitly for bounded batches and crash recovery.
     copied_total = 0
     deleted_total = 0
@@ -160,7 +170,7 @@ def _archive_table(
     id_index = columns.index("id")
 
     while True:
-        with _connect(source_path) as source:
+        with _managed(source_path) as source:
             rows = source.execute(
                 f"SELECT {column_sql} FROM {quoted} "
                 "WHERE processed=1 AND created_at_utc < ? ORDER BY id LIMIT ?",
@@ -174,7 +184,7 @@ def _archive_table(
 
         # Idempotent copy: if a previous attempt committed the archive but
         # stopped before deletion, the existing rows are verified, not duplicated.
-        with _connect(archive_path_value) as archive:
+        with _managed(archive_path_value) as archive:
             archive.execute("BEGIN IMMEDIATE")
             archive.executemany(
                 f"INSERT OR IGNORE INTO {quoted} ({column_sql}) VALUES ({placeholders})",
@@ -194,7 +204,7 @@ def _archive_table(
         # Delete only after every row in this batch is durable and verified in
         # the archive. Re-check processed/cutoff so pending Core rows are never
         # removed, even if their state changed while the copy was running.
-        with _connect(source_path) as source:
+        with _managed(source_path) as source:
             source.execute("BEGIN IMMEDIATE")
             before = source.total_changes
             source.executemany(
@@ -226,7 +236,7 @@ def run_if_due(cfg: dict[str, Any], *, force: bool = False) -> dict[str, Any]:
     cutoff_dt = now - timedelta(hours=KEEP_HOURS)
     cutoff = _stamp(cutoff_dt)
 
-    with _connect(destination) as archive:
+    with _managed(destination) as archive:
         last_success = _state_value(archive, "last_success_epoch")
         if not force and last_success is not None:
             try:
@@ -267,7 +277,7 @@ def run_if_due(cfg: dict[str, Any], *, force: bool = False) -> dict[str, Any]:
             deleted_total += deleted
             processed_tables += 1
         finished = _stamp(_utc_now())
-        with _connect(destination) as archive:
+        with _managed(destination) as archive:
             archive.execute(
                 """
                 UPDATE raw_archive_runs
@@ -293,7 +303,7 @@ def run_if_due(cfg: dict[str, Any], *, force: bool = False) -> dict[str, Any]:
         }
     except Exception as exc:
         finished = _stamp(_utc_now())
-        with _connect(destination) as archive:
+        with _managed(destination) as archive:
             archive.execute(
                 """
                 UPDATE raw_archive_runs
