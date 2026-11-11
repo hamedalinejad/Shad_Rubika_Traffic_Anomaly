@@ -7,11 +7,9 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
 
 from collector.config_loader import resolve_bus_path
 from src.utils import ROOT_DIR
