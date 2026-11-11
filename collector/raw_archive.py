@@ -149,6 +149,10 @@ def _ensure_archive_table(
         f"CREATE INDEX IF NOT EXISTS {_safe_identifier('idx_archive_' + table + '_created')} "
         f"ON {quoted}(created_at_utc, series_id)"
     )
+    source.execute(
+        f"CREATE INDEX IF NOT EXISTS {_safe_identifier('idx_' + table + '_archive_eligible')} "
+        f"ON {quoted}(created_at_utc, id) WHERE processed=1"
+    )
     return columns
 
 
@@ -206,12 +210,12 @@ def _archive_table(
         # removed, even if their state changed while the copy was running.
         with _managed(source_path) as source:
             source.execute("BEGIN IMMEDIATE")
-            before = source.total_changes
-            source.executemany(
+            delete_cursor = source.executemany(
                 f"DELETE FROM {quoted} WHERE id=? AND processed=1 AND created_at_utc < ?",
                 [(row_id, cutoff) for row_id in ids],
             )
-            deleted = source.total_changes - before
+            # cursor.rowcount excludes the Bus stats trigger's own UPDATEs.
+            deleted = max(0, int(delete_cursor.rowcount))
             source.commit()
 
         copied_total += len(rows)
@@ -262,7 +266,7 @@ def run_if_due(cfg: dict[str, Any], *, force: bool = False) -> dict[str, Any]:
     tables = sorted({
         str(item.get("bus_table")).strip()
         for item in (cfg.get("series") or [])
-        if isinstance(item, dict) and item.get("enabled") is True
+        if isinstance(item, dict)
         and isinstance(item.get("bus_table"), str) and item.get("bus_table").strip()
     })
     copied_total = 0
