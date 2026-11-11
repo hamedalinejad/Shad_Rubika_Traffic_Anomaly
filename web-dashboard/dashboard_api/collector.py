@@ -76,7 +76,41 @@ def handle_collector_get(handler, path: str, parsed, services: dict) -> bool:
             events_db, events_table = services["load_events_settings"]()
             points_db, points_table = services["load_points_settings"]()
             events_health = services["check_store_health"](events_db, events_table)
-            points_health = services["check_store_health"](points_db, points_table)
+
+            # The live Bus uses one table per enabled Registry series. Checking
+            # the legacy default "points" table can report a healthy Bus as down.
+            registry = services["load_config"]()
+            configured_tables = list(dict.fromkeys(
+                str(item.get("bus_table") or "").strip()
+                for item in (registry.get("series") or [])
+                if isinstance(item, dict)
+                and item.get("enabled") is True
+                and str(item.get("bus_table") or "").strip()
+            ))
+            if not configured_tables:
+                configured_tables = [points_table]
+
+            table_health = [
+                services["check_store_health"](points_db, table)
+                for table in configured_tables
+            ]
+            failed_tables = [
+                item for item in table_health if not item.get("readable")
+            ]
+            points_health = {
+                "exists": points_db.is_file(),
+                "readable": bool(table_health) and not failed_tables,
+                "database": points_db.name,
+                "table": points_table,
+                "tables_checked": table_health,
+                "error": (
+                    "; ".join(
+                        f"{item.get('table')}: {item.get('error') or 'unreadable'}"
+                        for item in failed_tables
+                    )
+                    if failed_tables else None
+                ),
+            }
             stores_ok = events_health["readable"] and points_health["readable"]
             handler.send_json(200 if stores_ok else 503, {
                 "ok": stores_ok, "database": events_db.name, "table": events_table,
