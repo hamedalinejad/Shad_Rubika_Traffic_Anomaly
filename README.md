@@ -120,3 +120,8 @@ CLI options remain available: option 6 builds a manual Baseline; option 11 build
 - `config/baseline.json`: سیاست ساخت Baseline (مرجع median برای Rule خانواده BASELINE).
 
 Core تنها محل اجرای Rule است؛ Dashboard موتور تشخیص مستقل ندارد.
+
+
+## آرشیو داده خام Collector
+
+Collector هر ۱۲ ساعت داده‌های خام پردازش‌شده قدیمی‌تر از ۶ ساعت را به دیتابیس تجمیعی `data/history/collector/collector_history.sqlite` منتقل می‌کند. انتقال فقط پس از کپی و تأیید کامل انجام می‌شود؛ داده‌های Pending و تمام Evaluationها، رویدادها و وضعیت‌های Core در محل فعلی باقی می‌مانند. فایل آرشیو در صورت نبود به‌صورت خودکار ساخته می‌شود و در اجراهای بعدی به همان دیتابیس اضافه خواهد شد.
