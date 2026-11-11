@@ -301,17 +301,22 @@ def _live_run_from_disk(output_root: Path) -> dict[str, Any] | None:
         if manifest.get("status") not in active_statuses:
             continue
 
-        pid = manifest.get("process_id")
+        # The parent publishes process identity in a separate atomic file.
+        # Reading it independently avoids racing the child, which owns and
+        # continuously updates collection_manifest.json.
+        identity = _read_json(run_dir / "worker_identity.json") or {}
+        pid = identity.get("pid") or manifest.get("process_id")
         age = _started_age_seconds(manifest)
         if pid is None and age is not None and age <= 120:
-            # The API writes the initial manifest just before spawning and then
-            # publishes the PID. Allow that short startup hand-off window.
+            # Allow the short hand-off window before either process identity
+            # record becomes visible on disk.
             result = _read_run(run_dir, include_log=True) or result
             result["active"] = True
             result["run_dir"] = run_dir
             return result
         expected_started_at = (
-            manifest.get("process_launch_observed_at_utc")
+            identity.get("launch_observed_at_utc")
+            or manifest.get("process_launch_observed_at_utc")
             or manifest.get("started_at_utc")
         )
         if pid is not None and _pid_alive(pid, expected_started_at):
@@ -560,17 +565,16 @@ def _start_collection(days: Any) -> dict[str, Any]:
                 _write_json_atomic(manifest_path, initial)
                 raise HistoryApiError(f"Cannot launch the History Collector: {exc}") from exc
 
-        # The child may already have updated the initial manifest (including a
-        # startup failure). Merge the PID into the latest on-disk version rather
-        # than overwriting it with this parent's stale in-memory copy.
+        # Keep the parent's process identity separate from the child's live
+        # manifest updates. A read/modify/replace of the manifest here can race
+        # with the child and overwrite a fresh startup failure or progress state.
         try:
-            recorded = _read_json(manifest_path) or initial
-            recorded["process_id"] = process.pid
-            # Record immediately after Popen returns. The process creation time is
-            # just before this timestamp, making PID-reuse checks reliable without
-            # confusing a freshly launched process for a recycled PID.
-            recorded["process_launch_observed_at_utc"] = _utc_now()
-            _write_json_atomic(manifest_path, recorded)
+            _write_json_atomic(run_dir / "worker_identity.json", {
+                "pid": process.pid,
+                # Record immediately after Popen returns so Windows PID-reuse
+                # checks can distinguish this worker from a recycled PID.
+                "launch_observed_at_utc": _utc_now(),
+            })
         except Exception as exc:
             # If the run cannot be made discoverable on disk, stop the child
             # instead of leaving an unmanaged History Collector process behind.
