@@ -13,8 +13,14 @@ def build_health_report(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     cfg = cfg or load_core_config()
     stores = cfg.get("stores") if isinstance(cfg.get("stores"), dict) else {}
     paths = {
-        "alerts": resolve_path(stores.get("alerts_sqlite", "data/core/alerts.sqlite")),
-        "detections": resolve_path(stores.get("detections_sqlite", "data/core/detections.sqlite")),
+        "alerts": resolve_path(stores.get("alerts_sqlite") or "data/core/alerts.sqlite"),
+        # The canonical Rule result store is evaluations_sqlite. Keep the
+        # legacy detections_sqlite key as a fallback for older deployments.
+        "detections": resolve_path(
+            stores.get("evaluations_sqlite")
+            or stores.get("detections_sqlite")
+            or "data/core/detections.sqlite"
+        ),
         "feedback": resolve_path((cfg.get("feedback") or {}).get("store_path", "data/core/alert_feedback.sqlite")),
     }
     bus_config_error = None
