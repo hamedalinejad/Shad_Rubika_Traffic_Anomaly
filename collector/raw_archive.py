@@ -192,15 +192,23 @@ def _archive_table(
                 f"INSERT OR IGNORE INTO {quoted} ({column_sql}) VALUES ({placeholders})",
                 payload,
             )
-            for expected in payload:
-                archived = archive.execute(
-                    f"SELECT {column_sql} FROM {quoted} WHERE id=?",
-                    (expected[id_index],),
-                ).fetchone()
-                if archived is None or tuple(archived[name] for name in columns) != expected:
-                    raise RuntimeError(
-                        f"Archive verification failed for {table} row id={expected[id_index]}"
-                    )
+            # Verify in bounded IN-queries rather than issuing one SELECT
+            # per row; keep each query below SQLite's conservative 999-bind limit.
+            for offset in range(0, len(payload), 500):
+                expected_chunk = payload[offset:offset + 500]
+                chunk_ids = [row[id_index] for row in expected_chunk]
+                marks = ", ".join("?" for _ in chunk_ids)
+                archived_rows = archive.execute(
+                    f"SELECT {column_sql} FROM {quoted} WHERE id IN ({marks})",
+                    chunk_ids,
+                ).fetchall()
+                archived_by_id = {row["id"]: row for row in archived_rows}
+                for expected in expected_chunk:
+                    archived = archived_by_id.get(expected[id_index])
+                    if archived is None or tuple(archived[name] for name in columns) != expected:
+                        raise RuntimeError(
+                            f"Archive verification failed for {table} row id={expected[id_index]}"
+                        )
             archive.commit()
 
         # Delete only after every row in this batch is durable and verified in
