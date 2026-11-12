@@ -273,14 +273,44 @@ export function BaselinePage() {
 }
 
 /** D3.1.1 / D3.1.2 Rules */
+const RULE_META: Record<string, { title: string; subtitle: string; description: string }> = {
+  "live.change_pct_from_previous": { title: "Live change detection", subtitle: "تغییر نسبت به نمونه قبلی", description: "با مقایسه مقدار فعلی با آخرین نمونه پذیرفته‌شده، جهش افزایشی یا کاهشی را شناسایی می‌کند." },
+  "baseline.median_deviation": { title: "Baseline deviation", subtitle: "انحراف از خط مبنا", description: "مقدار فعلی را با میانه خط مبنای فعال مقایسه می‌کند." },
+  "live.value_threshold": { title: "Absolute value threshold", subtitle: "آستانه عددی مطلق", description: "عبور مقدار از حد عددی یا قرار گرفتن آن خارج از بازه مجاز را شناسایی می‌کند." },
+};
+
+function cloneRuleList(value: any): any[] {
+  return Array.isArray(value) ? value.map((item) => ({
+    ...item,
+    series_ids: Array.isArray(item.series_ids) ? [...item.series_ids] : [],
+    parameters: {
+      ...(item.parameters || {}),
+      default: { ...((item.parameters || {}).default || {}) },
+      by_series: Object.fromEntries(Object.entries((item.parameters || {}).by_series || {}).map(
+        ([key, params]) => [key, { ...(params as Record<string, unknown>) }],
+      )),
+    },
+  })) : [];
+}
+
+function numberValue(value: unknown, fallback: number): number {
+  const parsed = Number(value);
+  return value === "" || value === null || value === undefined || !Number.isFinite(parsed) ? fallback : parsed;
+}
+
 export function RulesConfigPage() {
   const [rules, setRules] = useState<any[]>([]);
   const [revision, setRevision] = useState("");
+  const [series, setSeries] = useState<SeriesItem[]>([]);
+  const [selectedRuleId, setSelectedRuleId] = useState("live.change_pct_from_previous");
+  const [selectedSeriesId, setSelectedSeriesId] = useState("");
+  const [seriesSearch, setSeriesSearch] = useState("");
+  const [scope, setScope] = useState<"default" | "series">("default");
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
-  const [text, setText] = useState("");
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [loading, setLoading] = useState(true);
   const dirtyRef = useRef(false);
   const loadSequence = useRef(0);
   const pollInFlight = useRef(false);
@@ -288,23 +318,28 @@ export function RulesConfigPage() {
   const load = useCallback(async (force = false) => {
     const requestId = ++loadSequence.current;
     try {
-      const data = await fetchRulesConfig();
+      const [configData, seriesData] = await Promise.all([fetchRulesConfig(), fetchSeriesList()]);
       if (requestId !== loadSequence.current || (!force && dirtyRef.current)) return;
-      const list = data.rules?.rules || data.rules || [];
-      setRules(Array.isArray(list) ? list : []);
-      setRevision(data.revision || "");
-      setText(JSON.stringify(list, null, 2));
+      setRules(cloneRuleList(configData.rules?.rules || configData.rules || []));
+      setRevision(configData.revision || "");
+      const items = Array.isArray(seriesData.items) ? seriesData.items as SeriesItem[] : [];
+      setSeries(items);
+      setSelectedSeriesId((current) => current && items.some((item) => item.series_id === current)
+        ? current : (items.find((item) => item.enabled !== false)?.series_id || items[0]?.series_id || ""));
       dirtyRef.current = false;
       setDirty(false);
       setError(null);
       setInfo(null);
-    } catch (e) {
-      if (requestId === loadSequence.current) setError(errorMessage(e));
+    } catch (reason) {
+      if (requestId === loadSequence.current) setError(errorMessage(reason));
+    } finally {
+      if (requestId === loadSequence.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void load(true);
+    return () => { loadSequence.current += 1; };
   }, [load]);
 
   useEffect(() => {
@@ -314,10 +349,9 @@ export function RulesConfigPage() {
       void (async () => {
         try {
           const latest = await fetchRulesConfig();
-          if (dirtyRef.current) return;
-          if (latest.revision && latest.revision !== revision) await load();
+          if (!dirtyRef.current && latest.revision && latest.revision !== revision) await load();
         } catch {
-          // Keep the existing editor state during transient network failures.
+          // Keep the current editor state during transient API failures.
         } finally {
           pollInFlight.current = false;
         }
@@ -326,56 +360,197 @@ export function RulesConfigPage() {
     return () => window.clearInterval(timer);
   }, [dirty, revision, load]);
 
+  const selectedRule = rules.find((rule) => rule.rule_id === selectedRuleId) || rules[0] || null;
+  const paramsRoot = selectedRule?.parameters || {};
+  const defaultParams = paramsRoot.default || {};
+  const overrideParams = (paramsRoot.by_series || {})[selectedSeriesId] || {};
+  const effective = scope === "series" ? { ...defaultParams, ...overrideParams } : defaultParams;
+  const selectedSeries = series.find((item) => item.series_id === selectedSeriesId) || null;
+  const meta = selectedRule ? RULE_META[selectedRule.rule_id] : null;
+  const filteredSeries = series.filter((item) => {
+    const q = seriesSearch.trim().toLocaleLowerCase();
+    return !q || (String(item.display_name || "") + " " + item.series_id + " " + String(item.panel_title || "") + " " + String(item.axis_name || "")).toLocaleLowerCase().includes(q);
+  });
+  const overrideExists = Boolean(selectedSeriesId && Object.prototype.hasOwnProperty.call(paramsRoot.by_series || {}, selectedSeriesId));
+
+  function markDirty(nextRules: any[]) {
+    dirtyRef.current = true;
+    setRules(nextRules);
+    setDirty(true);
+    setInfo(null);
+    setError(null);
+  }
+
+  function updateParameter(key: string, value: unknown) {
+    if (!selectedRule) return;
+    markDirty(rules.map((rule) => {
+      if (rule.rule_id !== selectedRule.rule_id) return rule;
+      const parameters = { ...(rule.parameters || {}) };
+      if (scope === "default") parameters.default = { ...(parameters.default || {}), [key]: value };
+      else {
+        const bySeries = { ...(parameters.by_series || {}) };
+        bySeries[selectedSeriesId] = { ...(bySeries[selectedSeriesId] || {}), [key]: value };
+        parameters.by_series = bySeries;
+      }
+      return { ...rule, parameters };
+    }));
+  }
+
+  function updateRuleEnabled(enabled: boolean) {
+    if (!selectedRule) return;
+    markDirty(rules.map((rule) => rule.rule_id === selectedRule.rule_id
+      ? { ...rule, enabled, parameters: { ...(rule.parameters || {}), default: { ...(rule.parameters?.default || {}), enabled } } }
+      : rule));
+  }
+
+  function clearOverride() {
+    if (!selectedRule || !selectedSeriesId) return;
+    markDirty(rules.map((rule) => {
+      if (rule.rule_id !== selectedRule.rule_id) return rule;
+      const bySeries = { ...(rule.parameters?.by_series || {}) };
+      delete bySeries[selectedSeriesId];
+      return { ...rule, parameters: { ...(rule.parameters || {}), by_series: bySeries } };
+    }));
+  }
+
   async function save() {
-    if (saving) return;
+    if (saving || !dirtyRef.current) return;
     setSaving(true);
+    setError(null);
     try {
-      const parsed = JSON.parse(text);
-      const data = await postRulesConfig(parsed, revision);
+      const data = await postRulesConfig(rules, revision);
+      setRules(cloneRuleList(data.rules?.rules || data.rules || rules));
+      setRevision(data.revision || revision);
       dirtyRef.current = false;
-      await load(true);
-      setInfo(`Saved. new revision=${data.revision}`);
-    } catch (e: any) {
-      if (e?.status === 409) {
+      setDirty(false);
+      setInfo("تنظیمات ذخیره شد؛ موتور Core تغییرات قوانین را به‌صورت خودکار دریافت می‌کند.");
+    } catch (reason: any) {
+      if (reason?.status === 409) {
         dirtyRef.current = false;
         await load(true);
-        setError("409 revision mismatch — reloaded the current config; the unsaved changes were not applied.");
-        return;
-      }
-      setError(errorMessage(e));
+        setError("نسخه تنظیمات در جای دیگری تغییر کرده بود. نسخه جدید بارگذاری شد؛ تغییرات ذخیره‌نشده اعمال نشدند.");
+      } else setError(errorMessage(reason));
     } finally {
       setSaving(false);
     }
   }
 
+  if (loading && rules.length === 0) return <Panel title="Rule Management Studio"><div className="rule-loading">در حال دریافت قوانین و سری‌های داده…</div></Panel>;
+
   return (
-    <Panel title="Rule config (3 canonical rules)">
-      <Err error={error} />
-      {info && <p style={{ color: "#27ae60" }}>{info}</p>}
-      <p style={{ fontSize: 12, opacity: 0.75 }}>revision: {revision || "—"}</p>
-      <div style={{ display: "flex", gap: 16, flexWrap: "wrap", marginBottom: 12 }}>
-        {rules.map((r) => (
-          <div key={r.rule_id} style={{ border: "1px solid #444", borderRadius: 8, padding: 10, minWidth: 200 }}>
-            <strong>{r.rule_id}</strong>
-            <div>enabled: {String(r.enabled)}</div>
-            <div>family: {r.family}</div>
-            <div>version: {r.rule_version}</div>
-          </div>
-        ))}
+    <div className="rule-studio">
+      <header className="rule-studio-hero">
+        <div className="rule-hero-copy">
+          <div className="rule-eyebrow"><span className="rule-live-dot" /> DETECTION CONTROL CENTER</div>
+          <h2>Rule Management Studio</h2>
+          <p>مدیریت آستانه‌ها، حساسیت تشخیص و سیاست هشدار برای تمام سیگنال‌ها</p>
+          <div className="rule-hero-foot"><span>Revision <strong>{revision ? revision.slice(0, 12) : "—"}</strong></span><span>{series.filter((item) => item.enabled !== false).length} سری فعال در Registry</span></div>
+        </div>
+        <div className="rule-hero-actions">
+          <span className={"rule-save-state " + (dirty ? "is-dirty" : "is-clean")}><i />{dirty ? "تغییر ذخیره‌نشده" : "همگام با Core"}</span>
+          <button type="button" className="rule-secondary-btn" onClick={() => void load(true)} disabled={saving}>بازخوانی</button>
+          <button type="button" className="rule-primary-btn" onClick={() => void save()} disabled={saving || !dirty}>{saving ? "در حال ذخیره…" : "ذخیره و اعمال تغییرات"}</button>
+        </div>
+      </header>
+
+      {error && <div className="rule-alert rule-alert-error" role="alert">{error}</div>}
+      {info && <div className="rule-alert rule-alert-success" role="status">{info}</div>}
+
+      <section className="rule-overview">
+        <div className="rule-overview-card"><span>قوانین تعریف‌شده</span><strong>{rules.length}</strong><small>CANONICAL RULES</small></div>
+        <div className="rule-overview-card"><span>قوانین فعال</span><strong>{rules.filter((r) => r.enabled).length}<em> / {rules.length}</em></strong><small>GLOBAL SWITCHES</small></div>
+        <div className="rule-overview-card"><span>سری‌های قابل تنظیم</span><strong>{series.length}</strong><small>COLLECTOR REGISTRY</small></div>
+        <div className="rule-overview-card"><span>Overrideهای اختصاصی</span><strong>{rules.reduce((n, r) => n + Object.keys(r.parameters?.by_series || {}).length, 0)}</strong><small>PER-SERIES PARAMETERS</small></div>
+      </section>
+
+      <div className="rule-studio-layout">
+        <aside className="rule-sidebar">
+          <div className="rule-sidebar-heading"><span>DETECTION RULES</span><small>{rules.length} RULES</small></div>
+          {rules.map((rule) => {
+            const itemMeta = RULE_META[rule.rule_id];
+            const active = selectedRule?.rule_id === rule.rule_id;
+            return <button type="button" key={rule.rule_id} className={"rule-nav-card " + (active ? "selected" : "")} onClick={() => setSelectedRuleId(rule.rule_id)}>
+              <span className={"rule-nav-icon " + (rule.enabled ? "enabled" : "disabled")}>{rule.rule_id.includes("baseline") ? "B" : rule.rule_id.includes("value") ? "V" : "%"}</span>
+              <span className="rule-nav-copy"><strong>{itemMeta?.title || rule.name || rule.rule_id}</strong><small>{itemMeta?.subtitle || rule.rule_id}</small></span>
+              <span className={"rule-status-pill " + (rule.enabled ? "on" : "off")}>{rule.enabled ? "ON" : "OFF"}</span>
+            </button>;
+          })}
+          <div className="rule-sidebar-note"><strong>نحوه اعمال تنظیمات</strong><p>مقادیر پیش‌فرض روی همه سری‌ها اعمال می‌شوند؛ تنظیم اختصاصی هر سری فقط همان سیگنال را تحت تأثیر قرار می‌دهد.</p></div>
+        </aside>
+
+        <main className="rule-editor">
+          {selectedRule && meta ? <>
+            <div className="rule-editor-heading">
+              <div><div className="rule-section-kicker">RULE CONFIGURATION / {selectedRule.rule_id}</div><h3>{meta.title}</h3><p>{meta.description}</p></div>
+              <label className={"rule-switch " + (selectedRule.enabled ? "checked" : "")}>
+                <input type="checkbox" checked={Boolean(selectedRule.enabled)} onChange={(event) => updateRuleEnabled(event.target.checked)} />
+                <span className="rule-switch-track" /><span className="rule-switch-label">{selectedRule.enabled ? "قانون فعال" : "قانون غیرفعال"}</span>
+              </label>
+            </div>
+
+            <div className="rule-scope-bar">
+              <div className="rule-scope-tabs">
+                <button type="button" className={scope === "default" ? "active" : ""} onClick={() => setScope("default")}>تنظیمات پیش‌فرض <small>GLOBAL</small></button>
+                <button type="button" className={scope === "series" ? "active" : ""} onClick={() => setScope("series")}>تنظیم اختصاصی سری <small>OVERRIDE</small></button>
+              </div>
+              {scope === "series" && <div className="rule-series-picker">
+                <input aria-label="جستجوی سری" value={seriesSearch} onChange={(event) => setSeriesSearch(event.target.value)} placeholder="جستجو بر اساس نام یا Series ID…" />
+                <select value={selectedSeriesId} onChange={(event) => setSelectedSeriesId(event.target.value)}>
+                  {filteredSeries.map((item) => <option key={item.series_id} value={item.series_id}>{item.display_name || item.series_id}{item.enabled === false ? " · غیرفعال" : ""}</option>)}
+                </select>
+              </div>}
+            </div>
+
+            {scope === "series" && <div className="rule-override-banner">
+              <span><strong>{selectedSeries?.display_name || selectedSeriesId || "سری انتخاب‌نشده"}</strong><small>{selectedSeriesId}</small></span>
+              <span className={overrideExists ? "override-defined" : "override-inherited"}>{overrideExists ? "تنظیم اختصاصی ثبت شده" : "در حال استفاده از مقدار پیش‌فرض"}</span>
+              {overrideExists && <button type="button" onClick={clearOverride}>حذف Override</button>}
+            </div>}
+
+            <div className="rule-parameter-panel">
+              <div className="rule-parameter-heading"><div><strong>{scope === "default" ? "مقادیر پایه قانون" : "مقادیر این سری"}</strong><small>{scope === "default" ? "برای همه سری‌ها مگر موارد دارای Override" : "فقط برای سری انتخاب‌شده"}</small></div>
+                <label className="rule-inline-toggle"><input type="checkbox" checked={effective.enabled !== false} onChange={(event) => updateParameter("enabled", event.target.checked)} /><span>{effective.enabled !== false ? "فعال" : "غیرفعال"}</span></label>
+              </div>
+
+              {selectedRule.rule_id === "live.change_pct_from_previous" && <>
+                <div className="rule-field-grid">
+                  <label className="rule-field"><span>آستانه افزایش <b>HIGH</b></span><div className="rule-number-wrap"><input type="number" min="0" max="1000000" step="0.1" value={effective.high_pct ?? 20} onChange={(event) => updateParameter("high_pct", numberValue(event.target.value, 20))} /><i>%</i></div><small>هشدار در صورت عبور افزایش از این درصد</small></label>
+                  <label className="rule-field"><span>آستانه کاهش <b>LOW</b></span><div className="rule-number-wrap"><input type="number" min="-1000000" max="0" step="0.1" value={effective.low_pct ?? -20} onChange={(event) => updateParameter("low_pct", numberValue(event.target.value, -20))} /><i>%</i></div><small>هشدار در صورت عبور کاهش از این درصد</small></label>
+                  <label className="rule-field"><span>حداکثر فاصله مقایسه</span><div className="rule-number-wrap"><input type="number" min="0.1" max="100" step="0.1" value={effective.max_comparison_gap_slots ?? 1} onChange={(event) => updateParameter("max_comparison_gap_slots", numberValue(event.target.value, 1))} /><i>slot</i></div><small>حداکثر فاصله مجاز بین دو نمونه برای مقایسه</small></label>
+                  <label className="rule-field"><span>تلورانس نزدیک صفر</span><div className="rule-number-wrap"><input type="number" min="0.000000000001" step="any" value={effective.zero_epsilon ?? 1e-12} onChange={(event) => updateParameter("zero_epsilon", numberValue(event.target.value, 1e-12))} /><i>ε</i></div><small>برای جلوگیری از محاسبات ناپایدار نزدیک صفر</small></label>
+                </div>
+                <label className="rule-check-row"><input type="checkbox" checked={Boolean(effective.alert_zero_transition)} onChange={(event) => updateParameter("alert_zero_transition", event.target.checked)} /><span><strong>هشدار تغییر از صفر</strong><small>اگر مقدار قبلی نزدیک صفر و مقدار فعلی غیرصفر باشد، تغییر را جداگانه گزارش کن.</small></span></label>
+              </>}
+
+              {selectedRule.rule_id === "baseline.median_deviation" && <div className="rule-field-grid">
+                <label className="rule-field"><span>انحراف افزایشی <b>HIGH</b></span><div className="rule-number-wrap"><input type="number" min="0" max="1000000" step="0.1" value={effective.high_pct ?? 15} onChange={(event) => updateParameter("high_pct", numberValue(event.target.value, 15))} /><i>%</i></div><small>درصد بالاتر از میانه خط مبنا</small></label>
+                <label className="rule-field"><span>انحراف کاهشی <b>LOW</b></span><div className="rule-number-wrap"><input type="number" min="-1000000" max="0" step="0.1" value={effective.low_pct ?? -20} onChange={(event) => updateParameter("low_pct", numberValue(event.target.value, -20))} /><i>%</i></div><small>درصد پایین‌تر از میانه خط مبنا</small></label>
+              </div>}
+
+              {selectedRule.rule_id === "live.value_threshold" && <>
+                <div className="rule-field-grid">
+                  <label className="rule-field"><span>نوع مقایسه</span><select value={effective.comparator || "gt"} onChange={(event) => updateParameter("comparator", event.target.value)}><option value="gt">بزرگ‌تر از (&gt;)</option><option value="gte">بزرگ‌تر یا مساوی (≥)</option><option value="lt">کوچک‌تر از (&lt;)</option><option value="lte">کوچک‌تر یا مساوی (≤)</option><option value="between">داخل بازه (BETWEEN)</option></select><small>شرط عددی موردنظر برای سیگنال</small></label>
+                  {effective.comparator === "between" ? <>
+                    <label className="rule-field"><span>حد پایین</span><div className="rule-number-wrap"><input type="number" step="any" value={effective.low ?? 0} onChange={(event) => updateParameter("low", numberValue(event.target.value, 0))} /></div></label>
+                    <label className="rule-field"><span>حد بالا</span><div className="rule-number-wrap"><input type="number" step="any" value={effective.high ?? 0} onChange={(event) => updateParameter("high", numberValue(event.target.value, 0))} /></div></label>
+                  </> : <label className="rule-field"><span>مقدار آستانه</span><div className="rule-number-wrap"><input type="number" step="any" value={effective.threshold ?? 0} onChange={(event) => updateParameter("threshold", numberValue(event.target.value, 0))} /></div><small>مقدار عددی مرزی برای مقایسه</small></label>}
+                </div>
+                {scope === "default" && <div className="rule-info-note">آستانه مطلق برای جلوگیری از هشدار ناخواسته فقط با تعریف مقدار معتبر برای هر سری فعال می‌شود؛ فعال‌سازی سراسری به‌تنهایی کافی نیست.</div>}
+              </>}
+
+              <div className="rule-preview"><span>پیش‌نمایش تنظیم</span>
+                {selectedRule.rule_id === "live.change_pct_from_previous" && <strong>افزایش ≥ {effective.high_pct ?? 20}% <i>یا</i> کاهش ≤ {effective.low_pct ?? -20}%</strong>}
+                {selectedRule.rule_id === "baseline.median_deviation" && <strong>انحراف ≥ +{effective.high_pct ?? 15}% <i>یا</i> ≤ {effective.low_pct ?? -20}%</strong>}
+                {selectedRule.rule_id === "live.value_threshold" && <strong>{effective.comparator || "gt"} · {effective.comparator === "between" ? String(effective.low ?? "—") + " تا " + String(effective.high ?? "—") : String(effective.threshold ?? "—")}</strong>}
+              </div>
+            </div>
+
+            <div className="rule-editor-footer"><div><strong>نسخه قانون {selectedRule.rule_version || 1}</strong><small>{Object.keys(paramsRoot.by_series || {}).length} تنظیم اختصاصی برای این قانون</small></div><span>تغییرات تا زمان ذخیره فقط در داشبورد نگه داشته می‌شوند.</span></div>
+          </> : <div className="rule-empty">قانونی برای پیکربندی دریافت نشد.</div>}
+        </main>
       </div>
-      {dirty && <p style={{ fontSize: 11, color: "var(--muted)" }}>Automatic refresh is paused while local edits are unsaved.</p>}
-      <textarea
-        disabled={saving}
-        value={text}
-        onChange={(e) => { dirtyRef.current = true; setText(e.target.value); setDirty(true); }}
-        rows={18}
-        style={{ width: "100%", fontFamily: "monospace", fontSize: 12 }}
-      />
-      <div style={{ marginTop: 8, display: "flex", gap: 8 }}>
-        <button type="button" onClick={() => void save()} disabled={saving}>Save with expected_revision</button>
-        <button type="button" onClick={() => void load(true)} disabled={saving}>Reload</button>
-      </div>
-    </Panel>
+      <div className="rule-studio-bottom"><span>CORE ENGINE · CANONICAL RULES</span><span>ذخیره‌سازی اتمیک · کنترل تعارض نسخه · بارگذاری مجدد خودکار</span></div>
+    </div>
   );
 }
 
