@@ -343,6 +343,10 @@ export function RulesConfigPage() {
   }, [load]);
 
   useEffect(() => {
+    if (selectedRuleId === "live.value_threshold") setScope("series");
+  }, [selectedRuleId]);
+
+  useEffect(() => {
     const timer = window.setInterval(() => {
       if (dirtyRef.current || pollInFlight.current) return;
       pollInFlight.current = true;
@@ -368,6 +372,7 @@ export function RulesConfigPage() {
   const selectedSeries = series.find((item) => item.series_id === selectedSeriesId) || null;
   const meta = selectedRule ? RULE_META[selectedRule.rule_id] : null;
   const filteredSeries = series.filter((item) => {
+    if (item.enabled === false) return false;
     const q = seriesSearch.trim().toLocaleLowerCase();
     return !q || (String(item.display_name || "") + " " + item.series_id + " " + String(item.panel_title || "") + " " + String(item.axis_name || "")).toLocaleLowerCase().includes(q);
   });
@@ -392,7 +397,12 @@ export function RulesConfigPage() {
         bySeries[selectedSeriesId] = { ...(bySeries[selectedSeriesId] || {}), [key]: value };
         parameters.by_series = bySeries;
       }
-      return { ...rule, parameters };
+      // Absolute thresholds are intentionally enabled only by explicit per-series thresholds.
+      const next = { ...rule, parameters };
+      if (rule.rule_id === "live.value_threshold" && scope === "series" && key === "enabled") {
+        next.enabled = Boolean(value) || Object.values(parameters.by_series || {}).some((entry: any) => entry?.enabled === true);
+      }
+      return next;
     }));
   }
 
@@ -483,8 +493,8 @@ export function RulesConfigPage() {
             <div className="rule-editor-heading">
               <div><div className="rule-section-kicker">RULE CONFIGURATION / {selectedRule.rule_id}</div><h3>{meta.title}</h3><p>{meta.description}</p></div>
               <label className={"rule-switch " + (selectedRule.enabled ? "checked" : "")}>
-                <input type="checkbox" checked={Boolean(selectedRule.enabled)} onChange={(event) => updateRuleEnabled(event.target.checked)} />
-                <span className="rule-switch-track" /><span className="rule-switch-label">{selectedRule.enabled ? "قانون فعال" : "قانون غیرفعال"}</span>
+                <input type="checkbox" checked={Boolean(selectedRule.enabled)} disabled={selectedRule.rule_id === "live.value_threshold"} onChange={(event) => updateRuleEnabled(event.target.checked)} />
+                <span className="rule-switch-track" /><span className="rule-switch-label">{selectedRule.rule_id === "live.value_threshold" ? "فعال‌سازی به تفکیک سری" : selectedRule.enabled ? "قانون فعال" : "قانون غیرفعال"}</span>
               </label>
             </div>
 
