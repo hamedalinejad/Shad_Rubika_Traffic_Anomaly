@@ -549,7 +549,7 @@ export function RulesConfigPage() {
               {scope === "series" && <div className="rule-series-picker rule-series-picker-enhanced">
                 <input aria-label="Search series" value={seriesSearch} onChange={(event) => setSeriesSearch(event.target.value)} placeholder="Search series ID, panel, axis, Grafana alias or Item ID…" />
                 <div className="rule-series-results" role="listbox" aria-label="Matching series">
-                  {visibleSeriesOptions.map((item) => <button type="button" role="option" aria-selected={selectedSeriesId === item.series_id} key={item.series_id} className={selectedSeriesId === item.series_id ? "selected" : ""} onClick={() => { setSelectedSeriesId(item.series_id); setSeriesSearch(""); }}>
+                  {visibleSeriesOptions.map((item) => <button type="button" role="option" aria-selected={selectedSeriesId === item.series_id} key={item.series_id} className={selectedSeriesId === item.series_id ? "selected" : ""} onClick={() => setSelectedSeriesId(item.series_id)}>
                     <span className="rule-series-result-main"><strong>{item.display_name || item.panel_title || item.series_id}</strong><small>{item.panel_title || "Registered signal"}{item.axis_name ? " · " + item.axis_name : ""}{item.source_axis_alias && item.source_axis_alias !== item.axis_name ? " · Grafana: " + item.source_axis_alias : ""}</small></span>
                     <span className="rule-series-result-id">{item.series_id}</span>
                   </button>)}
