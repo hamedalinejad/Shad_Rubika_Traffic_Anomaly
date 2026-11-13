@@ -98,6 +98,8 @@ export default function App() {
 
   const active = NAV.find((item) => item.id === nav) ?? NAV[0];
   const ActiveIcon = active.icon;
+  const collectorState = String(collectorSnapshot?.process_heartbeat?.status || "checking").toUpperCase();
+  const collectorOnline = ["RUNNING", "DEGRADED", "STARTING"].includes(collectorState);
 
   return (
     <div className="app-shell phase-d-shell">
@@ -182,7 +184,7 @@ export default function App() {
                 <div><small>HEALTHY</small><b>{(collectorSnapshot?.series || []).filter((row: any) => row.enabled && row.status === "fresh").length || 0}</b></div>
                 <div><small>ATTENTION</small><b>{(collectorSnapshot?.series || []).filter((row: any) => row.enabled && ["error", "delayed", "never_seen", "unknown"].includes(String(row.status || "").toLowerCase())).length || 0}</b></div>
               </div>
-              <div className="intelligence-side-line"><i className={collectorSnapshot ? "is-connected" : "is-disconnected"} /> {collectorSnapshot ? "TELEMETRY LINK · CONNECTED" : "TELEMETRY LINK · CHECKING"}</div>
+              <div className="intelligence-side-line"><i className={collectorState === "RUNNING" ? "is-connected" : "is-disconnected"} /> {collectorSnapshot ? "COLLECTOR · " + collectorState : "COLLECTOR · CHECKING"}</div>
             </div>
           </section>
           <section className="page-heading">
