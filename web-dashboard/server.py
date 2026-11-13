@@ -147,6 +147,13 @@ class DashboardHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(DIST_DIR), **kwargs)
 
+    def translate_path(self, path: str) -> str:
+        # Packaged source dashboards are API-only assets, never public static files.
+        requested = urlparse(path).path.strip("/")
+        if requested == "_server-assets" or requested.startswith("_server-assets/"):
+            return str(DIST_DIR / "__blocked_server_asset__")
+        return super().translate_path(path)
+
     def log_message(self, format_string: str, *args) -> None:
         print(f"[Dashboard] {self.address_string()} - {format_string % args}")
 
