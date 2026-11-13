@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -74,6 +75,97 @@ def _resolve_path(value: Any, default: str) -> Path:
 def _is_new_dcn(series_id: str, query_file: str) -> bool:
     return str(series_id).upper().startswith("DCN_") or Path(query_file).name.casefold().startswith("dcn_")
 
+_RAW_HISTORY_CACHE: tuple[float, dict[str, list[dict[str, Any]]]] | None = None
+
+
+def _discover_raw_history_runs() -> dict[str, list[dict[str, Any]]]:
+    """Index completed immutable History Collector runs by canonical Series ID."""
+    global _RAW_HISTORY_CACHE
+    now = time.monotonic()
+    if _RAW_HISTORY_CACHE and now - _RAW_HISTORY_CACHE[0] < 5:
+        return _RAW_HISTORY_CACHE[1]
+
+    config = _read_json(PROJECT_ROOT / "history_collector" / "config.json")
+    output_value = str((config.get("output") or {}).get("directory") or "raw_collector")
+    output_root = Path(output_value).expanduser()
+    output_root = (PROJECT_ROOT / output_root).resolve() if not output_root.is_absolute() else output_root.resolve()
+    indexed: dict[str, list[dict[str, Any]]] = {}
+    if not output_root.is_dir():
+        _RAW_HISTORY_CACHE = (now, indexed)
+        return indexed
+
+    run_dirs: list[Path] = []
+    try:
+        for day_entry in os.scandir(output_root):
+            if not day_entry.is_dir(follow_symlinks=False) or not _RUN_DATE_RE.fullmatch(day_entry.name):
+                continue
+            day_dir = Path(day_entry.path)
+            try:
+                for run_entry in os.scandir(day_dir):
+                    if run_entry.is_dir(follow_symlinks=False) and _RUN_ID_RE.fullmatch(run_entry.name):
+                        run_dirs.append(Path(run_entry.path))
+            except OSError:
+                continue
+    except OSError:
+        _RAW_HISTORY_CACHE = (now, indexed)
+        return indexed
+
+    run_dirs.sort(key=lambda path: (path.parent.name, path.name), reverse=True)
+    for run_dir in run_dirs[:500]:
+        manifest = _read_json(run_dir / "collection_manifest.json")
+        if not manifest or str(manifest.get("status") or "").casefold() not in {
+            "completed", "completed_with_errors"
+        }:
+            continue
+        for panel in manifest.get("panels") or []:
+            if not isinstance(panel, dict) or str(panel.get("status") or "").casefold() != "downloaded":
+                continue
+            series_id = str(panel.get("series_id") or "").strip()
+            if not series_id:
+                continue
+            try:
+                csv_path = Path(str(panel.get("csv") or "")).expanduser().resolve()
+                csv_path.relative_to(run_dir.resolve())
+            except (OSError, ValueError):
+                continue
+            if not csv_path.is_file() or csv_path.stat().st_size <= 0:
+                continue
+            metadata_path = None
+            metadata_value = panel.get("metadata_file")
+            if metadata_value:
+                try:
+                    candidate = Path(str(metadata_value)).expanduser().resolve()
+                    candidate.relative_to(run_dir.resolve())
+                    if candidate.is_file():
+                        metadata_path = candidate
+                except (OSError, ValueError):
+                    metadata_path = None
+            entry = {
+                "date": run_dir.parent.name,
+                "run_id": run_dir.name,
+                "id": run_dir.parent.name + "/" + run_dir.name,
+                "status": "downloaded",
+                "created_at_utc": manifest.get("started_at_utc"),
+                "completed_at_utc": manifest.get("completed_at_utc"),
+                "rows": panel.get("rows"),
+                "start": panel.get("data_start_local") or panel.get("effective_start_local"),
+                "end": panel.get("data_end_local") or panel.get("effective_end_local"),
+                "csv": str(csv_path),
+                "metadata_file": str(metadata_path) if metadata_path else None,
+                "manifest": str((run_dir / "collection_manifest.json").resolve()),
+                "panel_file": panel.get("panel_file"),
+                "panel_file_sha256": panel.get("panel_file_sha256"),
+                "query_sql_sha256": panel.get("query_sql_sha256") or [],
+                "content_sha256": panel.get("content_sha256"),
+            }
+            indexed.setdefault(series_id.casefold(), []).append(entry)
+
+    for entries in indexed.values():
+        entries.sort(key=lambda item: (str(item.get("date") or ""), str(item.get("run_id") or "")), reverse=True)
+        del entries[25:]
+    _RAW_HISTORY_CACHE = (now, indexed)
+    return indexed
+
 
 def _load_registry() -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any], dict[str, Any]]:
     collector = _read_json(COLLECTOR_CONFIG_PATH)
@@ -87,6 +179,7 @@ def _load_registry() -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, An
         if isinstance(value, str)
     }
     root = _resolve_path((core.get("baseline") or {}).get("root"), "data/baseline")
+    raw_history_runs = _discover_raw_history_runs()
     items: list[dict[str, Any]] = []
     seen: set[str] = set()
     for row in collector.get("series") or []:
@@ -160,6 +253,7 @@ def _load_registry() -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, An
             "historical_ready": historical.is_file() and historical.stat().st_size > 0,
             "historical_file": str(historical.relative_to(PROJECT_ROOT)) if historical.exists() else None,
             "history_versions": history_versions,
+            "raw_history_runs": raw_history_runs.get(series_id.casefold(), []),
             "raw_ready": (PROJECT_ROOT / "data" / "raw" / folder).is_dir(),
             "active_baseline_id": str(active.get("baseline_id") or "") if active else None,
             "active_baseline": active_manifest,
