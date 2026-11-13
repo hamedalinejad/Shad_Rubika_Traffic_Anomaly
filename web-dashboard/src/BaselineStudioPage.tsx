@@ -181,16 +181,9 @@ export function BaselineStudioPage() {
         if (previous && eligible.some((item: BaselinePanel) => item.panel_folder === previous)) {
           return previous;
         }
-        const nextFolder = previous && eligible.some((item: BaselinePanel) => item.panel_folder === previous)
+        return previous && eligible.some((item: BaselinePanel) => item.panel_folder === previous)
           ? previous
           : (eligible[0]?.panel_folder || "");
-        const nextPanel = (infoData.items || []).find((item: BaselinePanel) => item.panel_folder === nextFolder);
-        setSelectedHistoryVersion((current) =>
-          current && nextPanel?.history_versions?.some((version) => version.id === current)
-            ? current
-            : (nextPanel?.history_versions?.[0]?.id || "")
-        );
-        return nextFolder;
       });
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Baseline Studio API is unavailable.");
@@ -216,6 +209,14 @@ export function BaselineStudioPage() {
   const shownManifest = shownRun?.manifest;
   const shownPanels = Array.isArray(shownManifest?.panels) ? shownManifest.panels : [];
   const selectedPanel = info?.items.find((item) => item.panel_folder === folder);
+  useEffect(() => {
+    if (!selectedPanel) return;
+    setSelectedHistoryVersion((current) =>
+      current && selectedPanel.history_versions?.some((version) => version.id === current)
+        ? current
+        : (selectedPanel.history_versions?.[0]?.id || "")
+    );
+  }, [folder, info]);
   const modeMeta = MODES.find((item) => item.id === mode) || MODES[0];
   const targetCount = mode === "automatic_new"
     ? (info?.counts.new_dcn_panels || 0)
