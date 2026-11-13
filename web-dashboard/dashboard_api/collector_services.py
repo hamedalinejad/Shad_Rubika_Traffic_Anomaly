@@ -240,16 +240,15 @@ def _collector_status_payload() -> dict:
         if raw_source_interval is None: raw_source_interval = item.get("interval_seconds")
         source_interval = max(1, _int_or_default(raw_source_interval, interval_seconds))
         cadence_window = max(interval_seconds, source_interval)
-        expected_source_lag = max(0, _int_or_default(raw_expected_lag, interval_seconds * 2))
+        expected_source_lag = max(0, _int_or_default(raw_expected_lag, 300))
         retry_tolerance = max(0, _int_or_default(raw_retry_tolerance, 0))
-        expected_lag = max(interval_seconds, expected_source_lag + retry_tolerance)
-        warn_age = expected_lag + cadence_window
-        stale_slack = max(cadence_window, _int_or_default(raw_stale_slack, cadence_window))
-        stale_error_slack = max(stale_slack, _int_or_default(raw_stale_error_slack, cadence_window * 2))
-        # Keep the UI's delayed/stale/error boundaries aligned with
-        # collector.schedule.SeriesSchedule: expected lag + warning/error slack.
-        stale_warn_age = max(warn_age, expected_lag + stale_slack)
-        error_age = max(stale_warn_age, expected_lag + stale_error_slack)
+        expected_lag = expected_source_lag
+        stale_slack = max(0, _int_or_default(raw_stale_slack, 120))
+        stale_error_slack = max(0, _int_or_default(raw_stale_error_slack, 300))
+        # Match collector.schedule.SeriesSchedule exactly. Retry tolerance and
+        # source cadence affect retries, not the stale warning/error thresholds.
+        stale_warn_age = expected_lag + stale_slack
+        error_age = expected_lag + stale_error_slack
         entry = {
             "series_id": series_id,
             "enabled": bool(item.get("enabled", True)),
@@ -381,14 +380,12 @@ def _collector_status_payload() -> dict:
                                     entry["status"] = "disabled"
                                 elif entry["age_seconds"] < 0:
                                     entry["status"] = "future"
-                                elif entry["age_seconds"] <= entry["fresh_age_seconds"]:
-                                    entry["status"] = "fresh"
-                                elif entry["age_seconds"] <= entry["stale_warn_age_seconds"]:
-                                    entry["status"] = "delayed"
-                                elif entry["age_seconds"] <= entry["error_age_seconds"]:
-                                    entry["status"] = "stale"
-                                else:
+                                elif entry["age_seconds"] >= entry["error_age_seconds"]:
                                     entry["status"] = "error"
+                                elif entry["age_seconds"] >= entry["warn_age_seconds"]:
+                                    entry["status"] = "delayed"
+                                else:
+                                    entry["status"] = "fresh"
                     except sqlite3.Error as exc:
                         for entry in entries:
                             entry["error"] = "Cannot query points table: " + str(exc)
@@ -457,7 +454,7 @@ def _collector_status_payload() -> dict:
     enabled = [item for item in normalized_series if item["enabled"]]
     fresh_count = sum(1 for item in enabled if item["status"] == "fresh")
     delayed_count = sum(1 for item in enabled if item["status"] == "delayed")
-    stale_count = sum(1 for item in enabled if item["status"] in {"stale", "error"})
+    stale_count = sum(1 for item in enabled if item["status"] == "error")
     error_count = sum(1 for item in enabled if item["status"] == "error")
     future_count = sum(1 for item in enabled if item["status"] == "future")
     never_count = sum(1 for item in enabled if item["status"] == "never_seen")
@@ -522,7 +519,7 @@ def _collector_status_payload() -> dict:
         "series": sorted(
             normalized_series,
             key=lambda item: (
-                {"error": 0, "stale": 1, "never_seen": 2, "delayed": 3, "unknown": 4, "fresh": 5, "disabled": 6}.get(item["status"], 6),
+                {"error": 0, "never_seen": 1, "delayed": 2, "unknown": 3, "fresh": 4, "disabled": 5}.get(item["status"], 6),
                 -(item.get("age_seconds") or 0),
                 item["series_id"].casefold(),
             ),
