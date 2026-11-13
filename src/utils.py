@@ -14,7 +14,7 @@ DATA_RESULTS = ROOT_DIR / "data" / "results"
 DATA_REPORTS = ROOT_DIR / "data" / "reports"
 DATA_INBOX = ROOT_DIR / "data" / "inbox"
 DATA_BUS = ROOT_DIR / "data" / "bus"
-LOGS_DIR = ROOT_DIR / "logs"
+LOGS_DIR = ROOT_DIR / "data" / "logs"
 CONFIG_DIR = ROOT_DIR / "config"
 COLLECTOR_DIR = ROOT_DIR / "collector"
 
