@@ -1,6 +1,7 @@
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
 import logging
+import shutil
 from logging.handlers import RotatingFileHandler
 
 # ------------------------------------------------------------
@@ -47,8 +48,27 @@ WEEKDAY_NAMES = {
 # ------------------------------------------------------------
 # Logging
 # ------------------------------------------------------------
+def _migrate_legacy_app_logs() -> None:
+    """Move old root-level app.log rotations into the canonical data/logs folder."""
+    legacy_dir = ROOT_DIR / "logs"
+    if not legacy_dir.is_dir():
+        return
+    for source in sorted(legacy_dir.glob("app.log*")):
+        if not source.is_file():
+            continue
+        destination = LOGS_DIR / source.name
+        if destination.exists():
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+            destination = LOGS_DIR / f"{source.name}.legacy-{stamp}"
+        try:
+            shutil.move(str(source), str(destination))
+        except OSError:
+            # Keep the legacy file in place if it is locked or cannot be moved.
+            continue
+
 def setup_logger(name: str = "anomaly") -> logging.Logger:
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    _migrate_legacy_app_logs()
     logger = logging.getLogger(name)
     logger.setLevel(logging.INFO)
 
