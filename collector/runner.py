@@ -1558,7 +1558,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                 )
             final_state = str(item.get("final_state") or "")
             error = item.get("error")
-            if error and final_state not in {"CIRCUIT OPEN"} and not item.get("cycle_had_new_point"):
+            if error and int(item.get("attempts") or 0) > 0 and final_state not in {"CIRCUIT OPEN"} and not item.get("cycle_had_new_point"):
                 _safe_emit(
                     events, "error", "collect_failed", str(error),
                     series_id=sid or None,
