@@ -43,6 +43,7 @@ def _find_project_root() -> Path:
             (resolved / "config" / "collector.json").is_file()
             and (resolved / "config" / "core.json").is_file()
             and (resolved / "web-dashboard").is_dir()
+            and (resolved / "Other-Data").is_dir()
         ):
             return resolved
     # Preserve the normal <project>/web-dashboard/server.py layout as fallback.
