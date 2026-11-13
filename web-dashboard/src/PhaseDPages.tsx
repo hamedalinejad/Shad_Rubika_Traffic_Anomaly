@@ -647,11 +647,19 @@ export function EvaluationsPage() {
     [item.series_id, item.display_name, item.panel_title, item.axis_name, item.source_axis_alias, item.itemid]
       .some((value) => String(value || "").toLocaleLowerCase() === seriesQuery),
   ) : [];
+  const exactSeriesIdMatch = seriesCatalog.some((item) => item.series_id.toLocaleLowerCase() === seriesQuery);
+  const ambiguousSeriesName = exactSeriesMatches.length > 1 && !exactSeriesIdMatch;
   const resolvedSeriesId = exactSeriesMatches.length === 1 ? exactSeriesMatches[0].series_id : seriesId.trim();
 
   const load = useCallback(async (pageCursor?: number, append = false) => {
     const requestId = ++requestSequence.current;
     setLoading(true);
+    if (ambiguousSeriesName) {
+      setItems([]);
+      setError("This name matches multiple registered series. Use the canonical Series ID to select one.");
+      setLoading(false);
+      return;
+    }
     try {
       const data = await fetchEvaluations({
         series_id: resolvedSeriesId || undefined,
@@ -672,7 +680,7 @@ export function EvaluationsPage() {
     } finally {
       if (requestId === requestSequence.current) setLoading(false);
     }
-  }, [resolvedSeriesId, result]);
+  }, [resolvedSeriesId, result, ambiguousSeriesName]);
 
   useEffect(() => {
     setItems([]);
