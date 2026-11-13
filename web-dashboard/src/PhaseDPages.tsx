@@ -527,7 +527,7 @@ export function RulesConfigPage() {
 
             <div className="rule-parameter-panel">
               <div className="rule-parameter-heading"><div><strong>{scope === "default" ? "Rule defaults" : "Selected series values"}</strong><small>{scope === "default" ? "Applied to all series unless overridden" : "Applied only to the selected series"}</small></div>
-                <label className="rule-inline-toggle"><input type="checkbox" checked={effective.enabled !== false} onChange={(event) => updateParameter("enabled", event.target.checked)} /><span>{effective.enabled !== false ? "Enabled" : "غیرEnabled"}</span></label>
+                <label className="rule-inline-toggle"><input type="checkbox" checked={effective.enabled !== false} onChange={(event) => updateParameter("enabled", event.target.checked)} /><span>{effective.enabled !== false ? "Enabled" : "Disabled"}</span></label>
               </div>
 
               {selectedRule.rule_id === "live.change_pct_from_previous" && <>
@@ -553,7 +553,7 @@ export function RulesConfigPage() {
                     <label className="rule-field"><span>Upper bound</span><div className="rule-number-wrap"><input type="number" step="any" value={effective.high ?? 0} onChange={(event) => updateParameter("high", numberValue(event.target.value, 0))} /></div></label>
                   </> : <label className="rule-field"><span>Threshold value</span><div className="rule-number-wrap"><input type="number" step="any" value={effective.threshold ?? 0} onChange={(event) => updateParameter("threshold", numberValue(event.target.value, 0))} /></div><small>Boundary value used for comparison.</small></label>}
                 </div>
-                {scope === "default" && <div className="rule-info-note">آستانه مطلق برای جلوگیری از هشدار ناخواسته فقط با تعریف مقدار معتبر برای هر سری Enabled می‌شود؛ Enabled‌سازی سراسری به‌تنهایی کافی نیست.</div>}
+                {scope === "default" && <div className="rule-info-note">Absolute thresholds are enabled only when a valid threshold is configured for an individual series. A global switch alone cannot activate this rule.</div>}
               </>}
 
               <div className="rule-preview"><span>Rule preview</span>
@@ -563,7 +563,7 @@ export function RulesConfigPage() {
               </div>
             </div>
 
-            <div className="rule-editor-footer"><div><strong>Rule version {selectedRule.rule_version || 1}</strong><small>{Object.keys(paramsRoot.by_series || {}).length} overrides configured for this rule</small></div><span>تغییرات to زمان ذخیره فقط در داشبورد نگه داشته می‌شوند.</span></div>
+            <div className="rule-editor-footer"><div><strong>Rule version {selectedRule.rule_version || 1}</strong><small>{Object.keys(paramsRoot.by_series || {}).length} overrides configured for this rule</small></div><span>Edits remain local to this page until saved.</span></div>
           </> : <div className="rule-empty">No rule configuration is available.</div>}
         </main>
       </div>
