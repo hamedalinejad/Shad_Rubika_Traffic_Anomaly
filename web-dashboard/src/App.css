@@ -1033,3 +1033,38 @@ body { background: radial-gradient(ellipse 70% 48% at 90% -12%,rgba(51,130,224,.
 .rule-series-no-results,.rule-series-more{padding:9px 10px;color:#64748b;font-size:9px}
 .rule-series-more{border-top:1px solid #e2e8f0;color:#94a3b8}
 @media(max-width:680px){.rule-series-picker-enhanced{min-width:100%;max-width:none}.rule-series-results>button{align-items:flex-start;flex-direction:column}.rule-series-result-id{max-width:100%;text-align:left}}
+
+/* Live source-health evidence shared with the Evaluations workspace. */
+.evaluation-health-panel{margin:0 0 16px;padding:15px 16px;border:1px solid #dbe4ef;border-radius:14px;background:linear-gradient(135deg,#fff 0%,#f8fbff 100%);box-shadow:var(--shadow-sm)}
+.evaluation-health-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px}
+.evaluation-health-heading>div{display:flex;flex-direction:column;gap:4px}
+.evaluation-health-heading>div>strong{color:#0f172a;font-size:12px;font-weight:800}
+.evaluation-health-heading small{color:#64748b;font-size:10px}
+.evaluation-health-counts{display:flex;gap:7px;flex-wrap:wrap}
+.evaluation-health-counts b{padding:5px 9px;border-radius:20px;font-size:9px;font-weight:800}
+.evaluation-health-error{color:#b91c1c;background:#fee2e2}
+.evaluation-health-warning{color:#92400e;background:#fef3c7}
+.evaluation-health-table-wrap{max-height:280px;overflow:auto;border:1px solid #e2e8f0;border-radius:9px;background:#fff}
+.evaluation-health-table{width:100%;border-collapse:collapse;font-size:10px;text-align:left}
+.evaluation-health-table th{position:sticky;top:0;padding:9px 10px;color:#64748b;background:#f8fafc;font-size:8px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;white-space:nowrap}
+.evaluation-health-table td{padding:9px 10px;color:#334155;border-top:1px solid #edf2f7;vertical-align:top}
+.evaluation-health-table td:first-child{font-family:var(--font-mono);font-size:9px;white-space:nowrap}
+.evaluation-health-table td:last-child{min-width:190px;overflow-wrap:anywhere;color:#64748b}
+.evaluation-health-pill{display:inline-block;padding:4px 7px;border-radius:20px;font-size:8px;font-weight:800;white-space:nowrap}
+.evaluation-health-pill.is-error{color:#b91c1c;background:#fee2e2}
+.evaluation-health-pill.is-warning{color:#92400e;background:#fef3c7}
+.evaluation-health-load-error{margin:0 0 8px;color:#b91c1c;font-size:10px}
+.evaluation-health-empty{margin:0;padding:10px;color:#047857;font-size:10px}
+.rule-sidebar{position:sticky;top:76px}
+.rule-nav-card{transition:background .16s ease,border-color .16s ease,transform .16s ease,box-shadow .16s ease}
+.rule-studio .rule-nav-card:hover{transform:translateY(-1px);border-color:#dbeafe;box-shadow:var(--shadow-sm)}
+.rule-studio .rule-editor{border-color:#dbe4ef;box-shadow:0 8px 26px rgba(15,23,42,.055)}
+.rule-studio .rule-editor-heading{gap:22px}
+.rule-studio .rule-field-grid{gap:14px}
+.rule-studio .rule-field{padding:12px;border:1px solid #e8eef6;border-radius:11px;background:#fbfdff}
+.rule-studio .rule-field label{color:#475569;font-weight:750}
+.rule-studio .rule-field small{color:#94a3b8;line-height:1.55}
+.rule-studio .rule-field input,.rule-studio .rule-field select{width:100%;min-height:40px;border-color:#cbd5e1;background:#fff}
+.rule-studio .rule-field input:focus,.rule-studio .rule-field select:focus{border-color:#60a5fa;box-shadow:0 0 0 3px rgba(59,130,246,.12)}
+@media(max-width:1050px){.rule-sidebar{position:static}}
+@media(max-width:720px){.evaluation-health-panel{padding:12px}.evaluation-health-table{min-width:760px}.evaluation-health-heading{align-items:flex-start}.rule-studio .rule-field{padding:10px}}
