@@ -427,7 +427,15 @@ export function RulesConfigPage() {
 
   async function saveFreshness() {
     if (!freshnessDirtySeriesIds.length || freshnessSaving) return;
-    const changes = freshnessDirtySeriesIds.map((seriesId) => {
+    let changes: Array<{
+      series_id: string;
+      warn_after_seconds: number;
+      warn_after_cycles: number;
+      error_after_seconds: number;
+      error_after_cycles: number;
+    }>;
+    try {
+      changes = freshnessDirtySeriesIds.map((seriesId) => {
       const values = freshnessConfig[seriesId] || {};
       const numbers = ["warn_after_seconds", "warn_after_cycles", "error_after_seconds", "error_after_cycles"].map((key) => Number(values[key]));
       if (numbers.some((value) => !Number.isInteger(value) || value < 1 || value > 100000)) {
@@ -446,7 +454,11 @@ export function RulesConfigPage() {
         error_after_seconds: Number(values.error_after_seconds),
         error_after_cycles: Number(values.error_after_cycles),
       };
-    });
+      });
+    } catch (reason) {
+      setError(errorMessage(reason));
+      return;
+    }
     setFreshnessSaving(true);
     try {
       const result = await postCollectorConfig(collectorRevision, changes);
