@@ -4,6 +4,7 @@ import {
   fetchHistoryCollections,
   fetchHistoryInfo,
   fetchHistoryStatus,
+  fetchSeriesList,
   postHistoryStart,
   postHistoryStop,
 } from "./api/client";
@@ -86,6 +87,9 @@ export function HistoryCollectorPage() {
   const [info, setInfo] = useState<HistoryInfo | null>(null);
   const [current, setCurrent] = useState<RunSnapshot | null>(null);
   const [collections, setCollections] = useState<CollectionSummary[]>([]);
+  const [series, setSeries] = useState<Array<{ series_id: string; display_name?: string; panel_title?: string; axis_name?: string; enabled?: boolean }>>([]);
+  const [selectedSeriesIds, setSelectedSeriesIds] = useState<string[]>([]);
+  const [seriesSearch, setSeriesSearch] = useState("");
   const [folders, setFolders] = useState<Array<{ date: string; collections_count: number }>>([]);
   const [selectedKey, setSelectedKey] = useState("");
   const [detail, setDetail] = useState<RunSnapshot | null>(null);
@@ -95,6 +99,7 @@ export function HistoryCollectorPage() {
   const liveRefreshInFlight = useRef(false);
   const listRefreshInFlight = useRef(false);
   const detailRequestSequence = useRef(0);
+  const seriesSelectionInitialized = useRef(false);
 
   const refreshLive = useCallback(async () => {
     if (liveRefreshInFlight.current) return;
@@ -118,13 +123,24 @@ export function HistoryCollectorPage() {
     if (listRefreshInFlight.current) return;
     listRefreshInFlight.current = true;
     try {
-      const [infoData, collectionsData] = await Promise.all([
+      const [infoData, collectionsData, seriesData] = await Promise.all([
         fetchHistoryInfo(),
         fetchHistoryCollections(150),
+        fetchSeriesList(),
       ]);
       setInfo(infoData);
       setCollections(collectionsData.items || []);
       setFolders(collectionsData.folders || []);
+      const registryItems = Array.isArray(seriesData.items) ? seriesData.items : [];
+      const enabledItems = registryItems.filter((item: any) => item.enabled !== false);
+      setSeries(enabledItems);
+      if (!seriesSelectionInitialized.current) {
+        setSelectedSeriesIds(enabledItems.map((item: any) => String(item.series_id)));
+        seriesSelectionInitialized.current = true;
+      } else {
+        const validIds = new Set(enabledItems.map((item: any) => String(item.series_id)));
+        setSelectedSeriesIds((current) => current.filter((id) => validIds.has(id)));
+      }
       setError("");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "History collection index is unavailable.");
@@ -164,6 +180,10 @@ export function HistoryCollectorPage() {
 
   async function beginCollection() {
     const parsed = Number(days);
+    if (!selectedSeriesIds.length) {
+      setError("Select at least one registered Series before starting a collection.");
+      return;
+    }
     if (!Number.isInteger(parsed) || parsed < 1 || parsed > (info?.max_duration_days || 3650)) {
       setError("Enter a whole number of days between 1 and " + (info?.max_duration_days || 3650) + ".");
       return;
@@ -172,10 +192,10 @@ export function HistoryCollectorPage() {
     setError("");
     setNotice("");
     try {
-      const result = await postHistoryStart(parsed);
+      const result = await postHistoryStart(parsed, selectedSeriesIds);
       setSelectedKey("");
       setDetail(null);
-      setNotice("Collection started · " + result.configured_panels + " configured panels · run " + result.run_id);
+      setNotice("Collection started · " + selectedSeriesIds.length + " selected series · run " + result.run_id);
       await refresh();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Unable to start collection.");
@@ -283,6 +303,23 @@ export function HistoryCollectorPage() {
                   {value} days
                 </button>
               ))}
+            </div>
+            <div className="history-series-selector">
+              <div className="history-series-selector-head">
+                <div><strong>Series selection</strong><small>{selectedSeriesIds.length} of {series.length} enabled signals selected</small></div>
+                <div><button type="button" onClick={() => setSelectedSeriesIds(series.map((item) => item.series_id))} disabled={isRunning || busy}>Select all</button><button type="button" onClick={() => setSelectedSeriesIds([])} disabled={isRunning || busy}>Clear</button></div>
+              </div>
+              <input className="history-series-search" value={seriesSearch} onChange={(event) => setSeriesSearch(event.target.value)} placeholder="Search Series ID, panel or signal name…" aria-label="Search historical collection series" disabled={isRunning || busy} />
+              <div className="history-series-list">
+                {series.filter((item) => [item.series_id, item.display_name, item.panel_title, item.axis_name].some((value) => String(value || "").toLowerCase().includes(seriesSearch.trim().toLowerCase()))).map((item) => (
+                  <label key={item.series_id} className={selectedSeriesIds.includes(item.series_id) ? "selected" : ""}>
+                    <input type="checkbox" checked={selectedSeriesIds.includes(item.series_id)} disabled={isRunning || busy} onChange={(event) => setSelectedSeriesIds((current) => event.target.checked ? [...current, item.series_id] : current.filter((id) => id !== item.series_id))} />
+                    <span><strong>{item.display_name || item.panel_title || item.series_id}</strong><small>{item.series_id}{item.axis_name ? " · " + item.axis_name : ""}</small></span>
+                  </label>
+                ))}
+                {!series.length && <p className="history-muted">No enabled registry series are available.</p>}
+              </div>
+              <small className="history-series-footnote">Each selected signal is downloaded independently and stored under its own Series ID folder inside the dated run directory.</small>
             </div>
             <p className="history-muted" style={{ margin: "12px 0 0" }}>
               The collector requests the selected interval for every configured query. When the source contains only part of that interval, available points are saved and the manifest records the actual first and last timestamps returned by each query.
