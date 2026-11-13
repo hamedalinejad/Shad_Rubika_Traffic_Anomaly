@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+import difflib
 import math
 import os
 import sqlite3
@@ -48,6 +49,62 @@ def _find_project_root() -> Path:
 
 
 ROOT = _find_project_root()
+
+def _source_dashboard_path(filename: str) -> Path:
+    """Resolve source exports from the repository or the packaged dashboard build."""
+    candidates = (
+        ROOT / "Other-Data" / filename,
+        ROOT / "web-dashboard" / "dist" / "source-dashboards" / filename,
+        ROOT / "web-dashboard" / "dist" / "Other-Data" / filename,
+        Path(__file__).resolve().parents[1] / "source-dashboards" / filename,
+    )
+    return next((candidate for candidate in candidates if candidate.is_file()), candidates[0])
+
+def _canonicalize_rule_series_ids(section: Any, active_series_ids: set[str]) -> tuple[Any, list[dict[str, str]]]:
+    """Repair unique near-match legacy IDs without guessing ambiguous mappings."""
+    wrapped = isinstance(section, dict)
+    source_rules = section.get("rules") if wrapped else section
+    if not isinstance(source_rules, list):
+        return section, []
+    active = sorted(str(value) for value in active_series_ids)
+    normalized = {re.sub(r"[^a-z0-9]", "", value.casefold()): value for value in active}
+    aliases: list[dict[str, str]] = []
+    def canonical(raw: Any) -> str:
+        value = str(raw or "").strip()
+        if value in active_series_ids:
+            return value
+        exact = normalized.get(re.sub(r"[^a-z0-9]", "", value.casefold()))
+        if exact:
+            aliases.append({"from": value, "to": exact})
+            return exact
+        ranked = sorted(((difflib.SequenceMatcher(None, value.casefold(), candidate.casefold()).ratio(), candidate) for candidate in active), reverse=True)
+        if ranked and ranked[0][0] >= 0.94 and (len(ranked) == 1 or ranked[0][0] - ranked[1][0] >= 0.04):
+            aliases.append({"from": value, "to": ranked[0][1]})
+            return ranked[0][1]
+        return value
+    result = []
+    for raw_rule in source_rules:
+        if not isinstance(raw_rule, dict):
+            result.append(raw_rule)
+            continue
+        rule = dict(raw_rule)
+        parameters = dict(rule.get("parameters") or {})
+        by_series = parameters.get("by_series") or {}
+        if isinstance(by_series, dict):
+            repaired: dict[str, Any] = {}
+            for raw_id, override in by_series.items():
+                sid = canonical(raw_id)
+                if sid in repaired:
+                    raise ValueError("Multiple rule overrides resolve to the same canonical series_id=" + repr(sid))
+                repaired[sid] = override
+            parameters["by_series"] = repaired
+        raw_ids = rule.get("series_ids")
+        if isinstance(raw_ids, list):
+            rule["series_ids"] = list(dict.fromkeys(canonical(value) for value in raw_ids))
+        rule["parameters"] = parameters
+        result.append(rule)
+    return ({"rules": result} if wrapped else result), aliases
+
 _CONFIG_WRITE_LOCK = threading.Lock()
 
 
