@@ -1105,10 +1105,12 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                     emitted_preflight_errors.add(event_signature)
                 final_results.append({"progress_id": display_id, "series_id": sid, "status": "failed", "final_state": state, "error": message, "attempts": 0, "last_result": None, "cycle_had_new_point": False})
 
-        def collect_job(job: dict[str, Any], *, retry_mode: bool = True) -> dict[str, Any]:
-            job_retries = retries if retry_mode else 1
-            job_error_retries = error_retries if retry_mode else 1
-            job_freshness_attempt_limit = freshness_attempt_limit if retry_mode else 1
+        def collect_job(job: dict[str, Any]) -> dict[str, Any]:
+            # One request per scheduling turn. Retry policy belongs to the
+            # coordinator below, never inside a worker thread.
+            job_retries = 1
+            job_error_retries = 1
+            job_freshness_attempt_limit = 1
             sid = job["series_id"]
             display_id = job["progress_id"]
             endpoint_name = job["endpoint_name"]
@@ -1463,7 +1465,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
             # Pass 1: every valid series gets its first query before any panel is
             # allowed to consume time in retry/backoff/freshness polling.
             first_pass: dict[str, dict[str, Any]] = {}
-            future_map = {executor.submit(collect_job, job, retry_mode=False): job for job in jobs}
+            future_map = {executor.submit(collect_job, job): job for job in jobs}
             for future in as_completed(future_map):
                 job = future_map[future]
                 try:
