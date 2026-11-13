@@ -97,8 +97,17 @@ def cmd_status() -> None:
 def _load_baseline_soft(w: CoreWorker) -> None:
     try:
         w.baseline.load()
+        diagnostics = w.baseline.runtime_status()
+        log.info(
+            "Baseline startup status loaded=%s series=%s slots=%s errors=%s; LIVE rules remain independent",
+            bool(diagnostics.get("indexed_series_count")),
+            diagnostics.get("indexed_series_count", 0),
+            diagnostics.get("indexed_slots_total", 0),
+            diagnostics.get("load_errors", 0),
+        )
         print("  Baseline reference loaded; LIVE rules remain independent.")
     except Exception as exc:
+        log.exception("Baseline startup load failed; LIVE rules will continue")
         print(f"  WARN: Baseline unavailable ({type(exc).__name__}: {exc})")
         print("  LIVE rules continue; BASELINE rule evaluations will be SKIPPED when no valid slot exists.")
 
@@ -117,7 +126,11 @@ def cmd_once() -> None:
 
 def cmd_loop() -> None:
     """Run the canonical Core evaluator continuously."""
+    import os
+    process_started = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    log.info("Core loop process starting pid=%s started_at_utc=%s", os.getpid(), process_started)
     worker = CoreWorker()
+    log.info("Core runtime initialized pid=%s series=%s tables=%s poll_seconds=%s batch_size=%s", os.getpid(), len(worker._catalog), len(worker._tables()), worker.poll_seconds, worker.batch_size)
     print()
     print("=" * 76)
     print("CORE LOOP · CANONICAL RULE EVALUATOR")
@@ -156,10 +169,14 @@ def cmd_loop() -> None:
                 )
                 _write_status_line(status)
                 elapsed = time.monotonic() - started
+                log.info("Core cycle completed cycle=%d status=%s fetched=%s processed=%s matches=%s errors=%s retrying=%s quarantined=%s duration_seconds=%.3f", cycle, flag, stats.get("fetched", 0), stats.get("processed", 0), matches, errors, stats.get("retrying_points", 0), stats.get("quarantined_points", 0), elapsed)
                 time.sleep(max(0.5, worker.poll_seconds - elapsed))
         except KeyboardInterrupt:
             _end_status_line()
+            log.warning("Core loop received KeyboardInterrupt; stopping cleanly after cycle=%d", cycle)
             print("Core loop stopped.")
+        finally:
+            log.info("Core loop leaving processing loop final_cycle=%d", cycle)
 
 
 def cmd_failures(args: list[str] | None = None) -> None:
