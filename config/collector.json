@@ -41,8 +41,8 @@
       "auth_mode": "basic",
       "timeout_seconds": 45,
       "verify_tls": false,
-      "note": "Primary Grafana (MCI / NOC); at most five simultaneous HTTP requests.",
-      "max_concurrent_requests": 5
+      "note": "Primary Grafana (MCI / NOC); concurrency restored to support full 150+ series collection within the 120-second sampling cycle.",
+      "max_concurrent_requests": 200
     }
   },
   "series": [
@@ -7305,12 +7305,12 @@
     "note": "Iran wall-clock contract: samples are labelled on odd minutes (:01,:03,:05...). Poll at even-minute boundary +25s. Expected source lag is ~300s; retry tolerance is 90s. Stale warning/error thresholds remain separate."
   },
   "parallel": {
-    "max_workers": 20,
-    "max_per_endpoint": 5,
+    "max_workers": 200,
+    "max_per_endpoint": 200,
     "queue_timeout_seconds": 50,
     "retry_backoff_max_seconds": 30,
     "retry_jitter_seconds": 1,
-    "note": "Bounded process worker pool (20 threads maximum) and at most five simultaneous requests per endpoint. The 120-second collection grid and cycle deadline remain authoritative."
+    "note": "Worker pool sized for full first-pass fan-out across enabled Grafana series; endpoint concurrency is explicitly capped by endpoints.<name>.max_concurrent_requests."
   },
   "resilience": {
     "failure_threshold": 3,
