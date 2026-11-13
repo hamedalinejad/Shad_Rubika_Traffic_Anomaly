@@ -959,21 +959,17 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
     except (TypeError, ValueError):
         base_delay = 8.0
     try:
-        configured_workers = max(1, int(parallel_cfg.get("max_workers") or 8))
+        configured_workers = max(1, min(64, int(parallel_cfg.get("max_workers") or 20)))
     except (TypeError, ValueError):
-        configured_workers = 8
-    enabled_series_count = sum(
-        1 for item in (cfg.get("series") or [])
-        if isinstance(item, dict) and item.get("enabled")
-    )
-    # collect_job owns its retry timer, so a sleeping series occupies a worker.
-    # Give each enabled series a worker slot; endpoint semaphores below remain
-    # the strict limit on simultaneous Grafana HTTP requests.
-    max_workers = max(1, min(256, max(configured_workers, enabled_series_count)))
+        configured_workers = 20
+    # Keep the process thread count bounded independently of the number of
+    # configured panels. Jobs remain priority-ordered in the executor queue;
+    # endpoint semaphores separately cap simultaneous Grafana HTTP requests.
+    max_workers = configured_workers
     try:
-        max_per_endpoint = max(1, min(max_workers, int(parallel_cfg.get("max_per_endpoint") or 4)))
+        max_per_endpoint = max(1, min(max_workers, int(parallel_cfg.get("max_per_endpoint") or 5)))
     except (TypeError, ValueError):
-        max_per_endpoint = min(max_workers, 4)
+        max_per_endpoint = min(max_workers, 5)
     try:
         queue_timeout = max(1.0, float(parallel_cfg.get("queue_timeout_seconds") or 60))
         max_backoff = max(base_delay, float(parallel_cfg.get("retry_backoff_max_seconds") or 30))
