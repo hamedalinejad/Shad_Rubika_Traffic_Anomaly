@@ -1365,3 +1365,7 @@ body { background: radial-gradient(ellipse 70% 48% at 90% -12%,rgba(51,130,224,.
 
 
 .baseline-history-empty { display:flex; min-height:74px; justify-content:center; padding:14px; color:#8a6a35; border:1px dashed #e7c98d; border-radius:11px; background:#fffbf2; font-size:10px; line-height:1.7; }
+
+
+.freshness-series-select { width:min(100%,330px); min-width:220px; min-height:38px; padding:8px 10px; color:#28628d; border:1px solid #cfe2f2; border-radius:9px; background:#f6faff; font:700 9px var(--font-mono); }
+@media(max-width:680px) { .freshness-series-select { width:100%; min-width:0; max-width:none; } }
