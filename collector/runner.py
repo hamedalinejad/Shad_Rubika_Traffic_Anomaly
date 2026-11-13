@@ -1143,7 +1143,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                 remaining_before_slot = cycle_deadline - time.monotonic()
                 if remaining_before_slot <= 1.0:
                     final_state = "BUDGET SKIP"
-                    final_detail = f"Cycle budget {cycle_budget:.0f}s exhausted before attempt {attempt}/{retries}"
+                    final_detail = f"Cycle budget {cycle_budget:.0f}s exhausted before attempt {attempt}/{job_retries}"
                     progress.update(display_id, endpoint=endpoint_name, state=final_state, attempt=f"{attempt}/{job_retries}", detail=final_detail)
                     break
                 progress.update(display_id, endpoint=endpoint_name, state="WAIT SLOT", attempt=f"{attempt}/{job_retries}", detail="Waiting for endpoint concurrency permit")
@@ -1337,13 +1337,16 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                             final_detail = f"{attempt_error.kind} · circuit cooldown {snapshot['cooldown_remaining_seconds']:.1f}s · {attempt_error}"
                             break
                     elif isinstance(attempt_error, EmptyResultError):
-                        # A completed query with zero rows is an observed source
-                        # condition, not a transport/extraction failure. Do not
-                        # spend the cycle budget polling the same empty result.
+                        # Empty results can be transient. Give the query one
+                        # deferred retry after every series has had its first pass.
+                        retry_candidate = True
                         final_state = "EMPTY RESULT"
                         final_detail = str(attempt_error)
                         break
                     elif isinstance(attempt_error, DataSourceQueryError):
+                        # Datasource execution errors also receive one deferred
+                        # retry; they never hold a worker ahead of first-pass jobs.
+                        retry_candidate = True
                         final_state = "QUERY ERROR"
                         final_detail = str(attempt_error)
                         break
@@ -1371,8 +1374,8 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                         final_state = "BUDGET SKIP"
                         final_detail = f"Cycle budget exhausted before transport retry: {attempt_error}"
                         break
-                    progress.update(display_id, state="RETRYING", attempt=f"{error_attempts_made}/{error_retries}", detail=final_detail)
-                    logger.warning("retrying panel=%s attempt=%s/%s endpoint=%s error=%s wait=%.1fs", sid, error_attempts_made, error_retries, endpoint_name, attempt_error, delay)
+                    progress.update(display_id, state="RETRYING", attempt=f"{error_attempts_made}/{job_error_retries}", detail=final_detail)
+                    logger.warning("retrying panel=%s attempt=%s/%s endpoint=%s error=%s wait=%.1fs", sid, error_attempts_made, job_error_retries, endpoint_name, attempt_error, delay)
                     time.sleep(delay)
                     continue
 
