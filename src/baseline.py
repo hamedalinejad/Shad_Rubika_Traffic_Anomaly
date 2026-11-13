@@ -247,8 +247,8 @@ class BaselineBuilder:
         print(dim("  " + "─" * 56))
 
     # ------------------------------------------------------------------
-    def load_historical(self) -> pd.DataFrame:
-        path = self.historical_dir / f"{self.series_id.lower()}_historical.parquet"
+    def load_historical(self, path: Path | None = None) -> pd.DataFrame:
+        path = Path(path) if path is not None else self.historical_dir / f"{self.series_id.lower()}_historical.parquet"
         if not path.exists():
             raise FileNotFoundError(
                 f"Historical file not found: {short_path(path)}\n"
