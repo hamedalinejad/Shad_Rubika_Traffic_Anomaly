@@ -453,6 +453,37 @@ def _collector_status_payload() -> dict:
 
     process_heartbeat = _read_process_heartbeat(config, interval_seconds)
 
+    # A Series that has never produced a point must still escalate. Its
+    # availability clock starts with the current collector process; elapsed
+    # time alone is insufficient, so both elapsed seconds and completed
+    # collector cycles must have crossed their configured thresholds.
+    started_stamp = str(process_heartbeat.get("started_at_utc") or "").strip()
+    if started_stamp:
+        try:
+            normalized_started = started_stamp[:-1] + "+00:00" if started_stamp.endswith("Z") else started_stamp
+            started_at = datetime.fromisoformat(normalized_started)
+            if started_at.tzinfo is None:
+                started_at = started_at.replace(tzinfo=timezone.utc)
+            elapsed_since_start = max(0.0, (datetime.now(timezone.utc) - started_at.astimezone(timezone.utc)).total_seconds())
+            completed_cycles = max(0, _int_or_default(process_heartbeat.get("cycle_count"), 0))
+            cycle_elapsed = completed_cycles * interval_seconds
+            never_seen_age = round(min(elapsed_since_start, cycle_elapsed), 1)
+            for entry in normalized_series:
+                if not entry.get("enabled") or entry.get("status") != "never_seen":
+                    continue
+                entry["age_seconds"] = never_seen_age
+                entry["cycles_without_data"] = completed_cycles
+                entry["freshness_reference"] = "collector_started_at"
+                if never_seen_age >= float(entry.get("error_age_seconds") or 0):
+                    entry["status"] = "error"
+                    entry["error"] = "No source data has been received since the collector started; critical freshness threshold reached."
+                elif never_seen_age >= float(entry.get("warn_age_seconds") or 0):
+                    entry["status"] = "delayed"
+                    entry["error"] = "No source data has been received since the collector started; warning freshness threshold reached."
+        except (TypeError, ValueError, OverflowError):
+            # Invalid process-start metadata must not break read-only telemetry.
+            pass
+
     enabled = [item for item in normalized_series if item["enabled"]]
     fresh_count = sum(1 for item in enabled if item["status"] == "fresh")
     delayed_count = sum(1 for item in enabled if item["status"] == "delayed")
