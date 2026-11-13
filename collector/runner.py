@@ -1144,9 +1144,9 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                 if remaining_before_slot <= 1.0:
                     final_state = "BUDGET SKIP"
                     final_detail = f"Cycle budget {cycle_budget:.0f}s exhausted before attempt {attempt}/{retries}"
-                    progress.update(display_id, endpoint=endpoint_name, state=final_state, attempt=f"{attempt}/{retries}", detail=final_detail)
+                    progress.update(display_id, endpoint=endpoint_name, state=final_state, attempt=f"{attempt}/{job_retries}", detail=final_detail)
                     break
-                progress.update(display_id, endpoint=endpoint_name, state="WAIT SLOT", attempt=f"{attempt}/{retries}", detail="Waiting for endpoint concurrency permit")
+                progress.update(display_id, endpoint=endpoint_name, state="WAIT SLOT", attempt=f"{attempt}/{job_retries}", detail="Waiting for endpoint concurrency permit")
                 slot_wait_started = time.monotonic()
                 acquired = semaphore.acquire(timeout=min(queue_timeout, max(0.1, remaining_before_slot - 1.0)))
                 queue_wait_seconds_total += time.monotonic() - slot_wait_started
@@ -1175,7 +1175,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                             final_detail = "Cycle budget exhausted before Grafana request"
                             break
                         client.timeout = min(configured_request_timeout, max(1.0, remaining_for_request - 0.5))
-                        progress.update(display_id, state="QUERYING", attempt=f"{attempt}/{retries}", detail=f"Grafana request in flight · timeout={client.timeout:g}s")
+                        progress.update(display_id, state="QUERYING", attempt=f"{attempt}/{job_retries}", detail=f"Grafana request in flight · timeout={client.timeout:g}s")
                         try:
                             client, result = _collect_series_once(
                                 cfg, client, base_bus, events, job["series"], phase_sec,
@@ -1399,25 +1399,12 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                     "source freshness exceeded the warning threshold."
                 )
 
-            if last_result is not None:
-                _record_cycle_duplicate_outcome(
-                    sid, last_result, cycle_had_new_point, events, _policy(cfg),
-                    suppress_warning=(
-                        float(
-                            (job["series"].get("schedule") or {}).get("source_interval_seconds")
-                            or job["series"].get("source_interval_seconds")
-                            or (poll.get("interval_seconds") or 120)
-                        ) > float(poll.get("interval_seconds") or 120)
-                    ),
-                )
-            if last_error is not None and not isinstance(last_error, EmptyResultError) and not cycle_had_new_point and final_state != "CIRCUIT OPEN":
-                _safe_emit(events, "error", "collect_failed", str(last_error), series_id=sid, detail={"kind": getattr(last_error, "kind", type(last_error).__name__), "attempts": attempts_made, "endpoint": endpoint_name})
             if cycle_had_new_point and last_error is not None and final_state != "STALE ERROR":
                 final_state = "NEW OFF-GRID" if (new_point_result or {}).get("grid_status") == "off_grid" else "NEW"
                 final_detail += f" · point saved; later retry failed: {last_error}"
             elif last_error is not None and final_state == "FAILED":
                 final_detail = str(last_error)
-            progress.update(display_id, endpoint=endpoint_name, state=final_state, attempt=f"{attempts_made}/{retries}", detail=final_detail)
+            progress.update(display_id, endpoint=endpoint_name, state=final_state, attempt=f"{attempts_made}/{job_retries}", detail=final_detail)
             result_status = (
                 "failed" if final_state == "STALE ERROR"
                 else "empty" if isinstance(last_error, EmptyResultError)
@@ -1536,6 +1523,39 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                         first_pass[sid] = previous
 
             final_results.extend(first_pass.values())
+
+        # Apply per-cycle duplicate/failure accounting once, after deferred retries
+        # have settled. A first-pass duplicate that recovers must not count as a
+        # duplicate streak or emit a terminal collect_failed event.
+        series_by_id = {str(item.get("series_id")): item for item in series_list}
+        for item in final_results:
+            sid = str(item.get("series_id") or "")
+            last_result = item.get("last_result")
+            series_cfg = series_by_id.get(sid)
+            if last_result is not None and series_cfg is not None:
+                _record_cycle_duplicate_outcome(
+                    sid, last_result, bool(item.get("cycle_had_new_point")),
+                    events, _policy(cfg),
+                    suppress_warning=(
+                        float(
+                            (series_cfg.get("schedule") or {}).get("source_interval_seconds")
+                            or series_cfg.get("source_interval_seconds")
+                            or (poll.get("interval_seconds") or 120)
+                        ) > float(poll.get("interval_seconds") or 120)
+                    ),
+                )
+            final_state = str(item.get("final_state") or "")
+            error = item.get("error")
+            if error and final_state not in {"CIRCUIT OPEN"} and not item.get("cycle_had_new_point"):
+                _safe_emit(
+                    events, "error", "collect_failed", str(error),
+                    series_id=sid or None,
+                    detail={
+                        "kind": "final_collection_failure",
+                        "attempts": int(item.get("attempts") or 0),
+                        "final_state": final_state,
+                    },
+                )
 
     # Render the complete summary after Rich's live region has been closed.
     final_table = progress.final_table()
