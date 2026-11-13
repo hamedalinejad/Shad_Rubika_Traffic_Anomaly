@@ -2,12 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   fetchBaselines,
   fetchCollectorStatus,
+  fetchCollectorConfig,
   fetchEvaluations,
   fetchMonitorStatus,
   fetchRulesConfig,
   fetchSeriesList,
   fetchSeriesPoints,
   postBaselineActivate,
+  postCollectorConfig,
   postRulesConfig,
   errorMessage,
 } from "./api/client";
@@ -317,6 +319,10 @@ export function RulesConfigPage() {
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [freshnessConfig, setFreshnessConfig] = useState<Record<string, any>>({});
+  const [collectorRevision, setCollectorRevision] = useState("");
+  const [freshnessDirty, setFreshnessDirty] = useState(false);
+  const [freshnessSaving, setFreshnessSaving] = useState(false);
   const dirtyRef = useRef(false);
   const loadSequence = useRef(0);
   const pollInFlight = useRef(false);
@@ -324,13 +330,23 @@ export function RulesConfigPage() {
   const load = useCallback(async (force = false) => {
     const requestId = ++loadSequence.current;
     try {
-      const [configData, seriesData] = await Promise.all([fetchRulesConfig(), fetchSeriesList()]);
+      const [configData, seriesData, collectorData] = await Promise.all([fetchRulesConfig(), fetchSeriesList(), fetchCollectorConfig()]);
       if (requestId !== loadSequence.current || (!force && dirtyRef.current)) return;
       setRules(cloneRuleList(configData.rules?.rules || configData.rules || []));
       setRevision(configData.revision || "");
       const aliases = Array.isArray(configData.series_id_aliases) ? configData.series_id_aliases : [];
       const items = Array.isArray(seriesData.items) ? seriesData.items as SeriesItem[] : [];
       setSeries(items);
+      setCollectorRevision(collectorData.revision || "");
+      setFreshnessConfig(Object.fromEntries((collectorData.items || []).map((item: any) => [item.series_id, {
+        warn_after_seconds: item.warn_after_seconds ?? 420,
+        warn_after_cycles: item.warn_after_cycles ?? 4,
+        error_after_seconds: item.error_after_seconds ?? 600,
+        error_after_cycles: item.error_after_cycles ?? 5,
+        expected_lag_seconds: item.expected_lag_seconds ?? 300,
+        source_interval_seconds: item.source_interval_seconds ?? 120,
+      }])));
+      setFreshnessDirty(false);
       setSelectedSeriesId((current) => current && items.some((item) => item.series_id === current && item.enabled !== false)
         ? current : (items.find((item) => item.enabled !== false)?.series_id || ""));
       dirtyRef.current = aliases.length > 0;
@@ -388,6 +404,71 @@ export function RulesConfigPage() {
   });
   const visibleSeriesOptions = filteredSeries.slice(0, 8);
   const overrideExists = Boolean(selectedSeriesId && Object.prototype.hasOwnProperty.call(paramsRoot.by_series || {}, selectedSeriesId));
+
+  const selectedFreshness = freshnessConfig[selectedSeriesId] || {
+    warn_after_seconds: 420, warn_after_cycles: 4,
+    error_after_seconds: 600, error_after_cycles: 5,
+    expected_lag_seconds: 300, source_interval_seconds: 120,
+  };
+
+  function updateFreshness(key: string, raw: string) {
+    const parsed = raw === "" ? "" : Number(raw);
+    setFreshnessConfig((current) => ({
+      ...current,
+      [selectedSeriesId]: { ...selectedFreshness, [key]: parsed },
+    }));
+    setFreshnessDirty(true);
+    setError(null);
+    setInfo(null);
+  }
+
+  async function saveFreshness() {
+    if (!selectedSeriesId || freshnessSaving || !freshnessDirty) return;
+    const values = selectedFreshness;
+    const numbers = ["warn_after_seconds", "warn_after_cycles", "error_after_seconds", "error_after_cycles"].map((key) => Number(values[key]));
+    if (numbers.some((value) => !Number.isInteger(value) || value < 1 || value > 100000)) {
+      setError("Freshness thresholds must be whole numbers between 1 and 100000.");
+      return;
+    }
+    const warnEffective = Math.max(Number(values.warn_after_seconds), Number(values.warn_after_cycles) * Number(values.source_interval_seconds || 120));
+    const errorEffective = Math.max(Number(values.error_after_seconds), Number(values.error_after_cycles) * Number(values.source_interval_seconds || 120));
+    if (warnEffective < Number(values.expected_lag_seconds || 0) || errorEffective <= warnEffective) {
+      setError("Critical error threshold must be greater than the warning threshold, and warning cannot be earlier than expected source lag.");
+      return;
+    }
+    setFreshnessSaving(true);
+    try {
+      const result = await postCollectorConfig(collectorRevision, [{
+        series_id: selectedSeriesId,
+        warn_after_seconds: Number(values.warn_after_seconds),
+        warn_after_cycles: Number(values.warn_after_cycles),
+        error_after_seconds: Number(values.error_after_seconds),
+        error_after_cycles: Number(values.error_after_cycles),
+      }]);
+      setCollectorRevision(result.revision || collectorRevision);
+      setFreshnessDirty(false);
+      setInfo("Source availability policy saved. Restart Live Collector and Core Engine to apply the new thresholds to running processes.");
+    } catch (reason: any) {
+      if (reason?.status === 409) {
+        setError("Collector Registry changed elsewhere. Reload the latest configuration before saving again.");
+        try {
+          const latest = await fetchCollectorConfig();
+          setCollectorRevision(latest.revision || "");
+          setFreshnessConfig(Object.fromEntries((latest.items || []).map((item: any) => [item.series_id, {
+            warn_after_seconds: item.warn_after_seconds ?? 420,
+            warn_after_cycles: item.warn_after_cycles ?? 4,
+            error_after_seconds: item.error_after_seconds ?? 600,
+            error_after_cycles: item.error_after_cycles ?? 5,
+            expected_lag_seconds: item.expected_lag_seconds ?? 300,
+            source_interval_seconds: item.source_interval_seconds ?? 120,
+          }])));
+          setFreshnessDirty(false);
+        } catch { /* Preserve the revision conflict message. */ }
+      } else setError(errorMessage(reason));
+    } finally {
+      setFreshnessSaving(false);
+    }
+  }
 
   function markDirty(nextRules: any[]) {
     dirtyRef.current = true;
@@ -606,6 +687,27 @@ export function RulesConfigPage() {
               </div>
             </div>
 
+            <section className="freshness-policy-panel">
+              <div className="freshness-policy-heading">
+                <div><span className="rule-section-kicker">SOURCE AVAILABILITY · PER-SERIES POLICY</span><h4>Missing data escalation</h4><p>Raise a warning or critical alert when this signal stops publishing fresh samples. Seconds and collection cycles are both enforced; the later threshold is used.</p></div>
+                <span className="freshness-series-chip">{selectedSeriesId || "Select a series"}</span>
+              </div>
+              <div className="freshness-policy-grid">
+                <div className="freshness-threshold-card warning">
+                  <div className="freshness-threshold-title"><i /> WARNING <small>EARLY ATTENTION</small></div>
+                  <label><span>After seconds</span><input type="number" min="1" step="1" value={selectedFreshness.warn_after_seconds} onChange={(event) => updateFreshness("warn_after_seconds", event.target.value)} /></label>
+                  <label><span>After missed cycles</span><input type="number" min="1" step="1" value={selectedFreshness.warn_after_cycles} onChange={(event) => updateFreshness("warn_after_cycles", event.target.value)} /></label>
+                  <small>Effective trigger: {Math.max(Number(selectedFreshness.warn_after_seconds || 0), Number(selectedFreshness.warn_after_cycles || 0) * Number(selectedFreshness.source_interval_seconds || 120)).toLocaleString("en-GB")} seconds</small>
+                </div>
+                <div className="freshness-threshold-card critical">
+                  <div className="freshness-threshold-title"><i /> CRITICAL ERROR <small>OPERATIONAL ALARM</small></div>
+                  <label><span>After seconds</span><input type="number" min="1" step="1" value={selectedFreshness.error_after_seconds} onChange={(event) => updateFreshness("error_after_seconds", event.target.value)} /></label>
+                  <label><span>After missed cycles</span><input type="number" min="1" step="1" value={selectedFreshness.error_after_cycles} onChange={(event) => updateFreshness("error_after_cycles", event.target.value)} /></label>
+                  <small>Effective trigger: {Math.max(Number(selectedFreshness.error_after_seconds || 0), Number(selectedFreshness.error_after_cycles || 0) * Number(selectedFreshness.source_interval_seconds || 120)).toLocaleString("en-GB")} seconds</small>
+                </div>
+              </div>
+              <div className="freshness-policy-footer"><span>Expected source lag: <strong>{Number(selectedFreshness.expected_lag_seconds || 0).toLocaleString("en-GB")}s</strong> · polling cycle: <strong>{Number(selectedFreshness.source_interval_seconds || 120)}s</strong></span><button type="button" className="rule-primary-btn" onClick={() => void saveFreshness()} disabled={!freshnessDirty || freshnessSaving || !selectedSeriesId}>{freshnessSaving ? "Saving policy…" : "Save availability policy"}</button></div>
+            </section>
             <div className="rule-editor-footer"><div><strong>Rule version {selectedRule.rule_version || 1}</strong><small>{Object.keys(paramsRoot.by_series || {}).length} overrides configured for this rule</small></div><span>Edits remain local to this page until saved.</span></div>
           </> : <div className="rule-empty">No rule configuration is available.</div>}
         </main>
