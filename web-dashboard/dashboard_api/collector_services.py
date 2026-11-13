@@ -269,8 +269,10 @@ def _collector_status_payload() -> dict:
             "source_interval_seconds": source_interval,
             "retry_lag_tolerance_seconds": retry_tolerance,
             "fresh_age_seconds": warn_age,
-            "warn_age_seconds": warn_age,
-            "stale_age_seconds": error_age,\n            "error_age_seconds": error_age,\n            "stale_warn_age_seconds": stale_warn_age,
+            "warn_age_seconds": stale_warn_age,
+            "stale_age_seconds": error_age,
+            "error_age_seconds": error_age,
+            "stale_warn_age_seconds": stale_warn_age,
             "error": None,
         }
         normalized_series.append(entry)
@@ -381,10 +383,12 @@ def _collector_status_payload() -> dict:
                                     entry["status"] = "future"
                                 elif entry["age_seconds"] <= entry["fresh_age_seconds"]:
                                     entry["status"] = "fresh"
-                                elif entry["age_seconds"] <= entry["stale_age_seconds"]:
+                                elif entry["age_seconds"] <= entry["stale_warn_age_seconds"]:
                                     entry["status"] = "delayed"
-                                else:
+                                elif entry["age_seconds"] <= entry["error_age_seconds"]:
                                     entry["status"] = "stale"
+                                else:
+                                    entry["status"] = "error"
                     except sqlite3.Error as exc:
                         for entry in entries:
                             entry["error"] = "Cannot query points table: " + str(exc)
@@ -453,7 +457,8 @@ def _collector_status_payload() -> dict:
     enabled = [item for item in normalized_series if item["enabled"]]
     fresh_count = sum(1 for item in enabled if item["status"] == "fresh")
     delayed_count = sum(1 for item in enabled if item["status"] == "delayed")
-    stale_count = sum(1 for item in enabled if item["status"] in {"stale", "error"})\n    error_count = sum(1 for item in enabled if item["status"] == "error")
+    stale_count = sum(1 for item in enabled if item["status"] in {"stale", "error"})
+    error_count = sum(1 for item in enabled if item["status"] == "error")
     future_count = sum(1 for item in enabled if item["status"] == "future")
     never_count = sum(1 for item in enabled if item["status"] == "never_seen")
     heartbeat_status = str(process_heartbeat.get("status") or "unknown")
@@ -498,7 +503,8 @@ def _collector_status_payload() -> dict:
             "enabled_series": len(enabled),
             "fresh_series": fresh_count,
             "delayed_series": delayed_count,
-            "stale_series": stale_count,\n            "error_series": error_count,
+            "stale_series": stale_count,
+            "error_series": error_count,
             "future_timestamp_series": future_count,
             "never_seen_series": never_count,
             "disabled_series": sum(1 for item in normalized_series if not item["enabled"]),
