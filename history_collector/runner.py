@@ -353,19 +353,21 @@ def _print_sql_preview(body: dict[str, Any]) -> None:
         print(f"    SQL [{query.get('refId', '?')}]: {query.get('rawSql', '').strip()}")
 
 
-def _panel_output_directory(panel: PanelQueryFile, cfg: CollectorConfig) -> Path:
-    """Resolve an optional per-query subfolder without allowing path traversal.
-
-    Existing History Collector runs keep their flat output layout unless
-    output.panel_subdirectories explicitly maps a query filename or stem.
-    """
+def _panel_output_directory(
+    panel: PanelQueryFile,
+    cfg: CollectorConfig,
+    panel_info: dict[str, Any] | None = None,
+) -> Path:
+    """Keep raw exports grouped by canonical Series ID inside each immutable run."""
     output_cfg = cfg.raw.get("output", {})
     mapping = output_cfg.get("panel_subdirectories") or {}
     if not isinstance(mapping, dict):
         raise ConfigurationError("output.panel_subdirectories must be an object")
     folder = mapping.get(panel.name, mapping.get(panel.panel_id))
+    if folder is None and isinstance(panel_info, dict):
+        folder = panel_info.get("baseline_folder") or panel_info.get("series_id")
     if folder is None:
-        return cfg.output_dir
+        folder = panel.panel_id or Path(panel.name).stem
     if (
         not isinstance(folder, str)
         or not folder
@@ -404,7 +406,7 @@ def collect_panel(
     panel_info: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     started = time.monotonic()
-    panel_output_dir = _panel_output_directory(panel, cfg)
+    panel_output_dir = _panel_output_directory(panel, cfg, panel_info)
     out_start = effective_start if effective_start is not None else cfg.start
     out_end = effective_end if effective_end is not None else cfg.end
     csv_path, metadata_path = make_output_paths(
