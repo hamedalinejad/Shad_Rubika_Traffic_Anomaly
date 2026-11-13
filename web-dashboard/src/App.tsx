@@ -99,7 +99,6 @@ export default function App() {
   const active = NAV.find((item) => item.id === nav) ?? NAV[0];
   const ActiveIcon = active.icon;
   const collectorState = String(collectorSnapshot?.process_heartbeat?.status || "checking").toUpperCase();
-  const collectorOnline = ["RUNNING", "DEGRADED", "STARTING"].includes(collectorState);
 
   return (
     <div className="app-shell phase-d-shell">
