@@ -214,10 +214,20 @@ def _raw_history_source(
         try:
             candidate.relative_to(run_dir)
             if candidate.is_file():
+                metadata_payload = _read_json(candidate)
+                if not metadata_payload:
+                    raise ValueError("Raw History metadata sidecar is unreadable.")
+                metadata_csv_hash = str(metadata_payload.get("content_sha256") or "").strip()
+                if metadata_csv_hash and metadata_csv_hash.casefold() != actual_csv_hash.casefold():
+                    raise ValueError("Raw History metadata checksum does not match its CSV.")
+                metadata_panel_hash = str(metadata_payload.get("panel_sha256") or "").strip()
+                expected_panel_hash = str(record.get("panel_file_sha256") or "").strip()
+                if metadata_panel_hash and expected_panel_hash and metadata_panel_hash.casefold() != expected_panel_hash.casefold():
+                    raise ValueError("Raw History metadata query checksum does not match the collection manifest.")
                 metadata_path = candidate
                 metadata_hash = _sha256_file(candidate)
         except ValueError:
-            metadata_path = None
+            raise
 
     return {
         "date": date,
