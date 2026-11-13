@@ -234,12 +234,11 @@ def _collector_status_payload() -> dict:
         if raw_stale_slack is None: raw_stale_slack = global_schedule.get("stale_slack_seconds", interval_seconds)
         raw_stale_error_slack = schedule.get("stale_error_slack_seconds")
         if raw_stale_error_slack is None: raw_stale_error_slack = item.get("stale_error_slack_seconds")
-        if raw_stale_error_slack is None: raw_stale_error_slack = global_schedule.get("stale_error_slack_seconds", interval_seconds * 2)
+        if raw_stale_error_slack is None: raw_stale_error_slack = global_schedule.get("stale_error_slack_seconds", 300)
         raw_source_interval = schedule.get("source_interval_seconds")
         if raw_source_interval is None: raw_source_interval = item.get("source_interval_seconds")
         if raw_source_interval is None: raw_source_interval = item.get("interval_seconds")
         source_interval = max(1, _int_or_default(raw_source_interval, interval_seconds))
-        cadence_window = max(interval_seconds, source_interval)
         expected_source_lag = max(0, _int_or_default(raw_expected_lag, 300))
         retry_tolerance = max(0, _int_or_default(raw_retry_tolerance, 0))
         expected_lag = expected_source_lag
@@ -271,7 +270,6 @@ def _collector_status_payload() -> dict:
             "warn_age_seconds": stale_warn_age,
             "stale_age_seconds": error_age,
             "error_age_seconds": error_age,
-            "stale_warn_age_seconds": stale_warn_age,
             "error": None,
         }
         normalized_series.append(entry)
