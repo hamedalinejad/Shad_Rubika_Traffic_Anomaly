@@ -1105,7 +1105,10 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                     emitted_preflight_errors.add(event_signature)
                 final_results.append({"progress_id": display_id, "series_id": sid, "status": "failed", "final_state": state, "error": message, "attempts": 0, "last_result": None, "cycle_had_new_point": False})
 
-        def collect_job(job: dict[str, Any]) -> dict[str, Any]:
+        def collect_job(job: dict[str, Any], *, retry_mode: bool = True) -> dict[str, Any]:
+            job_retries = retries if retry_mode else 1
+            job_error_retries = error_retries if retry_mode else 1
+            job_freshness_attempt_limit = freshness_attempt_limit if retry_mode else 1
             sid = job["series_id"]
             display_id = job["progress_id"]
             endpoint_name = job["endpoint_name"]
@@ -1132,8 +1135,9 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
             final_state = "FAILED"
             final_detail = "No collection attempt completed"
             retry_exhausted = False
+            retry_candidate = False
 
-            for attempt in range(1, retries + 1):
+            for attempt in range(1, job_retries + 1):
                 attempts_made = attempt
                 # Never start a new attempt after this cycle's hard deadline.
                 remaining_before_slot = cycle_deadline - time.monotonic()
@@ -1252,7 +1256,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                     # Freshness path: Grafana has not published a newer point yet.
                     # Keep polling inside the cycle budget until a NEW timestamp arrives.
                     freshness_attempts_made += 1
-                    if should_retry_data and freshness_attempts_made < freshness_attempt_limit:
+                    if should_retry_data and freshness_attempts_made < job_freshness_attempt_limit:
                         remaining_budget = cycle_deadline - time.monotonic()
                         wait_s = min(freshness_delay, max(0.0, remaining_budget - 1.0))
                         is_dup = not bool(result["inserted"])
@@ -1280,7 +1284,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                                 series_id=sid,
                                 detail={
                                     "attempt": freshness_attempts_made,
-                                    "max_attempts": freshness_attempt_limit,
+                                    "max_attempts": job_freshness_attempt_limit,
                                     "timestamp_ms": result["timestamp_ms"],
                                     "lag_seconds": result["lag_seconds"],
                                     "wait_seconds": round(wait_s, 1),
@@ -1356,7 +1360,8 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                     else:
                         retryable = False
                     final_detail = f"{type(attempt_error).__name__}: {attempt_error}"
-                    if not retryable or error_attempts_made >= error_retries:
+                    retry_candidate = bool(retryable)
+                    if not retryable or error_attempts_made >= job_error_retries:
                         final_state = "FAILED"
                         break
                     remaining_budget = cycle_deadline - time.monotonic()
@@ -1446,6 +1451,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                 "cycle_had_new_point": cycle_had_new_point,
                 "new_point_result": new_point_result,
                 "retry_exhausted": retry_exhausted,
+                "retry_candidate": retry_candidate,
                 "duration_seconds": duration_seconds,
                 "queue_wait_seconds": round(queue_wait_seconds_total, 3),
                 "attempt_processing_seconds": round(attempt_processing_seconds_total, 3),
@@ -1464,11 +1470,14 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
             len(series_list), len(jobs), preflight_duration, cycle_budget,
         )
         with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="grafana-series") as executor:
-            future_map = {executor.submit(collect_job, job): job for job in jobs}
+            # Pass 1: every valid series gets its first query before any panel is
+            # allowed to consume time in retry/backoff/freshness polling.
+            first_pass: dict[str, dict[str, Any]] = {}
+            future_map = {executor.submit(collect_job, job, retry_mode=False): job for job in jobs}
             for future in as_completed(future_map):
                 job = future_map[future]
                 try:
-                    final_results.append(future.result())
+                    result = future.result()
                 except Exception as exc:
                     sid = job["series_id"]
                     display_id = job["progress_id"]
@@ -1476,7 +1485,57 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                     logger.exception("Unhandled worker exception for series=%s", sid)
                     _safe_emit(events, "error", "worker_boundary_error", message, series_id=sid)
                     progress.update(display_id, endpoint=job["endpoint_name"], state="FAILED", detail=message)
-                    final_results.append({"progress_id": display_id, "series_id": sid, "status": "failed", "final_state": "FAILED", "error": message, "attempts": 0, "last_result": None, "cycle_had_new_point": False})
+                    result = {"progress_id": display_id, "series_id": sid, "status": "failed", "final_state": "FAILED", "error": message, "attempts": 0, "last_result": None, "cycle_had_new_point": False}
+                first_pass[job["series_id"]] = result
+
+            # Pass 2: only transient failures and duplicate/stale observations are
+            # eligible for another request. No first-attempt query remains queued.
+            retry_jobs = [
+                job for job in jobs
+                if (
+                    first_pass.get(job["series_id"], {}).get("retry_candidate")
+                    or first_pass.get(job["series_id"], {}).get("retry_exhausted")
+                )
+                and not first_pass.get(job["series_id"], {}).get("cycle_had_new_point")
+                and time.monotonic() < cycle_deadline - 1.0
+            ]
+            if retry_jobs:
+                logger.info(
+                    "collector retry phase started candidates=%d first_pass=%d remaining_budget=%.1fs",
+                    len(retry_jobs), len(jobs),
+                    max(0.0, cycle_deadline - time.monotonic()),
+                )
+                retry_future_map = {
+                    executor.submit(collect_job, job, retry_mode=True): job
+                    for job in retry_jobs
+                }
+                for future in as_completed(retry_future_map):
+                    job = retry_future_map[future]
+                    sid = job["series_id"]
+                    previous = first_pass.get(sid, {})
+                    try:
+                        retried = future.result()
+                        # Preserve a valid first-pass observation if the retry
+                        # transport failed; retry must never erase a point already
+                        # accepted by the Bus or downgrade a duplicate to "no result".
+                        if not retried.get("last_result") and previous.get("last_result"):
+                            retried["last_result"] = previous["last_result"]
+                            retried["cycle_had_new_point"] = previous.get("cycle_had_new_point", False)
+                            if retried.get("final_state") in {"FAILED", "BUDGET SKIP", "QUEUE TIMEOUT"}:
+                                retried["final_state"] = previous.get("final_state", retried["final_state"])
+                                retried["status"] = previous.get("status", retried["status"])
+                        retried["attempts"] = int(previous.get("attempts") or 0) + int(retried.get("attempts") or 0)
+                        retried["duration_seconds"] = round(
+                            float(previous.get("duration_seconds") or 0.0)
+                            + float(retried.get("duration_seconds") or 0.0), 3
+                        )
+                        first_pass[sid] = retried
+                    except Exception as exc:
+                        logger.exception("Retry phase worker boundary failed for series=%s", sid)
+                        previous["retry_error"] = f"{type(exc).__name__}: {exc}"
+                        first_pass[sid] = previous
+
+            final_results.extend(first_pass.values())
 
     # Render the complete summary after Rich's live region has been closed.
     final_table = progress.final_table()
