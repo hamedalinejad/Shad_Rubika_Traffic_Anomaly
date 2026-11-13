@@ -54,7 +54,7 @@ def _source_dashboard_path(filename: str) -> Path:
     """Resolve source exports from the repository or the packaged dashboard build."""
     candidates = (
         ROOT / "Other-Data" / filename,
-        ROOT / "web-dashboard" / "dist" / "source-dashboards" / filename,
+        ROOT / "web-dashboard" / "dist" / "_server-assets" / "source-dashboards" / filename,
         ROOT / "web-dashboard" / "dist" / "Other-Data" / filename,
         Path(__file__).resolve().parents[1] / "source-dashboards" / filename,
     )
