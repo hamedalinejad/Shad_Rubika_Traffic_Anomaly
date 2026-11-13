@@ -492,7 +492,7 @@ export function RulesConfigPage() {
   if (loading && rules.length === 0) return <Panel title="Rule Management Studio"><div className="rule-loading">Loading rules and series…</div></Panel>;
 
   return (
-    <div className="rule-studio" dir="ltr">
+    <div className="rule-studio" dir="ltr" lang="en">
       <header className="rule-studio-hero">
         <div className="rule-hero-copy">
           <div className="rule-eyebrow"><span className="rule-live-dot" /> DETECTION CONTROL CENTER</div>
