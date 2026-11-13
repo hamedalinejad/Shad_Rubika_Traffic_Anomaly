@@ -245,8 +245,11 @@ def _collector_status_payload() -> dict:
         expected_lag = max(interval_seconds, expected_source_lag + retry_tolerance)
         warn_age = expected_lag + cadence_window
         stale_slack = max(cadence_window, _int_or_default(raw_stale_slack, cadence_window))
-        stale_error_slack = max(cadence_window, _int_or_default(raw_stale_error_slack, cadence_window * 2))
-        stale_age = max(warn_age + stale_slack, expected_lag + stale_error_slack)
+        stale_error_slack = max(stale_slack, _int_or_default(raw_stale_error_slack, cadence_window * 2))
+        # Keep the UI's delayed/stale/error boundaries aligned with
+        # collector.schedule.SeriesSchedule: expected lag + warning/error slack.
+        stale_warn_age = max(warn_age, expected_lag + stale_slack)
+        error_age = max(stale_warn_age, expected_lag + stale_error_slack)
         entry = {
             "series_id": series_id,
             "enabled": bool(item.get("enabled", True)),
@@ -267,7 +270,7 @@ def _collector_status_payload() -> dict:
             "retry_lag_tolerance_seconds": retry_tolerance,
             "fresh_age_seconds": warn_age,
             "warn_age_seconds": warn_age,
-            "stale_age_seconds": stale_age,
+            "stale_age_seconds": error_age,\n            "error_age_seconds": error_age,\n            "stale_warn_age_seconds": stale_warn_age,
             "error": None,
         }
         normalized_series.append(entry)
@@ -450,7 +453,7 @@ def _collector_status_payload() -> dict:
     enabled = [item for item in normalized_series if item["enabled"]]
     fresh_count = sum(1 for item in enabled if item["status"] == "fresh")
     delayed_count = sum(1 for item in enabled if item["status"] == "delayed")
-    stale_count = sum(1 for item in enabled if item["status"] == "stale")
+    stale_count = sum(1 for item in enabled if item["status"] in {"stale", "error"})\n    error_count = sum(1 for item in enabled if item["status"] == "error")
     future_count = sum(1 for item in enabled if item["status"] == "future")
     never_count = sum(1 for item in enabled if item["status"] == "never_seen")
     heartbeat_status = str(process_heartbeat.get("status") or "unknown")
@@ -495,7 +498,7 @@ def _collector_status_payload() -> dict:
             "enabled_series": len(enabled),
             "fresh_series": fresh_count,
             "delayed_series": delayed_count,
-            "stale_series": stale_count,
+            "stale_series": stale_count,\n            "error_series": error_count,
             "future_timestamp_series": future_count,
             "never_seen_series": never_count,
             "disabled_series": sum(1 for item in normalized_series if not item["enabled"]),
@@ -513,7 +516,7 @@ def _collector_status_payload() -> dict:
         "series": sorted(
             normalized_series,
             key=lambda item: (
-                {"stale": 0, "never_seen": 1, "delayed": 2, "unknown": 3, "fresh": 4, "disabled": 5}.get(item["status"], 6),
+                {"error": 0, "stale": 1, "never_seen": 2, "delayed": 3, "unknown": 4, "fresh": 5, "disabled": 6}.get(item["status"], 6),
                 -(item.get("age_seconds") or 0),
                 item["series_id"].casefold(),
             ),
