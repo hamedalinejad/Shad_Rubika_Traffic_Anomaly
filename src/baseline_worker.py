@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import traceback
 from datetime import datetime, timezone
@@ -145,9 +146,21 @@ def _run_manual(
     manifest_path: Path,
     progress_path: Path,
     stop_file: Path,
+    history_version_id: str | None = None,
 ) -> dict[str, Any]:
     context, panel = _context_for_folder(folder)
-    historical_path = context.historical_parquet()
+    history_version_dir: Path | None = None
+    history_version_manifest: dict[str, Any] | None = None
+    if history_version_id:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", history_version_id):
+            raise ValueError("Invalid selected history version identifier.")
+        history_version_dir = context.historical_dir / "versions" / history_version_id
+        historical_path = history_version_dir / "historical.parquet"
+        history_version_manifest = _read_json(history_version_dir / "manifest.json")
+        if not history_version_manifest:
+            raise FileNotFoundError(f"Selected history version manifest is missing: {history_version_dir}")
+    else:
+        historical_path = context.historical_parquet()
     if not historical_path.is_file() or historical_path.stat().st_size <= 0:
         raise FileNotFoundError(
             f"Prepared historical data not found for {folder}: {historical_path}. "
@@ -164,6 +177,7 @@ def _run_manual(
         "query_file": panel["query_file"],
         "status": "RUNNING",
         "historical_file": str(historical_path.relative_to(ROOT)),
+        "history_version_id": history_version_id,
     }]
     _emit(
         manifest_path=manifest_path,
@@ -183,7 +197,27 @@ def _run_manual(
         )
         builder.meta["pipeline_mode"] = "manual"
         builder.meta["min_samples_ready"] = int(MIN_SAMPLES_READY)
-        builder.load_historical()
+        builder.load_historical(path=historical_path)
+        if history_version_manifest and history_version_dir:
+            query_definition = dict(history_version_manifest.get("query_definition") or {})
+            if query_definition.get("snapshot"):
+                query_definition["snapshot"] = str((history_version_dir / str(query_definition["snapshot"])).relative_to(ROOT))
+            collection = history_version_manifest.get("collection") if isinstance(history_version_manifest.get("collection"), dict) else {}
+            prepared = history_version_manifest.get("prepared_artifacts") if isinstance(history_version_manifest.get("prepared_artifacts"), dict) else {}
+            builder.meta["source_provenance"] = {
+                "history_version_id": history_version_id,
+                "history_manifest": str((history_version_dir / "manifest.json").relative_to(ROOT)),
+                "historical_parquet": str(historical_path.relative_to(ROOT)),
+                "historical_parquet_sha256": str(prepared.get("parquet_sha256") or ""),
+                "raw_csv": str(collection.get("raw_csv") or ""),
+                "raw_csv_sha256": str(collection.get("raw_csv_sha256") or ""),
+                "raw_metadata": str(collection.get("raw_metadata") or ""),
+                "raw_metadata_sha256": str(collection.get("raw_metadata_sha256") or ""),
+                "query_identity": str(history_version_manifest.get("query_identity") or ""),
+                "query_hash": str(query_definition.get("sha256") or ""),
+                "query_definition": query_definition,
+                "source_context": history_version_manifest.get("source_context") or {},
+            }
         builder.apply_window()
         _emit(
             manifest_path=manifest_path,
@@ -292,6 +326,7 @@ def run_worker(args: argparse.Namespace) -> int:
                 manifest_path=manifest_path,
                 progress_path=progress_path,
                 stop_file=stop_file,
+                history_version_id=args.history_version_id,
             )
             manifest["status"] = result["status"]
             manifest["stage"] = "completed"
@@ -428,6 +463,7 @@ def build_parser() -> argparse.ArgumentParser:
     ])
     parser.add_argument("--run-dir", required=True)
     parser.add_argument("--folder", default=None)
+    parser.add_argument("--history-version", dest="history_version_id", default=None)
     parser.add_argument("--window-days", type=int, required=True)
     parser.add_argument("--stop-file", default=None)
     return parser
