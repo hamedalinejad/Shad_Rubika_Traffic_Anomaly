@@ -327,14 +327,15 @@ export function RulesConfigPage() {
       if (requestId !== loadSequence.current || (!force && dirtyRef.current)) return;
       setRules(cloneRuleList(configData.rules?.rules || configData.rules || []));
       setRevision(configData.revision || "");
+      const aliases = Array.isArray(configData.series_id_aliases) ? configData.series_id_aliases : [];
       const items = Array.isArray(seriesData.items) ? seriesData.items as SeriesItem[] : [];
       setSeries(items);
       setSelectedSeriesId((current) => current && items.some((item) => item.series_id === current && item.enabled !== false)
         ? current : (items.find((item) => item.enabled !== false)?.series_id || ""));
-      dirtyRef.current = false;
-      setDirty(false);
+      dirtyRef.current = aliases.length > 0;
+      setDirty(aliases.length > 0);
       setError(null);
-      setInfo(null);
+      setInfo(aliases.length ? `Repaired ${aliases.length} outdated Series ID reference(s). Save changes to persist the canonical IDs.` : null);
     } catch (reason) {
       if (requestId === loadSequence.current) setError(errorMessage(reason));
     } finally {
