@@ -103,7 +103,30 @@ def _load_registry() -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, An
             raise BaselineStudioError(f"Collector Registry has a duplicate baseline folder: {folder}")
         seen.add(folder.casefold())
 
-        historical = PROJECT_ROOT / "data" / "historical" / folder / f"{series_id.lower()}_historical.parquet"
+        historical_dir = PROJECT_ROOT / "data" / "historical" / folder
+        historical = historical_dir / f"{series_id.lower()}_historical.parquet"
+        history_versions: list[dict[str, Any]] = []
+        versions_root = historical_dir / "versions"
+        if versions_root.is_dir():
+            for version_dir in sorted(
+                (item for item in versions_root.iterdir() if item.is_dir() and _RUN_ID_RE.fullmatch(item.name)),
+                key=lambda item: item.name,
+                reverse=True,
+            ):
+                version_manifest = _read_json(version_dir / "manifest.json")
+                version_file = version_dir / "historical.parquet"
+                if not version_manifest or not version_file.is_file() or version_file.stat().st_size <= 0:
+                    continue
+                prepared = version_manifest.get("prepared_artifacts") if isinstance(version_manifest.get("prepared_artifacts"), dict) else {}
+                history_versions.append({
+                    "id": version_dir.name,
+                    "created_at_utc": version_manifest.get("created_at_utc"),
+                    "status": version_manifest.get("validation_status") or version_manifest.get("status") or "prepared",
+                    "rows": prepared.get("row_count") or version_manifest.get("prepared_rows"),
+                    "start": version_manifest.get("actual_data_start_date") or version_manifest.get("actual_data_start_timestamp_ms"),
+                    "end": version_manifest.get("actual_data_end_date") or version_manifest.get("actual_data_end_timestamp_ms"),
+                    "file": str(version_file.relative_to(PROJECT_ROOT)),
+                })
         active_path = root / folder / "active.json"
         active = None
         active_manifest = None
@@ -136,6 +159,7 @@ def _load_registry() -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, An
             "is_new_dcn": _is_new_dcn(series_id, query_file),
             "historical_ready": historical.is_file() and historical.stat().st_size > 0,
             "historical_file": str(historical.relative_to(PROJECT_ROOT)) if historical.exists() else None,
+            "history_versions": history_versions,
             "raw_ready": (PROJECT_ROOT / "data" / "raw" / folder).is_dir(),
             "active_baseline_id": str(active.get("baseline_id") or "") if active else None,
             "active_baseline": active_manifest,
