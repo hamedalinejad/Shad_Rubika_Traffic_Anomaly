@@ -41,7 +41,7 @@ def _record_lifecycle(message: str) -> None:
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with log_path.open("a", encoding="utf-8") as handle:
             timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-            handle.write(f"{timestamp} | INFO    | core.process | {message} pid={os.getpid()}\\n")
+            handle.write(f"{timestamp} | INFO    | core.process | {message} pid={os.getpid()}\n")
             handle.flush()
     except OSError:
         pass
