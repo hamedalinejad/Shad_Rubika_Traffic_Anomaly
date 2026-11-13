@@ -391,7 +391,7 @@ export function RulesConfigPage() {
   }
 
   function updateParameter(key: string, value: unknown) {
-    if (!selectedRule) return;
+    if (!selectedRule || (scope === "series" && !selectedSeriesId)) return;
     markDirty(rules.map((rule) => {
       if (rule.rule_id !== selectedRule.rule_id) return rule;
       const parameters = { ...(rule.parameters || {}) };
@@ -537,7 +537,7 @@ export function RulesConfigPage() {
 
             <div className="rule-scope-bar">
               <div className="rule-scope-tabs">
-                <button type="button" className={scope === "default" ? "active" : ""} onClick={() => setScope("default")}>Global defaults <small>GLOBAL</small></button>
+                <button type="button" className={scope === "default" ? "active" : ""} disabled={selectedRule.rule_id === "live.value_threshold"} onClick={() => setScope("default")}>Global defaults <small>GLOBAL</small></button>
                 <button type="button" className={scope === "series" ? "active" : ""} onClick={() => setScope("series")}>Per-series override <small>OVERRIDE</small></button>
               </div>
               {scope === "series" && <div className="rule-series-picker">
