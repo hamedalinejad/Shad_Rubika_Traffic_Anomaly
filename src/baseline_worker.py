@@ -6,6 +6,7 @@ child process and reads atomically updated manifest/progress JSON files.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -138,6 +139,94 @@ def _emit(
     _write_json_atomic(manifest_path, manifest)
 
 
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _raw_history_source(
+    *,
+    folder: str,
+    panel: dict[str, str],
+    date: str,
+    run_id: str,
+) -> dict[str, Any]:
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_id):
+        raise ValueError("Invalid raw History Collector run identifier.")
+    history_config_path = ROOT / "history_collector" / "config.json"
+    history_config = _read_json(history_config_path)
+    output_value = str((history_config.get("output") or {}).get("directory") or "raw_collector")
+    output_root = Path(output_value).expanduser()
+    output_root = (ROOT / output_root).resolve() if not output_root.is_absolute() else output_root.resolve()
+    run_dir = (output_root / date / run_id).resolve()
+    try:
+        run_dir.relative_to(output_root)
+    except ValueError as exc:
+        raise ValueError("Selected History Collector run resolves outside its configured output directory.") from exc
+    manifest_path = run_dir / "collection_manifest.json"
+    collection_manifest = _read_json(manifest_path)
+    if not collection_manifest:
+        raise FileNotFoundError(f"History Collector manifest is missing or unreadable: {manifest_path}")
+    if str(collection_manifest.get("status") or "").casefold() not in {"completed", "completed_with_errors"}:
+        raise ValueError("Only completed History Collector runs can be used to build a Baseline.")
+
+    matches = [
+        item for item in (collection_manifest.get("panels") or [])
+        if isinstance(item, dict)
+        and str(item.get("series_id") or "").casefold() == str(panel["series_id"]).casefold()
+        and str(item.get("panel_file") or "").casefold() == str(panel["query_file"]).casefold()
+        and str(item.get("status") or "").casefold() == "downloaded"
+    ]
+    if len(matches) != 1:
+        raise ValueError(
+            f"Selected History run must contain exactly one successfully downloaded entry for "
+            f"{panel['series_id']} ({panel['query_file']}); found {len(matches)}."
+        )
+    record = matches[0]
+    csv_path = Path(str(record.get("csv") or "")).expanduser().resolve()
+    try:
+        csv_path.relative_to(run_dir)
+    except ValueError as exc:
+        raise ValueError("The selected raw CSV path is outside its immutable History run.") from exc
+    if not csv_path.is_file() or csv_path.stat().st_size <= 0:
+        raise FileNotFoundError(f"Raw History CSV is missing or empty: {csv_path}")
+    actual_csv_hash = _sha256_file(csv_path)
+    expected_csv_hash = str(record.get("content_sha256") or "").strip()
+    if expected_csv_hash and actual_csv_hash.casefold() != expected_csv_hash.casefold():
+        raise ValueError("Raw History CSV checksum does not match its collection manifest.")
+
+    metadata_path: Path | None = None
+    metadata_value = record.get("metadata_file")
+    metadata_hash = ""
+    if metadata_value:
+        candidate = Path(str(metadata_value)).expanduser().resolve()
+        try:
+            candidate.relative_to(run_dir)
+            if candidate.is_file():
+                metadata_path = candidate
+                metadata_hash = _sha256_file(candidate)
+        except ValueError:
+            metadata_path = None
+
+    return {
+        "date": date,
+        "run_id": run_id,
+        "run_directory": str(run_dir),
+        "collection_manifest": str(manifest_path),
+        "collection_manifest_sha256": _sha256_file(manifest_path),
+        "record": record,
+        "raw_csv": str(csv_path),
+        "raw_csv_sha256": actual_csv_hash,
+        "raw_metadata": str(metadata_path) if metadata_path else None,
+        "raw_metadata_sha256": metadata_hash or None,
+        "collection_started_at_utc": collection_manifest.get("started_at_utc"),
+        "collection_completed_at_utc": collection_manifest.get("completed_at_utc"),
+    }
+
+
 def _run_manual(
     *,
     folder: str,
@@ -147,11 +236,87 @@ def _run_manual(
     progress_path: Path,
     stop_file: Path,
     history_version_id: str | None = None,
+    raw_history_date: str | None = None,
+    raw_history_run_id: str | None = None,
 ) -> dict[str, Any]:
     context, panel = _context_for_folder(folder)
     history_version_dir: Path | None = None
     history_version_manifest: dict[str, Any] | None = None
-    if history_version_id:
+    raw_source: dict[str, Any] | None = None
+    source_provenance: dict[str, Any] | None = None
+
+    if raw_history_date or raw_history_run_id:
+        if history_version_id:
+            raise ValueError("Select either a prepared-history snapshot or a raw History Collector run, not both.")
+        if not raw_history_date or not raw_history_run_id:
+            raise ValueError("Both raw History run date and run ID are required.")
+        raw_source = _raw_history_source(
+            folder=folder,
+            panel=panel,
+            date=raw_history_date,
+            run_id=raw_history_run_id,
+        )
+        run_preparation_root = manifest_path.parent / "raw_history_preparation" / folder
+        preparation_context = PanelContext(
+            panel_key=panel["panel_folder"],
+            series_id=panel["series_id"],
+            raw_dir=run_preparation_root / "raw",
+            historical_dir=run_preparation_root / "historical",
+            baseline_dir=run_preparation_root / "baseline",
+            reports_dir=run_preparation_root / "reports",
+        )
+        preparation_context.ensure_output_dirs()
+        from src.prepare_historical import HistoricalDataPreparer
+
+        _emit(
+            manifest_path=manifest_path,
+            progress_path=progress_path,
+            manifest=manifest,
+            stage="preparing_selected_raw_history",
+            current_panel=panel["series_id"],
+        )
+        preparer = HistoricalDataPreparer(panel=preparation_context)
+        prepared_path = preparer.run_full_pipeline(
+            input_files=[Path(raw_source["raw_csv"])],
+            interactive_range=False,
+        )
+        validation = preparer.validate_for_baseline()
+        failed_critical = [
+            check for check in (validation.get("checks") or [])
+            if isinstance(check, dict) and check.get("critical") and not check.get("ok")
+        ]
+        if failed_critical:
+            names = ", ".join(str(check.get("name") or "unknown") for check in failed_critical[:8])
+            raise RuntimeError(
+                "Selected raw History data failed critical Baseline validation: " + names
+            )
+        if not prepared_path.is_file() or prepared_path.stat().st_size <= 0:
+            raise RuntimeError("Historical preparation did not produce a non-empty Parquet snapshot.")
+        historical_path = prepared_path
+        record = raw_source["record"]
+        source_provenance = {
+            "source_type": "history_collector_raw_run",
+            "history_date": raw_source["date"],
+            "history_run_id": raw_source["run_id"],
+            "history_run_directory": str(Path(raw_source["run_directory"]).relative_to(ROOT)),
+            "collection_manifest": str(Path(raw_source["collection_manifest"]).relative_to(ROOT)),
+            "collection_manifest_sha256": raw_source["collection_manifest_sha256"],
+            "raw_csv": str(Path(raw_source["raw_csv"]).relative_to(ROOT)),
+            "raw_csv_sha256": raw_source["raw_csv_sha256"],
+            "raw_metadata": str(Path(raw_source["raw_metadata"]).relative_to(ROOT)) if raw_source.get("raw_metadata") else None,
+            "raw_metadata_sha256": raw_source.get("raw_metadata_sha256"),
+            "panel_file": record.get("panel_file"),
+            "panel_file_sha256": record.get("panel_file_sha256"),
+            "query_sql_sha256": record.get("query_sql_sha256") or [],
+            "query_identity": hashlib.sha256(
+                json.dumps(record.get("query_sql_sha256") or [], sort_keys=True).encode("utf-8")
+            ).hexdigest(),
+            "prepared_historical_parquet": str(prepared_path.relative_to(ROOT)),
+            "prepared_historical_rows": int(validation.get("rows") or 0),
+            "validation_status": validation.get("status"),
+            "validation_report": str((preparation_context.reports_dir / "validate_historical_report.json").relative_to(ROOT)),
+        }
+    elif history_version_id:
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", history_version_id):
             raise ValueError("Invalid selected history version identifier.")
         history_version_dir = context.historical_dir / "versions" / history_version_id
@@ -159,17 +324,39 @@ def _run_manual(
         history_version_manifest = _read_json(history_version_dir / "manifest.json")
         if not history_version_manifest:
             raise FileNotFoundError(f"Selected history version manifest is missing: {history_version_dir}")
+        query_definition = dict(history_version_manifest.get("query_definition") or {})
+        if query_definition.get("snapshot"):
+            query_definition["snapshot"] = str((history_version_dir / str(query_definition["snapshot"])).relative_to(ROOT))
+        collection = history_version_manifest.get("collection") if isinstance(history_version_manifest.get("collection"), dict) else {}
+        prepared = history_version_manifest.get("prepared_artifacts") if isinstance(history_version_manifest.get("prepared_artifacts"), dict) else {}
+        source_provenance = {
+            "source_type": "prepared_history_version",
+            "history_version_id": history_version_id,
+            "history_manifest": str((history_version_dir / "manifest.json").relative_to(ROOT)),
+            "historical_parquet": str(historical_path.relative_to(ROOT)),
+            "historical_parquet_sha256": str(prepared.get("parquet_sha256") or ""),
+            "raw_csv": str(collection.get("raw_csv") or ""),
+            "raw_csv_sha256": str(collection.get("raw_csv_sha256") or ""),
+            "raw_metadata": str(collection.get("raw_metadata") or ""),
+            "raw_metadata_sha256": str(collection.get("raw_metadata_sha256") or ""),
+            "query_identity": str(history_version_manifest.get("query_identity") or ""),
+            "query_hash": str(query_definition.get("sha256") or ""),
+            "query_definition": query_definition,
+            "source_context": history_version_manifest.get("source_context") or {},
+        }
     else:
         historical_path = context.historical_parquet()
+
     if not historical_path.is_file() or historical_path.stat().st_size <= 0:
         raise FileNotFoundError(
             f"Prepared historical data not found for {folder}: {historical_path}. "
-            "Run the automatic mode or prepare historical data first."
+            "Select a completed raw History run, a prepared snapshot, or use automatic mode."
         )
 
     from src.config import MIN_SAMPLES_READY
     manifest["expected_panels"] = 1
     manifest["selected_folders"] = [folder]
+    manifest["source"] = source_provenance or {"source_type": "current_prepared_history"}
     manifest["panels"] = [{
         "panel_folder": panel["panel_folder"],
         "series_id": panel["series_id"],
@@ -178,6 +365,8 @@ def _run_manual(
         "status": "RUNNING",
         "historical_file": str(historical_path.relative_to(ROOT)),
         "history_version_id": history_version_id,
+        "raw_history_date": raw_history_date,
+        "raw_history_run_id": raw_history_run_id,
     }]
     _emit(
         manifest_path=manifest_path,
@@ -198,26 +387,8 @@ def _run_manual(
         builder.meta["pipeline_mode"] = "manual"
         builder.meta["min_samples_ready"] = int(MIN_SAMPLES_READY)
         builder.load_historical(path=historical_path)
-        if history_version_manifest and history_version_dir:
-            query_definition = dict(history_version_manifest.get("query_definition") or {})
-            if query_definition.get("snapshot"):
-                query_definition["snapshot"] = str((history_version_dir / str(query_definition["snapshot"])).relative_to(ROOT))
-            collection = history_version_manifest.get("collection") if isinstance(history_version_manifest.get("collection"), dict) else {}
-            prepared = history_version_manifest.get("prepared_artifacts") if isinstance(history_version_manifest.get("prepared_artifacts"), dict) else {}
-            builder.meta["source_provenance"] = {
-                "history_version_id": history_version_id,
-                "history_manifest": str((history_version_dir / "manifest.json").relative_to(ROOT)),
-                "historical_parquet": str(historical_path.relative_to(ROOT)),
-                "historical_parquet_sha256": str(prepared.get("parquet_sha256") or ""),
-                "raw_csv": str(collection.get("raw_csv") or ""),
-                "raw_csv_sha256": str(collection.get("raw_csv_sha256") or ""),
-                "raw_metadata": str(collection.get("raw_metadata") or ""),
-                "raw_metadata_sha256": str(collection.get("raw_metadata_sha256") or ""),
-                "query_identity": str(history_version_manifest.get("query_identity") or ""),
-                "query_hash": str(query_definition.get("sha256") or ""),
-                "query_definition": query_definition,
-                "source_context": history_version_manifest.get("source_context") or {},
-            }
+        if source_provenance:
+            builder.meta["source_provenance"] = source_provenance
         builder.apply_window()
         _emit(
             manifest_path=manifest_path,
@@ -263,6 +434,7 @@ def _run_manual(
         "baseline_window_end": builder.meta.get("window_end"),
         "min_samples_ready": int(MIN_SAMPLES_READY),
         "rows_in_window": int(builder.meta.get("rows_in_window") or 0),
+        "source_provenance": source_provenance,
     }
     manifest["panels"] = [result]
     manifest["expected_panels"] = 1
@@ -327,6 +499,8 @@ def run_worker(args: argparse.Namespace) -> int:
                 progress_path=progress_path,
                 stop_file=stop_file,
                 history_version_id=args.history_version_id,
+                raw_history_date=args.raw_history_date,
+                raw_history_run_id=args.raw_history_run_id,
             )
             manifest["status"] = result["status"]
             manifest["stage"] = "completed"
@@ -464,6 +638,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--run-dir", required=True)
     parser.add_argument("--folder", default=None)
     parser.add_argument("--history-version", dest="history_version_id", default=None)
+    parser.add_argument("--raw-history-date", default=None)
+    parser.add_argument("--raw-history-run-id", default=None)
     parser.add_argument("--window-days", type=int, required=True)
     parser.add_argument("--stop-file", default=None)
     return parser
