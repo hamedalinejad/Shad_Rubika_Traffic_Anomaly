@@ -81,7 +81,7 @@ const MODES: Array<{ id: BaselineMode; title: string; description: string }> = [
   {
     id: "manual",
     title: "Manual · prepared history",
-    description: "Build one Baseline from an existing prepared Historical Parquet file. Does not download from Grafana.",
+    description: "Build one Baseline from the selected immutable prepared-history version, or the current prepared file when no version is selected. Does not download from Grafana.",
   },
   {
     id: "automatic_selected",
@@ -438,7 +438,7 @@ export function BaselineStudioPage() {
               <small>Baseline will read this immutable Parquet snapshot and record its history version in provenance.</small>
             </label>
           ) : mode === "manual" ? (
-            <div className="baseline-field baseline-history-empty">No immutable history versions are available for this Series yet. Run History Collector and prepare a version first.</div>
+            <div className="baseline-field baseline-history-empty">No immutable prepared-history snapshots are available. The automatic workflow can collect and prepare history before publishing a Baseline.</div>
           ) : null}
           <label className="baseline-field">
             Baseline window (days)
