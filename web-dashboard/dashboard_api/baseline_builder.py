@@ -494,6 +494,8 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
 
     folder = str(payload.get("folder") or "").strip()
     history_version_id = str(payload.get("history_version_id") or "").strip()
+    raw_history_date = str(payload.get("raw_history_date") or "").strip()
+    raw_history_run_id = str(payload.get("raw_history_run_id") or "").strip()
     selected_count = len(panels)
     selected_folders: list[str] | None = None
     if mode in {"manual", "automatic_selected"}:
@@ -507,13 +509,28 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
                 f"History Collector does not currently include query {item['query_file']}."
             )
         available_versions = item.get("history_versions") or []
-        if mode == "manual" and history_version_id:
-            if not any(str(version.get("id") or "") == history_version_id for version in available_versions):
-                raise BaselineStudioError("The selected historical version is not available for this Series.")
-        elif mode == "manual" and not item["historical_ready"]:
-            raise BaselineStudioError(
-                f"Prepared Historical data is not available for {folder}. Select an immutable history version or use automatic mode first."
-            )
+        available_raw_runs = item.get("raw_history_runs") or []
+        if mode == "manual":
+            if bool(history_version_id) and bool(raw_history_date or raw_history_run_id):
+                raise BaselineStudioError("Choose either a prepared snapshot or a raw History Collector run, not both.")
+            if bool(raw_history_date) != bool(raw_history_run_id):
+                raise BaselineStudioError("Both raw_history_date and raw_history_run_id are required.")
+            if raw_history_run_id:
+                if not _RUN_DATE_RE.fullmatch(raw_history_date) or not _RUN_ID_RE.fullmatch(raw_history_run_id):
+                    raise BaselineStudioError("The selected raw History run identifier is invalid.")
+                if not any(
+                    str(run.get("date") or "") == raw_history_date
+                    and str(run.get("run_id") or "") == raw_history_run_id
+                    for run in available_raw_runs
+                ):
+                    raise BaselineStudioError("The selected raw History Collector run is not available for this Series.")
+            elif history_version_id:
+                if not any(str(version.get("id") or "") == history_version_id for version in available_versions):
+                    raise BaselineStudioError("The selected prepared-history version is not available for this Series.")
+            elif not item["historical_ready"]:
+                raise BaselineStudioError(
+                    f"No prepared history is available for {folder}. Select a prepared snapshot, a raw History Collector run, or use automatic mode."
+                )
     elif mode == "automatic_new":
         new_items = [
             item for item in panels
@@ -556,6 +573,8 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
             "mode": mode,
             "target_folder": folder or None,
             "history_version_id": history_version_id or None,
+            "raw_history_date": raw_history_date or None,
+            "raw_history_run_id": raw_history_run_id or None,
             "selected_folders": selected_folders,
             "window_days": window_days,
             "min_samples_ready": info["settings"]["min_samples_ready"],
@@ -599,6 +618,8 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
             command.extend(["--folder", folder])
         if mode == "manual" and history_version_id:
             command.extend(["--history-version", history_version_id])
+        if mode == "manual" and raw_history_run_id:
+            command.extend(["--raw-history-date", raw_history_date, "--raw-history-run-id", raw_history_run_id])
         environment = os.environ.copy()
         environment["PYTHONUNBUFFERED"] = "1"
         creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
@@ -670,6 +691,8 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
         "min_samples_ready": info["settings"]["min_samples_ready"],
         "selected_panels": selected_count,
         "history_version_id": history_version_id or None,
+        "raw_history_date": raw_history_date or None,
+        "raw_history_run_id": raw_history_run_id or None,
         "run_directory": str(run_dir),
         "message": "Baseline build has been started.",
     }
