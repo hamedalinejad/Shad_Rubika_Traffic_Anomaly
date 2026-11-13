@@ -639,7 +639,7 @@ export function EvaluationsPage() {
   }, []);
 
   const seriesById = useMemo(
-    () => new Map(seriesCatalog.map((item) => [item.series_id, item])),
+    () => new Map<string, SeriesItem>(seriesCatalog.map((item): [string, SeriesItem] => [item.series_id, item])),
     [seriesCatalog],
   );
   const seriesQuery = seriesId.trim().toLocaleLowerCase();
