@@ -1264,8 +1264,8 @@ def api_source_dashboard(source: str, limit: int = 180) -> dict[str, Any]:
     """Reconstruct Keyhan, Shad, and Rubika source dashboards from Grafana JSON + Bus."""
     definitions = {
         "keyhan-users": ("grafana-keyhan-users.json", "Keyhan Users"),
-        "rubika": ("grafana-rubika.json", "Rubika"),
-        "shad": ("grafana-rubika.json", "Shad"),
+        "rubika": ("grafana-rubika.json", "Shad + Rubika"),
+        "shad": ("grafana-rubika.json", "Shad + Rubika"),
     }
     if source not in definitions:
         return {"status": "unavailable", "error": "unknown_dashboard_source", "panels": []}
@@ -1458,7 +1458,7 @@ def api_source_dashboard(source: str, limit: int = 180) -> dict[str, Any]:
         panels.sort(key=lambda item: item["panel_id"])
         return {
             "status": "ok",
-            "dashboard_title": fallback_title if source == "shad" else str((dashboard.get("spec") or {}).get("title") or fallback_title),
+            "dashboard_title": fallback_title if source in {"shad", "rubika"} else str((dashboard.get("spec") or {}).get("title") or fallback_title),
             "dashboard_name": str((dashboard.get("metadata") or {}).get("name") or ""),
             "panel_count": len(panels), "raw_query_count": raw_query_count,
             "unique_series_count": len(cache), "registry_series_count": len(registry_rows),
