@@ -27,7 +27,29 @@ from urllib.parse import urlparse, parse_qs
 # Stdlib only — does not import collector/core modules.
 # ------------------------------------------------------------
 WEB_DIR = Path(__file__).resolve().parent
-PROJECT_ROOT = WEB_DIR.parent
+
+
+def _find_project_root() -> Path:
+    """Resolve the real repository root even when the server is launched from dist/."""
+    candidates = [*Path(__file__).resolve().parents, Path.cwd(), *Path.cwd().parents]
+    seen: set[str] = set()
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        key = str(resolved).casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        if (
+            (resolved / "config" / "collector.json").is_file()
+            and (resolved / "config" / "core.json").is_file()
+            and (resolved / "web-dashboard").is_dir()
+        ):
+            return resolved
+    # Preserve the normal <project>/web-dashboard/server.py layout as fallback.
+    return WEB_DIR.parent if WEB_DIR.name.casefold() != "dist" else WEB_DIR.parent.parent
+
+
+PROJECT_ROOT = _find_project_root()
 DIST_DIR = WEB_DIR / "dist"
 IRAN = ZoneInfo("Asia/Tehran")
 CONFIG_PATH = PROJECT_ROOT / "config" / "collector.json"
