@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { fetchCollectorStatus } from "./api/client";
 import {
   Activity,
   Database,
@@ -45,8 +46,56 @@ const NAV: { id: NavId; label: string; description: string; icon: typeof Activit
   { id: "baseline-studio", label: "Baseline Studio", description: "Manual and automated Baseline creation", icon: Layers },
 ];
 
+const HERO_COPY: Record<NavId, { kicker: string; headline: string; accent: string; description: string; tags: string[]; mode: "wide" | "compact" | "immersive" }> = {
+  series: { kicker: "SIGNAL EXPLORER · LIVE TELEMETRY", headline: "Every signal.", accent: "One clear picture.", description: "Inspect raw measurements, source timestamps and the exact two-minute collection grid.", tags: ["LIVE MEASUREMENTS", "SOURCE EVIDENCE", "TIME-GRID AWARE"], mode: "wide" },
+  "live-collector": { kicker: "LIVE OPERATIONS · COLLECTOR INTELLIGENCE", headline: "Observe the pulse.", accent: "Detect the anomaly.", description: "A live view of collection workers, source freshness, storage health and operational events.", tags: ["LIVE HEARTBEAT", "SOURCE FRESHNESS", "FAULT AWARE"], mode: "immersive" },
+  "collector-config": { kicker: "SIGNAL REGISTRY · CONTROL PLANE", headline: "Shape the signal.", accent: "Protect the pipeline.", description: "Control registered series and their collection behavior from one canonical registry.", tags: ["CANONICAL REGISTRY", "REVISION CONTROL", "PIPELINE CONFIG"], mode: "compact" },
+  "dcn-dashboard": { kicker: "DCN · NETWORK OBSERVABILITY", headline: "Read the network.", accent: "Follow every movement.", description: "Explore DCN traffic, service activity and panel-level telemetry in one operational view.", tags: ["DCN TELEMETRY", "PANEL INTELLIGENCE", "LIVE SIGNALS"], mode: "wide" },
+  "mci-wan-dashboard": { kicker: "MCI-WAN · EDGE OBSERVABILITY", headline: "See beyond the edge.", accent: "Understand the flow.", description: "Correlate WAN traffic, security signals and service behavior across the source panels.", tags: ["WAN TELEMETRY", "EDGE SIGNALS", "SECURITY CONTEXT"], mode: "wide" },
+  "keyhan-dashboard": { kicker: "KEYHAN · USER INTELLIGENCE", headline: "Map the activity.", accent: "Understand the pattern.", description: "Track Keyhan user populations and regional activity from the original Grafana panels.", tags: ["USER SIGNALS", "REGIONAL VIEW", "SOURCE ALIGNED"], mode: "wide" },
+  "shad-rubika-dashboard": { kicker: "SHAD / RUBIKA · TRAFFIC INTELLIGENCE", headline: "Connect the signals.", accent: "Reveal the pattern.", description: "A unified view of Shad and Rubika sessions, traffic and regional network behavior.", tags: ["SESSION INTELLIGENCE", "TRAFFIC SIGNALS", "UNIFIED VIEW"], mode: "immersive" },
+  baseline: { kicker: "BASELINE INTELLIGENCE · REFERENCE MODEL", headline: "Know the normal.", accent: "Recognize the unusual.", description: "Inspect active reference versions, coverage and the evidence behind expected behavior.", tags: ["REFERENCE CONTEXT", "COVERAGE AWARE", "VERSIONED DATA"], mode: "compact" },
+  rules: { kicker: "DETECTION ENGINE · RULE CONTROL", headline: "Define the boundary.", accent: "Detect the deviation.", description: "Tune detection logic, per-series policies and source availability alert thresholds.", tags: ["RULE-DRIVEN ANALYSIS", "PER-SERIES POLICY", "ALERT CONTROL"], mode: "immersive" },
+  evaluations: { kicker: "DECISION INTELLIGENCE · EVIDENCE", headline: "From signal to decision.", accent: "Every result has evidence.", description: "Review evaluations alongside live source health, rule outcomes and traceable context.", tags: ["LIVE SOURCE HEALTH", "DECISION HISTORY", "TRACEABLE EVIDENCE"], mode: "wide" },
+  "system-status": { kicker: "SYSTEM INTELLIGENCE · HEALTH", headline: "Know the system.", accent: "Before it goes silent.", description: "Inspect collector processes, storage dependencies and operational readiness.", tags: ["PROCESS HEALTH", "STORAGE HEALTH", "EARLY WARNING"], mode: "compact" },
+  "history-collector": { kicker: "HISTORICAL INTELLIGENCE · DATA ACQUISITION", headline: "Recover the past.", accent: "Build the evidence.", description: "Select registered signals, define a historical window and preserve every collection with provenance.", tags: ["CUSTOM SERIES DOWNLOAD", "IMMUTABLE RUNS", "MANIFEST TRACKING"], mode: "wide" },
+  "baseline-studio": { kicker: "BASELINE STUDIO · MODEL GENERATION", headline: "Learn the normal.", accent: "Version every baseline.", description: "Build validated baselines from a selected historical collection or prepared history version.", tags: ["HISTORY-DRIVEN", "VALIDATION FIRST", "VERSIONED OUTPUT"], mode: "immersive" },
+};
+
 export default function App() {
   const [nav, setNav] = useState<NavId>("series");
+  const [collectorSnapshot, setCollectorSnapshot] = useState<any>(null);
+  const [booting, setBooting] = useState(true);
+  const [bootElapsed, setBootElapsed] = useState(false);
+  useEffect(() => {
+    const started = Date.now();
+    const timer = window.setTimeout(() => setBootElapsed(true), Math.max(0, 15000 - (Date.now() - started)));
+    return () => window.clearTimeout(timer);
+  }, []);
+  useEffect(() => {
+    let cancelled = false;
+    let inFlight = false;
+    const refresh = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const snapshot = await fetchCollectorStatus();
+        if (!cancelled) setCollectorSnapshot(snapshot);
+      } catch {
+        if (!cancelled) setCollectorSnapshot(null);
+      } finally { inFlight = false; }
+    };
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 8000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, []);
+  useEffect(() => {
+    if (bootElapsed) {
+      const timer = window.setTimeout(() => setBooting(false), 450);
+      return () => window.clearTimeout(timer);
+    }
+  }, [bootElapsed]);
+
   const active = NAV.find((item) => item.id === nav) ?? NAV[0];
   const ActiveIcon = active.icon;
 
@@ -115,20 +164,25 @@ export default function App() {
         </header>
 
         <div className="page-content">
-          <section className="intelligence-hero" aria-label="Network intelligence overview">
+          <section className={"intelligence-hero intelligence-hero-" + HERO_COPY[nav].mode + " intelligence-page-" + nav} aria-label="Network intelligence overview">
             <div className="intelligence-grid" aria-hidden="true" />
             <div className="intelligence-copy">
-              <div className="intelligence-kicker"><Sparkles size={13} /> NETWORK INTELLIGENCE · SHAD / RUBIKA</div>
-              <h2>See the network.<br /><span>Understand the signal.</span></h2>
-              <p>A unified operations intelligence workspace for live telemetry, rule evaluations, historical evidence and baseline context.</p>
-              <div className="intelligence-tags"><span><Waves size={13} /> TELEMETRY AWARE</span><span><ShieldCheck size={13} /> RULE-DRIVEN ANALYSIS</span><span><BrainCircuit size={13} /> INTELLIGENCE CONSOLE</span></div>
+              <div className="intelligence-kicker"><Sparkles size={13} /> {HERO_COPY[nav].kicker}</div>
+              <h2>{HERO_COPY[nav].headline}<br /><span>{HERO_COPY[nav].accent}</span></h2>
+              <p>{HERO_COPY[nav].description}</p>
+              <div className="intelligence-tags">{HERO_COPY[nav].tags.map((tag) => <span key={tag}><Waves size={13} /> {tag}</span>)}</div>
             </div>
-            <div className="intelligence-orbit" aria-hidden="true"><span /><span /><span /><div className="orbit-core"><BrainCircuit size={30} /></div></div>
+            <div className="intelligence-orbit" aria-hidden="true"><span /><span /><span /><div className="orbit-core"><BrainCircuit size={30} /></div><i className="orbit-scan" /></div>
             <div className="intelligence-side">
               <div className="intelligence-side-label">ACTIVE WORKSPACE</div>
               <strong>{active.label}</strong>
               <span>{active.description}</span>
-              <div className="intelligence-side-line"><i /> CONTROL PLANE · PHASE D</div>
+              <div className="intelligence-live-stats">
+                <div><small>REGISTERED</small><b>{collectorSnapshot?.series?.length ?? "—"}</b></div>
+                <div><small>HEALTHY</small><b>{(collectorSnapshot?.series || []).filter((row: any) => row.enabled && row.status === "fresh").length || 0}</b></div>
+                <div><small>ATTENTION</small><b>{(collectorSnapshot?.series || []).filter((row: any) => row.enabled && ["error", "delayed", "never_seen", "unknown"].includes(String(row.status || "").toLowerCase())).length || 0}</b></div>
+              </div>
+              <div className="intelligence-side-line"><i className={collectorSnapshot ? "is-connected" : "is-disconnected"} /> {collectorSnapshot ? "TELEMETRY LINK · CONNECTED" : "TELEMETRY LINK · CHECKING"}</div>
             </div>
           </section>
           <section className="page-heading">
@@ -166,6 +220,14 @@ export default function App() {
           </footer>
         </div>
       </main>
+      {booting && <div className="network-boot-screen" role="status" aria-live="polite">
+        <div className="boot-grid" />
+        <div className="boot-brand"><span className="boot-brand-mark"><BrainCircuit size={28} /></span><div><strong>NETWORK<span>INTELLIGENCE</span></strong><small>SHAD / RUBIKA OPERATIONS CORE</small></div></div>
+        <div className="boot-visual"><div className="boot-orbit boot-orbit-a" /><div className="boot-orbit boot-orbit-b" /><div className="boot-orbit boot-orbit-c" /><div className="boot-core"><BrainCircuit size={42} /></div><div className="boot-crosshair" /></div>
+        <div className="boot-copy"><span className="boot-kicker"><i /> INITIALIZING INTELLIGENCE WORKSPACE</span><h1>Reading the network.<br /><em>Preparing the signal.</em></h1><p>Synchronizing telemetry interfaces, operational context and detection surfaces.</p></div>
+        <div className="boot-progress"><div className="boot-progress-track"><i /></div><div className="boot-progress-meta"><span>SECURE CONSOLE INITIALIZATION</span><strong>ESTABLISHING LIVE CONTEXT</strong></div></div>
+        <div className="boot-footer"><span>SHAD / RUBIKA</span><span>LIVE TELEMETRY · RULE ENGINE · HISTORICAL CONTEXT</span></div>
+      </div>}
     </div>
   );
 }
