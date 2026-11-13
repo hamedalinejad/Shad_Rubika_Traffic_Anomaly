@@ -545,11 +545,16 @@ export function RulesConfigPage() {
                 <button type="button" className={scope === "default" ? "active" : ""} disabled={selectedRule.rule_id === "live.value_threshold"} onClick={() => setScope("default")}>Global defaults <small>GLOBAL</small></button>
                 <button type="button" className={scope === "series" ? "active" : ""} onClick={() => setScope("series")}>Per-series override <small>OVERRIDE</small></button>
               </div>
-              {scope === "series" && <div className="rule-series-picker">
-                <input aria-label="Search series" value={seriesSearch} onChange={(event) => setSeriesSearch(event.target.value)} placeholder="Search by series ID, display name or panel…" />
-                <select aria-label="Select canonical series" value={selectedSeriesId} onChange={(event) => { setSelectedSeriesId(event.target.value); setSeriesSearch(""); }}>
-                  {seriesOptions.map((item) => <option key={item.series_id} value={item.series_id}>{item.series_id} — {item.display_name || item.panel_title || item.series_id}{item.axis_name ? ` · ${item.axis_name}` : ""}</option>)}
-                </select>
+              {scope === "series" && <div className="rule-series-picker rule-series-picker-enhanced">
+                <input aria-label="Search series" value={seriesSearch} onChange={(event) => setSeriesSearch(event.target.value)} placeholder="Search series ID, panel, axis, Grafana alias or Item ID…" />
+                <div className="rule-series-results" role="listbox" aria-label="Matching series">
+                  {visibleSeriesOptions.map((item) => <button type="button" role="option" aria-selected={selectedSeriesId === item.series_id} key={item.series_id} className={selectedSeriesId === item.series_id ? "selected" : ""} onClick={() => { setSelectedSeriesId(item.series_id); setSeriesSearch(""); }}>
+                    <span className="rule-series-result-main"><strong>{item.display_name || item.panel_title || item.series_id}</strong><small>{item.panel_title || "Registered signal"}{item.axis_name ? " · " + item.axis_name : ""}{item.source_axis_alias && item.source_axis_alias !== item.axis_name ? " · Grafana: " + item.source_axis_alias : ""}</small></span>
+                    <span className="rule-series-result-id">{item.series_id}</span>
+                  </button>)}
+                  {filteredSeries.length === 0 && <div className="rule-series-no-results">No registered series match this search.</div>}
+                  {filteredSeries.length > visibleSeriesOptions.length && <div className="rule-series-more">Showing first {visibleSeriesOptions.length} of {filteredSeries.length} matches. Refine your search to narrow the list.</div>}
+                </div>
               </div>}
               {scope === "series" && <small className="rule-series-meta">
                 {filteredSeries.length} matching series · {series.filter((item) => item.enabled !== false).length} enabled · Series ID is the canonical key
