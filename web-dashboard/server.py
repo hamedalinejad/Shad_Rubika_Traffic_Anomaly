@@ -50,7 +50,9 @@ def _find_project_root() -> Path:
 
 
 PROJECT_ROOT = _find_project_root()
-DIST_DIR = WEB_DIR / "dist"
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+DIST_DIR = WEB_DIR if WEB_DIR.name.casefold() == "dist" else WEB_DIR / "dist"
 IRAN = ZoneInfo("Asia/Tehran")
 CONFIG_PATH = PROJECT_ROOT / "config" / "collector.json"
 CORE_CONFIG_PATH = PROJECT_ROOT / "config" / "core.json"
