@@ -1558,7 +1558,7 @@ def api_collector_config_get() -> dict[str, Any]:
         expected_lag = int(schedule.get("expected_lag_seconds", row.get("expected_lag_seconds", global_schedule.get("expected_lag_seconds", 300))) or 0)
         warn_seconds = int(schedule.get("warn_after_seconds", expected_lag + int(schedule.get("stale_slack_seconds", row.get("stale_slack_seconds", global_schedule.get("stale_slack_seconds", 120))))) or 0)
         error_seconds = int(schedule.get("error_after_seconds", expected_lag + int(schedule.get("stale_error_slack_seconds", row.get("stale_error_slack_seconds", global_schedule.get("stale_error_slack_seconds", 300))))) or 0)
-        interval = int(schedule.get("source_interval_seconds", row.get("source_interval_seconds", cfg.get("poll", {}).get("interval_seconds", 120))) or 120)
+        interval = int((cfg.get("poll") or {}).get("interval_seconds", 120) or 120)
         items.append({
             "series_id": str(row["series_id"]),
             "display_name": str(row.get("display_name") or row.get("panel_title") or row["series_id"]),
@@ -1634,7 +1634,7 @@ def api_collector_config_post(payload: dict[str, Any]) -> dict[str, Any]:
             schedule = dict(schedule)
             global_schedule = cfg.get("schedule") if isinstance(cfg.get("schedule"), dict) else {}
             expected_lag = int(schedule.get("expected_lag_seconds", row.get("expected_lag_seconds", global_schedule.get("expected_lag_seconds", 300))) or 0)
-            interval = int(schedule.get("source_interval_seconds", row.get("source_interval_seconds", cfg.get("poll", {}).get("interval_seconds", 120))) or 120)
+            interval = int((cfg.get("poll") or {}).get("interval_seconds", 120) or 120)
             current_warn = int(schedule.get("warn_after_seconds", expected_lag + int(schedule.get("stale_slack_seconds", global_schedule.get("stale_slack_seconds", 120)))))
             current_error = int(schedule.get("error_after_seconds", expected_lag + int(schedule.get("stale_error_slack_seconds", global_schedule.get("stale_error_slack_seconds", 300)))))
             current_warn_cycles = int(schedule.get("warn_after_cycles", max(1, (current_warn + interval - 1) // interval)))
