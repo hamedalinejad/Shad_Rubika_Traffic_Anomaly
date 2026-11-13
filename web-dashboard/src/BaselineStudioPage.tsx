@@ -379,6 +379,7 @@ export function BaselineStudioPage() {
           <Metric label="HISTORY CONFIGURED" value={info?.counts.configured_history_panels ?? "—"} />
           <Metric label="NEW DCN PANELS" value={info?.counts.new_dcn_panels ?? "—"} />
           <Metric label="ACTIVE BASELINES" value={info?.counts.active_baselines ?? "—"} />
+          <Metric label="RAW HISTORY RUNS" value={(info?.items || []).reduce((total, item) => total + (item.raw_history_runs?.length || 0), 0)} hint="Completed, Series-matched runs" />
         </div>
         <div className="baseline-policy">
           <div>
@@ -419,7 +420,7 @@ export function BaselineStudioPage() {
                     {item.panel_folder} · {item.series_id}
                     {item.is_new_dcn ? " · DCN" : ""}
                     {!item.history_configured ? " · not in History Collector" : ""}
-                    {mode === "manual" && !item.historical_ready ? " · history missing" : ""}
+                    {mode === "manual" && !item.historical_ready ? (item.raw_history_runs?.length ? " · raw history available" : " · history missing") : ""}
                   </option>
                 ))}
               </select>
@@ -428,7 +429,7 @@ export function BaselineStudioPage() {
                   {selectedPanel.panel_title}
                   {selectedPanel.axis_name ? " · " + selectedPanel.axis_name : ""}
                   {" · "}
-                  {selectedPanel.historical_ready ? "prepared history available" : "prepared history missing"}
+                  {selectedPanel.historical_ready ? "prepared history available" : (selectedPanel.raw_history_runs?.length ? selectedPanel.raw_history_runs.length + " raw History run(s) available" : "history source missing")}
                   {selectedPanel.active_baseline_id ? " · active: " + selectedPanel.active_baseline_id : " · no active Baseline"}
                 </small>
               )}
