@@ -568,6 +568,26 @@ export function BaselineStudioPage() {
               <div><span>Finished</span><strong>{formatTime(shownManifest.finished_at_utc)}</strong></div>
               <div className="wide"><span>Report folder</span><strong>{shownManifest.storage?.run_directory || "—"}</strong></div>
             </div>
+            {(shownManifest.source || shownPanels[0]?.source_provenance) && (
+              <div className="baseline-history-progress">
+                <strong>Data lineage · {String((shownManifest.source || shownPanels[0]?.source_provenance)?.source_type || "historical source").replace(/_/g, " ")}</strong>
+                <span>
+                  {(shownManifest.source || shownPanels[0]?.source_provenance)?.history_date
+                    ? "History run " + (shownManifest.source || shownPanels[0]?.source_provenance).history_date + " / " + (shownManifest.source || shownPanels[0]?.source_provenance).history_run_id
+                    : (shownManifest.source || shownPanels[0]?.source_provenance)?.history_version_id
+                      ? "Prepared snapshot " + (shownManifest.source || shownPanels[0]?.source_provenance).history_version_id
+                      : "Current prepared history"}
+                </span>
+                <small>
+                  Raw CSV SHA-256: {(shownManifest.source || shownPanels[0]?.source_provenance)?.raw_csv_sha256 || "not recorded"}
+                </small>
+                <small>
+                  Validation: {(shownManifest.source || shownPanels[0]?.source_provenance)?.validation_status || "previously prepared"}
+                  {" · "}
+                  Prepared rows: {(shownManifest.source || shownPanels[0]?.source_provenance)?.prepared_historical_rows ?? "—"}
+                </small>
+              </div>
+            )}
             {shownRun?.history_progress && (
               <div className="baseline-history-progress">
                 <strong>Grafana History collection</strong>
