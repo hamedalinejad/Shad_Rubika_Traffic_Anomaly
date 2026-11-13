@@ -303,6 +303,10 @@ def _collector_status_payload() -> dict:
                                 )
                         continue
                     quoted = '"' + table_name.replace('"', '""') + '"'
+                    column_set = {
+                        str(column["name"])
+                        for column in connection.execute(f"PRAGMA table_info({quoted})").fetchall()
+                    }
                     try:
                         initialized = None
                         if stats_schema_ready:
