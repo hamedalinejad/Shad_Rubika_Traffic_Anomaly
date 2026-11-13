@@ -1563,15 +1563,14 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                         # New data ends the retry lifecycle. Otherwise keep the
                         # series eligible only within its own configured attempt
                         # budget; each round gives every candidate one fair turn.
-                        if not retried.get("cycle_had_new_point"):
-                            if retried.get("retry_exhausted"):
-                                keep_retrying = retry_rounds[sid] < freshness_attempt_limit
-                            elif retried.get("retry_candidate"):
-                                keep_retrying = retry_rounds[sid] < error_retries
-                            else:
-                                keep_retrying = False
-                            if keep_retrying and time.monotonic() < cycle_deadline - 1.0:
-                                next_retry_jobs.append(job)
+                        if retried.get("retry_exhausted"):
+                            keep_retrying = retry_rounds[sid] < freshness_attempt_limit
+                        elif retried.get("retry_candidate"):
+                            keep_retrying = retry_rounds[sid] < error_retries
+                        else:
+                            keep_retrying = False
+                        if keep_retrying and time.monotonic() < cycle_deadline - 1.0:
+                            next_retry_jobs.append(job)
                     except Exception as exc:
                         logger.exception("Retry phase worker boundary failed for series=%s", sid)
                         previous["retry_error"] = f"{type(exc).__name__}: {exc}"
