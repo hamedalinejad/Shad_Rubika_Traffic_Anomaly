@@ -365,7 +365,7 @@ def _panel_output_directory(
         raise ConfigurationError("output.panel_subdirectories must be an object")
     folder = mapping.get(panel.name, mapping.get(panel.panel_id))
     if folder is None and isinstance(panel_info, dict):
-        folder = panel_info.get("baseline_folder") or panel_info.get("series_id")
+        folder = panel_info.get("series_id") or panel_info.get("baseline_folder")
     if folder is None:
         folder = panel.panel_id or Path(panel.name).stem
     if (
