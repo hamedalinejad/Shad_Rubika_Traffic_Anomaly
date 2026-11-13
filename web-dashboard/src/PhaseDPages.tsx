@@ -550,8 +550,7 @@ export function RulesConfigPage() {
                 <input aria-label="Search series" value={seriesSearch} onChange={(event) => setSeriesSearch(event.target.value)} placeholder="Search series ID, panel, axis, Grafana alias or Item ID…" />
                 <div className="rule-series-results" role="listbox" aria-label="Matching series">
                   {visibleSeriesOptions.map((item) => <button type="button" role="option" aria-selected={selectedSeriesId === item.series_id} key={item.series_id} className={selectedSeriesId === item.series_id ? "selected" : ""} onClick={() => setSelectedSeriesId(item.series_id)}>
-                    <span className="rule-series-result-main"><strong>{item.display_name || item.panel_title || item.series_id}</strong><small>{item.panel_title || "Registered signal"}{item.axis_name ? " · " + item.axis_name : ""}{item.source_axis_alias && item.source_axis_alias !== item.axis_name ? " · Grafana: " + item.source_axis_alias : ""}</small></span>
-                    <span className="rule-series-result-id">{item.series_id}</span>
+                    <span className="rule-series-result-main"><strong>{item.series_id}</strong><small>{item.display_name || item.panel_title || "Registered signal"}{item.axis_name ? " · " + item.axis_name : ""}{item.source_axis_alias && item.source_axis_alias !== item.axis_name ? " · Grafana alias: " + item.source_axis_alias : ""}{item.itemid ? " · Item " + item.itemid : ""}</small></span>
                   </button>)}
                   {filteredSeries.length === 0 && <div className="rule-series-no-results">No registered series match this search.</div>}
                   {filteredSeries.length > visibleSeriesOptions.length && <div className="rule-series-more">Showing first {visibleSeriesOptions.length} of {filteredSeries.length} matches. Refine your search to narrow the list.</div>}
@@ -563,7 +562,7 @@ export function RulesConfigPage() {
             </div>
 
             {scope === "series" && <div className="rule-override-banner">
-              <span><strong>{selectedSeriesId || "No series selected"} · {selectedSeries?.display_name || selectedSeries?.panel_title || ""}</strong><small>{selectedSeriesId}</small></span>
+              <span><strong>{selectedSeriesId || "No series selected"}</strong><small>{selectedSeries?.display_name || selectedSeries?.panel_title || "Choose a registered series from the search results"}{selectedSeries?.axis_name ? " · " + selectedSeries.axis_name : ""}</small></span>
               <span className={overrideExists ? "override-defined" : "override-inherited"}>{overrideExists ? "Override configured" : "Using inherited defaults"}</span>
               {overrideExists && <button type="button" onClick={clearOverride}>Remove override</button>}
             </div>}
