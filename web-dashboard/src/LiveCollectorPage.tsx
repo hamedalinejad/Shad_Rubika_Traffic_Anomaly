@@ -67,7 +67,6 @@ export function LiveCollectorPage() {
   const summary = data?.summary || {};
   const heartbeat = data?.process_heartbeat || {};
   const points = data?.stores?.points || {};
-  const events = data?.stores?.events || {};
   const series = useMemo(() => {
     const items = Array.isArray(data?.series) ? data.series : [];
     const query = filter.trim().toLowerCase();
