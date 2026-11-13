@@ -99,7 +99,9 @@ export function LiveCollectorPage() {
         <LiveMetric label="ENABLED SERIES" value={summary.enabled_series ?? "—"} hint="Registry entries actively polled" icon={Activity} />
         <LiveMetric label="FRESH" value={summary.fresh_series ?? "—"} hint="Within expected source freshness" icon={CheckCircle2} />
         <LiveMetric label="DELAYED" value={summary.delayed_series ?? "—"} hint="Past the warning window" icon={Clock3} />
-        <LiveMetric label="STALE / FUTURE" value={Number(summary.stale_series || 0) + Number(summary.future_timestamp_series || 0)} hint="Old or future-dated samples" icon={AlertTriangle} />\n        <LiveMetric label="ERROR SERIES" value={summary.error_series ?? "—"} hint="Source age exceeded the error threshold" icon={AlertTriangle} />\n        <LiveMetric label="ERRORS · 15 MIN" value={summary.events_errors_15m ?? "—"} hint="Persisted Collector error events" icon={AlertTriangle} />
+        <LiveMetric label="STALE / FUTURE" value={Number(summary.stale_series || 0) + Number(summary.future_timestamp_series || 0)} hint="Old or future-dated samples" icon={AlertTriangle} />
+        <LiveMetric label="ERROR SERIES" value={summary.error_series ?? "—"} hint="Source age exceeded the error threshold" icon={AlertTriangle} />
+        <LiveMetric label="ERRORS · 15 MIN" value={summary.events_errors_15m ?? "—"} hint="Persisted Collector error events" icon={AlertTriangle} />
         <LiveMetric label="NEVER SEEN" value={summary.never_seen_series ?? "—"} hint="Enabled series with no Bus samples yet" icon={Clock3} />
         <LiveMetric label="BUS PENDING" value={Number(summary.points_pending || 0).toLocaleString("en-GB")} hint="Awaiting Core acknowledgment" icon={Database} />
         <LiveMetric label="POINTS STORED" value={Number(summary.points_total || 0).toLocaleString("en-GB")} hint="Across configured Bus tables" icon={Server} />
