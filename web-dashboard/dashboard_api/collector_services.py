@@ -265,7 +265,7 @@ def _collector_status_payload() -> dict:
             "poll_interval_seconds": interval_seconds,
             "source_interval_seconds": source_interval,
             "retry_lag_tolerance_seconds": retry_tolerance,
-            "fresh_age_seconds": warn_age,
+            "fresh_age_seconds": stale_warn_age,
             "warn_age_seconds": stale_warn_age,
             "stale_age_seconds": error_age,
             "error_age_seconds": error_age,
@@ -350,10 +350,11 @@ def _collector_status_payload() -> dict:
                             # Compatibility path for databases not yet initialized by
                             # the current PointBus schema. It is used only until startup
                             # creates and seeds the transactional counters.
+                            source_ts_expr = "COALESCE(source_timestamp_ms, timestamp_ms)" if "source_timestamp_ms" in column_set else "timestamp_ms"
                             aggregate_rows = connection.execute(
                                 f"SELECT series_id, COUNT(*) AS total, "
                                 f"SUM(CASE WHEN processed = 0 THEN 1 ELSE 0 END) AS pending, "
-                                f"MAX(timestamp_ms) AS timestamp_ms, MAX(collected_at_utc) AS collected_at_utc "
+                                f"MAX({source_ts_expr}) AS timestamp_ms, MAX(collected_at_utc) AS collected_at_utc "
                                 f"FROM {quoted} GROUP BY series_id"
                             ).fetchall()
                             point_store["total"] += sum(int(row["total"] or 0) for row in aggregate_rows)
