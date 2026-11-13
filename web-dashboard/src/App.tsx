@@ -90,7 +90,7 @@ export default function App() {
           <div className="system-card-icon"><Radio size={17} /></div>
           <div>
             <strong>Operations workspace</strong>
-            <span>SHAD + RUBIKA traffic</span>
+            <span>SHAD / RUBIKA traffic</span>
           </div>
           <span className="system-card-indicator" aria-hidden="true" />
         </div>
@@ -161,7 +161,7 @@ export default function App() {
           </div>
 
           <footer className="page-footer">
-            <span>TRAFFICWATCH <i /> SHAD + RUBIKA</span>
+            <span>TRAFFICWATCH <i /> SHAD / RUBIKA</span>
             <span>OPERATIONAL INTERFACE · PHASE D</span>
           </footer>
         </div>
