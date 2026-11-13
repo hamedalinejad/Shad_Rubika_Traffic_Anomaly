@@ -324,8 +324,8 @@ export function RulesConfigPage() {
       setRevision(configData.revision || "");
       const items = Array.isArray(seriesData.items) ? seriesData.items as SeriesItem[] : [];
       setSeries(items);
-      setSelectedSeriesId((current) => current && items.some((item) => item.series_id === current)
-        ? current : (items.find((item) => item.enabled !== false)?.series_id || items[0]?.series_id || ""));
+      setSelectedSeriesId((current) => current && items.some((item) => item.series_id === current && item.enabled !== false)
+        ? current : (items.find((item) => item.enabled !== false)?.series_id || ""));
       dirtyRef.current = false;
       setDirty(false);
       setError(null);
@@ -376,6 +376,9 @@ export function RulesConfigPage() {
     const q = seriesSearch.trim().toLocaleLowerCase();
     return !q || (String(item.display_name || "") + " " + item.series_id + " " + String(item.panel_title || "") + " " + String(item.axis_name || "")).toLocaleLowerCase().includes(q);
   });
+  const seriesOptions = selectedSeriesId && selectedSeries && !filteredSeries.some((item) => item.series_id === selectedSeriesId)
+    ? [selectedSeries, ...filteredSeries]
+    : filteredSeries;
   const overrideExists = Boolean(selectedSeriesId && Object.prototype.hasOwnProperty.call(paramsRoot.by_series || {}, selectedSeriesId));
 
   function markDirty(nextRules: any[]) {
@@ -393,6 +396,7 @@ export function RulesConfigPage() {
       const parameters = { ...(rule.parameters || {}) };
       if (scope === "default") parameters.default = { ...(parameters.default || {}), [key]: value };
       else {
+        if (!selectedSeriesId) return rule;
         const bySeries = { ...(parameters.by_series || {}) };
         bySeries[selectedSeriesId] = { ...(bySeries[selectedSeriesId] || {}), [key]: value };
         parameters.by_series = bySeries;
@@ -419,7 +423,11 @@ export function RulesConfigPage() {
       if (rule.rule_id !== selectedRule.rule_id) return rule;
       const bySeries = { ...(rule.parameters?.by_series || {}) };
       delete bySeries[selectedSeriesId];
-      return { ...rule, parameters: { ...(rule.parameters || {}), by_series: bySeries } };
+      const next = { ...rule, parameters: { ...(rule.parameters || {}), by_series: bySeries } };
+      if (rule.rule_id === "live.value_threshold") {
+        next.enabled = Object.values(bySeries).some((entry: any) => entry?.enabled === true);
+      }
+      return next;
     }));
   }
 
@@ -505,14 +513,14 @@ export function RulesConfigPage() {
               </div>
               {scope === "series" && <div className="rule-series-picker">
                 <input aria-label="جستجوی سری" value={seriesSearch} onChange={(event) => setSeriesSearch(event.target.value)} placeholder="جستجو بر اساس نام یا Series ID…" />
-                <select value={selectedSeriesId} onChange={(event) => setSelectedSeriesId(event.target.value)}>
-                  {filteredSeries.map((item) => <option key={item.series_id} value={item.series_id}>{item.display_name || item.series_id}{item.enabled === false ? " · غیرفعال" : ""}</option>)}
+                <select aria-label="Select canonical series" value={selectedSeriesId} onChange={(event) => { setSelectedSeriesId(event.target.value); setSeriesSearch(""); }}>
+                  {seriesOptions.map((item) => <option key={item.series_id} value={item.series_id}>{item.series_id} — {item.display_name || item.panel_title || item.series_id}{item.axis_name ? ` · ${item.axis_name}` : ""}</option>)}
                 </select>
               </div>}
             </div>
 
             {scope === "series" && <div className="rule-override-banner">
-              <span><strong>{selectedSeries?.display_name || selectedSeriesId || "سری انتخاب‌نشده"}</strong><small>{selectedSeriesId}</small></span>
+              <span><strong>{selectedSeriesId || "No series selected"} · {selectedSeries?.display_name || selectedSeries?.panel_title || ""}</strong><small>{selectedSeriesId}</small></span>
               <span className={overrideExists ? "override-defined" : "override-inherited"}>{overrideExists ? "تنظیم اختصاصی ثبت شده" : "در حال استفاده از مقدار پیش‌فرض"}</span>
               {overrideExists && <button type="button" onClick={clearOverride}>حذف Override</button>}
             </div>}
