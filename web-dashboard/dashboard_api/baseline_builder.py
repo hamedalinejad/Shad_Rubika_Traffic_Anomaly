@@ -399,6 +399,7 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
         )
 
     folder = str(payload.get("folder") or "").strip()
+    history_version_id = str(payload.get("history_version_id") or "").strip()
     selected_count = len(panels)
     selected_folders: list[str] | None = None
     if mode in {"manual", "automatic_selected"}:
@@ -411,9 +412,13 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
             raise BaselineStudioError(
                 f"History Collector does not currently include query {item['query_file']}."
             )
-        if mode == "manual" and not item["historical_ready"]:
+        available_versions = item.get("history_versions") or []
+        if mode == "manual" and history_version_id:
+            if not any(str(version.get("id") or "") == history_version_id for version in available_versions):
+                raise BaselineStudioError("The selected historical version is not available for this Series.")
+        elif mode == "manual" and not item["historical_ready"]:
             raise BaselineStudioError(
-                f"Prepared Historical data is not available for {folder}. Use automatic mode first."
+                f"Prepared Historical data is not available for {folder}. Select an immutable history version or use automatic mode first."
             )
     elif mode == "automatic_new":
         new_items = [
@@ -456,6 +461,7 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
             "status": "starting",
             "mode": mode,
             "target_folder": folder or None,
+            "history_version_id": history_version_id or None,
             "selected_folders": selected_folders,
             "window_days": window_days,
             "min_samples_ready": info["settings"]["min_samples_ready"],
@@ -497,6 +503,8 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
         ]
         if folder:
             command.extend(["--folder", folder])
+        if mode == "manual" and history_version_id:
+            command.extend(["--history-version", history_version_id])
         environment = os.environ.copy()
         environment["PYTHONUNBUFFERED"] = "1"
         creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
@@ -567,6 +575,7 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
         "window_days": window_days,
         "min_samples_ready": info["settings"]["min_samples_ready"],
         "selected_panels": selected_count,
+        "history_version_id": history_version_id or None,
         "run_directory": str(run_dir),
         "message": "Baseline build has been started.",
     }
