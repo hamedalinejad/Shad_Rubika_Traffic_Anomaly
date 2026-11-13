@@ -17,7 +17,26 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parents[2]
+def _find_project_root() -> Path:
+    """Find the repository root when dashboard_api is imported from source or dist/."""
+    candidates = [*Path(__file__).resolve().parents, Path.cwd(), *Path.cwd().parents]
+    seen: set[str] = set()
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        key = str(resolved).casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        if (
+            (resolved / "config" / "collector.json").is_file()
+            and (resolved / "config" / "core.json").is_file()
+            and (resolved / "Other-Data").is_dir()
+        ):
+            return resolved
+    return Path(__file__).resolve().parents[2]
+
+
+ROOT = _find_project_root()
 _CONFIG_WRITE_LOCK = threading.Lock()
 
 
