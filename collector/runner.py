@@ -356,6 +356,86 @@ def _stale_thresholds(
     return schedule.stale_warn_seconds(), schedule.stale_error_seconds()
 
 
+def _record_bus_staleness(
+    cfg: dict[str, Any],
+    series: dict[str, Any],
+    bus: PointBus,
+    events: EventStore,
+) -> dict[str, Any] | None:
+    """Check the last persisted source sample even when Grafana returns no rows.
+
+    Empty query results are not evidence that the source is healthy. The Bus is
+    the durable source of truth for last-seen telemetry and must drive stale
+    warning/error transitions independently of the current query response.
+    """
+    series_id = str(series.get("series_id") or "").strip()
+    table_value = series.get("bus_table")
+    if not series_id or not isinstance(table_value, str) or not table_value.strip():
+        return None
+    table = PointBus._safe_table(table_value)
+    connection: sqlite3.Connection | None = None
+    try:
+        uri = bus.db_path.resolve().as_uri() + "?mode=ro"
+        connection = sqlite3.connect(uri, uri=True, timeout=3)
+        row = connection.execute(
+            f"SELECT COALESCE(source_timestamp_ms, timestamp_ms) "
+            f"FROM [{table}] WHERE series_id = ? "
+            f"ORDER BY COALESCE(source_timestamp_ms, timestamp_ms) DESC LIMIT 1",
+            (series_id,),
+        ).fetchone()
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        logger.warning("Could not inspect last Bus sample for stale status series=%s: %s", series_id, exc)
+        return None
+    finally:
+        if connection is not None:
+            try:
+                connection.close()
+            except sqlite3.Error:
+                logger.debug("Could not close stale-status Bus reader for series=%s", series_id, exc_info=True)
+
+    if not row or row[0] is None or isinstance(row[0], bool):
+        return None
+    try:
+        timestamp_ms = int(row[0])
+        if timestamp_ms <= 0 or float(row[0]) != timestamp_ms:
+            return None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+    lag = _lag_seconds(timestamp_ms)
+    if lag < 0:
+        _emit_status_transition(
+            events, series_id, "clock", "future_timestamp",
+            "future_source_timestamp", "warn",
+            f"Last stored source timestamp is {-lag:.1f}s ahead of collector time (clock skew).",
+            {"lag_seconds": lag, "timestamp_ms": timestamp_ms, "source": "bus_watchdog"},
+        )
+        return {"level": "warn", "lag_seconds": lag, "timestamp_ms": timestamp_ms}
+
+    _last_status_by_series.pop((series_id, "clock"), None)
+    stale_warn, stale_error = _stale_thresholds(cfg, series)
+    if lag >= stale_error:
+        level, event_type, threshold = "error", "stale_error", stale_error
+    elif lag >= stale_warn:
+        level, event_type, threshold = "warn", "stale_warning", stale_warn
+    else:
+        _last_status_by_series.pop((series_id, "lag"), None)
+        return {"level": "healthy", "lag_seconds": lag, "timestamp_ms": timestamp_ms}
+
+    _emit_status_transition(
+        events, series_id, "lag", level, event_type, level,
+        f"Last stored source sample is {lag / 60:.1f} min old (threshold {threshold / 60:.0f} min); Grafana has not supplied a newer usable sample.",
+        {
+            "lag_seconds": lag,
+            "timestamp_ms": timestamp_ms,
+            "threshold_seconds": threshold,
+            "source": "bus_watchdog",
+            "query_response": "no_usable_new_sample",
+        },
+    )
+    return {"level": level, "lag_seconds": lag, "timestamp_ms": timestamp_ms}
+
+
 def _retry_lag_threshold(cfg: dict[str, Any], series: dict[str, Any]) -> float:
     """
     Retry only after the source publication deadline, including slower source cadence.
@@ -1300,6 +1380,30 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                 final_detail = "Request produced neither a result nor a classified exception"
                 break
 
+            stale_status = None
+            if last_result is None:
+                stale_status = _record_bus_staleness(cfg, job["series"], base_bus, events)
+            else:
+                stale_lag = float(last_result.get("lag_seconds") or 0.0)
+                stale_warn, stale_error = _stale_thresholds(cfg, job["series"])
+                stale_status = {
+                    "level": "error" if stale_lag >= stale_error else "warn" if stale_lag >= stale_warn else "healthy",
+                    "lag_seconds": stale_lag,
+                    "timestamp_ms": last_result.get("timestamp_ms"),
+                }
+            if stale_status and stale_status.get("level") == "error":
+                final_state = "STALE ERROR"
+                final_detail = (
+                    f"Last usable source sample is {float(stale_status['lag_seconds']) / 60:.1f} min old; "
+                    "source freshness exceeded the configured error threshold."
+                )
+            elif stale_status and stale_status.get("level") == "warn" and final_state in {"EMPTY RESULT", "BUDGET SKIP"}:
+                final_state = "STALE"
+                final_detail = (
+                    f"Last usable source sample is {float(stale_status['lag_seconds']) / 60:.1f} min old; "
+                    "source freshness exceeded the warning threshold."
+                )
+
             if last_result is not None:
                 _record_cycle_duplicate_outcome(
                     sid, last_result, cycle_had_new_point, events, _policy(cfg),
@@ -1320,7 +1424,8 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                 final_detail = str(last_error)
             progress.update(display_id, endpoint=endpoint_name, state=final_state, attempt=f"{attempts_made}/{retries}", detail=final_detail)
             result_status = (
-                "empty" if isinstance(last_error, EmptyResultError)
+                "failed" if final_state == "STALE ERROR"
+                else "empty" if isinstance(last_error, EmptyResultError)
                 else "collected" if last_result is not None or cycle_had_new_point
                 else "failed"
             )
@@ -1390,7 +1495,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
     collected = sum(1 for item in final_results if item.get("status") == "collected")
     hard_failure_states = {
         "FAILED", "CIRCUIT OPEN", "QUEUE TIMEOUT", "INVALID QUERY",
-        "QUERY ERROR", "FIELD MAPPING ERROR", "EXTRACT ERROR",
+        "QUERY ERROR", "FIELD MAPPING ERROR", "EXTRACT ERROR", "STALE ERROR",
     }
     empty_results = sum(1 for item in final_results if item.get("status") == "empty")
     query_errors = sum(1 for item in final_results if item.get("final_state") == "QUERY ERROR")
@@ -1768,7 +1873,7 @@ def _cmd_loop(cfg: dict[str, Any]) -> None:
                 fail_rows = [
                     r for r in (cycle_summary.get("results") or [])
                     if str(r.get("final_state") or r.get("status") or "").upper() in {
-                        "FAILED", "CIRCUIT OPEN", "INVALID QUERY", "QUEUE TIMEOUT", "RETRY EXHAUSTED"
+                        "FAILED", "CIRCUIT OPEN", "INVALID QUERY", "QUEUE TIMEOUT", "RETRY EXHAUSTED", "STALE ERROR"
                     } or r.get("status") == "failed"
                 ]
                 issue_fp = tuple(sorted(
