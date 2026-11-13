@@ -6944,7 +6944,9 @@
         "phase_minute_mod": 0,
         "collect_delay_seconds": 25,
         "expected_lag_seconds": 300,
-        "retry_lag_tolerance_seconds": 90
+        "retry_lag_tolerance_seconds": 90,
+        "stale_slack_seconds": 120,
+        "stale_error_slack_seconds": 300
       },
       "priority": 40,
       "baseline_folder": "keyhan_cc_slave",
