@@ -12,7 +12,6 @@ import {
   Layers,
   BrainCircuit,
   Sparkles,
-  ShieldCheck,
   Waves,
 } from "lucide-react";
 import {
