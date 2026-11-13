@@ -322,7 +322,7 @@ export function HistoryCollectorPage() {
               <small className="history-series-footnote">Each selected signal is downloaded independently and stored under its own Series ID folder inside the dated run directory.</small>
             </div>
             <p className="history-muted" style={{ margin: "12px 0 0" }}>
-              The collector requests the selected interval for every configured query. When the source contains only part of that interval, available points are saved and the manifest records the actual first and last timestamps returned by each query.
+              The collector requests the selected interval for each selected Series. Each signal is exported independently; partial source coverage is preserved and recorded in that Series manifest.
             </p>
             <div className="history-detail-grid" style={{ marginTop: 14 }}>
               <div><span>Enabled query files</span><strong>{info?.configured_panels ?? "—"}</strong></div>
