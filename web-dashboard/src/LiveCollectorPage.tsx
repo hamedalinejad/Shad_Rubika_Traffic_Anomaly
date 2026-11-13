@@ -17,7 +17,7 @@ function tone(status: unknown): string {
   const value = String(status || "").toLowerCase();
   if (["active", "running", "fresh", "success"].includes(value)) return "#07875f";
   if (["delayed", "starting", "degraded"].includes(value)) return "#b7791f";
-  if (["stale", "stopped", "failed", "future", "unknown"].includes(value)) return "#c03d4e";
+  if (["stale", "error", "stopped", "failed", "future", "unknown"].includes(value)) return "#c03d4e";
   return "#6b8298";
 }
 
@@ -99,7 +99,7 @@ export function LiveCollectorPage() {
         <LiveMetric label="ENABLED SERIES" value={summary.enabled_series ?? "—"} hint="Registry entries actively polled" icon={Activity} />
         <LiveMetric label="FRESH" value={summary.fresh_series ?? "—"} hint="Within expected source freshness" icon={CheckCircle2} />
         <LiveMetric label="DELAYED" value={summary.delayed_series ?? "—"} hint="Past the warning window" icon={Clock3} />
-        <LiveMetric label="STALE / FUTURE" value={Number(summary.stale_series || 0) + Number(summary.future_timestamp_series || 0)} hint="Old or future-dated samples" icon={AlertTriangle} />
+        <LiveMetric label="STALE / FUTURE" value={Number(summary.stale_series || 0) + Number(summary.future_timestamp_series || 0)} hint="Old or future-dated samples" icon={AlertTriangle} />\n        <LiveMetric label="ERROR SERIES" value={summary.error_series ?? "—"} hint="Source age exceeded the error threshold" icon={AlertTriangle} />\n        <LiveMetric label="ERRORS · 15 MIN" value={summary.events_errors_15m ?? "—"} hint="Persisted Collector error events" icon={AlertTriangle} />
         <LiveMetric label="NEVER SEEN" value={summary.never_seen_series ?? "—"} hint="Enabled series with no Bus samples yet" icon={Clock3} />
         <LiveMetric label="BUS PENDING" value={Number(summary.points_pending || 0).toLocaleString("en-GB")} hint="Awaiting Core acknowledgment" icon={Database} />
         <LiveMetric label="POINTS STORED" value={Number(summary.points_total || 0).toLocaleString("en-GB")} hint="Across configured Bus tables" icon={Server} />
@@ -155,7 +155,7 @@ export function LiveCollectorPage() {
                   <td><strong>{item.series_id}</strong><br /><span style={{ color: "var(--muted)", fontSize: 9 }}>{item.endpoint}</span></td>
                   <td><strong style={{ color: tone(item.status) }}>{item.status}</strong>{item.error && <><br /><small style={{ color: "#b42335" }}>{item.error}</small></>}</td>
                   <td>{item.age_seconds != null ? Number(item.age_seconds).toFixed(1) + " s" : "—"}</td>
-                  <td>{item.expected_source_lag_seconds ?? item.expected_lag_seconds ?? "—"} s<br /><small style={{ color: "var(--muted)", fontSize: 9 }}>poll {item.poll_interval_seconds ?? "—"}s · source {item.source_interval_seconds ?? "—"}s</small><br /><small style={{ color: "var(--muted)", fontSize: 9 }}>fresh ≤ {item.fresh_age_seconds ?? "—"}s · stale &gt; {item.stale_age_seconds ?? "—"}s</small></td>
+                  <td>{item.expected_source_lag_seconds ?? item.expected_lag_seconds ?? "—"} s<br /><small style={{ color: "var(--muted)", fontSize: 9 }}>poll {item.poll_interval_seconds ?? "—"}s · source {item.source_interval_seconds ?? "—"}s</small><br /><small style={{ color: "var(--muted)", fontSize: 9 }}>fresh ≤ {item.fresh_age_seconds ?? "—"}s · warning &gt; {item.warn_age_seconds ?? "—"}s · error &gt; {item.error_age_seconds ?? item.stale_age_seconds ?? "—"}s</small></td>
                   <td>{Number(item.total || 0).toLocaleString("en-GB")}</td>
                   <td>{Number(item.pending || 0).toLocaleString("en-GB")}</td>
                   <td>{item.table}</td>
