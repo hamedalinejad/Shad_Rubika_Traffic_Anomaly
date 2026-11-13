@@ -25,6 +25,7 @@ type BaselinePanel = {
   active_baseline_id?: string | null;
   active_baseline?: any;
   active_baseline_error?: string | null;
+  history_versions?: Array<{ id: string; created_at_utc?: string; status?: string; rows?: number; start?: string; end?: string; file: string }>;
 };
 
 type BaselineInfo = {
@@ -146,6 +147,7 @@ export function BaselineStudioPage() {
   const [info, setInfo] = useState<BaselineInfo | null>(null);
   const [mode, setMode] = useState<BaselineMode>("manual");
   const [folder, setFolder] = useState("");
+  const [selectedHistoryVersion, setSelectedHistoryVersion] = useState("");
   const [windowDays, setWindowDays] = useState("60");
   const [tokenDraft, setTokenDraft] = useState("");
   const [tokenConfigured, setTokenConfigured] = useState(false);
@@ -179,7 +181,16 @@ export function BaselineStudioPage() {
         if (previous && eligible.some((item: BaselinePanel) => item.panel_folder === previous)) {
           return previous;
         }
-        return eligible[0]?.panel_folder || "";
+        const nextFolder = previous && eligible.some((item: BaselinePanel) => item.panel_folder === previous)
+          ? previous
+          : (eligible[0]?.panel_folder || "");
+        const nextPanel = (infoData.items || []).find((item: BaselinePanel) => item.panel_folder === nextFolder);
+        setSelectedHistoryVersion((current) =>
+          current && nextPanel?.history_versions?.some((version) => version.id === current)
+            ? current
+            : (nextPanel?.history_versions?.[0]?.id || "")
+        );
+        return nextFolder;
       });
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Baseline Studio API is unavailable.");
@@ -242,8 +253,8 @@ export function BaselineStudioPage() {
       setError("Select a target Baseline folder.");
       return;
     }
-    if (mode === "manual" && !selectedPanel?.historical_ready) {
-      setError("Prepared Historical data is not available for this folder. Use automatic mode first.");
+    if (mode === "manual" && !selectedHistoryVersion && !selectedPanel?.historical_ready) {
+      setError("Select an immutable historical version or use automatic mode to prepare history first.");
       return;
     }
     if (mode === "automatic_new" && !targetCount) {
@@ -258,6 +269,7 @@ export function BaselineStudioPage() {
         mode,
         folder: mode === "manual" || mode === "automatic_selected" ? folder : undefined,
         window_days: window,
+        history_version_id: mode === "manual" ? (selectedHistoryVersion || undefined) : undefined,
       });
       setSelectedRunKey("");
       setSelectedRun(null);
@@ -393,7 +405,7 @@ export function BaselineStudioPage() {
               Target folder / panel
               <select value={folder} onChange={(event) => setFolder(event.target.value)} disabled={active || busy}>
                 {(info?.items || []).map((item) => (
-                  <option key={item.panel_folder} value={item.panel_folder} disabled={mode === "manual" ? !item.historical_ready : !item.history_configured}>
+                  <option key={item.panel_folder} value={item.panel_folder} disabled={mode === "manual" ? (!item.historical_ready && !(item.history_versions?.length)) : !item.history_configured}>
                     {item.panel_folder} · {item.series_id}
                     {item.is_new_dcn ? " · DCN" : ""}
                     {!item.history_configured ? " · not in History Collector" : ""}
@@ -412,6 +424,21 @@ export function BaselineStudioPage() {
               )}
             </label>
           )}
+          {mode === "manual" && selectedPanel?.history_versions?.length ? (
+            <label className="baseline-field">
+              Historical source version
+              <select value={selectedHistoryVersion} onChange={(event) => setSelectedHistoryVersion(event.target.value)} disabled={active || busy}>
+                {selectedPanel.history_versions.map((version) => (
+                  <option key={version.id} value={version.id}>
+                    {version.id} · {version.created_at_utc ? formatTime(version.created_at_utc) : "versioned history"} · {version.rows ?? "—"} rows
+                  </option>
+                ))}
+              </select>
+              <small>Baseline will read this immutable Parquet snapshot and record its history version in provenance.</small>
+            </label>
+          ) : mode === "manual" ? (
+            <div className="baseline-field baseline-history-empty">No immutable history versions are available for this Series yet. Run History Collector and prepare a version first.</div>
+          ) : null}
           <label className="baseline-field">
             Baseline window (days)
             <input
