@@ -209,8 +209,8 @@ export async function fetchHistoryCollection(date: string, runId: string): Promi
   );
 }
 
-export async function postHistoryStart(days: number): Promise<any> {
-  return postJson("/api/history/start", { days });
+export async function postHistoryStart(days: number, seriesIds?: string[]): Promise<any> {
+  return postJson("/api/history/start", { days, ...(seriesIds?.length ? { series_ids: seriesIds } : {}) });
 }
 
 export async function postHistoryStop(): Promise<any> {
