@@ -36,7 +36,7 @@ const NAV: { id: NavId; label: string; description: string; icon: typeof Activit
   { id: "dcn-dashboard", label: "DCN Dashboard", description: "All source Grafana DCN panels and live metric graphs", icon: Waves },
   { id: "mci-wan-dashboard", label: "MCI-WAN Dashboard", description: "All source Grafana MCI-WAN panels, DDoS and WAF metrics", icon: Waves },
   { id: "keyhan-dashboard", label: "Keyhan Dashboard", description: "Keyhan user metrics and all source panels", icon: Waves },
-  { id: "shad-rubika-dashboard", label: "Shad / Rubika Dashboard", description: "Unified Shad and Rubika traffic, sessions and regional metrics", icon: Waves },
+  { id: "shad-rubika-dashboard", label: "Shad Rubika Dashboard", description: "Unified Shad Rubika traffic, sessions and regional metrics", icon: Waves },
   { id: "baseline", label: "Baselines", description: "Reference versions and coverage", icon: Database },
   { id: "rules", label: "Rule studio", description: "Canonical detection configuration", icon: Settings2 },
   { id: "evaluations", label: "Evaluations", description: "Decision history and evidence", icon: Search },
