@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   fetchBaselines,
+  fetchCollectorStatus,
   fetchEvaluations,
   fetchMonitorStatus,
   fetchRulesConfig,
@@ -617,6 +618,8 @@ export function RulesConfigPage() {
 /** D4.1.1 / D4.1.2 Evaluations */
 export function EvaluationsPage() {
   const [items, setItems] = useState<any[]>([]);
+  const [collectorHealth, setCollectorHealth] = useState<any | null>(null);
+  const [collectorHealthError, setCollectorHealthError] = useState<string | null>(null);
   const [seriesCatalog, setSeriesCatalog] = useState<SeriesItem[]>([]);
   const [nextCursor, setNextCursor] = useState<number | null>(null);
   const [seriesId, setSeriesId] = useState("");
@@ -627,6 +630,24 @@ export function EvaluationsPage() {
   const requestSequence = useRef(0);
   const manualPaging = useRef(false);
   const [browsingHistory, setBrowsingHistory] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    let inFlight = false;
+    const refreshCollectorHealth = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const payload = await fetchCollectorStatus();
+        if (!cancelled) { setCollectorHealth(payload); setCollectorHealthError(null); }
+      } catch (reason) {
+        if (!cancelled) setCollectorHealthError(errorMessage(reason));
+      } finally { inFlight = false; }
+    };
+    void refreshCollectorHealth();
+    const timer = window.setInterval(() => void refreshCollectorHealth(), 8000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -710,6 +731,40 @@ export function EvaluationsPage() {
     <Panel title="Evaluations">
       <Err error={error} />
       {browsingHistory && <p style={{ margin: "0 0 10px", fontSize: 10, color: "var(--muted)" }}>Browsing older pages · automatic latest-page refresh is paused. Select Refresh to return to live mode.</p>}
+      <section className="evaluation-health-panel" aria-label="Live collector source health">
+        <div className="evaluation-health-heading">
+          <div><strong>Live source health</strong><small>Collector freshness warnings and errors · auto-refresh every 8 seconds</small></div>
+          <span className="evaluation-health-counts">
+            <b className="evaluation-health-error">{(collectorHealth?.series || []).filter((row: any) => row.enabled && row.status === "error").length} errors</b>
+            <b className="evaluation-health-warning">{(collectorHealth?.series || []).filter((row: any) => row.enabled && row.status === "delayed").length} warnings</b>
+          </span>
+        </div>
+        {collectorHealthError && <p role="alert" className="evaluation-health-load-error">Collector health unavailable: {collectorHealthError}</p>}
+        {(() => {
+          const issues = (collectorHealth?.series || []).filter((row: any) =>
+            row.enabled && ["error", "delayed", "future", "never_seen", "unknown"].includes(String(row.status || "").toLowerCase()),
+          );
+          return issues.length ? (
+            <div className="evaluation-health-table-wrap">
+              <table className="evaluation-health-table">
+                <thead><tr><th>Series</th><th>State</th><th>Source age</th><th>Warning at</th><th>Error at</th><th>Last sample (Iran)</th><th>Details</th></tr></thead>
+                <tbody>{issues.map((row: any) => {
+                  const isError = ["error", "future", "unknown"].includes(String(row.status));
+                  return <tr key={row.series_id}>
+                    <td><strong>{row.series_id}</strong></td>
+                    <td><span className={isError ? "evaluation-health-pill is-error" : "evaluation-health-pill is-warning"}>{isError ? "ERROR" : "WARNING"} · {row.status}</span></td>
+                    <td>{row.age_seconds == null ? "—" : Number(row.age_seconds).toLocaleString("en-GB", { maximumFractionDigits: 1 }) + " s"}</td>
+                    <td>{row.warn_age_seconds == null ? "—" : row.warn_age_seconds + " s"}</td>
+                    <td>{row.error_age_seconds == null ? "—" : row.error_age_seconds + " s"}</td>
+                    <td>{row.last_point_iran || "No sample recorded"}</td>
+                    <td>{row.error || (row.status === "error" ? "Source age exceeded the configured error threshold." : row.status === "delayed" ? "Source age exceeded the warning threshold." : row.status === "never_seen" ? "No source sample has ever been stored." : row.status === "future" ? "Source timestamp is ahead of the local clock." : "Collector could not determine source health.")}</td>
+                  </tr>;
+                })}</tbody>
+              </table>
+            </div>
+          ) : <p className="evaluation-health-empty">No active source freshness warnings or errors.</p>;
+        })()}
+      </section>
       <div style={{ display: "flex", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
         <input placeholder="Series ID or exact registered series name" aria-label="Filter evaluations by Series ID or exact series name" value={seriesId} onChange={(event) => setSeriesId(event.target.value)} />
         <select value={result} onChange={(event) => setResult(event.target.value)}>
