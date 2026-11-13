@@ -455,7 +455,7 @@ def _json_body(handler) -> dict[str, Any]:
     return payload
 
 
-def _start_collection(days: Any) -> dict[str, Any]:
+def _start_collection(days: Any, series_ids: Any = None) -> dict[str, Any]:
     global _ACTIVE_JOB
     if isinstance(days, bool):
         raise HistoryApiError("days must be an integer between 1 and 3650.")
@@ -467,6 +467,59 @@ def _start_collection(days: Any) -> dict[str, Any]:
         raise HistoryApiError("days must be a whole number between 1 and 3650.")
 
     config, output_root, timezone_name, panel_count = _load_history_settings()
+    selected_series_ids: list[str] = []
+    selected_query_files: list[str] = []
+    if series_ids is not None:
+        if not isinstance(series_ids, list) or not series_ids:
+            raise HistoryApiError("series_ids must be a non-empty array when supplied.")
+        normalized_ids: list[str] = []
+        for value in series_ids:
+            if not isinstance(value, str) or not value.strip():
+                raise HistoryApiError("Each selected Series ID must be a non-empty string.")
+            sid = value.strip()
+            if sid in normalized_ids:
+                raise HistoryApiError(f"Duplicate Series ID selected: {sid}")
+            normalized_ids.append(sid)
+        registry_path = PROJECT_ROOT / "config" / "collector.json"
+        try:
+            registry = json.loads(registry_path.read_text(encoding="utf-8-sig"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise HistoryApiError(f"Cannot read Collector Registry: {exc}") from exc
+        available = {
+            str(row.get("series_id") or "").strip(): str(row.get("query_file") or "").replace(chr(92), "/").rsplit("/", 1)[-1]
+            for row in (registry.get("series") or [])
+            if isinstance(row, dict) and row.get("enabled") is True
+        }
+        unknown = [sid for sid in normalized_ids if sid not in available or not available[sid]]
+        if unknown:
+            raise HistoryApiError("Selected Series ID(s) are disabled or missing a query file: " + ", ".join(unknown[:20]))
+        query_dir = Path(str((config.get("source") or {}).get("queries_dir") or "config/queries"))
+        if not query_dir.is_absolute():
+            query_dir = (PROJECT_ROOT / query_dir).resolve()
+        for sid in normalized_ids:
+            query_file = available[sid]
+            if not (query_dir / query_file).is_file():
+                raise HistoryApiError(f"Query file for {sid} was not found: {query_file}")
+            selected_query_files.append(query_file)
+        selected_series_ids = normalized_ids
+        panel_count = len(selected_query_files)
+    else:
+        registry_path = PROJECT_ROOT / "config" / "collector.json"
+        try:
+            registry = json.loads(registry_path.read_text(encoding="utf-8-sig"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise HistoryApiError(f"Cannot read Collector Registry: {exc}") from exc
+        configured_names = {
+            Path(str(value)).name.casefold()
+            for value in ((config.get("source") or {}).get("panel_files") or [])
+            if isinstance(value, str) and value.strip() and value != "*"
+        }
+        selected_series_ids = [
+            str(row.get("series_id") or "").strip()
+            for row in (registry.get("series") or [])
+            if isinstance(row, dict) and row.get("enabled") is True and row.get("query_file")
+            and (not configured_names or Path(str(row.get("query_file"))).name.casefold() in configured_names)
+        ]
     try:
         from history_collector.config import resolve_timezone
         local_tz = resolve_timezone(timezone_name)
@@ -502,8 +555,13 @@ def _start_collection(days: Any) -> dict[str, Any]:
             "requested_range": {
                 "duration_days": duration,
                 "timezone": timezone_name,
+                "series_ids": selected_series_ids,
             },
-            "source": {"configured_panel_count": panel_count},
+            "source": {
+                "configured_panel_count": panel_count,
+                "selected_series_ids": selected_series_ids,
+                "selected_query_files": selected_query_files or None,
+            },
             "storage": {
                 "daily_folder": date_token,
                 "run_folder": run_id,
@@ -543,6 +601,8 @@ def _start_collection(days: Any) -> dict[str, Any]:
             "--progress-file", str(progress_path),
             "--stop-file", str(stop_path),
         ]
+        for query_file in selected_query_files:
+            command.extend(["--panel", query_file])
         environment = os.environ.copy()
         environment["PYTHONUNBUFFERED"] = "1"
         creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
@@ -659,6 +719,7 @@ def handle_history_get(handler, path: str, parsed, services: dict | None = None)
                 "timezone": timezone_name,
                 "configured_panels": panel_count,
                 "output_root": str(output_root),
+                "selection_mode": "per-series",
                 "max_duration_days": MAX_DURATION_DAYS,
             })
         except HistoryApiError as exc:
@@ -715,7 +776,7 @@ def handle_history_post(handler, path: str, parsed, services: dict | None = None
     if path == "/api/history/start":
         try:
             payload = _json_body(handler)
-            result = _start_collection(payload.get("days"))
+            result = _start_collection(payload.get("days"), payload.get("series_ids"))
             handler.send_json(202, result)
         except HistoryApiError as exc:
             status = 409 if "already running" in str(exc).casefold() else 400
