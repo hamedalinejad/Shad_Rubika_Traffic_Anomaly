@@ -31,6 +31,17 @@ def _find_project_root() -> Path:
             (resolved / "config" / "collector.json").is_file()
             and (resolved / "config" / "core.json").is_file()
             and (resolved / "Other-Data").is_dir()
+            and (resolved / "web-dashboard").is_dir()
+        ):
+            return resolved
+    # If an asset directory is absent, still resolve the project root from its
+    # canonical config + web-dashboard layout so diagnostics report the right path.
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        if (
+            (resolved / "config" / "collector.json").is_file()
+            and (resolved / "config" / "core.json").is_file()
+            and (resolved / "web-dashboard").is_dir()
         ):
             return resolved
     return Path(__file__).resolve().parents[2]
