@@ -509,16 +509,20 @@ def _start_collection(days: Any, series_ids: Any = None) -> dict[str, Any]:
             registry = json.loads(registry_path.read_text(encoding="utf-8-sig"))
         except (OSError, json.JSONDecodeError) as exc:
             raise HistoryApiError(f"Cannot read Collector Registry: {exc}") from exc
-        configured_names = {
-            Path(str(value)).name.casefold()
-            for value in ((config.get("source") or {}).get("panel_files") or [])
-            if isinstance(value, str) and value.strip() and value != "*"
-        }
+        configured_names: set[str] = set()
+        for value in ((config.get("source") or {}).get("panel_files") or []):
+            if isinstance(value, str) and value.strip() and value != "*":
+                configured_names.add(Path(value).name.casefold())
+                configured_names.add(Path(value).stem.casefold())
         selected_series_ids = [
             str(row.get("series_id") or "").strip()
             for row in (registry.get("series") or [])
             if isinstance(row, dict) and row.get("enabled") is True and row.get("query_file")
-            and (not configured_names or Path(str(row.get("query_file"))).name.casefold() in configured_names)
+            and (
+                not configured_names
+                or Path(str(row.get("query_file"))).name.casefold() in configured_names
+                or Path(str(row.get("query_file"))).stem.casefold() in configured_names
+            )
         ]
     try:
         from history_collector.config import resolve_timezone
