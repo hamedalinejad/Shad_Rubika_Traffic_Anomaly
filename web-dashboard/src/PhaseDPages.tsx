@@ -546,6 +546,9 @@ export function RulesConfigPage() {
                   {seriesOptions.map((item) => <option key={item.series_id} value={item.series_id}>{item.series_id} — {item.display_name || item.panel_title || item.series_id}{item.axis_name ? ` · ${item.axis_name}` : ""}</option>)}
                 </select>
               </div>}
+              {scope === "series" && <small className="rule-series-meta">
+                {filteredSeries.length} matching series · {series.filter((item) => item.enabled !== false).length} enabled · Series ID is the canonical key
+              </small>}
             </div>
 
             {scope === "series" && <div className="rule-override-banner">
