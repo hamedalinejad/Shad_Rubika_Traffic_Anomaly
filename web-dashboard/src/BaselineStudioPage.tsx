@@ -221,6 +221,11 @@ export function BaselineStudioPage() {
     );
   }, [folder, info]);
   const modeMeta = MODES.find((item) => item.id === mode) || MODES[0];
+  const manualSourceReady = mode !== "manual" || Boolean(
+    selectedPanel && (selectedHistorySource === "raw"
+      ? selectedRawHistoryRunId && selectedPanel.raw_history_runs?.some((run) => run.id === selectedRawHistoryRunId)
+      : selectedHistoryVersion && selectedPanel.history_versions?.some((version) => version.id === selectedHistoryVersion) || selectedPanel.historical_ready)
+  );
   const targetCount = mode === "automatic_new"
     ? (info?.counts.new_dcn_panels || 0)
     : mode === "automatic_all"
@@ -467,7 +472,7 @@ export function BaselineStudioPage() {
                   >
                     {(selectedPanel?.raw_history_runs || []).map((run) => (
                       <option key={run.id} value={run.id}>
-                        {run.date} / {run.run_id} · {run.rows ?? "—"} rows · {run.created_at_utc ? formatTime(run.created_at_utc) : "completed run"}
+                        {run.date} / {run.run_id} · {run.rows ?? "—"} rows · {run.start || "—"} → {run.end || "—"}
                       </option>
                     ))}
                   </select>
@@ -523,7 +528,7 @@ export function BaselineStudioPage() {
         </div>
 
         <div className="baseline-actions">
-          <button type="button" className="baseline-start" onClick={() => void startBuild()} disabled={active || busy || !info}>
+          <button type="button" className="baseline-start" onClick={() => void startBuild()} disabled={active || busy || !info || !manualSourceReady}>
             {busy ? "Please wait…" : "Start Baseline build"}
           </button>
           <button type="button" className="baseline-stop" onClick={() => void stopBuild()} disabled={!active || busy || Boolean(current?.stop_requested)}>
