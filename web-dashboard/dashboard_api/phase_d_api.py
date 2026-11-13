@@ -1553,6 +1553,12 @@ def api_collector_config_get() -> dict[str, Any]:
     for row in cfg.get("series") or []:
         if not isinstance(row, dict) or not str(row.get("series_id") or "").strip():
             continue
+        schedule = row.get("schedule") if isinstance(row.get("schedule"), dict) else {}
+        global_schedule = cfg.get("schedule") if isinstance(cfg.get("schedule"), dict) else {}
+        expected_lag = int(schedule.get("expected_lag_seconds", row.get("expected_lag_seconds", global_schedule.get("expected_lag_seconds", 300))) or 0)
+        warn_seconds = int(schedule.get("warn_after_seconds", expected_lag + int(schedule.get("stale_slack_seconds", row.get("stale_slack_seconds", global_schedule.get("stale_slack_seconds", 120))))) or 0)
+        error_seconds = int(schedule.get("error_after_seconds", expected_lag + int(schedule.get("stale_error_slack_seconds", row.get("stale_error_slack_seconds", global_schedule.get("stale_error_slack_seconds", 300))))) or 0)
+        interval = int(schedule.get("source_interval_seconds", row.get("source_interval_seconds", cfg.get("poll", {}).get("interval_seconds", 120))) or 120)
         items.append({
             "series_id": str(row["series_id"]),
             "display_name": str(row.get("display_name") or row.get("panel_title") or row["series_id"]),
@@ -1562,6 +1568,12 @@ def api_collector_config_get() -> dict[str, Any]:
             "endpoint": str(row.get("endpoint") or ""),
             "enabled": row.get("enabled", True) is True,
             "bus_table": str(row.get("bus_table") or row.get("table") or ""),
+            "expected_lag_seconds": expected_lag,
+            "source_interval_seconds": interval,
+            "warn_after_seconds": warn_seconds,
+            "warn_after_cycles": int(schedule.get("warn_after_cycles", max(1, (warn_seconds + interval - 1) // interval))),
+            "error_after_seconds": error_seconds,
+            "error_after_cycles": int(schedule.get("error_after_cycles", max(1, (error_seconds + interval - 1) // interval))),
         })
     items.sort(key=lambda row: (row["dashboard_source"], row["panel_title"].casefold(), row["series_id"]))
     return {
@@ -1604,12 +1616,49 @@ def api_collector_config_post(payload: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(change, dict):
             return {"ok": False, "error": "each_change_must_be_an_object", "status": 400}
         sid = str(change.get("series_id") or "").strip()
-        enabled = change.get("enabled")
-        if not sid or sid in seen or sid not in by_id or not isinstance(enabled, bool):
+        if not sid or sid in seen or sid not in by_id:
             return {"ok": False, "error": f"invalid_series_change:{sid or 'missing_id'}", "status": 400}
+        allowed = {"series_id", "enabled", "warn_after_seconds", "warn_after_cycles", "error_after_seconds", "error_after_cycles"}
+        if set(change) - allowed or not any(key in change for key in allowed - {"series_id"}):
+            return {"ok": False, "error": f"invalid_series_change_fields:{sid}", "status": 400}
+        if "enabled" in change and not isinstance(change["enabled"], bool):
+            return {"ok": False, "error": f"invalid_enabled_value:{sid}", "status": 400}
         seen.add(sid)
     for change in changes:
-        by_id[str(change["series_id"]).strip()]["enabled"] = change["enabled"]
+        row = by_id[str(change["series_id"]).strip()]
+        if "enabled" in change:
+            row["enabled"] = change["enabled"]
+        threshold_keys = {"warn_after_seconds", "warn_after_cycles", "error_after_seconds", "error_after_cycles"}
+        if threshold_keys.intersection(change):
+            schedule = row.get("schedule") if isinstance(row.get("schedule"), dict) else {}
+            schedule = dict(schedule)
+            global_schedule = cfg.get("schedule") if isinstance(cfg.get("schedule"), dict) else {}
+            expected_lag = int(schedule.get("expected_lag_seconds", row.get("expected_lag_seconds", global_schedule.get("expected_lag_seconds", 300))) or 0)
+            interval = int(schedule.get("source_interval_seconds", row.get("source_interval_seconds", cfg.get("poll", {}).get("interval_seconds", 120))) or 120)
+            current_warn = int(schedule.get("warn_after_seconds", expected_lag + int(schedule.get("stale_slack_seconds", global_schedule.get("stale_slack_seconds", 120)))))
+            current_error = int(schedule.get("error_after_seconds", expected_lag + int(schedule.get("stale_error_slack_seconds", global_schedule.get("stale_error_slack_seconds", 300)))))
+            current_warn_cycles = int(schedule.get("warn_after_cycles", max(1, (current_warn + interval - 1) // interval)))
+            current_error_cycles = int(schedule.get("error_after_cycles", max(1, (current_error + interval - 1) // interval)))
+            values = {
+                "warn_after_seconds": change.get("warn_after_seconds", current_warn),
+                "warn_after_cycles": change.get("warn_after_cycles", current_warn_cycles),
+                "error_after_seconds": change.get("error_after_seconds", current_error),
+                "error_after_cycles": change.get("error_after_cycles", current_error_cycles),
+            }
+            try:
+                values = {key: int(value) for key, value in values.items()}
+            except (TypeError, ValueError, OverflowError):
+                return {"ok": False, "error": f"freshness_thresholds_must_be_integers:{row['series_id']}", "status": 400}
+            if any(value < 1 or value > 100000 for value in values.values()):
+                return {"ok": False, "error": f"freshness_thresholds_out_of_range:{row['series_id']}", "status": 400}
+            warn_effective = max(values["warn_after_seconds"], values["warn_after_cycles"] * interval)
+            error_effective = max(values["error_after_seconds"], values["error_after_cycles"] * interval)
+            if warn_effective < expected_lag or error_effective <= warn_effective:
+                return {"ok": False, "error": f"error_threshold_must_exceed_warning_and_expected_lag:{row['series_id']}", "status": 400}
+            schedule.update(values)
+            schedule["stale_slack_seconds"] = warn_effective - expected_lag
+            schedule["stale_error_slack_seconds"] = error_effective - expected_lag
+            row["schedule"] = schedule
     try:
         from collector.config_loader import validate_collector_registry
         validate_collector_registry(cfg, path_hint=str(path))
