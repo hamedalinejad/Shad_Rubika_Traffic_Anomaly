@@ -18,6 +18,10 @@ type SeriesItem = {
   axis_name?: string;
   enabled?: boolean;
   status?: string;
+  source_axis_alias?: string;
+  itemid?: string;
+  panel_id?: number;
+  dashboard_source?: string;
 };
 
 const iranDateTimeFormatter = new Intl.DateTimeFormat("en-GB", {
@@ -293,10 +297,10 @@ function cloneRuleList(value: any): any[] {
   })) : [];
 }
 
-function numberValue(value: unknown, fallback: number): number | "" {
-  if (value === "") return "";
+function numberValue(value: unknown, _fallback: number): number | "" {
+  if (value === "" || value === null || value === undefined) return "";
   const parsed = Number(value);
-  return value === null || value === undefined || !Number.isFinite(parsed) ? fallback : parsed;
+  return Number.isFinite(parsed) ? parsed : "";
 }
 
 export function RulesConfigPage() {
@@ -375,11 +379,12 @@ export function RulesConfigPage() {
   const filteredSeries = series.filter((item) => {
     if (item.enabled === false) return false;
     const q = seriesSearch.trim().toLocaleLowerCase();
-    return !q || (String(item.display_name || "") + " " + item.series_id + " " + String(item.panel_title || "") + " " + String(item.axis_name || "")).toLocaleLowerCase().includes(q);
+    return !q || [
+      item.series_id, item.display_name, item.panel_title, item.axis_name,
+      item.source_axis_alias, item.itemid, item.dashboard_source,
+    ].some((value) => String(value || "").toLocaleLowerCase().includes(q));
   });
-  const seriesOptions = selectedSeriesId && selectedSeries && !filteredSeries.some((item) => item.series_id === selectedSeriesId)
-    ? [selectedSeries, ...filteredSeries]
-    : filteredSeries;
+  const visibleSeriesOptions = filteredSeries.slice(0, 8);
   const overrideExists = Boolean(selectedSeriesId && Object.prototype.hasOwnProperty.call(paramsRoot.by_series || {}, selectedSeriesId));
 
   function markDirty(nextRules: any[]) {
@@ -485,7 +490,7 @@ export function RulesConfigPage() {
   if (loading && rules.length === 0) return <Panel title="Rule Management Studio"><div className="rule-loading">Loading rules and series…</div></Panel>;
 
   return (
-    <div className="rule-studio">
+    <div className="rule-studio" dir="ltr">
       <header className="rule-studio-hero">
         <div className="rule-hero-copy">
           <div className="rule-eyebrow"><span className="rule-live-dot" /> DETECTION CONTROL CENTER</div>
