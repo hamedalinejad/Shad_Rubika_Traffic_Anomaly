@@ -281,7 +281,22 @@ def run_if_due(cfg: dict[str, Any], *, force: bool = False) -> dict[str, Any]:
     try:
         if not source_path.is_file():
             raise FileNotFoundError(f"Collector Bus database not found: {source_path}")
+        missing_tables: list[str] = []
         for table in tables:
+            # Bus tables are created lazily on first insert. A never-seen Series
+            # must not abort archival for all other Series.
+            with _managed(source_path) as source:
+                exists = source.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                    (table,),
+                ).fetchone() is not None
+            if not exists:
+                missing_tables.append(table)
+                logger.warning(
+                    "Raw archive skipped missing Bus table=%s; no source rows exist to archive",
+                    table,
+                )
+                continue
             copied, deleted = _archive_table(source_path, destination, table, cutoff)
             copied_total += copied
             deleted_total += deleted
@@ -299,13 +314,15 @@ def run_if_due(cfg: dict[str, Any], *, force: bool = False) -> dict[str, Any]:
             )
             _set_state(archive, "last_success_epoch", str(_utc_now().timestamp()), finished)
         logger.info(
-            "Raw archive completed run_id=%s tables=%d copied=%d deleted=%d cutoff=%s destination=%s",
-            run_id, processed_tables, copied_total, deleted_total, cutoff, destination,
+            "Raw archive completed run_id=%s tables=%d missing_tables=%d copied=%d deleted=%d cutoff=%s destination=%s",
+            run_id, processed_tables, len(missing_tables), copied_total, deleted_total, cutoff, destination,
         )
         return {
             "status": "success",
             "run_id": run_id,
             "tables_processed": processed_tables,
+            "tables_missing": len(missing_tables),
+            "missing_table_names": missing_tables,
             "rows_copied": copied_total,
             "rows_deleted": deleted_total,
             "cutoff_utc": cutoff,
