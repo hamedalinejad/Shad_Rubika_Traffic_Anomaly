@@ -21,7 +21,9 @@ Default command when none is given: status
 
 from __future__ import annotations
 
+import atexit
 import faulthandler
+import os
 import sys
 import traceback
 from datetime import datetime, timezone
@@ -31,6 +33,18 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+
+def _record_lifecycle(message: str) -> None:
+    """Persist Core process lifecycle markers under the unified log directory."""
+    try:
+        log_path = ROOT / "data" / "logs" / "core.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("a", encoding="utf-8") as handle:
+            timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+            handle.write(f"{timestamp} | INFO    | core.process | {message} pid={os.getpid()}\\n")
+            handle.flush()
+    except OSError:
+        pass
 
 HELP = """
 SHAD / RUBIKA TRAFFIC ANOMALY — Core
@@ -81,6 +95,8 @@ def _boot() -> int:
 
 
 if __name__ == "__main__":
+    _record_lifecycle("process_start")
+    atexit.register(_record_lifecycle, "process_exit")
     _fault_handle = None
     try:
         fault_path = ROOT / "data" / "logs" / "core-faulthandler.log"
