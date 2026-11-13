@@ -53,8 +53,8 @@ ROOT = _find_project_root()
 def _source_dashboard_path(filename: str) -> Path:
     """Resolve source exports from the repository or the packaged dashboard build."""
     candidates = (
-        ROOT / "Other-Data" / filename,
         ROOT / "web-dashboard" / "dist" / "_server-assets" / "source-dashboards" / filename,
+        ROOT / "Other-Data" / filename,
         ROOT / "web-dashboard" / "dist" / "Other-Data" / filename,
         Path(__file__).resolve().parents[1] / "source-dashboards" / filename,
     )
@@ -1352,7 +1352,8 @@ def api_source_dashboard(source: str, limit: int = 180) -> dict[str, Any]:
     filename, fallback_title = definitions[source]
     dashboard_path = _source_dashboard_path(filename)
     if not dashboard_path.is_file():
-        return {"status": "unavailable", "error": f"source dashboard file is missing: {dashboard_path}", "panels": []}
+        searched = [str(path) for path in (ROOT / "web-dashboard" / "dist" / "_server-assets" / "source-dashboards" / filename, ROOT / "Other-Data" / filename, Path(__file__).resolve().parents[1] / "source-dashboards" / filename)]
+        return {"status": "unavailable", "error": f"Source Grafana dashboard asset is missing: {filename}. Rebuild web-dashboard so copy-server.cjs packages it. Searched: " + " | ".join(searched), "panels": []}
     dashboard = _load_json(dashboard_path)
     registry = _load_json(ROOT / "config" / "collector.json")
     registry_source = "rubika" if source in {"shad-rubika", "shad", "rubika"} else source
