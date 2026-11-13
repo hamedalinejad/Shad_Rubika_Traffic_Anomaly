@@ -496,6 +496,8 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
     history_version_id = str(payload.get("history_version_id") or "").strip()
     raw_history_date = str(payload.get("raw_history_date") or "").strip()
     raw_history_run_id = str(payload.get("raw_history_run_id") or "").strip()
+    if mode != "manual" and (history_version_id or raw_history_date or raw_history_run_id):
+        raise BaselineStudioError("History source selection is only supported by Manual Baseline mode.")
     selected_count = len(panels)
     selected_folders: list[str] | None = None
     if mode in {"manual", "automatic_selected"}:
