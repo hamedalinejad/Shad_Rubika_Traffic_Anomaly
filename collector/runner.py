@@ -1483,7 +1483,6 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                     first_pass.get(job["series_id"], {}).get("retry_candidate")
                     or first_pass.get(job["series_id"], {}).get("retry_exhausted")
                 )
-                and not first_pass.get(job["series_id"], {}).get("cycle_had_new_point")
                 and time.monotonic() < cycle_deadline - 1.0
             ]
             if retry_jobs:
@@ -1507,10 +1506,20 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                         # accepted by the Bus or downgrade a duplicate to "no result".
                         if not retried.get("last_result") and previous.get("last_result"):
                             retried["last_result"] = previous["last_result"]
-                            retried["cycle_had_new_point"] = previous.get("cycle_had_new_point", False)
-                            if retried.get("final_state") in {"FAILED", "BUDGET SKIP", "QUEUE TIMEOUT"}:
-                                retried["final_state"] = previous.get("final_state", retried["final_state"])
-                                retried["status"] = previous.get("status", retried["status"])
+                        retried["cycle_had_new_point"] = bool(
+                            retried.get("cycle_had_new_point") or previous.get("cycle_had_new_point")
+                        )
+                        if not retried.get("new_point_result") and previous.get("new_point_result"):
+                            retried["new_point_result"] = previous["new_point_result"]
+                        if retried.get("cycle_had_new_point") and retried.get("new_point_result"):
+                            stored = retried["new_point_result"]
+                            retried["final_state"] = (
+                                "NEW OFF-GRID" if stored.get("grid_status") == "off_grid" else "NEW"
+                            )
+                            retried["status"] = "collected"
+                        elif retried.get("final_state") in {"FAILED", "BUDGET SKIP", "QUEUE TIMEOUT"} and previous.get("last_result"):
+                            retried["final_state"] = previous.get("final_state", retried["final_state"])
+                            retried["status"] = previous.get("status", retried["status"])
                         retried["attempts"] = int(previous.get("attempts") or 0) + int(retried.get("attempts") or 0)
                         retried["duration_seconds"] = round(
                             float(previous.get("duration_seconds") or 0.0)
