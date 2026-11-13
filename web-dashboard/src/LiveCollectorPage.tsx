@@ -14,10 +14,11 @@ type StatusPayload = {
 };
 
 function tone(status: unknown): string {
-  const value = String(status || "").toLowerCase();
+  const value = String(status || "").toLowerCase().trim();
+  const tokens = value.split(/[\\s:_-]+/).filter(Boolean);
   if (["active", "running", "fresh", "success"].includes(value)) return "#07875f";
-  if (["delayed", "starting", "degraded"].includes(value)) return "#b7791f";
-  if (["stale", "stale error", "stale_error", "error", "critical", "unavailable", "stopped", "failed", "future", "unknown"].includes(value)) return "#c03d4e";
+  if (["delayed", "starting", "degraded", "warning", "warn"].includes(value) || tokens.some((token) => ["delayed", "warning", "warn", "degraded"].includes(token))) return "#b45309";
+  if (["stale", "stale error", "stale_error", "error", "critical", "unavailable", "stopped", "failed", "future", "unknown"].includes(value) || tokens.some((token) => ["stale", "error", "critical", "unavailable", "stopped", "failed", "future", "unknown"].includes(token))) return "#dc2626";
   return "#6b8298";
 }
 
