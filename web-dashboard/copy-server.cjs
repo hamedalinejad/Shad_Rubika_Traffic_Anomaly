@@ -9,7 +9,7 @@ const sourceDashboardFiles = [
   'grafana-rubika.json',
   'grafana-keyhan-users.json',
 ];
-const sourceDashboardDir = 'dist/source-dashboards';
+const sourceDashboardDir = 'dist/_server-assets/source-dashboards';
 fs.mkdirSync(sourceDashboardDir, { recursive: true });
 for (const name of sourceDashboardFiles) {
   const source = `../Other-Data/${name}`;
