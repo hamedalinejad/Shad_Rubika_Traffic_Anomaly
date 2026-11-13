@@ -252,7 +252,14 @@ export async function fetchCollectorConfig(): Promise<any> {
   return fetchJson("/api/collector/config");
 }
 
-export async function postCollectorConfig(expectedRevision: string, changes: Array<{ series_id: string; enabled: boolean }>): Promise<any> {
+export async function postCollectorConfig(expectedRevision: string, changes: Array<{
+  series_id: string;
+  enabled?: boolean;
+  warn_after_seconds?: number;
+  warn_after_cycles?: number;
+  error_after_seconds?: number;
+  error_after_cycles?: number;
+}>): Promise<any> {
   return postJson("/api/collector/config", { expected_revision: expectedRevision, changes });
 }
 
