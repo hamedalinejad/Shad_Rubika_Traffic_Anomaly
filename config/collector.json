@@ -1,6 +1,6 @@
 {
   "version": "4.3",
-  "description": "Collector Registry with complete four-dashboard source identity metadata and explicit 200-way endpoint concurrency.",
+  "description": "Collector Registry with bounded endpoint concurrency and complete dashboard source identity metadata.",
   "poll": {
     "interval_seconds": 120,
     "retry_count": 2,
@@ -41,8 +41,8 @@
       "auth_mode": "basic",
       "timeout_seconds": 45,
       "verify_tls": false,
-      "note": "Primary Grafana (MCI / NOC)",
-      "max_concurrent_requests": 200
+      "note": "Primary Grafana (MCI / NOC); at most five simultaneous HTTP requests.",
+      "max_concurrent_requests": 5
     }
   },
   "series": [
@@ -7305,12 +7305,12 @@
     "note": "Iran wall-clock contract: samples are labelled on odd minutes (:01,:03,:05...). Poll at even-minute boundary +25s. Expected source lag is ~300s; retry tolerance is 90s. Stale warning/error thresholds remain separate."
   },
   "parallel": {
-    "max_workers": 256,
-    "max_per_endpoint": 200,
+    "max_workers": 20,
+    "max_per_endpoint": 5,
     "queue_timeout_seconds": 50,
     "retry_backoff_max_seconds": 30,
     "retry_jitter_seconds": 1,
-    "note": "Global worker pool allows up to 256 concurrent jobs; each endpoint is independently capped at 200 requests. The 120-second collection grid and cycle deadline remain authoritative."
+    "note": "Bounded process worker pool (20 threads maximum) and at most five simultaneous requests per endpoint. The 120-second collection grid and cycle deadline remain authoritative."
   },
   "resilience": {
     "failure_threshold": 3,
