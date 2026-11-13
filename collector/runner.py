@@ -1380,17 +1380,11 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                 final_detail = "Request produced neither a result nor a classified exception"
                 break
 
-            stale_status = None
-            if last_result is None:
-                stale_status = _record_bus_staleness(cfg, job["series"], base_bus, events)
-            else:
-                stale_lag = float(last_result.get("lag_seconds") or 0.0)
-                stale_warn, stale_error = _stale_thresholds(cfg, job["series"])
-                stale_status = {
-                    "level": "error" if stale_lag >= stale_error else "warn" if stale_lag >= stale_warn else "healthy",
-                    "lag_seconds": stale_lag,
-                    "timestamp_ms": last_result.get("timestamp_ms"),
-                }
+            # The persisted Bus is the single source of truth for freshness. Always
+            # inspect it after the query/retry sequence, even when Grafana returned
+            # a usable-but-old duplicate sample; response-local lag can otherwise
+            # hide an older persisted last-seen state.
+            stale_status = _record_bus_staleness(cfg, job["series"], base_bus, events)
             if stale_status and stale_status.get("level") == "error":
                 final_state = "STALE ERROR"
                 final_detail = (
