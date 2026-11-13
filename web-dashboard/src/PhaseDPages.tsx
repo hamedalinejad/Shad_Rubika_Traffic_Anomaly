@@ -617,6 +617,7 @@ export function RulesConfigPage() {
 /** D4.1.1 / D4.1.2 Evaluations */
 export function EvaluationsPage() {
   const [items, setItems] = useState<any[]>([]);
+  const [seriesCatalog, setSeriesCatalog] = useState<SeriesItem[]>([]);
   const [nextCursor, setNextCursor] = useState<number | null>(null);
   const [seriesId, setSeriesId] = useState("");
   const [result, setResult] = useState("");
@@ -627,12 +628,33 @@ export function EvaluationsPage() {
   const manualPaging = useRef(false);
   const [browsingHistory, setBrowsingHistory] = useState(false);
 
+  useEffect(() => {
+    let cancelled = false;
+    void fetchSeriesList().then((data) => {
+      if (!cancelled) setSeriesCatalog(Array.isArray(data.items) ? data.items as SeriesItem[] : []);
+    }).catch(() => {
+      // Evaluation records remain usable by canonical Series ID if the registry lookup is unavailable.
+    });
+    return () => { cancelled = true; };
+  }, []);
+
+  const seriesById = useMemo(
+    () => new Map(seriesCatalog.map((item) => [item.series_id, item])),
+    [seriesCatalog],
+  );
+  const seriesQuery = seriesId.trim().toLocaleLowerCase();
+  const exactSeriesMatches = seriesQuery ? seriesCatalog.filter((item) =>
+    [item.series_id, item.display_name, item.panel_title, item.axis_name, item.source_axis_alias, item.itemid]
+      .some((value) => String(value || "").toLocaleLowerCase() === seriesQuery),
+  ) : [];
+  const resolvedSeriesId = exactSeriesMatches.length === 1 ? exactSeriesMatches[0].series_id : seriesId.trim();
+
   const load = useCallback(async (pageCursor?: number, append = false) => {
     const requestId = ++requestSequence.current;
     setLoading(true);
     try {
       const data = await fetchEvaluations({
-        series_id: seriesId || undefined,
+        series_id: resolvedSeriesId || undefined,
         result: result || undefined,
         cursor: pageCursor,
         limit: 40,
@@ -650,7 +672,7 @@ export function EvaluationsPage() {
     } finally {
       if (requestId === requestSequence.current) setLoading(false);
     }
-  }, [seriesId, result]);
+  }, [resolvedSeriesId, result]);
 
   useEffect(() => {
     setItems([]);
@@ -681,7 +703,7 @@ export function EvaluationsPage() {
       <Err error={error} />
       {browsingHistory && <p style={{ margin: "0 0 10px", fontSize: 10, color: "var(--muted)" }}>Browsing older pages · automatic latest-page refresh is paused. Select Refresh to return to live mode.</p>}
       <div style={{ display: "flex", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
-        <input placeholder="series_id" value={seriesId} onChange={(event) => setSeriesId(event.target.value)} />
+        <input placeholder="Series ID or exact registered series name" aria-label="Filter evaluations by Series ID or exact series name" value={seriesId} onChange={(event) => setSeriesId(event.target.value)} />
         <select value={result} onChange={(event) => setResult(event.target.value)}>
           <option value="">all results</option><option value="MATCH">MATCH</option>
           <option value="NO_MATCH">NO_MATCH</option><option value="SKIPPED">SKIPPED</option><option value="ERROR">ERROR</option>
@@ -710,7 +732,7 @@ export function EvaluationsPage() {
                   onKeyDown={(event) => {
                     if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelected(item); }
                   }}>
-                  <td>{item.evaluation_id}</td><td>{item.series_id}</td><td>{item.rule_id}</td><td>{item.result}</td>
+                  <td>{item.evaluation_id}</td><td><strong>{seriesById.get(item.series_id)?.display_name || item.series_id}</strong><br /><small>{item.series_id}</small></td><td>{item.rule_id}</td><td>{item.result}</td>
                   <td title={`epoch ms: ${String(item.source_timestamp_ms)}`}>{formatIranEpoch(item.source_timestamp_ms)}</td>
                 </tr>
               ))}
