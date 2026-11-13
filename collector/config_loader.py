@@ -396,6 +396,37 @@ def validate_collector_registry(cfg: dict, *, path_hint: str | Path | None = Non
                     f"{hint}: series[{index}] ({sid}).{key} must be non-negative"
                 )
 
+        freshness_values: dict[str, int] = {}
+        for freshness_key in ("warn_after_seconds", "warn_after_cycles", "error_after_seconds", "error_after_cycles"):
+            raw_freshness = schedule_override.get(freshness_key)
+            if raw_freshness is not None:
+                parsed_freshness = _as_strict_int(
+                    raw_freshness,
+                    path=f"{hint}: series[{index}] ({sid}).schedule.{freshness_key}",
+                )
+                if not 1 <= parsed_freshness <= 100000:
+                    raise RegistryError(
+                        f"{hint}: series[{index}] ({sid}).schedule.{freshness_key} must be between 1 and 100000"
+                    )
+                freshness_values[freshness_key] = parsed_freshness
+        if freshness_values:
+            effective_expected = _as_strict_int(
+                schedule_override.get("expected_lag_seconds", item.get("expected_lag_seconds", top_schedule.get("expected_lag_seconds", 300))),
+                path=f"{hint}: series[{index}] ({sid}).schedule.expected_lag_seconds",
+            )
+            effective_warn = max(
+                freshness_values.get("warn_after_seconds", effective_expected + _as_strict_int(schedule_override.get("stale_slack_seconds", top_schedule.get("stale_slack_seconds", 120)), path=f"{hint}: series[{index}] ({sid}).schedule.stale_slack_seconds")),
+                freshness_values.get("warn_after_cycles", 1) * 120,
+            )
+            effective_error = max(
+                freshness_values.get("error_after_seconds", effective_expected + _as_strict_int(schedule_override.get("stale_error_slack_seconds", top_schedule.get("stale_error_slack_seconds", 300)), path=f"{hint}: series[{index}] ({sid}).schedule.stale_error_slack_seconds")),
+                freshness_values.get("error_after_cycles", 1) * 120,
+            )
+            if effective_warn < effective_expected or effective_error <= effective_warn:
+                raise RegistryError(
+                    f"{hint}: series[{index}] ({sid}) freshness thresholds must satisfy expected lag <= warning < critical error"
+                )
+
         source_interval_raw = schedule_override.get("source_interval_seconds")
         if source_interval_raw is None:
             source_interval_raw = item.get("source_interval_seconds")
