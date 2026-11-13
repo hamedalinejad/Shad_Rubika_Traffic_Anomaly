@@ -99,8 +99,8 @@ export function LiveCollectorPage() {
         <LiveMetric label="ENABLED SERIES" value={summary.enabled_series ?? "—"} hint="Registry entries actively polled" icon={Activity} />
         <LiveMetric label="FRESH" value={summary.fresh_series ?? "—"} hint="Within expected source freshness" icon={CheckCircle2} />
         <LiveMetric label="DELAYED" value={summary.delayed_series ?? "—"} hint="Past the warning window" icon={Clock3} />
-        <LiveMetric label="STALE / FUTURE" value={Number(summary.stale_series || 0) + Number(summary.future_timestamp_series || 0)} hint="Old or future-dated samples" icon={AlertTriangle} />
-        <LiveMetric label="ERROR SERIES" value={summary.error_series ?? "—"} hint="Source age exceeded the error threshold" icon={AlertTriangle} />
+        <LiveMetric label="FUTURE TIMESTAMPS" value={summary.future_timestamp_series ?? "—"} hint="Samples dated ahead of collector time" icon={Clock3} />
+        <LiveMetric label="SOURCE ERRORS" value={summary.error_series ?? "—"} hint="Source age exceeded its configured error threshold" icon={AlertTriangle} />
         <LiveMetric label="ERRORS · 15 MIN" value={summary.events_errors_15m ?? "—"} hint="Persisted Collector error events" icon={AlertTriangle} />
         <LiveMetric label="NEVER SEEN" value={summary.never_seen_series ?? "—"} hint="Enabled series with no Bus samples yet" icon={Clock3} />
         <LiveMetric label="BUS PENDING" value={Number(summary.points_pending || 0).toLocaleString("en-GB")} hint="Awaiting Core acknowledgment" icon={Database} />
@@ -157,7 +157,7 @@ export function LiveCollectorPage() {
                   <td><strong>{item.series_id}</strong><br /><span style={{ color: "var(--muted)", fontSize: 9 }}>{item.endpoint}</span></td>
                   <td><strong style={{ color: tone(item.status) }}>{item.status}</strong>{item.error && <><br /><small style={{ color: "#b42335" }}>{item.error}</small></>}</td>
                   <td>{item.age_seconds != null ? Number(item.age_seconds).toFixed(1) + " s" : "—"}</td>
-                  <td>{item.expected_source_lag_seconds ?? item.expected_lag_seconds ?? "—"} s<br /><small style={{ color: "var(--muted)", fontSize: 9 }}>poll {item.poll_interval_seconds ?? "—"}s · source {item.source_interval_seconds ?? "—"}s</small><br /><small style={{ color: "var(--muted)", fontSize: 9 }}>fresh ≤ {item.fresh_age_seconds ?? "—"}s · warning &gt; {item.warn_age_seconds ?? "—"}s · error &gt; {item.error_age_seconds ?? item.stale_age_seconds ?? "—"}s</small></td>
+                  <td>{item.expected_source_lag_seconds ?? item.expected_lag_seconds ?? "—"} s<br /><small style={{ color: "var(--muted)", fontSize: 9 }}>poll {item.poll_interval_seconds ?? "—"}s · source {item.source_interval_seconds ?? "—"}s</small><br /><small style={{ color: "var(--muted)", fontSize: 9 }}>fresh &lt; {item.warn_age_seconds ?? "—"}s · delayed ≥ {item.warn_age_seconds ?? "—"}s · error ≥ {item.error_age_seconds ?? "—"}s</small></td>
                   <td>{Number(item.total || 0).toLocaleString("en-GB")}</td>
                   <td>{Number(item.pending || 0).toLocaleString("en-GB")}</td>
                   <td>{item.table}</td>
