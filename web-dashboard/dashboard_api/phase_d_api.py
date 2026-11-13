@@ -1355,10 +1355,11 @@ def api_source_dashboard(source: str, limit: int = 180) -> dict[str, Any]:
         return {"status": "unavailable", "error": f"source dashboard file is missing: {dashboard_path}", "panels": []}
     dashboard = _load_json(dashboard_path)
     registry = _load_json(ROOT / "config" / "collector.json")
+    registry_source = "rubika" if source in {"shad-rubika", "shad", "rubika"} else source
     registry_rows = [
         row for row in (registry.get("series") or [])
         if isinstance(row, dict)
-        and row.get("dashboard_source") == ("rubika" if source == "shad" else source)
+        and row.get("dashboard_source") == registry_source
     ]
     by_itemid: dict[str, dict[str, Any]] = {}
     for row in registry_rows:
