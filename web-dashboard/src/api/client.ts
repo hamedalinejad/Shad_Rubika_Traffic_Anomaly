@@ -241,6 +241,8 @@ export async function postBaselineBuilderStart(payload: {
   folder?: string;
   window_days: number;
   history_version_id?: string;
+  raw_history_date?: string;
+  raw_history_run_id?: string;
 }): Promise<any> {
   return postJson("/api/baselines/builder/start", payload);
 }
