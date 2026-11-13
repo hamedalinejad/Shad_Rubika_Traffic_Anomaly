@@ -293,9 +293,10 @@ function cloneRuleList(value: any): any[] {
   })) : [];
 }
 
-function numberValue(value: unknown, fallback: number): number {
+function numberValue(value: unknown, fallback: number): number | "" {
+  if (value === "") return "";
   const parsed = Number(value);
-  return value === "" || value === null || value === undefined || !Number.isFinite(parsed) ? fallback : parsed;
+  return value === null || value === undefined || !Number.isFinite(parsed) ? fallback : parsed;
 }
 
 export function RulesConfigPage() {
@@ -431,8 +432,36 @@ export function RulesConfigPage() {
     }));
   }
 
+  function incompleteNumericField(): string | null {
+    const numericKeys = new Set([
+      "high_pct", "low_pct", "max_comparison_gap_slots",
+      "zero_epsilon", "threshold", "low", "high",
+    ]);
+    for (const rule of rules) {
+      const buckets = [
+        { label: "default", values: rule.parameters?.default || {} },
+        ...Object.entries(rule.parameters?.by_series || {}).map(([seriesId, values]) => ({
+          label: String(seriesId), values: values as Record<string, unknown>,
+        })),
+      ];
+      for (const bucket of buckets) {
+        for (const key of numericKeys) {
+          if (Object.prototype.hasOwnProperty.call(bucket.values, key) && bucket.values[key] === "") {
+            return `${rule.rule_id} · ${bucket.label} · ${key}`;
+          }
+        }
+      }
+    }
+    return null;
+  }
+
   async function save() {
     if (saving || !dirtyRef.current) return;
+    const incomplete = incompleteNumericField();
+    if (incomplete) {
+      setError(`Complete the empty numeric field before saving: ${incomplete}`);
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
