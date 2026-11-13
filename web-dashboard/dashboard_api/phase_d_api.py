@@ -163,7 +163,7 @@ def api_dcn_dashboard(limit: int = 180) -> dict[str, Any]:
     """Render the original Grafana DCN panel topology from Collector Bus data."""
     dashboard_path = ROOT / "Other-Data" / "grafana-mci-dcn.json"
     if not dashboard_path.is_file():
-        return {"status": "unavailable", "error": "DCN source dashboard file is missing", "panels": []}
+        return {"status": "unavailable", "error": f"DCN source dashboard file is missing: {dashboard_path}", "panels": []}
 
     dashboard = _load_json(dashboard_path)
     registry = _load_json(ROOT / "config" / "collector.json")
@@ -359,7 +359,7 @@ def api_mci_wan_dashboard(limit: int = 180) -> dict[str, Any]:
     """Reconstruct all MCI-WAN Grafana panels using the source JSON and Collector Bus."""
     dashboard_path = ROOT / "Other-Data" / "grafana-mci-wan.json"
     if not dashboard_path.is_file():
-        return {"status": "unavailable", "error": "MCI-WAN source dashboard file is missing", "panels": []}
+        return {"status": "unavailable", "error": f"MCI-WAN source dashboard file is missing: {dashboard_path}", "panels": []}
     dashboard = _load_json(dashboard_path)
     registry = _load_json(ROOT / "config" / "collector.json")
     registry_rows = [
@@ -1283,7 +1283,7 @@ def api_source_dashboard(source: str, limit: int = 180) -> dict[str, Any]:
     filename, fallback_title = definitions[source]
     dashboard_path = ROOT / "Other-Data" / filename
     if not dashboard_path.is_file():
-        return {"status": "unavailable", "error": f"source dashboard file is missing: {filename}", "panels": []}
+        return {"status": "unavailable", "error": f"source dashboard file is missing: {dashboard_path}", "panels": []}
     dashboard = _load_json(dashboard_path)
     registry = _load_json(ROOT / "config" / "collector.json")
     registry_rows = [
