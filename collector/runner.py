@@ -1411,7 +1411,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                 )
             if last_error is not None and not isinstance(last_error, EmptyResultError) and not cycle_had_new_point and final_state != "CIRCUIT OPEN":
                 _safe_emit(events, "error", "collect_failed", str(last_error), series_id=sid, detail={"kind": getattr(last_error, "kind", type(last_error).__name__), "attempts": attempts_made, "endpoint": endpoint_name})
-            if cycle_had_new_point and last_error is not None:
+            if cycle_had_new_point and last_error is not None and final_state != "STALE ERROR":
                 final_state = "NEW OFF-GRID" if (new_point_result or {}).get("grid_status") == "off_grid" else "NEW"
                 final_detail += f" · point saved; later retry failed: {last_error}"
             elif last_error is not None and final_state == "FAILED":
