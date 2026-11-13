@@ -322,6 +322,7 @@ export function RulesConfigPage() {
   const [freshnessConfig, setFreshnessConfig] = useState<Record<string, any>>({});
   const [collectorRevision, setCollectorRevision] = useState("");
   const [freshnessDirty, setFreshnessDirty] = useState(false);
+  const [freshnessDirtySeriesIds, setFreshnessDirtySeriesIds] = useState<string[]>([]);
   const [freshnessSaving, setFreshnessSaving] = useState(false);
   const dirtyRef = useRef(false);
   const loadSequence = useRef(0);
@@ -347,6 +348,7 @@ export function RulesConfigPage() {
         source_interval_seconds: item.source_interval_seconds ?? 120,
       }])));
       setFreshnessDirty(false);
+      setFreshnessDirtySeriesIds([]);
       setSelectedSeriesId((current) => current && items.some((item) => item.series_id === current && item.enabled !== false)
         ? current : (items.find((item) => item.enabled !== false)?.series_id || ""));
       dirtyRef.current = aliases.length > 0;
@@ -418,38 +420,44 @@ export function RulesConfigPage() {
       [selectedSeriesId]: { ...selectedFreshness, [key]: parsed },
     }));
     setFreshnessDirty(true);
+    setFreshnessDirtySeriesIds((current) => current.includes(selectedSeriesId) ? current : [...current, selectedSeriesId]);
     setError(null);
     setInfo(null);
   }
 
   async function saveFreshness() {
-    if (!selectedSeriesId || freshnessSaving || !freshnessDirty) return;
-    const values = selectedFreshness;
-    const numbers = ["warn_after_seconds", "warn_after_cycles", "error_after_seconds", "error_after_cycles"].map((key) => Number(values[key]));
-    if (numbers.some((value) => !Number.isInteger(value) || value < 1 || value > 100000)) {
-      setError("Freshness thresholds must be whole numbers between 1 and 100000.");
-      return;
-    }
-    const warnEffective = Math.max(Number(values.warn_after_seconds), Number(values.warn_after_cycles) * Number(values.source_interval_seconds || 120));
-    const errorEffective = Math.max(Number(values.error_after_seconds), Number(values.error_after_cycles) * Number(values.source_interval_seconds || 120));
-    if (warnEffective < Number(values.expected_lag_seconds || 0) || errorEffective <= warnEffective) {
-      setError("Critical error threshold must be greater than the warning threshold, and warning cannot be earlier than expected source lag.");
-      return;
-    }
-    setFreshnessSaving(true);
-    try {
-      const result = await postCollectorConfig(collectorRevision, [{
-        series_id: selectedSeriesId,
+    if (!freshnessDirtySeriesIds.length || freshnessSaving) return;
+    const changes = freshnessDirtySeriesIds.map((seriesId) => {
+      const values = freshnessConfig[seriesId] || {};
+      const numbers = ["warn_after_seconds", "warn_after_cycles", "error_after_seconds", "error_after_cycles"].map((key) => Number(values[key]));
+      if (numbers.some((value) => !Number.isInteger(value) || value < 1 || value > 100000)) {
+        throw new Error("Invalid freshness threshold for " + seriesId + ". Use whole numbers between 1 and 100000.");
+      }
+      const interval = Number(values.source_interval_seconds || 120);
+      const warnEffective = Math.max(Number(values.warn_after_seconds), Number(values.warn_after_cycles) * interval);
+      const errorEffective = Math.max(Number(values.error_after_seconds), Number(values.error_after_cycles) * interval);
+      if (warnEffective < Number(values.expected_lag_seconds || 0) || errorEffective <= warnEffective) {
+        throw new Error("Critical error must exceed warning and warning cannot precede expected source lag for " + seriesId + ".");
+      }
+      return {
+        series_id: seriesId,
         warn_after_seconds: Number(values.warn_after_seconds),
         warn_after_cycles: Number(values.warn_after_cycles),
         error_after_seconds: Number(values.error_after_seconds),
         error_after_cycles: Number(values.error_after_cycles),
-      }]);
+      };
+    });
+    setFreshnessSaving(true);
+    try {
+      const result = await postCollectorConfig(collectorRevision, changes);
       setCollectorRevision(result.revision || collectorRevision);
       setFreshnessDirty(false);
-      setInfo("Source availability policy saved. Restart Live Collector and Core Engine to apply the new thresholds to running processes.");
+      setFreshnessDirtySeriesIds([]);
+      setInfo("Availability policies saved for " + changes.length + " Series. Restart Live Collector and Core Engine to apply the new thresholds to running processes.");
     } catch (reason: any) {
-      if (reason?.status === 409) {
+      if (reason instanceof Error && !("status" in reason)) {
+        setError(reason.message);
+      } else if (reason?.status === 409) {
         setError("Collector Registry changed elsewhere. Reload the latest configuration before saving again.");
         try {
           const latest = await fetchCollectorConfig();
@@ -463,6 +471,7 @@ export function RulesConfigPage() {
             source_interval_seconds: item.source_interval_seconds ?? 120,
           }])));
           setFreshnessDirty(false);
+          setFreshnessDirtySeriesIds([]);
         } catch { /* Preserve the revision conflict message. */ }
       } else setError(errorMessage(reason));
     } finally {
