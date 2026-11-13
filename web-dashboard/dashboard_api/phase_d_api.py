@@ -179,6 +179,10 @@ def _collector_series() -> list[dict[str, Any]]:
             "interval_seconds": source_interval,
             "source_interval_seconds": source_interval,
             "expected_lag_seconds": expected_lag,
+            "source_axis_alias": str(item.get("source_axis_alias") or ""),
+            "itemid": str(item.get("itemid") or ""),
+            "panel_id": item.get("panel_id"),
+            "dashboard_source": str(item.get("dashboard_source") or ""),
         })
     return out
 
@@ -218,7 +222,7 @@ def _resolve_bus_path() -> Path:
 
 def api_dcn_dashboard(limit: int = 180) -> dict[str, Any]:
     """Render the original Grafana DCN panel topology from Collector Bus data."""
-    dashboard_path = ROOT / "Other-Data" / "grafana-mci-dcn.json"
+    dashboard_path = _source_dashboard_path("grafana-mci-dcn.json")
     if not dashboard_path.is_file():
         return {"status": "unavailable", "error": f"DCN source dashboard file is missing: {dashboard_path}", "panels": []}
 
@@ -414,7 +418,7 @@ def api_dcn_dashboard(limit: int = 180) -> dict[str, Any]:
 
 def api_mci_wan_dashboard(limit: int = 180) -> dict[str, Any]:
     """Reconstruct all MCI-WAN Grafana panels using the source JSON and Collector Bus."""
-    dashboard_path = ROOT / "Other-Data" / "grafana-mci-wan.json"
+    dashboard_path = _source_dashboard_path("grafana-mci-wan.json")
     if not dashboard_path.is_file():
         return {"status": "unavailable", "error": f"MCI-WAN source dashboard file is missing: {dashboard_path}", "panels": []}
     dashboard = _load_json(dashboard_path)
@@ -1263,8 +1267,14 @@ def api_rule_config_get() -> dict[str, Any]:
     raw = path.read_bytes()
     cfg = json.loads(raw.decode("utf-8"))
     rules = cfg.get("rules")
+    registry = _load_json(ROOT / "config" / "collector.json")
+    active = {
+        str(item.get("series_id")) for item in (registry.get("series") or [])
+        if isinstance(item, dict) and item.get("series_id") and item.get("enabled") is True
+    }
+    rules, aliases = _canonicalize_rule_series_ids(rules, active)
     revision = hashlib.sha256(raw).hexdigest()
-    return {"rules": rules, "revision": revision, "path": str(path.relative_to(ROOT))}
+    return {"rules": rules, "revision": revision, "path": str(path.relative_to(ROOT)), "series_id_aliases": aliases}
 
 
 @_serialize_config_write
@@ -1303,6 +1313,7 @@ def api_rule_config_post(payload: dict[str, Any]) -> dict[str, Any]:
         }
         if not active:
             raise ValueError("Collector Registry has no enabled series; Rule configuration cannot be validated.")
+        new_rules, _ = _canonicalize_rule_series_ids(new_rules, active)
         normalized = validate_rules_section(new_rules, active_series_ids=active)
     except Exception as exc:
         return {"ok": False, "error": f"validation_failed: {exc}", "status": 400}
@@ -1332,13 +1343,14 @@ def api_source_dashboard(source: str, limit: int = 180) -> dict[str, Any]:
     """Reconstruct Keyhan, Shad, and Rubika source dashboards from Grafana JSON + Bus."""
     definitions = {
         "keyhan-users": ("grafana-keyhan-users.json", "Keyhan Users"),
-        "rubika": ("grafana-rubika.json", "Shad + Rubika"),
-        "shad": ("grafana-rubika.json", "Shad + Rubika"),
+        "shad-rubika": ("grafana-rubika.json", "Shad / Rubika"),
+        "rubika": ("grafana-rubika.json", "Shad / Rubika"),
+        "shad": ("grafana-rubika.json", "Shad / Rubika"),
     }
     if source not in definitions:
         return {"status": "unavailable", "error": "unknown_dashboard_source", "panels": []}
     filename, fallback_title = definitions[source]
-    dashboard_path = ROOT / "Other-Data" / filename
+    dashboard_path = _source_dashboard_path(filename)
     if not dashboard_path.is_file():
         return {"status": "unavailable", "error": f"source dashboard file is missing: {dashboard_path}", "panels": []}
     dashboard = _load_json(dashboard_path)
@@ -1496,15 +1508,7 @@ def api_source_dashboard(source: str, limit: int = 180) -> dict[str, Any]:
                 alias = alias_match.group(1).strip() if alias_match else (
                     str(row.get("axis_name") or panel_spec.get("title") or itemid) if row else str(panel_spec.get("title") or itemid)
                 )
-                # The Grafana v13 export contains both Rubika regional panels and
-                # Shad traffic/session panels. Several Shad queries reuse the same
-                # Zabbix itemids as the regional Registry entries; filter by the
-                # query's actual Shad label, not by the Registry series_id alone.
-                is_shad_query = "shad" in alias.casefold() or "shad" in str(panel_spec.get("title") or "").casefold()
-                if source == "shad" and not is_shad_query:
-                    continue
-                if source == "rubika" and is_shad_query:
-                    continue
+                # Shad and Rubika are one service and are intentionally shown together.
                 if row is None:
                     continue
                 raw_query_count += 1
@@ -1526,7 +1530,7 @@ def api_source_dashboard(source: str, limit: int = 180) -> dict[str, Any]:
         panels.sort(key=lambda item: item["panel_id"])
         return {
             "status": "ok",
-            "dashboard_title": fallback_title if source in {"shad", "rubika"} else str((dashboard.get("spec") or {}).get("title") or fallback_title),
+            "dashboard_title": fallback_title if source in {"shad-rubika", "shad", "rubika"} else str((dashboard.get("spec") or {}).get("title") or fallback_title),
             "dashboard_name": str((dashboard.get("metadata") or {}).get("name") or ""),
             "panel_count": len(panels), "raw_query_count": raw_query_count,
             "unique_series_count": len(cache), "registry_series_count": len(registry_rows),
