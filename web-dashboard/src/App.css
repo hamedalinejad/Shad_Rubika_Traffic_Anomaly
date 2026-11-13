@@ -1309,6 +1309,8 @@ body { background: radial-gradient(ellipse 70% 48% at 90% -12%,rgba(51,130,224,.
   .boot-brand,.boot-progress,.boot-footer { grid-column:1; }
   .boot-visual { grid-row:2; width:min(58vw,240px); }
   .boot-copy { grid-row:3; }
+  .boot-progress { grid-row:4; }
+  .boot-footer { grid-row:5; }
   .boot-copy h1 { margin:12px 0 8px; font-size:clamp(30px,9vw,44px); }
   .boot-copy p { font-size:11px; }
   .boot-progress-meta { font-size:7px; }
