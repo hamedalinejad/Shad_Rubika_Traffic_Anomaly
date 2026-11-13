@@ -1478,8 +1478,9 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                     result = {"progress_id": display_id, "series_id": sid, "status": "failed", "final_state": "FAILED", "error": message, "attempts": 0, "last_result": None, "cycle_had_new_point": False}
                 first_pass[job["series_id"]] = result
 
-            # Pass 2: only transient failures and duplicate/stale observations are
-            # eligible for another request. No first-attempt query remains queued.
+            # Retry phase: process one attempt per candidate in fair rounds.
+            # No worker sleeps or loops through retries; the coordinator waits
+            # between rounds while all executor threads remain available.
             retry_jobs = [
                 job for job in jobs
                 if (
@@ -1488,25 +1489,40 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                 )
                 and time.monotonic() < cycle_deadline - 1.0
             ]
-            if retry_jobs:
+            retry_rounds: dict[str, int] = {job["series_id"]: 0 for job in retry_jobs}
+            while retry_jobs and time.monotonic() < cycle_deadline - 1.0:
+                round_has_freshness_retry = any(
+                    first_pass.get(job["series_id"], {}).get("retry_exhausted")
+                    for job in retry_jobs
+                )
+                wait_seconds = freshness_delay if round_has_freshness_retry else base_delay
+                wait_seconds = min(
+                    max(0.0, wait_seconds),
+                    max(0.0, cycle_deadline - time.monotonic() - 1.0),
+                )
+                if wait_seconds > 0:
+                    time.sleep(wait_seconds)
+                if time.monotonic() >= cycle_deadline - 1.0:
+                    break
+
                 logger.info(
-                    "collector retry phase started candidates=%d first_pass=%d remaining_budget=%.1fs",
-                    len(retry_jobs), len(jobs),
+                    "collector retry round started round=%d candidates=%d remaining_budget=%.1fs",
+                    max(retry_rounds.values(), default=0) + 1,
+                    len(retry_jobs),
                     max(0.0, cycle_deadline - time.monotonic()),
                 )
                 retry_future_map = {
-                    executor.submit(collect_job, job, retry_mode=True): job
+                    executor.submit(collect_job, job, retry_mode=False): job
                     for job in retry_jobs
                 }
+                next_retry_jobs: list[dict[str, Any]] = []
                 for future in as_completed(retry_future_map):
                     job = retry_future_map[future]
                     sid = job["series_id"]
                     previous = first_pass.get(sid, {})
+                    retry_rounds[sid] = retry_rounds.get(sid, 0) + 1
                     try:
                         retried = future.result()
-                        # Preserve a valid first-pass observation if the retry
-                        # transport failed; retry must never erase a point already
-                        # accepted by the Bus or downgrade a duplicate to "no result".
                         if not retried.get("last_result") and previous.get("last_result"):
                             retried["last_result"] = previous["last_result"]
                         retried["cycle_had_new_point"] = bool(
@@ -1528,11 +1544,38 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                             float(previous.get("duration_seconds") or 0.0)
                             + float(retried.get("duration_seconds") or 0.0), 3
                         )
+                        retried["queue_wait_seconds"] = round(
+                            float(previous.get("queue_wait_seconds") or 0.0)
+                            + float(retried.get("queue_wait_seconds") or 0.0), 3
+                        )
+                        retried["attempt_processing_seconds"] = round(
+                            float(previous.get("attempt_processing_seconds") or 0.0)
+                            + float(retried.get("attempt_processing_seconds") or 0.0), 3
+                        )
+                        retried["query_duration_seconds"] = round(
+                            float(previous.get("query_duration_seconds") or 0.0)
+                            + float(retried.get("query_duration_seconds") or 0.0), 3
+                        )
                         first_pass[sid] = retried
+
+                        # New data ends the retry lifecycle. Otherwise keep the
+                        # series eligible only within its own configured attempt
+                        # budget; each round gives every candidate one fair turn.
+                        if not retried.get("cycle_had_new_point"):
+                            if retried.get("retry_exhausted"):
+                                keep_retrying = retry_rounds[sid] < freshness_attempt_limit
+                            elif retried.get("retry_candidate"):
+                                keep_retrying = retry_rounds[sid] < error_retries
+                            else:
+                                keep_retrying = False
+                            if keep_retrying and time.monotonic() < cycle_deadline - 1.0:
+                                next_retry_jobs.append(job)
                     except Exception as exc:
                         logger.exception("Retry phase worker boundary failed for series=%s", sid)
                         previous["retry_error"] = f"{type(exc).__name__}: {exc}"
                         first_pass[sid] = previous
+
+                retry_jobs = next_retry_jobs
 
             final_results.extend(first_pass.values())
 
