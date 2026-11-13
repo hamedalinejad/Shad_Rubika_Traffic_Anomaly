@@ -1514,7 +1514,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                     max(0.0, cycle_deadline - time.monotonic()),
                 )
                 retry_future_map = {
-                    executor.submit(collect_job, job, retry_mode=False): job
+                    executor.submit(collect_job, job): job
                     for job in retry_jobs
                 }
                 next_retry_jobs: list[dict[str, Any]] = []
