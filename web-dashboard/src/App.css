@@ -1362,3 +1362,6 @@ body { background: radial-gradient(ellipse 70% 48% at 90% -12%,rgba(51,130,224,.
 .history-series-list small { overflow:hidden; color:#8aa0b2; font:8px var(--font-mono); text-overflow:ellipsis; white-space:nowrap; }
 .history-series-footnote { display:block; margin-top:10px; color:#8298aa; font-size:8px; line-height:1.6; }
 @media(max-width:680px) { .history-series-list { grid-template-columns:1fr; max-height:230px; } .history-series-selector { padding:11px; } }
+
+
+.baseline-history-empty { display:flex; min-height:74px; justify-content:center; padding:14px; color:#8a6a35; border:1px dashed #e7c98d; border-radius:11px; background:#fffbf2; font-size:10px; line-height:1.7; }
