@@ -1317,3 +1317,28 @@ body { background: radial-gradient(ellipse 70% 48% at 90% -12%,rgba(51,130,224,.
 @media(prefers-reduced-motion:reduce) {
   .network-boot-screen *, .intelligence-hero *, .intelligence-hero::before { animation-duration:.01ms !important; animation-iteration-count:1 !important; transition-duration:.01ms !important; }
 }
+
+
+/* Per-series freshness policy editor */
+.freshness-policy-panel { margin-top:18px; padding:20px; border:1px solid #dce8f2; border-radius:16px; background:linear-gradient(145deg,#fff,#f7fbff); box-shadow:0 8px 24px rgba(22,57,87,.045); }
+.freshness-policy-heading { display:flex; align-items:flex-start; justify-content:space-between; gap:18px; margin-bottom:17px; }
+.freshness-policy-heading h4 { margin:7px 0 5px; color:#183b59; font-size:16px; letter-spacing:-.025em; }
+.freshness-policy-heading p { max-width:680px; margin:0; color:#71869a; font-size:10px; line-height:1.8; }
+.freshness-series-chip { max-width:42%; padding:8px 10px; color:#28628d; border:1px solid #cfe2f2; border-radius:9px; background:#f2f8fd; font:700 9px var(--font-mono); overflow-wrap:anywhere; }
+.freshness-policy-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.freshness-threshold-card { display:flex; flex-direction:column; gap:10px; padding:15px; border:1px solid #e1eaf2; border-radius:13px; background:#fff; }
+.freshness-threshold-card.warning { border-top:3px solid #d99a32; }
+.freshness-threshold-card.critical { border-top:3px solid #d64e55; }
+.freshness-threshold-title { display:flex; align-items:center; gap:8px; color:#344e66; font:800 9px var(--font-mono); letter-spacing:.09em; }
+.freshness-threshold-title i { width:8px; height:8px; border-radius:50%; background:#d99a32; box-shadow:0 0 0 4px rgba(217,154,50,.12); }
+.freshness-threshold-card.critical .freshness-threshold-title i { background:#dc4b55; box-shadow:0 0 0 4px rgba(220,75,85,.12); }
+.freshness-threshold-title small { margin-left:auto; color:#9aabba; font-size:7px; }
+.freshness-threshold-card label { display:flex; align-items:center; justify-content:space-between; gap:12px; color:#62798e; font-size:10px; font-weight:650; }
+.freshness-threshold-card input { width:118px; min-height:38px; padding:8px 10px; text-align:right; font:700 12px var(--font-mono); font-variant-numeric:tabular-nums; }
+.freshness-threshold-card.warning input:focus { border-color:#d99a32; box-shadow:0 0 0 3px rgba(217,154,50,.12); }
+.freshness-threshold-card.critical input:focus { border-color:#dc4b55; box-shadow:0 0 0 3px rgba(220,75,85,.12); }
+.freshness-threshold-card>small { padding-top:8px; color:#8297a9; border-top:1px solid #edf2f7; font:9px var(--font-mono); }
+.freshness-policy-footer { display:flex; align-items:center; justify-content:space-between; gap:14px; flex-wrap:wrap; margin-top:14px; padding-top:13px; border-top:1px solid #e9eff5; color:#758ba0; font-size:9px; }
+.freshness-policy-footer strong { color:#365d7d; font-family:var(--font-mono); }
+.rule-studio .freshness-policy-footer .rule-primary-btn { min-height:38px; padding:8px 14px; color:#fff; border:1px solid #1d70a8; background:linear-gradient(135deg,#287cc1,#0e8795); box-shadow:0 5px 14px rgba(31,125,168,.16); }
+@media(max-width:680px) { .freshness-policy-panel { padding:14px; } .freshness-policy-grid { grid-template-columns:1fr; } .freshness-policy-heading { flex-direction:column; } .freshness-series-chip { max-width:100%; } .freshness-threshold-card label { align-items:flex-start; flex-direction:column; } .freshness-threshold-card input { width:100%; text-align:left; } }
