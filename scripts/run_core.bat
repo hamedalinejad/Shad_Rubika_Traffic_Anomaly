@@ -11,6 +11,8 @@ echo Using: %PY%
 echo Starting Core loop...
 "%PY%" run_core.py loop
 set "RC=%ERRORLEVEL%"
+echo [%date% %time%] Core launcher observed exit_code=%RC%>> "data\logs\core.log"
+echo Core exit code: %RC%
 echo.
 if not "%RC%"=="0" echo ERROR: Core loop exited with code %RC%.
 echo Core log: data\logs\core.log
