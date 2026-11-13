@@ -26,6 +26,7 @@ type BaselinePanel = {
   active_baseline?: any;
   active_baseline_error?: string | null;
   history_versions?: Array<{ id: string; created_at_utc?: string; status?: string; rows?: number; start?: string; end?: string; file: string }>;
+  raw_history_runs?: Array<{ id: string; date: string; run_id: string; status?: string; created_at_utc?: string; completed_at_utc?: string; rows?: number; start?: string; end?: string; csv: string; metadata_file?: string | null }>;
 };
 
 type BaselineInfo = {
@@ -80,8 +81,8 @@ type BaselineRun = {
 const MODES: Array<{ id: BaselineMode; title: string; description: string }> = [
   {
     id: "manual",
-    title: "Manual · prepared history",
-    description: "Build one Baseline from the selected immutable prepared-history version, or the current prepared file when no version is selected. Does not download from Grafana.",
+    title: "Manual · selected history",
+    description: "Build one Baseline from a specific raw History Collector run, an immutable prepared snapshot, or the current prepared history. Raw runs are prepared in an isolated workspace; Grafana is not queried again.",
   },
   {
     id: "automatic_selected",
@@ -148,6 +149,8 @@ export function BaselineStudioPage() {
   const [mode, setMode] = useState<BaselineMode>("manual");
   const [folder, setFolder] = useState("");
   const [selectedHistoryVersion, setSelectedHistoryVersion] = useState("");
+  const [selectedHistorySource, setSelectedHistorySource] = useState<"prepared" | "raw">("prepared");
+  const [selectedRawHistoryRunId, setSelectedRawHistoryRunId] = useState("");
   const [windowDays, setWindowDays] = useState("60");
   const [tokenDraft, setTokenDraft] = useState("");
   const [tokenConfigured, setTokenConfigured] = useState(false);
@@ -176,7 +179,7 @@ export function BaselineStudioPage() {
       setError("");
       setFolder((previous) => {
         const eligible = (infoData.items || []).filter((item: BaselinePanel) =>
-          mode === "manual" ? item.historical_ready : item.history_configured
+          mode === "manual" ? (item.historical_ready || Boolean(item.history_versions?.length) || Boolean(item.raw_history_runs?.length)) : item.history_configured
         );
         if (previous && eligible.some((item: BaselinePanel) => item.panel_folder === previous)) {
           return previous;
@@ -254,8 +257,12 @@ export function BaselineStudioPage() {
       setError("Select a target Baseline folder.");
       return;
     }
-    if (mode === "manual" && !selectedHistoryVersion && !selectedPanel?.historical_ready) {
-      setError("Select an immutable historical version or use automatic mode to prepare history first.");
+    if (mode === "manual" && selectedHistorySource === "raw" && !selectedRawHistoryRunId) {
+      setError("Select a completed raw History Collector run for this Series.");
+      return;
+    }
+    if (mode === "manual" && selectedHistorySource === "prepared" && !selectedHistoryVersion && !selectedPanel?.historical_ready) {
+      setError("Select a prepared-history snapshot or switch the source to a raw History Collector run.");
       return;
     }
     if (mode === "automatic_new" && !targetCount) {
@@ -270,7 +277,9 @@ export function BaselineStudioPage() {
         mode,
         folder: mode === "manual" || mode === "automatic_selected" ? folder : undefined,
         window_days: window,
-        history_version_id: mode === "manual" ? (selectedHistoryVersion || undefined) : undefined,
+        history_version_id: mode === "manual" && selectedHistorySource === "prepared" ? (selectedHistoryVersion || undefined) : undefined,
+        raw_history_date: mode === "manual" && selectedHistorySource === "raw" ? selectedRawHistoryRunId.split("/")[0] : undefined,
+        raw_history_run_id: mode === "manual" && selectedHistorySource === "raw" ? selectedRawHistoryRunId.split("/")[1] : undefined,
       });
       setSelectedRunKey("");
       setSelectedRun(null);
@@ -406,7 +415,7 @@ export function BaselineStudioPage() {
               Target folder / panel
               <select value={folder} onChange={(event) => setFolder(event.target.value)} disabled={active || busy}>
                 {(info?.items || []).map((item) => (
-                  <option key={item.panel_folder} value={item.panel_folder} disabled={mode === "manual" ? (!item.historical_ready && !(item.history_versions?.length)) : !item.history_configured}>
+                  <option key={item.panel_folder} value={item.panel_folder} disabled={mode === "manual" ? (!item.historical_ready && !(item.history_versions?.length) && !(item.raw_history_runs?.length)) : !item.history_configured}>
                     {item.panel_folder} · {item.series_id}
                     {item.is_new_dcn ? " · DCN" : ""}
                     {!item.history_configured ? " · not in History Collector" : ""}
@@ -425,21 +434,65 @@ export function BaselineStudioPage() {
               )}
             </label>
           )}
-          {mode === "manual" && selectedPanel?.history_versions?.length ? (
-            <label className="baseline-field">
-              Historical source version
-              <select value={selectedHistoryVersion} onChange={(event) => setSelectedHistoryVersion(event.target.value)} disabled={active || busy}>
-                {selectedPanel.history_versions.map((version) => (
-                  <option key={version.id} value={version.id}>
-                    {version.id} · {version.created_at_utc ? formatTime(version.created_at_utc) : "versioned history"} · {version.rows ?? "—"} rows
+          {mode === "manual" && (
+            <>
+              <label className="baseline-field">
+                Historical source type
+                <select
+                  value={selectedHistorySource}
+                  onChange={(event) => setSelectedHistorySource(event.target.value as "prepared" | "raw")}
+                  disabled={active || busy}
+                >
+                  <option value="prepared" disabled={!selectedPanel?.history_versions?.length && !selectedPanel?.historical_ready}>
+                    Prepared history · immutable Parquet
                   </option>
-                ))}
-              </select>
-              <small>Baseline will read this immutable Parquet snapshot and record its history version in provenance.</small>
-            </label>
-          ) : mode === "manual" ? (
-            <div className="baseline-field baseline-history-empty">No immutable prepared-history snapshots are available. The automatic workflow can collect and prepare history before publishing a Baseline.</div>
-          ) : null}
+                  <option value="raw" disabled={!selectedPanel?.raw_history_runs?.length}>
+                    Raw History Collector run · CSV
+                  </option>
+                </select>
+                <small>
+                  {selectedHistorySource === "raw"
+                    ? "The selected run's CSV will be prepared and validated in this Baseline run's private workspace. Original History files remain unchanged."
+                    : "Uses an immutable prepared snapshot when selected; otherwise uses the current prepared history file."}
+                </small>
+              </label>
+              {selectedHistorySource === "raw" ? (
+                <label className="baseline-field">
+                  History Collector run
+                  <select
+                    value={selectedRawHistoryRunId}
+                    onChange={(event) => setSelectedRawHistoryRunId(event.target.value)}
+                    disabled={active || busy}
+                  >
+                    {(selectedPanel?.raw_history_runs || []).map((run) => (
+                      <option key={run.id} value={run.id}>
+                        {run.date} / {run.run_id} · {run.rows ?? "—"} rows · {run.created_at_utc ? formatTime(run.created_at_utc) : "completed run"}
+                      </option>
+                    ))}
+                  </select>
+                  <small>Only successfully downloaded Series records from completed History Collector runs are listed.</small>
+                </label>
+              ) : selectedPanel?.history_versions?.length ? (
+                <label className="baseline-field">
+                  Prepared history version
+                  <select value={selectedHistoryVersion} onChange={(event) => setSelectedHistoryVersion(event.target.value)} disabled={active || busy}>
+                    {selectedPanel.history_versions.map((version) => (
+                      <option key={version.id} value={version.id}>
+                        {version.id} · {version.created_at_utc ? formatTime(version.created_at_utc) : "versioned history"} · {version.rows ?? "—"} rows
+                      </option>
+                    ))}
+                  </select>
+                  <small>Baseline reads this immutable Parquet snapshot and records its manifest, checksums and source lineage.</small>
+                </label>
+              ) : (
+                <div className="baseline-field baseline-history-empty">
+                  {selectedPanel?.historical_ready
+                    ? "No versioned snapshot exists. The current prepared history file will be used."
+                    : "No prepared or raw history source is available for this Series."}
+                </div>
+              )}
+            </>
+          )}
           <label className="baseline-field">
             Baseline window (days)
             <input
@@ -453,7 +506,7 @@ export function BaselineStudioPage() {
             />
             <small>
               {mode === "manual"
-                ? "Uses prepared Historical Parquet; no Grafana download."
+                ? (selectedHistorySource === "raw" ? "Prepares the selected raw History CSV in isolation; no Grafana download." : "Uses prepared Historical Parquet; no Grafana download.")
                 : "Per-panel rolling window ending at that panel's latest valid timestamp."}
             </small>
           </label>
