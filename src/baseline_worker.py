@@ -139,6 +139,14 @@ def _emit(
     _write_json_atomic(manifest_path, manifest)
 
 
+def _provenance_path(path: Path) -> str:
+    resolved = path.resolve()
+    try:
+        return str(resolved.relative_to(ROOT))
+    except ValueError:
+        return str(resolved)
+
+
 def _sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
@@ -298,12 +306,12 @@ def _run_manual(
             "source_type": "history_collector_raw_run",
             "history_date": raw_source["date"],
             "history_run_id": raw_source["run_id"],
-            "history_run_directory": str(Path(raw_source["run_directory"]).relative_to(ROOT)),
-            "collection_manifest": str(Path(raw_source["collection_manifest"]).relative_to(ROOT)),
+            "history_run_directory": _provenance_path(Path(raw_source["run_directory"])),
+            "collection_manifest": _provenance_path(Path(raw_source["collection_manifest"])),
             "collection_manifest_sha256": raw_source["collection_manifest_sha256"],
-            "raw_csv": str(Path(raw_source["raw_csv"]).relative_to(ROOT)),
+            "raw_csv": _provenance_path(Path(raw_source["raw_csv"])),
             "raw_csv_sha256": raw_source["raw_csv_sha256"],
-            "raw_metadata": str(Path(raw_source["raw_metadata"]).relative_to(ROOT)) if raw_source.get("raw_metadata") else None,
+            "raw_metadata": _provenance_path(Path(raw_source["raw_metadata"])) if raw_source.get("raw_metadata") else None,
             "raw_metadata_sha256": raw_source.get("raw_metadata_sha256"),
             "panel_file": record.get("panel_file"),
             "panel_file_sha256": record.get("panel_file_sha256"),
@@ -311,10 +319,10 @@ def _run_manual(
             "query_identity": hashlib.sha256(
                 json.dumps(record.get("query_sql_sha256") or [], sort_keys=True).encode("utf-8")
             ).hexdigest(),
-            "prepared_historical_parquet": str(prepared_path.relative_to(ROOT)),
+            "prepared_historical_parquet": _provenance_path(prepared_path),
             "prepared_historical_rows": int(validation.get("rows") or 0),
             "validation_status": validation.get("status"),
-            "validation_report": str((preparation_context.reports_dir / "validate_historical_report.json").relative_to(ROOT)),
+            "validation_report": _provenance_path(preparation_context.reports_dir / "validate_historical_report.json"),
         }
     elif history_version_id:
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", history_version_id):
