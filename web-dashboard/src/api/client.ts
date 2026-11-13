@@ -240,6 +240,7 @@ export async function postBaselineBuilderStart(payload: {
   mode: "manual" | "automatic_selected" | "automatic_all" | "automatic_new";
   folder?: string;
   window_days: number;
+  history_version_id?: string;
 }): Promise<any> {
   return postJson("/api/baselines/builder/start", payload);
 }
