@@ -121,10 +121,10 @@ def _load_registry() -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, An
                 history_versions.append({
                     "id": version_dir.name,
                     "created_at_utc": version_manifest.get("created_at_utc"),
-                    "status": version_manifest.get("validation_status") or version_manifest.get("status") or "prepared",
-                    "rows": prepared.get("row_count") or version_manifest.get("prepared_rows"),
-                    "start": version_manifest.get("actual_data_start_date") or version_manifest.get("actual_data_start_timestamp_ms"),
-                    "end": version_manifest.get("actual_data_end_date") or version_manifest.get("actual_data_end_timestamp_ms"),
+                    "status": (version_manifest.get("quality") or {}).get("validation_status") or "prepared",
+                    "rows": prepared.get("rows"),
+                    "start": prepared.get("timestamp_min_ms"),
+                    "end": prepared.get("timestamp_max_ms"),
                     "file": str(version_file.relative_to(PROJECT_ROOT)),
                 })
         active_path = root / folder / "active.json"
