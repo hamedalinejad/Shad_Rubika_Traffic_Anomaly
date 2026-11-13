@@ -17,7 +17,7 @@ except ImportError:  # pragma: no cover
     from backports.zoneinfo import ZoneInfo  # type: ignore
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, unquote
 
 # ------------------------------------------------------------
 # Same layout as working commit ac40055:
@@ -149,7 +149,7 @@ class DashboardHandler(SimpleHTTPRequestHandler):
 
     def translate_path(self, path: str) -> str:
         # Packaged source dashboards are API-only assets, never public static files.
-        requested = urlparse(path).path.strip("/")
+        requested = unquote(urlparse(path).path).strip("/")
         if requested == "_server-assets" or requested.startswith("_server-assets/"):
             return str(DIST_DIR / "__blocked_server_asset__")
         return super().translate_path(path)
