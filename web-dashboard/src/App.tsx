@@ -59,7 +59,7 @@ const HERO_COPY: Record<NavId, { kicker: string; headline: string; accent: strin
   evaluations: { kicker: "DECISION INTELLIGENCE · EVIDENCE", headline: "From signal to decision.", accent: "Every result has evidence.", description: "Review evaluations alongside live source health, rule outcomes and traceable context.", tags: ["LIVE SOURCE HEALTH", "DECISION HISTORY", "TRACEABLE EVIDENCE"], mode: "wide" },
   "system-status": { kicker: "SYSTEM INTELLIGENCE · HEALTH", headline: "Know the system.", accent: "Before it goes silent.", description: "Inspect collector processes, storage dependencies and operational readiness.", tags: ["PROCESS HEALTH", "STORAGE HEALTH", "EARLY WARNING"], mode: "compact" },
   "history-collector": { kicker: "HISTORICAL INTELLIGENCE · DATA ACQUISITION", headline: "Recover the past.", accent: "Build the evidence.", description: "Select registered signals, define a historical window and preserve every collection with provenance.", tags: ["CUSTOM SERIES DOWNLOAD", "IMMUTABLE RUNS", "MANIFEST TRACKING"], mode: "wide" },
-  "baseline-studio": { kicker: "BASELINE STUDIO · MODEL GENERATION", headline: "Learn the normal.", accent: "Version every baseline.", description: "Build validated baselines from a selected historical collection or prepared history version.", tags: ["HISTORY-DRIVEN", "VALIDATION FIRST", "VERSIONED OUTPUT"], mode: "immersive" },
+  "baseline-studio": { kicker: "BASELINE STUDIO · MODEL GENERATION", headline: "Learn the normal.", accent: "Version every baseline.", description: "Build validated baselines from a selected immutable history version or prepared history data.", tags: ["VERSION-SELECTED", "VALIDATION FIRST", "PROVENANCE LINKED"], mode: "immersive" },
 };
 
 export default function App() {
