@@ -711,7 +711,9 @@ export function RulesConfigPage() {
             <section className="freshness-policy-panel">
               <div className="freshness-policy-heading">
                 <div><span className="rule-section-kicker">SOURCE AVAILABILITY · PER-SERIES POLICY</span><h4>Missing data escalation</h4><p>Raise a warning or critical alert when this signal stops publishing fresh samples. Seconds and collection cycles are both enforced; the later threshold is used.</p></div>
-                <span className="freshness-series-chip">{selectedSeriesId || "Select a series"}</span>
+                <select className="freshness-series-select" value={selectedSeriesId} onChange={(event) => setSelectedSeriesId(event.target.value)} aria-label="Select series for availability policy">
+                  {series.filter((item) => item.enabled !== false).map((item) => <option key={item.series_id} value={item.series_id}>{item.series_id} · {item.display_name || item.panel_title || "Signal"}</option>)}
+                </select>
               </div>
               <div className="freshness-policy-grid">
                 <div className="freshness-threshold-card warning">
