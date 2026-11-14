@@ -981,9 +981,9 @@ export function SystemStatusPage() {
   const resourceMismatches = Array.isArray(runtime.resource_mismatches) ? runtime.resource_mismatches : [];
   const recentQuarantined = Array.isArray(ledger.recent_quarantined) ? ledger.recent_quarantined : [];
   const diagnostics = Array.isArray(data?.diagnostics) ? data.diagnostics : [];
-  const totalPendingBusRows = data
+  const totalPendingBusRows = data && rows.every((item: any) => item.pending_bus_rows != null)
     ? rows.reduce(
-        (total: number, item: any) => total + Number(item.pending_bus_rows || 0),
+        (total: number, item: any) => total + Number(item.pending_bus_rows),
         0,
       )
     : null;
