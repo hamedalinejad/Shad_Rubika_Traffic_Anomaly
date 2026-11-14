@@ -259,6 +259,8 @@ def _raw_history_source(
         legacy_query_hash.casefold(),
     }
     panel_context = metadata.get("panel_context") if isinstance(metadata.get("panel_context"), dict) else {}
+    expected_source_interval = int(panel.get("source_interval_seconds") or 120)
+    metadata_source_interval = panel_context.get("source_interval_seconds")
     metadata_range = metadata.get("range") if isinstance(metadata.get("range"), dict) else {}
     raw_row_count = metadata.get("row_count")
     raw_record_rows = record.get("rows")
@@ -284,6 +286,10 @@ def _raw_history_source(
         "current query definition": bool(expected_panel_hash) and query_definition_matches,
         "query filename": str(metadata.get("panel_file") or "").casefold() == str(panel["query_file"]).casefold(),
         "series identity": str(panel_context.get("series_id") or "").casefold() == str(panel["series_id"]).casefold(),
+        "source interval": (
+            expected_source_interval > 0
+            and (metadata_source_interval is None or int(metadata_source_interval) == expected_source_interval)
+        ),
         "CSV filename": str(metadata.get("csv_file") or "") == csv_path.name,
         "row count": row_count > 0 and row_count == record_rows,
         "immutable marker": metadata.get("immutable") is True,
@@ -407,6 +413,7 @@ def _run_manual(
             "query_identity": hashlib.sha256(
                 json.dumps(record.get("query_sql_sha256") or [], sort_keys=True).encode("utf-8")
             ).hexdigest(),
+            "source_interval_seconds": expected_source_interval,
             "prepared_historical_parquet": _provenance_path(prepared_path),
             "prepared_historical_rows": int(validation.get("rows") or 0),
             "validation_status": validation.get("status"),
@@ -426,6 +433,12 @@ def _run_manual(
             raise ValueError("Selected history version belongs to a different Series ID.")
         if str(history_version_manifest.get("panel_folder") or "").casefold() != str(panel["panel_folder"]).casefold():
             raise ValueError("Selected history version belongs to a different Baseline folder.")
+        version_source_interval = history_version_manifest.get("source_interval_seconds")
+        if (
+            version_source_interval is not None
+            and int(version_source_interval) != int(panel.get("source_interval_seconds") or 120)
+        ):
+            raise ValueError("Selected prepared-history version was created with a different source sampling cadence.")
 
         historical_path = historical_path.resolve()
         try:
@@ -461,6 +474,7 @@ def _run_manual(
         source_provenance = {
             "source_type": "prepared_history_version",
             "history_version_id": history_version_id,
+            "source_interval_seconds": int(version_source_interval or panel.get("source_interval_seconds") or 120),
             "history_manifest": str((history_version_dir / "manifest.json").relative_to(ROOT)),
             "historical_parquet": str(historical_path.relative_to(ROOT)),
             "historical_parquet_sha256": str(prepared.get("parquet_sha256") or ""),
