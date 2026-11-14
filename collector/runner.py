@@ -1481,144 +1481,144 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                 first_pass[job["series_id"]] = result
 
             # Retry phase: coordinator-owned, per-series due times.
-        # First-pass workers never sleep or retry. A slow freshness candidate
-        # must not delay a transport retry that is already eligible.
-        retry_jobs = [
-            job for job in jobs
-            if (
-                first_pass.get(job["series_id"], {}).get("retry_candidate")
-                or first_pass.get(job["series_id"], {}).get("retry_exhausted")
-            )
-            and time.monotonic() < cycle_deadline - 1.0
-        ]
-        freshness_retry_rounds: dict[str, int] = {
-            job["series_id"]: int(bool(first_pass.get(job["series_id"], {}).get("retry_exhausted")))
-            for job in retry_jobs
-        }
-        error_retry_rounds: dict[str, int] = {
-            job["series_id"]: int(bool(first_pass.get(job["series_id"], {}).get("retry_candidate")))
-            for job in retry_jobs
-        }
-        retry_due_at: dict[str, float] = {}
-        for job in retry_jobs:
-            sid = job["series_id"]
-            initial = first_pass.get(sid, {})
-            if initial.get("retry_exhausted"):
-                delay = freshness_delay
-            else:
-                delay = _retry_delay_seconds(
-                    base_delay, 1, max_seconds=max_backoff,
-                    jitter_seconds=jitter_seconds,
+            # First-pass workers never sleep or retry. A slow freshness candidate
+            # must not delay a transport retry that is already eligible.
+            retry_jobs = [
+                job for job in jobs
+                if (
+                    first_pass.get(job["series_id"], {}).get("retry_candidate")
+                    or first_pass.get(job["series_id"], {}).get("retry_exhausted")
                 )
-            retry_due_at[sid] = time.monotonic() + delay
-
-        while retry_jobs and time.monotonic() < cycle_deadline - 1.0:
-            now = time.monotonic()
-            next_due = min(retry_due_at.get(job["series_id"], now) for job in retry_jobs)
-            if next_due > now:
-                wait_seconds = min(
-                    next_due - now,
-                    max(0.0, cycle_deadline - now - 1.0),
-                )
-                if wait_seconds > 0:
-                    time.sleep(wait_seconds)
-            now = time.monotonic()
-            if now >= cycle_deadline - 1.0:
-                break
-
-            due_jobs = [
-                job for job in retry_jobs
-                if retry_due_at.get(job["series_id"], now) <= now + 0.01
+                and time.monotonic() < cycle_deadline - 1.0
             ]
-            if not due_jobs:
-                continue
-            pending_jobs = [
-                job for job in retry_jobs
-                if retry_due_at.get(job["series_id"], now) > now + 0.01
-            ]
-
-            logger.info(
-                "collector retry dispatch due=%d pending=%d remaining_budget=%.1fs",
-                len(due_jobs),
-                len(pending_jobs),
-                max(0.0, cycle_deadline - now),
-            )
-            retry_future_map = {
-                executor.submit(collect_job, job): job
-                for job in due_jobs
+            # Configured counts are TOTAL attempts and include the first-pass result.
+            freshness_retry_rounds = {
+                job["series_id"]: int(bool(first_pass.get(job["series_id"], {}).get("retry_exhausted")))
+                for job in retry_jobs
             }
-            next_retry_jobs: list[dict[str, Any]] = []
-            for future in as_completed(retry_future_map):
-                job = retry_future_map[future]
+            error_retry_rounds = {
+                job["series_id"]: int(bool(first_pass.get(job["series_id"], {}).get("retry_candidate")))
+                for job in retry_jobs
+            }
+            retry_due_at: dict[str, float] = {}
+            for job in retry_jobs:
                 sid = job["series_id"]
-                previous = first_pass.get(sid, {})
-                try:
-                    retried = future.result()
-                    # Count the returned failure class as an attempted outcome.
-                    # This also handles a retry changing from stale data to a
-                    # transport error (or the reverse) without borrowing budgets.
-                    if retried.get("retry_exhausted"):
-                        freshness_retry_rounds[sid] = freshness_retry_rounds.get(sid, 0) + 1
-                    elif retried.get("retry_candidate"):
-                        error_retry_rounds[sid] = error_retry_rounds.get(sid, 0) + 1
-                    if not retried.get("last_result") and previous.get("last_result"):
-                        retried["last_result"] = previous["last_result"]
-                    retried["cycle_had_new_point"] = bool(
-                        retried.get("cycle_had_new_point") or previous.get("cycle_had_new_point")
+                initial = first_pass.get(sid, {})
+                if initial.get("retry_exhausted"):
+                    delay = freshness_delay
+                else:
+                    delay = _retry_delay_seconds(
+                        base_delay, 1, max_seconds=max_backoff,
+                        jitter_seconds=jitter_seconds,
                     )
-                    if not retried.get("new_point_result") and previous.get("new_point_result"):
-                        retried["new_point_result"] = previous["new_point_result"]
-                    if retried.get("cycle_had_new_point") and retried.get("new_point_result"):
-                        stored = retried["new_point_result"]
-                        retried["final_state"] = (
-                            "NEW OFF-GRID" if stored.get("grid_status") == "off_grid" else "NEW"
-                        )
-                        retried["status"] = "collected"
-                    elif retried.get("final_state") in {"FAILED", "BUDGET SKIP", "QUEUE TIMEOUT"} and previous.get("last_result"):
-                        retried["final_state"] = previous.get("final_state", retried["final_state"])
-                        retried["status"] = previous.get("status", retried["status"])
-                    retried["attempts"] = int(previous.get("attempts") or 0) + int(retried.get("attempts") or 0)
-                    for metric in (
-                        "duration_seconds", "queue_wait_seconds",
-                        "attempt_processing_seconds", "query_duration_seconds",
-                    ):
-                        retried[metric] = round(
-                            float(previous.get(metric) or 0.0)
-                            + float(retried.get(metric) or 0.0), 3
-                        )
-                    first_pass[sid] = retried
-
-                    # retry_count and freshness_retry_count are TOTAL attempt
-                    # limits, including the original first-pass request.
-                    if retried.get("retry_exhausted"):
-                        keep_retrying = freshness_retry_rounds.get(sid, 0) < freshness_attempt_limit
-                    elif retried.get("retry_candidate"):
-                        keep_retrying = error_retry_rounds.get(sid, 0) < error_retries
-                    else:
-                        keep_retrying = False
-
-                    if keep_retrying and time.monotonic() < cycle_deadline - 1.0:
-                        next_retry_jobs.append(job)
+                retry_due_at[sid] = time.monotonic() + delay
+            
+            while retry_jobs and time.monotonic() < cycle_deadline - 1.0:
+                now = time.monotonic()
+                next_due = min(retry_due_at.get(job["series_id"], now) for job in retry_jobs)
+                if next_due > now:
+                    wait_seconds = min(
+                        next_due - now,
+                        max(0.0, cycle_deadline - now - 1.0),
+                    )
+                    if wait_seconds > 0:
+                        time.sleep(wait_seconds)
+                now = time.monotonic()
+                if now >= cycle_deadline - 1.0:
+                    break
+            
+                due_jobs = [
+                    job for job in retry_jobs
+                    if retry_due_at.get(job["series_id"], now) <= now + 0.01
+                ]
+                if not due_jobs:
+                    continue
+                pending_jobs = [
+                    job for job in retry_jobs
+                    if retry_due_at.get(job["series_id"], now) > now + 0.01
+                ]
+            
+                logger.info(
+                    "collector retry dispatch due=%d pending=%d remaining_budget=%.1fs",
+                    len(due_jobs),
+                    len(pending_jobs),
+                    max(0.0, cycle_deadline - now),
+                )
+                retry_future_map = {
+                    executor.submit(collect_job, job): job
+                    for job in due_jobs
+                }
+                next_retry_jobs: list[dict[str, Any]] = []
+                for future in as_completed(retry_future_map):
+                    job = retry_future_map[future]
+                    sid = job["series_id"]
+                    previous = first_pass.get(sid, {})
+                    try:
+                        retried = future.result()
+                        # Count the returned failure class as an attempted outcome. This
+                        # handles transitions between stale data and transport failures.
                         if retried.get("retry_exhausted"):
-                            delay = freshness_delay
-                        else:
-                            delay = _retry_delay_seconds(
-                                base_delay,
-                                error_retry_rounds.get(sid, 0) + 1,
-                                max_seconds=max_backoff,
-                                jitter_seconds=jitter_seconds,
+                            freshness_retry_rounds[sid] = freshness_retry_rounds.get(sid, 0) + 1
+                        elif retried.get("retry_candidate"):
+                            error_retry_rounds[sid] = error_retry_rounds.get(sid, 0) + 1
+                        if not retried.get("last_result") and previous.get("last_result"):
+                            retried["last_result"] = previous["last_result"]
+                        retried["cycle_had_new_point"] = bool(
+                            retried.get("cycle_had_new_point") or previous.get("cycle_had_new_point")
+                        )
+                        if not retried.get("new_point_result") and previous.get("new_point_result"):
+                            retried["new_point_result"] = previous["new_point_result"]
+                        if retried.get("cycle_had_new_point") and retried.get("new_point_result"):
+                            stored = retried["new_point_result"]
+                            retried["final_state"] = (
+                                "NEW OFF-GRID" if stored.get("grid_status") == "off_grid" else "NEW"
                             )
-                        retry_due_at[sid] = time.monotonic() + delay
-                    else:
+                            retried["status"] = "collected"
+                        elif retried.get("final_state") in {"FAILED", "BUDGET SKIP", "QUEUE TIMEOUT"} and previous.get("last_result"):
+                            retried["final_state"] = previous.get("final_state", retried["final_state"])
+                            retried["status"] = previous.get("status", retried["status"])
+                        retried["attempts"] = int(previous.get("attempts") or 0) + int(retried.get("attempts") or 0)
+                        for metric in (
+                            "duration_seconds", "queue_wait_seconds",
+                            "attempt_processing_seconds", "query_duration_seconds",
+                        ):
+                            retried[metric] = round(
+                                float(previous.get(metric) or 0.0)
+                                + float(retried.get(metric) or 0.0), 3
+                            )
+                        first_pass[sid] = retried
+            
+                        # retry_count and freshness_retry_count are TOTAL attempt limits,
+                        # including the original first-pass request.
+                        if retried.get("retry_exhausted"):
+                            keep_retrying = freshness_retry_rounds.get(sid, 0) < freshness_attempt_limit
+                        elif retried.get("retry_candidate"):
+                            keep_retrying = error_retry_rounds.get(sid, 0) < error_retries
+                        else:
+                            keep_retrying = False
+            
+                        if keep_retrying and time.monotonic() < cycle_deadline - 1.0:
+                            next_retry_jobs.append(job)
+                            if retried.get("retry_exhausted"):
+                                delay = freshness_delay
+                            else:
+                                delay = _retry_delay_seconds(
+                                    base_delay,
+                                    error_retry_rounds.get(sid, 0),
+                                    max_seconds=max_backoff,
+                                    jitter_seconds=jitter_seconds,
+                                )
+                            retry_due_at[sid] = time.monotonic() + delay
+                        else:
+                            retry_due_at.pop(sid, None)
+                    except Exception as exc:
+                        logger.exception("Retry phase worker boundary failed for series=%s", sid)
+                        previous["retry_error"] = f"{type(exc).__name__}: {exc}"
+                        first_pass[sid] = previous
                         retry_due_at.pop(sid, None)
-                except Exception as exc:
-                    logger.exception("Retry phase worker boundary failed for series=%s", sid)
-                    previous["retry_error"] = f"{type(exc).__name__}: {exc}"
-                    first_pass[sid] = previous
-                    retry_due_at.pop(sid, None)
-
-            retry_jobs = pending_jobs + next_retry_jobs
-
+            
+                retry_jobs = pending_jobs + next_retry_jobs
+            
             final_results.extend(first_pass.values())
 
         # Apply per-cycle duplicate/failure accounting once, after deferred retries
