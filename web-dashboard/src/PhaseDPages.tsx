@@ -951,6 +951,7 @@ export function EvaluationsPage() {
 export function SystemStatusPage() {
   const [data, setData] = useState<any | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
   const loadInFlight = useRef(false);
 
   const load = useCallback(async () => {
@@ -958,6 +959,7 @@ export function SystemStatusPage() {
     loadInFlight.current = true;
     try {
       setData(await fetchMonitorStatus());
+      setLastUpdatedAt(Date.now());
       setError(null);
     } catch (reason) {
       setError(errorMessage(reason));
@@ -979,14 +981,20 @@ export function SystemStatusPage() {
   const resourceMismatches = Array.isArray(runtime.resource_mismatches) ? runtime.resource_mismatches : [];
   const recentQuarantined = Array.isArray(ledger.recent_quarantined) ? ledger.recent_quarantined : [];
   const diagnostics = Array.isArray(data?.diagnostics) ? data.diagnostics : [];
-  const totalPendingBusRows = rows.reduce(
-    (total: number, item: any) => total + Number(item.pending_bus_rows || 0),
-    0,
-  );
+  const totalPendingBusRows = data
+    ? rows.reduce(
+        (total: number, item: any) => total + Number(item.pending_bus_rows || 0),
+        0,
+      )
+    : null;
 
   return (
     <Panel title="Core engine health">
       <Err error={error} />
+      <p className="dcn-source-note" aria-live="polite">
+        {lastUpdatedAt ? "Last successful health snapshot · " + formatIranDateTime(new Date(lastUpdatedAt)) : "Waiting for the first Core health snapshot…"}
+        {error && data ? " · Displaying the previous successful snapshot" : ""}
+      </p>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(190px,1fr))", gap: 10, marginBottom: 14 }}>
         <div className="core-runtime-card">
           <span>Core worker process</span>
@@ -1010,7 +1018,7 @@ export function SystemStatusPage() {
         </div>
         <div className="core-runtime-card">
           <span>Bus rows awaiting Core</span>
-          <strong>{totalPendingBusRows.toLocaleString("en-GB")}</strong>
+          <strong>{totalPendingBusRows == null ? "—" : totalPendingBusRows.toLocaleString("en-GB")}</strong>
           <small>Raw telemetry still marked processed = 0</small>
         </div>
       </div>
