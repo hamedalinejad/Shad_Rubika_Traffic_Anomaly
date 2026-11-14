@@ -175,7 +175,9 @@ def _build_panel_specs(
     # projections; derive those mappings without maintaining a second registry.
     try:
         from collector.config_loader import load_collector_config
-        registry_rows = load_collector_config().get("series") or []
+        registry_config = load_collector_config()
+        registry_rows = registry_config.get("series") or []
+        registry_poll = registry_config.get("poll") if isinstance(registry_config.get("poll"), dict) else {}
     except Exception as exc:
         raise RuntimeError(f"Cannot load Collector Registry for baseline mapping: {exc}") from exc
     enabled_registry = [
@@ -260,17 +262,11 @@ def _build_panel_specs(
         seen_folders.add(folder.casefold())
         registry_row = registry_by_series.get(series_id) or {}
         schedule = registry_row.get("schedule") if isinstance(registry_row.get("schedule"), dict) else {}
-        poll = {}
-        try:
-            from collector.config_loader import load_collector_config
-            poll = load_collector_config().get("poll") or {}
-        except Exception:
-            poll = {}
         source_interval = (
             schedule.get("source_interval_seconds")
             or registry_row.get("source_interval_seconds")
             or registry_row.get("interval_seconds")
-            or poll.get("interval_seconds")
+            or registry_poll.get("interval_seconds")
             or 120
         )
         specs.append({
