@@ -907,16 +907,47 @@ class CoreWorker:
         return stats
 
     def run_loop(self) -> None:
-        """Simple loop that owns the Core writer lock for its lifetime."""
+        """Compatibility service loop with bounded retry and backlog-aware pacing.
+
+        The supported production entrypoint is run_core.py loop, which additionally
+        supervises worker reconstruction and is protected by the Windows launcher.
+        This method remains safe for integrations that still call it directly.
+        """
+        consecutive_failures = 0
         with self.exclusive_service_lock():
             while True:
                 started = time.monotonic()
                 try:
-                    self.run_once()
+                    stats = self.run_once()
                 except KeyboardInterrupt:
-                    print("\\nCore loop stopped.")
+                    log.warning("Core compatibility loop stopped by operator after interrupt")
                     return
-                except Exception as exc:
-                    print(f"CORE CYCLE ERROR: {type(exc).__name__}: {exc}")
+                except SystemExit as exc:
+                    consecutive_failures += 1
+                    log.error(
+                        "Unexpected SystemExit intercepted in CoreWorker.run_loop code=%r failures=%d",
+                        exc.code, consecutive_failures,
+                    )
+                    time.sleep(float(min(30, 2 ** min(consecutive_failures - 1, 5))))
+                    continue
+                except BaseException as exc:
+                    consecutive_failures += 1
+                    log.exception(
+                        "Core compatibility loop recovered from throwable type=%s failures=%d",
+                        type(exc).__name__, consecutive_failures,
+                    )
+                    time.sleep(float(min(30, 2 ** min(consecutive_failures - 1, 5))))
+                    continue
+
+                consecutive_failures = 0
                 elapsed = time.monotonic() - started
-                time.sleep(max(0.5, self.poll_seconds - elapsed))
+                bus_stats = stats.get("bus") if isinstance(stats.get("bus"), dict) else {}
+                try:
+                    pending = int(bus_stats.get("pending"))
+                except (TypeError, ValueError, OverflowError):
+                    pending = -1
+                if pending > 0:
+                    delay = max(1.0, min(5.0, self.poll_seconds / 10.0))
+                else:
+                    delay = max(1.0, self.poll_seconds - elapsed)
+                time.sleep(delay)
