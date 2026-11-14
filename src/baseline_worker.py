@@ -475,6 +475,25 @@ def _run_manual(
         }
     else:
         historical_path = context.historical_parquet()
+        if historical_path.is_file() and historical_path.stat().st_size > 0:
+            # The compatibility/current-history path is mutable and may have
+            # been left behind by an interrupted preparation. Validate it
+            # before allowing a manual Baseline to consume it.
+            from src.prepare_historical import HistoricalDataPreparer
+
+            current_preparer = HistoricalDataPreparer(panel=context)
+            current_validation = current_preparer.validate_for_baseline()
+            failed_critical = [
+                check for check in (current_validation.get("checks") or [])
+                if isinstance(check, dict) and check.get("critical") and not check.get("ok")
+            ]
+            if failed_critical:
+                names = ", ".join(
+                    str(check.get("name") or "unknown") for check in failed_critical[:8]
+                )
+                raise RuntimeError(
+                    "Current prepared History failed critical Baseline validation: " + names
+                )
 
     if not historical_path.is_file() or historical_path.stat().st_size <= 0:
         raise FileNotFoundError(
