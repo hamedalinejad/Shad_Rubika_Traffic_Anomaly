@@ -95,6 +95,8 @@ export function HistoryCollectorPage() {
   const [detail, setDetail] = useState<RunSnapshot | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [liveError, setLiveError] = useState("");
+  const [listError, setListError] = useState("");
   const [notice, setNotice] = useState("");
   const liveRefreshInFlight = useRef(false);
   const listRefreshInFlight = useRef(false);
@@ -111,9 +113,9 @@ export function HistoryCollectorPage() {
         const liveKey = String(statusData.current.date || "") + "/" + String(statusData.current.run_id || "");
         if (liveKey === selectedKey) setDetail(statusData.current);
       }
-      setError("");
+      setLiveError("");
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "History status is unavailable.");
+      setLiveError(reason instanceof Error ? reason.message : "History status is unavailable.");
     } finally {
       liveRefreshInFlight.current = false;
     }
@@ -141,9 +143,9 @@ export function HistoryCollectorPage() {
         const validIds = new Set(enabledItems.map((item: any) => String(item.series_id)));
         setSelectedSeriesIds((current) => current.filter((id) => validIds.has(id)));
       }
-      setError("");
+      setListError("");
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "History collection index is unavailable.");
+      setListError(reason instanceof Error ? reason.message : "History collection index is unavailable.");
     } finally {
       listRefreshInFlight.current = false;
     }
@@ -260,7 +262,11 @@ export function HistoryCollectorPage() {
           </div>
           <HistoryStatus status={isRunning ? currentStatus : (currentStatus === "idle" ? "ready" : currentStatus)} />
         </div>
-        {error && <p style={{ color: "#c0392b", marginTop: 12 }}>{error}</p>}
+        {(error || liveError || listError) && (
+          <p role="alert" style={{ color: "#c0392b", marginTop: 12 }}>
+            {[error, liveError, listError].filter(Boolean).join(" · ")}
+          </p>
+        )}
         {notice && <p style={{ color: "#047857", marginTop: 12 }}>{notice}</p>}
 
         <div className="history-layout" style={{ marginTop: 16 }}>
