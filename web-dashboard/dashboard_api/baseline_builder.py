@@ -140,6 +140,10 @@ def _discover_raw_history_runs() -> dict[str, list[dict[str, Any]]]:
                         metadata_path = candidate
                 except (OSError, ValueError):
                     metadata_path = None
+            # Do not advertise raw CSVs that cannot be provenance-checked
+            # by the manual Baseline worker. Integrity is re-hashed at selection time.
+            if metadata_path is None:
+                continue
             entry = {
                 "date": run_dir.parent.name,
                 "run_id": run_dir.name,
