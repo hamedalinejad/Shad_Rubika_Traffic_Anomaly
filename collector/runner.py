@@ -1635,7 +1635,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                     endpoint=str(item.get("endpoint") or "—"),
                     state=str(item.get("final_state") or "FAILED"),
                     attempt=str(item.get("attempts") or 0),
-                    detail=str(item.get("error") or item.get("final_state") or "Collection settled"),
+                    detail=str(item.get("error")) if item.get("error") else None,
                 )
             final_results.extend(first_pass.values())
 
