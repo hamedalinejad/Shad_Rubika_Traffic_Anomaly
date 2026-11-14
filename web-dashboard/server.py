@@ -10,6 +10,8 @@ import ipaddress
 import os
 import re
 import sqlite3
+import subprocess
+import threading
 import sys
 from datetime import datetime, timezone, timedelta
 try:
@@ -144,6 +146,44 @@ def _collector_status_payload() -> dict:
     from dashboard_api.collector_services import invoke
     return invoke(globals(), "_collector_status_payload")
 
+def _shutdown_project_services() -> dict:
+    """Stop only processes whose command line is rooted in this project."""
+    if os.name != "nt":
+        raise DashboardError("Shutdown is supported only on Windows hosts.")
+    script = String.raw`
+$root = [System.IO.Path]::GetFullPath($args[0]).TrimEnd('\\').ToLowerInvariant()
+$self = [int]$args[1]
+$targets = Get-CimInstance Win32_Process | Where-Object {
+  $_.ProcessId -ne $self -and $_.CommandLine -and
+  $_.CommandLine.ToLowerInvariant().Contains($root) -and
+  $_.CommandLine -match '(?i)run_core\.py|run_collector\.py|run_dashboard\.py|run_collector_loop\.bat|run_core\.bat|run_dashboard\.bat|history_collector|baseline_worker'
+}
+$ids = @($targets | ForEach-Object { [int]$_.ProcessId })
+foreach ($id in $ids) { & taskkill.exe /PID $id /T /F 2>$null | Out-Null }
+@{ stopped_process_ids = $ids } | ConvertTo-Json -Compress
+`;
+    encoded = __import__("base64").b64encode(script.encode("utf-16le")).decode("ascii")
+    completed = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded,
+         str(PROJECT_ROOT), str(os.getpid())],
+        capture_output=True, text=True, timeout=25, check=False,
+    )
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "PowerShell process query failed").strip()
+        raise DashboardError(detail[:500])
+    try:
+        result = json.loads(completed.stdout.strip() or "{}")
+    except json.JSONDecodeError as exc:
+        raise DashboardError("Could not verify the shutdown process list.") from exc
+    def stop_dashboard() -> None:
+        import time
+        time.sleep(1.0)
+        active_server = globals().get("_HTTP_SERVER")
+        if active_server is not None:
+            active_server.shutdown()
+    threading.Thread(target=stop_dashboard, name="trafficwatch-shutdown", daemon=True).start()
+    return {"ok": True, "stopping": True, "stopped_process_ids": result.get("stopped_process_ids", [])}
+
 class DashboardHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(DIST_DIR), **kwargs)
@@ -207,6 +247,13 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
         if not self._authorize_api_request(path, write=True):
+            return
+        if path == "/api/system/shutdown":
+            try:
+                result = _shutdown_project_services()
+                self.send_json(202, result)
+            except (DashboardError, subprocess.SubprocessError, OSError) as exc:
+                self.send_json(503, {"ok": False, "error": str(exc)})
             return
         from dashboard_api.core import handle_core_post
         if handle_core_post(self, path, parsed, globals()):
@@ -282,6 +329,7 @@ def main() -> None:
     print("=" * 64)
     print("Press Ctrl+C to stop.")
     try:
+        globals()["_HTTP_SERVER"] = server
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nDashboard stopped.")
