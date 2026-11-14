@@ -511,7 +511,7 @@ class HistoricalDataPreparer:
         date_counts = df.groupby("date").size()
         days_present = len(date_counts)
         expected_per_day = int(self.expected_points_per_day)
-        threshold = int(expected_per_day * 0.95)
+        threshold = (expected_per_day * 95 + 99) // 100
         incomplete = date_counts[date_counts < threshold].sort_index()
         incomplete_days = int(len(incomplete))
         incomplete_list = [
@@ -1295,7 +1295,7 @@ class HistoricalDataPreparer:
         # Incomplete days (informational)
         date_counts = df.groupby("date").size() if "date" in df.columns else pd.Series(dtype=int)
         expected_per_day = int(self.expected_points_per_day)
-        threshold = int(expected_per_day * 0.95)
+        threshold = (expected_per_day * 95 + 99) // 100
         incomplete = date_counts[date_counts < threshold].sort_index()
         incomplete_list = [
             {"date": str(d), "points": int(c), "missing_vs_full": expected_per_day - int(c)}
