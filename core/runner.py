@@ -338,7 +338,9 @@ def cmd_loop() -> int:
             os.getpid(), cycle, restart_count,
         )
         print("Core loop stopped cleanly.")
-        return 0
+        # Reserve 130 for an explicit operator stop. The Windows supervisor treats
+        # an otherwise unexplained exit code 0 as an abnormal service termination.
+        return 130
     finally:
         for signum, handler in previous_handlers.items():
             try:
