@@ -259,11 +259,26 @@ def _build_panel_specs(
         seen_series.add(series_id)
         seen_folders.add(folder.casefold())
         registry_row = registry_by_series.get(series_id) or {}
+        schedule = registry_row.get("schedule") if isinstance(registry_row.get("schedule"), dict) else {}
+        poll = {}
+        try:
+            from collector.config_loader import load_collector_config
+            poll = load_collector_config().get("poll") or {}
+        except Exception:
+            poll = {}
+        source_interval = (
+            schedule.get("source_interval_seconds")
+            or registry_row.get("source_interval_seconds")
+            or registry_row.get("interval_seconds")
+            or poll.get("interval_seconds")
+            or 120
+        )
         specs.append({
             "query_file": query_file,
             "series_id": series_id,
             "panel_folder": folder,
             "panel_title": str(meta.get("panel_title") or series_id),
+            "source_interval_seconds": str(source_interval),
             "query_identity": str(registry_row.get("source_query_key") or query_file),
             "dashboard_uid": str(registry_row.get("dashboard_uid") or ""),
             "dashboard_url": str(registry_row.get("dashboard_url") or ""),
@@ -560,6 +575,7 @@ def _publish_historical_version(
             "series_id": spec["series_id"],
             "panel_folder": spec["panel_folder"],
             "panel_title": spec["panel_title"],
+            "source_interval_seconds": int(spec.get("source_interval_seconds") or raw_metadata.get("panel_context", {}).get("source_interval_seconds") or 120),
             "query_identity": spec.get("query_identity") or spec["query_file"],
             "query_definition": {
                 "file": spec["query_file"],
@@ -613,6 +629,7 @@ def _publish_historical_version(
                 "max_fill_missing_points": int(settings["max_fill_missing_points"]),
                 "interpolated_excluded_from_baseline": True,
                 "timezone": str(raw_metadata.get("range", {}).get("timezone") or "Asia/Tehran"),
+                "source_interval_seconds": int(spec.get("source_interval_seconds") or 120),
             },
             "configuration_sha256": {
                 "collector_registry": file_sha256(CONFIG_DIR / "collector.json"),
@@ -654,6 +671,7 @@ def _publish_historical_version(
             "query_definition_snapshot": _relative(final_dir / "query_definition.json"),
             "query_definition_snapshot_sha256": query_snapshot_hash,
             "query_identity": spec.get("query_identity") or spec["query_file"],
+            "source_interval_seconds": int(spec.get("source_interval_seconds") or 120),
         }
     finally:
         if temporary_dir is not None and temporary_dir.exists():
