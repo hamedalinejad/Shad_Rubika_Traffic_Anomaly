@@ -171,10 +171,18 @@ class BaselineBuilder:
         self.min_samples = min_samples
         try:
             from src.config import load_baseline_config
-            vp = (load_baseline_config().get("value_policy") or {})
+            baseline_config = load_baseline_config()
+            vp = baseline_config.get("value_policy") if isinstance(baseline_config.get("value_policy"), dict) else {}
+            window_cfg = baseline_config.get("window") if isinstance(baseline_config.get("window"), dict) else {}
             self._round_to_integer = bool(vp.get("round_to_integer", False))
-        except Exception:
-            self._round_to_integer = False
+            self.minimum_window_coverage_ratio = float(window_cfg.get("minimum_coverage_ratio", 0.95))
+        except Exception as exc:
+            raise RuntimeError(f"Cannot load Baseline quality configuration: {exc}") from exc
+        if (
+            not np.isfinite(self.minimum_window_coverage_ratio)
+            or not 0 < self.minimum_window_coverage_ratio <= 1
+        ):
+            raise ValueError("baseline.window.minimum_coverage_ratio must be in (0, 1].")
         self.df: Optional[pd.DataFrame] = None
         self.baseline: Optional[pd.DataFrame] = None
         self.meta: dict[str, Any] = {}
