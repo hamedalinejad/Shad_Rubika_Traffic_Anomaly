@@ -823,6 +823,7 @@ class HistoricalDataPreparer:
             "series_id": self.series_id,
             "grid_phase_ms": BASELINE_GRID_PHASE_MS,
             "grid_tolerance_ms": BASELINE_GRID_TOLERANCE_MS,
+            "source_interval_seconds": int(self.source_interval_seconds),
             "timestamps_adjusted": 0,
             "exact_off_grid_count": exact_off_grid,
             "baseline_mapped_rows": int(df["is_valid"].sum()),
@@ -1135,6 +1136,7 @@ class HistoricalDataPreparer:
         report = {
             "report_type": "fill_gaps",
             "series_id": self.series_id,
+            "source_interval_seconds": int(self.source_interval_seconds),
             "method": method,
             "max_missing_points": max_missing_points,
             "rows_before": int(original_count),
