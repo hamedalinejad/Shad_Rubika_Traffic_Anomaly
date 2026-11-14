@@ -81,15 +81,18 @@ export function LiveCollectorPage() {
   const allSeries = Array.isArray(data?.series) ? data.series : [];
   const errorCount = allSeries.filter((item: any) => item.enabled && ["error", "future", "unknown"].includes(String(item.status || "").toLowerCase())).length;
   const warningCount = allSeries.filter((item: any) => item.enabled && ["delayed", "stale", "never_seen"].includes(String(item.status || "").toLowerCase())).length;
-  const isHealthy = ["active", "running", "fresh", "success", "healthy"].includes(String(data?.overall_state || "").toLowerCase());
-  const overallLabel = String(data?.overall_state || "CONNECTING").replace(/[_-]+/g, " ").toUpperCase();
+  const staleSnapshot = Boolean(error && data);
+  const isHealthy = !staleSnapshot && ["active", "running", "fresh", "success", "healthy"].includes(String(data?.overall_state || "").toLowerCase());
+  const overallLabel = staleSnapshot
+    ? "DATA STALE"
+    : String(data?.overall_state || "CONNECTING").replace(/[_-]+/g, " ").toUpperCase();
   const lastUpdate = data?.generated_at_utc
     ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "medium", timeZone: "Asia/Tehran" }).format(new Date(data.generated_at_utc)) + " IRAN"
     : "Waiting for first telemetry packet";
 
   return (
     <div className="live-ops">
-      <section className={`live-hero ${errorCount ? "has-errors" : warningCount ? "has-warnings" : "is-calm"}`}>
+      <section className={`live-hero ${staleSnapshot || warningCount ? "has-warnings" : errorCount ? "has-errors" : "is-calm"}`}>
         <div className="live-hero-grid" aria-hidden="true" />
         <div className="live-hero-topline">
           <span className="live-system-tag"><Sparkles size={13} /> INTELLIGENT TELEMETRY CENTER</span>
@@ -119,7 +122,7 @@ export function LiveCollectorPage() {
             <span className="live-orb-satellite live-orb-satellite-two"><Wifi size={12} /></span>
           </div>
         </div>
-        {error && <div className="live-global-error" role="alert"><AlertTriangle size={15} /><span><strong>Telemetry request failed</strong>{error}</span></div>}
+        {error && <div className="live-global-error" role="alert"><AlertTriangle size={15} /><span><strong>Telemetry request failed{staleSnapshot ? " · showing last successful snapshot" : ""}</strong>{error}</span></div>}
         <div className="live-hero-foot">
           <span><span className="live-foot-dot" /> AUTO REFRESH ENABLED</span>
           <span>LAST UPDATE · {lastUpdate}</span>
@@ -130,20 +133,20 @@ export function LiveCollectorPage() {
       <section className="live-section-heading">
         <div><span>01 / SYSTEM OVERVIEW</span><h2>Telemetry at a glance</h2><p>Live signal health across the collector registry and storage bus</p></div>
         <div className="live-health-summary">
-          <span className="live-health-indicator" style={{ background: tone(data?.overall_state) }} />
-          <strong>{isHealthy ? "All systems operational" : errorCount ? "Attention required" : warningCount ? "Some sources delayed" : overallLabel}</strong>
+          <span className="live-health-indicator" style={{ background: tone(staleSnapshot ? "stale" : data?.overall_state) }} />
+          <strong>{staleSnapshot ? "Snapshot is stale" : isHealthy ? "All systems operational" : errorCount ? "Attention required" : warningCount ? "Some sources delayed" : overallLabel}</strong>
         </div>
       </section>
 
       <section className="live-metrics-grid">
         <LiveMetric label="ENABLED SERIES" value={summary.enabled_series ?? "—"} hint="Active registry entries" icon={Activity} />
         <LiveMetric label="FRESH SOURCES" value={summary.fresh_series ?? "—"} hint="Within freshness window" icon={CheckCircle2} />
-        <LiveMetric label="WARNINGS" value={summary.delayed_series ?? warningCount} hint="Past warning threshold" icon={Clock3} />
-        <LiveMetric label="SOURCE ERRORS" value={summary.error_series ?? errorCount} hint="Past configured error threshold" icon={AlertTriangle} />
+        <LiveMetric label="WARNINGS" value={summary.delayed_series ?? (data ? warningCount : "—")} hint="Past warning threshold" icon={Clock3} />
+        <LiveMetric label="SOURCE ERRORS" value={summary.error_series ?? (data ? errorCount : "—")} hint="Past configured error threshold" icon={AlertTriangle} />
         <LiveMetric label="ERROR EVENTS · 15M" value={summary.events_errors_15m ?? "—"} hint="Persisted collector errors" icon={Radio} />
         <LiveMetric label="NEVER SEEN" value={summary.never_seen_series ?? "—"} hint="No sample received yet" icon={CircleDot} />
-        <LiveMetric label="BUS PENDING" value={Number(summary.points_pending || 0).toLocaleString("en-GB")} hint="Awaiting Core acknowledgment" icon={Database} />
-        <LiveMetric label="POINTS STORED" value={Number(summary.points_total || 0).toLocaleString("en-GB")} hint="Across configured stores" icon={Server} />
+        <LiveMetric label="BUS PENDING" value={data ? Number(summary.points_pending || 0).toLocaleString("en-GB") : "—"} hint="Awaiting Core acknowledgment" icon={Database} />
+        <LiveMetric label="POINTS STORED" value={data ? Number(summary.points_total || 0).toLocaleString("en-GB") : "—"} hint="Across configured stores" icon={Server} />
       </section>
 
       <section className="live-runtime-panel">
@@ -173,7 +176,7 @@ export function LiveCollectorPage() {
               <td>{Number(item.total || 0).toLocaleString("en-GB")}</td><td>{Number(item.pending || 0).toLocaleString("en-GB")}</td><td><code>{item.table || "—"}</code></td>
             </tr>;
           })}
-          {!series.length && <tr><td colSpan={7} className="live-table-empty">No enabled series match this filter.</td></tr>}
+          {!series.length && <tr><td colSpan={7} className="live-table-empty">{data ? "No enabled series match this filter." : "Waiting for the first Collector status snapshot…"}</td></tr>}
         </tbody></table></div>
         <div className="live-table-foot"><span><span className="live-foot-dot" /> LIVE REGISTRY SNAPSHOT</span><span>Freshness boundaries include configured source lag</span></div>
       </section>
