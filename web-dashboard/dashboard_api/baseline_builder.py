@@ -142,7 +142,26 @@ def _discover_raw_history_runs() -> dict[str, list[dict[str, Any]]]:
                     metadata_path = None
             # Do not advertise raw CSVs that cannot be provenance-checked
             # by the manual Baseline worker. Integrity is re-hashed at selection time.
-            if metadata_path is None:
+            if metadata_path is None or metadata_path != csv_path.with_name(csv_path.stem + ".metadata.json"):
+                continue
+            metadata = _read_json(metadata_path)
+            panel_context = metadata.get("panel_context") if isinstance(metadata, dict) and isinstance(metadata.get("panel_context"), dict) else {}
+            raw_rows = metadata.get("row_count") if isinstance(metadata, dict) else None
+            record_rows = panel.get("rows")
+            if (
+                not isinstance(metadata, dict)
+                or metadata.get("immutable") is not True
+                or str(metadata.get("panel_file") or "").casefold() != str(panel.get("panel_file") or "").casefold()
+                or str(panel_context.get("series_id") or "").casefold() != series_id.casefold()
+                or not str(panel.get("content_sha256") or "").strip()
+                or str(metadata.get("content_sha256") or "").casefold() != str(panel.get("content_sha256") or "").casefold()
+                or isinstance(raw_rows, bool)
+                or not isinstance(raw_rows, int)
+                or isinstance(record_rows, bool)
+                or not isinstance(record_rows, int)
+                or raw_rows <= 0
+                or raw_rows != record_rows
+            ):
                 continue
             entry = {
                 "date": run_dir.parent.name,
