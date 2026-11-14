@@ -677,8 +677,9 @@ def _collect_series_once(
     bus_override: PointBus | None = None,
 ) -> tuple[GrafanaClient, dict[str, Any]]:
     series_id = series["series_id"]
-    # Registry tables are initialized together before the first collection cycle.
-    # Reuse the shared Bus handle; per-series handles only bind to those ready tables.
+    # Keep the shared base Bus handle, but do not create/migrate this series table
+    # during serial preflight. Resolve its table only after Grafana has returned a
+    # usable point, so new DCN tables cannot block legacy panels before intake.
     base_bus = bus
     bus = bus_override
     body = query_body if query_body is not None else GrafanaClient.load_query_body(series)
@@ -1014,7 +1015,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
     events = _events(cfg)
     if disabled_n and not quiet:
         ui.dim(f"Panels disabled in config: {disabled_n} (not collected this cycle)")
-    base_bus = _ensure_registry_bus_tables(cfg)
+    base_bus = _bus(cfg)
     prepared_clients: dict[str, GrafanaClient] = {}
     client_errors: dict[str, Exception] = {}
     endpoint_semaphores: dict[str, threading.BoundedSemaphore] = {}
@@ -1079,8 +1080,9 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                 if not isinstance(table_value, str) or not table_value.strip():
                     raise ValueError(f"{sid}: Registry bus_table is missing")
                 table = table_value
-                # Validate the Registry identifier only. The complete table set
-                # was initialized once before this collection cycle began.
+                # Validate the Registry identifier without touching SQLite here.
+                # Table creation/migration is deferred until a valid Grafana point
+                # arrives in the worker, preserving priority for existing panels.
                 PointBus._safe_table(table)
                 preflight_stage = "credentials"
                 if client_key not in prepared_clients and client_key not in client_errors:
@@ -1966,10 +1968,6 @@ def cmd_loop() -> None:
 
 
 def _cmd_loop(cfg: dict[str, Any]) -> None:
-    # Initialize all Registry tables immediately, before the first scheduled
-    # Grafana poll. Core may start concurrently and must never depend on a
-    # successful first response to discover its storage schema.
-    _ensure_registry_bus_tables(cfg)
     poll = cfg.get("poll") or {}
     try:
         fail_warn = max(1, int(3 if poll.get("max_consecutive_failures_warn") is None else poll.get("max_consecutive_failures_warn")))
