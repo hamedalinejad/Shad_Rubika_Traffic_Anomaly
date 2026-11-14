@@ -1083,7 +1083,9 @@ export function SystemStatusPage() {
           </table>
         </div>
       ) : (
-        <p style={{ margin: 0, fontSize: 11 }}>No quarantined points are currently recorded in the visible ledger window.</p>
+        <p style={{ margin: 0, fontSize: 11 }}>
+          {data ? "No quarantined points are currently recorded in the visible ledger window." : "Waiting for the first Core health snapshot…"}
+        </p>
       )}
 
       <h3 style={{ margin: "20px 0 5px", color: "var(--ink-secondary)", fontSize: 12 }}>Source freshness by series</h3>
@@ -1097,7 +1099,7 @@ export function SystemStatusPage() {
             <th align="left">pending Bus rows</th><th align="left">raw age (s)</th><th align="left">effective age (s)</th>
           </tr></thead>
           <tbody>
-            {rows.map((row: any) => (
+            {rows.length ? rows.map((row: any) => (
               <tr key={row.series_id}>
                 <td>{row.display_name || row.series_id}</td>
                 <td>{row.state}</td>
@@ -1106,7 +1108,11 @@ export function SystemStatusPage() {
                 <td>{row.raw_age_seconds != null ? Number(row.raw_age_seconds).toFixed(1) : "—"}</td>
                 <td>{row.effective_age_seconds != null ? Number(row.effective_age_seconds).toFixed(1) : "—"}</td>
               </tr>
-            ))}
+            )) : (
+              <tr><td colSpan={6} style={{ textAlign: "center", color: "var(--muted)" }}>
+                {data ? "No enabled series health records are available." : "Waiting for the first Core health snapshot…"}
+              </td></tr>
+            )}
           </tbody>
         </table>
       </div>
