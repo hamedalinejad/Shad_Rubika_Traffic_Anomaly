@@ -1015,8 +1015,10 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
     events = _events(cfg)
     if disabled_n and not quiet:
         ui.dim(f"Panels disabled in config: {disabled_n} (not collected this cycle)")
-    base_bus = _bus(cfg)
-    prepared_clients: dict[str, GrafanaClient] = {}
+    # Prepare the complete Registry schema before accepting collection work.
+    # The operation is one bounded SQLite transaction and is idempotent.
+    base_bus = _ensure_registry_bus_tables(cfg)
+    prepared_clients: dict[str, GrafanaClient] =
     client_errors: dict[str, Exception] = {}
     endpoint_semaphores: dict[str, threading.BoundedSemaphore] = {}
     endpoint_breakers: dict[str, Any] = {}
@@ -1977,7 +1979,12 @@ def _cmd_loop(cfg: dict[str, Any]) -> None:
     # thresholds may differ, but a single panel must never move the whole
     # collector loop onto an odd-minute phase.
     series_list = _enabled_series(cfg)
-    primary = series_list[0] if series_list else {}
+    if not series_list:
+        raise ValueError("Collector Registry has no enabled series to initialize")
+    # Establish every configured points table before publishing the starting
+    # heartbeat or allowing Core to attach to the shared Bus.
+    _ensure_registry_bus_tables(cfg)
+    primary = series_list[0]
     sched = SeriesSchedule.from_cfg(cfg)
 
     events = _events(cfg)
