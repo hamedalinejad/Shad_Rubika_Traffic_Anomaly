@@ -1499,6 +1499,27 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                 )
                 and time.monotonic() < cycle_deadline - 1.0
             ]
+            # Give series with no usable response/data the first retry slots;
+            # keep configured priority and original order as stable tie-breakers.
+            retry_jobs.sort(
+                key=lambda job: (
+                    0 if (
+                        first_pass.get(job["series_id"], {}).get("last_result") is None
+                        and not first_pass.get(job["series_id"], {}).get("cycle_had_new_point")
+                    ) else 1,
+                    _series_priority(job["series"]),
+                )
+            )
+            no_data_retry_count = sum(
+                1 for job in retry_jobs
+                if first_pass.get(job["series_id"], {}).get("last_result") is None
+                and not first_pass.get(job["series_id"], {}).get("cycle_had_new_point")
+            )
+            logger.info(
+                "collector retry queue prioritized no_data=%d other=%d",
+                no_data_retry_count,
+                len(retry_jobs) - no_data_retry_count,
+            )
             # Configured counts are TOTAL attempts and include the first-pass result.
             freshness_retry_rounds = {
                 job["series_id"]: int(bool(first_pass.get(job["series_id"], {}).get("retry_exhausted")))
