@@ -257,3 +257,8 @@ export async function postCollectorConfig(expectedRevision: string, changes: Arr
 export async function fetchCollectorStatus(): Promise<any> {
   return fetchJson("/api/collector/status");
 }
+
+
+export async function postShutdown(): Promise<any> {
+  return postJson("/api/system/shutdown", {});
+}
