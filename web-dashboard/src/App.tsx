@@ -101,9 +101,15 @@ export default function App() {
   const collectorState = String(collectorSnapshot?.process_heartbeat?.status || "checking").toUpperCase();
   const collectorIndicatorState = collectorSnapshotError
     ? (collectorSnapshot ? "stale" : "unavailable")
-    : collectorSnapshot
-      ? (collectorState === "RUNNING" ? "running" : "stopped")
-      : "checking";
+    : !collectorSnapshot
+      ? "checking"
+      : collectorState === "RUNNING"
+        ? "running"
+        : ["DEGRADED", "STARTING", "STALE"].includes(collectorState)
+          ? "degraded"
+          : ["MISSING", "INVALID", "UNKNOWN"].includes(collectorState)
+            ? "unavailable"
+            : "stopped";
   const healthySeriesCount = collectorSnapshot
     ? (collectorSnapshot.series || []).filter((row: any) => row.enabled && row.status === "fresh").length
     : null;
@@ -197,7 +203,7 @@ export default function App() {
                 <div><small>ATTENTION</small><b>{attentionSeriesCount ?? "—"}</b></div>
               </div>
               <div className="intelligence-side-line">
-                <i className={collectorIndicatorState === "running" ? "is-connected" : "is-disconnected"} />
+                <i className={collectorIndicatorState === "running" ? "is-connected" : collectorIndicatorState === "degraded" || collectorIndicatorState === "stale" ? "is-degraded" : "is-disconnected"} />
                 {collectorIndicatorState === "stale"
                   ? "COLLECTOR · DATA STALE"
                   : collectorIndicatorState === "unavailable"
