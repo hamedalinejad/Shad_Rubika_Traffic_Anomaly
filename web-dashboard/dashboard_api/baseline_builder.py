@@ -312,6 +312,7 @@ def _info_payload() -> dict[str, Any]:
             "manual_default_window_days": int(window.get("default_days") or 60),
             "automatic_default_window_days": int(creator.get("baseline_window_days") or 120),
             "minimum_window_days": int(window.get("min_days") or 7),
+            "minimum_window_coverage_ratio": float(window.get("minimum_coverage_ratio", 0.95)),
             "maximum_window_days": MAX_WINDOW_DAYS,
             "max_fill_missing_points": int(creator.get("max_fill_missing_points") or 2),
             "download_start": str(creator.get("start_datetime") or "2026-01-01T00:00:00"),
