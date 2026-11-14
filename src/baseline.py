@@ -701,7 +701,12 @@ class BaselineBuilder:
             rows_excluded_conflict=int(self.meta.get("rows_excluded_conflict") or 0),
         )
         manifest = {**identity, **quality, **{k: self.meta.get(k) for k in (
-            "window_days", "window_start", "window_end", "group_key", "columns"
+            "window_days", "window_start", "window_end",
+            "window_expected_start_ts", "window_coverage_days",
+            "window_coverage_ratio", "window_minimum_coverage_ratio",
+            "source_interval_seconds", "expected_slots_per_day",
+            "slot_coverage_ratio", "ready_coverage_ratio",
+            "group_key", "columns",
         )}}
         if source_provenance:
             manifest["source_provenance"] = source_provenance
