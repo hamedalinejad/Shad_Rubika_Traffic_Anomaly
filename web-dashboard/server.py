@@ -157,7 +157,7 @@ $self = __DASHBOARD_PID__
 $targets = Get-CimInstance Win32_Process | Where-Object {
   $_.ProcessId -ne $self -and $_.CommandLine -and
   $_.CommandLine.ToLowerInvariant().Contains($root) -and
-  $_.CommandLine -match '(?i)run_core\.py|run_collector\.py|run_dashboard\.py|run_collector_loop\.bat|run_core\.bat|run_dashboard\.bat|history_collector|baseline_worker'
+  $_.CommandLine -match '(?i)run_core\.py|run_collector\.py|run_dashboard\.py|run_collector_loop\.bat|run_core\.bat|history_collector|baseline_worker'
 }
 $ids = @($targets | ForEach-Object { [int]$_.ProcessId })
 foreach ($id in $ids) { & taskkill.exe /PID $id /T 2>$null | Out-Null }
