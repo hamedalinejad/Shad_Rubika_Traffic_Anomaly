@@ -58,17 +58,32 @@ def _finite_sqlite_number(value: Any, field: str) -> float | None:
     return number
 
 
+def _enable_wal_once(conn: sqlite3.Connection, owner: Any) -> None:
+    """Enable persistent WAL mode once per store instance, not per query."""
+    if getattr(owner, "_wal_initialized", False):
+        return
+    mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()
+    if not mode or str(mode[0]).lower() != "wal":
+        raise RuntimeError(f"Could not enable SQLite WAL mode for {owner.db_path}")
+    owner._wal_initialized = True
+
+
 class DetectionStore:
     def __init__(self, db_path: Path):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._wal_initialized = False
         self._latest_timestamp_cache: dict[str, int | None] = {}
         self._init()
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=30)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
+        try:
+            _enable_wal_once(conn, self)
+        except Exception:
+            conn.close()
+            raise
         return conn
 
     def _init(self) -> None:
@@ -303,13 +318,18 @@ class AlertStore:
     def __init__(self, db_path: Path):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._wal_initialized = False
         self._init()
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=30)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA busy_timeout=30000;")
+        try:
+            _enable_wal_once(conn, self)
+            conn.execute("PRAGMA busy_timeout=30000;")
+        except Exception:
+            conn.close()
+            raise
         return conn
 
     def _init(self) -> None:
@@ -954,13 +974,18 @@ class CoreStateStore:
     def __init__(self, db_path: Path):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._wal_initialized = False
         self._init()
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=30)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA busy_timeout=30000;")
+        try:
+            _enable_wal_once(conn, self)
+            conn.execute("PRAGMA busy_timeout=30000;")
+        except Exception:
+            conn.close()
+            raise
         return conn
 
     def _init(self) -> None:
@@ -1147,12 +1172,17 @@ class EvaluationStore:
     def __init__(self, db_path: Path):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._wal_initialized = False
         self._init()
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=30)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
+        try:
+            _enable_wal_once(conn, self)
+        except Exception:
+            conn.close()
+            raise
         return conn
 
     def _init(self) -> None:
