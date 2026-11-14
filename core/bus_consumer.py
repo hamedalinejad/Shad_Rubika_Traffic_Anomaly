@@ -141,12 +141,12 @@ class BusConsumer:
         out: list[dict[str, Any]] = []
         with _managed_connection(self._connect) as conn:
             existing_tables = {
-                str(row["name"])
+                str(row["name"]).casefold()
                 for row in conn.execute(
                     "SELECT name FROM sqlite_master WHERE type='table'"
                 ).fetchall()
             }
-            missing_tables = [table for table in use_tables if table not in existing_tables]
+            missing_tables = [table for table in use_tables if table.casefold() not in existing_tables]
             self.last_missing_tables = tuple(missing_tables)
             missing_set = set(missing_tables)
             available = [table for table in use_tables if table not in missing_set]
