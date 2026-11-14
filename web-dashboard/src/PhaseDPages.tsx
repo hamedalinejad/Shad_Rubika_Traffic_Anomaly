@@ -69,7 +69,7 @@ function Panel({ title, children }: { title: string; children: ReactNode }) {
 
 function Err({ error }: { error: string | null }) {
   if (!error) return null;
-  return <p style={{ color: "#c0392b" }}>{error}</p>;
+  return <p role="alert" aria-live="polite" style={{ color: "#c0392b" }}>{error}</p>;
 }
 
 /** D5.2.1 — generic series page */
