@@ -460,9 +460,28 @@ def _reports_root() -> Path:
 def _safe_run_dir(reports_root: Path, date: str, run_id: str) -> Path:
     if not _RUN_DATE_RE.fullmatch(date) or not _RUN_ID_RE.fullmatch(run_id):
         raise BaselineStudioError("Invalid run date or identifier.")
-    candidate = (reports_root / date / run_id).resolve()
-    if candidate.parent != (reports_root / date).resolve():
-        raise BaselineStudioError("Invalid report path.")
+    try:
+        parsed_date = datetime.strptime(date, "%Y-%m-%d").date()
+    except ValueError as exc:
+        raise BaselineStudioError("Invalid calendar date.") from exc
+    if parsed_date.isoformat() != date:
+        raise BaselineStudioError("Invalid calendar date.")
+
+    root = reports_root.resolve()
+    day_dir = (root / date).resolve()
+    try:
+        day_dir.relative_to(root)
+    except ValueError as exc:
+        raise BaselineStudioError("Date folder resolves outside the configured storage root.") from exc
+    if day_dir.parent != root:
+        raise BaselineStudioError("Invalid date folder path.")
+    candidate = (day_dir / run_id).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError as exc:
+        raise BaselineStudioError("Run folder resolves outside the configured storage root.") from exc
+    if candidate.parent != day_dir:
+        raise BaselineStudioError("Invalid run folder path.")
     return candidate
 
 
