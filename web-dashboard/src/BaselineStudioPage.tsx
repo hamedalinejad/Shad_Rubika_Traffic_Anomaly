@@ -243,10 +243,17 @@ export function BaselineStudioPage() {
     );
   }, [folder, info]);
   const modeMeta = MODES.find((item) => item.id === mode) || MODES[0];
+  const selectedPreparedVersionAvailable = Boolean(
+    selectedPanel
+    && selectedHistoryVersion
+    && selectedPanel.history_versions?.some((version) => version.id === selectedHistoryVersion)
+  );
   const manualSourceReady = mode !== "manual" || Boolean(
     selectedPanel && (selectedHistorySource === "raw"
       ? selectedRawHistoryRunId && selectedPanel.raw_history_runs?.some((run) => run.id === selectedRawHistoryRunId)
-      : selectedHistoryVersion && selectedPanel.history_versions?.some((version) => version.id === selectedHistoryVersion) || selectedPanel.historical_ready)
+      : selectedHistoryVersion
+        ? selectedPreparedVersionAvailable
+        : selectedPanel.historical_ready)
   );
   const targetCount = mode === "automatic_new"
     ? (info?.counts.new_dcn_panels || 0)
@@ -286,6 +293,15 @@ export function BaselineStudioPage() {
     }
     if (mode === "manual" && selectedHistorySource === "raw" && !selectedRawHistoryRunId) {
       setError("Select a completed raw History Collector run for this Series.");
+      return;
+    }
+    if (
+      mode === "manual"
+      && selectedHistorySource === "prepared"
+      && selectedHistoryVersion
+      && !selectedPanel?.history_versions?.some((version) => version.id === selectedHistoryVersion)
+    ) {
+      setError("The selected prepared-history snapshot is no longer available for this Series. Refresh the catalog and select a valid version.");
       return;
     }
     if (mode === "manual" && selectedHistorySource === "prepared" && !selectedHistoryVersion && !selectedPanel?.historical_ready) {
