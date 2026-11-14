@@ -317,6 +317,9 @@ def cmd_loop() -> int:
                 worker = None
                 stop_event.wait(retry_delay(consecutive_failures))
             except BaseException as exc:
+                if isinstance(exc, RuntimeError) and "Another Core process is already active" in str(exc):
+                    log.critical("Core startup refused because another Core writer is already active: %s", exc)
+                    raise SystemExit(73) from exc
                 consecutive_failures += 1
                 log.exception(
                     "Core service-level failure type=%s consecutive_failures=%d; rebuilding runtime",
