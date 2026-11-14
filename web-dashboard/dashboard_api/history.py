@@ -515,9 +515,23 @@ def _start_collection(days: Any, series_ids: Any = None) -> dict[str, Any]:
         query_dir = Path(str((config.get("source") or {}).get("queries_dir") or "config/queries"))
         if not query_dir.is_absolute():
             query_dir = (PROJECT_ROOT / query_dir).resolve()
+        seen_query_files: dict[str, str] = {}
         for sid in normalized_ids:
             query_file = available[sid]
-            if not (query_dir / query_file).is_file():
+            query_key = query_file.casefold()
+            previous_series = seen_query_files.get(query_key)
+            if previous_series is not None:
+                raise HistoryApiError(
+                    f"Selected Series IDs {previous_series} and {sid} resolve to the same query file {query_file}; "
+                    "one query file must map to exactly one selected Series."
+                )
+            seen_query_files[query_key] = sid
+            query_path = (query_dir / query_file).resolve()
+            try:
+                query_path.relative_to(query_dir.resolve())
+            except ValueError as exc:
+                raise HistoryApiError(f"Query file path for {sid} escapes the configured queries directory.") from exc
+            if not query_path.is_file():
                 raise HistoryApiError(f"Query file for {sid} was not found: {query_file}")
             selected_query_files.append(query_file)
         selected_series_ids = normalized_ids
