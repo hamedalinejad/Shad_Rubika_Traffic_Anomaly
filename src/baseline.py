@@ -417,11 +417,15 @@ class BaselineBuilder:
         max_ts = int(df["timestamp_ms"].max())
         min_ts_full = int(df["timestamp_ms"].min())
 
-        # None / 0 = use entire historical file (recommended when range was filtered upstream)
-        if self.window_days is None or int(self.window_days) <= 0:
+        # None = use the entire prepared history. A fixed-day window must
+        # actually contain the requested duration; otherwise a retention-limited
+        # download could silently publish a 30-day baseline labeled as 90 days.
+        if self.window_days is None:
             windowed = df.copy().reset_index(drop=True)
             min_ts = min_ts_full
             window_label = "all"
+            coverage_days = None
+            coverage_ratio = None
         else:
             # Integer-millisecond arithmetic avoids float datetime round-trip drift.
             min_ts = int(max_ts) - int(self.window_days) * 86400000
@@ -431,6 +435,22 @@ class BaselineBuilder:
                 raise RuntimeError(
                     f"No rows inside the last {self.window_days} days window."
                 )
+            actual_start_ts = int(windowed["timestamp_ms"].min())
+            actual_span_ms = max(0, int(max_ts) - actual_start_ts)
+            requested_span_ms = int(self.window_days) * 86400000
+            coverage_days = actual_span_ms / 86400000
+            coverage_ratio = min(1.0, actual_span_ms / requested_span_ms)
+            self.meta["window_expected_start_ts"] = int(min_ts)
+            self.meta["window_coverage_days"] = round(coverage_days, 3)
+            self.meta["window_coverage_ratio"] = round(coverage_ratio, 4)
+            self.meta["window_minimum_coverage_ratio"] = float(self.minimum_window_coverage_ratio)
+            if coverage_ratio < self.minimum_window_coverage_ratio:
+                raise RuntimeError(
+                    f"Insufficient historical coverage for a {self.window_days}-day Baseline window: "
+                    f"only {coverage_days:.2f} days ({coverage_ratio:.1%}) are available; "
+                    f"at least {self.minimum_window_coverage_ratio:.0%} is required. "
+                    "Collect more History or reduce the Baseline window."
+                )
 
         self.meta["window_days"] = window_label
         self.meta["window_start_ts"] = int(windowed["timestamp_ms"].min())
@@ -438,6 +458,9 @@ class BaselineBuilder:
         self.meta["window_start"] = str(windowed["date"].min())
         self.meta["window_end"] = str(windowed["date"].max())
         self.meta["rows_in_window"] = len(windowed)
+        self.meta.setdefault("window_coverage_days", coverage_days)
+        self.meta.setdefault("window_coverage_ratio", coverage_ratio)
+        self.meta.setdefault("window_minimum_coverage_ratio", float(self.minimum_window_coverage_ratio))
         self.meta["rows_total_clean"] = len(df)
         self.meta["window_years"] = sorted({int(x) for x in windowed["year"].unique()})
         self.meta["window_months"] = sorted({int(x) for x in windowed["month"].unique()})
