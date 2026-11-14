@@ -7,6 +7,7 @@ import shutil
 import sys
 import time
 from datetime import datetime, timezone
+from threading import Event
 from typing import Any
 
 from core.config import load_core_config, resolve_path
@@ -124,72 +125,219 @@ def cmd_once() -> None:
     )
 
 
-def cmd_loop() -> None:
-    """Run the canonical Core evaluator continuously."""
+def cmd_loop() -> int:
+    """Run Core as a self-recovering service; stop only on an explicit operator signal."""
     import os
+    import signal
+
+    stop_event = Event()
+    previous_handlers: dict[int, Any] = {}
+
+    def request_stop(signum: int, _frame: Any) -> None:
+        # Defer shutdown until the active batch reaches its durable ACK boundary.
+        stop_event.set()
+        try:
+            signame = signal.Signals(signum).name
+        except (ValueError, AttributeError):
+            signame = str(signum)
+        log.warning("Core shutdown requested by signal=%s; finishing the active batch before exit", signame)
+
+    for signal_name in ("SIGINT", "SIGTERM", "SIGBREAK"):
+        signum = getattr(signal, signal_name, None)
+        if signum is None:
+            continue
+        try:
+            previous_handlers[int(signum)] = signal.getsignal(signum)
+            signal.signal(signum, request_stop)
+        except (OSError, RuntimeError, ValueError):
+            # Signal registration can be unavailable in embedded/non-main-thread use.
+            previous_handlers.pop(int(signum), None)
+
     process_started = datetime.now(timezone.utc).isoformat(timespec="seconds")
     log.info("Core loop process starting pid=%s started_at_utc=%s", os.getpid(), process_started)
-    worker = CoreWorker()
-    log.info("Core runtime initialized pid=%s series=%s tables=%s poll_seconds=%s batch_size=%s", os.getpid(), len(worker._catalog), len(worker._tables()), worker.poll_seconds, worker.batch_size)
     print()
     print("=" * 76)
-    print("CORE LOOP · CANONICAL RULE EVALUATOR")
-    print(
-        f"  poll={worker.poll_seconds:g}s  batch={worker.batch_size}  "
-        f"series={len(worker._catalog)}"
-    )
-    print("  Ctrl+C to stop safely.")
+    print("CORE LOOP · CANONICAL RULE EVALUATOR · SELF-RECOVERING")
+    print("  Ctrl+C to request a safe stop after the active batch.")
     print("=" * 76)
-    _load_baseline_soft(worker)
 
-    with worker.exclusive_service_lock():
-        cycle = 0
-        try:
-            while True:
-                started = time.monotonic()
-                cycle += 1
-                try:
-                    stats = worker.run_once()
-                except Exception as exc:
-                    _end_status_line()
-                    log.exception("Core cycle failed: %s", exc)
-                    elapsed = time.monotonic() - started
-                    time.sleep(max(0.5, worker.poll_seconds - elapsed))
-                    continue
+    worker: CoreWorker | None = None
+    cycle = 0
+    consecutive_failures = 0
+    restart_count = 0
 
-                errors = int(stats.get("errors") or 0)
-                matches = int(stats.get("rule_matches") or 0)
-                reload_status = str(stats.get("config_reload_status") or "applied")
-                if errors:
-                    flag = "ERROR"
-                elif reload_status == "restart_required":
-                    flag = "RESTART"
-                elif reload_status in {"invalid", "registry_unavailable"}:
-                    flag = "CONFIG"
-                else:
-                    flag = "MATCH" if matches else "OK"
-                reload_mark = (
-                    " CFG-RELOADED" if stats.get("config_reloaded")
-                    else " RESTART-REQUIRED" if reload_status == "restart_required"
-                    else " CONFIG-INVALID" if reload_status in {"invalid", "registry_unavailable"}
-                    else ""
+    def retry_delay(attempt: int) -> float:
+        return float(min(30, 2 ** min(max(0, attempt - 1), 5)))
+
+    try:
+        while not stop_event.is_set():
+            try:
+                if worker is None:
+                    log.warning(
+                        "Core worker initialization starting restart_count=%s",
+                        restart_count,
+                    )
+                    worker = CoreWorker()
+                    restart_count += 1
+                    log.info(
+                        "Core runtime initialized pid=%s series=%s tables=%s poll_seconds=%s batch_size=%s",
+                        os.getpid(), len(worker._catalog), len(worker._tables()),
+                        worker.poll_seconds, worker.batch_size,
+                    )
+                    print(
+                        f"  poll={worker.poll_seconds:g}s  batch={worker.batch_size}  "
+                        f"series={len(worker._catalog)}"
+                    )
+                    _load_baseline_soft(worker)
+
+                with worker.exclusive_service_lock():
+                    while not stop_event.is_set():
+                        started = time.monotonic()
+                        cycle += 1
+                        try:
+                            stats = worker.run_once()
+                        except KeyboardInterrupt:
+                            # Fallback for hosts where signal handlers cannot be installed.
+                            stop_event.set()
+                            log.warning("Core received KeyboardInterrupt; stopping after cycle=%d", cycle)
+                            break
+                        except SystemExit as exc:
+                            # A library calling sys.exit(0) must never silently terminate
+                            # a production monitoring loop.
+                            consecutive_failures += 1
+                            log.error(
+                                "Unexpected SystemExit intercepted inside Core cycle=%d code=%r; "
+                                "service will recover instead of exiting",
+                                cycle, exc.code,
+                            )
+                            _end_status_line()
+                            if consecutive_failures >= 3:
+                                worker = None
+                                delay = retry_delay(consecutive_failures)
+                                log.exception(
+                                    "Core worker will be reconstructed after repeated SystemExit failures "
+                                    "attempt=%d delay_seconds=%.1f",
+                                    consecutive_failures, delay,
+                                )
+                                stop_event.wait(delay)
+                                break
+                            stop_event.wait(retry_delay(consecutive_failures))
+                            continue
+                        except BaseException as exc:
+                            # Catch failures beyond Exception (but keep explicit operator
+                            # interrupts above). The Bus row remains pending unless its
+                            # durable evaluation/state and ACK path completed.
+                            consecutive_failures += 1
+                            elapsed = time.monotonic() - started
+                            _end_status_line()
+                            log.exception(
+                                "Core cycle raised an unexpected throwable cycle=%d "
+                                "type=%s consecutive_failures=%d duration_seconds=%.3f",
+                                cycle, type(exc).__name__, consecutive_failures, elapsed,
+                            )
+                            delay = retry_delay(consecutive_failures)
+                            if consecutive_failures >= 3:
+                                worker = None
+                                log.error(
+                                    "Rebuilding Core worker after repeated cycle failures "
+                                    "attempt=%d delay_seconds=%.1f",
+                                    consecutive_failures, delay,
+                                )
+                                stop_event.wait(delay)
+                                break
+                            stop_event.wait(delay)
+                            continue
+
+                        consecutive_failures = 0
+                        errors = int(stats.get("errors") or 0)
+                        matches = int(stats.get("rule_matches") or 0)
+                        reload_status = str(stats.get("config_reload_status") or "applied")
+                        if errors:
+                            flag = "ERROR"
+                        elif reload_status == "restart_required":
+                            flag = "RESTART"
+                        elif reload_status in {"invalid", "registry_unavailable"}:
+                            flag = "CONFIG"
+                        else:
+                            flag = "MATCH" if matches else "OK"
+                        reload_mark = (
+                            " CFG-RELOADED" if stats.get("config_reloaded")
+                            else " RESTART-REQUIRED" if reload_status == "restart_required"
+                            else " CONFIG-INVALID" if reload_status in {"invalid", "registry_unavailable"}
+                            else ""
+                        )
+                        status = (
+                            f"CORE {flag}  {_utc_clock()}  cycle={cycle}  "
+                            f"fetched={stats.get('fetched', 0)}  "
+                            f"processed={stats.get('processed', 0)}  "
+                            f"matches={matches}  errors={errors}{reload_mark}"
+                        )
+                        _write_status_line(status)
+                        elapsed = time.monotonic() - started
+                        bus_stats = stats.get("bus") if isinstance(stats.get("bus"), dict) else {}
+                        pending_raw = bus_stats.get("pending")
+                        try:
+                            pending = int(pending_raw)
+                        except (TypeError, ValueError, OverflowError):
+                            pending = -1
+                        backlog = pending > 0 if pending >= 0 else bool(stats.get("batch_full"))
+                        log.info(
+                            "Core cycle completed cycle=%d status=%s fetched=%s processed=%s "
+                            "pending=%s backlog=%s matches=%s errors=%s retrying=%s "
+                            "quarantined=%s duration_seconds=%.3f throughput_points_per_second=%s",
+                            cycle, flag, stats.get("fetched", 0), stats.get("processed", 0),
+                            pending, backlog, matches, errors, stats.get("retrying_points", 0),
+                            stats.get("quarantined_points", 0), elapsed,
+                            stats.get("throughput_points_per_second", 0),
+                        )
+
+                        # Do not spin at 0.5s while the Bus is continuously backlogged.
+                        # Drain with a bounded pause; use the configured poll interval only
+                        # when the queue is empty.
+                        if backlog:
+                            delay = max(1.0, min(5.0, worker.poll_seconds / 10.0))
+                        else:
+                            delay = max(1.0, worker.poll_seconds - elapsed)
+                        stop_event.wait(delay)
+
+            except KeyboardInterrupt:
+                stop_event.set()
+                log.warning("Core service received KeyboardInterrupt outside the cycle")
+            except SystemExit as exc:
+                if exc.code == 73:
+                    # Exit 73 is reserved for a duplicate Core writer. Restarting here
+                    # would create an endless competing-process loop.
+                    log.critical("Core startup refused: another Core writer owns the service lock")
+                    raise
+                consecutive_failures += 1
+                log.exception(
+                    "Unexpected SystemExit during Core startup/service code=%r; retrying",
+                    exc.code,
                 )
-                status = (
-                    f"CORE {flag}  {_utc_clock()}  cycle={cycle}  "
-                    f"fetched={stats.get('fetched', 0)}  "
-                    f"processed={stats.get('processed', 0)}  "
-                    f"matches={matches}  errors={errors}{reload_mark}"
+                worker = None
+                stop_event.wait(retry_delay(consecutive_failures))
+            except BaseException as exc:
+                consecutive_failures += 1
+                log.exception(
+                    "Core service-level failure type=%s consecutive_failures=%d; rebuilding runtime",
+                    type(exc).__name__, consecutive_failures,
                 )
-                _write_status_line(status)
-                elapsed = time.monotonic() - started
-                log.info("Core cycle completed cycle=%d status=%s fetched=%s processed=%s matches=%s errors=%s retrying=%s quarantined=%s duration_seconds=%.3f", cycle, flag, stats.get("fetched", 0), stats.get("processed", 0), matches, errors, stats.get("retrying_points", 0), stats.get("quarantined_points", 0), elapsed)
-                time.sleep(max(0.5, worker.poll_seconds - elapsed))
-        except KeyboardInterrupt:
-            _end_status_line()
-            log.warning("Core loop received KeyboardInterrupt; stopping cleanly after cycle=%d", cycle)
-            print("Core loop stopped.")
-        finally:
-            log.info("Core loop leaving processing loop final_cycle=%d", cycle)
+                worker = None
+                stop_event.wait(retry_delay(consecutive_failures))
+
+        _end_status_line()
+        log.warning(
+            "Core loop stopped cleanly pid=%s final_cycle=%d restart_count=%d",
+            os.getpid(), cycle, restart_count,
+        )
+        print("Core loop stopped cleanly.")
+        return 0
+    finally:
+        for signum, handler in previous_handlers.items():
+            try:
+                signal.signal(signum, handler)
+            except (OSError, RuntimeError, ValueError):
+                pass
 
 
 def cmd_failures(args: list[str] | None = None) -> None:
@@ -246,7 +394,7 @@ def cmd_health() -> None:
     print(json.dumps(report, indent=2, ensure_ascii=False, default=str))
 
 
-def main(argv: list[str] | None = None) -> None:
+def main(argv: list[str] | None = None) -> int:
 
     argv = list(sys.argv[1:] if argv is None else argv)
     cmd = argv[0].lower() if argv else "status"
@@ -269,8 +417,9 @@ def main(argv: list[str] | None = None) -> None:
     if action is None:
         print("Usage: run_core.py [status|once|loop|failures|health]")
         raise SystemExit(2)
-    action()
+    result = action()
+    return int(result) if isinstance(result, int) else 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
