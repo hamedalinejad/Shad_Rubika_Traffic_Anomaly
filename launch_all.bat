@@ -19,7 +19,7 @@ echo.
 echo Waiting for the complete Collector Bus Registry schema...
 set "BUS_READY="
 for /L %%I in (1,1,90) do (
-  "%PY%" -c "import json,sqlite3,pathlib,sys; c=json.load(open('config/collector.json',encoding='utf-8')); raw=(c.get('storage') or {}).get('sqlite_path') or 'data/bus/points.sqlite'; p=pathlib.Path(raw); p=p if p.is_absolute() else pathlib.Path.cwd()/p; expected={str(x.get('bus_table') or '').casefold() for x in c.get('series',[]) if isinstance(x,dict) and x.get('enabled') is True and x.get('bus_table')}; con=sqlite3.connect(p.resolve().as_uri()+'?mode=ro',uri=True,timeout=1); actual={str(x[0]).casefold() for x in con.execute('SELECT name FROM sqlite_master')}; con.close(); sys.exit(0 if expected and expected.issubset(actual) else 1)" >nul 2>&1
+  "%PY%" -c "import json,sqlite3,pathlib,sys; c=json.load(open('config/collector.json',encoding='utf-8')); raw=(c.get('bus') or {}).get('sqlite_path') or 'data/bus/points.sqlite'; p=pathlib.Path(raw); p=p if p.is_absolute() else pathlib.Path.cwd()/p; expected={str(x.get('bus_table') or '').casefold() for x in c.get('series',[]) if isinstance(x,dict) and x.get('enabled') is True and x.get('bus_table')}; con=sqlite3.connect(p.resolve().as_uri()+'?mode=ro',uri=True,timeout=1); actual={str(x[0]).casefold() for x in con.execute('SELECT name FROM sqlite_master')}; con.close(); sys.exit(0 if expected and expected.issubset(actual) else 1)" >nul 2>&1
   if not errorlevel 1 (
     set "BUS_READY=1"
     goto :bus_ready
