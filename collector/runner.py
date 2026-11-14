@@ -677,9 +677,8 @@ def _collect_series_once(
     bus_override: PointBus | None = None,
 ) -> tuple[GrafanaClient, dict[str, Any]]:
     series_id = series["series_id"]
-    # Keep the shared base Bus handle, but do not create/migrate this series table
-    # during serial preflight. Resolve its table only after Grafana has returned a
-    # usable point, so new DCN tables cannot block legacy panels before intake.
+    # Registry tables are initialized together before the first collection cycle.
+    # Reuse the shared Bus handle; per-series handles only bind to those ready tables.
     base_bus = bus
     bus = bus_override
     body = query_body if query_body is not None else GrafanaClient.load_query_body(series)
@@ -1080,9 +1079,8 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                 if not isinstance(table_value, str) or not table_value.strip():
                     raise ValueError(f"{sid}: Registry bus_table is missing")
                 table = table_value
-                # Validate the Registry identifier without touching SQLite here.
-                # Table creation/migration is deferred until a valid Grafana point
-                # arrives in the worker, preserving priority for existing panels.
+                # Validate the Registry identifier only. The complete table set
+                # was initialized once before this collection cycle began.
                 PointBus._safe_table(table)
                 preflight_stage = "credentials"
                 if client_key not in prepared_clients and client_key not in client_errors:
