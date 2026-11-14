@@ -162,10 +162,19 @@ def _raw_history_source(
     date: str,
     run_id: str,
 ) -> dict[str, Any]:
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_id):
+    if not re.fullmatch(r"\\d{4}-\\d{2}-\\d{2}", date) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_id):
         raise ValueError("Invalid raw History Collector run identifier.")
+    try:
+        parsed_date = datetime.strptime(date, "%Y-%m-%d").date()
+    except ValueError as exc:
+        raise ValueError("Invalid raw History Collector calendar date.") from exc
+    if parsed_date.isoformat() != date:
+        raise ValueError("Invalid raw History Collector calendar date.")
+
     history_config_path = ROOT / "history_collector" / "config.json"
     history_config = _read_json(history_config_path)
+    if not isinstance(history_config, dict):
+        raise ValueError("History Collector configuration is unreadable.")
     output_value = str((history_config.get("output") or {}).get("directory") or "raw_collector")
     output_root = Path(output_value).expanduser()
     output_root = (ROOT / output_root).resolve() if not output_root.is_absolute() else output_root.resolve()
@@ -178,6 +187,8 @@ def _raw_history_source(
     collection_manifest = _read_json(manifest_path)
     if not collection_manifest:
         raise FileNotFoundError(f"History Collector manifest is missing or unreadable: {manifest_path}")
+    if str(collection_manifest.get("run_id") or "") != run_id:
+        raise ValueError("History Collector manifest run_id does not match the selected run.")
     if str(collection_manifest.get("status") or "").casefold() not in {"completed", "completed_with_errors"}:
         raise ValueError("Only completed History Collector runs can be used to build a Baseline.")
 
@@ -201,33 +212,62 @@ def _raw_history_source(
         raise ValueError("The selected raw CSV path is outside its immutable History run.") from exc
     if not csv_path.is_file() or csv_path.stat().st_size <= 0:
         raise FileNotFoundError(f"Raw History CSV is missing or empty: {csv_path}")
+
+    # Raw CSV alone is not a trusted source. Require the immutable sidecar and
+    # cross-check it against both the run manifest and the actual bytes before
+    # allowing the manual Baseline path to consume the file.
+    expected_sidecar = csv_path.with_name(csv_path.stem + ".metadata.json")
+    metadata_value = record.get("metadata_file")
+    if not isinstance(metadata_value, str) or not metadata_value.strip():
+        raise ValueError("The selected History record has no metadata sidecar; it cannot be used for Baseline creation.")
+    metadata_path = Path(metadata_value).expanduser().resolve()
+    try:
+        metadata_path.relative_to(run_dir)
+    except ValueError as exc:
+        raise ValueError("The selected raw metadata path is outside its immutable History run.") from exc
+    if metadata_path != expected_sidecar or not metadata_path.is_file() or metadata_path.stat().st_size <= 0:
+        raise FileNotFoundError("The selected History metadata sidecar is missing or does not match its CSV.")
+
+    metadata = _read_json(metadata_path)
+    if not metadata:
+        raise ValueError("Raw History metadata sidecar is unreadable or is not a JSON object.")
     actual_csv_hash = _sha256_file(csv_path)
     expected_csv_hash = str(record.get("content_sha256") or "").strip()
-    if expected_csv_hash and actual_csv_hash.casefold() != expected_csv_hash.casefold():
-        raise ValueError("Raw History CSV checksum does not match its collection manifest.")
+    expected_panel_hash = str(record.get("panel_file_sha256") or "").strip()
+    panel_context = metadata.get("panel_context") if isinstance(metadata.get("panel_context"), dict) else {}
+    metadata_range = metadata.get("range") if isinstance(metadata.get("range"), dict) else {}
+    try:
+        row_count = int(metadata.get("row_count"))
+        record_rows = int(record.get("rows"))
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("Raw History row count is missing or invalid.") from exc
+    try:
+        from history_collector.storage import RAW_EXTRACT_SCHEMA_VERSION
+        expected_schema = int(RAW_EXTRACT_SCHEMA_VERSION)
+    except Exception as exc:
+        raise RuntimeError(f"Cannot resolve the current raw History schema version: {exc}") from exc
 
-    metadata_path: Path | None = None
-    metadata_value = record.get("metadata_file")
-    metadata_hash = ""
-    if metadata_value:
-        candidate = Path(str(metadata_value)).expanduser().resolve()
-        try:
-            candidate.relative_to(run_dir)
-            if candidate.is_file():
-                metadata_payload = _read_json(candidate)
-                if not metadata_payload:
-                    raise ValueError("Raw History metadata sidecar is unreadable.")
-                metadata_csv_hash = str(metadata_payload.get("content_sha256") or "").strip()
-                if metadata_csv_hash and metadata_csv_hash.casefold() != actual_csv_hash.casefold():
-                    raise ValueError("Raw History metadata checksum does not match its CSV.")
-                metadata_panel_hash = str(metadata_payload.get("panel_sha256") or "").strip()
-                expected_panel_hash = str(record.get("panel_file_sha256") or "").strip()
-                if metadata_panel_hash and expected_panel_hash and metadata_panel_hash.casefold() != expected_panel_hash.casefold():
-                    raise ValueError("Raw History metadata query checksum does not match the collection manifest.")
-                metadata_path = candidate
-                metadata_hash = _sha256_file(candidate)
-        except ValueError:
-            raise
+    checks = {
+        "manifest CSV checksum": bool(expected_csv_hash) and expected_csv_hash.casefold() == actual_csv_hash.casefold(),
+        "metadata CSV checksum": str(metadata.get("content_sha256") or "").casefold() == actual_csv_hash.casefold(),
+        "manifest query checksum": bool(expected_panel_hash) and str(metadata.get("panel_sha256") or "").casefold() == expected_panel_hash.casefold(),
+        "query filename": str(metadata.get("panel_file") or "").casefold() == str(panel["query_file"]).casefold(),
+        "series identity": str(panel_context.get("series_id") or "").casefold() == str(panel["series_id"]).casefold(),
+        "CSV filename": str(metadata.get("csv_file") or "") == csv_path.name,
+        "row count": row_count > 0 and row_count == record_rows,
+        "immutable marker": metadata.get("immutable") is True,
+        "extractor schema": metadata.get("extractor_schema_version") == expected_schema,
+        "request provenance": isinstance(metadata.get("request_sql_sha256"), list) and bool(metadata.get("request_sql_sha256")),
+        "time range": bool(metadata_range.get("start_local")) and bool(metadata_range.get("end_local")) and bool(metadata_range.get("timezone")),
+        "single query ref": len(panel_context.get("query_ref_ids") or []) == 1,
+        "single output series": len({str(value).strip() for value in (metadata.get("series_names") or []) if str(value).strip()}) == 1,
+    }
+    failed_checks = [name for name, passed in checks.items() if not passed]
+    if failed_checks:
+        raise ValueError(
+            "Selected raw History artifact failed integrity/provenance validation: "
+            + ", ".join(failed_checks)
+        )
 
     return {
         "date": date,
@@ -238,12 +278,11 @@ def _raw_history_source(
         "record": record,
         "raw_csv": str(csv_path),
         "raw_csv_sha256": actual_csv_hash,
-        "raw_metadata": str(metadata_path) if metadata_path else None,
-        "raw_metadata_sha256": metadata_hash or None,
+        "raw_metadata": str(metadata_path),
+        "raw_metadata_sha256": _sha256_file(metadata_path),
         "collection_started_at_utc": collection_manifest.get("started_at_utc"),
         "collection_completed_at_utc": collection_manifest.get("completed_at_utc"),
     }
-
 
 def _run_manual(
     *,
