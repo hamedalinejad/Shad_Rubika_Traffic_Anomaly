@@ -472,9 +472,8 @@ class HistoricalDataPreparer:
         null_val = int(df["value"].isna().sum())
         duplicates = int(df.duplicated(subset=["timestamp_ms"]).sum())
 
-        # --- Detect real gaps (at least one missing 2-min point) ---
-        # Slight jitter above 120s (e.g. 2.1–2.5 min) is NOT a missing point.
-        # missing_points = max(0, round(delta / 120s) - 1)
+        # --- Detect real gaps using this Series' configured source cadence ---
+        # Baseline slots remain on the fixed 2-minute grid; source gaps do not.
         deltas = df["timestamp_ms"].diff()
         self.gaps = []
         jitter_over_2min = 0
@@ -486,12 +485,12 @@ class HistoricalDataPreparer:
             if missing_ms <= 0:
                 continue
 
-            steps = missing_ms / EXPECTED_DELTA_MS
+            steps = missing_ms / self.source_interval_ms
             missing_points = max(0, int(round(steps)) - 1)
 
             if missing_points <= 0:
                 # Consecutive samples; interval only slightly irregular
-                if missing_ms > EXPECTED_DELTA_MS:
+                if missing_ms > self.source_interval_ms:
                     jitter_over_2min += 1
                 continue
 
@@ -504,11 +503,11 @@ class HistoricalDataPreparer:
                 "gap_minutes": round(missing_ms / 60000, 1),
             })
 
-        # Date coverage: full day = 720 points (24h * 30 per hour)
+        # Expected daily volume follows the source cadence (120s=720, 300s=288).
         date_counts = df.groupby("date").size()
         days_present = len(date_counts)
-        expected_per_day = 720
-        threshold = int(expected_per_day * 0.95)  # 684
+        expected_per_day = int(self.expected_points_per_day)
+        threshold = int(expected_per_day * 0.95)
         incomplete = date_counts[date_counts < threshold].sort_index()
         incomplete_days = int(len(incomplete))
         incomplete_list = [
@@ -589,7 +588,7 @@ class HistoricalDataPreparer:
         print(f"  Value conflicts : {len(getattr(self, "conflicts", []) or [])}")
         print(f"  Exact dups gone : {int(getattr(self, "duplicate_collapsed", 0))}")
         print(f"  Timing jitter   : {jitter_over_2min}  (no point missing)")
-        print(f"  Incomplete days : {incomplete_days}  (< {threshold}/720 points)")
+        print(f"  Incomplete days : {incomplete_days}  (< {threshold}/{expected_per_day} points)")
         print(f"  Status          : {report['status']}")
 
         if incomplete_list:
@@ -597,7 +596,7 @@ class HistoricalDataPreparer:
             print(title("  Incomplete day detail"))
             for item in incomplete_list:
                 print(
-                    f"    {item['date']}  →  {item['points']}/720 points  "
+                    f"    {item['date']}  →  {item['points']}/{expected_per_day} points  "
                     f"({item['missing_vs_full']} short of full day)"
                 )
 
