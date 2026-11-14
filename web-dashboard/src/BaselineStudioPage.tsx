@@ -43,6 +43,7 @@ type BaselineInfo = {
     manual_default_window_days: number;
     automatic_default_window_days: number;
     minimum_window_days: number;
+    minimum_window_coverage_ratio: number;
     maximum_window_days: number;
     max_fill_missing_points: number;
     download_start: string;
@@ -434,6 +435,7 @@ export function BaselineStudioPage() {
           <Metric label="NEW DCN PANELS" value={info?.counts.new_dcn_panels ?? "—"} />
           <Metric label="ACTIVE BASELINES" value={info?.counts.active_baselines ?? "—"} />
           <Metric label="RAW HISTORY RUNS" value={(info?.items || []).reduce((total, item) => total + (item.raw_history_runs?.length || 0), 0)} hint="Completed, Series-matched runs" />
+          <Metric label="MIN HISTORY COVERAGE" value={((info?.settings.minimum_window_coverage_ratio ?? 0.95) * 100).toFixed(0) + "%"} hint="A Baseline cannot publish from a shorter partial window." />
         </div>
         <div className="baseline-policy">
           <div>
