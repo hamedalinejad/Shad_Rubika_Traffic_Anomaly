@@ -306,7 +306,10 @@ class CoreWorker:
             self._write_baseline_runtime_status("collector_registry_restart_required")
             return False
 
-        if self._pending_collector_registry_revision is not None:
+        if (
+            self._pending_collector_registry_revision is not None
+            or self._config_reload_status == "registry_unavailable"
+        ):
             self._pending_collector_registry_revision = None
             self._resource_restart_required = [
                 item for item in self._resource_restart_required if item != "collector_registry"
