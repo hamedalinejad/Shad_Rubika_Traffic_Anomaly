@@ -1491,9 +1491,14 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
             )
             and time.monotonic() < cycle_deadline - 1.0
         ]
-        retry_rounds: dict[str, int] = {job["series_id"]: 0 for job in retry_jobs}
-        freshness_retry_rounds: dict[str, int] = {job["series_id"]: 0 for job in retry_jobs}
-        error_retry_rounds: dict[str, int] = {job["series_id"]: 0 for job in retry_jobs}
+        freshness_retry_rounds: dict[str, int] = {
+            job["series_id"]: int(bool(first_pass.get(job["series_id"], {}).get("retry_exhausted")))
+            for job in retry_jobs
+        }
+        error_retry_rounds: dict[str, int] = {
+            job["series_id"]: int(bool(first_pass.get(job["series_id"], {}).get("retry_candidate")))
+            for job in retry_jobs
+        }
         retry_due_at: dict[str, float] = {}
         for job in retry_jobs:
             sid = job["series_id"]
@@ -1547,18 +1552,15 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                 job = retry_future_map[future]
                 sid = job["series_id"]
                 previous = first_pass.get(sid, {})
-                retry_rounds[sid] = retry_rounds.get(sid, 0) + 1
-                previous_mode = (
-                    "freshness" if previous.get("retry_exhausted")
-                    else "error" if previous.get("retry_candidate")
-                    else "none"
-                )
-                if previous_mode == "freshness":
-                    freshness_retry_rounds[sid] = freshness_retry_rounds.get(sid, 0) + 1
-                elif previous_mode == "error":
-                    error_retry_rounds[sid] = error_retry_rounds.get(sid, 0) + 1
                 try:
                     retried = future.result()
+                    # Count the returned failure class as an attempted outcome.
+                    # This also handles a retry changing from stale data to a
+                    # transport error (or the reverse) without borrowing budgets.
+                    if retried.get("retry_exhausted"):
+                        freshness_retry_rounds[sid] = freshness_retry_rounds.get(sid, 0) + 1
+                    elif retried.get("retry_candidate"):
+                        error_retry_rounds[sid] = error_retry_rounds.get(sid, 0) + 1
                     if not retried.get("last_result") and previous.get("last_result"):
                         retried["last_result"] = previous["last_result"]
                     retried["cycle_had_new_point"] = bool(
@@ -1589,9 +1591,9 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                     # retry_count and freshness_retry_count are TOTAL attempt
                     # limits, including the original first-pass request.
                     if retried.get("retry_exhausted"):
-                        keep_retrying = freshness_retry_rounds.get(sid, 0) < max(0, freshness_attempt_limit - 1)
+                        keep_retrying = freshness_retry_rounds.get(sid, 0) < freshness_attempt_limit
                     elif retried.get("retry_candidate"):
-                        keep_retrying = error_retry_rounds.get(sid, 0) < max(0, error_retries - 1)
+                        keep_retrying = error_retry_rounds.get(sid, 0) < error_retries
                     else:
                         keep_retrying = False
 
