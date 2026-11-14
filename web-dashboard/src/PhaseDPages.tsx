@@ -770,7 +770,7 @@ export function EvaluationsPage() {
       } finally { inFlight = false; }
     };
     void refreshCollectorHealth();
-    const timer = window.setInterval(() => void refreshCollectorHealth(), 8000);
+    const timer = window.setInterval(() => void refreshCollectorHealth(), 15000);
     return () => { cancelled = true; window.clearInterval(timer); };
   }, []);
 
