@@ -96,8 +96,37 @@ class PointBus:
     def ensure_table(self, table: str | None = None) -> str:
         """Create/migrate table if needed; return validated table name."""
         name = self._safe_table(table or self.table)
-        self._ensure_table_once(name)
+        self.ensure_tables([name])
         return name
+
+    def ensure_tables(self, tables: list[str] | tuple[str, ...]) -> list[str]:
+        """Atomically initialize a Registry table set with one SQLite connection."""
+        names = list(dict.fromkeys(self._safe_table(item) for item in tables))
+        if not names:
+            return []
+        db_key = str(self.db_path.resolve())
+        pending = [
+            name for name in names
+            if (db_key, name.casefold()) not in _ensured_tables
+        ]
+        if not pending:
+            return names
+        with self._write_lock:
+            pending = [
+                name for name in names
+                if (db_key, name.casefold()) not in _ensured_tables
+            ]
+            if not pending:
+                return names
+            with self._connection() as conn:
+                mode = str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+                if mode != "wal":
+                    conn.execute("PRAGMA journal_mode=WAL;")
+                for name in pending:
+                    self._create_table(conn, name)
+                conn.commit()
+            _ensured_tables.update((db_key, name.casefold()) for name in pending)
+        return names
 
     def for_table(self, table: str) -> "PointBus":
         """Return a bus bound to another table in the same SQLite file."""
@@ -125,20 +154,8 @@ class PointBus:
             conn.close()
 
     def _ensure_table_once(self, table: str) -> None:
-        """Initialize schema once per process/DB/table, not once per poll cycle."""
-        key = (str(self.db_path.resolve()), table.casefold())
-        if key in _ensured_tables:
-            return
-        with self._write_lock:
-            if key in _ensured_tables:
-                return
-            with self._connection() as conn:
-                mode = str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower()
-                if mode != "wal":
-                    conn.execute("PRAGMA journal_mode=WAL;")
-                self._create_table(conn, table)
-                conn.commit()
-            _ensured_tables.add(key)
+        """Compatibility wrapper for callers that initialize one table."""
+        self.ensure_tables([table])
 
     def _maybe_backup(self) -> None:
         key = str(self.db_path.resolve())
