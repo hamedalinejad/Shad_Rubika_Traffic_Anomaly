@@ -837,9 +837,15 @@ class AlertStore:
             return {}
         try:
             state = json.loads(row["state_json"])
-        except (TypeError, json.JSONDecodeError):
-            return {}
-        return state if isinstance(state, dict) else {}
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise RuntimeError(
+                f"Core engine state checkpoint is invalid for {engine_name!r}"
+            ) from exc
+        if not isinstance(state, dict):
+            raise RuntimeError(
+                f"Core engine state checkpoint for {engine_name!r} must be a JSON object"
+            )
+        return state
 
     def save_engine_state(self, engine_name: str, state: dict[str, Any]) -> None:
         """Durably upsert one JSON-safe detector/gate checkpoint."""
