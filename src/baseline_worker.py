@@ -381,11 +381,44 @@ def _run_manual(
         history_version_manifest = _read_json(history_version_dir / "manifest.json")
         if not history_version_manifest:
             raise FileNotFoundError(f"Selected history version manifest is missing: {history_version_dir}")
-        query_definition = dict(history_version_manifest.get("query_definition") or {})
-        if query_definition.get("snapshot"):
-            query_definition["snapshot"] = str((history_version_dir / str(query_definition["snapshot"])).relative_to(ROOT))
-        collection = history_version_manifest.get("collection") if isinstance(history_version_manifest.get("collection"), dict) else {}
+        if str(history_version_manifest.get("history_version_id") or "") != history_version_id:
+            raise ValueError("Selected history version manifest ID does not match the requested version.")
+        if str(history_version_manifest.get("series_id") or "").casefold() != str(panel["series_id"]).casefold():
+            raise ValueError("Selected history version belongs to a different Series ID.")
+        if str(history_version_manifest.get("panel_folder") or "").casefold() != str(panel["panel_folder"]).casefold():
+            raise ValueError("Selected history version belongs to a different Baseline folder.")
+
+        historical_path = historical_path.resolve()
+        try:
+            historical_path.relative_to(history_version_dir.resolve())
+        except ValueError as exc:
+            raise ValueError("Selected prepared-history artifact resolves outside its immutable version directory.") from exc
         prepared = history_version_manifest.get("prepared_artifacts") if isinstance(history_version_manifest.get("prepared_artifacts"), dict) else {}
+        expected_parquet_hash = str(prepared.get("parquet_sha256") or "").strip()
+        if not historical_path.is_file() or historical_path.stat().st_size <= 0:
+            raise FileNotFoundError(f"Selected prepared-history Parquet is missing or empty: {historical_path}")
+        if not expected_parquet_hash or _sha256_file(historical_path).casefold() != expected_parquet_hash.casefold():
+            raise ValueError("Selected prepared-history Parquet failed its SHA-256 integrity check.")
+
+        query_definition = dict(history_version_manifest.get("query_definition") or {})
+        snapshot_value = str(query_definition.get("snapshot") or "").strip()
+        if snapshot_value:
+            snapshot_path = (history_version_dir / snapshot_value).resolve()
+            try:
+                snapshot_path.relative_to(history_version_dir.resolve())
+            except ValueError as exc:
+                raise ValueError("Selected history query snapshot resolves outside its immutable version directory.") from exc
+            expected_snapshot_hash = str(query_definition.get("snapshot_sha256") or "").strip()
+            expected_query_hash = str(query_definition.get("sha256") or "").strip()
+            if (
+                not snapshot_path.is_file()
+                or not expected_snapshot_hash
+                or _sha256_file(snapshot_path).casefold() != expected_snapshot_hash.casefold()
+                or (expected_query_hash and expected_snapshot_hash.casefold() != expected_query_hash.casefold())
+            ):
+                raise ValueError("Selected history query-definition snapshot failed its integrity check.")
+            query_definition["snapshot"] = _provenance_path(snapshot_path)
+        collection = history_version_manifest.get("collection") if isinstance(history_version_manifest.get("collection"), dict) else {}
         source_provenance = {
             "source_type": "prepared_history_version",
             "history_version_id": history_version_id,
