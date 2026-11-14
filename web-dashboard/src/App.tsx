@@ -93,7 +93,7 @@ export default function App() {
       } finally { inFlight = false; }
     };
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 8000);
+    const timer = window.setInterval(() => void refresh(), 15000);
     return () => { cancelled = true; window.clearInterval(timer); };
   }, []);
   const active = NAV.find((item) => item.id === nav) ?? NAV[0];
