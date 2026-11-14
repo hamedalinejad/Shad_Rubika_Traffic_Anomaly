@@ -240,9 +240,9 @@ class BusConsumer:
         out: list[dict[str, Any]] = []
         with _managed_connection(self._connect) as conn:
             for table in ordered:
-                if not self._table_exists(conn, table):
+                per = quotas.get(table, 0)
+                if per <= 0 or not self._table_exists(conn, table):
                     continue
-                per = quotas[table]
                 if series_id:
                     rows = conn.execute(
                         f"""
