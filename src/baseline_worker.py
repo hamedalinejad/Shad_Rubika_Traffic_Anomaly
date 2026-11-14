@@ -422,7 +422,16 @@ def _run_manual(
     elif history_version_id:
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", history_version_id):
             raise ValueError("Invalid selected history version identifier.")
-        history_version_dir = context.historical_dir / "versions" / history_version_id
+        versions_root = (context.historical_dir / "versions").resolve()
+        try:
+            versions_root.relative_to(context.historical_dir.resolve())
+        except ValueError as exc:
+            raise ValueError("Prepared-history versions directory resolves outside its panel folder.") from exc
+        history_version_dir = (versions_root / history_version_id).resolve()
+        try:
+            history_version_dir.relative_to(versions_root)
+        except ValueError as exc:
+            raise ValueError("Selected prepared-history version resolves outside the versions directory.") from exc
         historical_path = history_version_dir / "historical.parquet"
         history_version_manifest = _read_json(history_version_dir / "manifest.json")
         if not history_version_manifest:
@@ -433,6 +442,11 @@ def _run_manual(
             raise ValueError("Selected history version belongs to a different Series ID.")
         if str(history_version_manifest.get("panel_folder") or "").casefold() != str(panel["panel_folder"]).casefold():
             raise ValueError("Selected history version belongs to a different Baseline folder.")
+        quality_manifest = history_version_manifest.get("quality") if isinstance(history_version_manifest.get("quality"), dict) else {}
+        validation_status = str(quality_manifest.get("validation_status") or "").upper()
+        if validation_status and validation_status not in {"READY_FOR_BASELINE", "READY_WITH_WARNINGS"}:
+            raise ValueError(f"Selected prepared-history version is not Baseline-ready: {validation_status}.")
+        manifest_schema = int(history_version_manifest.get("schema_version") or 1)
         version_source_interval = history_version_manifest.get("source_interval_seconds")
         if (
             version_source_interval is not None
@@ -454,6 +468,8 @@ def _run_manual(
 
         query_definition = dict(history_version_manifest.get("query_definition") or {})
         snapshot_value = str(query_definition.get("snapshot") or "").strip()
+        if manifest_schema >= 2 and not snapshot_value:
+            raise ValueError("Schema-v2 prepared-history manifest is missing its query-definition snapshot.")
         if snapshot_value:
             snapshot_path = (history_version_dir / snapshot_value).resolve()
             try:
@@ -465,6 +481,7 @@ def _run_manual(
             if (
                 not snapshot_path.is_file()
                 or not expected_snapshot_hash
+                or not expected_query_hash
                 or _sha256_file(snapshot_path).casefold() != expected_snapshot_hash.casefold()
                 or (expected_query_hash and expected_snapshot_hash.casefold() != expected_query_hash.casefold())
             ):
