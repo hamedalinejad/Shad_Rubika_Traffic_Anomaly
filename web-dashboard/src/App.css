@@ -902,8 +902,8 @@ body { background: radial-gradient(ellipse 70% 48% at 90% -12%,rgba(51,130,224,.
  .phase-d-shell .sidebar{position:relative;width:100%;height:auto;padding:12px 12px 10px;border-right:0;border-bottom:1px solid var(--line)}
  .phase-d-shell .sidebar-brand{padding:0 4px 12px}
  .sidebar-section-label,.sidebar-spacer,.sidebar-system-card,.phase-d-shell .sidebar-foot{display:none}
- .phase-d-shell .sidebar-nav{flex:0 0 auto;min-height:auto;flex-direction:row;gap:6px;padding-top:10px;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;scrollbar-gutter:auto}
- .phase-d-shell .nav-item{width:auto;min-width:max-content;min-height:42px;padding:6px 9px}
+ .phase-d-shell .sidebar-nav{display:flex;flex:0 0 auto;min-height:auto;flex-direction:row;align-items:center;gap:6px;padding-top:10px;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;scrollbar-gutter:auto}
+ .phase-d-shell .nav-item{width:44px;min-width:44px;min-height:42px;flex:0 0 44px;justify-content:center;padding:6px 5px}
  .nav-copy small,.nav-index{display:none}
  .nav-icon{width:28px;height:28px;flex-basis:28px}
  .topbar{min-height:48px;padding:0 14px}
