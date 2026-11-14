@@ -1262,8 +1262,10 @@ class HistoricalDataPreparer:
             missing_ms = int(ts.iloc[i] - ts.iloc[i - 1])
             if missing_ms <= 0:
                 continue
-            mp = max(0, int(round(missing_ms / EXPECTED_DELTA_MS)) - 1)
-            if mp <= 0:
+            expected_steps = int(round(missing_ms / self.source_interval_ms))
+            mp = max(0, expected_steps - 1)
+            timing_residual = abs(missing_ms - expected_steps * self.source_interval_ms)
+            if mp <= 0 or timing_residual > BASELINE_GRID_TOLERANCE_MS:
                 continue
             gaps.append({
                 "from_time": f"{df.iloc[i-1].get('date','')} {df.iloc[i-1].get('time','')}",
@@ -1286,10 +1288,11 @@ class HistoricalDataPreparer:
 
         # Incomplete days (informational)
         date_counts = df.groupby("date").size() if "date" in df.columns else pd.Series(dtype=int)
-        threshold = 684
+        expected_per_day = int(self.expected_points_per_day)
+        threshold = int(expected_per_day * 0.95)
         incomplete = date_counts[date_counts < threshold].sort_index()
         incomplete_list = [
-            {"date": str(d), "points": int(c), "missing_vs_full": 720 - int(c)}
+            {"date": str(d), "points": int(c), "missing_vs_full": expected_per_day - int(c)}
             for d, c in incomplete.items()
         ]
         add("incomplete_days_info", True,
@@ -1321,7 +1324,7 @@ class HistoricalDataPreparer:
 
         if incomplete_list:
             print("-" * 65)
-            print("  Incomplete days (<684/720 points):")
+            print(f"  Incomplete days (<{threshold}/{expected_per_day} points):")
             for item in incomplete_list[:15]:
                 print(f"    {item['date']}: {item['points']}/720 "
                       f"({item['missing_vs_full']} short)")
@@ -1351,6 +1354,8 @@ class HistoricalDataPreparer:
             "incomplete_days": incomplete_list,
             "grid_phase_ms": int(phase),
             "off_grid_count": off_grid,
+            "source_interval_seconds": int(self.source_interval_seconds),
+            "expected_points_per_day": expected_per_day,
         }
         report_path = _save_json_report("validate_historical_report", report, reports_dir=self.reports_dir)
         print(f"  Report: {short_path(report_path)}")
