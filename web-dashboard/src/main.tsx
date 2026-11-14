@@ -14,12 +14,3 @@ createRoot(rootElement).render(
   </StrictMode>,
 );
 
-const bootSplash = document.getElementById("boot-splash");
-if (bootSplash) {
-  const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-  const displayDurationMs = reducedMotion ? 650 : 4950;
-  window.setTimeout(() => {
-    bootSplash.classList.add("boot-splash--leaving");
-    window.setTimeout(() => bootSplash.remove(), 420);
-  }, displayDurationMs);
-}
