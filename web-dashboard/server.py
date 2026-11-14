@@ -160,7 +160,13 @@ $targets = Get-CimInstance Win32_Process | Where-Object {
   $_.CommandLine -match '(?i)run_core\.py|run_collector\.py|run_dashboard\.py|run_collector_loop\.bat|run_core\.bat|run_dashboard\.bat|history_collector|baseline_worker'
 }
 $ids = @($targets | ForEach-Object { [int]$_.ProcessId })
-foreach ($id in $ids) { & taskkill.exe /PID $id /T /F 2>$null | Out-Null }
+foreach ($id in $ids) { & taskkill.exe /PID $id /T 2>$null | Out-Null }
+Start-Sleep -Seconds 2
+foreach ($id in $ids) {
+  if (Get-Process -Id $id -ErrorAction SilentlyContinue) {
+    & taskkill.exe /PID $id /T /F 2>$null | Out-Null
+  }
+}
 @{ stopped_process_ids = $ids } | ConvertTo-Json -Compress
 """
     script = script.replace("__PROJECT_ROOT__", root_literal).replace("__DASHBOARD_PID__", str(os.getpid()))
