@@ -17,8 +17,8 @@ echo [%date% %time%] Starting Core loop (restart_count=%RESTARTS%)...
 set "RC=%ERRORLEVEL%"
 echo [%date% %time%] Core process exited with code %RC%.>> "data\logs\core.log"
 
-if "%RC%"=="0" goto CLEAN_STOP
 if "%RC%"=="130" goto CLEAN_STOP
+rem Exit code 0 is not a valid Core loop stop signal; restart it as unexpected.
 if "%RC%"=="73" goto LOCK_CONFLICT
 
 rem Unexpected Python/native failure: restart with bounded exponential backoff.
