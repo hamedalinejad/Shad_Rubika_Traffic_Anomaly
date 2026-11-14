@@ -250,14 +250,27 @@ class CoreWorker:
         """Restore the canonical per-series LIVE rule state checkpoint."""
         try:
             baseline_state = self.state.load_engine_state("baseline_detector")
-            if isinstance(baseline_state, dict):
-                self._bl_states = {
-                    str(series_id): dict(state)
-                    for series_id, state in baseline_state.items()
-                    if isinstance(state, dict)
-                }
+            if not isinstance(baseline_state, dict):
+                raise RuntimeError("baseline_detector checkpoint must be a JSON object")
+            invalid_series = [
+                str(series_id) for series_id, state in baseline_state.items()
+                if not isinstance(state, dict) or not str(series_id).strip()
+            ]
+            if invalid_series:
+                raise RuntimeError(
+                    "baseline_detector checkpoint contains invalid series state: "
+                    + ", ".join(invalid_series[:20])
+                )
+            self._bl_states = {
+                str(series_id): dict(state)
+                for series_id, state in baseline_state.items()
+            }
         except Exception as exc:
-            log.warning("stateful detector checkpoint could not be restored: %s", exc)
+            log.exception(
+                "Core state checkpoint could not be restored; refusing to start with an empty cursor: %s",
+                exc,
+            )
+            raise RuntimeError("Core startup aborted because its durable engine state is invalid") from exc
 
     def _baseline_file_signature(self):
         """Fingerprint active.json pointers per series (B4.1/B4.3) — no directory scan."""
