@@ -7,11 +7,32 @@ echo  Launch canonical services
 echo ============================================
 echo.
 
-if exist "%~dp0scripts\run_collector_loop.bat" (
-  echo [1/3] Collector loop...
-  start "Collector Loop" cmd.exe /d /k ""%~dp0scripts\run_collector_loop.bat""
+set "PY="
+if exist "bin\python\python.exe" set "PY=bin\python\python.exe"
+if exist "bin\Python\python.exe" set "PY=bin\Python\python.exe"
+if not defined PY set "PY=python"
+
+echo [1/3] Collector loop...
+start "Collector Loop" cmd.exe /d /k ""%~dp0scripts\run_collector_loop.bat""
+
+echo.
+echo Waiting for the complete Collector Bus Registry schema...
+set "BUS_READY="
+for /L %%I in (1,1,90) do (
+  "%PY%" -c "import json,sqlite3,pathlib,sys; c=json.load(open('config/collector.json',encoding='utf-8')); raw=(c.get('storage') or {}).get('sqlite_path') or 'data/bus/points.sqlite'; p=pathlib.Path(raw); p=p if p.is_absolute() else pathlib.Path.cwd()/p; expected={str(x.get('bus_table') or '').casefold() for x in c.get('series',[]) if isinstance(x,dict) and x.get('enabled') is True and x.get('bus_table')}; con=sqlite3.connect(p.resolve().as_uri()+'?mode=ro',uri=True,timeout=1); actual={str(x[0]).casefold() for x in con.execute('SELECT name FROM sqlite_master')}; con.close(); sys.exit(0 if expected and expected.issubset(actual) else 1)" >nul 2>&1
+  if not errorlevel 1 (
+    set "BUS_READY=1"
+    goto :bus_ready
+  )
+  timeout /t 1 /nobreak >nul
+)
+
+:bus_ready
+if defined BUS_READY (
+  echo Collector Bus Registry is ready. Starting Core.
 ) else (
-  echo [1/3] scripts\run_collector_loop.bat not found
+  echo WARNING: Bus schema was not ready after 90 seconds.
+  echo Core will start and retry; inspect the Collector window if this persists.
 )
 
 if exist "%~dp0scripts\run_core.bat" (
@@ -29,5 +50,5 @@ if exist "%~dp0run_dashboard.bat" (
 )
 
 echo.
-echo Three service windows opened. Close a window to stop that service.
+echo Service windows opened. Close a window to stop that service.
 endlocal
