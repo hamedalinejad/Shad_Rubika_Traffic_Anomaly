@@ -589,6 +589,7 @@ class CoreWorker:
             "baseline_errors": 0,
             "monitored_series": len(self._catalog),
             "config_reloaded": bool(reloaded),
+            "config_reload_status": str(getattr(self, "_config_reload_status", "applied")),
             "baseline_reloaded": bool(baseline_reloaded),
         }
         done: list[tuple[str, int]] = []
