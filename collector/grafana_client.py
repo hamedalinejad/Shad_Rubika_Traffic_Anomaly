@@ -6,6 +6,7 @@ Multi-endpoint. Classifies timeout / unauthorized / network / reset.
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
 import socket
@@ -235,6 +236,16 @@ class GrafanaClient:
         except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError) as e:
             raise GrafanaClientError(
                 f"Connection closed by remote on {method} {path}: {e}",
+                kind="network",
+            ) from e
+        except http.client.HTTPException as e:
+            # IncompleteRead, RemoteDisconnected variants and malformed HTTP
+            # response framing can escape urllib's URLError wrapper. Treat
+            # these as transient transport failures so the series enters the
+            # deferred retry queue instead of being misclassified as a worker
+            # boundary exception.
+            raise GrafanaClientError(
+                f"Invalid or incomplete HTTP response from Grafana on {method} {path}: {e}",
                 kind="network",
             ) from e
         except OSError as e:
