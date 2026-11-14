@@ -117,7 +117,7 @@
                                   "field": "itemid",
                                   "operator": "equal",
                                   "value": [
-                                    "667132"
+                                    "667138"
                                   ],
                                   "valueSrc": [
                                     "value"
@@ -132,7 +132,7 @@
                             "id": "9aab9bb9-89ab-4cde-b012-318669bb111a",
                             "type": "group"
                           },
-                          "whereString": "itemid = '667132'"
+                          "whereString": "itemid = '667138'"
                         },
                         "table": "history_uint"
                       }
@@ -321,7 +321,7 @@
                                   "field": "itemid",
                                   "operator": "equal",
                                   "value": [
-                                    "667132"
+                                    "667137"
                                   ],
                                   "valueSrc": [
                                     "value"
@@ -336,7 +336,7 @@
                             "id": "9aab9bb9-89ab-4cde-b012-318669bb111a",
                             "type": "group"
                           },
-                          "whereString": "itemid = '667132'"
+                          "whereString": "itemid = '667137'"
                         },
                         "table": "history_uint"
                       }
@@ -398,7 +398,7 @@
                                   "field": "itemid",
                                   "operator": "equal",
                                   "value": [
-                                    "667132"
+                                    "846086"
                                   ],
                                   "valueSrc": [
                                     "value"
@@ -413,7 +413,7 @@
                             "id": "9aab9bb9-89ab-4cde-b012-318669bb111a",
                             "type": "group"
                           },
-                          "whereString": "itemid = '667132'"
+                          "whereString": "itemid = '846086'"
                         },
                         "table": "history_uint"
                       }
@@ -934,7 +934,7 @@
                                   "field": "itemid",
                                   "operator": "equal",
                                   "value": [
-                                    "667132"
+                                    "819664"
                                   ],
                                   "valueSrc": [
                                     "value"
@@ -949,7 +949,7 @@
                             "id": "9aab9bb9-89ab-4cde-b012-318669bb111a",
                             "type": "group"
                           },
-                          "whereString": "itemid = '667132'"
+                          "whereString": "itemid = '819664'"
                         },
                         "table": "history_uint"
                       }
@@ -1243,7 +1243,7 @@
                                   "field": "itemid",
                                   "operator": "equal",
                                   "value": [
-                                    "667132"
+                                    "844177"
                                   ],
                                   "valueSrc": [
                                     "value"
@@ -1258,7 +1258,7 @@
                             "id": "9aab9bb9-89ab-4cde-b012-318669bb111a",
                             "type": "group"
                           },
-                          "whereString": "itemid = '667132'"
+                          "whereString": "itemid = '844177'"
                         },
                         "table": "history_uint"
                       }
@@ -3321,7 +3321,7 @@
                                   "field": "itemid",
                                   "operator": "equal",
                                   "value": [
-                                    "667132"
+                                    "820278"
                                   ],
                                   "valueSrc": [
                                     "value"
@@ -3336,7 +3336,7 @@
                             "id": "9aab9bb9-89ab-4cde-b012-318669bb111a",
                             "type": "group"
                           },
-                          "whereString": "itemid = '667132'"
+                          "whereString": "itemid = '820278'"
                         },
                         "table": "history_uint"
                       }
