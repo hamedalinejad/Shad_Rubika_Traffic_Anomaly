@@ -1120,6 +1120,10 @@ def _run_automatic_baseline_creator_locked(
                 panel_result["baseline_weekday_coverage"] = builder.meta.get("weekday_coverage") or {}
                 panel_result["baseline_window_start"] = builder.meta.get("window_start")
                 panel_result["baseline_window_end"] = builder.meta.get("window_end")
+                panel_result["baseline_window_days"] = builder.meta.get("window_days")
+                panel_result["baseline_window_coverage_days"] = builder.meta.get("window_coverage_days")
+                panel_result["baseline_window_coverage_ratio"] = builder.meta.get("window_coverage_ratio")
+                panel_result["baseline_window_minimum_coverage_ratio"] = builder.meta.get("window_minimum_coverage_ratio")
                 panel_result["baseline_version"] = builder.meta.get("baseline_version")
                 panel_result["status"] = "COMPLETED"
                 report["completed_panels"] += 1
