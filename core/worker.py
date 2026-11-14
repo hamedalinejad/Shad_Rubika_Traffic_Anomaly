@@ -539,6 +539,7 @@ class CoreWorker:
             "fetched": len(pending),
             "processed": 0,
             "errors": 0,
+            "evaluation_errors": 0,
             "retrying_points": 0,
             "quarantined_points": 0,
             "invalid_samples": 0,
@@ -701,6 +702,22 @@ class CoreWorker:
                     )
                     if result.get("label") == "MATCH":
                         stats["rule_matches"] = stats.get("rule_matches", 0) + 1
+                    elif result.get("label") == "ERROR":
+                        # process_point persists canonical ERROR decisions as
+                        # durable evaluations instead of raising. Surface them
+                        # in cycle health so the loop cannot report a false OK.
+                        stats["errors"] += 1
+                        stats["evaluation_errors"] += 1
+                        failed_rules = [
+                            f"{item.get('rule_id')}:{item.get('reason') or 'unspecified'}"
+                            for item in (result.get("canonical_rules") or [])
+                            if isinstance(item, dict) and str(item.get("status") or "").upper() == "ERROR"
+                        ]
+                        log.error(
+                            "Core canonical evaluation produced durable ERROR "
+                            "series=%s point_id=%s rules=%s",
+                            sid, point_id, "; ".join(failed_rules)[:2000] or "unknown",
+                        )
                 except Exception:
                     bl_state.clear()
                     bl_state.update(bl_state_before)
