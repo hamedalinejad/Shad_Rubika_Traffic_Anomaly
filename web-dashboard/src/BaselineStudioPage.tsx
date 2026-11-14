@@ -682,7 +682,16 @@ export function BaselineStudioPage() {
                   <td><strong>{item.panel_title || item.series_id || item.panel_folder}</strong><br /><small>{item.panel_folder || "—"} · {item.query_file || "—"}</small></td>
                   <td>{item.series_id || "—"}</td>
                   <td><RunStatus status={item.status} /></td>
-                  <td>{item.baseline_window_start || "—"}<br /><small>→ {item.baseline_window_end || "—"}</small></td>
+                  <td>
+                    {item.baseline_window_start || "—"}<br />
+                    <small>→ {item.baseline_window_end || "—"}</small>
+                    <br />
+                    <small>
+                      {item.baseline_window_days && item.baseline_window_days !== "all"
+                        ? String(item.baseline_window_days) + "d requested · " + (typeof item.baseline_window_coverage_ratio === "number" ? (item.baseline_window_coverage_ratio * 100).toFixed(1) + "% covered" : "coverage unavailable")
+                        : "Full available history"}
+                    </small>
+                  </td>
                   <td>{item.baseline_ready_slots ?? item.ready_slots ?? "—"}</td>
                   <td>
                     {typeof item.baseline_ready_coverage_ratio === "number"
