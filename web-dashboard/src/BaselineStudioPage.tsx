@@ -160,6 +160,7 @@ export function BaselineStudioPage() {
   const [selectedRun, setSelectedRun] = useState<BaselineRun | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [statusError, setStatusError] = useState("");
   const [notice, setNotice] = useState("");
   const refreshInFlight = useRef(false);
   const runRequestSequence = useRef(0);
@@ -176,7 +177,7 @@ export function BaselineStudioPage() {
       setInfo(infoData);
       setCurrent(statusData.current || null);
       setRuns(runsData.items || []);
-      setError("");
+      setStatusError("");
       setFolder((previous) => {
         const eligible = (infoData.items || []).filter((item: BaselinePanel) =>
           mode === "manual" ? (item.historical_ready || Boolean(item.history_versions?.length) || Boolean(item.raw_history_runs?.length)) : item.history_configured
@@ -189,7 +190,7 @@ export function BaselineStudioPage() {
           : (eligible[0]?.panel_folder || "");
       });
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Baseline Studio API is unavailable.");
+      setStatusError(reason instanceof Error ? reason.message : "Baseline Studio API is unavailable.");
     } finally {
       refreshInFlight.current = false;
     }
@@ -354,8 +355,9 @@ export function BaselineStudioPage() {
           </div>
           <RunStatus status={active ? currentStatus : (currentStatus === "idle" ? "ready" : currentStatus)} />
         </div>
-        {error && <p style={{ color: "#c0392b" }}>{error}</p>}
-        {notice && <p style={{ color: "#047857" }}>{notice}</p>}
+        {error && <p role="alert" style={{ color: "#c0392b" }}>{error}</p>}
+        {statusError && <p role="alert" style={{ color: "#b45309" }}>Status refresh failed; the last successful run snapshot is retained. {statusError}</p>}
+        {notice && <p role="status" style={{ color: "#047857" }}>{notice}</p>}
 
         <div className="baseline-auth">
           <label>
