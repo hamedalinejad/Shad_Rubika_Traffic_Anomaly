@@ -4,7 +4,8 @@
   "window": {
     "default_days": 60,
     "min_days": 7,
-    "allow_full_history": true
+    "allow_full_history": true,
+    "minimum_coverage_ratio": 0.95
   },
   "group_key": [
     "series_id",
