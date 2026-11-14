@@ -1409,7 +1409,11 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                 final_detail += f" · point saved; later retry failed: {last_error}"
             elif last_error is not None and final_state == "FAILED":
                 final_detail = str(last_error)
-            progress.update(display_id, endpoint=endpoint_name, state=final_state, attempt=f"{attempts_made}/{job_retries}", detail=final_detail)
+            # Do not mark a series complete while the coordinator still owns
+            # a deferred retry for it. The coordinator publishes its terminal
+            # state after the retry lifecycle (or cycle budget) has settled.
+            display_state = "RETRY QUEUED" if (retry_candidate or retry_exhausted) else final_state
+            progress.update(display_id, endpoint=endpoint_name, state=display_state, attempt=f"{attempts_made}/{job_retries}", detail=final_detail)
             result_status = (
                 "failed" if final_state == "STALE ERROR"
                 else "empty" if isinstance(last_error, EmptyResultError)
