@@ -162,7 +162,7 @@ def _raw_history_source(
     date: str,
     run_id: str,
 ) -> dict[str, Any]:
-    if not re.fullmatch(r"\\d{4}-\\d{2}-\\d{2}", date) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_id):
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_id):
         raise ValueError("Invalid raw History Collector run identifier.")
     try:
         parsed_date = datetime.strptime(date, "%Y-%m-%d").date()
