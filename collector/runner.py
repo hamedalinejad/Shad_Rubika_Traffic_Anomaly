@@ -1450,6 +1450,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                 "attempts": attempts_made, "last_result": last_result,
                 "cycle_had_new_point": cycle_had_new_point,
                 "new_point_result": new_point_result,
+                "has_bus_point": stale_status is not None,
                 "retry_exhausted": retry_exhausted,
                 "retry_candidate": retry_candidate,
                 "duration_seconds": duration_seconds,
@@ -1504,7 +1505,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
             retry_jobs.sort(
                 key=lambda job: (
                     0 if (
-                        first_pass.get(job["series_id"], {}).get("last_result") is None
+                        not first_pass.get(job["series_id"], {}).get("has_bus_point")
                         and not first_pass.get(job["series_id"], {}).get("cycle_had_new_point")
                     ) else 1,
                     _series_priority(job["series"]),
@@ -1512,7 +1513,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
             )
             no_data_retry_count = sum(
                 1 for job in retry_jobs
-                if first_pass.get(job["series_id"], {}).get("last_result") is None
+                if not first_pass.get(job["series_id"], {}).get("has_bus_point")
                 and not first_pass.get(job["series_id"], {}).get("cycle_had_new_point")
             )
             logger.info(
