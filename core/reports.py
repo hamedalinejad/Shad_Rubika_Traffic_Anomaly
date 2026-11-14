@@ -7,6 +7,7 @@ import json
 import os
 import sqlite3
 import tempfile
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -263,7 +264,7 @@ def write_core_cycle_report(
     # _history_rows doesn't include history id as first-class - reload with id
     if alerts_db.is_file():
         try:
-            with sqlite3.connect(str(alerts_db), timeout=30) as conn:
+            with closing(sqlite3.connect(str(alerts_db), timeout=30)) as conn:
                 conn.row_factory = sqlite3.Row
                 stores_cfg = cfg.get("stores") or {}
                 ledger_batch_size = max(1, min(int(stores_cfg.get("ledger_batch_size", 5000)), 50000))
