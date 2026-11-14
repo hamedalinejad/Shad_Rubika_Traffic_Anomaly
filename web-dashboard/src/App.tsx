@@ -70,7 +70,8 @@ export default function App() {
     // index.html already owns the animated startup sequence (~5 seconds).
     // Keep the richer React overlay in sync instead of blocking the console
     // for an unrelated fixed 15-second delay.
-    const timer = window.setTimeout(() => setBooting(false), 5400);
+    const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+    const timer = window.setTimeout(() => setBooting(false), reducedMotion ? 900 : 5400);
     return () => window.clearTimeout(timer);
   }, []);
   useEffect(() => {
