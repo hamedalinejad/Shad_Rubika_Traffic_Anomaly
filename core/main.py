@@ -17,12 +17,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             old = sys.argv
             try:
                 sys.argv = [old[0], *list(argv)]
-                runner_main()
+                return int(runner_main() or 0)
             finally:
                 sys.argv = old
-        else:
-            runner_main()
-        return 0
+        return int(runner_main() or 0)
     except ConfigurationError as exc:
         print(f"[FATAL] Configuration error: {exc}", file=sys.stderr)
         return 2
