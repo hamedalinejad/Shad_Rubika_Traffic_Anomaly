@@ -8,6 +8,7 @@ Legacy detection.json retired; Core uses config/core.json canonical rules.
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +45,14 @@ def load_baseline_config() -> dict[str, Any]:
         raise ValueError("baseline.window.default_days must be null or an integer >= min_days")
     if not isinstance(window.get("allow_full_history", True), bool):
         raise ValueError("baseline.window.allow_full_history must be a boolean")
+    minimum_coverage = window.get("minimum_coverage_ratio", 0.95)
+    if (
+        isinstance(minimum_coverage, bool)
+        or not isinstance(minimum_coverage, (int, float))
+        or not math.isfinite(float(minimum_coverage))
+        or not 0 < float(minimum_coverage) <= 1
+    ):
+        raise ValueError("baseline.window.minimum_coverage_ratio must be a number in (0, 1].")
     group_key = config.get("group_key", ["series_id", "weekday_index", "slot_index"])
     if group_key != ["series_id", "weekday_index", "slot_index"]:
         raise ValueError("baseline.group_key must be [series_id, weekday_index, slot_index]")
