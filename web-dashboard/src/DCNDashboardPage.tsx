@@ -199,6 +199,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
   const requestSequence = useRef(0);
 
   const refresh = useCallback(async () => {
@@ -209,6 +210,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
       if (requestId !== requestSequence.current) return;
       if (result.status !== "ok") throw new Error(result.error || "Source dashboard data is unavailable.");
       setData(result as DcnPayload);
+      setLastUpdatedAt(Date.now());
       setError("");
     } catch (reason) {
       if (requestId === requestSequence.current) setError(errorMessage(reason));
@@ -258,7 +260,13 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
           </select>
           <button type="button" onClick={() => void refresh()} disabled={loading}><RefreshCw size={14} /> {loading ? "Refreshing…" : "Refresh"}</button>
         </div>
-        {error && <p style={{ color: "var(--red)", fontSize: 12 }}><AlertCircle size={14} /> {error}</p>}
+        {error && <p role="alert" aria-live="polite" style={{ color: "var(--red)", fontSize: 12 }}>
+          <AlertCircle size={14} /> {data ? "Refresh failed. Showing the last successful snapshot. " : ""}{error}
+        </p>}
+        <p className="dcn-source-note" aria-live="polite">
+          {lastUpdatedAt ? "Last successful refresh · " + timeLabel(lastUpdatedAt) + " IRAN" : loading ? "Loading the first source snapshot…" : "No successful source snapshot yet"}
+          {loading && data ? " · Refreshing in background" : ""}
+        </p>
         <div className="dcn-summary">
           <div className="dcn-summary-card"><span>GRAFANA PANELS</span><strong>{data?.panel_count ?? "—"}</strong><small>Source panel layout</small></div>
           <div className="dcn-summary-card"><span>QUERY REFERENCES</span><strong>{data?.raw_query_count ?? "—"}</strong><small>Includes repeated panel references</small></div>
@@ -274,9 +282,11 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
           {filteredPanels.map((panel) => <PanelCard key={panel.panel_id} panel={panel} search={search} />)}
           {filteredPanels.length === 0 && <div className="dcn-empty-chart">No panels or signals match this filter.</div>}
         </div>
-      ) : !loading ? (
-        <div className="dcn-empty-chart">The DCN dashboard source contains no panels to display.</div>
-      ) : null}
+      ) : loading ? (
+        <div className="dcn-empty-chart" role="status">Loading source dashboard panels and stored telemetry…</div>
+      ) : (
+        <div className="dcn-empty-chart">The source dashboard contains no panels to display.</div>
+      )}
     </div>
   );
 }
