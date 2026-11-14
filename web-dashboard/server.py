@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import csv
 import hashlib
+import gzip
 import hmac
 import ipaddress
 import os
@@ -179,8 +180,15 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         body = json.dumps(
             payload, ensure_ascii=False, separators=(",", ":")
         ).encode("utf-8")
+        accepts_gzip = "gzip" in str(self.headers.get("Accept-Encoding") or "").casefold()
+        if accepts_gzip and len(body) >= 2048:
+            compressed = gzip.compress(body, compresslevel=4)
+            if len(compressed) < len(body):
+                body = compressed
+                self.send_header("Content-Encoding", "gzip")
         self.send_response(status_code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
