@@ -125,12 +125,15 @@ def _validate_grafana_history_filter(
 
 def load_panel_query(path: Path) -> PanelQueryFile:
     try:
-        content = path.read_text(encoding="utf-8-sig")
+        raw_content = path.read_bytes()
+        content = raw_content.decode("utf-8-sig")
         data = json.loads(content)
     except json.JSONDecodeError as exc:
         raise QueryConfigurationError(
             f"{path.name}: malformed JSON at line {exc.lineno}, column {exc.colno}: {exc.msg}"
         ) from exc
+    except UnicodeDecodeError as exc:
+        raise QueryConfigurationError(f"{path.name}: query file is not valid UTF-8: {exc}") from exc
     except OSError as exc:
         raise QueryConfigurationError(f"Cannot read {path}: {exc}") from exc
     if not isinstance(data, dict):
@@ -174,7 +177,9 @@ def load_panel_query(path: Path) -> PanelQueryFile:
                     path_name=path.name,
                     query_index=index,
                 )
-    return PanelQueryFile(path=path, definition=data, sha256=hashlib.sha256(content.encode("utf-8")).hexdigest())
+    # Hash the exact on-disk bytes so query identity matches file_sha256()
+    # used by immutable History artifacts and Baseline provenance snapshots.
+    return PanelQueryFile(path=path, definition=data, sha256=hashlib.sha256(raw_content).hexdigest())
 
 
 def _sql_tokens(sql: str) -> tuple[list[tuple[str, int, int, int]], list[int]]:
