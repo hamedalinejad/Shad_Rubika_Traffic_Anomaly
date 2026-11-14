@@ -1395,3 +1395,16 @@ body { background: radial-gradient(ellipse 70% 48% at 90% -12%,rgba(51,130,224,.
 
 .freshness-series-select { width:min(100%,330px); min-width:220px; min-height:38px; padding:8px 10px; color:#28628d; border:1px solid #cfe2f2; border-radius:9px; background:#f6faff; font:700 9px var(--font-mono); }
 @media(max-width:680px) { .freshness-series-select { width:100%; min-width:0; max-width:none; } }
+
+
+/* Operational shutdown control */
+.topbar-shutdown{display:inline-flex;align-items:center;gap:8px;min-height:32px;padding:0 11px;color:#b42318;border:1px solid #fecaca;border-radius:8px;background:#fff7f6;font:800 8px var(--font-mono);letter-spacing:.09em;cursor:pointer;transition:background .18s,border-color .18s,transform .18s}
+.topbar-shutdown:hover:not(:disabled){background:#feeceb;border-color:#fca5a5;transform:translateY(-1px)}
+.topbar-shutdown:disabled{opacity:.65;cursor:wait}
+.topbar-shutdown-icon{font-size:12px;font-weight:900}
+.shutdown-feedback{margin:0 0 14px;padding:10px 13px;color:#8f2d25;border:1px solid #fecaca;border-radius:9px;background:#fff7f6;font-size:11px}
+/* The Live Collector page has its own dedicated intelligence hero. */
+.live-hero{min-height:326px;background:radial-gradient(ellipse at 77% 48%,rgba(65,135,255,.2),transparent 35%),radial-gradient(ellipse at 65% 55%,rgba(16,185,129,.12),transparent 48%),linear-gradient(125deg,#f8fbff 0%,#edf5ff 48%,#f8fbff 100%)}
+.live-orb-wrap{filter:drop-shadow(0 10px 24px rgba(38,111,191,.12))}
+.live-orb-core{box-shadow:0 0 0 9px rgba(255,255,255,.4),0 0 38px rgba(52,111,188,.2),0 12px 38px rgba(52,111,188,.16),inset 0 0 22px rgba(75,139,220,.12)}
+@media(max-width:760px){.topbar-shutdown{font-size:7px;padding:0 8px}.topbar-product{display:none}}
