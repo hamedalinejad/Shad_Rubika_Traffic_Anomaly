@@ -1287,7 +1287,7 @@ body { background: radial-gradient(ellipse 70% 48% at 90% -12%,rgba(51,130,224,.
 .boot-crosshair { position:absolute; width:130%; height:1px; background:linear-gradient(90deg,transparent,rgba(69,207,219,.38),transparent); animation:boot-cross 4s ease-in-out infinite; }
  .boot-progress { grid-column:1/-1; grid-row:3; width:min(100%,680px); }
 .boot-progress-track { height:3px; overflow:hidden; border-radius:4px; background:rgba(126,170,199,.17); }
-.boot-progress-track i { display:block; width:0; height:100%; border-radius:4px; background:linear-gradient(90deg,#2878db,#31d1cf,#b4f4ed); box-shadow:0 0 16px rgba(49,209,207,.65); animation:boot-progress-fill 15s cubic-bezier(.2,.7,.2,1) forwards; }
+.boot-progress-track i { display:block; width:0; height:100%; border-radius:4px; background:linear-gradient(90deg,#2878db,#31d1cf,#b4f4ed); box-shadow:0 0 16px rgba(49,209,207,.65); animation:boot-progress-fill 10s cubic-bezier(.2,.7,.2,1) forwards; }
 .boot-progress-meta,.boot-footer { display:flex; justify-content:space-between; gap:14px; margin-top:10px; color:#607f98; font:700 8px var(--font-mono); letter-spacing:.12em; }
 .boot-progress-meta strong { color:#8fc4d5; font-weight:700; }
  .boot-footer { grid-column:1/-1; grid-row:4; margin:0; padding-top:16px; border-top:1px solid rgba(115,166,197,.16); }
@@ -1408,3 +1408,11 @@ body { background: radial-gradient(ellipse 70% 48% at 90% -12%,rgba(51,130,224,.
 .live-orb-wrap{filter:drop-shadow(0 10px 24px rgba(38,111,191,.12))}
 .live-orb-core{box-shadow:0 0 0 9px rgba(255,255,255,.4),0 0 38px rgba(52,111,188,.2),0 12px 38px rgba(52,111,188,.16),inset 0 0 22px rgba(75,139,220,.12)}
 @media(max-width:760px){.topbar-shutdown{font-size:7px;padding:0 8px}.topbar-product{display:none}}
+
+
+/* Context-aware intelligence layer in the Live Collector hero */
+.live-intelligence-insight{display:flex;align-items:flex-start;gap:10px;max-width:690px;margin-top:15px;padding:11px 13px;color:#496783;border:1px solid rgba(75,132,190,.2);border-radius:11px;background:linear-gradient(105deg,rgba(255,255,255,.82),rgba(236,248,255,.76));box-shadow:inset 0 1px 0 rgba(255,255,255,.9)}
+.live-insight-icon{display:grid;width:27px;height:27px;flex:0 0 27px;place-items:center;color:#078da8;border:1px solid rgba(8,145,178,.18);border-radius:8px;background:#e7f8fb}
+.live-intelligence-insight>span:last-child{display:flex;flex-direction:column;gap:4px;font-size:10px;line-height:1.65}
+.live-intelligence-insight strong{color:#087f9e;font:800 8px var(--font-mono);letter-spacing:.12em}
+@media(max-width:760px){.live-intelligence-insight{margin-top:12px}}
