@@ -253,7 +253,7 @@ export function BaselineStudioPage() {
       ? selectedRawHistoryRunId && selectedPanel.raw_history_runs?.some((run) => run.id === selectedRawHistoryRunId)
       : selectedHistoryVersion
         ? selectedPreparedVersionAvailable
-        : selectedPanel.historical_ready)
+        : !selectedPanel.history_versions?.length && selectedPanel.historical_ready)
   );
   const targetCount = mode === "automatic_new"
     ? (info?.counts.new_dcn_panels || 0)
@@ -302,6 +302,15 @@ export function BaselineStudioPage() {
       && !selectedPanel?.history_versions?.some((version) => version.id === selectedHistoryVersion)
     ) {
       setError("The selected prepared-history snapshot is no longer available for this Series. Refresh the catalog and select a valid version.");
+      return;
+    }
+    if (
+      mode === "manual"
+      && selectedHistorySource === "prepared"
+      && !selectedHistoryVersion
+      && Boolean(selectedPanel?.history_versions?.length)
+    ) {
+      setError("Select one of the available immutable prepared-history snapshots.");
       return;
     }
     if (mode === "manual" && selectedHistorySource === "prepared" && !selectedHistoryVersion && !selectedPanel?.historical_ready) {
