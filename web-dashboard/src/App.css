@@ -133,8 +133,14 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 .phase-d-shell .sidebar-nav {
   display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
   flex-direction: column;
   gap: 4px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 .phase-d-shell .nav-item {
   position: relative;
@@ -190,7 +196,7 @@ button { -webkit-tap-highlight-color: transparent; }
   font: 10px var(--font-mono);
 }
 .nav-item.active .nav-index { color: var(--blue); }
-.sidebar-spacer { flex: 1; min-height: 20px; }
+.sidebar-spacer { flex: 0 0 12px; min-height: 12px; }
 .sidebar-system-card {
   display: flex;
   align-items: center;
@@ -218,8 +224,21 @@ button { -webkit-tap-highlight-color: transparent; }
   height: 7px;
   flex: 0 0 7px;
   border-radius: 50%;
+  background: var(--subtle);
+  box-shadow: 0 0 0 3px rgba(148, 163, 184, 0.14);
+}
+.system-card-indicator-running {
   background: var(--green);
   box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.15), 0 0 8px rgba(5, 150, 105, 0.35);
+}
+.system-card-indicator-stale {
+  background: var(--amber);
+  box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.15), 0 0 8px rgba(217, 119, 6, 0.24);
+}
+.system-card-indicator-stopped,
+.system-card-indicator-unavailable {
+  background: var(--red);
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.13);
 }
 .phase-d-shell .sidebar-foot {
   display: flex;
@@ -883,7 +902,7 @@ body { background: radial-gradient(ellipse 70% 48% at 90% -12%,rgba(51,130,224,.
  .phase-d-shell .sidebar{position:relative;width:100%;height:auto;padding:12px 12px 10px;border-right:0;border-bottom:1px solid var(--line)}
  .phase-d-shell .sidebar-brand{padding:0 4px 12px}
  .sidebar-section-label,.sidebar-spacer,.sidebar-system-card,.phase-d-shell .sidebar-foot{display:none}
- .phase-d-shell .sidebar-nav{flex-direction:row;gap:6px;padding-top:10px;overflow-x:auto;scrollbar-width:thin}
+ .phase-d-shell .sidebar-nav{flex:0 0 auto;min-height:auto;flex-direction:row;gap:6px;padding-top:10px;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;scrollbar-gutter:auto}
  .phase-d-shell .nav-item{width:auto;min-width:max-content;min-height:42px;padding:6px 9px}
  .nav-copy small,.nav-index{display:none}
  .nav-icon{width:28px;height:28px;flex-basis:28px}
