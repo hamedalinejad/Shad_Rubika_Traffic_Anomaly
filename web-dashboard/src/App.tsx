@@ -65,10 +65,12 @@ export default function App() {
   const [nav, setNav] = useState<NavId>("series");
   const [collectorSnapshot, setCollectorSnapshot] = useState<any>(null);
   const [booting, setBooting] = useState(true);
-  const [bootElapsed, setBootElapsed] = useState(false);
+  const [collectorSnapshotError, setCollectorSnapshotError] = useState(false);
   useEffect(() => {
-    const started = Date.now();
-    const timer = window.setTimeout(() => setBootElapsed(true), Math.max(0, 15000 - (Date.now() - started)));
+    // index.html already owns the animated startup sequence (~5 seconds).
+    // Keep the richer React overlay in sync instead of blocking the console
+    // for an unrelated fixed 15-second delay.
+    const timer = window.setTimeout(() => setBooting(false), 5400);
     return () => window.clearTimeout(timer);
   }, []);
   useEffect(() => {
@@ -79,25 +81,34 @@ export default function App() {
       inFlight = true;
       try {
         const snapshot = await fetchCollectorStatus();
-        if (!cancelled) setCollectorSnapshot(snapshot);
+        if (!cancelled) {
+          setCollectorSnapshot(snapshot);
+          setCollectorSnapshotError(false);
+        }
       } catch {
-        if (!cancelled) setCollectorSnapshot(null);
+        // Preserve the last known-good snapshot. The UI marks it stale rather
+        // than replacing valid telemetry with empty counters during a blip.
+        if (!cancelled) setCollectorSnapshotError(true);
       } finally { inFlight = false; }
     };
     void refresh();
     const timer = window.setInterval(() => void refresh(), 8000);
     return () => { cancelled = true; window.clearInterval(timer); };
   }, []);
-  useEffect(() => {
-    if (bootElapsed) {
-      const timer = window.setTimeout(() => setBooting(false), 450);
-      return () => window.clearTimeout(timer);
-    }
-  }, [bootElapsed]);
-
   const active = NAV.find((item) => item.id === nav) ?? NAV[0];
   const ActiveIcon = active.icon;
   const collectorState = String(collectorSnapshot?.process_heartbeat?.status || "checking").toUpperCase();
+  const collectorIndicatorState = collectorSnapshotError
+    ? (collectorSnapshot ? "stale" : "unavailable")
+    : collectorSnapshot
+      ? (collectorState === "RUNNING" ? "running" : "stopped")
+      : "checking";
+  const healthySeriesCount = collectorSnapshot
+    ? (collectorSnapshot.series || []).filter((row: any) => row.enabled && row.status === "fresh").length
+    : null;
+  const attentionSeriesCount = collectorSnapshot
+    ? (collectorSnapshot.series || []).filter((row: any) => row.enabled && ["error", "delayed", "never_seen", "unknown"].includes(String(row.status || "").toLowerCase())).length
+    : null;
 
   return (
     <div className="app-shell phase-d-shell">
@@ -141,7 +152,7 @@ export default function App() {
             <strong>Operations workspace</strong>
             <span>SHAD / RUBIKA traffic</span>
           </div>
-          <span className="system-card-indicator" aria-hidden="true" />
+          <span className={"system-card-indicator system-card-indicator-" + collectorIndicatorState} role="img" aria-label={"Collector " + collectorIndicatorState} />
         </div>
         <div className="sidebar-foot">
           <span>TRAFFICWATCH</span>
@@ -179,10 +190,19 @@ export default function App() {
               <span>{active.description}</span>
               <div className="intelligence-live-stats">
                 <div><small>REGISTERED</small><b>{collectorSnapshot?.series?.length ?? "—"}</b></div>
-                <div><small>HEALTHY</small><b>{(collectorSnapshot?.series || []).filter((row: any) => row.enabled && row.status === "fresh").length || 0}</b></div>
-                <div><small>ATTENTION</small><b>{(collectorSnapshot?.series || []).filter((row: any) => row.enabled && ["error", "delayed", "never_seen", "unknown"].includes(String(row.status || "").toLowerCase())).length || 0}</b></div>
+                <div><small>HEALTHY</small><b>{healthySeriesCount ?? "—"}</b></div>
+                <div><small>ATTENTION</small><b>{attentionSeriesCount ?? "—"}</b></div>
               </div>
-              <div className="intelligence-side-line"><i className={collectorState === "RUNNING" ? "is-connected" : "is-disconnected"} /> {collectorSnapshot ? "COLLECTOR · " + collectorState : "COLLECTOR · CHECKING"}</div>
+              <div className="intelligence-side-line">
+                <i className={collectorIndicatorState === "running" ? "is-connected" : "is-disconnected"} />
+                {collectorIndicatorState === "stale"
+                  ? "COLLECTOR · DATA STALE"
+                  : collectorIndicatorState === "unavailable"
+                    ? "COLLECTOR · UNAVAILABLE"
+                    : collectorSnapshot
+                      ? "COLLECTOR · " + collectorState
+                      : "COLLECTOR · CHECKING"}
+              </div>
             </div>
           </section>
           <section className="page-heading">
