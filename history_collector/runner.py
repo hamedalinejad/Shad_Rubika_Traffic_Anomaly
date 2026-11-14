@@ -46,6 +46,15 @@ def _series_catalog(cfg: CollectorConfig) -> dict[str, dict[str, Any]]:
             continue
         name = Path(qf).name
         stem = Path(qf).stem
+        schedule = item.get("schedule") if isinstance(item.get("schedule"), dict) else {}
+        poll = registry.get("poll") if isinstance(registry.get("poll"), dict) else {}
+        source_interval = (
+            schedule.get("source_interval_seconds")
+            or item.get("source_interval_seconds")
+            or item.get("interval_seconds")
+            or poll.get("interval_seconds")
+            or 120
+        )
         meta = {
             "series_id": str(item.get("series_id") or "").strip(),
             "enabled": item.get("enabled", True) is True,
@@ -54,6 +63,7 @@ def _series_catalog(cfg: CollectorConfig) -> dict[str, dict[str, Any]]:
             "query_file": qf,
             "dashboard_uid": str(item.get("dashboard_uid") or ""),
             "baseline_folder": str(item.get("baseline_folder") or ""),
+            "source_interval_seconds": int(source_interval),
         }
         mapping[name.casefold()] = meta
         mapping[stem.casefold()] = meta
@@ -130,6 +140,7 @@ def _panel_manifest_entry(
         "axis_name": meta.get("axis_name") or None,
         "dashboard_uid": meta.get("dashboard_uid") or None,
         "baseline_folder": meta.get("baseline_folder") or None,
+        "source_interval_seconds": meta.get("source_interval_seconds") or 120,
         "query_count": len(queries),
         "query_ref_ids": [
             str(query.get("refId") or "") for query in queries if isinstance(query, dict)
