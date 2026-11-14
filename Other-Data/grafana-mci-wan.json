@@ -623,7 +623,7 @@
                                   "field": "itemid",
                                   "operator": "equal",
                                   "value": [
-                                    "667132"
+                                    "819593"
                                   ],
                                   "valueSrc": [
                                     "value"
@@ -638,7 +638,7 @@
                             "id": "9aab9bb9-89ab-4cde-b012-318669bb111a",
                             "type": "group"
                           },
-                          "whereString": "itemid = '667132'"
+                          "whereString": "itemid = '819593'"
                         },
                         "table": "history_uint"
                       }
@@ -4716,7 +4716,7 @@
                                   "field": "itemid",
                                   "operator": "equal",
                                   "value": [
-                                    "667132"
+                                    "667134"
                                   ],
                                   "valueSrc": [
                                     "value"
@@ -4731,7 +4731,7 @@
                             "id": "9aab9bb9-89ab-4cde-b012-318669bb111a",
                             "type": "group"
                           },
-                          "whereString": "itemid = '667132'"
+                          "whereString": "itemid = '667134'"
                         },
                         "table": "history_uint"
                       }
