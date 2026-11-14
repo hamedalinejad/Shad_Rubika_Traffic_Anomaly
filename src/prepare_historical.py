@@ -913,11 +913,11 @@ class HistoricalDataPreparer:
         method: str = "linear",
         max_missing_points: int = 2,
     ) -> pd.DataFrame:
-        """Fill only short, fully bounded gaps on the 2-minute grid.
+        """Fill only short, fully bounded gaps at this Series' source cadence.
 
         A gap is filled only when it contains between 1 and max_missing_points
-        absent samples (2 by default). Longer outages and edge gaps remain
-        untouched; interpolation never bridges a long outage.
+        absent source samples (2 by default). Longer outages and edge gaps remain
+        untouched; inserted timestamps are later mapped to Baseline feature slots.
         """
         logger.info(
             "Gap Filling | method=%s | max_missing_points=%s",
@@ -989,37 +989,40 @@ class HistoricalDataPreparer:
         irregular_intervals = 0
         large_gap_samples: list[dict] = []
 
-        # Source timestamps are intentionally immutable and may be seconds
-        # away from the 2-minute grid. Gap detection must therefore use the
-        # nearest Baseline slot computed by Option 3, not raw timestamp deltas.
+        # Baseline feature slots stay on the fixed 2-minute grid, but gaps
+        # must be measured against the Registry cadence using immutable raw
+        # timestamps. Snapped slot deltas are 2/3 slots for a normal 5-minute
+        # source and would otherwise be mistaken for missing observations.
         df = self._rebuild_time_columns(df)
-        slot_rows = df.loc[df["is_valid"].fillna(False).astype(bool)].copy()
-        slot_rows = (
-            slot_rows.sort_values(["baseline_slot_timestamp_ms", "timestamp_ms"])
-            .drop_duplicates(subset=["baseline_slot_timestamp_ms"], keep="last")
+        source_rows = df.loc[df["is_valid"].fillna(False).astype(bool)].copy()
+        source_rows = (
+            source_rows.sort_values("timestamp_ms")
+            .drop_duplicates(subset=["timestamp_ms"], keep="last")
             .reset_index(drop=True)
         )
-        timestamps = slot_rows["baseline_slot_timestamp_ms"].to_numpy(dtype=np.int64, copy=False)
-        values = slot_rows["value"].to_numpy(dtype=np.float64, copy=False)
+        timestamps = source_rows["timestamp_ms"].to_numpy(dtype=np.int64, copy=False)
+        values = source_rows["value"].to_numpy(dtype=np.float64, copy=False)
         point_sources = (
-            slot_rows["point_source"].to_numpy(dtype=object)
-            if "point_source" in slot_rows.columns
-            else np.full(len(slot_rows), "unknown", dtype=object)
+            source_rows["point_source"].to_numpy(dtype=object)
+            if "point_source" in source_rows.columns
+            else np.full(len(source_rows), "unknown", dtype=object)
         )
 
-        for index in range(len(slot_rows) - 1):
-            left_slot_ts = int(timestamps[index])
-            right_slot_ts = int(timestamps[index + 1])
-            delta = right_slot_ts - left_slot_ts
-            if delta <= EXPECTED_DELTA_MS:
+        for index in range(len(source_rows) - 1):
+            left_source_ts = int(timestamps[index])
+            right_source_ts = int(timestamps[index + 1])
+            delta = right_source_ts - left_source_ts
+            if delta <= self.source_interval_ms:
                 continue
-            # Nearest-slot timestamps must be exact multiples of the configured
-            # grid. Keep a guard so malformed slot metadata cannot create data.
-            if delta % EXPECTED_DELTA_MS != 0:
+            expected_steps = int(round(delta / self.source_interval_ms))
+            if expected_steps <= 1:
+                continue
+            timing_residual = abs(delta - expected_steps * self.source_interval_ms)
+            if timing_residual > BASELINE_GRID_TOLERANCE_MS:
                 irregular_intervals += 1
                 continue
 
-            missing = int(delta // EXPECTED_DELTA_MS) - 1
+            missing = expected_steps - 1
             if missing <= 0:
                 continue
             gap_segments_detected += 1
@@ -1036,8 +1039,8 @@ class HistoricalDataPreparer:
                 unfilled_missing_points += missing
                 if len(large_gap_samples) < 50:
                     large_gap_samples.append({
-                        "from_timestamp_ms": left_slot_ts,
-                        "to_timestamp_ms": right_slot_ts,
+                        "from_timestamp_ms": left_source_ts,
+                        "to_timestamp_ms": right_source_ts,
                         "missing_points": missing,
                         "reason": "conflicting_endpoint",
                     })
@@ -1048,8 +1051,8 @@ class HistoricalDataPreparer:
                 unfilled_missing_points += missing
                 if len(large_gap_samples) < 50:
                     large_gap_samples.append({
-                        "from_timestamp_ms": left_slot_ts,
-                        "to_timestamp_ms": right_slot_ts,
+                        "from_timestamp_ms": left_source_ts,
+                        "to_timestamp_ms": right_source_ts,
                         "missing_points": missing,
                     })
                 continue
@@ -1064,10 +1067,10 @@ class HistoricalDataPreparer:
                 )
                 if not np.isfinite(value):
                     raise RuntimeError(
-                        f"Gap interpolation produced a non-finite value between {left_slot_ts} and {right_slot_ts}"
+                        f"Gap interpolation produced a non-finite value between {left_source_ts} and {right_source_ts}"
                     )
                 inserted_rows.append({
-                    "timestamp_ms": left_slot_ts + step * EXPECTED_DELTA_MS,
+                    "timestamp_ms": left_source_ts + step * self.source_interval_ms,
                     "value": value,
                     "series_id": self.series_id,
                     "point_source": "interpolated",
