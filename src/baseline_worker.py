@@ -236,11 +236,17 @@ def _raw_history_source(
     expected_panel_hash = str(record.get("panel_file_sha256") or "").strip()
     panel_context = metadata.get("panel_context") if isinstance(metadata.get("panel_context"), dict) else {}
     metadata_range = metadata.get("range") if isinstance(metadata.get("range"), dict) else {}
-    try:
-        row_count = int(metadata.get("row_count"))
-        record_rows = int(record.get("rows"))
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError("Raw History row count is missing or invalid.") from exc
+    raw_row_count = metadata.get("row_count")
+    raw_record_rows = record.get("rows")
+    if (
+        isinstance(raw_row_count, bool)
+        or not isinstance(raw_row_count, int)
+        or isinstance(raw_record_rows, bool)
+        or not isinstance(raw_record_rows, int)
+    ):
+        raise ValueError("Raw History row count is missing or invalid.")
+    row_count = raw_row_count
+    record_rows = raw_record_rows
     try:
         from history_collector.storage import RAW_EXTRACT_SCHEMA_VERSION
         expected_schema = int(RAW_EXTRACT_SCHEMA_VERSION)
@@ -258,8 +264,16 @@ def _raw_history_source(
         "immutable marker": metadata.get("immutable") is True,
         "extractor schema": metadata.get("extractor_schema_version") == expected_schema,
         "request provenance": isinstance(metadata.get("request_sql_sha256"), list) and bool(metadata.get("request_sql_sha256")),
-        "time range": bool(metadata_range.get("start_local")) and bool(metadata_range.get("end_local")) and bool(metadata_range.get("timezone")),
-        "single query ref": len(panel_context.get("query_ref_ids") or []) == 1,
+        "time range": (
+            bool(metadata_range.get("start_local"))
+            and bool(metadata_range.get("end_local"))
+            and bool(metadata_range.get("timezone"))
+            and str(metadata_range.get("timezone")) == str(history_config.get("timezone") or "Asia/Tehran")
+        ),
+        "single query ref": (
+            isinstance(panel_context.get("query_ref_ids"), list)
+            and len([value for value in panel_context.get("query_ref_ids") if str(value).strip()]) == 1
+        ),
         "single output series": len({str(value).strip() for value in (metadata.get("series_names") or []) if str(value).strip()}) == 1,
     }
     failed_checks = [name for name, passed in checks.items() if not passed]
