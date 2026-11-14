@@ -18,7 +18,7 @@ function tone(status: unknown): string {
   const tokens = value.split(/[\s:_-]+/).filter(Boolean);
   if (["active", "running", "fresh", "success"].includes(value)) return "#07875f";
   if (["delayed", "starting", "degraded", "warning", "warn"].includes(value) || tokens.some((token) => ["delayed", "warning", "warn", "degraded"].includes(token))) return "#b45309";
-  if (["stale", "stale error", "stale_error", "error", "critical", "unavailable", "stopped", "failed", "future", "unknown"].includes(value) || tokens.some((token) => ["stale", "error", "critical", "unavailable", "stopped", "failed", "future", "unknown"].includes(token))) return "#dc2626";
+  if (["stale", "stale error", "stale_error", "error", "critical", "unavailable", "stopped", "failed", "future", "unknown", "missing", "invalid"].includes(value) || tokens.some((token) => ["stale", "error", "critical", "unavailable", "stopped", "failed", "future", "unknown", "missing", "invalid"].includes(token))) return "#dc2626";
   return "#6b8298";
 }
 
@@ -79,8 +79,8 @@ export function LiveCollectorPage() {
     );
   }, [data?.series, filter]);
   const allSeries = Array.isArray(data?.series) ? data.series : [];
-  const errorCount = allSeries.filter((item: any) => item.enabled && ["error", "future", "unknown"].includes(String(item.status || "").toLowerCase())).length;
-  const warningCount = allSeries.filter((item: any) => item.enabled && ["delayed", "stale", "never_seen"].includes(String(item.status || "").toLowerCase())).length;
+  const errorCount = allSeries.filter((item: any) => item.enabled && ["error", "stale_error", "future", "unknown", "missing", "invalid"].includes(String(item.status || "").toLowerCase())).length;
+  const warningCount = allSeries.filter((item: any) => item.enabled && ["delayed", "stale", "never_seen", "degraded"].includes(String(item.status || "").toLowerCase())).length;
   const staleSnapshot = Boolean(error && data);
   const isHealthy = !staleSnapshot && ["active", "running", "fresh", "success", "healthy"].includes(String(data?.overall_state || "").toLowerCase());
   const overallLabel = staleSnapshot
@@ -167,7 +167,7 @@ export function LiveCollectorPage() {
         <div className="live-table-wrap"><table className="live-source-table"><thead><tr><th>SERIES / ENDPOINT</th><th>HEALTH</th><th>SOURCE AGE</th><th>FRESHNESS WINDOWS</th><th>POINTS</th><th>PENDING</th><th>BUS TABLE</th></tr></thead><tbody>
           {series.map((item: any) => {
             const state = String(item.status || "unknown").toLowerCase();
-            const severity = ["error", "future", "unknown"].includes(state) ? "error" : ["delayed", "stale", "never_seen"].includes(state) ? "warning" : "ok";
+            const severity = ["error", "stale_error", "future", "unknown", "missing", "invalid"].includes(state) ? "error" : ["delayed", "stale", "never_seen", "degraded"].includes(state) ? "warning" : "ok";
             return <tr key={item.series_id} className={`live-series-row is-${severity}`}>
               <td><strong>{item.series_id}</strong><small>{item.endpoint || "Endpoint not reported"}</small></td>
               <td><span className={`live-series-state ${severity}`}><i />{state.replace(/[_-]+/g, " ")}</span>{item.error && <small className="live-series-error">{item.error}</small>}</td>
