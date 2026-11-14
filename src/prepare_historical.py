@@ -485,8 +485,12 @@ class HistoricalDataPreparer:
             if missing_ms <= 0:
                 continue
 
-            steps = missing_ms / self.source_interval_ms
-            missing_points = max(0, int(round(steps)) - 1)
+            expected_steps = int(round(missing_ms / self.source_interval_ms))
+            timing_residual = abs(missing_ms - expected_steps * self.source_interval_ms)
+            if timing_residual > BASELINE_GRID_TOLERANCE_MS:
+                jitter_over_source_interval += 1
+                continue
+            missing_points = max(0, expected_steps - 1)
 
             if missing_points <= 0:
                 # Consecutive samples; interval only slightly irregular
@@ -1326,7 +1330,7 @@ class HistoricalDataPreparer:
             print("-" * 65)
             print(f"  Incomplete days (<{threshold}/{expected_per_day} points):")
             for item in incomplete_list[:15]:
-                print(f"    {item['date']}: {item['points']}/720 "
+                print(f"    {item['date']}: {item['points']}/{expected_per_day} "
                       f"({item['missing_vs_full']} short)")
 
         print("=" * 65)
