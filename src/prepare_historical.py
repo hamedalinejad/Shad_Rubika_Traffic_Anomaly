@@ -476,7 +476,7 @@ class HistoricalDataPreparer:
         # Baseline slots remain on the fixed 2-minute grid; source gaps do not.
         deltas = df["timestamp_ms"].diff()
         self.gaps = []
-        jitter_over_2min = 0
+        jitter_over_source_interval = 0
 
         for idx in df.index[1:]:
             prev_row = df.loc[idx - 1]
@@ -491,7 +491,7 @@ class HistoricalDataPreparer:
             if missing_points <= 0:
                 # Consecutive samples; interval only slightly irregular
                 if missing_ms > self.source_interval_ms:
-                    jitter_over_2min += 1
+                    jitter_over_source_interval += 1
                 continue
 
             self.gaps.append({
@@ -532,7 +532,7 @@ class HistoricalDataPreparer:
             duplicates > 0,
             conflict_count > 0,
             invalid_input_rows > 0,
-            off_grid_count > 0,
+            off_grid_count > 0 and self.source_interval_ms % EXPECTED_DELTA_MS == 0,
         ))
 
         report = {
@@ -546,10 +546,11 @@ class HistoricalDataPreparer:
 
             "missing_gaps_count": len(self.gaps),
             "total_missing_points": total_missing_points,
-            "timing_jitter_intervals": jitter_over_2min,
+            "timing_jitter_intervals": jitter_over_source_interval,
             "days_present": days_present,
             "incomplete_days": incomplete_days,
             "incomplete_day_details": incomplete_list,
+            "source_interval_seconds": int(self.source_interval_seconds),
             "expected_points_per_day": expected_per_day,
             "incomplete_threshold": threshold,
             "date_min": str(df["date"].min()),
@@ -587,7 +588,7 @@ class HistoricalDataPreparer:
         print(f"  Real gaps       : {len(self.gaps)}  (missing points: {total_missing_points})")
         print(f"  Value conflicts : {len(getattr(self, "conflicts", []) or [])}")
         print(f"  Exact dups gone : {int(getattr(self, "duplicate_collapsed", 0))}")
-        print(f"  Timing jitter   : {jitter_over_2min}  (no point missing)")
+        print(f"  Timing jitter   : {jitter_over_source_interval}  (no point missing)")
         print(f"  Incomplete days : {incomplete_days}  (< {threshold}/{expected_per_day} points)")
         print(f"  Status          : {report['status']}")
 
@@ -707,8 +708,10 @@ class HistoricalDataPreparer:
             missing_ms = int(ts.iloc[i] - ts.iloc[i - 1])
             if missing_ms <= 0:
                 continue
-            missing_points = max(0, int(round(missing_ms / EXPECTED_DELTA_MS)) - 1)
-            if missing_points <= 0:
+            expected_steps = int(round(missing_ms / self.source_interval_ms))
+            missing_points = max(0, expected_steps - 1)
+            timing_residual = abs(missing_ms - expected_steps * self.source_interval_ms)
+            if missing_points <= 0 or timing_residual > BASELINE_GRID_TOLERANCE_MS:
                 continue
             prev, curr = df.iloc[i - 1], df.iloc[i]
             self.gaps.append({
@@ -716,7 +719,7 @@ class HistoricalDataPreparer:
                 "to_time": f"{curr.get('date', '')} {curr.get('time', '')}",
                 "missing_points": missing_points,
                 "gap_minutes": round(missing_ms / 60000, 1),
-                "gap_seconds_extra": int(missing_ms - (missing_points + 1) * EXPECTED_DELTA_MS),
+                "gap_seconds_extra": int(missing_ms - (missing_points + 1) * self.source_interval_ms),
             })
 
         # Sample off-grid rows (up to 15)
@@ -735,7 +738,8 @@ class HistoricalDataPreparer:
 
         _banner("TIME ISSUES & GAPS")
         _kv("Rows", f"{len(df):,}")
-        _kv("Grid phase", f"{phase} ms  (ts % 120000)")
+        _kv("Baseline grid phase", f"{phase} ms  (2-minute feature grid)")
+        _kv("Source interval", f"{self.source_interval_seconds}s")
         _kv("Median interval", f"{median_delta} ms ({median_delta/1000:.1f}s)")
         _kv("Not-exact-grid points (nearest-slot mapped)", f"{off_grid_count:,}")
         _kv("Raw offset > 1s", f"{off_grid_over_1s:,}")
@@ -770,6 +774,7 @@ class HistoricalDataPreparer:
             "nonzero_seconds": nonzero_sec,
             "grid_phase_ms": int(phase),
             "median_interval_ms": int(median_delta),
+            "source_interval_seconds": int(self.source_interval_seconds),
             "real_gaps_count": len(self.gaps),
             "total_missing_points": int(sum(g["missing_points"] for g in self.gaps)),
             "gaps": self.gaps,
