@@ -125,6 +125,15 @@ class HistoricalDataPreparer:
     def __init__(self, series_id: str = SERIES_ID, panel: PanelContext | None = None):
         self.panel = panel
         self.series_id = panel.series_id if panel is not None else series_id
+        # Sampling cadence is a per-Series Registry property. It is distinct
+        # from the fixed 2-minute Baseline feature grid used for slot mapping.
+        from src.baseline import BaselineBuilder
+        self.source_interval_seconds = BaselineBuilder._resolve_source_interval_seconds(self.series_id)
+        self.source_interval_ms = int(self.source_interval_seconds) * 1000
+        self.expected_points_per_day = max(
+            1,
+            (86400 + int(self.source_interval_seconds) - 1) // int(self.source_interval_seconds),
+        )
         self.df: Optional[pd.DataFrame] = None
         self.quality_report: dict = {}
         self.gaps: list[dict] = []
