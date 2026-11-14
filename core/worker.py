@@ -130,6 +130,7 @@ class CoreWorker:
             collector_db_path,
             table=next(iter(collector_tables.values())),
         )
+        self._last_missing_bus_tables: tuple[str, ...] = ()
         self.batch_size = max(1, int(worker.get("batch_size") or bus.get("batch_size") or 50))
         self.poll_seconds = max(1.0, float(worker.get("poll_seconds") or 30))
         self.max_processing_attempts = max(1, min(int(worker.get("max_processing_attempts") or 5), 100))
@@ -589,6 +590,22 @@ class CoreWorker:
         self._catalog = _monitored_catalog(self.cfg, self._collector_cfg)
         tables = self._tables()
         pending = self.bus.fetch_pending(self.batch_size, tables=tables)
+        missing_bus_tables = tuple(self.bus.last_missing_tables)
+        if missing_bus_tables and missing_bus_tables != self._last_missing_bus_tables:
+            preview = ", ".join(missing_bus_tables[:20])
+            suffix = "..." if len(missing_bus_tables) > 20 else ""
+            log.warning(
+                "Collector Bus schema is incomplete; Core is continuing with %d/%d Registry tables "
+                "(missing=%d: %s%s). Collector startup must initialize the full Registry.",
+                len(tables) - len(missing_bus_tables), len(tables),
+                len(missing_bus_tables), preview, suffix,
+            )
+        elif self._last_missing_bus_tables and not missing_bus_tables:
+            log.info(
+                "Collector Bus schema recovered; all %d Registry tables are now available.",
+                len(tables),
+            )
+        self._last_missing_bus_tables = missing_bus_tables
         processing_started = time.monotonic()
         stats = {
             "fetched": len(pending),
