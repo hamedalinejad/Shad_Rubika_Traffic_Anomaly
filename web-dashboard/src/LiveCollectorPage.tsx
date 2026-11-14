@@ -92,7 +92,7 @@ export function LiveCollectorPage() {
 
   return (
     <div className="live-ops">
-      <section className={`live-hero ${staleSnapshot || warningCount ? "has-warnings" : errorCount ? "has-errors" : "is-calm"}`}>
+      <section className={`live-hero ${errorCount ? "has-errors" : staleSnapshot || warningCount ? "has-warnings" : "is-calm"}`}>
         <div className="live-hero-grid" aria-hidden="true" />
         <div className="live-hero-topline">
           <span className="live-system-tag"><Sparkles size={13} /> INTELLIGENT TELEMETRY CENTER</span>
