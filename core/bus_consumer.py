@@ -221,14 +221,25 @@ class BusConsumer:
         use_tables = list(dict.fromkeys(self._safe_table(t) for t in (tables or [self.table])))
         if not use_tables:
             return []
-        base, remainder = divmod(limit, len(use_tables))
-        quotas = {
-            table: (1 if base == 0 else base + (1 if index < remainder else 0))
-            for index, table in enumerate(use_tables)
-        }
+        count = len(use_tables)
+        start = self._table_cursor % count
+        ordered = use_tables[start:] + use_tables[:start]
+        base, remainder = divmod(limit, count)
+        if base == 0:
+            # Do not assign one row to every table when the requested limit is
+            # smaller than the registry. Rotate the selected subset so repeated
+            # health/replay reads do not permanently omit later tables.
+            quotas = {table: 1 for table in ordered[:limit]}
+            self._table_cursor = (start + limit) % count
+        else:
+            quotas = {
+                table: base + (1 if index < remainder else 0)
+                for index, table in enumerate(ordered)
+            }
+            self._table_cursor = (start + max(1, remainder)) % count
         out: list[dict[str, Any]] = []
         with _managed_connection(self._connect) as conn:
-            for table in use_tables:
+            for table in ordered:
                 if not self._table_exists(conn, table):
                     continue
                 per = quotas[table]
@@ -248,7 +259,7 @@ class BusConsumer:
                         f"""
                         SELECT *
                         FROM {table}
-                        ORDER BY timestamp_ms DESC, id DESC
+                        ORDER BY COALESCE(source_timestamp_ms, timestamp_ms) DESC, id DESC
                         LIMIT ?
                         """,
                         (_strict_integer(per, "per_table_limit"),),
