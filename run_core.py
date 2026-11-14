@@ -90,8 +90,7 @@ def _boot() -> int:
         from core.main import main as package_main
         return int(package_main() or 0)
 
-    runner_main()
-    return 0
+    return int(runner_main() or 0)
 
 
 if __name__ == "__main__":
