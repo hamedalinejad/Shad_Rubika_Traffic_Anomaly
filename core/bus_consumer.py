@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,17 @@ def _strict_integer(value: Any, field: str, *, minimum: int = 0, maximum: int = 
     return parsed
 
 _SAFE_TABLE = re.compile(r"^[A-Za-z0-9_]+$")
+
+
+@contextmanager
+def _managed_connection(factory):
+    """Commit/rollback transaction semantics and always close the SQLite handle."""
+    conn = factory()
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
 
 
@@ -78,11 +90,23 @@ class BusConsumer:
         self.db_path = Path(db_path)
         self.table = table
         self._table_cursor = 0
+        self._wal_initialized = False
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=30)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
+        try:
+            # WAL is persistent for the database. Set it once per BusConsumer
+            # instance, not on every read/ack connection (which can contend
+            # with the Collector's writer).
+            if not self._wal_initialized:
+                mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()
+                if not mode or str(mode[0]).lower() != "wal":
+                    raise RuntimeError(f"Could not enable SQLite WAL mode for Bus DB: {self.db_path}")
+                self._wal_initialized = True
+        except Exception:
+            conn.close()
+            raise
         return conn
 
     def _safe_table(self, table: str) -> str:
@@ -126,7 +150,7 @@ class BusConsumer:
             self._table_cursor = (start + max(1, remainder)) % count
 
         out: list[dict[str, Any]] = []
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             for table in ordered:
                 quota = quotas.get(table, 0)
                 if quota <= 0 or not self._table_exists(conn, table):
@@ -145,42 +169,42 @@ class BusConsumer:
                     item = _normalize_point_row(dict(r))
                     item["_table"] = table
                     out.append(item)
-        # When there are fewer source tables than batch slots, reclaim quota
-        # left unused by idle/sparse tables. Round-robin one row per table so one
-        # busy series cannot monopolize the reclaimed capacity.
-        if count <= limit and len(out) < limit:
-            last_id_by_table = {
-                table: max((int(row["id"]) for row in out if row.get("_table") == table), default=0)
-                for table in ordered
-            }
-            while len(out) < limit:
-                progressed = False
-                for table in ordered:
-                    if len(out) >= limit:
+            # When there are fewer source tables than batch slots, reclaim quota
+            # left unused by idle/sparse tables. Round-robin one row per table so one
+            # busy series cannot monopolize the reclaimed capacity.
+            if count <= limit and len(out) < limit:
+                last_id_by_table = {
+                    table: max((int(row["id"]) for row in out if row.get("_table") == table), default=0)
+                    for table in ordered
+                }
+                while len(out) < limit:
+                    progressed = False
+                    for table in ordered:
+                        if len(out) >= limit:
+                            break
+                        if not self._table_exists(conn, table):
+                            continue
+                        row = conn.execute(
+                            f"""SELECT *
+                                FROM {table}
+                                WHERE processed = 0 AND id > ?
+                                ORDER BY id ASC LIMIT 1""",
+                            (last_id_by_table.get(table, 0),),
+                        ).fetchone()
+                        if row is None:
+                            continue
+                        item = _normalize_point_row(dict(row))
+                        item["_table"] = table
+                        # Advance the per-table cursor before validation. Otherwise a
+                        # malformed row without series_id is selected forever here.
+                        last_id_by_table[table] = int(item["id"])
+                        progressed = True
+                        # Isolation: row series_id must be present (A4.6.3)
+                        if not item.get("series_id"):
+                            continue
+                        out.append(item)
+                    if not progressed:
                         break
-                    if not self._table_exists(conn, table):
-                        continue
-                    row = conn.execute(
-                        f"""SELECT *
-                            FROM {table}
-                            WHERE processed = 0 AND id > ?
-                            ORDER BY id ASC LIMIT 1""",
-                        (last_id_by_table.get(table, 0),),
-                    ).fetchone()
-                    if row is None:
-                        continue
-                    item = _normalize_point_row(dict(row))
-                    item["_table"] = table
-                    # Advance the per-table cursor before validation. Otherwise a
-                    # malformed row without series_id is selected forever here.
-                    last_id_by_table[table] = int(item["id"])
-                    progressed = True
-                    # Isolation: row series_id must be present (A4.6.3)
-                    if not item.get("series_id"):
-                        continue
-                    out.append(item)
-                if not progressed:
-                    break
         out.sort(key=lambda r: (_timestamp_sort_value(r), int(r.get("id") or 0), str(r.get("_table") or "")))
         return out
 
@@ -203,7 +227,7 @@ class BusConsumer:
             for index, table in enumerate(use_tables)
         }
         out: list[dict[str, Any]] = []
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             for table in use_tables:
                 if not self._table_exists(conn, table):
                     continue
@@ -241,7 +265,7 @@ class BusConsumer:
         if not ids or not self.db_path.is_file():
             return
         table = self._safe_table(table or self.table)
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             if not self._table_exists(conn, table):
                 return
             conn.executemany(
@@ -257,7 +281,7 @@ class BusConsumer:
         by_table: dict[str, list[int]] = {}
         for table, pid in items:
             by_table.setdefault(self._safe_table(table), []).append(_strict_integer(pid, "bus_id", minimum=1))
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             for table, ids in by_table.items():
                 if not self._table_exists(conn, table):
                     continue
@@ -276,7 +300,7 @@ class BusConsumer:
             return {}
         out: dict[tuple[str, str], dict[str, Any]] = {}
         chunk_size = 500  # Below SQLite's traditional 999 bind-variable limit.
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             for raw_table, raw_series_ids in series_by_table.items():
                 table = self._safe_table(raw_table)
                 series_ids = list(dict.fromkeys(str(s) for s in raw_series_ids if str(s)))
@@ -306,7 +330,7 @@ class BusConsumer:
         if not self.db_path.is_file():
             return None
         table = self._safe_table(table)
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             if not self._table_exists(conn, table):
                 return None
             if series_id:
@@ -345,7 +369,7 @@ class BusConsumer:
             return result
         use_tables = list(dict.fromkeys(self._safe_table(t) for t in (tables or [self.table])))
         total = pending = 0
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             sequence_table = self._table_exists(conn, "sqlite_sequence")
             for table in use_tables:
                 if not self._table_exists(conn, table):
@@ -389,7 +413,7 @@ class BusConsumer:
         table = self._safe_table(table or self.table)
         if not self.db_path.is_file():
             return {"pending": 0, "total": 0, "processed": 0}
-        with self._connect() as conn:
+        with _managed_connection(self._connect) as conn:
             if not self._table_exists(conn, table):
                 return {"pending": 0, "total": 0, "processed": 0}
             total = conn.execute(f"SELECT COUNT(*) AS c FROM {table}").fetchone()["c"]
