@@ -98,6 +98,9 @@ export default function App() {
   }, []);
   const active = NAV.find((item) => item.id === nav) ?? NAV[0];
   const ActiveIcon = active.icon;
+  useEffect(() => {
+    document.title = active.label + " | TrafficWatch";
+  }, [active.label]);
   const collectorState = String(collectorSnapshot?.process_heartbeat?.status || "checking").toUpperCase();
   const collectorIndicatorState = collectorSnapshotError
     ? (collectorSnapshot ? "stale" : "unavailable")
