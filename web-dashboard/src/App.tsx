@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { fetchCollectorStatus } from "./api/client";
+import { fetchCollectorStatus, postShutdown } from "./api/client";
 import {
   Activity,
   Database,
@@ -66,12 +66,11 @@ export default function App() {
   const [collectorSnapshot, setCollectorSnapshot] = useState<any>(null);
   const [booting, setBooting] = useState(true);
   const [collectorSnapshotError, setCollectorSnapshotError] = useState(false);
+  const [shutdownPending, setShutdownPending] = useState(false);
+  const [shutdownError, setShutdownError] = useState("");
   useEffect(() => {
-    // index.html already owns the animated startup sequence (~5 seconds).
-    // Keep the richer React overlay in sync instead of blocking the console
-    // for an unrelated fixed 15-second delay.
-    const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-    const timer = window.setTimeout(() => setBooting(false), reducedMotion ? 900 : 5400);
+    // Keep a single, deliberate startup sequence visible for at least ten seconds.
+    const timer = window.setTimeout(() => setBooting(false), 10000);
     return () => window.clearTimeout(timer);
   }, []);
   useEffect(() => {
@@ -97,6 +96,20 @@ export default function App() {
     return () => { cancelled = true; window.clearInterval(timer); };
   }, []);
   const active = NAV.find((item) => item.id === nav) ?? NAV[0];
+  const requestShutdown = async () => {
+    if (shutdownPending) return;
+    const confirmed = window.confirm("Shut down TrafficWatch? Core, Collector and this Dashboard will be stopped. Run launch_all.bat to start them again.");
+    if (!confirmed) return;
+    setShutdownPending(true);
+    setShutdownError("");
+    try {
+      await postShutdown();
+      setShutdownError("Shutdown accepted. Services are stopping; this page will become unavailable.");
+    } catch (reason) {
+      setShutdownPending(false);
+      setShutdownError(reason instanceof Error ? reason.message : "Shutdown request failed.");
+    }
+  };
   const ActiveIcon = active.icon;
   useEffect(() => {
     document.title = active.label + " | TrafficWatch";
@@ -181,13 +194,15 @@ export default function App() {
           </div>
           <div className="topbar-right">
             <span className="topbar-product"><Gauge size={15} /> NETWORK INTELLIGENCE</span>
+            <button type="button" className="topbar-shutdown" onClick={() => void requestShutdown()} disabled={shutdownPending} title="Stop Core, Collector and Dashboard"><span className="topbar-shutdown-icon">Ⅱ</span>{shutdownPending ? "STOPPING…" : "SHUT DOWN"}</button>
             <span className="topbar-divider" />
             <span className="topbar-mark">TW</span>
           </div>
         </header>
 
         <div className="page-content">
-          <section className={"intelligence-hero intelligence-hero-" + HERO_COPY[nav].mode + " intelligence-page-" + nav} aria-label="Network intelligence overview">
+          {shutdownError && <div className="shutdown-feedback" role="status">{shutdownError}</div>}
+          {nav !== "live-collector" && <section className={"intelligence-hero intelligence-hero-" + HERO_COPY[nav].mode + " intelligence-page-" + nav} aria-label="Network intelligence overview">
             <div className="intelligence-grid" aria-hidden="true" />
             <div className="intelligence-copy">
               <div className="intelligence-kicker"><Sparkles size={13} /> {HERO_COPY[nav].kicker}</div>
@@ -216,7 +231,7 @@ export default function App() {
                       : "COLLECTOR · CHECKING"}
               </div>
             </div>
-          </section>
+          </section>}
           <section className="page-heading">
             <div className="page-heading-icon"><ActiveIcon size={22} /></div>
             <div className="page-heading-copy">
