@@ -159,8 +159,21 @@ def cmd_loop() -> None:
 
                 errors = int(stats.get("errors") or 0)
                 matches = int(stats.get("rule_matches") or 0)
-                flag = "ERROR" if errors else ("MATCH" if matches else "OK")
-                reload_mark = " CFG-RELOADED" if stats.get("config_reloaded") else ""
+                reload_status = str(stats.get("config_reload_status") or "applied")
+                if errors:
+                    flag = "ERROR"
+                elif reload_status == "restart_required":
+                    flag = "RESTART"
+                elif reload_status in {"invalid", "registry_unavailable"}:
+                    flag = "CONFIG"
+                else:
+                    flag = "MATCH" if matches else "OK"
+                reload_mark = (
+                    " CFG-RELOADED" if stats.get("config_reloaded")
+                    else " RESTART-REQUIRED" if reload_status == "restart_required"
+                    else " CONFIG-INVALID" if reload_status in {"invalid", "registry_unavailable"}
+                    else ""
+                )
                 status = (
                     f"CORE {flag}  {_utc_clock()}  cycle={cycle}  "
                     f"fetched={stats.get('fetched', 0)}  "
