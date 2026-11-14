@@ -469,6 +469,9 @@ def _resolve_collected_panel_artifact(
             and metadata.get("panel_sha256") == expected_panel_hash,
         "series_id": isinstance(panel_context, dict)
             and str(panel_context.get("series_id") or "").strip() == spec["series_id"],
+        "source interval": isinstance(panel_context, dict)
+            and int(panel_context.get("source_interval_seconds") or spec.get("source_interval_seconds") or 120)
+            == int(spec.get("source_interval_seconds") or 120),
         "CSV content hash": bool(expected_content_hash)
             and expected_content_hash == actual_hash
             and metadata.get("content_sha256") == actual_hash,
