@@ -76,12 +76,22 @@ def list_registered_baseline_folders(*, enabled_only: bool = True) -> list[dict[
         if not folder or not series_id or folder.casefold() in seen:
             continue
         seen.add(folder.casefold())
+        schedule = row.get("schedule") if isinstance(row.get("schedule"), dict) else {}
+        poll = payload.get("poll") if isinstance(payload.get("poll"), dict) else {}
+        source_interval = (
+            schedule.get("source_interval_seconds")
+            or row.get("source_interval_seconds")
+            or row.get("interval_seconds")
+            or poll.get("interval_seconds")
+            or 120
+        )
         items.append({
             "panel_folder": folder,
             "series_id": series_id,
             "panel_title": str(row.get("panel_title") or series_id),
             "axis_name": str(row.get("axis_name") or ""),
             "query_file": str(row.get("query_file") or "").replace("\\", "/").rsplit("/", 1)[-1],
+            "source_interval_seconds": str(source_interval),
         })
     return sorted(items, key=lambda item: item["panel_folder"].casefold())
 
