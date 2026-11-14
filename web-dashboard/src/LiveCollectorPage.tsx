@@ -89,13 +89,15 @@ export function LiveCollectorPage() {
   const lastUpdate = data?.generated_at_utc
     ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "medium", timeZone: "Asia/Tehran" }).format(new Date(data.generated_at_utc)) + " IRAN"
     : "Waiting for first telemetry packet";
-  const intelligenceInsight = errorCount
-    ? `Anomaly triage is active: ${errorCount} source(s) require investigation. The engine is isolating faults without interrupting healthy signals.`
-    : warningCount
-      ? `Adaptive monitoring detected ${warningCount} source(s) outside their expected freshness window. Healthy streams remain under continuous observation.`
-      : data
-        ? "Signal matrix is stable. Source freshness, process heartbeat and Bus persistence are being correlated continuously."
-        : "Intelligence engine is establishing the first telemetry snapshot and mapping the live signal network.";
+  const intelligenceInsight = staleSnapshot
+    ? "Telemetry link is interrupted. The last verified snapshot is preserved while the system waits for a fresh heartbeat."
+    : errorCount
+      ? `Anomaly triage is active: ${errorCount} source(s) require investigation. Healthy signals remain isolated and under continuous observation.`
+      : warningCount
+        ? `Adaptive monitoring detected ${warningCount} source(s) outside their expected freshness window. Healthy streams remain under continuous observation.`
+        : data
+          ? "Signal matrix is stable. Source freshness, process heartbeat and Bus persistence are being correlated continuously."
+          : "Intelligence engine is establishing the first telemetry snapshot and mapping the live signal network.";
 
 
   return (
