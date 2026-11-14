@@ -976,8 +976,8 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
         jitter_seconds = max(0.0, float(parallel_cfg.get("retry_jitter_seconds") or 1.0))
     except (TypeError, ValueError):
         queue_timeout, max_backoff, jitter_seconds = 60.0, max(base_delay, 30.0), 1.0
-    # Waiting for a Grafana slot is allowed only within this cycle's deadline.
-    queue_timeout = max(queue_timeout, cycle_budget)
+    # Respect the configured queue-wait ceiling, while never exceeding the cycle deadline.
+    queue_timeout = min(queue_timeout, cycle_budget)
     phase_raw = (cfg.get("time_grid") or {}).get("phase_sec")
     phase_sec = int(60 if phase_raw is None else phase_raw)
     series_list = _enabled_series(cfg)
@@ -1160,6 +1160,10 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
                         last_error = TimeoutError(f"Timed out waiting {queue_timeout:.0f}s for an endpoint worker slot")
                         final_state = "QUEUE TIMEOUT"
                         final_detail = str(last_error)
+                        # A queue timeout means no request was sent. Treat it
+                        # as a deferred retry candidate so transient endpoint
+                        # backpressure does not permanently skip this series.
+                        retry_candidate = True
                     break
                 result: dict[str, Any] | None = None
                 attempt_error: Exception | None = None
