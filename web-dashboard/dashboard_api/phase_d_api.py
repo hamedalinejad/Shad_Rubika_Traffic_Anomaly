@@ -218,6 +218,21 @@ def _resolve_bus_path() -> Path:
     return path
 
 
+def _connect_readonly(db_path: Path, *, timeout: float = 15.0) -> sqlite3.Connection:
+    """Open dashboard data stores read-only so UI traffic can never mutate them."""
+    connection = sqlite3.connect(
+        db_path.resolve().as_uri() + "?mode=ro",
+        uri=True,
+        timeout=timeout,
+    )
+    try:
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA query_only = ON")
+    except Exception:
+        connection.close()
+        raise
+    return connection
+
 
 
 def api_dcn_dashboard(limit: int = 180) -> dict[str, Any]:
@@ -252,8 +267,7 @@ def api_dcn_dashboard(limit: int = 180) -> dict[str, Any]:
     db_path = _resolve_bus_path()
     conn: sqlite3.Connection | None = None
     if db_path.is_file():
-        conn = sqlite3.connect(str(db_path), timeout=15)
-        conn.row_factory = sqlite3.Row
+        conn = _connect_readonly(db_path, timeout=15)
 
     series_cache: dict[str, dict[str, Any]] = {}
 
@@ -450,8 +464,7 @@ def api_mci_wan_dashboard(limit: int = 180) -> dict[str, Any]:
     db_path = _resolve_bus_path()
     conn: sqlite3.Connection | None = None
     if db_path.is_file():
-        conn = sqlite3.connect(str(db_path), timeout=15)
-        conn.row_factory = sqlite3.Row
+        conn = _connect_readonly(db_path, timeout=15)
 
     series_cache: dict[str, dict[str, Any]] = {}
 
@@ -616,8 +629,7 @@ def api_points(series_id: str, limit: int = 200) -> dict[str, Any]:
     if not db.is_file():
         return {"series_id": sid, "items": [], "status": "unavailable", "reason": "bus_unavailable"}
     limit = max(1, min(int(limit), 5000))
-    conn = sqlite3.connect(str(db), timeout=15)
-    conn.row_factory = sqlite3.Row
+    conn = _connect_readonly(db, timeout=15)
     try:
         # Prefer source_timestamp_ms when present, but fail clearly for a
         # missing table or a Bus schema without a supported timestamp column.
@@ -719,8 +731,7 @@ def api_evaluations(
     if not db.is_file():
         return {"items": [], "next_cursor": None, "status": "unavailable"}
     limit = max(1, min(int(limit), 500))
-    conn = sqlite3.connect(str(db), timeout=15)
-    conn.row_factory = sqlite3.Row
+    conn = _connect_readonly(db, timeout=15)
     try:
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         if "evaluations" not in tables:
@@ -1378,8 +1389,7 @@ def api_source_dashboard(source: str, limit: int = 180) -> dict[str, Any]:
     db_path = _resolve_bus_path()
     conn: sqlite3.Connection | None = None
     if db_path.is_file():
-        conn = sqlite3.connect(str(db_path), timeout=15)
-        conn.row_factory = sqlite3.Row
+        conn = _connect_readonly(db_path, timeout=15)
     cache: dict[str, dict[str, Any]] = {}
 
     def load_row(itemid: str, query_alias: str, panel_title: str) -> dict[str, Any]:
