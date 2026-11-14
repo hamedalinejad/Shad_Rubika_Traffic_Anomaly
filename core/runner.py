@@ -194,6 +194,10 @@ def cmd_loop() -> int:
                     while not stop_event.is_set():
                         started = time.monotonic()
                         cycle += 1
+                        log.info(
+                            "Core cycle started cycle=%d pid=%s batch_size=%s",
+                            cycle, os.getpid(), worker.batch_size,
+                        )
                         try:
                             stats = worker.run_once()
                         except KeyboardInterrupt:
@@ -281,16 +285,6 @@ def cmd_loop() -> int:
                         except (TypeError, ValueError, OverflowError):
                             pending = -1
                         backlog = pending > 0 if pending >= 0 else bool(stats.get("batch_full"))
-                        log.info(
-                            "Core cycle completed cycle=%d status=%s fetched=%s processed=%s "
-                            "pending=%s backlog=%s matches=%s errors=%s retrying=%s "
-                            "quarantined=%s duration_seconds=%.3f throughput_points_per_second=%s",
-                            cycle, flag, stats.get("fetched", 0), stats.get("processed", 0),
-                            pending, backlog, matches, errors, stats.get("retrying_points", 0),
-                            stats.get("quarantined_points", 0), elapsed,
-                            stats.get("throughput_points_per_second", 0),
-                        )
-
                         # Do not spin at 0.5s while the Bus is continuously backlogged.
                         # Drain with a bounded pause; use the configured poll interval only
                         # when the queue is empty.
@@ -298,6 +292,16 @@ def cmd_loop() -> int:
                             delay = max(1.0, min(5.0, worker.poll_seconds / 10.0))
                         else:
                             delay = max(1.0, worker.poll_seconds - elapsed)
+                        log.info(
+                            "Core cycle completed cycle=%d status=%s fetched=%s processed=%s "
+                            "pending=%s backlog=%s matches=%s errors=%s retrying=%s "
+                            "quarantined=%s duration_seconds=%.3f throughput_points_per_second=%s "
+                            "next_delay_seconds=%.1f",
+                            cycle, flag, stats.get("fetched", 0), stats.get("processed", 0),
+                            pending, backlog, matches, errors, stats.get("retrying_points", 0),
+                            stats.get("quarantined_points", 0), elapsed,
+                            stats.get("throughput_points_per_second", 0), delay,
+                        )
                         stop_event.wait(delay)
 
             except KeyboardInterrupt:
