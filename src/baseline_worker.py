@@ -245,6 +245,19 @@ def _raw_history_source(
     if not query_path.is_file():
         raise FileNotFoundError(f"Current query definition is missing: {query_path}")
     current_query_hash = _sha256_file(query_path)
+    # Older History manifests hashed decoded UTF-8 text (BOM removed and
+    # platform newlines normalized). Accept that legacy identity only when
+    # the current query's normalized content is otherwise unchanged.
+    try:
+        legacy_query_hash = hashlib.sha256(
+            query_path.read_text(encoding="utf-8-sig").encode("utf-8")
+        ).hexdigest()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ValueError(f"Cannot read current query definition: {exc}") from exc
+    query_definition_matches = expected_panel_hash.casefold() in {
+        current_query_hash.casefold(),
+        legacy_query_hash.casefold(),
+    }
     panel_context = metadata.get("panel_context") if isinstance(metadata.get("panel_context"), dict) else {}
     metadata_range = metadata.get("range") if isinstance(metadata.get("range"), dict) else {}
     raw_row_count = metadata.get("row_count")
@@ -268,7 +281,7 @@ def _raw_history_source(
         "manifest CSV checksum": bool(expected_csv_hash) and expected_csv_hash.casefold() == actual_csv_hash.casefold(),
         "metadata CSV checksum": str(metadata.get("content_sha256") or "").casefold() == actual_csv_hash.casefold(),
         "manifest query checksum": bool(expected_panel_hash) and str(metadata.get("panel_sha256") or "").casefold() == expected_panel_hash.casefold(),
-        "current query definition": bool(expected_panel_hash) and current_query_hash.casefold() == expected_panel_hash.casefold(),
+        "current query definition": bool(expected_panel_hash) and query_definition_matches,
         "query filename": str(metadata.get("panel_file") or "").casefold() == str(panel["query_file"]).casefold(),
         "series identity": str(panel_context.get("series_id") or "").casefold() == str(panel["series_id"]).casefold(),
         "CSV filename": str(metadata.get("csv_file") or "") == csv_path.name,
