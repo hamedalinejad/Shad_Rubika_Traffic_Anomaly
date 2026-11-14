@@ -108,7 +108,7 @@ if __name__ == "__main__":
         raise SystemExit(_boot())
     except SystemExit as exc:
         exit_code = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
-        if exit_code != 0:
+        if exit_code not in (0, 2, 73, 130):
             try:
                 crash_path = ROOT / "data" / "logs" / "core-crash.log"
                 crash_path.parent.mkdir(parents=True, exist_ok=True)
