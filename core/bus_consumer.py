@@ -92,6 +92,7 @@ class BusConsumer:
         self._table_cursor = 0
         self._wal_initialized = False
         self._validated_tables: set[str] = set()
+        self.last_missing_tables: tuple[str, ...] = ()
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=30)
@@ -134,31 +135,31 @@ class BusConsumer:
         if not use_tables:
             return []
 
-        # Fair finite batch allocation. Rotate the start when table count exceeds
-        # the batch size so a stable low-ID table cannot starve the others.
-        count = len(use_tables)
-        start = self._table_cursor % count
-        ordered = use_tables[start:] + use_tables[:start]
-        base, remainder = divmod(limit, count)
-        quotas = {table: base for table in ordered}
-        if base == 0:
-            for table in ordered[:limit]:
-                quotas[table] = 1
-            self._table_cursor = (start + limit) % count
-        else:
-            for table in ordered[:remainder]:
-                quotas[table] += 1
-            self._table_cursor = (start + max(1, remainder)) % count
-
+        # Missing Registry tables can occur briefly while Collector starts or
+        # when a new panel is added. They are a degraded condition, not a reason
+        # to stop processing already initialized series.
         out: list[dict[str, Any]] = []
         with _managed_connection(self._connect) as conn:
-            missing_tables = [table for table in ordered if not self._table_exists(conn, table)]
-            if missing_tables:
-                preview = ", ".join(missing_tables[:20])
-                suffix = "..." if len(missing_tables) > 20 else ""
-                raise RuntimeError(
-                    f"Collector Bus is missing {len(missing_tables)} Registry table(s): {preview}{suffix}"
-                )
+            missing_tables = [table for table in use_tables if not self._table_exists(conn, table)]
+            self.last_missing_tables = tuple(missing_tables)
+            available = [table for table in use_tables if table not in set(missing_tables)]
+            if not available:
+                return []
+
+            # Fair finite batch allocation over tables that actually exist.
+            count = len(available)
+            start = self._table_cursor % count
+            ordered = available[start:] + available[:start]
+            base, remainder = divmod(limit, count)
+            quotas = {table: base for table in ordered}
+            if base == 0:
+                for table in ordered[:limit]:
+                    quotas[table] = 1
+                self._table_cursor = (start + limit) % count
+            else:
+                for table in ordered[:remainder]:
+                    quotas[table] += 1
+                self._table_cursor = (start + max(1, remainder)) % count
             for table in ordered:
                 quota = quotas.get(table, 0)
                 if quota <= 0:
