@@ -284,6 +284,8 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
         </div>
       ) : loading ? (
         <div className="dcn-empty-chart" role="status">Loading source dashboard panels and stored telemetry…</div>
+      ) : error ? (
+        <div className="dcn-empty-chart" role="alert">The source dashboard could not be loaded. Check the API and source dashboard assets, then refresh.</div>
       ) : (
         <div className="dcn-empty-chart">The source dashboard contains no panels to display.</div>
       )}
