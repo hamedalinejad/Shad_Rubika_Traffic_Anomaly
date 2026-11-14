@@ -1022,7 +1022,7 @@ def cmd_once(
         ui.dim(f"Panels disabled in config: {disabled_n} (not collected this cycle)")
     # Prepare the complete Registry schema before accepting collection work.
     # The operation is one bounded SQLite transaction and is idempotent.
-    base_bus = _ensure_registry_bus_tables(cfg)
+    base_bus = _ensure_registry_bus_tables(cfg) if ensure_registry else _bus(cfg)
     prepared_clients: dict[str, GrafanaClient] =
     client_errors: dict[str, Exception] = {}
     endpoint_semaphores: dict[str, threading.BoundedSemaphore] = {}
