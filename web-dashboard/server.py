@@ -150,9 +150,10 @@ def _shutdown_project_services() -> dict:
     """Stop only processes whose command line is rooted in this project."""
     if os.name != "nt":
         raise DashboardError("Shutdown is supported only on Windows hosts.")
-    script = String.raw`
-$root = [System.IO.Path]::GetFullPath($args[0]).TrimEnd('\\').ToLowerInvariant()
-$self = [int]$args[1]
+    root_literal = str(PROJECT_ROOT).replace("'", "''")
+    script = r"""
+$root = '__PROJECT_ROOT__'.ToLowerInvariant()
+$self = __DASHBOARD_PID__
 $targets = Get-CimInstance Win32_Process | Where-Object {
   $_.ProcessId -ne $self -and $_.CommandLine -and
   $_.CommandLine.ToLowerInvariant().Contains($root) -and
@@ -161,11 +162,11 @@ $targets = Get-CimInstance Win32_Process | Where-Object {
 $ids = @($targets | ForEach-Object { [int]$_.ProcessId })
 foreach ($id in $ids) { & taskkill.exe /PID $id /T /F 2>$null | Out-Null }
 @{ stopped_process_ids = $ids } | ConvertTo-Json -Compress
-`;
+"""
+    script = script.replace("__PROJECT_ROOT__", root_literal).replace("__DASHBOARD_PID__", str(os.getpid()))
     encoded = __import__("base64").b64encode(script.encode("utf-16le")).decode("ascii")
     completed = subprocess.run(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded,
-         str(PROJECT_ROOT), str(os.getpid())],
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
         capture_output=True, text=True, timeout=25, check=False,
     )
     if completed.returncode != 0:
@@ -175,14 +176,17 @@ foreach ($id in $ids) { & taskkill.exe /PID $id /T /F 2>$null | Out-Null }
         result = json.loads(completed.stdout.strip() or "{}")
     except json.JSONDecodeError as exc:
         raise DashboardError("Could not verify the shutdown process list.") from exc
+
     def stop_dashboard() -> None:
         import time
         time.sleep(1.0)
         active_server = globals().get("_HTTP_SERVER")
         if active_server is not None:
             active_server.shutdown()
+
     threading.Thread(target=stop_dashboard, name="trafficwatch-shutdown", daemon=True).start()
     return {"ok": True, "stopping": True, "stopped_process_ids": result.get("stopped_process_ids", [])}
+
 
 class DashboardHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
