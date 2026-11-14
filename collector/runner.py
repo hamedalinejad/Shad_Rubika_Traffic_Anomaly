@@ -944,7 +944,12 @@ def _collect_series_once(
     }
 
 
-def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
+def cmd_once(
+    with_retry: bool = True,
+    quiet: bool = False,
+    *,
+    ensure_registry: bool = True,
+) -> dict[str, Any]:
     """Collect configured series in parallel, with per-endpoint backpressure and isolation."""
     cfg = load_collector_config()
     poll = cfg.get("poll") or {}
@@ -2087,7 +2092,7 @@ def _cmd_loop(cfg: dict[str, Any]) -> None:
                 f"COLLECT cycle={cycle_no}  planned={scheduled_cycle_at_iran}  started={iran_s}  ·  running panels…"
             )
             try:
-                cycle_summary = cmd_once(with_retry=True, quiet=True)
+                cycle_summary = cmd_once(with_retry=True, quiet=True, ensure_registry=False)
                 cycle_finished_iran = fmt_iran(time.time_ns() // 1_000_000) + " IRAN"
                 consecutive_fail = 0
                 has_panel_failures = bool(cycle_summary.get("failed", 0))
