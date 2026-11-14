@@ -461,6 +461,7 @@ def collect_panel(
         expected_series_id = (
             str((panel_info or {}).get("series_id") or "").strip()
         )
+        expected_source_interval = (panel_info or {}).get("source_interval_seconds")
         checks = {
             "content_sha256": existing_metadata.get("content_sha256") == existing_hash,
             "panel_file": existing_metadata.get("panel_file") == panel.name,
@@ -484,6 +485,11 @@ def collect_panel(
             checks["series_id"] = (
                 isinstance(metadata_context, dict)
                 and str(metadata_context.get("series_id") or "").strip() == expected_series_id
+            )
+        if expected_source_interval is not None:
+            checks["source_interval_seconds"] = (
+                isinstance(metadata_context, dict)
+                and str(metadata_context.get("source_interval_seconds") or "") == str(expected_source_interval)
             )
         row_count = existing_metadata.get("row_count")
         checks["row_count"] = (
