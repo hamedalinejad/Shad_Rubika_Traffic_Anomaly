@@ -164,30 +164,18 @@ export async function fetchRulesConfig(): Promise<any> {
   return fetchJson("/api/core/rules-config");
 }
 
-export async function postRulesConfig(rules: unknown, expectedRevision: string): Promise<any> {
-  const response = await fetch("/api/core/rules-config", {
-    method: "POST",
-    cache: "no-store",
-    headers: requestHeaders({
-      Accept: "application/json",
-      "Content-Type": "application/json",
-    }),
-    body: JSON.stringify({ rules, expected_revision: expectedRevision }),
-  });
-  const data = await parseJson(response);
-  if (response.status === 409) {
-    const err = new Error(data.error || "revision_mismatch") as Error & {
-      status?: number;
-      payload?: unknown;
-    };
-    err.status = 409;
-    err.payload = data;
-    throw err;
-  }
-  if (!response.ok) {
-    throw new Error(data.error || `rules-config ${response.status}`);
-  }
-  return data;
+export async function postRulesConfig(
+  rules: unknown,
+  expectedRevision: string,
+  signal?: AbortSignal,
+): Promise<any> {
+  // Use the shared request path so Rule Studio receives the same timeout,
+  // abort handling, auth headers, and structured HTTP errors as every other API.
+  return postJson(
+    "/api/core/rules-config",
+    { rules, expected_revision: expectedRevision },
+    signal,
+  );
 }
 
 
