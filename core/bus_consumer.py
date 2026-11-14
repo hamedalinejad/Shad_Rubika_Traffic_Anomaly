@@ -140,9 +140,16 @@ class BusConsumer:
         # to stop processing already initialized series.
         out: list[dict[str, Any]] = []
         with _managed_connection(self._connect) as conn:
-            missing_tables = [table for table in use_tables if not self._table_exists(conn, table)]
+            existing_tables = {
+                str(row["name"])
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            missing_tables = [table for table in use_tables if table not in existing_tables]
             self.last_missing_tables = tuple(missing_tables)
-            available = [table for table in use_tables if table not in set(missing_tables)]
+            missing_set = set(missing_tables)
+            available = [table for table in use_tables if table not in missing_set]
             if not available:
                 return []
 
