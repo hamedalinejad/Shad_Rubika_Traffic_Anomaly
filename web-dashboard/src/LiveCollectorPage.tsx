@@ -89,6 +89,14 @@ export function LiveCollectorPage() {
   const lastUpdate = data?.generated_at_utc
     ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "medium", timeZone: "Asia/Tehran" }).format(new Date(data.generated_at_utc)) + " IRAN"
     : "Waiting for first telemetry packet";
+  const intelligenceInsight = errorCount
+    ? `Anomaly triage is active: ${errorCount} source(s) require investigation. The engine is isolating faults without interrupting healthy signals.`
+    : warningCount
+      ? `Adaptive monitoring detected ${warningCount} source(s) outside their expected freshness window. Healthy streams remain under continuous observation.`
+      : data
+        ? "Signal matrix is stable. Source freshness, process heartbeat and Bus persistence are being correlated continuously."
+        : "Intelligence engine is establishing the first telemetry snapshot and mapping the live signal network.";
+
 
   return (
     <div className="live-ops">
@@ -103,6 +111,7 @@ export function LiveCollectorPage() {
             <div className="live-hero-kicker"><Radio size={13} /> COLLECTOR PROCESS · POINT BUS · REAL-TIME HEALTH</div>
             <h1>Live Collector <span>Operations</span></h1>
             <p>{data?.state_explanation || "Connecting to the collector telemetry stream. System health and source freshness will appear here."}</p>
+            <div className="live-intelligence-insight"><span className="live-insight-icon"><Sparkles size={15} /></span><span><strong>INTELLIGENCE ENGINE · CONTEXTUAL ANALYSIS</strong>{intelligenceInsight}</span></div>
             <div className="live-hero-actions">
               <button type="button" className="live-refresh-button" onClick={() => void refresh()} disabled={refreshing}>
                 <RefreshCw size={14} className={refreshing ? "live-spin" : ""} /> {refreshing ? "Synchronizing…" : "Refresh telemetry"}
