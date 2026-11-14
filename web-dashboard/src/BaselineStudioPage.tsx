@@ -161,46 +161,67 @@ export function BaselineStudioPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [statusError, setStatusError] = useState("");
+  const [catalogError, setCatalogError] = useState("");
   const [notice, setNotice] = useState("");
-  const refreshInFlight = useRef(false);
+  const statusRefreshInFlight = useRef(false);
+  const catalogRefreshInFlight = useRef(false);
   const runRequestSequence = useRef(0);
 
-  const refresh = useCallback(async () => {
-    if (refreshInFlight.current) return;
-    refreshInFlight.current = true;
+  const refreshStatus = useCallback(async () => {
+    if (statusRefreshInFlight.current) return;
+    statusRefreshInFlight.current = true;
     try {
-      const [infoData, statusData, runsData] = await Promise.all([
+      const statusData = await fetchBaselineBuilderStatus();
+      setCurrent(statusData.current || null);
+      setStatusError("");
+    } catch (reason) {
+      setStatusError(reason instanceof Error ? reason.message : "Baseline run status is unavailable.");
+    } finally {
+      statusRefreshInFlight.current = false;
+    }
+  }, []);
+
+  const refreshCatalog = useCallback(async () => {
+    if (catalogRefreshInFlight.current) return;
+    catalogRefreshInFlight.current = true;
+    try {
+      const [infoData, runsData] = await Promise.all([
         fetchBaselineBuilderInfo(),
-        fetchBaselineBuilderStatus(),
         fetchBaselineBuilderRuns(120),
       ]);
       setInfo(infoData);
-      setCurrent(statusData.current || null);
       setRuns(runsData.items || []);
-      setStatusError("");
+      setCatalogError("");
       setFolder((previous) => {
         const eligible = (infoData.items || []).filter((item: BaselinePanel) =>
-          mode === "manual" ? (item.historical_ready || Boolean(item.history_versions?.length) || Boolean(item.raw_history_runs?.length)) : item.history_configured
+          mode === "manual"
+            ? (item.historical_ready || Boolean(item.history_versions?.length) || Boolean(item.raw_history_runs?.length))
+            : item.history_configured
         );
-        if (previous && eligible.some((item: BaselinePanel) => item.panel_folder === previous)) {
-          return previous;
-        }
         return previous && eligible.some((item: BaselinePanel) => item.panel_folder === previous)
           ? previous
           : (eligible[0]?.panel_folder || "");
       });
     } catch (reason) {
-      setStatusError(reason instanceof Error ? reason.message : "Baseline Studio API is unavailable.");
+      setCatalogError(reason instanceof Error ? reason.message : "Baseline catalog is unavailable.");
     } finally {
-      refreshInFlight.current = false;
+      catalogRefreshInFlight.current = false;
     }
   }, [mode]);
 
+  const refresh = useCallback(async () => {
+    await Promise.all([refreshStatus(), refreshCatalog()]);
+  }, [refreshStatus, refreshCatalog]);
+
   useEffect(() => {
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 3000);
-    return () => window.clearInterval(timer);
-  }, [refresh]);
+    const statusTimer = window.setInterval(() => void refreshStatus(), 3000);
+    const catalogTimer = window.setInterval(() => void refreshCatalog(), 30000);
+    return () => {
+      window.clearInterval(statusTimer);
+      window.clearInterval(catalogTimer);
+    };
+  }, [refresh, refreshStatus, refreshCatalog]);
 
   const active = Boolean(current?.active);
   const manifest = current?.manifest;
@@ -356,7 +377,8 @@ export function BaselineStudioPage() {
           <RunStatus status={active ? currentStatus : (currentStatus === "idle" ? "ready" : currentStatus)} />
         </div>
         {error && <p role="alert" style={{ color: "#c0392b" }}>{error}</p>}
-        {statusError && <p role="alert" style={{ color: "#b45309" }}>Status refresh failed; the last successful run snapshot is retained. {statusError}</p>}
+        {statusError && <p role="alert" style={{ color: "#b45309" }}>Run status refresh failed; the last successful snapshot is retained. {statusError}</p>}
+        {catalogError && <p role="alert" style={{ color: "#b45309" }}>Baseline catalog refresh failed; the last successful panel and run lists are retained. {catalogError}</p>}
         {notice && <p role="status" style={{ color: "#047857" }}>{notice}</p>}
 
         <div className="baseline-auth">
