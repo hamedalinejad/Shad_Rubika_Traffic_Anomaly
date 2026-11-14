@@ -111,6 +111,8 @@ class CoreWorker:
             COLLECTOR_CONFIG_PATH.read_bytes()
         ).hexdigest()
         self._pending_collector_registry_revision: str | None = None
+        self._collector_registry_status = "ok"
+        self._collector_registry_error: str | None = None
         self._resource_restart_required: list[str] = []
         self.cfg["_source_interval_seconds_by_series"] = _source_intervals_by_series(
             self._collector_cfg
@@ -202,6 +204,8 @@ class CoreWorker:
                 "config_revision": self._loaded_config_revision,
                 "collector_registry_revision": self._collector_registry_revision,
                 "pending_collector_registry_revision": self._pending_collector_registry_revision,
+                "collector_registry_status": self._collector_registry_status,
+                "collector_registry_error": self._collector_registry_error,
                 "restart_required_resources": list(self._resource_restart_required),
                 "pending_config_revision": getattr(self, "_pending_config_revision", None),
                 "config_reload_status": getattr(self, "_config_reload_status", "applied"),
@@ -283,8 +287,8 @@ class CoreWorker:
                 COLLECTOR_CONFIG_PATH.read_bytes()
             ).hexdigest()
         except OSError as exc:
-            self._config_reload_status = "registry_unavailable"
-            self._config_reload_error = f"Cannot read Collector Registry: {type(exc).__name__}: {exc}"[:1200]
+            self._collector_registry_status = "unavailable"
+            self._collector_registry_error = f"Cannot read Collector Registry: {type(exc).__name__}: {exc}"[:1200]
             log.error("Collector Registry became unreadable; retaining the startup snapshot: %s", exc)
             self._write_baseline_runtime_status("collector_registry_unavailable")
             return False
@@ -294,8 +298,8 @@ class CoreWorker:
             self._resource_restart_required = sorted(
                 set(self._resource_restart_required) | {"collector_registry"}
             )
-            self._config_reload_status = "restart_required"
-            self._config_reload_error = (
+            self._collector_registry_status = "restart_required"
+            self._collector_registry_error = (
                 "Collector Registry changed after Core startup; restart Core to apply the new series/table mapping."
             )
             log.warning(
@@ -306,17 +310,13 @@ class CoreWorker:
             self._write_baseline_runtime_status("collector_registry_restart_required")
             return False
 
-        if (
-            self._pending_collector_registry_revision is not None
-            or self._config_reload_status == "registry_unavailable"
-        ):
+        if self._pending_collector_registry_revision is not None:
             self._pending_collector_registry_revision = None
             self._resource_restart_required = [
                 item for item in self._resource_restart_required if item != "collector_registry"
             ]
-            if not self._resource_restart_required:
-                self._config_reload_status = "applied"
-                self._config_reload_error = None
+        self._collector_registry_status = "ok"
+        self._collector_registry_error = None
 
         try:
             disk_mtime_ns = int(self._config_path.stat().st_mtime_ns) if self._config_path.is_file() else 0
@@ -589,7 +589,11 @@ class CoreWorker:
             "baseline_errors": 0,
             "monitored_series": len(self._catalog),
             "config_reloaded": bool(reloaded),
-            "config_reload_status": str(getattr(self, "_config_reload_status", "applied")),
+            "config_reload_status": (
+                "restart_required" if self._collector_registry_status == "restart_required"
+                else "registry_unavailable" if self._collector_registry_status == "unavailable"
+                else str(getattr(self, "_config_reload_status", "applied"))
+            ),
             "baseline_reloaded": bool(baseline_reloaded),
         }
         done: list[tuple[str, int]] = []
