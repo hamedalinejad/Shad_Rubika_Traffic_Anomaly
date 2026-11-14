@@ -131,6 +131,8 @@ export default function App() {
                 key={item.id}
                 type="button"
                 className={selected ? "nav-item active" : "nav-item"}
+                aria-label={item.label}
+                title={item.label}
                 onClick={() => setNav(item.id)}
                 aria-current={selected ? "page" : undefined}
               >
