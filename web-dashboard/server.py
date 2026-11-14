@@ -157,6 +157,24 @@ class DashboardHandler(SimpleHTTPRequestHandler):
     def log_message(self, format_string: str, *args) -> None:
         print(f"[Dashboard] {self.address_string()} - {format_string % args}")
 
+    def end_headers(self) -> None:
+        # Apply browser security headers to API responses and static assets alike.
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        path = urlparse(self.path).path
+        if path.startswith("/api/"):
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+        elif path.startswith("/assets/"):
+            # Vite asset filenames are content-hashed and safe to cache long-term.
+            self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+        elif path == "/" or path.endswith(".html"):
+            self.send_header("Cache-Control", "no-cache")
+        else:
+            self.send_header("Cache-Control", "public, max-age=300")
+        super().end_headers()
+
     def send_json(self, status_code: int, payload: dict) -> None:
         body = json.dumps(
             payload, ensure_ascii=False, separators=(",", ":")
@@ -164,8 +182,6 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         self.send_response(status_code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
-        self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(body)
 
