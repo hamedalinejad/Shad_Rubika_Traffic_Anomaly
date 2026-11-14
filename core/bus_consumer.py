@@ -91,6 +91,7 @@ class BusConsumer:
         self.table = table
         self._table_cursor = 0
         self._wal_initialized = False
+        self._validated_tables: set[str] = set()
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=30)
@@ -125,7 +126,7 @@ class BusConsumer:
     def fetch_pending(self, limit: int = 50, tables: list[str] | None = None) -> list[dict[str, Any]]:
         """Fetch unprocessed rows from one or many series tables."""
         if not self.db_path.is_file():
-            return []
+            raise FileNotFoundError(f"Collector Bus database is missing: {self.db_path}")
         limit = _strict_integer(limit, "limit")
         if limit == 0:
             return []
@@ -151,10 +152,30 @@ class BusConsumer:
 
         out: list[dict[str, Any]] = []
         with _managed_connection(self._connect) as conn:
+            missing_tables = [table for table in ordered if not self._table_exists(conn, table)]
+            if missing_tables:
+                preview = ", ".join(missing_tables[:20])
+                suffix = "..." if len(missing_tables) > 20 else ""
+                raise RuntimeError(
+                    f"Collector Bus is missing {len(missing_tables)} Registry table(s): {preview}{suffix}"
+                )
             for table in ordered:
                 quota = quotas.get(table, 0)
-                if quota <= 0 or not self._table_exists(conn, table):
+                if quota <= 0:
                     continue
+                if table not in self._validated_tables:
+                    columns = {
+                        str(row["name"])
+                        for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
+                    }
+                    required = {"id", "series_id", "timestamp_ms", "value", "processed"}
+                    missing_columns = sorted(required - columns)
+                    if missing_columns:
+                        raise RuntimeError(
+                            f"Collector Bus table {table} is missing required column(s): "
+                            + ", ".join(missing_columns)
+                        )
+                    self._validated_tables.add(table)
                 rows = conn.execute(
                     f"""
                     SELECT *
