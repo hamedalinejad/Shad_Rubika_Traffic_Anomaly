@@ -110,6 +110,7 @@ class CoreWorker:
         self._collector_registry_revision = hashlib.sha256(
             COLLECTOR_CONFIG_PATH.read_bytes()
         ).hexdigest()
+        self._pending_collector_registry_revision: str | None = None
         self._resource_restart_required: list[str] = []
         self.cfg["_source_interval_seconds_by_series"] = _source_intervals_by_series(
             self._collector_cfg
@@ -200,6 +201,7 @@ class CoreWorker:
                 "worker_started_at_utc": self._worker_started_at_utc,
                 "config_revision": self._loaded_config_revision,
                 "collector_registry_revision": self._collector_registry_revision,
+                "pending_collector_registry_revision": self._pending_collector_registry_revision,
                 "restart_required_resources": list(self._resource_restart_required),
                 "pending_config_revision": getattr(self, "_pending_config_revision", None),
                 "config_reload_status": getattr(self, "_config_reload_status", "applied"),
@@ -275,7 +277,44 @@ class CoreWorker:
         return bool(changed)
 
     def reload_config_if_changed(self) -> bool:
-        """Hot-reload config/core.json when file mtime changes. Keeps bus + alert DB open."""
+        """Hot-reload safe Core settings; require restart when the Collector Registry changes."""
+        try:
+            current_registry_revision = hashlib.sha256(
+                COLLECTOR_CONFIG_PATH.read_bytes()
+            ).hexdigest()
+        except OSError as exc:
+            self._config_reload_status = "registry_unavailable"
+            self._config_reload_error = f"Cannot read Collector Registry: {type(exc).__name__}: {exc}"[:1200]
+            log.error("Collector Registry became unreadable; retaining the startup snapshot: %s", exc)
+            self._write_baseline_runtime_status("collector_registry_unavailable")
+            return False
+
+        if current_registry_revision != self._collector_registry_revision:
+            self._pending_collector_registry_revision = current_registry_revision
+            self._resource_restart_required = sorted(
+                set(self._resource_restart_required) | {"collector_registry"}
+            )
+            self._config_reload_status = "restart_required"
+            self._config_reload_error = (
+                "Collector Registry changed after Core startup; restart Core to apply the new series/table mapping."
+            )
+            log.warning(
+                "Collector Registry revision changed from %s to %s; Core restart required",
+                self._collector_registry_revision[:12],
+                current_registry_revision[:12],
+            )
+            self._write_baseline_runtime_status("collector_registry_restart_required")
+            return False
+
+        if self._pending_collector_registry_revision is not None:
+            self._pending_collector_registry_revision = None
+            self._resource_restart_required = [
+                item for item in self._resource_restart_required if item != "collector_registry"
+            ]
+            if not self._resource_restart_required:
+                self._config_reload_status = "applied"
+                self._config_reload_error = None
+
         try:
             disk_mtime_ns = int(self._config_path.stat().st_mtime_ns) if self._config_path.is_file() else 0
         except OSError:
