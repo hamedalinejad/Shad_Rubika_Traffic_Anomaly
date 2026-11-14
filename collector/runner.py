@@ -1623,6 +1623,16 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
             
                 retry_jobs = pending_jobs + next_retry_jobs
             
+            # Finalize live progress only after the coordinator has exhausted
+            # or completed every deferred retry for each first-pass series.
+            for item in first_pass.values():
+                progress.update(
+                    str(item.get("progress_id") or item.get("series_id") or "UNKNOWN"),
+                    endpoint=str(item.get("endpoint") or "—"),
+                    state=str(item.get("final_state") or "FAILED"),
+                    attempt=str(item.get("attempts") or 0),
+                    detail=str(item.get("error") or item.get("final_state") or "Collection settled"),
+                )
             final_results.extend(first_pass.values())
 
         # Apply per-cycle duplicate/failure accounting once, after deferred retries
