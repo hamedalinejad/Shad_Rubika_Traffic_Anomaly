@@ -198,6 +198,33 @@ def _bus(cfg: dict[str, Any]) -> PointBus:
     return PointBus(resolve_bus_path(cfg), table=table)
 
 
+def _ensure_registry_bus_tables(cfg: dict[str, Any]) -> PointBus:
+    """Prepare every enabled Registry table before Core or collection can depend on it."""
+    series = _enabled_series(cfg)
+    if not series:
+        raise ValueError("Collector Registry has no enabled series to initialize")
+    tables: list[str] = []
+    seen: set[str] = set()
+    for item in series:
+        sid = str(item.get("series_id") or "").strip()
+        table = item.get("bus_table")
+        if not isinstance(table, str) or not table.strip():
+            raise ValueError(f"series {sid!r} has no Registry bus_table")
+        safe_table = PointBus._safe_table(table)
+        folded = safe_table.casefold()
+        if folded in seen:
+            raise ValueError(f"Duplicate Collector Bus table in enabled Registry: {safe_table}")
+        seen.add(folded)
+        tables.append(safe_table)
+    bus = _bus(cfg)
+    bus.ensure_tables(tables)
+    logger.info(
+        "Collector Bus Registry schema ready db=%s tables=%d",
+        bus.db_path.resolve(), len(tables),
+    )
+    return bus
+
+
 def _events(cfg: dict[str, Any]) -> EventStore:
     return EventStore(
         resolve_events_path(cfg),
@@ -525,12 +552,7 @@ def cmd_init() -> None:
     cfg = load_collector_config()
     bus_path = resolve_bus_path(cfg)
     ev_path = resolve_events_path(cfg)
-    base_bus = _bus(cfg)
-    for s in _enabled_series(cfg):
-        table = s.get("bus_table")
-        if not isinstance(table, str) or not table.strip():
-            raise ValueError(f"series {s.get('series_id')!r} has no Registry bus_table")
-        base_bus.ensure_table(table)
+    base_bus = _ensure_registry_bus_tables(cfg)
     ev = EventStore(ev_path, table=resolve_events_table(cfg))
     ui.ok(f"Points bus : {bus_path}")
     ui.ok(f"Events DB  : {ev_path}")
@@ -993,7 +1015,7 @@ def cmd_once(with_retry: bool = True, quiet: bool = False) -> dict[str, Any]:
     events = _events(cfg)
     if disabled_n and not quiet:
         ui.dim(f"Panels disabled in config: {disabled_n} (not collected this cycle)")
-    base_bus = _bus(cfg)
+    base_bus = _ensure_registry_bus_tables(cfg)
     prepared_clients: dict[str, GrafanaClient] = {}
     client_errors: dict[str, Exception] = {}
     endpoint_semaphores: dict[str, threading.BoundedSemaphore] = {}
@@ -1946,6 +1968,10 @@ def cmd_loop() -> None:
 
 
 def _cmd_loop(cfg: dict[str, Any]) -> None:
+    # Initialize all Registry tables immediately, before the first scheduled
+    # Grafana poll. Core may start concurrently and must never depend on a
+    # successful first response to discover its storage schema.
+    _ensure_registry_bus_tables(cfg)
     poll = cfg.get("poll") or {}
     try:
         fail_warn = max(1, int(3 if poll.get("max_consecutive_failures_warn") is None else poll.get("max_consecutive_failures_warn")))
