@@ -440,8 +440,6 @@ def _run_manual(
             )
         if not prepared_path.is_file() or prepared_path.stat().st_size <= 0:
             raise RuntimeError("Historical preparation did not produce a non-empty Parquet snapshot.")
-        expected_source_interval = int(panel.get("source_interval_seconds") or 120)
-        record = raw_source["record"]
         history_version = _publish_historical_version(
             context=context,
             run_id=str(manifest.get("run_id") or ""),
