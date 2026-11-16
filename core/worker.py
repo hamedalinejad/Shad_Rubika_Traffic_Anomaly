@@ -654,6 +654,40 @@ class CoreWorker:
     def _run_once_unlocked(self) -> dict[str, Any]:
         cycle_started = time.monotonic()
         reloaded = self.reload_config_if_changed()
+
+        # Collector Registry changes alter series/table routing and source
+        # cadence. Continuing with the startup snapshot could apply the wrong
+        # interval or Baseline to newly collected points, so leave the Bus
+        # untouched until the operator restarts Core with the new Registry.
+        if self._collector_registry_status in {"restart_required", "unavailable"}:
+            tables = self._tables()
+            try:
+                bus_stats = self.bus.stats_many(tables, exact_total=False)
+            except Exception:
+                bus_stats = {"pending": -1, "total": -1, "processed": -1}
+            return {
+                "fetched": 0,
+                "processed": 0,
+                "errors": 0,
+                "evaluation_errors": 0,
+                "rule_matches": 0,
+                "retrying_points": 0,
+                "quarantined_points": 0,
+                "invalid_samples": 0,
+                "stale_samples": 0,
+                "baseline_errors": 0,
+                "monitored_series": len(self._catalog),
+                "config_reloaded": bool(reloaded),
+                "config_reload_status": self._collector_registry_status,
+                "baseline_reloaded": False,
+                "processing_seconds": 0.0,
+                "throughput_points_per_second": 0.0,
+                "batch_capacity_utilization": 0.0,
+                "batch_full": False,
+                "bus": bus_stats,
+                "cycle_seconds": round(max(0.0, time.monotonic() - cycle_started), 6),
+            }
+
         baseline_reloaded = self.reload_baseline_if_changed()
         self._catalog = _monitored_catalog(self.cfg, self._collector_cfg)
         tables = self._tables()
