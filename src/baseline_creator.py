@@ -229,8 +229,6 @@ def _build_panel_specs(
     specs: list[dict[str, str]] = []
     seen_series: set[str] = set()
     seen_folders: set[str] = set()
-    queries_dir = (ROOT_DIR / str(source.get("queries_dir", "config/queries"))).resolve()
-
     for query_file in selected_files:
         if query_file == "*":
             raise RuntimeError(
