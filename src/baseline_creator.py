@@ -3,7 +3,7 @@
 Downloads active panels from 2026-01-01 through the current local time, prepares
 each panel independently, fixes its 2-minute grid, fills only 1–2-point gaps,
 validates the history, and builds a baseline from the last 120 days of actual
-data. Folder names come from Core's explicit baseline.panel_map.
+data. Folder names and query identities come from the canonical Collector Registry.
 """
 from __future__ import annotations
 
