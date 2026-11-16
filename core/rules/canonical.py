@@ -286,13 +286,13 @@ def evaluate_baseline_median(
     if not baseline_row:
         return RuleResult(rid, STATUS_SKIPPED, "baseline_unavailable", rule_version=rule_version)
 
-    status = str(baseline_row.get("status") or "").upper()
-    if status and status != "READY":
+    status = str(baseline_row.get("status") or "").strip().upper()
+    if status != "READY":
         return RuleResult(
             rid,
             STATUS_SKIPPED,
-            "slot_not_ready",
-            {"status": status},
+            "baseline_status_missing" if not status else "slot_not_ready",
+            {"status": status or None},
             rule_version=rule_version,
         )
 
