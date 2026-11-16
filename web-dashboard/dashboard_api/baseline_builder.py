@@ -267,10 +267,9 @@ def _load_registry() -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, An
         history_versions: list[dict[str, Any]] = []
         versions_root = historical_dir / "versions"
         if versions_root.is_dir():
-            for version_dir in sorted(
-                (item for item in versions_root.iterdir() if item.is_dir() and _RUN_ID_RE.fullmatch(item.name)),
-                key=lambda item: item.name,
-                reverse=True,
+            for version_dir in (
+                item for item in versions_root.iterdir()
+                if item.is_dir() and _RUN_ID_RE.fullmatch(item.name)
             ):
                 version_manifest = _read_json(version_dir / "manifest.json")
                 version_file = version_dir / "historical.parquet"
@@ -286,6 +285,13 @@ def _load_registry() -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, An
                     "end": prepared.get("timestamp_max_ms"),
                     "file": str(version_file.relative_to(PROJECT_ROOT)),
                 })
+            history_versions.sort(
+                key=lambda item: (
+                    str(item.get("created_at_utc") or ""),
+                    str(item.get("id") or ""),
+                ),
+                reverse=True,
+            )
         active_path = root / folder / "active.json"
         active = None
         active_manifest = None
