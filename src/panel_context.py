@@ -90,6 +90,14 @@ def list_registered_baseline_folders(*, enabled_only: bool = True) -> list[dict[
             "series_id": series_id,
             "panel_title": str(row.get("panel_title") or series_id),
             "axis_name": str(row.get("axis_name") or ""),
+            "dashboard_uid": str(row.get("dashboard_uid") or ""),
+            "dashboard_url": str(row.get("dashboard_url") or ""),
+            "panel_id": str(row.get("panel_id") or ""),
+            "itemid": str(row.get("itemid") or ""),
+            "datasource_uid": str(row.get("datasource_uid") or ""),
+            "datasource_type": str(row.get("datasource_type") or ""),
+            "source_dataset": str(row.get("source_dataset") or ""),
+            "source_table": str(row.get("source_table") or ""),
             "query_file": str(row.get("query_file") or "").replace("\\", "/").rsplit("/", 1)[-1],
             "query_identity": str(
                 row.get("source_query_key")
