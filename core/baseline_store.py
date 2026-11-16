@@ -423,6 +423,13 @@ class BaselineStore:
             self.load()
         return list(self._sources)
 
+    def manifest_for_series(self, series_id: str) -> dict[str, Any] | None:
+        """Return the validated active Baseline manifest for one Registry series."""
+        if not self._loaded:
+            self.load()
+        manifest = self._manifest_by_series.get(str(series_id))
+        return dict(manifest) if isinstance(manifest, dict) else None
+
     def active_signature(self) -> tuple[tuple[str, str | None, int, int], ...]:
         """Fingerprint active.json (or legacy artifact) per mapped series for hot-reload."""
         items: list[tuple[str, str | None, int, int]] = []
