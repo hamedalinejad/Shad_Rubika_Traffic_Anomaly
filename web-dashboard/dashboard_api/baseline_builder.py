@@ -227,7 +227,14 @@ def _discover_raw_history_runs() -> dict[str, list[dict[str, Any]]]:
             indexed.setdefault(series_id.casefold(), []).append(entry)
 
     for entries in indexed.values():
-        entries.sort(key=lambda item: (str(item.get("date") or ""), str(item.get("run_id") or "")), reverse=True)
+        entries.sort(
+            key=lambda item: (
+                str(item.get("created_at_utc") or ""),
+                str(item.get("date") or ""),
+                str(item.get("run_id") or ""),
+            ),
+            reverse=True,
+        )
         del entries[25:]
     _RAW_HISTORY_CACHE = (now, indexed)
     return indexed
