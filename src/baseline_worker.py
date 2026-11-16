@@ -669,7 +669,9 @@ def run_worker(args: argparse.Namespace) -> int:
     manifest_path = run_dir / "manifest.json"
     progress_path = run_dir / "progress.json"
     history_progress_path = run_dir / "history_progress.json"
-    history_manifest_path = run_dir / "history_manifest.json"
+    history_run_id = f"{run_dir.name}_history"
+    history_run_dir = (DATA_RAW / run_dir.parent.name / history_run_id).resolve()
+    history_manifest_path = history_run_dir / "collection_manifest.json"
     stop_file = Path(args.stop_file).resolve() if args.stop_file else run_dir / "stop.request"
 
     manifest: dict[str, Any] = {
