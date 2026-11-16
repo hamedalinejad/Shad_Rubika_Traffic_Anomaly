@@ -1116,12 +1116,12 @@ def main(argv: list[str] | None = None) -> int:
                     "retryable": retryable,
                 })
                 record.update({
-                    "status": "failed" if terminal else "retry_pending",
+                    "status": "retry_pending" if retryable and not terminal else "failed",
                     "error_type": type(exc).__name__,
                     "error": str(exc),
                     "last_error": message,
                     "last_error_retryable": retryable,
-                    "completed_at_utc": _utc_iso() if terminal else None,
+                    "completed_at_utc": _utc_iso() if terminal or not retryable else None,
                 })
                 manifest.setdefault("errors", []).append({
                     "panel_file": panel.name,
