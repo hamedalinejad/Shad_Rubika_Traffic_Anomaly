@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
@@ -26,6 +26,11 @@ _ACTIVE_LOCK = threading.RLock()
 _ACTIVE_JOB: dict[str, Any] | None = None
 MAX_BODY_BYTES = 16 * 1024
 MAX_WINDOW_DAYS = 3650
+
+
+def _utc_now() -> str:
+    """Return a consistent UTC timestamp for API-managed Baseline run records."""
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 # Make the shared process identity helper available for both script and imported startup.
 if str(PROJECT_ROOT) not in sys.path:
