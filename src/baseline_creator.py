@@ -540,6 +540,8 @@ def _publish_historical_version(
     settings: dict[str, Any],
     query_hash: str,
     query_file_path: Path,
+    historical_csv_path: Path | None = None,
+    activate_history: bool = True,
 ) -> dict[str, Any]:
     """Publish an immutable, checksummed prepared-history snapshot per panel/run."""
     history_root = context.historical_dir
@@ -551,7 +553,7 @@ def _publish_historical_version(
     temporary_dir = Path(tempfile.mkdtemp(prefix=f".history_{run_id}_", dir=str(versions_root)))
     try:
         parquet_source = historical_path
-        csv_source = context.historical_csv()
+        csv_source = Path(historical_csv_path) if historical_csv_path is not None else context.historical_csv()
         if not parquet_source.is_file() or parquet_source.stat().st_size <= 0:
             raise FileNotFoundError(f"Prepared historical Parquet is missing: {parquet_source}")
         parquet_target = temporary_dir / "historical.parquet"
@@ -641,19 +643,20 @@ def _publish_historical_version(
         _write_json_atomic(temporary_dir / "manifest.json", manifest)
         os.replace(temporary_dir, final_dir)
         temporary_dir = None
-        pointer_path = history_root / "active.json"
-        previous_id = None
-        try:
-            previous = json.loads(pointer_path.read_text(encoding="utf-8"))
-            previous_id = previous.get("history_version_id") if isinstance(previous, dict) else None
-        except (OSError, json.JSONDecodeError):
-            pass
-        _write_json_atomic(pointer_path, {
-            "history_version_id": run_id,
-            "previous_history_version_id": previous_id,
-            "series_id": spec["series_id"],
-            "activated_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
-        })
+        if activate_history:
+            pointer_path = history_root / "active.json"
+            previous_id = None
+            try:
+                previous = json.loads(pointer_path.read_text(encoding="utf-8"))
+                previous_id = previous.get("history_version_id") if isinstance(previous, dict) else None
+            except (OSError, json.JSONDecodeError):
+                pass
+            _write_json_atomic(pointer_path, {
+                "history_version_id": run_id,
+                "previous_history_version_id": previous_id,
+                "series_id": spec["series_id"],
+                "activated_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+            })
         return {
             "history_version_id": run_id,
             "history_version_dir": _relative(final_dir),
