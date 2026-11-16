@@ -287,7 +287,7 @@ class CoreWorker:
                     state[field] = int(raw_timestamp)
 
                 if state_valid and has_last_ts and has_latest_ts:
-                    if state["latest_accepted_timestamp_ms"] < state["last_timestamp_ms"]:
+                    if state["latest_accepted_timestamp_ms"] != state["last_timestamp_ms"]:
                         state_valid = False
 
                 if state_valid and has_last_value:
