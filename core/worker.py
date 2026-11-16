@@ -253,19 +253,65 @@ class CoreWorker:
             baseline_state = self.state.load_engine_state("baseline_detector")
             if not isinstance(baseline_state, dict):
                 raise RuntimeError("baseline_detector checkpoint must be a JSON object")
-            invalid_series = [
-                str(series_id) for series_id, state in baseline_state.items()
-                if not isinstance(state, dict) or not str(series_id).strip()
-            ]
+            invalid_series: list[str] = []
+            restored: dict[str, dict[str, Any]] = {}
+            for raw_series_id, raw_state in baseline_state.items():
+                series_id = str(raw_series_id).strip()
+                if not series_id or not isinstance(raw_state, dict):
+                    invalid_series.append(series_id or repr(raw_series_id))
+                    continue
+
+                state = dict(raw_state)
+                has_last_ts = "last_timestamp_ms" in state
+                has_latest_ts = "latest_accepted_timestamp_ms" in state
+                has_last_value = "last_value" in state
+
+                if has_last_ts != has_last_value or (has_latest_ts and not has_last_ts):
+                    invalid_series.append(series_id)
+                    continue
+
+                state_valid = True
+                for field in ("last_timestamp_ms", "latest_accepted_timestamp_ms"):
+                    if field not in state:
+                        continue
+                    raw_timestamp = state[field]
+                    if (
+                        isinstance(raw_timestamp, bool)
+                        or not isinstance(raw_timestamp, (int, float))
+                        or not math.isfinite(float(raw_timestamp))
+                        or not float(raw_timestamp).is_integer()
+                        or int(raw_timestamp) <= 0
+                    ):
+                        state_valid = False
+                        break
+                    state[field] = int(raw_timestamp)
+
+                if state_valid and has_last_ts and has_latest_ts:
+                    if state["latest_accepted_timestamp_ms"] < state["last_timestamp_ms"]:
+                        state_valid = False
+
+                if state_valid and has_last_value:
+                    raw_value = state["last_value"]
+                    if (
+                        isinstance(raw_value, bool)
+                        or not isinstance(raw_value, (int, float))
+                        or not math.isfinite(float(raw_value))
+                    ):
+                        state_valid = False
+                    else:
+                        state["last_value"] = float(raw_value)
+
+                if not state_valid:
+                    invalid_series.append(series_id)
+                    continue
+                restored[series_id] = state
+
             if invalid_series:
                 raise RuntimeError(
-                    "baseline_detector checkpoint contains invalid series state: "
-                    + ", ".join(invalid_series[:20])
+                    "baseline_detector checkpoint contains invalid numeric/cursor state "
+                    "for series: " + ", ".join(invalid_series[:20])
                 )
-            self._bl_states = {
-                str(series_id): dict(state)
-                for series_id, state in baseline_state.items()
-            }
+            self._bl_states = restored
         except Exception as exc:
             log.exception(
                 "Core state checkpoint could not be restored; refusing to start with an empty cursor: %s",
