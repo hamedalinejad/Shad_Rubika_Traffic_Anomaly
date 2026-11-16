@@ -327,6 +327,12 @@ def _raw_history_source(
         "current query definition": bool(expected_panel_hash) and query_definition_matches,
         "query filename": str(metadata.get("panel_file") or "").casefold() == str(panel["query_file"]).casefold(),
         "series identity": str(panel_context.get("series_id") or "").casefold() == str(panel["series_id"]).casefold(),
+        "query identity": (
+            (not str(record.get("query_identity") or "").strip()
+             or str(record.get("query_identity") or "").strip() == str(panel.get("query_identity") or panel["query_file"]).strip())
+            and (not str(panel_context.get("query_identity") or "").strip()
+                 or str(panel_context.get("query_identity") or "").strip() == str(panel.get("query_identity") or panel["query_file"]).strip())
+        ),
         "source interval": (
             expected_source_interval > 0
             and (metadata_source_interval is None or int(metadata_source_interval) == expected_source_interval)
