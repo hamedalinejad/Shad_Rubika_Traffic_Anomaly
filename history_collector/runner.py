@@ -1130,6 +1130,15 @@ def main(argv: list[str] | None = None) -> int:
                     traceback.print_exc(file=sys.stderr)
             else:
                 record.update(result)
+                record.setdefault("attempt_history", []).append({
+                    "attempt": attempt_number,
+                    "phase": phase,
+                    "at_utc": _utc_iso(),
+                    "success": True,
+                    "rows": int(result.get("rows") or 0),
+                    "range_label": result.get("range_label") or "configured",
+                    "reused_existing_file": bool(result.get("reused_existing_file")),
+                })
                 for key in ("error", "error_type", "last_error", "last_error_retryable"):
                     record.pop(key, None)
                 record.update({
