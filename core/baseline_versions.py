@@ -325,9 +325,10 @@ def validate_version(
             elif declared_rows != row_count:
                 errors.append(f"row_count mismatch: manifest={declared_rows} artifact={row_count}")
 
+        # Each version directory represents exactly one Registry series;
+        # slot identity is therefore the weekday/slot pair even when legacy
+        # Parquet rows omit or vary their embedded series_id.
         key_columns = ["weekday_index", "slot_index"]
-        if "series_id" in df.columns:
-            key_columns.insert(0, "series_id")
         if df.duplicated(subset=key_columns).any():
             errors.append(
                 "artifact contains duplicate Baseline slot keys: "
