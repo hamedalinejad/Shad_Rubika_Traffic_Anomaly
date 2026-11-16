@@ -176,17 +176,43 @@ def _raw_history_source(
     if not isinstance(history_config, dict):
         raise ValueError("History Collector configuration is unreadable.")
     output_value = str((history_config.get("output") or {}).get("directory") or "raw_collector")
-    output_root = Path(output_value).expanduser()
-    output_root = (ROOT / output_root).resolve() if not output_root.is_absolute() else output_root.resolve()
-    run_dir = (output_root / date / run_id).resolve()
-    try:
-        run_dir.relative_to(output_root)
-    except ValueError as exc:
-        raise ValueError("Selected History Collector run resolves outside its configured output directory.") from exc
-    manifest_path = run_dir / "collection_manifest.json"
-    collection_manifest = _read_json(manifest_path)
-    if not collection_manifest:
-        raise FileNotFoundError(f"History Collector manifest is missing or unreadable: {manifest_path}")
+    configured_root = Path(output_value).expanduser()
+    configured_root = (
+        (ROOT / configured_root).resolve()
+        if not configured_root.is_absolute()
+        else configured_root.resolve()
+    )
+    candidate_roots = [
+        configured_root,
+        (ROOT / "raw_collector").resolve(),
+        (ROOT / "data" / "raw").resolve(),
+    ]
+    seen_roots: set[str] = set()
+    run_dir: Path | None = None
+    manifest_path: Path | None = None
+    collection_manifest: dict[str, Any] | None = None
+    for output_root in candidate_roots:
+        root_key = os.path.normcase(str(output_root))
+        if root_key in seen_roots:
+            continue
+        seen_roots.add(root_key)
+        candidate_run = (output_root / date / run_id).resolve()
+        try:
+            candidate_run.relative_to(output_root)
+        except ValueError:
+            continue
+        candidate_manifest = candidate_run / "collection_manifest.json"
+        candidate_data = _read_json(candidate_manifest)
+        if candidate_data and str(candidate_data.get("run_id") or "") == run_id:
+            run_dir = candidate_run
+            manifest_path = candidate_manifest
+            collection_manifest = candidate_data
+            break
+    if run_dir is None or manifest_path is None or collection_manifest is None:
+        raise FileNotFoundError(
+            "Selected Raw History run was not found under the configured or supported "
+            f"legacy storage roots ({date}/{run_id})."
+        )
     if str(collection_manifest.get("run_id") or "") != run_id:
         raise ValueError("History Collector manifest run_id does not match the selected run.")
     if str(collection_manifest.get("status") or "").casefold() not in {"completed", "completed_with_errors"}:
@@ -205,7 +231,12 @@ def _raw_history_source(
             f"{panel['series_id']} ({panel['query_file']}); found {len(matches)}."
         )
     record = matches[0]
-    csv_path = Path(str(record.get("csv") or "")).expanduser().resolve()
+    csv_value = Path(str(record.get("csv") or "")).expanduser()
+    csv_path = (
+        (run_dir / csv_value).resolve()
+        if not csv_value.is_absolute()
+        else csv_value.resolve()
+    )
     try:
         csv_path.relative_to(run_dir)
     except ValueError as exc:
@@ -220,7 +251,12 @@ def _raw_history_source(
     metadata_value = record.get("metadata_file")
     if not isinstance(metadata_value, str) or not metadata_value.strip():
         raise ValueError("The selected History record has no metadata sidecar; it cannot be used for Baseline creation.")
-    metadata_path = Path(metadata_value).expanduser().resolve()
+    metadata_value_path = Path(metadata_value).expanduser()
+    metadata_path = (
+        (run_dir / metadata_value_path).resolve()
+        if not metadata_value_path.is_absolute()
+        else metadata_value_path.resolve()
+    )
     try:
         metadata_path.relative_to(run_dir)
     except ValueError as exc:
