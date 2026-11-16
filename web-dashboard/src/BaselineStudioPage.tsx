@@ -237,10 +237,24 @@ export function BaselineStudioPage() {
   const selectedPanel = info?.items.find((item) => item.panel_folder === folder);
   useEffect(() => {
     if (!selectedPanel) return;
+    const preparedAvailable = Boolean(
+      selectedPanel.history_versions?.length || selectedPanel.historical_ready
+    );
+    const rawRuns = selectedPanel.raw_history_runs || [];
     setSelectedHistoryVersion((current) =>
       current && selectedPanel.history_versions?.some((version) => version.id === current)
         ? current
         : (selectedPanel.history_versions?.[0]?.id || "")
+    );
+    setSelectedHistorySource((current) => {
+      if (preparedAvailable) return "prepared";
+      if (rawRuns.length) return "raw";
+      return current;
+    });
+    setSelectedRawHistoryRunId((current) =>
+      current && rawRuns.some((run) => run.id === current)
+        ? current
+        : (rawRuns[0]?.id || "")
     );
   }, [folder, info]);
   const modeMeta = MODES.find((item) => item.id === mode) || MODES[0];
@@ -545,7 +559,9 @@ export function BaselineStudioPage() {
                 <div className="baseline-field baseline-history-empty">
                   {selectedPanel?.historical_ready
                     ? "No versioned snapshot exists. The current prepared history file will be used."
-                    : "No prepared or raw history source is available for this Series."}
+                    : selectedPanel?.raw_history_runs?.length
+                      ? "Raw History runs are available. Select Raw History as the source type."
+                      : "No prepared or raw history source is available for this Series."}
                 </div>
               )}
             </>
