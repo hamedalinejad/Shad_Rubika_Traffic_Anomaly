@@ -182,6 +182,15 @@ def process_point(
     # Run the canonical Rule set; LIVE rules are independent of Baseline readiness.
     canonical_results = []
     source_lineage_changed = False
+    configured_rule_versions: dict[str, int] = {}
+    for configured_rule in ((core_cfg or {}).get("_canonical_rules") or []):
+        if not isinstance(configured_rule, dict):
+            continue
+        configured_id = str(configured_rule.get("rule_id") or "")
+        raw_version = configured_rule.get("rule_version", 1)
+        configured_rule_versions[configured_id] = (
+            raw_version if type(raw_version) is int and raw_version >= 1 else 1
+        )
     try:
         rules_list = (core_cfg or {}).get("_canonical_rules") or []
         rules_for_series = resolve_rules_for_series(rules_list, series_id) if rules_list else {}
@@ -252,7 +261,7 @@ def process_point(
                 "status": "ERROR",
                 "reason": error_reason,
                 "detail": {"error_type": type(exc).__name__},
-                "rule_version": 1,
+                "rule_version": configured_rule_versions.get(rule_id, 1),
             }
             for rule_id in CANONICAL_RULE_IDS
         ]
