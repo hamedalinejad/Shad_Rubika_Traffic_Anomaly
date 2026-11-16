@@ -309,6 +309,9 @@ class BaselineStore:
         invalid_keys = 0
         invalid_values = 0
         duplicates = 0
+        seen_in_file: set[tuple[str, int, int]] = set()
+        inserted_in_file: set[tuple[str, int, int]] = set()
+        ambiguous_in_file: set[tuple[str, int, int]] = set()
         status_inferred_rows = 0
         status_downgraded_rows = 0
         insufficient_rows = 0
@@ -359,10 +362,25 @@ class BaselineStore:
             data = dict(data)
             data["series_id"] = sid
             key = (sid, wd, slot)
+
+            # A duplicate key inside one artifact is ambiguous: do not let
+            # file row order choose which median becomes the live reference.
+            if key in seen_in_file:
+                duplicates += 1
+                if key in inserted_in_file and key not in ambiguous_in_file:
+                    self._index.pop(key, None)
+                    inserted_in_file.discard(key)
+                    n -= 1
+                ambiguous_in_file.add(key)
+                continue
+            seen_in_file.add(key)
+
+            # Preserve explicit source precedence across distinct legacy files.
             if key in self._index:
                 duplicates += 1
                 continue
             self._index[key] = data
+            inserted_in_file.add(key)
             n += 1
 
         if n == 0:
