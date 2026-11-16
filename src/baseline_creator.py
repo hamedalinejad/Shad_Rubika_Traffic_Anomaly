@@ -868,7 +868,7 @@ def _run_automatic_baseline_creator_locked(
         print(f"Baseline window    : last {settings['baseline_window_days']} days per panel")
         print(f"Max fill gap       : {settings['max_fill_missing_points']} point(s)")
         print("Interpolated pts   : excluded from baseline stats")
-        print("Output folders     : data/raw/{Core panel_map folder}")
+        print(f"Raw run directory  : {raw_history_run_dir}")
         print("=" * 78)
         print(f"[1/4] Downloading {len(specs)} selected panel(s) from Grafana...")
         report["current_stage"] = "collecting"
@@ -895,9 +895,10 @@ def _run_automatic_baseline_creator_locked(
                 "Raw Collector did not produce a readable collection_manifest.json; "
                 "Baseline publication is blocked."
             )
-        if collection_manifest.get("run_id") != f"{run_id}_history":
+        expected_history_run_id = effective_history_manifest_path.parent.name
+        if collection_manifest.get("run_id") != expected_history_run_id:
             raise RuntimeError(
-                "Raw Collector manifest run_id does not match this Baseline Creator run; "
+                "Raw Collector manifest run_id does not match this Baseline Creator history run; "
                 "refusing to consume potentially stale results."
             )
         if collector_exit_code not in {0, 1, 130}:
