@@ -183,7 +183,7 @@ def _build_panel_specs(history_config: dict[str, Any]) -> list[dict[str, str]]:
 
     registry_by_query: dict[str, dict[str, Any]] = {}
     for row in registry_rows:
-        if not isinstance(row, dict) or row.get("enabled") is not True:
+        if not isinstance(row, dict):
             continue
         query_value = str(row.get("query_file") or "").strip().replace("\\", "/")
         query_name = Path(query_value).name
@@ -216,9 +216,14 @@ def _build_panel_specs(history_config: dict[str, Any]) -> list[dict[str, str]]:
 
         registry_row = registry_by_query.get(query_key)
         if registry_row is None:
-            raise RuntimeError(
-                f"History Collector query {query_name} has no enabled Collector Registry mapping."
+            logger.warning(
+                "Ignoring History Collector selector without a Collector Registry mapping: %s",
+                query_name,
             )
+            continue
+        if registry_row.get("enabled", True) is not True:
+            logger.info("Skipping disabled Collector Registry panel: %s", query_name)
+            continue
 
         canonical_query = Path(
             str(registry_row.get("query_file") or "").replace("\\", "/")
