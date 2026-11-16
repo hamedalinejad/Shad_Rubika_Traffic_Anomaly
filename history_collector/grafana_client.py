@@ -127,10 +127,20 @@ class GrafanaClient:
 
         last_error: GrafanaRequestError | None = None
         for attempt in range(self.retries + 1):
+            request_deadline = time.monotonic() + self.timeout
             try:
-                with urllib.request.urlopen(request, timeout=self.timeout, context=context) as response:
+                with urllib.request.urlopen(
+                    request,
+                    timeout=max(0.1, request_deadline - time.monotonic()),
+                    context=context,
+                ) as response:
+                    remaining = request_deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise socket.timeout(
+                            f"Grafana request exceeded the {self.timeout:g}s total deadline"
+                        )
                     payload = _read_response_with_deadline(
-                        response, self.max_response_bytes, self.timeout
+                        response, self.max_response_bytes, remaining
                     )
                 if len(payload) > self.max_response_bytes:
                     raise GrafanaRequestError(
@@ -147,12 +157,9 @@ class GrafanaClient:
             except urllib.error.HTTPError as exc:
                 status = int(exc.code)
                 # Read only a small response fragment; never log auth headers or request body.
-                try:
-                    detail = _read_response_with_deadline(
-                        exc, 700, min(self.timeout, 3.0)
-                    ).decode("utf-8", errors="replace")
-                except Exception:
-                    detail = ""
+                # Do not read an HTTPError body here: a broken upstream can
+                # stall while streaming even a small diagnostic payload.
+                detail = ""
                 retryable = status in {408, 425, 429} or status >= 500
                 kind = "auth" if status in (401, 403) else ("rate_limit" if status == 429 else ("server" if status >= 500 else "http"))
                 error = GrafanaRequestError(f"Grafana HTTP {status} on /api/ds/query: {detail}", kind=kind, status=status)
