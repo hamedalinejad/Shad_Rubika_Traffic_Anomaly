@@ -58,6 +58,42 @@ def resolve_credentials(config: dict[str, Any]) -> tuple[str, str]:
     return username, password
 
 
+def _read_response_with_deadline(response: Any, max_bytes: int, timeout: float) -> bytes:
+    """Read a response under one wall-clock deadline, not a per-socket-read timeout.
+
+    urllib's timeout alone is an inactivity timeout: a server that keeps sending
+    tiny chunks can otherwise hold a panel open indefinitely.
+    """
+    deadline = time.monotonic() + max(0.1, float(timeout))
+    chunks = bytearray()
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise socket.timeout(
+                f"Grafana response exceeded the {timeout:g}s total request deadline"
+            )
+
+        raw = getattr(getattr(response, "fp", None), "raw", None)
+        sock = getattr(raw, "_sock", None)
+        if sock is not None:
+            sock.settimeout(remaining)
+
+        read1 = getattr(response, "read1", None)
+        if not callable(read1):
+            raise GrafanaRequestError(
+                "HTTP response does not support deadline-bounded streaming reads",
+                kind="response",
+            )
+        remaining_bytes = max_bytes + 1 - len(chunks)
+        if remaining_bytes <= 0:
+            break
+        chunk = read1(min(65536, remaining_bytes))
+        if not chunk:
+            break
+        chunks.extend(chunk)
+    return bytes(chunks)
+
+
 class GrafanaClient:
     def __init__(self, config: dict[str, Any]):
         self.base_url = str(config.get("base_url", "")).rstrip("/")
@@ -93,7 +129,9 @@ class GrafanaClient:
         for attempt in range(self.retries + 1):
             try:
                 with urllib.request.urlopen(request, timeout=self.timeout, context=context) as response:
-                    payload = response.read(self.max_response_bytes + 1)
+                    payload = _read_response_with_deadline(
+                        response, self.max_response_bytes, self.timeout
+                    )
                 if len(payload) > self.max_response_bytes:
                     raise GrafanaRequestError(
                         f"Grafana response exceeded max_response_bytes ({self.max_response_bytes:,})",
@@ -110,7 +148,9 @@ class GrafanaClient:
                 status = int(exc.code)
                 # Read only a small response fragment; never log auth headers or request body.
                 try:
-                    detail = exc.read(700).decode("utf-8", errors="replace")
+                    detail = _read_response_with_deadline(
+                        exc, 700, min(self.timeout, 3.0)
+                    ).decode("utf-8", errors="replace")
                 except Exception:
                     detail = ""
                 retryable = status in {408, 425, 429} or status >= 500
