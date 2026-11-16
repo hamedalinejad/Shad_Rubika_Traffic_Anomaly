@@ -61,7 +61,7 @@ def _series_catalog(cfg: CollectorConfig) -> dict[str, dict[str, Any]]:
             "panel_title": str(item.get("panel_title") or ""),
             "axis_name": str(item.get("axis_name") or ""),
             "query_file": qf,
-            "query_identity": str(item.get("source_query_key") or name),
+            "query_identity": str(item.get("source_query_key") or name).strip(),
             "dashboard_uid": str(item.get("dashboard_uid") or ""),
             "baseline_folder": str(item.get("baseline_folder") or ""),
             "source_interval_seconds": int(source_interval),
