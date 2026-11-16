@@ -21,7 +21,11 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.baseline import BaselineBuilder
-from src.baseline_creator import run_automatic_baseline_creator, _exclusive_creator_lock
+from src.baseline_creator import (
+    run_automatic_baseline_creator,
+    _exclusive_creator_lock,
+    _publish_historical_version,
+)
 from src.panel_context import PanelContext, list_registered_baseline_folders
 from src.utils import DATA_BASELINE, DATA_HISTORICAL, DATA_RAW, DATA_REPORTS
 
@@ -356,7 +360,12 @@ def _raw_history_source(
         "run_directory": str(run_dir),
         "collection_manifest": str(manifest_path),
         "collection_manifest_sha256": _sha256_file(manifest_path),
+        "collection_manifest_data": collection_manifest,
         "record": record,
+        "raw_metadata_data": metadata,
+        "query_path": str(query_path),
+        "query_sha256": current_query_hash,
+        "source_interval_seconds": expected_source_interval,
         "raw_csv": str(csv_path),
         "raw_csv_sha256": actual_csv_hash,
         "raw_metadata": str(metadata_path),
@@ -382,6 +391,7 @@ def _run_manual(
     history_version_manifest: dict[str, Any] | None = None
     raw_source: dict[str, Any] | None = None
     source_provenance: dict[str, Any] | None = None
+    published_history_version_id: str | None = None
 
     if raw_history_date or raw_history_run_id:
         if history_version_id:
@@ -430,30 +440,57 @@ def _run_manual(
             )
         if not prepared_path.is_file() or prepared_path.stat().st_size <= 0:
             raise RuntimeError("Historical preparation did not produce a non-empty Parquet snapshot.")
-        historical_path = prepared_path
+        expected_source_interval = int(panel.get("source_interval_seconds") or 120)
         record = raw_source["record"]
+        history_version = _publish_historical_version(
+            context=context,
+            run_id=str(manifest.get("run_id") or ""),
+            spec=panel,
+            historical_path=prepared_path,
+            historical_csv_path=preparation_context.historical_csv(),
+            raw_csv=Path(raw_source["raw_csv"]),
+            raw_metadata_path=Path(raw_source["raw_metadata"]),
+            raw_metadata=raw_source["raw_metadata_data"],
+            collection_manifest=raw_source["collection_manifest_data"],
+            collection_manifest_path=Path(raw_source["collection_manifest"]),
+            validation=validation,
+            preparer=preparer,
+            settings={"max_fill_missing_points": 0},
+            query_hash=str(raw_source["query_sha256"]),
+            query_file_path=Path(raw_source["query_path"]),
+            activate_history=False,
+        )
+        published_history_version_id = str(history_version["history_version_id"])
+        historical_path = (
+            context.historical_dir
+            / "versions"
+            / published_history_version_id
+            / "historical.parquet"
+        )
         source_provenance = {
-            "source_type": "history_collector_raw_run",
-            "history_date": raw_source["date"],
-            "history_run_id": raw_source["run_id"],
-            "history_run_directory": _provenance_path(Path(raw_source["run_directory"])),
-            "collection_manifest": _provenance_path(Path(raw_source["collection_manifest"])),
-            "collection_manifest_sha256": raw_source["collection_manifest_sha256"],
-            "raw_csv": _provenance_path(Path(raw_source["raw_csv"])),
-            "raw_csv_sha256": raw_source["raw_csv_sha256"],
-            "raw_metadata": _provenance_path(Path(raw_source["raw_metadata"])) if raw_source.get("raw_metadata") else None,
-            "raw_metadata_sha256": raw_source.get("raw_metadata_sha256"),
-            "panel_file": record.get("panel_file"),
-            "panel_file_sha256": record.get("panel_file_sha256"),
-            "query_sql_sha256": record.get("query_sql_sha256") or [],
-            "query_identity": hashlib.sha256(
-                json.dumps(record.get("query_sql_sha256") or [], sort_keys=True).encode("utf-8")
-            ).hexdigest(),
-            "source_interval_seconds": expected_source_interval,
-            "prepared_historical_parquet": _provenance_path(prepared_path),
-            "prepared_historical_rows": int(validation.get("rows") or 0),
-            "validation_status": validation.get("status"),
-            "validation_report": _provenance_path(preparation_context.reports_dir / "validate_historical_report.json"),
+            **history_version,
+            "query_definition": {
+                "file": panel["query_file"],
+                "sha256": str(raw_source["query_sha256"]),
+                "snapshot": history_version["query_definition_snapshot"],
+                "snapshot_sha256": history_version["query_definition_snapshot_sha256"],
+                "request_sql_sha256": list(raw_source["raw_metadata_data"].get("request_sql_sha256") or []),
+                "panel_definition_sha256": str(raw_source["raw_metadata_data"].get("panel_sha256") or ""),
+            },
+            "source_context": {
+                "dashboard_uid": panel.get("dashboard_uid") or "",
+                "dashboard_url": panel.get("dashboard_url") or "",
+                "panel_id": panel.get("panel_id") or "",
+                "itemid": panel.get("itemid") or "",
+                "datasource_uid": panel.get("datasource_uid") or "",
+                "datasource_type": panel.get("datasource_type") or "",
+                "source_dataset": panel.get("source_dataset") or "",
+                "source_table": panel.get("source_table") or "",
+            },
+            "baseline_window_days": window_days,
+            "baseline_timezone": str(
+                (raw_source["raw_metadata_data"].get("range") or {}).get("timezone") or "Asia/Tehran"
+            ),
         }
     elif history_version_id:
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", history_version_id):
@@ -529,6 +566,7 @@ def _run_manual(
             "history_version_id": history_version_id,
             "source_interval_seconds": int(version_source_interval or panel.get("source_interval_seconds") or 120),
             "history_manifest": str((history_version_dir / "manifest.json").relative_to(ROOT)),
+            "history_manifest_sha256": _sha256_file(history_version_dir / "manifest.json"),
             "historical_parquet": str(historical_path.relative_to(ROOT)),
             "historical_parquet_sha256": str(prepared.get("parquet_sha256") or ""),
             "raw_csv": str(collection.get("raw_csv") or ""),
@@ -579,7 +617,7 @@ def _run_manual(
         "query_file": panel["query_file"],
         "status": "RUNNING",
         "historical_file": str(historical_path.relative_to(ROOT)),
-        "history_version_id": history_version_id,
+        "history_version_id": history_version_id or published_history_version_id,
         "raw_history_date": raw_history_date,
         "raw_history_run_id": raw_history_run_id,
     }]
