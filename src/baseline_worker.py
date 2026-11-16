@@ -128,7 +128,7 @@ def _emit(
         "total_panels": total,
         "completed_panels": completed,
         "failed_panels": failed,
-        "progress_percent": round((completed / total) * 100, 1) if total else 0.0,
+        "progress_percent": round((min(total, completed + failed) / total) * 100, 1) if total else 0.0,
     }
     progress = {
         "schema_version": 1,
