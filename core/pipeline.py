@@ -154,9 +154,27 @@ def process_point(
     try:
         rules_list = (core_cfg or {}).get("_canonical_rules") or []
         rules_for_series = resolve_rules_for_series(rules_list, series_id) if rules_list else {}
-        prev_val = state.get("last_value")
-        prev_ts = state.get("last_timestamp_ms")
-        latest_acc = state.get("latest_accepted_timestamp_ms", prev_ts)
+        current_query_identity = str(point.get("query_identity") or "").strip()
+        current_query_hash = str(point.get("query_hash") or "").strip().lower()
+        previous_query_identity = str(state.get("query_identity") or "").strip()
+        previous_query_hash = str(state.get("query_hash") or "").strip().lower()
+        has_previous_sample = state.get("last_timestamp_ms") is not None
+
+        # A percentage comparison is meaningful only when both samples came
+        # from the same Registry query definition. Keep the timestamp cursor
+        # for ordering/idempotency, but reset the comparison pair when lineage
+        # changes or when an old checkpoint has no lineage to prove continuity.
+        source_lineage_changed = bool(
+            (previous_query_identity and current_query_identity
+             and previous_query_identity != current_query_identity)
+            or (previous_query_hash and current_query_hash
+                and previous_query_hash != current_query_hash)
+            or (has_previous_sample and current_query_identity and not previous_query_identity)
+            or (has_previous_sample and current_query_hash and not previous_query_hash)
+        )
+        prev_val = None if source_lineage_changed else state.get("last_value")
+        prev_ts = None if source_lineage_changed else state.get("last_timestamp_ms")
+        latest_acc = state.get("latest_accepted_timestamp_ms", state.get("last_timestamp_ms"))
         source_intervals = (core_cfg or {}).get("_source_interval_seconds_by_series") or {}
         interval_raw = source_intervals.get(series_id)
         if interval_raw is None:
@@ -189,6 +207,13 @@ def process_point(
             state["last_value"] = float(value)
             state["last_timestamp_ms"] = int(ts)
             state["latest_accepted_timestamp_ms"] = int(ts)
+            if current_query_identity:
+                state["query_identity"] = current_query_identity
+            if current_query_hash:
+                state["query_hash"] = current_query_hash
+            elif source_lineage_changed:
+                # Never carry a previous query's hash into a new lineage.
+                state.pop("query_hash", None)
     except Exception as exc:
         # An engine failure is an ERROR decision, never a false NO_MATCH.
         error_reason = f"evaluation_engine_error:{type(exc).__name__}:{exc}"
@@ -218,6 +243,7 @@ def process_point(
             detail["bus_table"] = point.get("_table") or point.get("bus_table")
             detail["query_identity"] = point.get("query_identity") or ""
             detail["query_hash"] = point.get("query_hash") or ""
+            detail["source_lineage_changed"] = bool(source_lineage_changed)
             detail["baseline_slot_timestamp_ms"] = feat.get("baseline_slot_timestamp_ms")
             detail["baseline_slot_offset_ms"] = feat.get("baseline_slot_offset_ms")
             eval_rows.append({
