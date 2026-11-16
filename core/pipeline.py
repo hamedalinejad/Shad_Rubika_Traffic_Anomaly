@@ -151,6 +151,7 @@ def process_point(
 
     # Run the canonical Rule set; LIVE rules are independent of Baseline readiness.
     canonical_results = []
+    source_lineage_changed = False
     try:
         rules_list = (core_cfg or {}).get("_canonical_rules") or []
         rules_for_series = resolve_rules_for_series(rules_list, series_id) if rules_list else {}
