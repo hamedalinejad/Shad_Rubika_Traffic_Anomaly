@@ -7,7 +7,7 @@
     "password_env": "GRAFANA_PASSWORD",
     "timeout_seconds": 90,
     "verify_tls": false,
-    "retries": 2,
+    "retries": 0,
     "retry_backoff_seconds": 2,
     "max_response_bytes": 268435456
   },
