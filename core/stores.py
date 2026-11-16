@@ -1136,9 +1136,16 @@ class CoreStateStore:
             return {}
         try:
             state = json.loads(row["state_json"])
-        except (TypeError, json.JSONDecodeError):
-            return {}
-        return state if isinstance(state, dict) else {}
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise RuntimeError(
+                f"Core engine state {engine_name!r} contains invalid JSON"
+            ) from exc
+        if not isinstance(state, dict):
+            raise RuntimeError(
+                f"Core engine state {engine_name!r} must contain a JSON object, "
+                f"got {type(state).__name__}"
+            )
+        return state
 
     def save_engine_states(self, states: dict[str, dict[str, Any]]) -> None:
         """Atomically checkpoint canonical state before the Bus ACK."""
