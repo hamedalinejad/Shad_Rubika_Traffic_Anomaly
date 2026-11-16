@@ -369,13 +369,23 @@ class CoreWorker:
                 COLLECTOR_CONFIG_PATH.read_bytes()
             ).hexdigest()
         except OSError as exc:
+            registry_error = f"Cannot read Collector Registry: {type(exc).__name__}: {exc}"[:1200]
+            newly_unavailable = (
+                self._collector_registry_status != "unavailable"
+                or self._collector_registry_error != registry_error
+            )
             self._collector_registry_status = "unavailable"
-            self._collector_registry_error = f"Cannot read Collector Registry: {type(exc).__name__}: {exc}"[:1200]
-            log.error("Collector Registry became unreadable; retaining the startup snapshot: %s", exc)
-            self._write_baseline_runtime_status("collector_registry_unavailable")
+            self._collector_registry_error = registry_error
+            if newly_unavailable:
+                log.error("Collector Registry became unreadable; retaining the startup snapshot: %s", exc)
+                self._write_baseline_runtime_status("collector_registry_unavailable")
             return False
 
         if current_registry_revision != self._collector_registry_revision:
+            newly_pending = (
+                self._collector_registry_status != "restart_required"
+                or self._pending_collector_registry_revision != current_registry_revision
+            )
             self._pending_collector_registry_revision = current_registry_revision
             self._resource_restart_required = sorted(
                 set(self._resource_restart_required) | {"collector_registry"}
@@ -384,12 +394,13 @@ class CoreWorker:
             self._collector_registry_error = (
                 "Collector Registry changed after Core startup; restart Core to apply the new series/table mapping."
             )
-            log.warning(
-                "Collector Registry revision changed from %s to %s; Core restart required",
-                self._collector_registry_revision[:12],
-                current_registry_revision[:12],
-            )
-            self._write_baseline_runtime_status("collector_registry_restart_required")
+            if newly_pending:
+                log.warning(
+                    "Collector Registry revision changed from %s to %s; Core restart required",
+                    self._collector_registry_revision[:12],
+                    current_registry_revision[:12],
+                )
+                self._write_baseline_runtime_status("collector_registry_restart_required")
             return False
 
         if self._pending_collector_registry_revision is not None:
