@@ -139,13 +139,40 @@ def process_point(
             **(feat or {}),
         }
 
-    # Baseline is optional for LIVE evaluation. A missing, insufficient, or
-    # temporarily unreadable Baseline must only skip the BASELINE rule family.
+    current_query_identity = str(point.get("query_identity") or "").strip()
+    current_query_hash = str(point.get("query_hash") or "").strip().lower()
+    baseline_lineage_mismatch: dict[str, str] = {}
+
+    # A versioned Baseline is valid only for the exact Registry query lineage
+    # from which it was built. Query files can change while Core stays online,
+    # so active.json alone is not a sufficient hot-reload signal.
     try:
-        ref = (
-            baseline.lookup(series_id, feat["weekday_index"], feat["slot_index"])
-            if feat is not None else None
-        )
+        baseline_manifest = baseline.manifest_for_series(series_id)
+        if isinstance(baseline_manifest, dict):
+            expected_identity = str(baseline_manifest.get("query_identity") or "").strip()
+            expected_hash = str(baseline_manifest.get("query_hash") or "").strip().lower()
+            if (
+                expected_identity and current_query_identity
+                and expected_identity != current_query_identity
+            ):
+                baseline_lineage_mismatch["query_identity"] = (
+                    f"baseline={expected_identity}; current={current_query_identity}"
+                )
+            if expected_hash and current_query_hash and expected_hash != current_query_hash:
+                baseline_lineage_mismatch["query_hash"] = (
+                    f"baseline={expected_hash}; current={current_query_hash}"
+                )
+
+        if baseline_lineage_mismatch:
+            ref = {
+                "status": "LINEAGE_MISMATCH",
+                "baseline_id": baseline_manifest.get("baseline_id"),
+            }
+        else:
+            ref = (
+                baseline.lookup(series_id, feat["weekday_index"], feat["slot_index"])
+                if feat is not None else None
+            )
     except Exception:
         ref = None
 
@@ -155,8 +182,6 @@ def process_point(
     try:
         rules_list = (core_cfg or {}).get("_canonical_rules") or []
         rules_for_series = resolve_rules_for_series(rules_list, series_id) if rules_list else {}
-        current_query_identity = str(point.get("query_identity") or "").strip()
-        current_query_hash = str(point.get("query_hash") or "").strip().lower()
         previous_query_identity = str(state.get("query_identity") or "").strip()
         previous_query_hash = str(state.get("query_hash") or "").strip().lower()
         has_previous_sample = state.get("last_timestamp_ms") is not None
@@ -245,6 +270,7 @@ def process_point(
             detail["query_identity"] = point.get("query_identity") or ""
             detail["query_hash"] = point.get("query_hash") or ""
             detail["source_lineage_changed"] = bool(source_lineage_changed)
+            detail["baseline_lineage_mismatch"] = dict(baseline_lineage_mismatch) or None
             detail["baseline_slot_timestamp_ms"] = feat.get("baseline_slot_timestamp_ms")
             detail["baseline_slot_offset_ms"] = feat.get("baseline_slot_offset_ms")
             eval_rows.append({
