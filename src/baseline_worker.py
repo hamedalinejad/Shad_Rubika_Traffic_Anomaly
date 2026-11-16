@@ -25,6 +25,7 @@ from src.baseline_creator import (
     run_automatic_baseline_creator,
     _exclusive_creator_lock,
     _publish_historical_version,
+    _load_creator_settings,
 )
 from src.panel_context import PanelContext, list_registered_baseline_folders
 from src.utils import DATA_BASELINE, DATA_HISTORICAL, DATA_RAW, DATA_REPORTS
@@ -428,6 +429,12 @@ def _run_manual(
             input_files=[Path(raw_source["raw_csv"])],
             interactive_range=False,
         )
+        creator_settings = _load_creator_settings()
+        preparer.fix_time_anomalies()
+        preparer.fill_gaps(
+            method="linear",
+            max_missing_points=int(creator_settings["max_fill_missing_points"]),
+        )
         validation = preparer.validate_for_baseline()
         failed_critical = [
             check for check in (validation.get("checks") or [])
@@ -453,7 +460,7 @@ def _run_manual(
             collection_manifest_path=Path(raw_source["collection_manifest"]),
             validation=validation,
             preparer=preparer,
-            settings={"max_fill_missing_points": 0},
+            settings=creator_settings,
             query_hash=str(raw_source["query_sha256"]),
             query_file_path=Path(raw_source["query_path"]),
             activate_history=False,
