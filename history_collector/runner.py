@@ -122,6 +122,66 @@ def _stop_requested(path: Path | None) -> bool:
     return bool(path and path.is_file())
 
 
+def _discover_requested_panel_paths(cfg: CollectorConfig) -> tuple[list[Path], list[str]]:
+    """Resolve every requested file independently so one missing selector cannot abort intake."""
+    if cfg.panel_files == ("*",):
+        return discover_panel_files(cfg), []
+
+    available = sorted(
+        (path for path in cfg.query_dir.glob("*.json") if path.is_file()),
+        key=lambda path: path.name.casefold(),
+    )
+    if not available:
+        raise ConfigurationError(f"No *.json query files found in {cfg.query_dir}")
+
+    by_name = {path.name.casefold(): path for path in available}
+    by_stem = {path.stem.casefold(): path for path in available}
+    selected: list[Path] = []
+    missing: list[str] = []
+    seen: set[Path] = set()
+    for raw_selector in cfg.panel_files:
+        selector = str(raw_selector)
+        path = by_name.get(selector.casefold())
+        if path is None and not selector.lower().endswith(".json"):
+            path = by_stem.get(selector.casefold())
+        if path is None:
+            missing.append(selector)
+        elif path not in seen:
+            selected.append(path)
+            seen.add(path)
+    if not selected and not missing:
+        raise ConfigurationError("Panel selection resolved to zero query files")
+    return sorted(selected, key=lambda path: path.name.casefold()), missing
+
+
+def _panel_failure_is_retryable(exc: Exception) -> bool:
+    """Retry transient Grafana/query-result failures, not deterministic local faults."""
+    if isinstance(exc, ResponseExtractionError):
+        return True
+    if isinstance(exc, GrafanaRequestError):
+        if exc.status in {400, 401, 403, 404, 405, 422}:
+            return False
+        if exc.kind in {"config", "auth", "http", "response_too_large"}:
+            return False
+        return (
+            exc.kind in {"network", "timeout", "server", "rate_limit", "json"}
+            or (exc.status is not None and (exc.status in {408, 425, 429} or exc.status >= 500))
+        )
+    return False
+
+
+def _wait_for_retry(seconds: float, stop_file: Path | None) -> bool:
+    """Wait in short interruptible intervals; return False when an operator stop is requested."""
+    deadline = time.monotonic() + max(0.0, seconds)
+    while True:
+        if _stop_requested(stop_file):
+            return False
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return True
+        time.sleep(min(0.5, remaining))
+
+
 def _panel_manifest_entry(
     panel: PanelQueryFile, catalog: dict[str, dict[str, Any]]
 ) -> dict[str, Any]:
@@ -760,16 +820,22 @@ def main(argv: list[str] | None = None) -> int:
                 raise ConfigurationError('Use --panel "*" alone to select every panel')
             cfg = replace(cfg, panel_files=tuple(args.panels))
 
-        paths = discover_panel_files(cfg)
+        paths, missing_query_files = _discover_requested_panel_paths(cfg)
         panels: list[PanelQueryFile] = []
         invalid_panel_count = 0
+        invalid_query_records: list[dict[str, str]] = []
         for path in paths:
             try:
                 panels.append(load_panel_query(path))
             except QueryConfigurationError as exc:
                 invalid_panel_count += 1
-                print(f"INVALID PANEL (skipped): {exc}", file=sys.stderr)
-        if not panels:
+                invalid_query_records.append({
+                    "panel_file": path.name,
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                })
+                print(f"INVALID PANEL (will be reported): {exc}", file=sys.stderr)
+        if not panels and not missing_query_files and not invalid_query_records:
             raise ConfigurationError("No valid panel query files remain after validation")
 
         epochs = _epochs(cfg)
@@ -789,9 +855,33 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 enabled_panels.append(panel)
         panels = enabled_panels
-        if not panels:
+        if not panels and not missing_query_files and not invalid_query_records:
             raise ConfigurationError("No enabled, registered panel query files remain after applying config/collector.json Registry switches.")
         panel_entries = [_panel_manifest_entry(panel, catalog) for panel in panels]
+        preflight_failed_entries = [
+            {
+                "panel_file": selector,
+                "panel_id": Path(selector).stem,
+                "status": "failed",
+                "rows": 0,
+                "attempt_count": 0,
+                "attempt_history": [],
+                "error_type": "MissingQueryFileError",
+                "error": f"Requested query file was not found in {cfg.query_dir}: {selector}",
+            }
+            for selector in missing_query_files
+        ] + [
+            {
+                **item,
+                "panel_id": Path(item["panel_file"]).stem,
+                "status": "failed",
+                "rows": 0,
+                "attempt_count": 0,
+                "attempt_history": [],
+            }
+            for item in invalid_query_records
+        ]
+        panel_entries.extend(preflight_failed_entries)
         manifest = {
             "schema_version": 1,
             "run_id": run_id,
@@ -816,6 +906,7 @@ def main(argv: list[str] | None = None) -> int:
                 "configured_panel_count": len(cfg.panel_files),
                 "valid_panel_count": len(panels),
                 "invalid_panel_files_skipped": invalid_panel_count,
+                "missing_query_files": missing_query_files,
                 "disabled_panel_files_skipped": disabled_panel_files,
                 "unregistered_panel_files_skipped": unregistered_panel_files,
                 "selected_panel_files": [panel.name for panel in panels],
@@ -836,14 +927,29 @@ def main(argv: list[str] | None = None) -> int:
             },
             "runtime": {
                 "adaptive_range_enabled": adaptive_on,
-                "continue_on_panel_error": bool(cfg.raw.get("runtime", {}).get("continue_on_panel_error", True)),
+                "continue_on_panel_error": True,
+                "retry_policy": {
+                    "initial_full_passes": 1,
+                    "retry_rounds": 2,
+                    "final_verification_passes": 1,
+                    "maximum_attempts_per_failed_panel": 4,
+                    "retryable_failures": ["transient Grafana transport", "HTTP 408/425/429/5xx", "invalid/empty Grafana query result"],
+                },
                 "interval_seconds": int(cfg.raw.get("output", {}).get("interval_seconds", 120)),
                 "max_data_points_cap": int(cfg.raw.get("output", {}).get("max_data_points_cap", 2_000_000)),
                 "python_version": sys.version.split()[0],
             },
             "panels": panel_entries,
             "summary": {},
-            "errors": [],
+            "errors": [
+                {
+                    "panel_file": item["panel_file"],
+                    "type": item["error_type"],
+                    "message": item["error"],
+                    "phase": "preflight",
+                }
+                for item in preflight_failed_entries
+            ],
         }
         _persist_run_state(manifest, manifest_path, progress_path)
 
@@ -886,7 +992,19 @@ def main(argv: list[str] | None = None) -> int:
                 body = _panel_request(panel, cfg, epochs)
             except (QueryConfigurationError, ConfigurationError, ValueError) as exc:
                 record = panel_by_name[panel.name]
-                record.update({"status": "failed", "error_type": type(exc).__name__, "error": str(exc)})
+                record.update({
+                    "status": "failed",
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                    "attempt_count": 0,
+                    "attempt_history": [],
+                })
+                manifest.setdefault("errors", []).append({
+                    "panel_file": panel.name,
+                    "type": type(exc).__name__,
+                    "message": str(exc),
+                    "phase": "preflight",
+                })
                 print(f"\nSKIP (cannot build request): {panel.name}: {exc}", file=sys.stderr)
                 _persist_run_state(manifest, manifest_path, progress_path)
                 continue
@@ -910,16 +1028,24 @@ def main(argv: list[str] | None = None) -> int:
             _persist_run_state(manifest, manifest_path, progress_path)
 
         if not accepted:
-            if _stop_requested(stop_file):
+            stopped_without_download = _stop_requested(stop_file)
+            if stopped_without_download:
                 for record in manifest["panels"]:
-                    if record.get("status") in {"pending", "queued"}:
+                    if record.get("status") in {"pending", "queued", "retry_pending"}:
                         record["status"] = "not_started"
-            manifest["status"] = "cancelled" if _stop_requested(stop_file) else "no_panels_approved"
+            preflight_failed = sum(record.get("status") == "failed" for record in manifest["panels"])
+            manifest["status"] = (
+                "cancelled" if stopped_without_download
+                else ("completed_with_errors" if preflight_failed else "no_panels_approved")
+            )
             manifest["completed_at_utc"] = _utc_iso()
-            manifest["process_exit_code"] = 130 if _stop_requested(stop_file) else 0
+            manifest["process_exit_code"] = 130 if stopped_without_download else (1 if preflight_failed else 0)
             _persist_run_state(manifest, manifest_path, progress_path)
-            print("No panels were approved; nothing was downloaded.")
-            return 130 if manifest["status"] == "cancelled" else 0
+            if preflight_failed:
+                print(f"No downloadable panels remained; {preflight_failed} query file(s) failed preflight. See manifest: {manifest_path}", file=sys.stderr)
+            else:
+                print("No panels were approved; nothing was downloaded.")
+            return int(manifest["process_exit_code"])
 
         if args.dry_run:
             for panel in accepted:
@@ -940,20 +1066,67 @@ def main(argv: list[str] | None = None) -> int:
         _persist_run_state(manifest, manifest_path, progress_path)
 
         stopped = False
-        for panel in accepted:
-            if _stop_requested(stop_file):
-                stopped = True
-                break
+
+        def attempt_panel(panel: PanelQueryFile, phase: str, *, terminal: bool = False) -> None:
             record = panel_by_name[panel.name]
-            panel_info = {key: value for key, value in record.items() if key not in {"status", "rows"}}
-            record.update({"status": "running", "started_at_utc": _utc_iso()})
+            if _stop_requested(stop_file):
+                return
+            panel_info = {
+                key: value for key, value in record.items()
+                if key not in {"status", "rows", "attempt_history"}
+            }
+            attempt_number = int(record.get("attempt_count") or 0) + 1
+            record["attempt_count"] = attempt_number
+            record.setdefault("attempt_history", [])
+            record.update({
+                "status": "running",
+                "last_attempt_phase": phase,
+                "last_attempt_started_at_utc": _utc_iso(),
+            })
+            record.setdefault("started_at_utc", _utc_iso())
             _persist_run_state(manifest, manifest_path, progress_path)
-            print(f"\nDOWNLOADING: {panel.name}")
+            print(f"\n{phase.upper()}: {panel.name} (attempt {attempt_number})")
             try:
                 result = collect_panel_adaptive(panel, cfg, client, panel_info=panel_info)
+            except Exception as exc:
+                retryable = _panel_failure_is_retryable(exc)
+                message = f"{type(exc).__name__}: {exc}"
+                record["attempt_history"].append({
+                    "attempt": attempt_number,
+                    "phase": phase,
+                    "at_utc": _utc_iso(),
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                    "retryable": retryable,
+                })
+                record.update({
+                    "status": "failed" if terminal else "retry_pending",
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                    "last_error": message,
+                    "last_error_retryable": retryable,
+                    "completed_at_utc": _utc_iso() if terminal else None,
+                })
+                manifest.setdefault("errors", []).append({
+                    "panel_file": panel.name,
+                    "type": type(exc).__name__,
+                    "message": str(exc),
+                    "phase": phase,
+                    "attempt": attempt_number,
+                    "retryable": retryable,
+                })
+                print(f"  ERROR ({phase}, attempt {attempt_number}): {exc}", file=sys.stderr)
+                if not isinstance(exc, (GrafanaRequestError, ResponseExtractionError, QueryConfigurationError, OSError, ValueError)):
+                    traceback.print_exc(file=sys.stderr)
+            else:
                 record.update(result)
-                record["status"] = "downloaded"
-                record["completed_at_utc"] = _utc_iso()
+                for key in ("error", "error_type", "last_error", "last_error_retryable"):
+                    record.pop(key, None)
+                record.update({
+                    "status": "downloaded",
+                    "completed_at_utc": _utc_iso(),
+                    "last_successful_phase": phase,
+                })
                 label = result.get("range_label") or "configured"
                 if result.get("reused_existing_file"):
                     print(f"  REUSED immutable CSV [{label}]: {result['rows']:,} known rows at {result['csv']}")
@@ -965,45 +1138,78 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"  WARNING: CSV is saved, but its metadata sidecar is missing: {result['metadata_warning']}", file=sys.stderr)
                 if result.get("invalid"):
                     print(f"  Note: {result['invalid']:,} invalid time/value pair(s) were skipped.")
-            except (GrafanaRequestError, ResponseExtractionError, QueryConfigurationError, OSError, ValueError) as exc:
-                record.update({
-                    "status": "failed",
-                    "error_type": type(exc).__name__,
-                    "error": str(exc),
-                    "completed_at_utc": _utc_iso(),
-                })
-                manifest.setdefault("errors", []).append({
-                    "panel_file": panel.name, "type": type(exc).__name__, "message": str(exc),
-                })
-                print(f"  ERROR: {exc}", file=sys.stderr)
-                if not continue_on_error:
-                    print("Stopped because runtime.continue_on_panel_error is false.", file=sys.stderr)
-                    _persist_run_state(manifest, manifest_path, progress_path)
-                    break
-            except Exception as exc:
-                record.update({
-                    "status": "failed",
-                    "error_type": type(exc).__name__,
-                    "error": f"Unexpected {type(exc).__name__}: {exc}",
-                    "completed_at_utc": _utc_iso(),
-                })
-                manifest.setdefault("errors", []).append({
-                    "panel_file": panel.name, "type": type(exc).__name__,
-                    "message": f"Unexpected {type(exc).__name__}: {exc}",
-                })
-                print(f"  UNEXPECTED ERROR: {type(exc).__name__}: {exc}", file=sys.stderr)
-                traceback.print_exc(file=sys.stderr)
-                if not continue_on_error:
-                    _persist_run_state(manifest, manifest_path, progress_path)
-                    break
             _persist_run_state(manifest, manifest_path, progress_path)
+
+        # Pass 1: visit every selected, valid panel exactly once before retrying any failure.
+        for panel in accepted:
+            if _stop_requested(stop_file):
+                stopped = True
+                break
+            attempt_panel(panel, "initial")
             if _stop_requested(stop_file):
                 stopped = True
                 break
 
+        # Pass 2: at most two bounded retry rounds for transient failures only.
+        retry_rounds = 2
+        for retry_round in range(1, retry_rounds + 1):
+            if stopped or _stop_requested(stop_file):
+                stopped = True
+                break
+            retry_panels = [
+                panel for panel in accepted
+                if panel_by_name[panel.name].get("status") == "retry_pending"
+                and panel_by_name[panel.name].get("last_error_retryable") is True
+            ]
+            if not retry_panels:
+                break
+            manifest["status"] = "retrying"
+            manifest["retry_round"] = retry_round
+            manifest["retry_pending_panels"] = [panel.name for panel in retry_panels]
+            _persist_run_state(manifest, manifest_path, progress_path)
+            retry_delay = min(10.0, max(1.0, float(getattr(client, "backoff", 2.0)) * (2 ** (retry_round - 1))))
+            print(f"\nRETRY ROUND {retry_round}/{retry_rounds}: {len(retry_panels)} panel(s) after the full initial pass; wait={retry_delay:.1f}s")
+            if not _wait_for_retry(retry_delay, stop_file):
+                stopped = True
+                break
+            for panel in retry_panels:
+                if _stop_requested(stop_file):
+                    stopped = True
+                    break
+                attempt_panel(panel, f"retry_{retry_round}")
+            if stopped:
+                break
+
+        # Final verification: one last attempt for every unresolved panel, including
+        # permanent/configuration-like failures. This is always after all normal work.
+        remaining_panels = [
+            panel for panel in accepted
+            if panel_by_name[panel.name].get("status") == "retry_pending"
+        ]
+        if remaining_panels and not stopped and not _stop_requested(stop_file):
+            manifest["status"] = "final_verification"
+            manifest["retry_pending_panels"] = [panel.name for panel in remaining_panels]
+            _persist_run_state(manifest, manifest_path, progress_path)
+            final_delay = min(5.0, max(1.0, float(getattr(client, "backoff", 2.0))))
+            print(f"\nFINAL VERIFICATION: checking {len(remaining_panels)} unresolved panel(s) one last time.")
+            if not _wait_for_retry(final_delay, stop_file):
+                stopped = True
+            else:
+                for panel in remaining_panels:
+                    if _stop_requested(stop_file):
+                        stopped = True
+                        break
+                    attempt_panel(panel, "final_verification", terminal=True)
+
         for record in manifest["panels"]:
             if record.get("status") in {"pending", "queued"}:
                 record["status"] = "not_started"
+            elif record.get("status") == "retry_pending":
+                if stopped or _stop_requested(stop_file):
+                    record["status"] = "not_started"
+                else:
+                    record["status"] = "failed"
+                    record["completed_at_utc"] = _utc_iso()
 
         succeeded = sum(record.get("status") == "downloaded" for record in manifest["panels"])
         failed = sum(record.get("status") == "failed" for record in manifest["panels"])
@@ -1034,6 +1240,8 @@ def main(argv: list[str] | None = None) -> int:
             f"Succeeded: {succeeded} | Failed: {failed} | Skipped: {skipped} "
             f"| Output: {cfg.output_dir}"
         )
+        attempted = sum(int(record.get("attempt_count") or 0) for record in manifest["panels"])
+        print(f"Panel attempts: {attempted} | Retry rounds: {retry_rounds} | Final verification: 1 pass")
         print(f"Manifest: {manifest_path}")
         if manifest["status"] == "cancelled":
             print("Stop requested; current panel was allowed to finish before shutdown.")
