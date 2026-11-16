@@ -464,10 +464,10 @@ def _is_empty_extraction_error(exc: BaseException) -> bool:
     if not isinstance(exc, ResponseExtractionError):
         return False
     text = str(exc).casefold()
-    # Only an explicitly empty Grafana frame set is eligible for a shorter
-    # time window. Missing fields / unusable values indicate a query-schema
-    # problem and must fail immediately rather than replaying the same query.
-    return "returned no data frames" in text
+    # Only an empty frame set with no Grafana error status is eligible for
+    # a shorter time window. Grafana may encode datasource/query failures as
+    # a non-200 result status without a separate error string.
+    return "returned no data frames" in text and "status=" not in text
 
 
 def collect_panel(
