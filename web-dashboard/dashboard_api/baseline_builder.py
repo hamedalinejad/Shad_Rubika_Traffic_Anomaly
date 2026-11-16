@@ -92,30 +92,58 @@ def _discover_raw_history_runs() -> dict[str, list[dict[str, Any]]]:
 
     config = _read_json(PROJECT_ROOT / "history_collector" / "config.json")
     output_value = str((config.get("output") or {}).get("directory") or "raw_collector")
-    output_root = Path(output_value).expanduser()
-    output_root = (PROJECT_ROOT / output_root).resolve() if not output_root.is_absolute() else output_root.resolve()
+    configured_root = Path(output_value).expanduser()
+    configured_root = (
+        (PROJECT_ROOT / configured_root).resolve()
+        if not configured_root.is_absolute()
+        else configured_root.resolve()
+    )
     indexed: dict[str, list[dict[str, Any]]] = {}
-    if not output_root.is_dir():
+
+    # The configured History Collector root is authoritative. Also inspect the
+    # two established project raw roots for older runs created before the output
+    # directory was unified. Only date/run folders with a valid collection
+    # manifest and immutable sidecars can enter the catalog.
+    candidate_roots = [
+        configured_root,
+        (PROJECT_ROOT / "raw_collector").resolve(),
+        (PROJECT_ROOT / "data" / "raw").resolve(),
+    ]
+    output_roots: list[Path] = []
+    seen_roots: set[str] = set()
+    for candidate in candidate_roots:
+        key = os.path.normcase(str(candidate))
+        if key not in seen_roots and candidate.is_dir():
+            seen_roots.add(key)
+            output_roots.append(candidate)
+    if not output_roots:
         _RAW_HISTORY_CACHE = (now, indexed)
         return indexed
 
-    run_dirs: list[Path] = []
-    try:
-        for day_entry in os.scandir(output_root):
-            if not day_entry.is_dir(follow_symlinks=False) or not _RUN_DATE_RE.fullmatch(day_entry.name):
-                continue
-            day_dir = Path(day_entry.path)
-            try:
-                for run_entry in os.scandir(day_dir):
-                    if run_entry.is_dir(follow_symlinks=False) and _RUN_ID_RE.fullmatch(run_entry.name):
-                        run_dirs.append(Path(run_entry.path))
-            except OSError:
-                continue
-    except OSError:
-        _RAW_HISTORY_CACHE = (now, indexed)
-        return indexed
+    run_dirs_by_path: dict[str, Path] = {}
+    for output_root in output_roots:
+        try:
+            with os.scandir(output_root) as day_entries:
+                for day_entry in day_entries:
+                    if not day_entry.is_dir(follow_symlinks=False) or not _RUN_DATE_RE.fullmatch(day_entry.name):
+                        continue
+                    day_dir = Path(day_entry.path)
+                    try:
+                        with os.scandir(day_dir) as run_entries:
+                            for run_entry in run_entries:
+                                if run_entry.is_dir(follow_symlinks=False) and _RUN_ID_RE.fullmatch(run_entry.name):
+                                    run_dir = Path(run_entry.path).resolve()
+                                    run_dirs_by_path[os.path.normcase(str(run_dir))] = run_dir
+                    except OSError:
+                        continue
+        except OSError:
+            continue
 
-    run_dirs.sort(key=lambda path: (path.parent.name, path.name), reverse=True)
+    run_dirs = sorted(
+        run_dirs_by_path.values(),
+        key=lambda path: (path.parent.name, path.name),
+        reverse=True,
+    )
     for run_dir in run_dirs[:500]:
         manifest = _read_json(run_dir / "collection_manifest.json")
         if not manifest or str(manifest.get("status") or "").casefold() not in {
@@ -129,7 +157,12 @@ def _discover_raw_history_runs() -> dict[str, list[dict[str, Any]]]:
             if not series_id:
                 continue
             try:
-                csv_path = Path(str(panel.get("csv") or "")).expanduser().resolve()
+                csv_value = Path(str(panel.get("csv") or "")).expanduser()
+                csv_path = (
+                    (run_dir / csv_value).resolve()
+                    if not csv_value.is_absolute()
+                    else csv_value.resolve()
+                )
                 csv_path.relative_to(run_dir.resolve())
             except (OSError, ValueError):
                 continue
@@ -139,7 +172,12 @@ def _discover_raw_history_runs() -> dict[str, list[dict[str, Any]]]:
             metadata_value = panel.get("metadata_file")
             if metadata_value:
                 try:
-                    candidate = Path(str(metadata_value)).expanduser().resolve()
+                    metadata_candidate = Path(str(metadata_value)).expanduser()
+                    candidate = (
+                        (run_dir / metadata_candidate).resolve()
+                        if not metadata_candidate.is_absolute()
+                        else metadata_candidate.resolve()
+                    )
                     candidate.relative_to(run_dir.resolve())
                     if candidate.is_file():
                         metadata_path = candidate
