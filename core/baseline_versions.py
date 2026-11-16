@@ -303,11 +303,15 @@ def validate_version(
             errors.append(f"artifact missing columns: {missing}")
         if series_id and "series_id" in df.columns:
             distinct = {str(x) for x in df["series_id"].dropna().unique().tolist()}
-            if distinct and series_id not in distinct and len(distinct) == 1:
-                # allow override re-key; warn only if multiple foreign ids
-                pass
+            if len(distinct) > 1:
+                errors.append(
+                    "artifact must contain exactly one source series_id; "
+                    f"found {sorted(distinct)[:5]}"
+                )
             elif distinct and series_id not in distinct:
-                errors.append(f"artifact series_id values {sorted(distinct)[:5]} lack {series_id}")
+                # A single legacy folder-derived identifier may be re-keyed
+                # to the canonical Collector Registry series_id.
+                pass
         if row_count <= 0:
             errors.append("artifact contains no Baseline slots")
         declared_rows = manifest.get("total_slots")
