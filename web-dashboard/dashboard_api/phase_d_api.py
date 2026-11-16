@@ -1330,6 +1330,38 @@ def api_rule_config_post(payload: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "error": f"validation_failed: {exc}", "status": 400}
 
     cfg = json.loads(raw.decode("utf-8"))
+
+    # EvaluationStore is idempotent on (series, source timestamp, rule ID,
+    # rule version). A semantic Rule change must therefore advance its version;
+    # otherwise a retried Bus point could collide with and preserve an
+    # evaluation made under the previous thresholds.
+    try:
+        previous_rules = validate_rules_section(
+            cfg.get("rules"),
+            active_series_ids=active,
+        )
+        previous_by_id = {
+            str(rule.get("rule_id")): rule
+            for rule in previous_rules
+            if isinstance(rule, dict)
+        }
+        for rule in normalized:
+            rule_id = str(rule.get("rule_id") or "")
+            previous = previous_by_id.get(rule_id)
+            if not previous:
+                continue
+            semantic_fields = ("enabled", "series_ids", "parameters")
+            changed = any(rule.get(field) != previous.get(field) for field in semantic_fields)
+            previous_version = int(previous.get("rule_version") or 1)
+            requested_version = int(rule.get("rule_version") or 1)
+            rule["rule_version"] = (
+                max(requested_version, previous_version + 1)
+                if changed
+                else max(requested_version, previous_version)
+            )
+    except Exception as exc:
+        return {"ok": False, "error": f"previous_rule_version_check_failed: {exc}", "status": 409}
+
     cfg["rules"] = {"rules": normalized}
     text = json.dumps(cfg, indent=2, ensure_ascii=False) + "\n"
     # atomic replace
