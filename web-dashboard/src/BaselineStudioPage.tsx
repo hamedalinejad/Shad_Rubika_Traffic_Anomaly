@@ -247,6 +247,8 @@ export function BaselineStudioPage() {
         : (selectedPanel.history_versions?.[0]?.id || "")
     );
     setSelectedHistorySource((current) => {
+      if (current === "raw" && rawRuns.length) return "raw";
+      if (current === "prepared" && preparedAvailable) return "prepared";
       if (preparedAvailable) return "prepared";
       if (rawRuns.length) return "raw";
       return current;
