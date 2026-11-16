@@ -452,6 +452,12 @@ def _resolve_collected_panel_artifact(
             and metadata.get("panel_sha256") == expected_panel_hash,
         "series_id": isinstance(panel_context, dict)
             and str(panel_context.get("series_id") or "").strip() == spec["series_id"],
+        "query identity": (
+            (not str(record.get("query_identity") or "").strip()
+             or str(record.get("query_identity") or "").strip() == str(spec.get("query_identity") or spec["query_file"]).strip())
+            and (not str((panel_context or {}).get("query_identity") or "").strip()
+                 or str((panel_context or {}).get("query_identity") or "").strip() == str(spec.get("query_identity") or spec["query_file"]).strip())
+        ),
         "source interval": isinstance(panel_context, dict)
             and int(panel_context.get("source_interval_seconds") or spec.get("source_interval_seconds") or 120)
             == int(spec.get("source_interval_seconds") or 120),
@@ -582,6 +588,7 @@ def _publish_historical_version(
             "collection": {
                 "run_id": collection_manifest.get("run_id"),
                 "status": collection_manifest.get("status"),
+                "query_identity": query_context.get("query_identity"),
                 "manifest_path": _relative(collection_manifest_path),
                 "manifest_sha256": history_manifest_hash,
                 "requested_range": collection_manifest.get("requested_range"),
