@@ -964,6 +964,10 @@ def cmd_once(
     except (TypeError, ValueError):
         freshness_retries = 5 if with_retry else 1
     try:
+        max_attempts = max(1, min(8, int(poll.get("max_attempts") or 3))) if with_retry else 1
+    except (TypeError, ValueError, OverflowError):
+        max_attempts = 3 if with_retry else 1
+    try:
         freshness_delay = max(2.0, float(poll.get("freshness_retry_delay_seconds") or 12))
     except (TypeError, ValueError):
         freshness_delay = 12.0
@@ -975,12 +979,14 @@ def cmd_once(
     until_next_cycle = seconds_until_next_collect(schedule_for_cycle)
     cycle_budget = min(configured_cycle_budget, max(1.0, until_next_cycle - 2.0))
     freshness_attempt_limit = (
-        _freshness_attempt_limit(cycle_budget, freshness_delay, freshness_retries)
+        min(
+            max_attempts,
+            _freshness_attempt_limit(cycle_budget, freshness_delay, freshness_retries),
+        )
         if with_retry else 1
     )
-    # One shared attempt loop handles transport and freshness retries. The
-    # monotonic deadline below remains the final authority for every panel.
-    retries = (freshness_attempt_limit + error_retries) if with_retry else 1
+    # max_attempts is the hard per-series ceiling across the first pass and
+    # all coordinator-managed retries. The cycle deadline remains an independent limit.
     try:
         base_delay = max(0.0, float(poll.get("retry_delay_seconds") or 8))
     except (TypeError, ValueError):
@@ -1551,6 +1557,10 @@ def cmd_once(
                 len(retry_jobs) - no_data_retry_count,
             )
             # Configured counts are TOTAL attempts and include the first-pass result.
+            total_attempts_by_series = {
+                job["series_id"]: int(first_pass.get(job["series_id"], {}).get("attempts") or 0)
+                for job in jobs
+            }
             freshness_retry_rounds = {
                 job["series_id"]: int(bool(first_pass.get(job["series_id"], {}).get("retry_exhausted")))
                 for job in retry_jobs
@@ -1637,6 +1647,7 @@ def cmd_once(
                             retried["final_state"] = previous.get("final_state", retried["final_state"])
                             retried["status"] = previous.get("status", retried["status"])
                         retried["attempts"] = int(previous.get("attempts") or 0) + int(retried.get("attempts") or 0)
+                        total_attempts_by_series[sid] = retried["attempts"]
                         for metric in (
                             "duration_seconds", "queue_wait_seconds",
                             "attempt_processing_seconds", "query_duration_seconds",
@@ -1647,11 +1658,12 @@ def cmd_once(
                             )
                         first_pass[sid] = retried
             
-                        # retry_count and freshness_retry_count are TOTAL attempt limits,
-                        # including the original first-pass request.
-                        if retried.get("retry_exhausted"):
+                        # Per-reason limits control retry eligibility; max_attempts
+                        # independently caps the combined first-pass + retry total.
+                        below_total_attempt_cap = total_attempts_by_series[sid] < max_attempts
+                        if below_total_attempt_cap and retried.get("retry_exhausted"):
                             keep_retrying = freshness_retry_rounds.get(sid, 0) < freshness_attempt_limit
-                        elif retried.get("retry_candidate"):
+                        elif below_total_attempt_cap and retried.get("retry_candidate"):
                             keep_retrying = error_retry_rounds.get(sid, 0) < error_retries
                         else:
                             keep_retrying = False
@@ -1814,7 +1826,7 @@ def cmd_once(
             # Plain fallback already printed inside final_table()
             pass
     if not quiet:
-        ui.header("COLLECTION SUMMARY", subtitle=f"elapsed {duration:.1f}s · {max_workers} workers · error×{error_retries} · freshness×{freshness_attempt_limit}")
+        ui.header("COLLECTION SUMMARY", subtitle=f"elapsed {duration:.1f}s · {max_workers} workers · error×{error_retries} · freshness×{freshness_attempt_limit} · total cap×{max_attempts}")
         ui.kv_table("Batch results", [
             ("Panels enabled", len(series_list)),
             ("Workers / endpoint cap", f"{max_workers} / {max_per_endpoint}"),
