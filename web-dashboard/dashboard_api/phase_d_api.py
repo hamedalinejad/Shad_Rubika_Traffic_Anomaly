@@ -1600,7 +1600,14 @@ def api_collector_config_get() -> dict[str, Any]:
         expected_lag = int(schedule.get("expected_lag_seconds", row.get("expected_lag_seconds", global_schedule.get("expected_lag_seconds", 300))) or 0)
         warn_seconds = int(schedule.get("warn_after_seconds", expected_lag + int(schedule.get("stale_slack_seconds", row.get("stale_slack_seconds", global_schedule.get("stale_slack_seconds", 120))))) or 0)
         error_seconds = int(schedule.get("error_after_seconds", expected_lag + int(schedule.get("stale_error_slack_seconds", row.get("stale_error_slack_seconds", global_schedule.get("stale_error_slack_seconds", 300))))) or 0)
-        interval = int((cfg.get("poll") or {}).get("interval_seconds", 120) or 120)
+        poll_interval = int((cfg.get("poll") or {}).get("interval_seconds", 120) or 120)
+        source_interval = int(
+            schedule.get(
+                "source_interval_seconds",
+                row.get("source_interval_seconds", row.get("interval_seconds", poll_interval)),
+            ) or poll_interval
+        )
+        source_interval = max(1, source_interval)
         items.append({
             "series_id": str(row["series_id"]),
             "display_name": str(row.get("display_name") or row.get("panel_title") or row["series_id"]),
@@ -1611,11 +1618,11 @@ def api_collector_config_get() -> dict[str, Any]:
             "enabled": row.get("enabled", True) is True,
             "bus_table": str(row.get("bus_table") or row.get("table") or ""),
             "expected_lag_seconds": expected_lag,
-            "source_interval_seconds": interval,
+            "source_interval_seconds": source_interval,
             "warn_after_seconds": warn_seconds,
-            "warn_after_cycles": int(schedule.get("warn_after_cycles", max(1, (warn_seconds + interval - 1) // interval))),
+            "warn_after_cycles": int(schedule.get("warn_after_cycles", max(1, (warn_seconds + source_interval - 1) // source_interval))),
             "error_after_seconds": error_seconds,
-            "error_after_cycles": int(schedule.get("error_after_cycles", max(1, (error_seconds + interval - 1) // interval))),
+            "error_after_cycles": int(schedule.get("error_after_cycles", max(1, (error_seconds + source_interval - 1) // source_interval))),
         })
     items.sort(key=lambda row: (row["dashboard_source"], row["panel_title"].casefold(), row["series_id"]))
     return {
@@ -1676,11 +1683,20 @@ def api_collector_config_post(payload: dict[str, Any]) -> dict[str, Any]:
             schedule = dict(schedule)
             global_schedule = cfg.get("schedule") if isinstance(cfg.get("schedule"), dict) else {}
             expected_lag = int(schedule.get("expected_lag_seconds", row.get("expected_lag_seconds", global_schedule.get("expected_lag_seconds", 300))) or 0)
-            interval = int((cfg.get("poll") or {}).get("interval_seconds", 120) or 120)
-            current_warn = int(schedule.get("warn_after_seconds", expected_lag + int(schedule.get("stale_slack_seconds", global_schedule.get("stale_slack_seconds", 120)))))
-            current_error = int(schedule.get("error_after_seconds", expected_lag + int(schedule.get("stale_error_slack_seconds", global_schedule.get("stale_error_slack_seconds", 300)))))
-            current_warn_cycles = int(schedule.get("warn_after_cycles", max(1, (current_warn + interval - 1) // interval)))
-            current_error_cycles = int(schedule.get("error_after_cycles", max(1, (current_error + interval - 1) // interval)))
+            poll_interval = int((cfg.get("poll") or {}).get("interval_seconds", 120) or 120)
+            source_interval = int(
+                schedule.get(
+                    "source_interval_seconds",
+                    row.get("source_interval_seconds", row.get("interval_seconds", poll_interval)),
+                ) or poll_interval
+            )
+            source_interval = max(1, source_interval)
+            stale_slack = int(schedule.get("stale_slack_seconds", row.get("stale_slack_seconds", global_schedule.get("stale_slack_seconds", 120))))
+            stale_error_slack = int(schedule.get("stale_error_slack_seconds", row.get("stale_error_slack_seconds", global_schedule.get("stale_error_slack_seconds", 300))))
+            current_warn = int(schedule.get("warn_after_seconds", expected_lag + stale_slack))
+            current_error = int(schedule.get("error_after_seconds", expected_lag + stale_error_slack))
+            current_warn_cycles = int(schedule.get("warn_after_cycles", max(1, (current_warn + source_interval - 1) // source_interval)))
+            current_error_cycles = int(schedule.get("error_after_cycles", max(1, (current_error + source_interval - 1) // source_interval)))
             values = {
                 "warn_after_seconds": change.get("warn_after_seconds", current_warn),
                 "warn_after_cycles": change.get("warn_after_cycles", current_warn_cycles),
@@ -1693,8 +1709,8 @@ def api_collector_config_post(payload: dict[str, Any]) -> dict[str, Any]:
                 return {"ok": False, "error": f"freshness_thresholds_must_be_integers:{row['series_id']}", "status": 400}
             if any(value < 1 or value > 100000 for value in values.values()):
                 return {"ok": False, "error": f"freshness_thresholds_out_of_range:{row['series_id']}", "status": 400}
-            warn_effective = max(values["warn_after_seconds"], values["warn_after_cycles"] * interval)
-            error_effective = max(values["error_after_seconds"], values["error_after_cycles"] * interval)
+            warn_effective = max(values["warn_after_seconds"], values["warn_after_cycles"] * source_interval)
+            error_effective = max(values["error_after_seconds"], values["error_after_cycles"] * source_interval)
             if warn_effective < expected_lag or error_effective <= warn_effective:
                 return {"ok": False, "error": f"error_threshold_must_exceed_warning_and_expected_lag:{row['series_id']}", "status": 400}
             schedule.update(values)
