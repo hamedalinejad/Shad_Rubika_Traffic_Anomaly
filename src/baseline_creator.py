@@ -256,8 +256,9 @@ def _build_panel_specs(
             raise RuntimeError(f"Duplicate active Core series_id: {series_id}.")
         if folder.casefold() in seen_folders:
             raise RuntimeError(f"Core panel folder is mapped more than once: {folder}.")
-        if not (queries_dir / query_file).is_file():
-            raise FileNotFoundError(f"Panel query file not found: {queries_dir / query_file}")
+        # Missing query files are deliberately passed to History Collector.
+        # Its per-panel manifest records them as failures while the remaining
+        # valid panels continue through collection and Baseline publication.
 
         seen_series.add(series_id)
         seen_folders.add(folder.casefold())
