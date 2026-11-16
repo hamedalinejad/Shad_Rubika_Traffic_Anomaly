@@ -759,8 +759,22 @@ def _run_automatic_baseline_creator_locked(
     })
     automatic_config.setdefault("source", {})
     automatic_config["source"]["panel_files"] = [item["query_file"] for item in specs]
+    # Automatic and standalone History Collector runs share the same immutable
+    # data/raw/YYYY-MM-DD/<run_id>/ layout so Baseline discovery and consumption
+    # use one manifest/path contract.
+    started_local = started_utc.astimezone(local_timezone)
+    if history_manifest_path is not None:
+        effective_history_manifest_path = Path(history_manifest_path).expanduser().resolve()
+        raw_history_run_dir = effective_history_manifest_path.parent
+    else:
+        history_run_id = f"{run_id}_history"
+        raw_history_run_dir = (
+            DATA_RAW / started_local.strftime("%Y-%m-%d") / history_run_id
+        ).resolve()
+        effective_history_manifest_path = raw_history_run_dir / "collection_manifest.json"
+
     automatic_config.setdefault("output", {})
-    automatic_config["output"]["directory"] = "data/raw"
+    automatic_config["output"]["directory"] = str(raw_history_run_dir)
     automatic_config["output"]["overwrite_existing"] = False
     automatic_config["output"]["panel_subdirectories"] = {
         item["query_file"]: item["panel_folder"] for item in specs
@@ -860,17 +874,12 @@ def _run_automatic_baseline_creator_locked(
         report["current_stage"] = "collecting"
         if progress_callback:
             progress_callback(report, "collecting", None)
-        effective_history_manifest_path = (
-            Path(history_manifest_path).expanduser().resolve()
-            if history_manifest_path is not None
-            else (DATA_RAW / "collection_manifest.json").resolve()
-        )
         collector_args = [
             "--config", str(temp_config_path),
             "--yes",
             "--use-configured-range",
-            "--run-id", f"{run_id}_history",
-            "--output-dir", str(DATA_RAW),
+            "--run-id", effective_history_manifest_path.parent.name,
+            "--output-dir", str(raw_history_run_dir),
             "--manifest-path", str(effective_history_manifest_path),
         ]
         if history_progress_path is not None:
@@ -926,7 +935,7 @@ def _run_automatic_baseline_creator_locked(
             artifact_error: str | None = None
             try:
                 csv_path, metadata_path, collection_metadata = _resolve_collected_panel_artifact(
-                    spec, collection_record, DATA_RAW
+                    spec, collection_record, raw_history_run_dir
                 )
             except Exception as exc:
                 artifact_error = f"{type(exc).__name__}: {exc}"
