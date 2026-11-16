@@ -136,22 +136,40 @@ def validate_version(
     if not isinstance(manifest, dict):
         return {"ok": False, "errors": ["manifest is not an object"], "baseline_id": baseline_id}
 
-    mid = str(manifest.get("baseline_id") or "")
-    if mid and mid != str(baseline_id):
+    mid = str(manifest.get("baseline_id") or "").strip()
+    if not mid:
+        errors.append("manifest.baseline_id is missing")
+    elif mid != str(baseline_id):
         errors.append(f"manifest.baseline_id={mid!r} != path id={baseline_id!r}")
 
-    series_id = str(manifest.get("series_id") or "")
-    if expected_series_id and series_id and series_id != str(expected_series_id):
+    series_id = str(manifest.get("series_id") or "").strip()
+    if not series_id:
+        errors.append("manifest.series_id is missing")
+    elif expected_series_id and series_id != str(expected_series_id):
         errors.append(
             f"series_id mismatch: manifest={series_id!r} expected={expected_series_id!r}"
         )
 
-    expected_sha = ""
+    schema_version = manifest.get("schema_version")
+    if schema_version is not None and (
+        isinstance(schema_version, bool)
+        or not isinstance(schema_version, int)
+        or schema_version != BASELINE_SCHEMA_VERSION
+    ):
+        errors.append(
+            f"unsupported manifest.schema_version={schema_version!r}; "
+            f"expected {BASELINE_SCHEMA_VERSION}"
+        )
+
+    grid_contract = str(manifest.get("grid_contract_version") or "").strip()
+    if grid_contract and grid_contract != "2min_phase_iran_v1":
+        errors.append(f"unsupported grid_contract_version={grid_contract!r}")
+
     artifact_meta = manifest.get("artifact") if isinstance(manifest.get("artifact"), dict) else {}
-    if isinstance(artifact_meta, dict):
-        expected_sha = str(artifact_meta.get("sha256") or "")
-    if not expected_sha:
-        expected_sha = str(manifest.get("artifact_sha256") or "")
+    expected_sha = str(artifact_meta.get("sha256") or manifest.get("artifact_sha256") or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
+        errors.append("manifest artifact SHA-256 is missing or invalid")
+        expected_sha = ""
 
     actual_sha = sha256_file(art)
     if expected_sha and expected_sha != actual_sha:
