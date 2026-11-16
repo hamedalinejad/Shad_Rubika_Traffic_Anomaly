@@ -91,6 +91,10 @@ def list_registered_baseline_folders(*, enabled_only: bool = True) -> list[dict[
             "panel_title": str(row.get("panel_title") or series_id),
             "axis_name": str(row.get("axis_name") or ""),
             "query_file": str(row.get("query_file") or "").replace("\\", "/").rsplit("/", 1)[-1],
+            "query_identity": str(
+                row.get("source_query_key")
+                or Path(str(row.get("query_file") or "")).name
+            ).strip(),
             "source_interval_seconds": str(source_interval),
         })
     return sorted(items, key=lambda item: item["panel_folder"].casefold())
