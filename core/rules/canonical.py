@@ -287,6 +287,14 @@ def evaluate_baseline_median(
         return RuleResult(rid, STATUS_SKIPPED, "baseline_unavailable", rule_version=rule_version)
 
     status = str(baseline_row.get("status") or "").strip().upper()
+    if status == "LINEAGE_MISMATCH":
+        return RuleResult(
+            rid,
+            STATUS_SKIPPED,
+            "baseline_query_lineage_mismatch",
+            {"baseline_id": baseline_row.get("baseline_id")},
+            rule_version=rule_version,
+        )
     if status != "READY":
         return RuleResult(
             rid,
