@@ -684,7 +684,14 @@ def _collect_series_once(
     bus = bus_override
     body = query_body if query_body is not None else GrafanaClient.load_query_body(series)
     query_file_value = str(series.get("query_file") or "").strip()
-    query_identity = str(series.get("source_query_key") or query_file_value or series_id)
+    # Match History Collector and Baseline Creator: when no explicit stable
+    # source_query_key exists, the canonical identity is the query filename,
+    # not the Registry's config/queries/... path spelling.
+    query_identity = str(
+        series.get("source_query_key")
+        or (Path(query_file_value).name if query_file_value else "")
+        or series_id
+    ).strip()
     query_hash = ""
     if query_file_value:
         try:
