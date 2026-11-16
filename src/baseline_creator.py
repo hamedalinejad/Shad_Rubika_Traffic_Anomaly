@@ -823,11 +823,26 @@ def _run_automatic_baseline_creator_locked(
         discovered = {
             panel.name: panel for panel in discover_panel_files(collector_cfg)
         }
-        for spec in specs:
-            if spec["query_file"] not in discovered:
-                raise RuntimeError(
-                    f"Collector did not resolve active query {spec['query_file']}."
-                )
+        missing_query_files = [
+            spec["query_file"] for spec in specs
+            if spec["query_file"] not in discovered
+        ]
+        if missing_query_files:
+            # Do not abort the whole Baseline run before History Collector gets a
+            # chance to record missing selectors and download every available panel.
+            # The collector's manifest is the authoritative per-query result.
+            logger.warning(
+                "Baseline collection has %d missing query file(s); continuing with "
+                "the remaining panels: %s",
+                len(missing_query_files),
+                ", ".join(missing_query_files),
+            )
+            print(
+                "WARNING: missing query file(s) will be reported individually; "
+                "continuing with all available queries: "
+                + ", ".join(missing_query_files),
+                file=sys.stderr,
+            )
 
         print("=" * 78)
         print("AUTOMATIC BASELINE CREATOR")
