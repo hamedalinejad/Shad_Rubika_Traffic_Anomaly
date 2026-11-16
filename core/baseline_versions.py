@@ -163,7 +163,12 @@ def validate_version(
         )
 
     grid_contract = str(manifest.get("grid_contract_version") or "").strip()
-    if grid_contract and grid_contract != GRID_CONTRACT_VERSION:
+    if schema_version is not None and grid_contract != GRID_CONTRACT_VERSION:
+        errors.append(
+            f"manifest.grid_contract_version={grid_contract!r} "
+            f"does not match {GRID_CONTRACT_VERSION!r}"
+        )
+    elif grid_contract and grid_contract != GRID_CONTRACT_VERSION:
         errors.append(f"unsupported grid_contract_version={grid_contract!r}")
 
     artifact_meta = manifest.get("artifact") if isinstance(manifest.get("artifact"), dict) else {}
@@ -303,9 +308,27 @@ def validate_version(
                 pass
             elif distinct and series_id not in distinct:
                 errors.append(f"artifact series_id values {sorted(distinct)[:5]} lack {series_id}")
+        if row_count <= 0:
+            errors.append("artifact contains no Baseline slots")
         declared_rows = manifest.get("total_slots")
-        if declared_rows is not None and int(declared_rows) != row_count:
-            errors.append(f"row_count mismatch: manifest={declared_rows} artifact={row_count}")
+        if declared_rows is not None:
+            if (
+                isinstance(declared_rows, bool)
+                or not isinstance(declared_rows, int)
+                or declared_rows < 0
+            ):
+                errors.append("manifest.total_slots must be a non-negative integer")
+            elif declared_rows != row_count:
+                errors.append(f"row_count mismatch: manifest={declared_rows} artifact={row_count}")
+
+        key_columns = ["weekday_index", "slot_index"]
+        if "series_id" in df.columns:
+            key_columns.insert(0, "series_id")
+        if df.duplicated(subset=key_columns).any():
+            errors.append(
+                "artifact contains duplicate Baseline slot keys: "
+                + ", ".join(key_columns)
+            )
     except Exception as exc:
         errors.append(f"artifact unreadable: {type(exc).__name__}: {exc}")
 
