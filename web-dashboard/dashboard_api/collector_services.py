@@ -449,9 +449,10 @@ def _collector_status_payload() -> dict:
     process_heartbeat = _read_process_heartbeat(config, interval_seconds)
 
     # A Series that has never produced a point must still escalate. Its
-    # availability clock starts with the current collector process; elapsed
-    # time alone is insufficient, so both elapsed seconds and completed
-    # collector cycles must have crossed their configured thresholds.
+    # availability clock starts with the collector process. The configured
+    # seconds/cycle policy has already been converted to an effective seconds
+    # threshold above; a global cycle counter must not cap one Series' age,
+    # because a blocked cycle could otherwise suppress its missing-data alarm.
     started_stamp = str(process_heartbeat.get("started_at_utc") or "").strip()
     if started_stamp:
         try:
@@ -459,10 +460,11 @@ def _collector_status_payload() -> dict:
             started_at = datetime.fromisoformat(normalized_started)
             if started_at.tzinfo is None:
                 started_at = started_at.replace(tzinfo=timezone.utc)
-            elapsed_since_start = max(0.0, (datetime.now(timezone.utc) - started_at.astimezone(timezone.utc)).total_seconds())
+            never_seen_age = round(max(
+                0.0,
+                (datetime.now(timezone.utc) - started_at.astimezone(timezone.utc)).total_seconds(),
+            ), 1)
             completed_cycles = max(0, _int_or_default(process_heartbeat.get("cycle_count"), 0))
-            cycle_elapsed = completed_cycles * interval_seconds
-            never_seen_age = round(min(elapsed_since_start, cycle_elapsed), 1)
             for entry in normalized_series:
                 if not entry.get("enabled") or entry.get("status") != "never_seen":
                     continue
