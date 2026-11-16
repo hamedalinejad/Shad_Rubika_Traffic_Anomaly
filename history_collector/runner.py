@@ -166,9 +166,12 @@ def _panel_failure_is_retryable(exc: Exception) -> bool:
             return False
         if exc.kind in {"config", "auth", "http", "response_too_large"}:
             return False
+        # HTTP 500 is commonly how Grafana surfaces a deterministic
+        # datasource/SQL failure. Retry only gateway/service-unavailable
+        # responses and explicit throttling/timeouts.
         return (
-            exc.kind in {"network", "timeout", "server", "rate_limit", "json"}
-            or (exc.status is not None and (exc.status in {408, 425, 429} or exc.status >= 500))
+            exc.kind in {"network", "timeout", "rate_limit", "json"}
+            or exc.status in {408, 425, 429, 502, 503, 504}
         )
     return False
 
