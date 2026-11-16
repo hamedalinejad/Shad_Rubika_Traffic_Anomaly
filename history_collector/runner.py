@@ -1042,7 +1042,11 @@ def main(argv: list[str] | None = None) -> int:
             manifest["process_exit_code"] = 130 if stopped_without_download else (1 if preflight_failed else 0)
             _persist_run_state(manifest, manifest_path, progress_path)
             if preflight_failed:
-                print(f"No downloadable panels remained; {preflight_failed} query file(s) failed preflight. See manifest: {manifest_path}", file=sys.stderr)
+                print(f"No downloadable panels remained; {preflight_failed} query file(s) failed preflight.", file=sys.stderr)
+                for record in manifest["panels"]:
+                    if record.get("status") == "failed":
+                        print(f"  FAILED {record.get('panel_file')}: {record.get('error', 'unknown error')}", file=sys.stderr)
+                print(f"Manifest: {manifest_path}")
             else:
                 print("No panels were approved; nothing was downloaded.")
             return int(manifest["process_exit_code"])
@@ -1071,9 +1075,15 @@ def main(argv: list[str] | None = None) -> int:
             record = panel_by_name[panel.name]
             if _stop_requested(stop_file):
                 return
+            operational_fields = {
+                "status", "rows", "attempt_history", "attempt_count",
+                "error", "error_type", "last_error", "last_error_retryable",
+                "started_at_utc", "completed_at_utc", "last_attempt_phase",
+                "last_attempt_started_at_utc", "last_successful_phase",
+            }
             panel_info = {
                 key: value for key, value in record.items()
-                if key not in {"status", "rows", "attempt_history"}
+                if key not in operational_fields
             }
             attempt_number = int(record.get("attempt_count") or 0) + 1
             record["attempt_count"] = attempt_number
@@ -1201,6 +1211,7 @@ def main(argv: list[str] | None = None) -> int:
                         break
                     attempt_panel(panel, "final_verification", terminal=True)
 
+        manifest["retry_pending_panels"] = []
         for record in manifest["panels"]:
             if record.get("status") in {"pending", "queued"}:
                 record["status"] = "not_started"
