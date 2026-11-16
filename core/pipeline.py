@@ -151,16 +151,19 @@ def process_point(
         if isinstance(baseline_manifest, dict):
             expected_identity = str(baseline_manifest.get("query_identity") or "").strip()
             expected_hash = str(baseline_manifest.get("query_hash") or "").strip().lower()
-            if (
-                expected_identity and current_query_identity
-                and expected_identity != current_query_identity
+            if expected_identity and (
+                not current_query_identity or expected_identity != current_query_identity
             ):
                 baseline_lineage_mismatch["query_identity"] = (
-                    f"baseline={expected_identity}; current={current_query_identity}"
+                    f"baseline={expected_identity}; "
+                    f"current={current_query_identity or 'unavailable'}"
                 )
-            if expected_hash and current_query_hash and expected_hash != current_query_hash:
+            if expected_hash and (
+                not current_query_hash or expected_hash != current_query_hash
+            ):
                 baseline_lineage_mismatch["query_hash"] = (
-                    f"baseline={expected_hash}; current={current_query_hash}"
+                    f"baseline={expected_hash}; "
+                    f"current={current_query_hash or 'unavailable'}"
                 )
 
         if baseline_lineage_mismatch:
@@ -195,8 +198,8 @@ def process_point(
              and previous_query_identity != current_query_identity)
             or (previous_query_hash and current_query_hash
                 and previous_query_hash != current_query_hash)
-            or (has_previous_sample and current_query_identity and not previous_query_identity)
-            or (has_previous_sample and current_query_hash and not previous_query_hash)
+            or (has_previous_sample and (not previous_query_identity or not current_query_identity))
+            or (has_previous_sample and (not previous_query_hash or not current_query_hash))
         )
         prev_val = None if source_lineage_changed else state.get("last_value")
         prev_ts = None if source_lineage_changed else state.get("last_timestamp_ms")
