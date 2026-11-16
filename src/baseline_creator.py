@@ -156,111 +156,87 @@ def _load_creator_settings() -> dict[str, Any]:
     return settings
 
 
-def _build_panel_specs(
-    history_config: dict[str, Any],
-    core_config: dict[str, Any],
-) -> list[dict[str, str]]:
-    """Join active collector queries to Core's explicit panel_map.
+def _build_panel_specs(history_config: dict[str, Any]) -> list[dict[str, str]]:
+    """Build Baseline targets exclusively from the canonical Collector Registry.
 
-    Folder names are never inferred from query filenames. This preserves the
-    special Shad/Rubika aliases and guarantees Core-compatible output paths.
+    History Collector's explicit panel_files list controls scope. The Registry
+    supplies the one authoritative mapping from query file to Series ID,
+    Baseline folder, query identity and source metadata. Legacy catalog and
+    Core panel_map projections are intentionally not consulted.
     """
     source = history_config.get("source") or {}
-    baseline_cfg = core_config.get("baseline") or {}
-    panel_map = baseline_cfg.get("panel_map") or {}
-    catalog_rows = source.get("series_catalog") or []
-    selected_files = source.get("panel_files") or []
+    selected_files = source.get("panel_files")
+    if not isinstance(selected_files, list) or not selected_files:
+        raise RuntimeError("History Collector source.panel_files must be a non-empty explicit list.")
 
-    # The Collector Registry is the single source of truth for enabled series.
-    # Older configurations may not yet contain the redundant panel_map/catalog
-    # projections; derive those mappings without maintaining a second registry.
     try:
         from collector.config_loader import load_collector_config
         registry_config = load_collector_config()
         registry_rows = registry_config.get("series") or []
-        registry_poll = registry_config.get("poll") if isinstance(registry_config.get("poll"), dict) else {}
+        registry_poll = (
+            registry_config.get("poll")
+            if isinstance(registry_config.get("poll"), dict)
+            else {}
+        )
     except Exception as exc:
-        raise RuntimeError(f"Cannot load Collector Registry for baseline mapping: {exc}") from exc
-    enabled_registry = [
-        row for row in registry_rows
-        if isinstance(row, dict) and row.get("enabled") is True
-    ]
-    registry_by_series = {
-        str(row.get("series_id") or "").strip(): row
-        for row in enabled_registry
-        if str(row.get("series_id") or "").strip()
-    }
-    if not catalog_rows:
-        catalog_rows = [
-            {
-                "series_id": row.get("series_id"),
-                "query_file": Path(str(row.get("query_file") or "")).name,
-                "panel_title": row.get("panel_title") or row.get("series_id"),
-            }
-            for row in enabled_registry
-        ]
-    if not panel_map:
-        panel_map = {
-            str(row.get("series_id") or "").strip(): str(row.get("baseline_folder") or "").strip()
-            for row in enabled_registry
-            if row.get("series_id") and row.get("baseline_folder")
-        }
-    if not selected_files:
-        selected_files = [
-            Path(str(row.get("query_file") or "")).name
-            for row in enabled_registry if row.get("query_file")
-        ]
+        raise RuntimeError(f"Cannot load Collector Registry for Baseline mapping: {exc}") from exc
 
-    if not isinstance(panel_map, dict) or not panel_map:
-        raise RuntimeError("No baseline folder mappings found in core.json or Collector Registry.")
-    if not isinstance(catalog_rows, list) or not isinstance(selected_files, list):
-        raise RuntimeError("History Collector source.panel_files / series_catalog is invalid.")
-
-    catalog: dict[str, dict[str, Any]] = {}
-    for row in catalog_rows:
-        if not isinstance(row, dict):
+    registry_by_query: dict[str, dict[str, Any]] = {}
+    for row in registry_rows:
+        if not isinstance(row, dict) or row.get("enabled") is not True:
             continue
-        query_file = str(row.get("query_file") or "").strip()
-        if query_file:
-            if query_file in catalog:
-                raise RuntimeError(f"Duplicate series_catalog entry for {query_file}.")
-            catalog[query_file] = row
+        query_value = str(row.get("query_file") or "").strip().replace("\\", "/")
+        query_name = Path(query_value).name
+        if not query_name:
+            continue
+        key = query_name.casefold()
+        if key in registry_by_query:
+            raise RuntimeError(f"Collector Registry maps query file more than once: {query_name}.")
+        registry_by_query[key] = row
 
     specs: list[dict[str, str]] = []
     seen_series: set[str] = set()
     seen_folders: set[str] = set()
-    for query_file in selected_files:
+    seen_queries: set[str] = set()
+
+    for selector in selected_files:
+        if not isinstance(selector, str) or not selector.strip():
+            raise RuntimeError(f"Invalid query filename in History Collector panel_files: {selector!r}")
+        query_file = selector.strip()
         if query_file == "*":
             raise RuntimeError(
                 "Automatic Baseline Creator requires an explicit panel_files list; "
                 "wildcard collection could include panels that Core does not load."
             )
-        if not isinstance(query_file, str) or not query_file:
-            raise RuntimeError(f"Invalid query filename in panel_files: {query_file!r}")
-        meta = catalog.get(query_file)
-        if not meta:
-            raise RuntimeError(f"No series_catalog metadata exists for active query {query_file}.")
-        series_id = str(meta.get("series_id") or "").strip()
-        folder = str(panel_map.get(series_id) or "").strip()
-        if not series_id:
-            raise RuntimeError(f"series_id is missing from series_catalog for {query_file}.")
-        if not folder:
-            raise RuntimeError(
-                f"Core baseline.panel_map has no folder mapping for active series {series_id}."
-            )
-        if not _PANEL_FOLDER_RE.fullmatch(folder):
-            raise RuntimeError(f"Unsafe Core panel folder name for {series_id}: {folder!r}")
-        if series_id in seen_series:
-            raise RuntimeError(f"Duplicate active Core series_id: {series_id}.")
-        if folder.casefold() in seen_folders:
-            raise RuntimeError(f"Core panel folder is mapped more than once: {folder}.")
-        # Missing query files are deliberately passed to History Collector.
-        # Its per-panel manifest records them as failures while the remaining
-        # valid panels continue through collection and Baseline publication.
+        query_name = Path(query_file.replace("\\", "/")).name
+        query_key = query_name.casefold()
+        if query_key in seen_queries:
+            raise RuntimeError(f"Duplicate query file in History Collector panel_files: {query_name}.")
+        seen_queries.add(query_key)
 
-        seen_series.add(series_id)
-        seen_folders.add(folder.casefold())
-        registry_row = registry_by_series.get(series_id) or {}
+        registry_row = registry_by_query.get(query_key)
+        if registry_row is None:
+            raise RuntimeError(
+                f"History Collector query {query_name} has no enabled Collector Registry mapping."
+            )
+
+        canonical_query = Path(
+            str(registry_row.get("query_file") or "").replace("\\", "/")
+        ).name
+        series_id = str(registry_row.get("series_id") or "").strip()
+        folder_value = str(registry_row.get("baseline_folder") or "").strip().replace("\\", "/")
+        folder = folder_value.rsplit("/", 1)[-1]
+        if not series_id:
+            raise RuntimeError(f"Collector Registry series_id is missing for {canonical_query}.")
+        if not folder:
+            raise RuntimeError(f"Collector Registry baseline_folder is missing for {series_id}.")
+        if not _PANEL_FOLDER_RE.fullmatch(folder):
+            raise RuntimeError(f"Unsafe Collector Registry Baseline folder for {series_id}: {folder!r}")
+        if series_id in seen_series:
+            raise RuntimeError(f"Duplicate enabled Collector Registry series_id: {series_id}.")
+        if folder.casefold() in seen_folders:
+            raise RuntimeError(f"Collector Registry Baseline folder is mapped more than once: {folder}.")
+
         schedule = registry_row.get("schedule") if isinstance(registry_row.get("schedule"), dict) else {}
         source_interval = (
             schedule.get("source_interval_seconds")
@@ -269,13 +245,16 @@ def _build_panel_specs(
             or registry_poll.get("interval_seconds")
             or 120
         )
+
+        seen_series.add(series_id)
+        seen_folders.add(folder.casefold())
         specs.append({
-            "query_file": query_file,
+            "query_file": canonical_query,
             "series_id": series_id,
             "panel_folder": folder,
-            "panel_title": str(meta.get("panel_title") or series_id),
+            "panel_title": str(registry_row.get("panel_title") or series_id),
             "source_interval_seconds": str(source_interval),
-            "query_identity": str(registry_row.get("source_query_key") or query_file),
+            "query_identity": str(registry_row.get("source_query_key") or canonical_query).strip(),
             "dashboard_uid": str(registry_row.get("dashboard_uid") or ""),
             "dashboard_url": str(registry_row.get("dashboard_url") or ""),
             "panel_id": str(registry_row.get("panel_id") or ""),
@@ -287,9 +266,8 @@ def _build_panel_specs(
         })
 
     if not specs:
-        raise RuntimeError("No active panels were configured for automatic baseline creation.")
+        raise RuntimeError("No enabled Collector Registry panels match History Collector panel_files.")
     return specs
-
 
 def _make_panel_context(spec: dict[str, str]) -> PanelContext:
     folder = spec["panel_folder"]
@@ -696,9 +674,8 @@ def _run_automatic_baseline_creator_locked(
     latest_report = report_dir / "latest.json"
 
     history_raw = _read_json(HISTORY_CONFIG_PATH)
-    core_raw = _read_json(CONFIG_DIR / "core.json")
     settings = _load_creator_settings()
-    all_specs = _build_panel_specs(history_raw, core_raw)
+    all_specs = _build_panel_specs(history_raw)
     available_by_folder = {item["panel_folder"]: item for item in all_specs}
     if selected_folders is None:
         specs = all_specs
