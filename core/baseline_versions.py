@@ -205,6 +205,12 @@ def validate_version(
                     errors.append("history manifest series_id does not match Baseline series_id")
                 prepared = history_manifest.get("prepared_artifacts") if isinstance(history_manifest.get("prepared_artifacts"), dict) else {}
                 collection = history_manifest.get("collection") if isinstance(history_manifest.get("collection"), dict) else {}
+                collected_query_identity = str(collection.get("query_identity") or "").strip()
+                if (
+                    collected_query_identity
+                    and collected_query_identity != str(manifest.get("query_identity") or "").strip()
+                ):
+                    errors.append("History collection query_identity does not match Baseline query_identity")
                 if str(prepared.get("parquet_sha256") or "") != str(provenance.get("historical_parquet_sha256") or ""):
                     errors.append("history manifest historical Parquet hash does not match Baseline provenance")
                 if str(collection.get("raw_csv_sha256") or "") != str(provenance.get("raw_csv_sha256") or ""):
