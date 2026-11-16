@@ -24,6 +24,7 @@ from typing import Any
 
 from core.baseline_contract import (
     BASELINE_SCHEMA_VERSION,
+    GRID_CONTRACT_VERSION,
     build_manifest_identity,
     build_manifest_quality,
 )
@@ -162,7 +163,7 @@ def validate_version(
         )
 
     grid_contract = str(manifest.get("grid_contract_version") or "").strip()
-    if grid_contract and grid_contract != "2min_phase_iran_v1":
+    if grid_contract and grid_contract != GRID_CONTRACT_VERSION:
         errors.append(f"unsupported grid_contract_version={grid_contract!r}")
 
     artifact_meta = manifest.get("artifact") if isinstance(manifest.get("artifact"), dict) else {}
