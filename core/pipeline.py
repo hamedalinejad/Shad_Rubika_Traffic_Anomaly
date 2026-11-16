@@ -259,12 +259,20 @@ def process_point(
         r for r in (canonical_results or [])
         if isinstance(r, dict) and str(r.get("status")) == "ERROR"
     ]
+    evaluated_rules = [
+        r for r in (canonical_results or [])
+        if isinstance(r, dict) and str(r.get("status")) in {"MATCH", "NO_MATCH"}
+    ]
     if error_rules:
         label = "ERROR"
     elif match_rules:
         label = "MATCH"
-    else:
+    elif evaluated_rules:
         label = "NO_MATCH"
+    else:
+        # Do not report a clean NO_MATCH when every rule was skipped and no
+        # effective anomaly decision was made for this source point.
+        label = "SKIPPED"
     severity = "none"  # The product has no Alert severity lifecycle.
 
     return {
