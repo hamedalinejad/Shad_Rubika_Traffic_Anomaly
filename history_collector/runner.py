@@ -155,9 +155,12 @@ def _discover_requested_panel_paths(cfg: CollectorConfig) -> tuple[list[Path], l
 
 
 def _panel_failure_is_retryable(exc: Exception) -> bool:
-    """Retry transient Grafana/query-result failures, not deterministic local faults."""
+    """Retry transport/server failures only; query and extraction failures are deterministic."""
+    # Grafana can return HTTP 200 while embedding SQL/table/query errors in
+    # results[refId].error. Repeating those requests cannot repair the query.
+    # Empty results have already exhausted the bounded adaptive-range pass.
     if isinstance(exc, ResponseExtractionError):
-        return True
+        return False
     if isinstance(exc, GrafanaRequestError):
         if exc.status in {400, 401, 403, 404, 405, 422}:
             return False
@@ -458,10 +461,10 @@ def _is_empty_extraction_error(exc: BaseException) -> bool:
     if not isinstance(exc, ResponseExtractionError):
         return False
     text = str(exc).casefold()
-    return (
-        "no usable timestamp/value rows" in text
-        or "returned no data frames" in text
-    )
+    # Only an explicitly empty Grafana frame set is eligible for a shorter
+    # time window. Missing fields / unusable values indicate a query-schema
+    # problem and must fail immediately rather than replaying the same query.
+    return "returned no data frames" in text
 
 
 def collect_panel(
@@ -1199,11 +1202,12 @@ def main(argv: list[str] | None = None) -> int:
             if stopped:
                 break
 
-        # Final verification: one last attempt for every unresolved panel, including
-        # permanent/configuration-like failures. This is always after all normal work.
+        # Final verification is reserved for unresolved transient failures.
+        # Permanent Grafana query errors and extraction/schema errors are never replayed.
         remaining_panels = [
             panel for panel in accepted
             if panel_by_name[panel.name].get("status") == "retry_pending"
+            and panel_by_name[panel.name].get("last_error_retryable") is True
         ]
         if remaining_panels and not stopped and not _stop_requested(stop_file):
             manifest["status"] = "final_verification"
@@ -1261,7 +1265,7 @@ def main(argv: list[str] | None = None) -> int:
             f"| Output: {cfg.output_dir}"
         )
         attempted = sum(int(record.get("attempt_count") or 0) for record in manifest["panels"])
-        print(f"Panel attempts: {attempted} | Retry rounds: {retry_rounds} | Final verification: 1 pass")
+        print(f"Panel attempts: {attempted} | Retry rounds: {retry_rounds} | Final verification: transient failures only")
         print(f"Manifest: {manifest_path}")
         if manifest["status"] == "cancelled":
             print("Stop requested; current panel was allowed to finish before shutdown.")
