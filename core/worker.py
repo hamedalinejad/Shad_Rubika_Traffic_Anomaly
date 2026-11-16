@@ -301,6 +301,28 @@ class CoreWorker:
                     else:
                         state["last_value"] = float(raw_value)
 
+                if state_valid and "query_identity" in state:
+                    if not isinstance(state["query_identity"], str):
+                        state_valid = False
+                    else:
+                        state["query_identity"] = state["query_identity"].strip()
+                        if not state["query_identity"]:
+                            state_valid = False
+
+                if state_valid and "query_hash" in state:
+                    query_hash = state["query_hash"]
+                    if not isinstance(query_hash, str):
+                        state_valid = False
+                    else:
+                        query_hash = query_hash.strip().lower()
+                        if query_hash and (
+                            len(query_hash) != 64
+                            or any(char not in "0123456789abcdef" for char in query_hash)
+                        ):
+                            state_valid = False
+                        else:
+                            state["query_hash"] = query_hash
+
                 if not state_valid:
                     invalid_series.append(series_id)
                     continue
