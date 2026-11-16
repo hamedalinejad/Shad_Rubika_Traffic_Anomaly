@@ -5,8 +5,9 @@
     "interval_seconds": 120,
     "retry_count": 2,
     "retry_delay_seconds": 8,
+    "max_attempts": 3,
     "max_consecutive_failures_warn": 3,
-    "note": "retry_count = total attempts for transport/extract errors. freshness_retry_count is the minimum attempt count; for source intervals <= poll interval, duplicate timestamps are retried at freshness_retry_delay_seconds until the current cycle deadline (before the next scheduled collect). Freshness waits release the endpoint slot between tries.",
+    "note": "retry_count limits total transport/extract attempts and freshness_retry_count sets the minimum freshness attempts. max_attempts is the hard combined per-series attempt ceiling per cycle, including the first pass and all deferred retries. For source intervals <= poll interval, duplicate timestamps may be retried at freshness_retry_delay_seconds within that ceiling and the cycle deadline. Freshness waits release the endpoint slot between tries.",
     "freshness_retry_count": 4,
     "freshness_retry_delay_seconds": 15
   },
