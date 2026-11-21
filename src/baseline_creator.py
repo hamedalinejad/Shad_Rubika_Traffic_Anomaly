@@ -21,7 +21,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from history_collector.config import DEFAULT_CONFIG as HISTORY_CONFIG_PATH
 from history_collector.storage import file_sha256
 from process_utils import is_process_alive
 
@@ -30,21 +29,14 @@ from src.panel_context import PanelContext
 from src.prepare_historical import HistoricalDataPreparer
 from src.utils import (
     CONFIG_DIR,
-    DATA_BASELINE,
-    DATA_HISTORICAL,
-    DATA_RAW,
-    DATA_REPORTS,
     ROOT_DIR,
     setup_logger,
 )
 
 logger = setup_logger("baseline_creator")
 
-START_DATE = "2026-01-01"
-START_DATETIME = "2026-01-01T00:00:00"
 AUTO_BASELINE_WINDOW_DAYS = 120
 MAX_FILL_MISSING_POINTS = 2
-_PANEL_FOLDER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,120}$")
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -117,146 +109,6 @@ def _load_creator_settings() -> dict[str, Any]:
         "max_fill_missing_points": max_fill,
     })
     return settings
-
-
-def _build_panel_specs(history_config: dict[str, Any]) -> list[dict[str, str]]:
-    """Build Baseline targets exclusively from the canonical Collector Registry.
-
-    History Collector's explicit panel_files list controls scope. The Registry
-    supplies the one authoritative mapping from query file to Series ID,
-    Baseline folder, query identity and source metadata. Legacy catalog and
-    Core panel_map projections are intentionally not consulted.
-    """
-    source = history_config.get("source") or {}
-    selected_files = source.get("panel_files")
-    if not isinstance(selected_files, list) or not selected_files:
-        raise RuntimeError("History Collector source.panel_files must be a non-empty explicit list.")
-
-    try:
-        from collector.config_loader import load_collector_config
-        registry_config = load_collector_config()
-        registry_rows = registry_config.get("series") or []
-        registry_poll = (
-            registry_config.get("poll")
-            if isinstance(registry_config.get("poll"), dict)
-            else {}
-        )
-    except Exception as exc:
-        raise RuntimeError(f"Cannot load Collector Registry for Baseline mapping: {exc}") from exc
-
-    registry_by_query: dict[str, dict[str, Any]] = {}
-    for row in registry_rows:
-        if not isinstance(row, dict):
-            continue
-        query_value = str(row.get("query_file") or "").strip().replace("\\", "/")
-        query_name = Path(query_value).name
-        if not query_name:
-            continue
-        key = query_name.casefold()
-        if key in registry_by_query:
-            raise RuntimeError(f"Collector Registry maps query file more than once: {query_name}.")
-        registry_by_query[key] = row
-
-    specs: list[dict[str, str]] = []
-    seen_series: set[str] = set()
-    seen_folders: set[str] = set()
-    seen_queries: set[str] = set()
-
-    for selector in selected_files:
-        if not isinstance(selector, str) or not selector.strip():
-            raise RuntimeError(f"Invalid query filename in History Collector panel_files: {selector!r}")
-        query_file = selector.strip()
-        if query_file == "*":
-            raise RuntimeError(
-                "Automatic Baseline Creator requires an explicit panel_files list; "
-                "wildcard collection could include panels that Core does not load."
-            )
-        query_name = Path(query_file.replace("\\", "/")).name
-        query_key = query_name.casefold()
-        if query_key in seen_queries:
-            raise RuntimeError(f"Duplicate query file in History Collector panel_files: {query_name}.")
-        seen_queries.add(query_key)
-
-        registry_row = registry_by_query.get(query_key)
-        if registry_row is None:
-            logger.warning(
-                "Ignoring History Collector selector without a Collector Registry mapping: %s",
-                query_name,
-            )
-            continue
-        if registry_row.get("enabled", True) is not True:
-            logger.info("Skipping disabled Collector Registry panel: %s", query_name)
-            continue
-
-        canonical_query = Path(
-            str(registry_row.get("query_file") or "").replace("\\", "/")
-        ).name
-        series_id = str(registry_row.get("series_id") or "").strip()
-        folder_value = str(registry_row.get("baseline_folder") or "").strip().replace("\\", "/")
-        folder = folder_value.rsplit("/", 1)[-1]
-        if not series_id:
-            raise RuntimeError(f"Collector Registry series_id is missing for {canonical_query}.")
-        if not folder:
-            raise RuntimeError(f"Collector Registry baseline_folder is missing for {series_id}.")
-        if not _PANEL_FOLDER_RE.fullmatch(folder):
-            raise RuntimeError(f"Unsafe Collector Registry Baseline folder for {series_id}: {folder!r}")
-        if series_id in seen_series:
-            raise RuntimeError(f"Duplicate enabled Collector Registry series_id: {series_id}.")
-        if folder.casefold() in seen_folders:
-            raise RuntimeError(f"Collector Registry Baseline folder is mapped more than once: {folder}.")
-
-        schedule = registry_row.get("schedule") if isinstance(registry_row.get("schedule"), dict) else {}
-        source_interval = (
-            schedule.get("source_interval_seconds")
-            or registry_row.get("source_interval_seconds")
-            or registry_row.get("interval_seconds")
-            or registry_poll.get("interval_seconds")
-            or 120
-        )
-
-        seen_series.add(series_id)
-        seen_folders.add(folder.casefold())
-        specs.append({
-            "query_file": canonical_query,
-            "series_id": series_id,
-            "panel_folder": folder,
-            "panel_title": str(registry_row.get("panel_title") or series_id),
-            "source_interval_seconds": str(source_interval),
-            "query_identity": str(registry_row.get("source_query_key") or canonical_query).strip(),
-            "dashboard_uid": str(registry_row.get("dashboard_uid") or ""),
-            "dashboard_url": str(registry_row.get("dashboard_url") or ""),
-            "panel_id": str(registry_row.get("panel_id") or ""),
-            "itemid": str(registry_row.get("itemid") or ""),
-            "datasource_uid": str(registry_row.get("datasource_uid") or ""),
-            "datasource_type": str(registry_row.get("datasource_type") or ""),
-            "source_dataset": str(registry_row.get("source_dataset") or ""),
-            "source_table": str(registry_row.get("source_table") or ""),
-        })
-
-    if not specs:
-        raise RuntimeError("No enabled Collector Registry panels match History Collector panel_files.")
-    return specs
-
-def _make_panel_context(spec: dict[str, str]) -> PanelContext:
-    folder = spec["panel_folder"]
-    return PanelContext(
-        panel_key=folder,
-        series_id=spec["series_id"],
-        raw_dir=DATA_RAW / folder,
-        historical_dir=DATA_HISTORICAL / folder,
-        baseline_dir=DATA_BASELINE / folder,
-        reports_dir=DATA_REPORTS / folder,
-    )
-
-
-def _save_run_report(
-    report: dict[str, Any],
-    versioned_path: Path,
-    latest_path: Path,
-) -> None:
-    report["updated_at_utc"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    _write_json_atomic(versioned_path, report)
-    _write_json_atomic(latest_path, report)
 
 
 @contextmanager
