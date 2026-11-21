@@ -460,7 +460,9 @@ export function BaselineStudioPage() {
         <div className="baseline-metrics">
           <Metric label="ENABLED REGISTRY PANELS" value={info?.counts.enabled_panels ?? "—"} />
           <Metric label="HISTORY CONFIGURED" value={info?.counts.configured_history_panels ?? "—"} />
-          <Metric label="NEW DCN PANELS" value={info?.counts.new_dcn_panels ?? "—"} />
+          <Metric label="NEW DCN CONFIGURED" value={info?.counts.new_dcn_panels ?? "—"} />
+          <Metric label="SERIES WITH RAW HISTORY" value={info?.counts.raw_history_ready_panels ?? "—"} hint="Completed, validated History available" />
+          <Metric label="NEW DCN WITH HISTORY" value={info?.counts.raw_history_ready_new_dcn_panels ?? "—"} />
           <Metric label="ACTIVE BASELINES" value={info?.counts.active_baselines ?? "—"} />
           <Metric label="RAW HISTORY RUNS" value={(info?.items || []).reduce((total, item) => total + (item.raw_history_runs?.length || 0), 0)} hint="Completed, Series-matched runs" />
           <Metric label="MIN HISTORY COVERAGE" value={((info?.settings.minimum_window_coverage_ratio ?? 0.95) * 100).toFixed(0) + "%"} hint="A Baseline cannot publish from a shorter partial window." />
