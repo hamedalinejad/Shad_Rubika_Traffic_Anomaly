@@ -325,7 +325,7 @@ export function HistoryCollectorPage() {
                 ))}
                 {!series.length && <p className="history-muted">No enabled registry series are available.</p>}
               </div>
-              <small className="history-series-footnote">Each selected signal is downloaded independently and stored under its own Series ID folder inside the dated run directory.</small>
+              <small className="history-series-footnote">Each selected signal is downloaded independently into its configured source-group folder (for example DCN or MCI-WAN) inside the dated run directory. The run manifest and metadata retain the canonical Series ID.</small>
             </div>
             <p className="history-muted" style={{ margin: "12px 0 0" }}>
               The collector requests the selected interval for each selected Series. Each signal is exported independently; partial source coverage is preserved and recorded in that Series manifest.
@@ -359,6 +359,7 @@ export function HistoryCollectorPage() {
                 </div>
                 <div className="history-detail-grid" style={{ marginTop: 14 }}>
                   <div><span>Requested interval</span><strong>Last {manifest.requested_range?.duration_days ?? "—"} days</strong></div>
+                  <div><span>Stage</span><strong>{manifest.stage || shownRun?.progress?.stage || "—"}</strong></div>
                   <div><span>Panels completed</span><strong>{summary.completed_panels ?? 0} / {summary.total_panels ?? panelItems.length}</strong></div>
                   <div><span>From</span><strong>{manifest.requested_range?.start_local || "—"}</strong></div>
                   <div><span>To</span><strong>{manifest.requested_range?.end_local || "—"}</strong></div>
