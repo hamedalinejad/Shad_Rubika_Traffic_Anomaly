@@ -440,16 +440,34 @@ class BaselineBuilder:
             requested_span_ms = int(self.window_days) * 86400000
             coverage_days = actual_span_ms / 86400000
             coverage_ratio = min(1.0, actual_span_ms / requested_span_ms)
+            expected_slots_per_day = min(
+                720,
+                max(1, (86400 + self.source_interval_seconds - 1) // self.source_interval_seconds),
+            )
+            expected_samples = expected_slots_per_day * int(self.window_days)
+            sample_coverage_ratio = min(1.0, len(windowed) / expected_samples)
+            effective_coverage_ratio = min(coverage_ratio, sample_coverage_ratio)
             self.meta["window_expected_start_ts"] = int(min_ts)
             self.meta["window_coverage_days"] = round(coverage_days, 3)
             self.meta["window_coverage_ratio"] = round(coverage_ratio, 4)
+            self.meta["window_sample_coverage_ratio"] = round(sample_coverage_ratio, 4)
+            self.meta["window_effective_coverage_ratio"] = round(effective_coverage_ratio, 4)
+            self.meta["window_expected_samples"] = int(expected_samples)
             self.meta["window_minimum_coverage_ratio"] = float(self.minimum_window_coverage_ratio)
             if coverage_ratio < self.minimum_window_coverage_ratio:
                 raise RuntimeError(
-                    f"Insufficient historical coverage for a {self.window_days}-day Baseline window: "
-                    f"only {coverage_days:.2f} days ({coverage_ratio:.1%}) are available; "
+                    f"Insufficient historical time-span coverage for a {self.window_days}-day "
+                    f"Baseline window: {coverage_days:.2f} days ({coverage_ratio:.1%}) are available; "
                     f"at least {self.minimum_window_coverage_ratio:.0%} is required. "
                     "Collect more History or reduce the Baseline window."
+                )
+            if sample_coverage_ratio < self.minimum_window_coverage_ratio:
+                raise RuntimeError(
+                    f"Insufficient historical sample coverage for a {self.window_days}-day "
+                    f"Baseline window: {len(windowed):,} valid slot samples out of "
+                    f"{expected_samples:,} expected ({sample_coverage_ratio:.1%}); "
+                    f"at least {self.minimum_window_coverage_ratio:.0%} is required. "
+                    "The date range may be complete while containing large internal data gaps."
                 )
 
         self.meta["window_days"] = window_label
@@ -703,8 +721,10 @@ class BaselineBuilder:
         manifest = {**identity, **quality, **{k: self.meta.get(k) for k in (
             "window_days", "window_start", "window_end",
             "window_expected_start_ts", "window_coverage_days",
-            "window_coverage_ratio", "window_minimum_coverage_ratio",
-            "source_interval_seconds", "expected_slots_per_day",
+            "window_coverage_ratio", "window_sample_coverage_ratio",
+            "window_effective_coverage_ratio", "window_expected_samples",
+            "window_minimum_coverage_ratio", "source_interval_seconds",
+            "expected_slots_per_day",
             "slot_coverage_ratio", "ready_coverage_ratio",
             "group_key", "columns",
         )}}
