@@ -482,6 +482,7 @@ def _run_manual(
         )
         source_provenance = {
             **history_version,
+            "source_type": "raw_history_collector_run",
             "query_definition": {
                 "file": panel["query_file"],
                 "sha256": str(raw_source["query_sha256"]),
@@ -623,7 +624,7 @@ def _run_manual(
     manifest["expected_panels"] = total_panels
     if not manifest.get("selected_folders"):
         manifest["selected_folders"] = [folder]
-    if not manifest.get("source"):
+    if total_panels == 1 or not manifest.get("source"):
         manifest["source"] = source_provenance or {"source_type": "current_prepared_history"}
 
     running_panel = {
