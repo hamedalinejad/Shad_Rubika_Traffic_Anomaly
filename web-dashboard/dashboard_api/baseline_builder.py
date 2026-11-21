@@ -54,6 +54,29 @@ def _read_json(path: Path) -> dict[str, Any]:
     return value
 
 
+def _read_optional_json(path: Path) -> dict[str, Any] | None:
+    """Read a runtime snapshot that may not exist yet or may not apply to this run.
+
+    Progress snapshots are not configuration: Manual runs never create
+    history_progress.json, and Automatic runs create it only after History
+    Collector starts. Missing snapshots therefore must not make the Baseline
+    status or run catalog endpoints fail.
+    """
+    try:
+        raw = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise BaselineStudioError(f"Cannot read runtime status snapshot {path}: {exc}") from exc
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise BaselineStudioError(f"Runtime status snapshot is invalid JSON {path}: {exc}") from exc
+    if not isinstance(value, dict):
+        raise BaselineStudioError(f"Runtime status snapshot must be a JSON object: {path}")
+    return value
+
+
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
@@ -392,8 +415,8 @@ def _read_run(run_dir: Path, *, include_log: bool = False) -> dict[str, Any] | N
         "date": run_dir.parent.name,
         "run_id": run_dir.name,
         "manifest": manifest,
-        "progress": _read_json(run_dir / "progress.json"),
-        "history_progress": _read_json(run_dir / "history_progress.json"),
+        "progress": _read_optional_json(run_dir / "progress.json"),
+        "history_progress": _read_optional_json(run_dir / "history_progress.json"),
         "stop_requested": (run_dir / "stop.request").is_file(),
     }
     if include_log:
@@ -702,10 +725,23 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
             "updated_at_utc": _utc_now(),
         })
 
+        # Execute the worker by its absolute script path rather than module
+        # discovery. This avoids "No module named 'src'" on Windows deployments
+        # where the process environment or sys.path differs from the dashboard.
+        worker_script = (PROJECT_ROOT / "src" / "baseline_worker.py").resolve()
+        if not worker_script.is_file():
+            error = f"Baseline worker entrypoint is missing from this deployment: {worker_script}"
+            initial["status"] = "failed"
+            initial["stage"] = "startup_failed"
+            initial["fatal_error"] = error
+            initial["finished_at_utc"] = _utc_now()
+            _write_json_atomic(run_dir / "manifest.json", initial)
+            raise BaselineStudioError(error)
+
         command = [
             sys.executable,
-            "-m",
-            "src.baseline_worker",
+            "-u",
+            str(worker_script),
             "--mode",
             mode,
             "--run-dir",
