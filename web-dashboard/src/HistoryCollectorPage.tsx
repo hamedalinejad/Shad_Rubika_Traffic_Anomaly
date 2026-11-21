@@ -525,7 +525,7 @@ export function HistoryCollectorPage() {
             </div>
             <div className="history-table-wrap" style={{ marginTop: 10 }}>
               <table className="history-table">
-                <thead><tr><th>Query</th><th>Series</th><th>Rows</th><th>First sample</th><th>Last sample</th><th>Source interval</th><th>CSV</th></tr></thead>
+                <thead><tr><th>Query</th><th>Series</th><th>Rows</th><th>First sample</th><th>Last sample</th><th>Source interval</th><th>Deduplication</th><th>CSV</th></tr></thead>
                 <tbody>{(managedDetail.panels || []).map((panel: any) => <tr key={panel.panel_file}>
                   <td><strong>{panel.panel_title || panel.panel_file}</strong><br /><span className="history-muted">{panel.panel_file}</span></td>
                   <td>{panel.series_id || "—"}</td>
@@ -533,11 +533,12 @@ export function HistoryCollectorPage() {
                   <td>{panel.data_start_utc ? timeLabel(panel.data_start_utc) : "—"}</td>
                   <td>{panel.data_end_utc ? timeLabel(panel.data_end_utc) : "—"}</td>
                   <td>{panel.source_interval_seconds ? panel.source_interval_seconds + "s" : "—"}</td>
+                  <td>{panel.merge ? (Number(panel.merge.exact_duplicates_removed || 0) + Number(panel.merge.clock_jitter_duplicates_removed_within_5s || 0)).toLocaleString("en-GB") + " removed" : "—"}{panel.merge?.near_timestamp_collisions_outside_grid_matching_preserved ? <><br /><span className="history-muted">{panel.merge.near_timestamp_collisions_outside_grid_matching_preserved} close points preserved</span></> : null}</td>
                   <td>{panel.csv_file || "—"}</td>
                 </tr>)}</tbody>
               </table>
             </div>
-            <p className="history-muted">Merge policy: exact timestamp + same value is deduplicated. Conflicting values at the same timestamp stop the merge. Samples within 5 seconds are preserved and counted as possible clock jitter; they are never silently rounded or discarded.</p>
+            <p className="history-muted">Merge policy: exact duplicates and same-value samples within 5 seconds of the canonical 120-second grid are deduplicated. Conflicting values in the same sample slot stop the merge. Off-grid close samples are preserved and reported; original timestamps are never rounded.</p>
           </div>
         )}
       </section>
