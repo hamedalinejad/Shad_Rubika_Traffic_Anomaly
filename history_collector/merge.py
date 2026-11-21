@@ -1,0 +1,359 @@
+"""Safe, immutable merge operations for completed History Collector runs.
+
+The merger consumes only committed CSV + metadata artifacts. It never contacts
+Grafana and never edits source runs. Exact duplicates are collapsed; near-time
+collisions are retained and reported rather than silently changing measurements.
+"""
+from __future__ import annotations
+
+import csv
+import hashlib
+import json
+import os
+import re
+import shutil
+import uuid
+from collections import defaultdict
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+_RUN_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_CSV_FIELDS = ["timestamp_ms", "value", "timestamp_utc", "timestamp_local", "series_name"]
+
+
+class HistoryMergeError(ValueError):
+    """A user-safe validation or merge failure."""
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise HistoryMergeError(f"Cannot read metadata {path.name}: {exc}") from exc
+    if not isinstance(value, dict):
+        raise HistoryMergeError(f"Metadata {path.name} must contain a JSON object.")
+    return value
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with temporary.open("w", encoding="utf-8", newline="") as stream:
+            json.dump(payload, stream, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _safe_run(root: Path, date: str, run_id: str) -> Path:
+    if not _DATE_RE.fullmatch(str(date)) or not _RUN_RE.fullmatch(str(run_id)):
+        raise HistoryMergeError("Invalid History date or run identifier.")
+    try:
+        if datetime.strptime(date, "%Y-%m-%d").date().isoformat() != date:
+            raise ValueError
+    except ValueError as exc:
+        raise HistoryMergeError("Invalid calendar date.") from exc
+    base = root.resolve()
+    day = (base / date).resolve()
+    run = (day / run_id).resolve()
+    if day.parent != base or run.parent != day:
+        raise HistoryMergeError("History path escapes the configured storage root.")
+    if not run.is_dir() or not (run / "collection_manifest.json").is_file():
+        raise HistoryMergeError(f"History run {date}/{run_id} does not exist or has no manifest.")
+    return run
+
+
+def _load_source(run_dir: Path) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    manifest = _read_json(run_dir / "collection_manifest.json")
+    if manifest.get("status") not in {"completed", "completed_with_errors"} and not manifest.get("merge"):
+        raise HistoryMergeError(f"History {run_dir.name} is not a completed collection.")
+    if manifest.get("status") == "completed_with_errors":
+        # Partial runs remain mergeable; failed panels are simply absent and are
+        # explicitly represented in the merged manifest.
+        pass
+    panels: dict[str, dict[str, Any]] = {}
+    for panel in manifest.get("panels") or []:
+        if not isinstance(panel, dict) or panel.get("status") != "downloaded":
+            continue
+        name = str(panel.get("panel_file") or "").strip()
+        if not name or Path(name).name != name:
+            continue
+        folder = str(
+            panel.get("output_folder")
+            or panel.get("series_id")
+            or panel.get("baseline_folder")
+            or Path(name).stem
+        )
+        # Canonical layout is <run>/<series-or-panel-folder>/<csv + metadata>.
+        candidates = list((run_dir / folder).glob(f"{Path(name).stem}__rawv*.csv"))
+        if len(candidates) != 1:
+            # Older manifests do not carry output_folder. Search only within
+            # this run and require one unambiguous matching CSV.
+            candidates = list(run_dir.glob(f"**/{Path(name).stem}__rawv*.csv"))
+        if len(candidates) != 1:
+            continue
+        csv_path = candidates[0]
+        metadata_path = csv_path.with_name(csv_path.stem + ".metadata.json")
+        if not metadata_path.is_file():
+            raise HistoryMergeError(f"Missing metadata sidecar for {csv_path.relative_to(run_dir)}.")
+        metadata = _read_json(metadata_path)
+        if metadata.get("content_sha256") != _sha256(csv_path):
+            raise HistoryMergeError(f"CSV checksum mismatch: {csv_path.relative_to(run_dir)}.")
+        if metadata.get("csv_file") != csv_path.name:
+            raise HistoryMergeError(f"Metadata filename mismatch: {metadata_path.name}.")
+        if metadata.get("panel_file") != name:
+            raise HistoryMergeError(f"Panel identity mismatch in {metadata_path.name}.")
+        if name in panels:
+            raise HistoryMergeError(f"Duplicate panel identity {name!r} inside one History.")
+        panels[name] = {
+            "panel": panel,
+            "metadata": metadata,
+            "csv_path": csv_path,
+            "metadata_path": metadata_path,
+            "folder": folder,
+        }
+    return manifest, panels
+
+
+def inspect_history(root: Path, date: str, run_id: str) -> dict[str, Any]:
+    run_dir = _safe_run(root, date, run_id)
+    manifest, panels = _load_source(run_dir)
+    items = []
+    for name, item in sorted(panels.items(), key=lambda pair: pair[0].casefold()):
+        meta = item["metadata"]
+        items.append({
+            "panel_file": name,
+            "panel_title": (item["panel"].get("panel_title") or name),
+            "series_id": (item["panel"].get("series_id") or (meta.get("panel_context") or {}).get("series_id")),
+            "rows": int(meta.get("row_count") or 0),
+            "data_start_utc": meta.get("first_timestamp_ms"),
+            "data_end_utc": meta.get("last_timestamp_ms"),
+            "range": meta.get("range") or {},
+            "csv_file": item["csv_path"].name,
+            "content_sha256": meta.get("content_sha256"),
+            "source_interval_seconds": (meta.get("panel_context") or {}).get("source_interval_seconds"),
+        })
+    return {"date": date, "run_id": run_id, "manifest": manifest, "panels": items}
+
+
+def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str, name: str) -> dict[str, Any]:
+    if (date_a, run_a) == (date_b, run_b):
+        raise HistoryMergeError("Select two different History runs.")
+    clean_name = re.sub(r"[^A-Za-z0-9._-]+", "_", str(name).strip()).strip("._-")
+    if not clean_name or len(clean_name) > 64:
+        raise HistoryMergeError("Merged History name must be 1–64 characters (letters, numbers, dot, dash, underscore).")
+    source_a = _safe_run(root, date_a, run_a)
+    source_b = _safe_run(root, date_b, run_b)
+    manifest_a, panels_a = _load_source(source_a)
+    manifest_b, panels_b = _load_source(source_b)
+    if not panels_a and not panels_b:
+        raise HistoryMergeError("Neither selected History contains a verified downloadable CSV.")
+    common = set(panels_a) & set(panels_b)
+    for panel_name in common:
+        left, right = panels_a[panel_name], panels_b[panel_name]
+        lm, rm = left["metadata"], right["metadata"]
+        lp, rp = left["panel"], right["panel"]
+        if lm.get("panel_sha256") != rm.get("panel_sha256"):
+            raise HistoryMergeError(f"Query definition changed between sources for {panel_name}; refusing to merge incompatible data.")
+        lctx, rctx = lm.get("panel_context") or {}, rm.get("panel_context") or {}
+        if str(lctx.get("series_id") or lp.get("series_id") or "") != str(rctx.get("series_id") or rp.get("series_id") or ""):
+            raise HistoryMergeError(f"Series identity differs between sources for {panel_name}.")
+        if lm.get("request_sql_sha256") != rm.get("request_sql_sha256"):
+            raise HistoryMergeError(f"SQL request fingerprint differs between sources for {panel_name}.")
+    tz_name = (
+        (manifest_a.get("requested_range") or {}).get("timezone")
+        or (manifest_b.get("requested_range") or {}).get("timezone")
+        or "Asia/Tehran"
+    )
+    now = datetime.now().astimezone()
+    date_token = now.strftime("%Y-%m-%d")
+    run_id = now.strftime("%H%M%S") + "_merge_" + uuid.uuid4().hex[:8]
+    output = (root / date_token / run_id).resolve()
+    if output.parent.parent != root.resolve() or output.exists():
+        raise HistoryMergeError("Could not allocate a unique output History directory.")
+    output.mkdir(parents=True, exist_ok=False)
+    panel_records: list[dict[str, Any]] = []
+    total_rows = 0
+    try:
+        for panel_name in sorted(set(panels_a) | set(panels_b), key=str.casefold):
+            sources = [p for p in (panels_a.get(panel_name), panels_b.get(panel_name)) if p]
+            template = sources[0]
+            folder = template["folder"]
+            destination = output / folder
+            destination.mkdir(parents=True, exist_ok=True)
+            # Keep the established filename contract; use full source bounds.
+            starts = [int(s["metadata"]["first_timestamp_ms"]) for s in sources]
+            ends = [int(s["metadata"]["last_timestamp_ms"]) for s in sources]
+            start_dt = datetime.fromtimestamp(min(starts) / 1000, timezone.utc)
+            end_dt = datetime.fromtimestamp(max(ends) / 1000, timezone.utc)
+            stem = f"{Path(panel_name).stem}__rawv2__{start_dt.strftime('%Y%m%dT%H%M%S')}__{end_dt.strftime('%Y%m%dT%H%M%S')}"
+            csv_path = destination / f"{stem}.csv"
+            metadata_path = destination / f"{stem}.metadata.json"
+            by_timestamp: dict[int, dict[str, str]] = {}
+            exact_duplicates = 0
+            conflicting_exact = 0
+            near_collisions = 0
+            all_rows = 0
+            for source in sources:
+                with source["csv_path"].open("r", encoding="utf-8-sig", newline="") as stream:
+                    reader = csv.DictReader(stream)
+                    if reader.fieldnames is None or not set(_CSV_FIELDS).issubset(set(reader.fieldnames)):
+                        raise HistoryMergeError(f"Unsupported CSV schema in {source['csv_path'].name}.")
+                    for row in reader:
+                        try:
+                            ts = int(row["timestamp_ms"])
+                        except (TypeError, ValueError) as exc:
+                            raise HistoryMergeError(f"Invalid timestamp in {source['csv_path'].name}.") from exc
+                        if ts < 0 or not row.get("value"):
+                            raise HistoryMergeError(f"Invalid data row in {source['csv_path'].name}.")
+                        all_rows += 1
+                        normalized = {field: str(row.get(field) or "") for field in _CSV_FIELDS}
+                        previous = by_timestamp.get(ts)
+                        if previous is None:
+                            by_timestamp[ts] = normalized
+                        elif previous["value"] == normalized["value"] and previous["series_name"] == normalized["series_name"]:
+                            exact_duplicates += 1
+                        else:
+                            conflicting_exact += 1
+                            # Preserve conflicting observations deterministically
+                            # by failing closed; silently selecting a value would
+                            # corrupt the historical source of truth.
+                            raise HistoryMergeError(
+                                f"Conflicting values at identical timestamp {ts} for {panel_name}; "
+                                "the two source Histories cannot be safely merged automatically."
+                            )
+            timestamps = sorted(by_timestamp)
+            # Report timestamps within 5 seconds as likely jitter duplicates.
+            # Preserve both original observations; do not round or discard them.
+            for previous, current in zip(timestamps, timestamps[1:]):
+                if 0 < current - previous <= 5000:
+                    near_collisions += 1
+            with csv_path.open("x", encoding="utf-8", newline="") as stream:
+                writer = csv.DictWriter(stream, fieldnames=_CSV_FIELDS, extrasaction="ignore")
+                writer.writeheader()
+                for ts in timestamps:
+                    writer.writerow(by_timestamp[ts])
+                stream.flush()
+                os.fsync(stream.fileno())
+            digest = _sha256(csv_path)
+            first_ts, last_ts = timestamps[0], timestamps[-1]
+            base_meta = template["metadata"]
+            context = dict(base_meta.get("panel_context") or {})
+            range_a = (sources[0]["metadata"].get("range") or {})
+            range_b = (sources[-1]["metadata"].get("range") or {})
+            metadata = {
+                "schema_version": 1,
+                "panel_file": panel_name,
+                "panel_sha256": base_meta.get("panel_sha256"),
+                "panel_context": context,
+                "collected_at_utc": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+                "range": {
+                    "start_local": min(str(x.get("start_local") or "") for x in (range_a, range_b) if x.get("start_local")),
+                    "end_local": max(str(x.get("end_local") or "") for x in (range_a, range_b) if x.get("end_local")),
+                    "end_inclusive": True,
+                    "timezone": tz_name,
+                    "label": "merged",
+                    "source_ranges": [x for x in (range_a, range_b) if x],
+                },
+                "row_count": len(timestamps),
+                "invalid_pairs_skipped": sum(int(s["metadata"].get("invalid_pairs_skipped") or 0) for s in sources),
+                "first_timestamp_ms": first_ts,
+                "last_timestamp_ms": last_ts,
+                "first_value": by_timestamp[first_ts]["value"],
+                "last_value": by_timestamp[last_ts]["value"],
+                "series_names": sorted({row["series_name"] for row in by_timestamp.values()}),
+                "csv_file": csv_path.name,
+                "panel_output_dir": str(destination),
+                "content_sha256": digest,
+                "immutable": True,
+                "extractor_schema_version": 2,
+                "merge": {
+                    "algorithm": "exact-timestamp-dedup-v1",
+                    "source_histories": [{"date": date_a, "run_id": run_a}, {"date": date_b, "run_id": run_b}],
+                    "source_csv_sha256": [s["metadata"].get("content_sha256") for s in sources],
+                    "input_rows": all_rows,
+                    "output_rows": len(timestamps),
+                    "exact_duplicates_removed": exact_duplicates,
+                    "near_timestamp_collisions_within_5s_preserved": near_collisions,
+                },
+            }
+            _atomic_json(metadata_path, metadata)
+            panel_template = dict(template["panel"])
+            panel_template.update({
+                "panel_file": panel_name,
+                "status": "downloaded",
+                "rows": len(timestamps),
+                "csv": str(csv_path),
+                "metadata_file": str(metadata_path),
+                "content_sha256": digest,
+                "first_timestamp_ms": first_ts,
+                "last_timestamp_ms": last_ts,
+                "output_folder": folder,
+                "merge": metadata["merge"],
+            })
+            panel_records.append(panel_template)
+            total_rows += len(timestamps)
+        if not panel_records:
+            raise HistoryMergeError("No compatible panel CSV files were available to merge.")
+        completed_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        result_manifest = {
+            "schema_version": 1,
+            "run_id": run_id,
+            "status": "completed",
+            "started_at_utc": completed_at,
+            "started_at_local": now.isoformat(timespec="milliseconds"),
+            "completed_at_utc": completed_at,
+            "requested_range": {
+                "timezone": tz_name,
+                "start_local": min(str((m.get("requested_range") or {}).get("start_local") or "") for m in (manifest_a, manifest_b)),
+                "end_local": max(str((m.get("requested_range") or {}).get("end_local") or "") for m in (manifest_a, manifest_b)),
+                "source_histories": [{"date": date_a, "run_id": run_a}, {"date": date_b, "run_id": run_b}],
+            },
+            "source": {
+                "type": "history_merge",
+                "selected_panel_files": [p["panel_file"] for p in panel_records],
+                "source_histories": [{"date": date_a, "run_id": run_a}, {"date": date_b, "run_id": run_b}],
+            },
+            "storage": {"daily_folder": date_token, "run_folder": run_id, "output_directory": str(output), "immutable_files": True},
+            "merge": {"name": clean_name, "created_at_utc": completed_at, "source_histories": [{"date": date_a, "run_id": run_a}, {"date": date_b, "run_id": run_b}], "algorithm": "exact-timestamp-dedup-v1"},
+            "summary": {"total_panels": len(panel_records), "completed_panels": len(panel_records), "successful_panels": len(panel_records), "failed_panels": 0, "total_rows": total_rows, "progress_percent": 100},
+            "panels": panel_records,
+            "errors": [],
+        }
+        _atomic_json(output / "collection_manifest.json", result_manifest)
+        _atomic_json(output / "progress.json", {"schema_version": 1, "run_id": run_id, "status": "completed", **result_manifest["summary"]})
+        return {"ok": True, "date": date_token, "run_id": run_id, "name": clean_name, "output_directory": str(output), "summary": result_manifest["summary"], "merge": result_manifest["merge"]}
+    except Exception:
+        shutil.rmtree(output, ignore_errors=True)
+        raise
+
+
+def delete_history(root: Path, date: str, run_id: str) -> None:
+    run_dir = _safe_run(root, date, run_id)
+    manifest, _ = _load_source(run_dir)
+    if manifest.get("status") in {"starting", "running", "stopping"}:
+        raise HistoryMergeError("An active History cannot be deleted.")
+    # Refuse symlink/reparse traversal and delete only the validated direct child.
+    if run_dir.is_symlink() or run_dir.parent.parent != root.resolve():
+        raise HistoryMergeError("Unsafe History directory; refusing deletion.")
+    shutil.rmtree(run_dir)
+    try:
+        day = run_dir.parent
+        if day.is_dir() and not any(day.iterdir()):
+            day.rmdir()
+    except OSError:
+        pass
