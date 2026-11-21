@@ -79,12 +79,8 @@ def _safe_run(root: Path, date: str, run_id: str) -> Path:
 
 def _load_source(run_dir: Path) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     manifest = _read_json(run_dir / "collection_manifest.json")
-    if manifest.get("status") not in {"completed", "completed_with_errors"} and not manifest.get("merge"):
-        raise HistoryMergeError(f"History {run_dir.name} is not a completed collection.")
-    if manifest.get("status") == "completed_with_errors":
-        # Partial runs remain mergeable; failed panels are simply absent and are
-        # explicitly represented in the merged manifest.
-        pass
+    if manifest.get("status") in {"starting", "running", "stopping"}:
+        raise HistoryMergeError(f"History {run_dir.name} is still active.")
     panels: dict[str, dict[str, Any]] = {}
     for panel in manifest.get("panels") or []:
         if not isinstance(panel, dict) or panel.get("status") != "downloaded":
@@ -167,6 +163,9 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
     source_b = _safe_run(root, date_b, run_b)
     manifest_a, panels_a = _load_source(source_a)
     manifest_b, panels_b = _load_source(source_b)
+    allowed_statuses = {"completed", "completed_with_errors"}
+    if (manifest_a.get("status") not in allowed_statuses and not manifest_a.get("merge")) or (manifest_b.get("status") not in allowed_statuses and not manifest_b.get("merge")):
+        raise HistoryMergeError("Only completed Histories (including completed-with-errors or prior merged Histories) can be merged.")
     if not panels_a and not panels_b:
         raise HistoryMergeError("Neither selected History contains a verified downloadable CSV.")
     common = set(panels_a) & set(panels_b)
@@ -211,8 +210,9 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
             stem = f"{Path(panel_name).stem}__rawv2__{start_dt.strftime('%Y%m%dT%H%M%S')}__{end_dt.strftime('%Y%m%dT%H%M%S')}"
             csv_path = destination / f"{stem}.csv"
             metadata_path = destination / f"{stem}.metadata.json"
-            by_timestamp: dict[int, dict[str, str]] = {}
+            by_timestamp: dict[tuple[str, int], dict[str, str]] = {}
             exact_duplicates = 0
+            jitter_duplicates = 0
             conflicting_exact = 0
             near_collisions = 0
             all_rows = 0
@@ -230,34 +230,54 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
                             raise HistoryMergeError(f"Invalid data row in {source['csv_path'].name}.")
                         all_rows += 1
                         normalized = {field: str(row.get(field) or "") for field in _CSV_FIELDS}
-                        previous = by_timestamp.get(ts)
+                        # History samples are expected on the established 120-second
+                        # grid at epoch modulo 120000 == 60000. Treat a <=5s offset
+                        # from that exact grid point as clock jitter for duplicate
+                        # matching only; keep the original timestamp in the CSV.
+                        grid_slot = 60000 + round((ts - 60000) / 120000) * 120000
+                        if abs(ts - grid_slot) <= 5000:
+                            key = ("slot", int(grid_slot))
+                        else:
+                            key = ("exact", ts)
+                        previous = by_timestamp.get(key)
                         if previous is None:
-                            by_timestamp[ts] = normalized
+                            by_timestamp[key] = normalized
                         elif previous["value"] == normalized["value"] and previous["series_name"] == normalized["series_name"]:
-                            exact_duplicates += 1
+                            if previous["timestamp_ms"] == normalized["timestamp_ms"]:
+                                exact_duplicates += 1
+                            else:
+                                jitter_duplicates += 1
+                                # Prefer the sample exactly on the canonical grid;
+                                # otherwise retain the earliest original timestamp.
+                                previous_offset = abs(int(previous["timestamp_ms"]) - grid_slot)
+                                current_offset = abs(ts - grid_slot)
+                                if current_offset < previous_offset or (current_offset == previous_offset and ts < int(previous["timestamp_ms"])):
+                                    by_timestamp[key] = normalized
                         else:
                             conflicting_exact += 1
-                            # Preserve conflicting observations deterministically
-                            # by failing closed; silently selecting a value would
-                            # corrupt the historical source of truth.
                             raise HistoryMergeError(
-                                f"Conflicting values at identical timestamp {ts} for {panel_name}; "
-                                "the two source Histories cannot be safely merged automatically."
+                                f"Conflicting values in the same 120-second sample slot for {panel_name} "
+                                f"(source timestamps {previous['timestamp_ms']} and {ts}). "
+                                "The merge was stopped to avoid silently choosing one measurement."
                             )
-            timestamps = sorted(by_timestamp)
-            # Report timestamps within 5 seconds as likely jitter duplicates.
-            # Preserve both original observations; do not round or discard them.
+            rows_by_timestamp = sorted(
+                by_timestamp.values(), key=lambda item: int(item["timestamp_ms"])
+            )
+            timestamps = [int(row["timestamp_ms"]) for row in rows_by_timestamp]
+            # Count close observations outside the canonical slot matching rule.
             for previous, current in zip(timestamps, timestamps[1:]):
                 if 0 < current - previous <= 5000:
                     near_collisions += 1
             with csv_path.open("x", encoding="utf-8", newline="") as stream:
                 writer = csv.DictWriter(stream, fieldnames=_CSV_FIELDS, extrasaction="ignore")
                 writer.writeheader()
-                for ts in timestamps:
-                    writer.writerow(by_timestamp[ts])
+                for row in rows_by_timestamp:
+                    writer.writerow(row)
                 stream.flush()
                 os.fsync(stream.fileno())
             digest = _sha256(csv_path)
+            if not timestamps:
+                raise HistoryMergeError(f"No valid data rows found for {panel_name}.")
             first_ts, last_ts = timestamps[0], timestamps[-1]
             base_meta = template["metadata"]
             context = dict(base_meta.get("panel_context") or {})
@@ -296,7 +316,12 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
                     "input_rows": all_rows,
                     "output_rows": len(timestamps),
                     "exact_duplicates_removed": exact_duplicates,
-                    "near_timestamp_collisions_within_5s_preserved": near_collisions,
+                    "clock_jitter_duplicates_removed_within_5s": jitter_duplicates,
+                    "near_timestamp_collisions_outside_grid_matching_preserved": near_collisions,
+                    "conflicting_sample_slots": conflicting_exact,
+                    "expected_grid_interval_ms": 120000,
+                    "expected_grid_phase_ms": 60000,
+                    "jitter_tolerance_ms": 5000,
                 },
             }
             _atomic_json(metadata_path, metadata)
@@ -352,7 +377,7 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
 
 def delete_history(root: Path, date: str, run_id: str) -> None:
     run_dir = _safe_run(root, date, run_id)
-    manifest, _ = _load_source(run_dir)
+    manifest = _read_json(run_dir / "collection_manifest.json")
     if manifest.get("status") in {"starting", "running", "stopping"}:
         raise HistoryMergeError("An active History cannot be deleted.")
     # Refuse symlink/reparse traversal and delete only the validated direct child.
