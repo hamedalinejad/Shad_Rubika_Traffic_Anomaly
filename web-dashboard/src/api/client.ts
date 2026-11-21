@@ -228,6 +228,7 @@ export async function postBaselineBuilderStart(payload: {
   mode: "manual" | "automatic_selected" | "automatic_all" | "automatic_new";
   folder?: string;
   window_days: number;
+  min_samples_ready: number;
   history_version_id?: string;
   raw_history_date?: string;
   raw_history_run_id?: string;
