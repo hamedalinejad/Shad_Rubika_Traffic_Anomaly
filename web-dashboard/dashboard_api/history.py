@@ -404,6 +404,7 @@ def _summary_item(run: dict[str, Any]) -> dict[str, Any]:
         "completed_panels": summary.get("completed_panels", 0),
         "successful_panels": summary.get("successful_panels", 0),
         "failed_panels": summary.get("failed_panels", 0),
+        "verification_failed_panels": summary.get("verification_failed_panels", manifest.get("verification_failed_panels", 0)),
         "total_rows": summary.get("total_rows", 0),
         "output_directory": (manifest.get("storage") or {}).get("output_directory"),
     }
