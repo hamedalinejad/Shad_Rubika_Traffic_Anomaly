@@ -186,7 +186,12 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
         or (manifest_b.get("requested_range") or {}).get("timezone")
         or "Asia/Tehran"
     )
-    now = datetime.now().astimezone()
+    try:
+        from .config import resolve_timezone
+        local_timezone = resolve_timezone(tz_name)
+    except Exception as exc:
+        raise HistoryMergeError(f"Configured History timezone {tz_name!r} is unavailable: {exc}") from exc
+    now = datetime.now(local_timezone)
     date_token = now.strftime("%Y-%m-%d")
     run_id = now.strftime("%H%M%S") + "_merge_" + uuid.uuid4().hex[:8]
     output = (root / date_token / run_id).resolve()
