@@ -133,6 +133,12 @@ def load_config(path: str | Path | None = None) -> CollectorConfig:
     if not isinstance(output_cfg, dict):
         raise ConfigurationError("Missing object: output")
     output_dir = _resolve_path(output_cfg.get("directory", "raw_collector"), "output.directory")
+    canonical_history_root = (PROJECT_ROOT / "raw_collector").resolve()
+    if output_dir != canonical_history_root:
+        raise ConfigurationError(
+            "output.directory must resolve to the single History storage root: "
+            f"{canonical_history_root}"
+        )
     grafana_cfg = data.get("grafana")
     if not isinstance(grafana_cfg, dict):
         raise ConfigurationError("Missing object: grafana")
@@ -140,11 +146,19 @@ def load_config(path: str | Path | None = None) -> CollectorConfig:
     if not isinstance(base_url, str) or not base_url.strip().lower().startswith(("http://", "https://")):
         raise ConfigurationError("grafana.base_url must begin with http:// or https://")
 
-    _positive_number(grafana_cfg.get("timeout_seconds", 90), "grafana.timeout_seconds")
+    timeout_seconds = _positive_number(
+        grafana_cfg.get("timeout_seconds", 10), "grafana.timeout_seconds"
+    )
+    if timeout_seconds > 10:
+        raise ConfigurationError(
+            "grafana.timeout_seconds must not exceed 10 seconds per History query attempt"
+        )
     _positive_number(grafana_cfg.get("retry_backoff_seconds", 2.0), "grafana.retry_backoff_seconds")
-    retries = grafana_cfg.get("retries", 2)
-    if not isinstance(retries, int) or isinstance(retries, bool) or retries < 0 or retries > 10:
-        raise ConfigurationError("grafana.retries must be an integer between 0 and 10")
+    retries = grafana_cfg.get("retries", 0)
+    if not isinstance(retries, int) or isinstance(retries, bool) or retries != 0:
+        raise ConfigurationError(
+            "grafana.retries must be 0; History retries are controlled by the two-pass collector"
+        )
     max_bytes = grafana_cfg.get("max_response_bytes", 268435456)
     if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or max_bytes < 1024:
         raise ConfigurationError("grafana.max_response_bytes must be an integer >= 1024")
