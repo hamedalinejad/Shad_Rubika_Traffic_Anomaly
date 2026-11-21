@@ -92,21 +92,28 @@ def _load_source(run_dir: Path) -> tuple[dict[str, Any], dict[str, dict[str, Any
         name = str(panel.get("panel_file") or "").strip()
         if not name or Path(name).name != name:
             continue
-        folder = str(
-            panel.get("output_folder")
-            or panel.get("series_id")
-            or panel.get("baseline_folder")
-            or Path(name).stem
-        )
-        # Canonical layout is <run>/<series-or-panel-folder>/<csv + metadata>.
-        candidates = list((run_dir / folder).glob(f"{Path(name).stem}__rawv*.csv"))
-        if len(candidates) != 1:
-            # Older manifests do not carry output_folder. Search only within
-            # this run and require one unambiguous matching CSV.
+        csv_path = None
+        recorded_csv = panel.get("csv")
+        if isinstance(recorded_csv, str) and recorded_csv.strip():
+            candidate = Path(recorded_csv).expanduser()
+            if not candidate.is_absolute():
+                candidate = run_dir / candidate
+            candidate = candidate.resolve()
+            try:
+                candidate.relative_to(run_dir.resolve())
+            except ValueError:
+                raise HistoryMergeError(f"Recorded CSV path for {name} escapes its History folder.")
+            if candidate.is_file():
+                csv_path = candidate
+        if csv_path is None:
+            # Portable fallback for older manifests or moved History folders.
             candidates = list(run_dir.glob(f"**/{Path(name).stem}__rawv*.csv"))
-        if len(candidates) != 1:
-            continue
-        csv_path = candidates[0]
+            if len(candidates) != 1:
+                continue
+            csv_path = candidates[0].resolve()
+        folder = csv_path.parent.relative_to(run_dir.resolve()).as_posix()
+        if not folder or folder.startswith(".."):
+            raise HistoryMergeError(f"Invalid panel folder for {name}.")
         metadata_path = csv_path.with_name(csv_path.stem + ".metadata.json")
         if not metadata_path.is_file():
             raise HistoryMergeError(f"Missing metadata sidecar for {csv_path.relative_to(run_dir)}.")
@@ -140,8 +147,8 @@ def inspect_history(root: Path, date: str, run_id: str) -> dict[str, Any]:
             "panel_title": (item["panel"].get("panel_title") or name),
             "series_id": (item["panel"].get("series_id") or (meta.get("panel_context") or {}).get("series_id")),
             "rows": int(meta.get("row_count") or 0),
-            "data_start_utc": meta.get("first_timestamp_ms"),
-            "data_end_utc": meta.get("last_timestamp_ms"),
+            "data_start_utc": datetime.fromtimestamp(int(meta.get("first_timestamp_ms")) / 1000, timezone.utc).isoformat() if meta.get("first_timestamp_ms") is not None else None,
+            "data_end_utc": datetime.fromtimestamp(int(meta.get("last_timestamp_ms")) / 1000, timezone.utc).isoformat() if meta.get("last_timestamp_ms") is not None else None,
             "range": meta.get("range") or {},
             "csv_file": item["csv_path"].name,
             "content_sha256": meta.get("content_sha256"),
