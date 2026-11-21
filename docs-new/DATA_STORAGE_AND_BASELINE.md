@@ -8,12 +8,25 @@
 | `data/events/collector_events.sqlite` | Operational Collector events; kept separate from traffic samples. | Collector |
 | `data/core/detections.sqlite` | Canonical rule evaluations (`evaluations` table). | Core |
 | `data/core/alerts.sqlite` | Core retry/quarantine ledger and engine-state checkpoints. It is not an alert lifecycle database. | Core |
-| `data/raw/{panel_folder}/` | Immutable CSV + metadata sidecar used by automatic Baseline creation. | History Collector / Baseline Creator |
-| `data/historical/{panel_folder}/` | Prepared history, now retained as immutable versions plus a latest pointer. | Baseline Creator |
-| `data/baseline/{panel_folder}/` | Immutable Baseline versions plus an active pointer consumed by Core. | Baseline Creator |
+| `raw_collector/YYYY-MM-DD/{run_id}/` | Immutable downloaded CSVs, metadata sidecars, `collection_manifest.json` and progress for each History run. | **History Collector only** |
+| `data/historical/{panel_folder}/` | Prepared History derived from a selected completed Raw History run; immutable versions plus a latest pointer. | Baseline Builder |
+| `data/baseline/{panel_folder}/` | Immutable Baseline versions plus an active pointer consumed by Core. | Baseline Builder |
 
-New raw extracts use a versioned `__rawv2__` filename segment. This keeps
-legacy immutable CSVs intact while the extractor records Grafana RefID + frame +
+History Collector is the only component allowed to issue historical Grafana queries or
+write new raw History files. Its configured output root defaults to `raw_collector/`,
+with each run isolated under `YYYY-MM-DD/{run_id}/`. A run manifest records each
+panel's CSV and metadata sidecar path, row count, checksum and status.
+
+Baseline Builder is strictly a consumer of completed History runs. Manual mode
+uses the explicitly selected raw run or a previously prepared History version;
+automatic selected/all/new-DCN modes choose the latest completed downloaded run
+for each eligible Series. Baseline creation must never launch History Collector,
+send Grafana queries, or create new files under `data/raw/`.
+
+The old `data/raw/` tree is a read-only compatibility source for discovering
+historical runs created by earlier deployments. It is not a write destination.
+New raw extracts continue to use the versioned `__rawv2__` filename segment,
+preserving older immutable CSVs while recording Grafana RefID + frame +
 field/label identity in `series_name` and the metadata sidecar.
 
 The Collector Registry (`config/collector.json`) is the source of truth for
@@ -65,8 +78,9 @@ checkpoints. These are operational ledgers, not traffic history.
 
 ## 3. Versioned history and Baseline naming
 
-Automatic Baseline runs retain the prepared input independently of the mutable
-latest Parquet mirror:
+The History Collector raw run and the Baseline Builder's prepared History
+version are separate, immutable stages. Baseline runs retain the prepared input
+independently of the mutable latest Parquet mirror:
 
 ```text
 data/historical/{panel_folder}/
@@ -89,17 +103,21 @@ Version IDs are unique per run. Existing versions are never overwritten.
 `active.json` is the only pointer to the currently selected version; a failed
 build must not replace the last good Baseline.
 
-Each automatic history manifest records:
-- Registry series and panel folder;
-- dashboard/panel/datasource identity;
+The History Collector `collection_manifest.json` records the exact query selection,
+requested range, per-panel result, raw CSV and metadata sidecar paths, row counts,
+content checksums, query-definition hashes and final run status.
+
+Each prepared History version manifest records:
+- Registry Series, panel folder and dashboard/panel/datasource identity;
 - exact query-file SHA-256 and SQL request hashes, with the complete Query JSON
-  copied into the immutable history version as `query_definition.json`;
-- raw CSV and metadata sidecar paths + SHA-256;
-- exact History Collector run and manifest checksum;
+  copied into the immutable History version as `query_definition.json`;
+- the source History run ID, collection manifest path and checksum;
+- raw CSV and metadata sidecar paths + SHA-256, without copying or rewriting
+  the raw source files;
 - prepared Parquet/CSV checksums and row/time range;
 - validation result, duplicate/conflict counts and gap-fill policy;
 - hashes of the Collector Registry, Core config, Baseline config and
-  Baseline Creator config.
+  Baseline preparation config.
 
 The Baseline manifest carries this lineage forward (including the archived Query
 JSON snapshot and its checksum) and adds its own artifact
@@ -134,10 +152,11 @@ maintenance workflow, not every Core restart.
   current Baseline rule consumes the READY median; descriptive statistics
   must not be represented as active detectors unless a rule explicitly uses
   them.
-- Automatic Baseline mode selects enabled Registry series whose query files
-  are configured in History Collector. The current Registry/History Collector
-  alignment must be checked by the audit before assuming all enabled series
-  have usable history.
+- Automatic Baseline mode selects only enabled Registry Series whose query files
+  are configured in History Collector **and** already have a completed raw
+  History run. The newest completed run is selected independently per Series.
+  A missing History run is a visible precondition failure; Baseline must not
+  download it or query Grafana.
 
 ## 5. Operational verification
 
