@@ -222,6 +222,10 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
             near_collisions = 0
             all_rows = 0
             for source in sources:
+                source_rows = 0
+                source_first_ts = None
+                source_last_ts = None
+                previous_source_ts = None
                 with source["csv_path"].open("r", encoding="utf-8-sig", newline="") as stream:
                     reader = csv.DictReader(stream)
                     if reader.fieldnames is None or not set(_CSV_FIELDS).issubset(set(reader.fieldnames)):
@@ -231,8 +235,14 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
                             ts = int(row["timestamp_ms"])
                         except (TypeError, ValueError) as exc:
                             raise HistoryMergeError(f"Invalid timestamp in {source['csv_path'].name}.") from exc
-                        if ts < 0 or not row.get("value"):
+                        if ts < 0 or row.get("value") is None or str(row.get("value")) == "":
                             raise HistoryMergeError(f"Invalid data row in {source['csv_path'].name}.")
+                        if previous_source_ts is not None and ts < previous_source_ts:
+                            raise HistoryMergeError(f"Timestamps are not sorted in {source['csv_path'].name}.")
+                        previous_source_ts = ts
+                        source_first_ts = ts if source_first_ts is None else source_first_ts
+                        source_last_ts = ts
+                        source_rows += 1
                         all_rows += 1
                         normalized = {field: str(row.get(field) or "") for field in _CSV_FIELDS}
                         # History samples are expected on the established 120-second
@@ -265,6 +275,14 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
                                 f"(source timestamps {previous['timestamp_ms']} and {ts}). "
                                 "The merge was stopped to avoid silently choosing one measurement."
                             )
+                expected_rows = source["metadata"].get("row_count")
+                if not source_rows or isinstance(expected_rows, bool) or not isinstance(expected_rows, int) or source_rows != expected_rows:
+                    raise HistoryMergeError(
+                        f"CSV row count does not match its metadata for {source['csv_path'].name} "
+                        f"(CSV={source_rows}, metadata={expected_rows!r})."
+                    )
+                if source_first_ts != source["metadata"].get("first_timestamp_ms") or source_last_ts != source["metadata"].get("last_timestamp_ms"):
+                    raise HistoryMergeError(f"CSV time boundaries do not match metadata for {source['csv_path'].name}.")
             rows_by_timestamp = sorted(
                 by_timestamp.values(), key=lambda item: int(item["timestamp_ms"])
             )
