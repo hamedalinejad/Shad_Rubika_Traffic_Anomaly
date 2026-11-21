@@ -157,9 +157,14 @@ class GrafanaClient:
                 return parsed
             except urllib.error.HTTPError as exc:
                 status = int(exc.code)
-                # Read only a small response fragment; never log auth headers or request body.
-                # Do not read an HTTPError body here: a broken upstream can
-                # stall while streaming even a small diagnostic payload.
+                headers = exc.headers
+                # Read no HTTPError body: a broken upstream can stall while
+                # streaming diagnostics. Close the response immediately so
+                # repeated failed panels do not leak sockets.
+                try:
+                    exc.close()
+                except OSError:
+                    pass
                 detail = ""
                 retryable = status in {408, 425, 429} or status >= 500
                 kind = "auth" if status in (401, 403) else ("rate_limit" if status == 429 else ("server" if status >= 500 else "http"))
@@ -169,7 +174,7 @@ class GrafanaClient:
                 last_error = error
                 retry_after_seconds = 0.0
                 try:
-                    retry_after_seconds = max(0.0, min(120.0, float(exc.headers.get("Retry-After", 0))))
+                    retry_after_seconds = max(0.0, min(120.0, float(headers.get("Retry-After", 0))))
                 except (TypeError, ValueError, AttributeError):
                     retry_after_seconds = 0.0
                 delay = max(self.backoff * (2 ** attempt), retry_after_seconds)
