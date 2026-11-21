@@ -5,7 +5,7 @@
     "base_url": "http://172.21.19.40:3000",
     "username_env": "GRAFANA_USER",
     "password_env": "GRAFANA_PASSWORD",
-    "timeout_seconds": 90,
+    "timeout_seconds": 10,
     "verify_tls": false,
     "retries": 0,
     "retry_backoff_seconds": 2,
@@ -334,17 +334,9 @@
   "runtime": {
     "continue_on_panel_error": true,
     "prompt_attempts": 3,
-    "adaptive_range_enabled": true,
-    "adaptive_range_fallback_days": [
-      30,
-      14,
-      7,
-      3,
-      1
-    ],
-    "adaptive_range_fallback_hours": [
-      12
-    ]
+    "adaptive_range_enabled": false,
+    "adaptive_range_fallback_days": [],
+    "adaptive_range_fallback_hours": []
   },
   "_note_a4_2_2": "series identity comes from config/collector.json Registry; source.panel_files only selects which query JSON files to download",
   "_note_adaptive": "When the configured range returns empty frames, the collector retries end-anchored shorter windows and keeps the first non-empty result. Tables are never switched.",
