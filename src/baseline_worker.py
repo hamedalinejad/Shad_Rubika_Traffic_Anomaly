@@ -430,7 +430,7 @@ def _run_manual(
         preparation_context = PanelContext(
             panel_key=panel["panel_folder"],
             series_id=panel["series_id"],
-            raw_dir=run_preparation_root / "raw",
+            raw_dir=run_preparation_root / "source",
             historical_dir=run_preparation_root / "historical",
             baseline_dir=run_preparation_root / "baseline",
             reports_dir=run_preparation_root / "reports",
