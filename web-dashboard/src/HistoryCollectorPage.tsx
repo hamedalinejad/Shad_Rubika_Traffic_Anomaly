@@ -59,7 +59,7 @@ function timeLabel(value: unknown): string {
 
 function statusClass(status: unknown): string {
   const value = String(status || "unknown").toLowerCase();
-  if (["starting", "running", "stopping"].includes(value)) return "running";
+  if (["starting", "running", "stopping", "verification", "verifying"].includes(value)) return "running";
   if (value === "completed" || value === "dry_run") return "completed";
   if (value.includes("error") || value === "failed") return "failed";
   return "";
