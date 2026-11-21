@@ -1117,12 +1117,25 @@ class HistoricalDataPreparer:
             "point_source",
         ] = "unknown"
 
+        # Keep the complete prepared-History contract after gap filling.
+        # validate_for_baseline() and Baseline consumers rely on the nearest-slot
+        # mapping columns; dropping them here made every raw-History Baseline fail
+        # immediately after this stage, even though _rebuild_time_columns()
+        # had correctly regenerated them above.
         columns = [
             "series_id", "timestamp_ms", "value",
             "date", "time", "year", "month",
             "weekday", "weekday_index", "hour", "minute",
-            "slot_index", "is_valid", "point_source",
+            "slot_index", "is_valid",
+            "baseline_date", "baseline_slot_timestamp_ms",
+            "baseline_slot_offset_ms", "point_source",
         ]
+        missing_columns = [column for column in columns if column not in rebuilt.columns]
+        if missing_columns:
+            raise RuntimeError(
+                "Gap filling could not produce the complete prepared-History schema; "
+                f"missing columns: {missing_columns}"
+            )
         result = rebuilt[columns].copy()
         result["timestamp_ms"] = result["timestamp_ms"].astype("int64")
         result = result.sort_values("timestamp_ms").reset_index(drop=True)
