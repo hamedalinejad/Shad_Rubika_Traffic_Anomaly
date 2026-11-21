@@ -365,9 +365,9 @@ def _is_empty_extraction_error(exc: BaseException) -> bool:
     if not isinstance(exc, ResponseExtractionError):
         return False
     text = str(exc).casefold()
-    # Only an empty frame set with no Grafana error status is eligible for
-    # a shorter time window. Grafana may encode datasource/query failures as
-    # a non-200 result status without a separate error string.
+    # Only an empty frame set with no Grafana error status is retryable
+    # on the one full verification pass. Grafana may encode datasource/query
+    # failures as a non-200 result status without a separate error string.
     return "returned no data frames" in text and "status=" not in text
 
 
@@ -832,7 +832,9 @@ def main(argv: list[str] | None = None) -> int:
                     "timeout_seconds_per_request": 10,
                     "maximum_attempts_per_panel": 2,
                     "passes": ["initial_full_pass", "full_verification_pass"],
-                    "successful_artifacts_reused": True,
+                    "every_selected_panel_gets_two_grafana_requests": True,
+                    "first_pass_successful_artifacts_are_immutable": True,
+                    "second_pass_success_does_not_overwrite_first_pass": True,
                     "adaptive_range_fallbacks": False,
                     "internal_http_retries": 0,
                 },
@@ -987,6 +989,7 @@ def main(argv: list[str] | None = None) -> int:
             }
             attempt_number = int(record.get("attempt_count") or 0) + 1
             record["attempt_count"] = attempt_number
+            record["grafana_request_count"] = attempt_number
             record.setdefault("attempt_history", [])
             record.update({
                 "status": "running",
@@ -1091,21 +1094,44 @@ def main(argv: list[str] | None = None) -> int:
                 rechecked_panels += 1
                 record = panel_by_name[panel.name]
                 if record.get("status") == "downloaded":
+                    verification_attempt = int(record.get("attempt_count") or 0) + 1
+                    record["attempt_count"] = verification_attempt
+                    record["grafana_request_count"] = verification_attempt
+                    record["last_attempt_phase"] = "verification"
+                    record["last_attempt_started_at_utc"] = _utc_iso()
                     try:
                         verification = verify_panel_once(panel, cfg, client)
                         record["verification"] = verification
+                        record.setdefault("attempt_history", []).append({
+                            "attempt": verification_attempt,
+                            "phase": "verification",
+                            "at_utc": verification["checked_at_utc"],
+                            "success": True,
+                            "rows": verification["rows"],
+                            "verification_only": True,
+                        })
                         verified_panels += 1
                         print(
                             f"  VERIFIED: {panel.name} · {verification['rows']:,} rows "
                             "(first-pass immutable CSV retained)"
                         )
                     except Exception as exc:
+                        checked_at = _utc_iso()
                         record["verification"] = {
                             "status": "failed",
                             "error_type": type(exc).__name__,
                             "error": str(exc),
-                            "checked_at_utc": _utc_iso(),
+                            "checked_at_utc": checked_at,
                         }
+                        record.setdefault("attempt_history", []).append({
+                            "attempt": verification_attempt,
+                            "phase": "verification",
+                            "at_utc": checked_at,
+                            "success": False,
+                            "verification_only": True,
+                            "error_type": type(exc).__name__,
+                            "error": str(exc),
+                        })
                         verification_failed_panels += 1
                         manifest.setdefault("verification_errors", []).append({
                             "panel_file": panel.name,
