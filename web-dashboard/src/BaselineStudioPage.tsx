@@ -76,6 +76,7 @@ type BaselineRun = {
   stop_requested?: boolean;
   manifest?: any;
   progress?: any;
+  history_sources?: Record<string, { date?: string; run_id?: string; rows?: number }>;
   log_tail?: string;
 };
 
@@ -87,17 +88,17 @@ const MODES: Array<{ id: BaselineMode; title: string; description: string }> = [
   },
   {
     id: "automatic_selected",
-    title: "Automatic · selected folder",
+    title: "Build · latest downloaded History",
     description: "Build from the latest completed History Collector run already downloaded for the selected Series. No History download or Grafana query is started.",
   },
   {
     id: "automatic_all",
-    title: "Automatic · all downloaded panels",
+    title: "Build · all available downloaded History",
     description: "Build Baselines for all configured Series that already have a completed History Collector run. Each Series uses its latest available downloaded run.",
   },
   {
     id: "automatic_new",
-    title: "Automatic · downloaded new DCN panels",
+    title: "Build · downloaded History for new DCN",
     description: "Build only new DCN Series that already have a completed History Collector run. No new download is performed.",
   },
 ];
@@ -234,6 +235,10 @@ export function BaselineStudioPage() {
   const shownRun = selectedRunKey ? selectedRun : current;
   const shownManifest = shownRun?.manifest;
   const shownPanels = Array.isArray(shownManifest?.panels) ? shownManifest.panels : [];
+  const shownHistorySources = (
+    shownRun?.history_sources || shownManifest?.history_sources || {}
+  ) as Record<string, { date?: string; run_id?: string; rows?: number }>;
+  const shownHistorySourceEntries = Object.entries(shownHistorySources);
   const selectedPanel = info?.items.find((item) => item.panel_folder === folder);
   useEffect(() => {
     if (!selectedPanel) return;
@@ -663,14 +668,31 @@ export function BaselineStudioPage() {
             </div>
             {(shownManifest.source || shownPanels[0]?.source_provenance) && (
               <div className="baseline-history-progress">
-                <strong>Data lineage · {String((shownManifest.source || shownPanels[0]?.source_provenance)?.source_type || "historical source").replace(/_/g, " ")}</strong>
+                <strong>
+                  Data lineage · {shownHistorySourceEntries.length
+                    ? shownHistorySourceEntries.length + " existing History Collector run(s)"
+                    : String((shownManifest.source || shownPanels[0]?.source_provenance)?.source_type || "historical source").replace(/_/g, " ")}
+                </strong>
                 <span>
                   {(shownManifest.source || shownPanels[0]?.source_provenance)?.history_date
                     ? "History run " + (shownManifest.source || shownPanels[0]?.source_provenance).history_date + " / " + (shownManifest.source || shownPanels[0]?.source_provenance).history_run_id
                     : (shownManifest.source || shownPanels[0]?.source_provenance)?.history_version_id
                       ? "Prepared snapshot " + (shownManifest.source || shownPanels[0]?.source_provenance).history_version_id
-                      : "Current prepared history"}
+                      : shownHistorySourceEntries.length
+                        ? "Baseline is reading already-downloaded Raw History; no Grafana request is made here."
+                        : "Current prepared history"}
                 </span>
+                {shownManifest.raw_history_date && shownManifest.raw_history_run_id && (
+                  <small>Selected History run: {shownManifest.raw_history_date} / {shownManifest.raw_history_run_id}</small>
+                )}
+                {shownHistorySourceEntries.length > 0 && (
+                  <small>
+                    Inputs: {shownHistorySourceEntries.slice(0, 4).map(([panelFolder, source]) =>
+                      panelFolder + " " + (source.date || "—") + "/" + (source.run_id || "—")
+                    ).join(" · ")}
+                    {shownHistorySourceEntries.length > 4 ? " · +" + (shownHistorySourceEntries.length - 4) + " more" : ""}
+                  </small>
+                )}
                 <small>
                   Raw CSV SHA-256: {(shownManifest.source || shownPanels[0]?.source_provenance)?.raw_csv_sha256 || "not recorded"}
                 </small>
