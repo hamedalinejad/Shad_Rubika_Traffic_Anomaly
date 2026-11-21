@@ -642,7 +642,14 @@ def _run_manual(
         if isinstance(manifest.get("source"), dict) else {}
     )
     panel_source = source_provenance or {"source_type": "current_prepared_history"}
-    manifest["source"] = {**existing_source, **panel_source}
+    if total_panels == 1 or not existing_source:
+        manifest["source"] = {**existing_source, **panel_source}
+        if existing_source.get("history_sources"):
+            manifest["source"]["source_type"] = "raw_history_collector_runs"
+    else:
+        # Multi-panel Automatic runs keep their complete per-Series source map
+        # at run level; each panel carries its own detailed provenance below.
+        manifest["source"] = existing_source
     manifest["source"]["grafana_download_during_baseline"] = False
 
     running_panel = {
