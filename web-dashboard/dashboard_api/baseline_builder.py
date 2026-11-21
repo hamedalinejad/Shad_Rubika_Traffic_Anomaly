@@ -123,15 +123,16 @@ def _discover_raw_history_runs() -> dict[str, list[dict[str, Any]]]:
     )
     indexed: dict[str, list[dict[str, Any]]] = {}
 
-    # The configured History Collector root is authoritative. Also inspect the
-    # two established project raw roots for older runs created before the output
-    # directory was unified. Only date/run folders with a valid collection
-    # manifest and immutable sidecars can enter the catalog.
-    candidate_roots = [
-        configured_root,
-        (PROJECT_ROOT / "raw_collector").resolve(),
-        (PROJECT_ROOT / "data" / "raw").resolve(),
-    ]
+    # Baseline may consume only runs owned by the History Collector's
+    # canonical storage root. data/raw is a separate legacy preparation area,
+    # not a History download source and must never enter this catalog.
+    canonical_history_root = (PROJECT_ROOT / "raw_collector").resolve()
+    if configured_root != canonical_history_root:
+        raise BaselineStudioError(
+            "History Collector output.directory must resolve to the canonical "
+            f"raw_collector folder: {canonical_history_root}"
+        )
+    candidate_roots = [canonical_history_root]
     output_roots: list[Path] = []
     seen_roots: set[str] = set()
     for candidate in candidate_roots:
