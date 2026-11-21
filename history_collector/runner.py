@@ -583,6 +583,29 @@ def collect_panel_once(
         panel_info=panel_info,
     )
 
+
+def verify_panel_once(
+    panel: PanelQueryFile,
+    cfg: CollectorConfig,
+    client: GrafanaClient,
+) -> dict[str, Any]:
+    """Issue the second real Grafana request without altering the immutable first-pass CSV."""
+    end_inclusive = bool(cfg.raw.get("range", {}).get("end_inclusive", True))
+    epochs = _epochs_from_bounds(cfg.start, cfg.end, end_inclusive)
+    body = _panel_request(panel, cfg, epochs)
+    payload = client.query(body)
+    rows, invalid_count = extract_points(payload, cfg.timezone)
+    if not rows:
+        raise ResponseExtractionError("Verification query returned no usable time/value pairs.")
+    return {
+        "status": "verified",
+        "rows": len(rows),
+        "invalid_pairs_skipped": int(invalid_count),
+        "first_timestamp_ms": int(rows[0]["timestamp_ms"]),
+        "last_timestamp_ms": int(rows[-1]["timestamp_ms"]),
+        "checked_at_utc": _utc_iso(),
+    }
+
 def build_parser() -> Any:
     import argparse
 
@@ -1046,26 +1069,69 @@ def main(argv: list[str] | None = None) -> int:
                 stopped = True
                 break
 
-        # Pass 2: revisit the complete approved panel list exactly once.
-        # Panels that succeeded in pass 1 are served from their immutable,
-        # checksum-verified CSV + metadata; only unsuccessful panels contact
-        # Grafana again. Thus every panel has at most two 10-second requests.
+        # Pass 2: issue a second real Grafana request for every approved panel.
+        # A first-pass success is verified without rewriting its immutable CSV;
+        # a first-pass failure gets its one final opportunity to download.
         rechecked_panels = 0
+        verified_panels = 0
+        verification_failed_panels = 0
         if not stopped and not _stop_requested(stop_file):
             manifest["status"] = "verification"
             manifest["retry_round"] = 1
             manifest["retry_pending_panels"] = [panel.name for panel in accepted]
             _persist_run_state(manifest, manifest_path, progress_path)
             print(
-                f"\nVERIFICATION PASS 2/2: revisiting all {len(accepted)} approved panel(s); "
-                "successful immutable downloads will be reused."
+                f"\nVERIFICATION PASS 2/2: issuing one final request for all "
+                f"{len(accepted)} approved panel(s)."
             )
             for panel in accepted:
                 if _stop_requested(stop_file):
                     stopped = True
                     break
                 rechecked_panels += 1
-                attempt_panel(panel, "verification", terminal=True)
+                record = panel_by_name[panel.name]
+                if record.get("status") == "downloaded":
+                    try:
+                        verification = verify_panel_once(panel, cfg, client)
+                        record["verification"] = verification
+                        verified_panels += 1
+                        print(
+                            f"  VERIFIED: {panel.name} · {verification['rows']:,} rows "
+                            "(first-pass immutable CSV retained)"
+                        )
+                    except Exception as exc:
+                        record["verification"] = {
+                            "status": "failed",
+                            "error_type": type(exc).__name__,
+                            "error": str(exc),
+                            "checked_at_utc": _utc_iso(),
+                        }
+                        verification_failed_panels += 1
+                        manifest.setdefault("verification_errors", []).append({
+                            "panel_file": panel.name,
+                            "type": type(exc).__name__,
+                            "message": str(exc),
+                        })
+                        # The first-pass artifact already passed the complete
+                        # CSV/metadata/query-integrity checks. A failed second
+                        # observation is diagnostic and must not invalidate it.
+                        print(
+                            f"  VERIFICATION WARNING: {panel.name}: {exc}; "
+                            "retaining the valid first-pass artifact.",
+                            file=sys.stderr,
+                        )
+                    _persist_run_state(manifest, manifest_path, progress_path)
+                else:
+                    # No valid first-pass artifact exists: the second request
+                    # must be the final attempt to download and persist it.
+                    attempt_panel(panel, "verification", terminal=True)
+
+            print(
+                f"Verification summary: {verified_panels} confirmed, "
+                f"{verification_failed_panels} second-pass warnings, "
+                f"{max(0, rechecked_panels - verified_panels - verification_failed_panels)} "
+                "download retries."
+            )
 
         manifest["retry_pending_panels"] = []
         for record in manifest["panels"]:
@@ -1108,7 +1174,11 @@ def main(argv: list[str] | None = None) -> int:
             f"| Output: {cfg.output_dir}"
         )
         attempted = sum(int(record.get("attempt_count") or 0) for record in manifest["panels"])
-        print(f"Panel attempts: {attempted} | Maximum Grafana requests per panel: 2 | Verification panels visited: {rechecked_panels}")
+        print(
+            f"Panel attempts: {attempted} | Maximum Grafana requests per panel: 2 "
+            f"| Second-pass requests: {rechecked_panels} | Verified: {verified_panels} "
+            f"| Verification warnings: {verification_failed_panels}"
+        )
         print(f"Manifest: {manifest_path}")
         if manifest["status"] == "cancelled":
             print("Stop requested; current panel was allowed to finish before shutdown.")
