@@ -9,7 +9,7 @@ from urllib.parse import parse_qs
 from history_collector.merge import (
     HistoryMergeError, delete_history, inspect_history, merge_histories,
 )
-from dashboard_api.history import _json_body, _load_history_settings, _iter_runs, _read_json, _safe_run_dir, _utc_now
+from dashboard_api.history import _json_body, _load_history_settings, _iter_runs, _read_json, _history_start_lock
 
 
 def _root() -> Path:
@@ -77,19 +77,21 @@ def handle_history_management_post(handler, path: str, parsed) -> bool:
         payload = _json_body(handler)
         root = _root()
         if path.endswith("/merge"):
-            result = merge_histories(
-                root,
-                str(payload.get("date_a") or ""),
-                str(payload.get("run_a") or ""),
-                str(payload.get("date_b") or ""),
-                str(payload.get("run_b") or ""),
-                str(payload.get("name") or ""),
-            )
+            with _history_start_lock(root):
+                result = merge_histories(
+                    root,
+                    str(payload.get("date_a") or ""),
+                    str(payload.get("run_a") or ""),
+                    str(payload.get("date_b") or ""),
+                    str(payload.get("run_b") or ""),
+                    str(payload.get("name") or ""),
+                )
             handler.send_json(201, result)
         else:
             date = str(payload.get("date") or "")
             run_id = str(payload.get("run_id") or "")
-            delete_history(root, date, run_id)
+            with _history_start_lock(root):
+                delete_history(root, date, run_id)
             handler.send_json(200, {"ok": True, "date": date, "run_id": run_id, "deleted": True})
     except HistoryMergeError as exc:
         handler.send_json(400, {"ok": False, "error": str(exc)})
