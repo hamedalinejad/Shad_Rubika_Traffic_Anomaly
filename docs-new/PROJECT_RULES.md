@@ -79,6 +79,15 @@
 - CSV یا فایل legacy نباید بدون قرارداد صریح وارد مسیر تصمیم Core شود.
 - فعال‌سازی و rollback نسخه باید atomic و قابل ممیزی باشد.
 
+### مرزبندی History Collector و Baseline
+
+- فقط صفحه و سرویس History Collector مجاز به اجرای Query تاریخی Grafana و دانلود History است.
+- خروجی خام جدید فقط در مسیر تنظیم‌شده History Collector ذخیره می‌شود؛ مسیر پیش‌فرض `raw_collector/YYYY-MM-DD/{run_id}/` است و هر Run باید Manifest و metadata/checksum معتبر داشته باشد.
+- Baseline Builder فقط از Raw History Run کامل‌شده‌ای که از قبل وجود دارد، یا از نسخه Prepared ساخته‌شده از همان History استفاده می‌کند؛ Baseline هرگز History Collector را اجرا یا به Grafana متصل نمی‌کند.
+- حالت Automatic Selected از آخرین Run کامل‌شده همان Series استفاده می‌کند؛ Automatic All و New DCN نیز فقط Seriesهایی را می‌پذیرند که History دانلودشده معتبر دارند.
+- نبود History باید پیش از شروع ساخت Baseline به‌صورت خطای روشن گزارش شود؛ Baseline نباید برای رفع آن دانلود را به‌طور پنهانی شروع کند.
+- `data/raw/` فقط برای خواندن و سازگاری با Runهای قدیمی مجاز است؛ هیچ پردازش جدیدی نباید در آن فایل خام بنویسد.
+
 ## 7. سه Rule نهایی
 
 هیچ موتور تشخیص موازی یا Rule خارج از این فهرست به مسیر محصول اضافه نشود:
