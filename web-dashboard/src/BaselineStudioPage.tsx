@@ -76,7 +76,6 @@ type BaselineRun = {
   stop_requested?: boolean;
   manifest?: any;
   progress?: any;
-  history_progress?: any;
   log_tail?: string;
 };
 
@@ -625,7 +624,7 @@ export function BaselineStudioPage() {
           </button>
           <button type="button" onClick={() => void refresh()} disabled={busy}>Refresh</button>
           <span className="baseline-muted">
-            {mode === "automatic_new" ? "New DCN group only" : mode === "automatic_all" ? "All configured active panels" : "One target folder"}
+            {mode === "automatic_new" ? "New DCN with downloaded History" : mode === "automatic_all" ? "All Series with downloaded History" : "One Series / History source"}
           </span>
         </div>
       </section>
@@ -635,7 +634,7 @@ export function BaselineStudioPage() {
           <div>
             <h2>{selectedRunKey ? "Selected Baseline report" : "Live Baseline progress"}</h2>
             <p className="baseline-muted">
-              The worker report refreshes while downloading, preparing, validating and publishing each panel.
+              Builds Baselines only from existing History Collector downloads or validated prepared-history snapshots. This page never downloads from Grafana.
             </p>
           </div>
           {shownManifest && <RunStatus status={shownManifest.status} />}
@@ -680,17 +679,6 @@ export function BaselineStudioPage() {
                   {" · "}
                   Prepared rows: {(shownManifest.source || shownPanels[0]?.source_provenance)?.prepared_historical_rows ?? "—"}
                 </small>
-              </div>
-            )}
-            {shownRun?.history_progress && (
-              <div className="baseline-history-progress">
-                <strong>Grafana History collection</strong>
-                <span>
-                  {shownRun.history_progress.completed_panels ?? 0} / {shownRun.history_progress.total_panels ?? 0}
-                  {" panels · "}
-                  {shownRun.history_progress.progress_percent ?? 0}%
-                </span>
-                <small>Current: {shownRun.history_progress.current_panel || "—"}</small>
               </div>
             )}
             {selectedRunKey && <button type="button" onClick={showCurrent}>Back to current run</button>}
