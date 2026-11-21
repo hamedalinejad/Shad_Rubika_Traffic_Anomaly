@@ -306,6 +306,14 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
             context = dict(base_meta.get("panel_context") or {})
             range_a = (sources[0]["metadata"].get("range") or {})
             range_b = (sources[-1]["metadata"].get("range") or {})
+            request_sql_hashes = sorted({
+                str(value)
+                for source in sources
+                for value in (source["metadata"].get("request_sql_sha256") or [])
+                if isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{64}", value)
+            })
+            if not request_sql_hashes:
+                raise HistoryMergeError(f"Missing SQL request provenance for {panel_name}.")
             metadata = {
                 "schema_version": 1,
                 "panel_file": panel_name,
@@ -327,6 +335,7 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
                 "first_value": rows_by_timestamp[0]["value"],
                 "last_value": rows_by_timestamp[-1]["value"],
                 "series_names": sorted({row["series_name"] for row in by_timestamp.values()}),
+                "request_sql_sha256": request_sql_hashes,
                 "csv_file": csv_path.name,
                 "panel_output_dir": str(destination),
                 "content_sha256": digest,
@@ -358,6 +367,13 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
                 "content_sha256": digest,
                 "first_timestamp_ms": first_ts,
                 "last_timestamp_ms": last_ts,
+                "data_start_utc": rows_by_timestamp[0]["timestamp_utc"],
+                "data_end_utc": rows_by_timestamp[-1]["timestamp_utc"],
+                "data_start_local": rows_by_timestamp[0]["timestamp_local"],
+                "data_end_local": rows_by_timestamp[-1]["timestamp_local"],
+                "effective_start_local": rows_by_timestamp[0]["timestamp_local"],
+                "effective_end_local": rows_by_timestamp[-1]["timestamp_local"],
+                "range_label": "merged",
                 "output_folder": folder,
                 "merge": metadata["merge"],
             })
