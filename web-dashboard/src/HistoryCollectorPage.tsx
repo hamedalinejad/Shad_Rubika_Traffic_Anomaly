@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   fetchHistoryCollection,
+  fetchManagedHistories,
+  fetchManagedHistoryDetail,
   fetchHistoryCollections,
   fetchHistoryInfo,
   fetchHistoryStatus,
   fetchSeriesList,
   postHistoryStart,
   postHistoryStop,
+  postHistoryMerge,
+  postHistoryDelete,
 } from "./api/client";
 
 type HistoryInfo = {
@@ -99,6 +103,11 @@ export function HistoryCollectorPage() {
   const [liveError, setLiveError] = useState("");
   const [listError, setListError] = useState("");
   const [notice, setNotice] = useState("");
+  const [managedHistories, setManagedHistories] = useState<any[]>([]);
+  const [mergeSelection, setMergeSelection] = useState<string[]>([]);
+  const [mergeName, setMergeName] = useState("");
+  const [managedDetail, setManagedDetail] = useState<any | null>(null);
+  const [managementBusy, setManagementBusy] = useState(false);
   const liveRefreshInFlight = useRef(false);
   const listRefreshInFlight = useRef(false);
   const detailRequestSequence = useRef(0);
@@ -126,14 +135,16 @@ export function HistoryCollectorPage() {
     if (listRefreshInFlight.current) return;
     listRefreshInFlight.current = true;
     try {
-      const [infoData, collectionsData, seriesData] = await Promise.all([
+      const [infoData, collectionsData, seriesData, managedData] = await Promise.all([
         fetchHistoryInfo(),
         fetchHistoryCollections(150),
         fetchSeriesList(),
+        fetchManagedHistories(),
       ]);
       setInfo(infoData);
       setCollections(collectionsData.items || []);
       setFolders(collectionsData.folders || []);
+      setManagedHistories(managedData.items || []);
       const registryItems = Array.isArray(seriesData.items) ? seriesData.items : [];
       const enabledItems = registryItems.filter((item: any) => item.enabled !== false);
       setSeries(enabledItems);
@@ -437,6 +448,98 @@ export function HistoryCollectorPage() {
             </tbody>
           </table>
         </div>
+      </section>
+
+      <section className="phase-d-panel">
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+          <div>
+            <h2 style={{ margin: 0 }}>History Data management & merge</h2>
+            <p className="history-muted" style={{ margin: "6px 0 0" }}>Choose exactly two completed histories. Merged results are saved as a new immutable History and can be merged again.</p>
+          </div>
+          <button type="button" onClick={() => void refreshLists()} disabled={managementBusy}>Refresh histories</button>
+        </div>
+        <div className="history-controls" style={{ margin: "14px 0" }}>
+          <label>New merged History name
+            <input value={mergeName} maxLength={64} onChange={(event) => setMergeName(event.target.value)} placeholder="e.g. DCN_120d_combined" disabled={managementBusy} />
+          </label>
+          <button type="button" className="history-primary" disabled={managementBusy || mergeSelection.length !== 2 || !mergeName.trim()} onClick={async () => {
+            const [left, right] = mergeSelection.map((key) => managedHistories.find((item) => item.date + "/" + item.run_id === key));
+            if (!left || !right) return;
+            setManagementBusy(true); setError(""); setNotice("");
+            try {
+              const result = await postHistoryMerge({ date_a: left.date, run_a: left.run_id, date_b: right.date, run_b: right.run_id, name: mergeName.trim() });
+              setNotice("Merged History created: " + result.name + " · " + result.summary.total_rows.toLocaleString("en-GB") + " rows");
+              setMergeSelection([]); setMergeName(""); setManagedDetail(null);
+              await refreshLists();
+            } catch (reason) {
+              setError(reason instanceof Error ? reason.message : "History merge failed.");
+            } finally { setManagementBusy(false); }
+          }}>Merge selected ({mergeSelection.length}/2)</button>
+        </div>
+        <div className="history-table-wrap">
+          <table className="history-table">
+            <thead><tr><th>Merge</th><th>History name / date</th><th>Type</th><th>Created</th><th>Range</th><th>Queries / rows</th><th>Actions</th></tr></thead>
+            <tbody>
+              {managedHistories.map((item) => {
+                const key = item.date + "/" + item.run_id;
+                const selectable = ["completed", "completed_with_errors"].includes(item.status);
+                return <tr key={key}>
+                  <td><input aria-label={"Select " + (item.name || item.run_id) + " for merge"} type="checkbox" checked={mergeSelection.includes(key)} disabled={managementBusy || (!mergeSelection.includes(key) && mergeSelection.length >= 2) || !selectable} onChange={(event) => setMergeSelection((current) => event.target.checked ? [...current, key] : current.filter((value) => value !== key))} /></td>
+                  <td><strong>{item.name || item.run_id}</strong><br /><span className="history-muted">{item.date} · {item.run_id}</span></td>
+                  <td>{item.kind === "merged" ? "Merged" : "Downloaded"}</td>
+                  <td>{timeLabel(item.started_at_utc || item.completed_at_utc)}</td>
+                  <td>{item.start_local || "—"}<br /><span className="history-muted">to {item.end_local || "—"}</span></td>
+                  <td>{item.total_panels ?? 0} queries<br /><span className="history-muted">{Number(item.total_rows || 0).toLocaleString("en-GB")} rows</span></td>
+                  <td style={{ whiteSpace: "nowrap" }}>
+                    <button type="button" disabled={managementBusy} onClick={async () => {
+                      setManagementBusy(true); setError("");
+                      try { setManagedDetail(await fetchManagedHistoryDetail(item.date, item.run_id)); }
+                      catch (reason) { setError(reason instanceof Error ? reason.message : "Could not inspect History."); }
+                      finally { setManagementBusy(false); }
+                    }}>View</button>{" "}
+                    <button type="button" className="history-danger" disabled={managementBusy || isRunning || ["starting", "running", "stopping"].includes(item.status)} onClick={async () => {
+                      if (!window.confirm("Permanently delete this History and all files inside its folder? This cannot be undone.")) return;
+                      setManagementBusy(true); setError("");
+                      try {
+                        await postHistoryDelete(item.date, item.run_id);
+                        setManagedHistories((current) => current.filter((row) => row.date + "/" + row.run_id !== key));
+                        setMergeSelection((current) => current.filter((value) => value !== key));
+                        if (managedDetail?.date === item.date && managedDetail?.run_id === item.run_id) setManagedDetail(null);
+                        setNotice("History and its files were deleted.");
+                        await refreshLists();
+                      } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not delete History."); }
+                      finally { setManagementBusy(false); }
+                    }}>Delete</button>
+                  </td>
+                </tr>;
+              })}
+              {!managedHistories.length && <tr><td colSpan={7} className="history-muted">No saved History Data found.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+        {managedDetail && (
+          <div style={{ marginTop: 18 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+              <h3 style={{ margin: 0 }}>Query details · {managedDetail.date} / {managedDetail.run_id}</h3>
+              <button type="button" onClick={() => setManagedDetail(null)}>Close</button>
+            </div>
+            <div className="history-table-wrap" style={{ marginTop: 10 }}>
+              <table className="history-table">
+                <thead><tr><th>Query</th><th>Series</th><th>Rows</th><th>First sample</th><th>Last sample</th><th>Source interval</th><th>CSV</th></tr></thead>
+                <tbody>{(managedDetail.panels || []).map((panel: any) => <tr key={panel.panel_file}>
+                  <td><strong>{panel.panel_title || panel.panel_file}</strong><br /><span className="history-muted">{panel.panel_file}</span></td>
+                  <td>{panel.series_id || "—"}</td>
+                  <td>{Number(panel.rows || 0).toLocaleString("en-GB")}</td>
+                  <td>{panel.range?.start_local || (panel.data_start_utc ? timeLabel(panel.data_start_utc) : "—")}</td>
+                  <td>{panel.range?.end_local || (panel.data_end_utc ? timeLabel(panel.data_end_utc) : "—")}</td>
+                  <td>{panel.source_interval_seconds ? panel.source_interval_seconds + "s" : "—"}</td>
+                  <td>{panel.csv_file || "—"}</td>
+                </tr>)}</tbody>
+              </table>
+            </div>
+            <p className="history-muted">Merge policy: exact timestamp + same value is deduplicated. Conflicting values at the same timestamp stop the merge. Samples within 5 seconds are preserved and counted as possible clock jitter; they are never silently rounded or discarded.</p>
+          </div>
+        )}
       </section>
 
       {manifest && (
