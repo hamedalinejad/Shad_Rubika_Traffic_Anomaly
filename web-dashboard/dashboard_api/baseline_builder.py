@@ -661,6 +661,13 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
             raise ValueError
     except (TypeError, ValueError, OverflowError) as exc:
         raise BaselineStudioError("min_samples_ready must be a positive whole number.") from exc
+    minimum_feasible_window = 7 * min_samples_ready
+    if window_days < minimum_feasible_window:
+        raise BaselineStudioError(
+            f"A {window_days}-day window cannot provide {min_samples_ready} observations "
+            f"for each weekday/slot group. Use at least {minimum_feasible_window} days "
+            "or lower the READY sample threshold."
+        )
 
     folder = str(payload.get("folder") or "").strip()
     history_version_id = str(payload.get("history_version_id") or "").strip()
