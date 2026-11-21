@@ -13,7 +13,6 @@ import os
 import re
 import shutil
 import uuid
-from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -149,6 +148,7 @@ def inspect_history(root: Path, date: str, run_id: str) -> dict[str, Any]:
             "csv_file": item["csv_path"].name,
             "content_sha256": meta.get("content_sha256"),
             "source_interval_seconds": (meta.get("panel_context") or {}).get("source_interval_seconds"),
+            "merge": meta.get("merge") or {},
         })
     return {"date": date, "run_id": run_id, "manifest": manifest, "panels": items}
 
@@ -173,8 +173,8 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
         left, right = panels_a[panel_name], panels_b[panel_name]
         lm, rm = left["metadata"], right["metadata"]
         lp, rp = left["panel"], right["panel"]
-        if lm.get("panel_sha256") != rm.get("panel_sha256"):
-            raise HistoryMergeError(f"Query definition changed between sources for {panel_name}; refusing to merge incompatible data.")
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", str(lm.get("panel_sha256") or "")) or lm.get("panel_sha256") != rm.get("panel_sha256"):
+            raise HistoryMergeError(f"Query definition fingerprint is missing or changed between sources for {panel_name}; refusing to merge incompatible data.")
         lctx, rctx = lm.get("panel_context") or {}, rm.get("panel_context") or {}
         if str(lctx.get("series_id") or lp.get("series_id") or "") != str(rctx.get("series_id") or rp.get("series_id") or ""):
             raise HistoryMergeError(f"Series identity differs between sources for {panel_name}.")
@@ -310,7 +310,7 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
                 "immutable": True,
                 "extractor_schema_version": 2,
                 "merge": {
-                    "algorithm": "exact-timestamp-dedup-v1",
+                    "algorithm": "grid-slot-dedup-v1",
                     "source_histories": [{"date": date_a, "run_id": run_a}, {"date": date_b, "run_id": run_b}],
                     "source_csv_sha256": [s["metadata"].get("content_sha256") for s in sources],
                     "input_rows": all_rows,
