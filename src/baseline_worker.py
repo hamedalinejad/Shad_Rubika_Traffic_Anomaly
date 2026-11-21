@@ -27,7 +27,7 @@ from src.baseline_creator import (
     _load_creator_settings,
 )
 from src.panel_context import PanelContext, list_registered_baseline_folders
-from src.utils import DATA_BASELINE, DATA_HISTORICAL, DATA_RAW, DATA_REPORTS
+from src.utils import DATA_BASELINE, DATA_HISTORICAL, DATA_REPORTS
 
 
 def _utc_now() -> str:
@@ -87,12 +87,24 @@ def _configured_registry() -> list[dict[str, str]]:
     ]
 
 
+def _history_output_root() -> Path:
+    """Resolve the one canonical raw-History store configured for History Collector."""
+    config = _read_json(ROOT / "history_collector" / "config.json")
+    if not isinstance(config, dict):
+        raise RuntimeError("History Collector configuration is unavailable.")
+    output = config.get("output") if isinstance(config.get("output"), dict) else {}
+    raw = Path(str(output.get("directory") or "raw_collector")).expanduser()
+    return raw.resolve() if raw.is_absolute() else (ROOT / raw).resolve()
+
+
 def _context_for_folder(folder: str) -> tuple[PanelContext, dict[str, str]]:
     panel = _panel_for_folder(folder)
     context = PanelContext(
         panel_key=panel["panel_folder"],
         series_id=panel["series_id"],
-        raw_dir=DATA_RAW / panel["panel_folder"],
+        # Raw files are resolved by _raw_history_source from the selected
+        # History run manifest; this is only the canonical History store root.
+        raw_dir=_history_output_root(),
         historical_dir=DATA_HISTORICAL / panel["panel_folder"],
         baseline_dir=DATA_BASELINE / panel["panel_folder"],
         reports_dir=DATA_REPORTS / panel["panel_folder"],
