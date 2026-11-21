@@ -1076,7 +1076,7 @@ def main(argv: list[str] | None = None) -> int:
             manifest["retry_pending_panels"] = [panel.name for panel in accepted]
             _persist_run_state(manifest, manifest_path, progress_path)
             print(
-                f"\\nVERIFICATION PASS 2/2: revisiting all {len(accepted)} approved panel(s); "
+                f"\nVERIFICATION PASS 2/2: revisiting all {len(accepted)} approved panel(s); "
                 "successful immutable downloads will be reused."
             )
             for panel in accepted:
