@@ -652,6 +652,15 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
         raise BaselineStudioError(
             f"window_days must be between {minimum_window} and {MAX_WINDOW_DAYS}."
         )
+    try:
+        raw_min_samples = payload.get("min_samples_ready", info["settings"]["min_samples_ready"])
+        if isinstance(raw_min_samples, bool):
+            raise ValueError
+        min_samples_ready = int(raw_min_samples)
+        if str(min_samples_ready) != str(raw_min_samples).strip() or min_samples_ready < 1:
+            raise ValueError
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise BaselineStudioError("min_samples_ready must be a positive whole number.") from exc
 
     folder = str(payload.get("folder") or "").strip()
     history_version_id = str(payload.get("history_version_id") or "").strip()
@@ -808,7 +817,7 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
                 "grafana_download_during_baseline": False,
             },
             "window_days": window_days,
-            "min_samples_ready": info["settings"]["min_samples_ready"],
+            "min_samples_ready": min_samples_ready,
             "started_at_utc": _utc_now(),
             "process_id": None,
             "expected_panels": selected_count,
@@ -855,6 +864,8 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
             str(run_dir),
             "--window-days",
             str(window_days),
+            "--min-samples-ready",
+            str(min_samples_ready),
             "--stop-file",
             str(stop_file),
         ]
@@ -935,7 +946,7 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
         "run_id": run_id,
         "date": date_token,
         "window_days": window_days,
-        "min_samples_ready": info["settings"]["min_samples_ready"],
+        "min_samples_ready": min_samples_ready,
         "selected_panels": selected_count,
         "history_version_id": history_version_id or None,
         "raw_history_date": raw_history_date or None,
