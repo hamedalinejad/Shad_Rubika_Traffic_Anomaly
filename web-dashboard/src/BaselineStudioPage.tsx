@@ -768,7 +768,10 @@ export function BaselineStudioPage() {
                     <br />
                     <small>
                       {item.baseline_window_days && item.baseline_window_days !== "all"
-                        ? String(item.baseline_window_days) + "d requested · " + (typeof item.baseline_window_coverage_ratio === "number" ? (item.baseline_window_coverage_ratio * 100).toFixed(1) + "% covered" : "coverage unavailable")
+                        ? String(item.baseline_window_days) + "d requested · span " +
+                          (typeof item.baseline_window_coverage_ratio === "number" ? (item.baseline_window_coverage_ratio * 100).toFixed(1) + "%" : "—") +
+                          " · samples " +
+                          (typeof item.baseline_window_sample_coverage_ratio === "number" ? (item.baseline_window_sample_coverage_ratio * 100).toFixed(1) + "%" : "—")
                         : "Full available history"}
                     </small>
                   </td>
