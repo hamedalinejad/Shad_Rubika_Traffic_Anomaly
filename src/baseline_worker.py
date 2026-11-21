@@ -404,6 +404,7 @@ def _run_manual(
     raw_history_date: str | None = None,
     raw_history_run_id: str | None = None,
     total_panels: int = 1,
+    pipeline_mode: str = "manual",
 ) -> dict[str, Any]:
     if isinstance(total_panels, bool) or not isinstance(total_panels, int) or total_panels < 1:
         raise ValueError("total_panels must be a positive integer.")
@@ -636,8 +637,13 @@ def _run_manual(
     manifest["expected_panels"] = total_panels
     if not manifest.get("selected_folders"):
         manifest["selected_folders"] = [folder]
-    if total_panels == 1 or not manifest.get("source"):
-        manifest["source"] = source_provenance or {"source_type": "current_prepared_history"}
+    existing_source = (
+        manifest.get("source")
+        if isinstance(manifest.get("source"), dict) else {}
+    )
+    panel_source = source_provenance or {"source_type": "current_prepared_history"}
+    manifest["source"] = {**existing_source, **panel_source}
+    manifest["source"]["grafana_download_during_baseline"] = False
 
     running_panel = {
         "panel_folder": panel["panel_folder"],
@@ -680,7 +686,7 @@ def _run_manual(
             window_days=window_days,
             min_samples=int(MIN_SAMPLES_READY),
         )
-        builder.meta["pipeline_mode"] = "manual"
+        builder.meta["pipeline_mode"] = pipeline_mode
         builder.meta["min_samples_ready"] = int(MIN_SAMPLES_READY)
         builder.load_historical(path=historical_path)
         if source_provenance:
@@ -831,6 +837,7 @@ def run_worker(args: argparse.Namespace) -> int:
                 raw_history_date=args.raw_history_date,
                 raw_history_run_id=args.raw_history_run_id,
                 total_panels=1,
+                pipeline_mode="manual",
             )
             manifest["status"] = "completed"
             manifest["stage"] = "completed"
@@ -924,6 +931,7 @@ def run_worker(args: argparse.Namespace) -> int:
                         raw_history_date=str(source["date"]),
                         raw_history_run_id=str(source["run_id"]),
                         total_panels=len(expected),
+                        pipeline_mode=args.mode,
                     )
                 except KeyboardInterrupt:
                     raise
