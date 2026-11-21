@@ -227,6 +227,21 @@ def _persist_run_state(
     rows = sum(int(item.get("rows") or 0) for item in panels)
     current = next((item.get("panel_file") for item in panels if item.get("status") in {"running", "verifying"}), None)
     total = len(panels)
+    verification_stage = str(manifest.get("stage") or "").casefold() == "verification"
+    if verification_stage and total:
+        verification_completed = sum(
+            1 for item in panels
+            if item.get("status") in {"downloaded", "failed"}
+            and (
+                isinstance(item.get("verification"), dict)
+                or item.get("last_attempt_phase") == "verification"
+            )
+        )
+        progress_percent = 90.0 + (verification_completed / total) * 10.0
+    else:
+        # Pass 1 occupies 0–90%; the complete second Grafana pass occupies 90–100%.
+        progress_percent = (completed / total) * 90.0 if total else 100.0
+
     manifest["summary"] = {
         "total_panels": total,
         "completed_panels": completed,
@@ -236,7 +251,7 @@ def _persist_run_state(
         "not_started_panels": not_started,
         "reused_existing_files": reused_existing,
         "total_rows": rows,
-        "progress_percent": round((completed / total) * 100, 1) if total else 100.0,
+        "progress_percent": round(min(100.0, progress_percent), 1),
     }
     progress = {
         "schema_version": 1,
@@ -1177,9 +1192,14 @@ def main(argv: list[str] | None = None) -> int:
         succeeded = sum(record.get("status") == "downloaded" for record in manifest["panels"])
         failed = sum(record.get("status") == "failed" for record in manifest["panels"])
         skipped = sum(record.get("status") == "skipped" for record in manifest["panels"])
+        manifest["verification_failed_panels"] = int(verification_failed_panels)
         manifest["status"] = (
             "cancelled" if stopped or _stop_requested(stop_file)
-            else ("completed_with_errors" if failed else "completed")
+            else (
+                "completed_with_errors"
+                if failed or verification_failed_panels
+                else "completed"
+            )
         )
         manifest["completed_at_utc"] = _utc_iso()
         manifest["process_exit_code"] = 130 if manifest["status"] == "cancelled" else (1 if failed else 0)
