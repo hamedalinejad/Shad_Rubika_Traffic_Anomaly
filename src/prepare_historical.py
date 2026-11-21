@@ -1228,8 +1228,8 @@ class HistoricalDataPreparer:
             "series_id", "timestamp_ms", "value",
             "date", "time", "year", "month",
             "weekday", "weekday_index", "hour", "minute",
-            "slot_index", "baseline_date", "baseline_slot_timestamp_ms",
-            "baseline_slot_offset_ms",
+            "slot_index", "is_valid", "baseline_date",
+            "baseline_slot_timestamp_ms", "baseline_slot_offset_ms",
         ]
         missing_cols = [c for c in required if c not in df.columns]
         add("required_columns", len(missing_cols) == 0,
