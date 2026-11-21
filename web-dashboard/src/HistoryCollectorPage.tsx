@@ -259,6 +259,7 @@ export function HistoryCollectorPage() {
             <h2 style={{ marginBottom: 5 }}>Historical data collection</h2>
             <p className="history-muted" style={{ margin: 0 }}>
               Run the Python History Collector from this dashboard. The selected duration ends at the exact run-start time.
+              Each valid query has a 10-second request limit: one first-pass attempt, then one final check after the full first pass. No extra retry loop is used.
             </p>
           </div>
           <HistoryStatus status={isRunning ? currentStatus : (currentStatus === "idle" ? "ready" : currentStatus)} />
@@ -329,7 +330,7 @@ export function HistoryCollectorPage() {
               <small className="history-series-footnote">Each selected signal is downloaded independently into its configured source-group folder (for example DCN or MCI-WAN) inside the dated run directory. The run manifest and metadata retain the canonical Series ID.</small>
             </div>
             <p className="history-muted" style={{ margin: "12px 0 0" }}>
-              The collector requests the selected interval for each selected Series. Each signal is exported independently; partial source coverage is preserved and recorded in that Series manifest.
+              The collector requests the selected interval for each selected Series. Each signal is exported independently; partial source coverage is preserved and recorded in that Series manifest. A query can take up to 20 seconds total in the worst case (two separate attempts, each capped at 10 seconds).
             </p>
             <div className="history-detail-grid" style={{ marginTop: 14 }}>
               <div><span>Enabled query files</span><strong>{info?.configured_panels ?? "—"}</strong></div>
