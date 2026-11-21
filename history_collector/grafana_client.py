@@ -97,10 +97,13 @@ def _read_response_with_deadline(response: Any, max_bytes: int, timeout: float) 
 class GrafanaClient:
     def __init__(self, config: dict[str, Any]):
         self.base_url = str(config.get("base_url", "")).rstrip("/")
-        self.timeout = float(config.get("timeout_seconds", 90))
+        # The History Collector contract is one bounded request per panel
+        # in each of exactly two passes. Enforce the ten-second wall-clock cap
+        # here even if a deployment has an older/larger config value.
+        self.timeout = min(10.0, max(0.1, float(config.get("timeout_seconds", 10))))
         self.verify_tls = bool(config.get("verify_tls", True))
-        self.retries = int(config.get("retries", 2))
-        self.backoff = max(0.0, float(config.get("retry_backoff_seconds", 2.0)))
+        self.retries = 0
+        self.backoff = 0.0
         self.max_response_bytes = int(config.get("max_response_bytes", 268435456))
         username, password = resolve_credentials(config)
         token = base64.b64encode(f"{username}:{password}".encode("utf-8")).decode("ascii")
