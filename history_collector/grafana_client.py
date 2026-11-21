@@ -130,9 +130,14 @@ class GrafanaClient:
         for attempt in range(self.retries + 1):
             request_deadline = time.monotonic() + self.timeout
             try:
+                connect_remaining = request_deadline - time.monotonic()
+                if connect_remaining <= 0:
+                    raise socket.timeout(
+                        f"Grafana connection exceeded the {self.timeout:g}s total request deadline"
+                    )
                 with urllib.request.urlopen(
                     request,
-                    timeout=max(0.001, request_deadline - time.monotonic()),
+                    timeout=connect_remaining,
                     context=context,
                 ) as response:
                     payload = _read_response_with_deadline(
