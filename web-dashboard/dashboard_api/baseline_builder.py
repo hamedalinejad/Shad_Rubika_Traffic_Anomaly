@@ -168,10 +168,19 @@ def _discover_raw_history_runs() -> dict[str, list[dict[str, Any]]]:
         reverse=True,
     )
     for run_dir in run_dirs[:500]:
-        manifest = _read_json(run_dir / "collection_manifest.json")
-        if not manifest or str(manifest.get("status") or "").casefold() not in {
-            "completed", "completed_with_errors"
-        }:
+        try:
+            manifest = _read_optional_json(run_dir / "collection_manifest.json")
+        except BaselineStudioError:
+            # A stale/incomplete/corrupt historical run is isolated to that run;
+            # it must not take down the entire Baseline catalog.
+            continue
+        if (
+            not manifest
+            or str(manifest.get("run_id") or "") != run_dir.name
+            or str(manifest.get("status") or "").casefold() not in {
+                "completed", "completed_with_errors"
+            }
+        ):
             continue
         for panel in manifest.get("panels") or []:
             if not isinstance(panel, dict) or str(panel.get("status") or "").casefold() != "downloaded":
@@ -189,7 +198,10 @@ def _discover_raw_history_runs() -> dict[str, list[dict[str, Any]]]:
                 csv_path.relative_to(run_dir.resolve())
             except (OSError, ValueError):
                 continue
-            if not csv_path.is_file() or csv_path.stat().st_size <= 0:
+            try:
+                if not csv_path.is_file() or csv_path.stat().st_size <= 0:
+                    continue
+            except OSError:
                 continue
             metadata_path = None
             metadata_value = panel.get("metadata_file")
@@ -210,8 +222,14 @@ def _discover_raw_history_runs() -> dict[str, list[dict[str, Any]]]:
             # by the manual Baseline worker. Integrity is re-hashed at selection time.
             if metadata_path is None or metadata_path != csv_path.with_name(csv_path.stem + ".metadata.json"):
                 continue
-            metadata = _read_json(metadata_path)
-            panel_context = metadata.get("panel_context") if isinstance(metadata, dict) and isinstance(metadata.get("panel_context"), dict) else {}
+            try:
+                metadata = _read_optional_json(metadata_path)
+            except BaselineStudioError:
+                # One broken sidecar only disqualifies its own raw-history item.
+                continue
+            if metadata is None:
+                continue
+            panel_context = metadata.get("panel_context") if isinstance(metadata.get("panel_context"), dict) else {}
             raw_rows = metadata.get("row_count") if isinstance(metadata, dict) else None
             record_rows = panel.get("rows")
             if (
@@ -411,14 +429,26 @@ def _read_run(run_dir: Path, *, include_log: bool = False) -> dict[str, Any] | N
         return None
     if manifest is None:
         return None
+    runtime_status_errors: list[str] = []
+    runtime_snapshots: dict[str, dict[str, Any] | None] = {}
+    for name in ("progress", "history_progress"):
+        try:
+            runtime_snapshots[name] = _read_optional_json(run_dir / f"{name}.json")
+        except BaselineStudioError as exc:
+            # Progress is telemetry, not the authoritative run manifest.
+            # Keep the status/catalog endpoint usable when a snapshot is damaged.
+            runtime_snapshots[name] = None
+            runtime_status_errors.append(str(exc))
+
     result: dict[str, Any] = {
         "date": run_dir.parent.name,
         "run_id": run_dir.name,
         "manifest": manifest,
-        "progress": _read_optional_json(run_dir / "progress.json"),
-        "history_progress": _read_optional_json(run_dir / "history_progress.json"),
+        **runtime_snapshots,
         "stop_requested": (run_dir / "stop.request").is_file(),
     }
+    if runtime_status_errors:
+        result["runtime_status_errors"] = runtime_status_errors
     if include_log:
         try:
             log_path = run_dir / "worker.log"
@@ -461,7 +491,12 @@ def _active_run(reports_root: Path) -> dict[str, Any] | None:
             continue
         manifest = result["manifest"]
         if manifest.get("status") in {"starting", "running"}:
-            identity = _read_json(run_dir / "worker_identity.json") or {}
+            try:
+                identity = _read_optional_json(run_dir / "worker_identity.json") or {}
+            except BaselineStudioError:
+                # A missing/corrupt identity sidecar must not break run discovery;
+                # fall back to the PID sidecar and manifest process ID.
+                identity = {}
             worker_pid = identity.get("pid") or manifest.get("process_id")
             expected_started_at = (
                 identity.get("launch_observed_at_utc")
