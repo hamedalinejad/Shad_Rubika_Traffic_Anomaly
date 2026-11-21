@@ -28,6 +28,7 @@ type CollectionSummary = {
   completed_panels?: number;
   successful_panels?: number;
   failed_panels?: number;
+  verification_failed_panels?: number;
   total_rows?: number;
 };
 
@@ -418,7 +419,13 @@ export function HistoryCollectorPage() {
                   <td><strong>{item.date}</strong><br /><span className="history-muted">{item.run_id}</span></td>
                   <td><HistoryStatus status={item.status} /></td>
                   <td>{item.duration_days ? "Last " + item.duration_days + " days" : "—"}<br /><span className="history-muted">{item.start_local || "—"} → {item.end_local || "—"}</span></td>
-                  <td>{item.successful_panels ?? 0} / {item.failed_panels ?? 0}<br /><span className="history-muted">{item.completed_panels ?? 0} / {item.total_panels ?? 0} processed</span></td>
+                  <td>
+                    {item.successful_panels ?? 0} / {item.failed_panels ?? 0}
+                    <br /><span className="history-muted">{item.completed_panels ?? 0} / {item.total_panels ?? 0} processed</span>
+                    {Boolean(item.verification_failed_panels) && (
+                      <><br /><span className="bad">{item.verification_failed_panels} verification warning(s)</span></>
+                    )}
+                  </td>
                   <td>{Number(item.total_rows || 0).toLocaleString("en-GB")}</td>
                   <td><button type="button" onClick={() => void openCollection(item)}>Open report</button></td>
                 </tr>
