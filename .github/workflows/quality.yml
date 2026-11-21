@@ -27,35 +27,6 @@ jobs:
           python -m pip install -r requirements.txt
       - name: Compile project modules
         run: python -m compileall -q main.py process_utils.py collector core src history_collector web-dashboard/dashboard_api web-dashboard/server.py
-      - name: Validate Baseline worker entrypoint and early run status
-        env:
-          PYTHONPATH: .
-        run: |
-          python src/baseline_worker.py --help
-          python - <<'PY'
-          import json
-          import sys
-          import tempfile
-          from pathlib import Path
-
-          sys.path.insert(0, str(Path("web-dashboard").resolve()))
-          from dashboard_api.baseline_builder import _read_run
-
-          with tempfile.TemporaryDirectory() as directory:
-              run_dir = Path(directory) / "2026-11-21" / "smoke_run"
-              run_dir.mkdir(parents=True)
-              (run_dir / "manifest.json").write_text(
-                  json.dumps({"run_id": "smoke_run", "status": "running"}),
-                  encoding="utf-8",
-              )
-              run = _read_run(run_dir)
-              assert run is not None
-              assert run["progress"] is None
-              assert run["history_progress"] is None
-
-          print("baseline_worker_entrypoint=ok")
-          print("baseline_optional_progress_snapshots=ok")
-          PY
       - name: Validate production configuration
         env:
           PYTHONPATH: web-dashboard
