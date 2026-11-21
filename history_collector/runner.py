@@ -721,6 +721,19 @@ def main(argv: list[str] | None = None) -> int:
             daily_folder = run_started_local.strftime("%Y-%m-%d")
             output_dir = cfg.output_dir / daily_folder / run_id
         output_dir = output_dir.resolve()
+        configured_history_root = cfg.output_dir.resolve()
+        try:
+            relative_output = output_dir.relative_to(configured_history_root)
+        except ValueError as exc:
+            raise ConfigurationError(
+                "History Collector output must remain under the configured raw_collector root: "
+                f"{configured_history_root}"
+            ) from exc
+        if not relative_output.parts:
+            raise ConfigurationError(
+                "A History run must use its own child folder under raw_collector; "
+                "the storage root itself cannot be used as a run directory."
+            )
         raw.setdefault("output", {})
         raw["output"]["directory"] = str(output_dir)
         cfg = replace(cfg, raw=raw, start=range_start, end=range_end, output_dir=output_dir)
