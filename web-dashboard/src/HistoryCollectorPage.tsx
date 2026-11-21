@@ -530,8 +530,8 @@ export function HistoryCollectorPage() {
                   <td><strong>{panel.panel_title || panel.panel_file}</strong><br /><span className="history-muted">{panel.panel_file}</span></td>
                   <td>{panel.series_id || "—"}</td>
                   <td>{Number(panel.rows || 0).toLocaleString("en-GB")}</td>
-                  <td>{panel.range?.start_local || (panel.data_start_utc ? timeLabel(panel.data_start_utc) : "—")}</td>
-                  <td>{panel.range?.end_local || (panel.data_end_utc ? timeLabel(panel.data_end_utc) : "—")}</td>
+                  <td>{panel.data_start_utc ? timeLabel(panel.data_start_utc) : "—"}</td>
+                  <td>{panel.data_end_utc ? timeLabel(panel.data_end_utc) : "—"}</td>
                   <td>{panel.source_interval_seconds ? panel.source_interval_seconds + "s" : "—"}</td>
                   <td>{panel.csv_file || "—"}</td>
                 </tr>)}</tbody>
