@@ -333,10 +333,7 @@
   },
   "runtime": {
     "continue_on_panel_error": true,
-    "prompt_attempts": 3,
-    "adaptive_range_enabled": false,
-    "adaptive_range_fallback_days": [],
-    "adaptive_range_fallback_hours": []
+    "prompt_attempts": 3
   },
   "_note_a4_2_2": "series identity comes from config/collector.json Registry; source.panel_files only selects which query JSON files to download",
   "_note_adaptive": "When the configured range returns empty frames, the collector retries end-anchored shorter windows and keeps the first non-empty result. Tables are never switched.",
