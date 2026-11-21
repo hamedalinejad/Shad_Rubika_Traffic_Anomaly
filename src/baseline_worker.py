@@ -423,6 +423,7 @@ def _run_manual(
     raw_history_run_id: str | None = None,
     total_panels: int = 1,
     pipeline_mode: str = "manual",
+    min_samples_ready: int = 3,
 ) -> dict[str, Any]:
     if isinstance(total_panels, bool) or not isinstance(total_panels, int) or total_panels < 1:
         raise ValueError("total_panels must be a positive integer.")
@@ -651,7 +652,8 @@ def _run_manual(
             "Select a completed raw History run, a prepared snapshot, or use automatic mode."
         )
 
-    from src.config import MIN_SAMPLES_READY
+    if isinstance(min_samples_ready, bool) or not isinstance(min_samples_ready, int) or min_samples_ready < 1:
+        raise ValueError("min_samples_ready must be a positive integer.")
     manifest["expected_panels"] = total_panels
     if not manifest.get("selected_folders"):
         manifest["selected_folders"] = [folder]
@@ -709,10 +711,10 @@ def _run_manual(
         builder = BaselineBuilder(
             panel=context,
             window_days=window_days,
-            min_samples=int(MIN_SAMPLES_READY),
+            min_samples=min_samples_ready,
         )
         builder.meta["pipeline_mode"] = pipeline_mode
-        builder.meta["min_samples_ready"] = int(MIN_SAMPLES_READY)
+        builder.meta["min_samples_ready"] = min_samples_ready
         builder.load_historical(path=historical_path)
         if source_provenance:
             builder.meta["source_provenance"] = source_provenance
@@ -730,7 +732,7 @@ def _run_manual(
         ready = int(builder.meta.get("ready_slots") or 0)
         if ready <= 0:
             raise RuntimeError(
-                f"No READY slots were produced with min_samples_ready={MIN_SAMPLES_READY}. "
+                f"No READY slots were produced with min_samples_ready={min_samples_ready}. "
                 "The existing active Baseline was preserved."
             )
         if stop_file.is_file():
@@ -763,7 +765,7 @@ def _run_manual(
         "baseline_window_coverage_days": builder.meta.get("window_coverage_days"),
         "baseline_window_coverage_ratio": builder.meta.get("window_coverage_ratio"),
         "baseline_window_minimum_coverage_ratio": builder.meta.get("window_minimum_coverage_ratio"),
-        "min_samples_ready": int(MIN_SAMPLES_READY),
+        "min_samples_ready": min_samples_ready,
         "rows_in_window": int(builder.meta.get("rows_in_window") or 0),
         "source_provenance": source_provenance,
     }
@@ -819,7 +821,7 @@ def run_worker(args: argparse.Namespace) -> int:
         "mode": args.mode,
         "target_folder": args.folder,
         "window_days": args.window_days,
-        "min_samples_ready": None,
+        "min_samples_ready": args.min_samples_ready,
         "started_at_utc": initial_manifest.get("started_at_utc") or _utc_now(),
         "process_id": os.getpid(),
         "expected_panels": int(initial_manifest.get("expected_panels") or 0),
@@ -845,8 +847,9 @@ def run_worker(args: argparse.Namespace) -> int:
     })
 
     try:
-        from src.config import MIN_SAMPLES_READY
-        manifest["min_samples_ready"] = int(MIN_SAMPLES_READY)
+        if isinstance(args.min_samples_ready, bool) or args.min_samples_ready < 1:
+            raise ValueError("min_samples_ready must be a positive integer.")
+        manifest["min_samples_ready"] = int(args.min_samples_ready)
 
         if args.mode == "manual":
             if not args.folder:
@@ -863,6 +866,7 @@ def run_worker(args: argparse.Namespace) -> int:
                 raw_history_run_id=args.raw_history_run_id,
                 total_panels=1,
                 pipeline_mode="manual",
+                min_samples_ready=args.min_samples_ready,
             )
             manifest["status"] = "completed"
             manifest["stage"] = "completed"
@@ -957,6 +961,7 @@ def run_worker(args: argparse.Namespace) -> int:
                         raw_history_run_id=str(source["run_id"]),
                         total_panels=len(expected),
                         pipeline_mode=args.mode,
+                        min_samples_ready=args.min_samples_ready,
                     )
                 except KeyboardInterrupt:
                     raise
@@ -1063,6 +1068,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--raw-history-date", default=None)
     parser.add_argument("--raw-history-run-id", default=None)
     parser.add_argument("--window-days", type=int, required=True)
+    parser.add_argument("--min-samples-ready", type=int, required=True)
     parser.add_argument("--stop-file", default=None)
     return parser
 
