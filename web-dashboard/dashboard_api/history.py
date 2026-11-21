@@ -1,7 +1,8 @@
 """Web API for starting, monitoring, stopping, and browsing History Collector runs.
 
 The dashboard is only a control plane. All Grafana queries, extraction, CSV writing,
-adaptive range handling, and manifest generation run in the Python History Collector.
+ten-second request deadlines, the initial pass, one full verification pass and
+manifest generation run in the Python History Collector.
 """
 from __future__ import annotations
 
