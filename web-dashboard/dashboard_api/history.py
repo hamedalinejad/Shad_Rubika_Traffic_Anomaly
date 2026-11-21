@@ -63,6 +63,12 @@ def _load_history_settings() -> tuple[dict[str, Any], Path, str, int]:
         output_root = (PROJECT_ROOT / output_root).resolve()
     else:
         output_root = output_root.resolve()
+    canonical_history_root = (PROJECT_ROOT / "raw_collector").resolve()
+    if output_root != canonical_history_root:
+        raise HistoryApiError(
+            "History Collector output.directory must resolve to the single storage root: "
+            f"{canonical_history_root}"
+        )
     timezone_name = str(config.get("timezone") or "Asia/Tehran")
     selected = source.get("panel_files") or []
     if not isinstance(selected, list) or not selected:
