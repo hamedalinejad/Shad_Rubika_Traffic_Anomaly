@@ -851,7 +851,7 @@ def run_worker(args: argparse.Namespace) -> int:
                 date = str(source.get("date") or "")
                 source_run_id = str(source.get("run_id") or "")
                 if (
-                    not re.fullmatch(r"\\d{4}-\\d{2}-\\d{2}", date)
+                    not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date)
                     or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", source_run_id)
                 ):
                     raise RuntimeError(f"Invalid selected History run for {folder}.")
