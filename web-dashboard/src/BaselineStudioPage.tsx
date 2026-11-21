@@ -318,6 +318,14 @@ export function BaselineStudioPage() {
       setError("Minimum READY samples must be a positive whole number.");
       return;
     }
+    if (window < 7 * minSamples) {
+      setError(
+        "A " + window + "-day window cannot provide " + minSamples +
+        " observations for each weekday/slot group. Use at least " +
+        (7 * minSamples) + " days or lower the READY sample threshold.",
+      );
+      return;
+    }
     if ((mode === "manual" || mode === "automatic_selected") && !folder) {
       setError("Select a target Baseline folder.");
       return;
