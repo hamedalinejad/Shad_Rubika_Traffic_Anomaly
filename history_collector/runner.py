@@ -242,6 +242,7 @@ def _persist_run_state(
         "schema_version": 1,
         "run_id": manifest.get("run_id"),
         "status": manifest.get("status"),
+        "stage": manifest.get("stage"),
         "current_panel": current,
         "updated_at_utc": _utc_iso(),
         **manifest["summary"],
@@ -1076,7 +1077,10 @@ def main(argv: list[str] | None = None) -> int:
         verified_panels = 0
         verification_failed_panels = 0
         if not stopped and not _stop_requested(stop_file):
-            manifest["status"] = "verification"
+            # Keep the lifecycle status active so API process discovery
+            # and the start lock continue to recognize this verification phase.
+            manifest["status"] = "running"
+            manifest["stage"] = "verification"
             manifest["retry_round"] = 1
             manifest["retry_pending_panels"] = [panel.name for panel in accepted]
             _persist_run_state(manifest, manifest_path, progress_path)
