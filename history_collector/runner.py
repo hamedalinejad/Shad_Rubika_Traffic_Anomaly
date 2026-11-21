@@ -250,6 +250,7 @@ def _persist_run_state(
         "not_started_panels": not_started,
         "reused_existing_files": reused_existing,
         "total_rows": rows,
+        "verification_failed_panels": int(manifest.get("verification_failed_panels") or 0),
         "progress_percent": round(min(100.0, progress_percent), 1),
     }
     progress = {
@@ -1259,7 +1260,7 @@ def main(argv: list[str] | None = None) -> int:
         if manifest["status"] == "cancelled":
             print("Stop requested; current panel was allowed to finish before shutdown.")
             return 130
-        return 1 if failed else 0
+        return 1 if failed or verification_failed_panels else 0
     except KeyboardInterrupt:
         print("\nInterrupted by user. No further panels will be processed.", file=sys.stderr)
         if manifest is not None and manifest_path is not None and progress_path is not None:
