@@ -795,8 +795,13 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
             "history_sources": history_sources,
             "source": {
                 "source_type": (
-                    "raw_history_collector_runs"
-                    if history_sources else "prepared_history"
+                    "raw_history_collector_runs" if history_sources
+                    else (
+                        "raw_history_collector_run" if mode == "manual" and raw_history_run_id
+                        else "prepared_history_version" if mode == "manual" and history_version_id
+                        else "current_prepared_history" if mode == "manual"
+                        else "raw_history_collector_runs"
+                    )
                 ),
                 "history_root": str(info["storage"]["history_root"]),
                 "grafana_download_during_baseline": False,
