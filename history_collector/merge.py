@@ -179,8 +179,9 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
         lctx, rctx = lm.get("panel_context") or {}, rm.get("panel_context") or {}
         if str(lctx.get("series_id") or lp.get("series_id") or "") != str(rctx.get("series_id") or rp.get("series_id") or ""):
             raise HistoryMergeError(f"Series identity differs between sources for {panel_name}.")
-        if lm.get("request_sql_sha256") != rm.get("request_sql_sha256"):
-            raise HistoryMergeError(f"SQL request fingerprint differs between sources for {panel_name}.")
+        # request_sql_sha256 hashes the range-expanded SQL sent to Grafana;
+        # it is expected to differ between collection windows. The immutable
+        # panel_sha256 above fingerprints the canonical query definition.
     tz_name = (
         (manifest_a.get("requested_range") or {}).get("timezone")
         or (manifest_b.get("requested_range") or {}).get("timezone")
