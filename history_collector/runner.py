@@ -1222,7 +1222,13 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         manifest["completed_at_utc"] = _utc_iso()
-        manifest["process_exit_code"] = 130 if manifest["status"] == "cancelled" else (1 if failed else 0)
+        manifest["process_exit_code"] = (
+            130 if manifest["status"] == "cancelled"
+            else (1 if failed or verification_failed_panels else 0)
+        )
+        manifest.setdefault("summary", {})["verification_failed_panels"] = int(
+            verification_failed_panels
+        )
         _persist_run_state(manifest, manifest_path, progress_path)
 
         print("\n" + "=" * 78)
