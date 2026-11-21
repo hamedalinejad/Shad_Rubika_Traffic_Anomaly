@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import socket
+import tempfile
 import time
 import uuid
 from contextlib import contextmanager
@@ -75,10 +76,8 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
 
 
 def _load_creator_settings() -> dict[str, Any]:
-    """Load strictly validated operator overrides; never silently ignore bad settings."""
+    """Load Baseline preparation settings; History collection dates are not Baseline inputs."""
     settings = {
-        "start_date": START_DATE,
-        "start_datetime": START_DATETIME,
         "baseline_window_days": AUTO_BASELINE_WINDOW_DAYS,
         "max_fill_missing_points": MAX_FILL_MISSING_POINTS,
     }
@@ -91,31 +90,6 @@ def _load_creator_settings() -> dict[str, Any]:
         raise RuntimeError(f"Cannot read baseline creator settings {path}: {exc}") from exc
     if not isinstance(payload, dict):
         raise RuntimeError(f"Baseline creator settings must be a JSON object: {path}")
-
-    start_date = payload.get("start_date", settings["start_date"])
-    if not isinstance(start_date, str) or not start_date.strip():
-        raise RuntimeError("baseline_creator.start_date must be an ISO YYYY-MM-DD date.")
-    try:
-        parsed_date = datetime.strptime(start_date.strip(), "%Y-%m-%d").date()
-    except ValueError as exc:
-        raise RuntimeError("baseline_creator.start_date must use YYYY-MM-DD.") from exc
-    if parsed_date.isoformat() != start_date.strip():
-        raise RuntimeError("baseline_creator.start_date must use zero-padded YYYY-MM-DD.")
-
-    start_datetime = payload.get(
-        "start_datetime", f"{parsed_date.isoformat()}T00:00:00"
-    )
-    if not isinstance(start_datetime, str) or not start_datetime.strip():
-        raise RuntimeError("baseline_creator.start_datetime must be a non-empty ISO datetime.")
-    normalized_start = start_datetime.strip()
-    if normalized_start.endswith(("Z", "z")):
-        normalized_start = normalized_start[:-1] + "+00:00"
-    try:
-        datetime.fromisoformat(normalized_start)
-    except ValueError as exc:
-        raise RuntimeError(
-            "baseline_creator.start_datetime must be a valid ISO-8601 datetime."
-        ) from exc
 
     baseline_cfg = _read_json(CONFIG_DIR / "baseline.json")
     min_window = int((baseline_cfg.get("window") or {}).get("min_days") or 1)
@@ -139,8 +113,6 @@ def _load_creator_settings() -> dict[str, Any]:
         )
 
     settings.update({
-        "start_date": parsed_date.isoformat(),
-        "start_datetime": start_datetime.strip(),
         "baseline_window_days": days,
         "max_fill_missing_points": max_fill,
     })
