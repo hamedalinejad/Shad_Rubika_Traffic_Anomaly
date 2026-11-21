@@ -198,11 +198,13 @@ def _raw_history_source(
         if not configured_root.is_absolute()
         else configured_root.resolve()
     )
-    candidate_roots = [
-        configured_root,
-        (ROOT / "raw_collector").resolve(),
-        (ROOT / "data" / "raw").resolve(),
-    ]
+    canonical_history_root = (ROOT / "raw_collector").resolve()
+    if configured_root != canonical_history_root:
+        raise ValueError(
+            "History Collector output.directory must resolve to the canonical "
+            f"raw_collector folder: {canonical_history_root}"
+        )
+    candidate_roots = [canonical_history_root]
     seen_roots: set[str] = set()
     run_dir: Path | None = None
     manifest_path: Path | None = None
