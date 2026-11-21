@@ -156,10 +156,10 @@ def _discover_requested_panel_paths(cfg: CollectorConfig) -> tuple[list[Path], l
 
 
 def _panel_failure_is_retryable(exc: Exception) -> bool:
-    """Retry transport/server failures only; query and extraction failures are deterministic."""
+    """Classify the first request failure for the run manifest; every panel still gets one final check."""
     # Grafana can return HTTP 200 while embedding SQL/table/query errors in
     # results[refId].error. Repeating those requests cannot repair the query.
-    # Empty results have already exhausted the bounded adaptive-range pass.
+    # Empty results get one final full-range verification request.
     if isinstance(exc, ResponseExtractionError):
         # An empty Grafana result gets one second-pass verification; malformed
         # frames and datasource/schema errors remain deterministic failures.
@@ -225,7 +225,7 @@ def _persist_run_state(
     not_started = sum(status == "not_started" for status in statuses)
     reused_existing = sum(1 for item in panels if item.get("reused_existing_file"))
     rows = sum(int(item.get("rows") or 0) for item in panels)
-    current = next((item.get("panel_file") for item in panels if item.get("status") == "running"), None)
+    current = next((item.get("panel_file") for item in panels if item.get("status") in {"running", "verifying"}), None)
     total = len(panels)
     manifest["summary"] = {
         "total_panels": total,
@@ -740,7 +740,6 @@ def main(argv: list[str] | None = None) -> int:
 
         epochs = _epochs(cfg)
         start_s, end_s, _start_ms, _end_ms = epochs
-        adaptive_on = bool((cfg.raw.get("runtime") or {}).get("adaptive_range_enabled", True))
         catalog = _series_catalog(cfg)
         disabled_panel_files = []
         unregistered_panel_files = []
@@ -826,7 +825,6 @@ def main(argv: list[str] | None = None) -> int:
                 "immutable_files": not bool(cfg.raw.get("output", {}).get("overwrite_existing", False)),
             },
             "runtime": {
-                "adaptive_range_enabled": adaptive_on,
                 "continue_on_panel_error": True,
                 "request_policy": {
                     "timeout_seconds_per_request": 10,
@@ -868,7 +866,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Start        : {cfg.start.isoformat()}")
         print(f"End          : {cfg.end.isoformat()} (captured at run start)")
         print(f"Effective SQL clock range: {start_s} .. {end_s} (epoch seconds)")
-        print(f"Adaptive range fallback: {'ON' if adaptive_on else 'OFF'}")
         print(f"Valid panels : {len(panels)}")
         if invalid_panel_count:
             print(f"Invalid files skipped: {invalid_panel_count}")
@@ -1094,6 +1091,8 @@ def main(argv: list[str] | None = None) -> int:
                 rechecked_panels += 1
                 record = panel_by_name[panel.name]
                 if record.get("status") == "downloaded":
+                    record["status"] = "verifying"
+                    _persist_run_state(manifest, manifest_path, progress_path)
                     verification_attempt = int(record.get("attempt_count") or 0) + 1
                     record["attempt_count"] = verification_attempt
                     record["grafana_request_count"] = verification_attempt
@@ -1146,6 +1145,7 @@ def main(argv: list[str] | None = None) -> int:
                             "retaining the valid first-pass artifact.",
                             file=sys.stderr,
                         )
+                    record["status"] = "downloaded"
                     _persist_run_state(manifest, manifest_path, progress_path)
                 else:
                     # No valid first-pass artifact exists: the second request
