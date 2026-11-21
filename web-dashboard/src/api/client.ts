@@ -205,6 +205,25 @@ export async function postHistoryStop(): Promise<any> {
   return postJson("/api/history/stop", {});
 }
 
+export async function fetchManagedHistories(): Promise<any> {
+  return fetchJson("/api/history/manage");
+}
+
+export async function fetchManagedHistoryDetail(date: string, runId: string): Promise<any> {
+  const qs = new URLSearchParams({ date, run_id: runId });
+  return fetchJson("/api/history/manage/detail?" + qs.toString());
+}
+
+export async function postHistoryMerge(payload: {
+  date_a: string; run_a: string; date_b: string; run_b: string; name: string;
+}): Promise<any> {
+  return postJson("/api/history/manage/merge", payload);
+}
+
+export async function postHistoryDelete(date: string, runId: string): Promise<any> {
+  return postJson("/api/history/manage/delete", { date, run_id: runId });
+}
+
 
 export async function fetchBaselineBuilderInfo(): Promise<any> {
   return fetchJson("/api/baselines/builder/info");
