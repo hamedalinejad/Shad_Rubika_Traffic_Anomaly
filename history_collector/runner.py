@@ -158,8 +158,8 @@ def _discover_requested_panel_paths(cfg: CollectorConfig) -> tuple[list[Path], l
 def _panel_failure_is_retryable(exc: Exception) -> bool:
     """Classify the first request failure for the run manifest; every panel still gets one final check."""
     # Grafana can return HTTP 200 while embedding SQL/table/query errors in
-    # results[refId].error. Repeating those requests cannot repair the query.
-    # Empty results get one final full-range verification request.
+    # results[refId].error. This flag is diagnostic only: the fixed second pass
+    # still checks every approved panel exactly once, regardless of classification.
     if isinstance(exc, ResponseExtractionError):
         # An empty Grafana result gets one second-pass verification; malformed
         # frames and datasource/schema errors remain deterministic failures.
@@ -169,9 +169,8 @@ def _panel_failure_is_retryable(exc: Exception) -> bool:
             return False
         if exc.kind in {"config", "auth", "http", "response_too_large"}:
             return False
-        # HTTP 500 is commonly how Grafana surfaces a deterministic
-        # datasource/SQL failure. Retry only gateway/service-unavailable
-        # responses and explicit throttling/timeouts.
+        # HTTP 500 often represents a deterministic datasource/SQL failure.
+        # Keep its classification for diagnostics; it does not skip pass 2.
         return (
             exc.kind in {"network", "timeout", "rate_limit", "json"}
             or exc.status in {408, 425, 429, 502, 503, 504}
@@ -1109,23 +1108,34 @@ def main(argv: list[str] | None = None) -> int:
                 rechecked_panels += 1
                 record = panel_by_name[panel.name]
                 if record.get("status") == "downloaded":
-                    record["status"] = "verifying"
-                    _persist_run_state(manifest, manifest_path, progress_path)
                     verification_attempt = int(record.get("attempt_count") or 0) + 1
+                    verification_started_at = _utc_iso()
+                    record["status"] = "verifying"
                     record["attempt_count"] = verification_attempt
                     record["grafana_request_count"] = verification_attempt
                     record["last_attempt_phase"] = "verification"
-                    record["last_attempt_started_at_utc"] = _utc_iso()
+                    record["last_attempt_started_at_utc"] = verification_started_at
+                    verification_attempt_record = {
+                        "attempt": verification_attempt,
+                        "phase": "verification",
+                        "at_utc": verification_started_at,
+                        "status": "running",
+                        "verification_only": True,
+                    }
+                    record.setdefault("attempt_history", []).append(verification_attempt_record)
+                    record["verification"] = {
+                        "status": "running",
+                        "started_at_utc": verification_started_at,
+                    }
+                    _persist_run_state(manifest, manifest_path, progress_path)
                     try:
                         verification = verify_panel_once(panel, cfg, client)
                         record["verification"] = verification
-                        record.setdefault("attempt_history", []).append({
-                            "attempt": verification_attempt,
-                            "phase": "verification",
+                        verification_attempt_record.update({
                             "at_utc": verification["checked_at_utc"],
+                            "status": "verified",
                             "success": True,
                             "rows": verification["rows"],
-                            "verification_only": True,
                         })
                         verified_panels += 1
                         print(
@@ -1140,12 +1150,10 @@ def main(argv: list[str] | None = None) -> int:
                             "error": str(exc),
                             "checked_at_utc": checked_at,
                         }
-                        record.setdefault("attempt_history", []).append({
-                            "attempt": verification_attempt,
-                            "phase": "verification",
+                        verification_attempt_record.update({
                             "at_utc": checked_at,
+                            "status": "failed",
                             "success": False,
-                            "verification_only": True,
                             "error_type": type(exc).__name__,
                             "error": str(exc),
                         })
