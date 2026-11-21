@@ -401,7 +401,7 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
                 "source_histories": [{"date": date_a, "run_id": run_a}, {"date": date_b, "run_id": run_b}],
             },
             "storage": {"daily_folder": date_token, "run_folder": run_id, "output_directory": str(output), "immutable_files": True},
-            "merge": {"name": clean_name, "created_at_utc": completed_at, "source_histories": [{"date": date_a, "run_id": run_a}, {"date": date_b, "run_id": run_b}], "algorithm": "exact-timestamp-dedup-v1"},
+            "merge": {"name": clean_name, "created_at_utc": completed_at, "source_histories": [{"date": date_a, "run_id": run_a}, {"date": date_b, "run_id": run_b}], "algorithm": "grid-slot-dedup-v1"},
             "summary": {"total_panels": len(panel_records), "completed_panels": len(panel_records), "successful_panels": len(panel_records), "failed_panels": 0, "total_rows": total_rows, "progress_percent": 100},
             "panels": panel_records,
             "errors": [],
