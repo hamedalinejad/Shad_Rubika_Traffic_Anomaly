@@ -154,6 +154,11 @@ class GrafanaClient:
                     raise GrafanaRequestError(f"Grafana returned invalid JSON: {exc}", kind="json") from exc
                 if not isinstance(parsed, dict):
                     raise GrafanaRequestError("Grafana response JSON must be an object", kind="json")
+                if time.monotonic() > request_deadline:
+                    raise GrafanaRequestError(
+                        "Grafana response decoding exceeded the ten-second query deadline",
+                        kind="timeout",
+                    )
                 return parsed
             except urllib.error.HTTPError as exc:
                 status = int(exc.code)
