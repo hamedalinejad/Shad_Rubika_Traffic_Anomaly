@@ -841,7 +841,6 @@ def main(argv: list[str] | None = None) -> int:
                 "immutable_files": not bool(cfg.raw.get("output", {}).get("overwrite_existing", False)),
             },
             "runtime": {
-                "continue_on_panel_error": True,
                 "request_policy": {
                     "timeout_seconds_per_request": 10,
                     "maximum_attempts_per_panel": 2,
