@@ -154,6 +154,7 @@ export function BaselineStudioPage() {
   const [selectedHistorySource, setSelectedHistorySource] = useState<"prepared" | "raw">("prepared");
   const [selectedRawHistoryRunId, setSelectedRawHistoryRunId] = useState("");
   const [windowDays, setWindowDays] = useState("60");
+  const [minSamplesReady, setMinSamplesReady] = useState("");
   const [tokenDraft, setTokenDraft] = useState("");
   const [tokenConfigured, setTokenConfigured] = useState(false);
   const [current, setCurrent] = useState<BaselineRun | null>(null);
@@ -312,6 +313,11 @@ export function BaselineStudioPage() {
       setError("Baseline window must be a whole number between " + minWindow + " and " + maxWindow + " days.");
       return;
     }
+    const minSamples = Number(minSamplesReady || info?.settings.min_samples_ready || 3);
+    if (!Number.isInteger(minSamples) || minSamples < 1) {
+      setError("Minimum READY samples must be a positive whole number.");
+      return;
+    }
     if ((mode === "manual" || mode === "automatic_selected") && !folder) {
       setError("Select a target Baseline folder.");
       return;
@@ -362,6 +368,7 @@ export function BaselineStudioPage() {
         mode,
         folder: mode === "manual" || mode === "automatic_selected" ? folder : undefined,
         window_days: window,
+        min_samples_ready: minSamples,
         history_version_id: mode === "manual" && selectedHistorySource === "prepared" ? (selectedHistoryVersion || undefined) : undefined,
         raw_history_date: mode === "manual" && selectedHistorySource === "raw" ? selectedRawHistoryRunId.split("/")[0] : undefined,
         raw_history_run_id: mode === "manual" && selectedHistorySource === "raw" ? selectedRawHistoryRunId.split("/")[1] : undefined,
@@ -607,6 +614,21 @@ export function BaselineStudioPage() {
               {mode === "manual"
                 ? (selectedHistorySource === "raw" ? "Prepares the selected raw History CSV in isolation; no Grafana download." : "Uses prepared Historical Parquet; no Grafana download.")
                 : "Uses only the latest downloaded Raw History run for each selected Series; this Baseline operation does not query Grafana."}
+            </small>
+          </label>
+          <label className="baseline-field">
+            Minimum samples for READY
+            <input
+              type="number"
+              min={1}
+              step={1}
+              value={minSamplesReady || String(info?.settings.min_samples_ready ?? 3)}
+              disabled={active || busy}
+              onChange={(event) => setMinSamplesReady(event.target.value)}
+            />
+            <small>
+              Each weekday + 2-minute slot needs at least this many valid observations.
+              This setting is saved with the Baseline version and used by Core when loading it.
             </small>
           </label>
           <div className="baseline-target-summary">
