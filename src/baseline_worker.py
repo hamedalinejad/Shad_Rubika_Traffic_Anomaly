@@ -43,7 +43,7 @@ from src.baseline_creator import (
     _load_creator_settings,
 )
 from src.panel_context import PanelContext, list_registered_baseline_folders
-from src.utils import DATA_BASELINE, DATA_HISTORICAL, DATA_REPORTS
+from src.utils import DATA_HISTORICAL, DATA_REPORTS
 
 
 def _utc_now() -> str:
@@ -115,6 +115,20 @@ def _history_output_root() -> Path:
 
 def _context_for_folder(folder: str) -> tuple[PanelContext, dict[str, str]]:
     panel = _panel_for_folder(folder)
+    core_config_path = ROOT / "config" / "core.json"
+    try:
+        core_config = json.loads(core_config_path.read_text(encoding="utf-8-sig"))
+        baseline_config = core_config.get("baseline") if isinstance(core_config, dict) else None
+        baseline_root_value = baseline_config.get("root") if isinstance(baseline_config, dict) else None
+        if not isinstance(baseline_root_value, str) or not baseline_root_value.strip():
+            raise ValueError("core.baseline.root must be a non-empty path")
+        baseline_root = Path(baseline_root_value).expanduser()
+        if not baseline_root.is_absolute():
+            baseline_root = ROOT / baseline_root
+        baseline_root = baseline_root.resolve()
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        raise RuntimeError(f"Cannot resolve configured Core Baseline root: {exc}") from exc
+
     context = PanelContext(
         panel_key=panel["panel_folder"],
         series_id=panel["series_id"],
@@ -122,7 +136,7 @@ def _context_for_folder(folder: str) -> tuple[PanelContext, dict[str, str]]:
         # History run manifest; this is only the canonical History store root.
         raw_dir=_history_output_root(),
         historical_dir=DATA_HISTORICAL / panel["panel_folder"],
-        baseline_dir=DATA_BASELINE / panel["panel_folder"],
+        baseline_dir=baseline_root / panel["panel_folder"],
         reports_dir=DATA_REPORTS / panel["panel_folder"],
     )
     context.ensure_output_dirs()
