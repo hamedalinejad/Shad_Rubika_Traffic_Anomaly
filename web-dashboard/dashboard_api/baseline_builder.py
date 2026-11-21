@@ -393,14 +393,17 @@ def _info_payload() -> dict[str, Any]:
     except Exception:
         min_samples = int(baseline.get("min_samples_ready") or 3)
     query_configured = [item for item in items if item["history_configured"]]
-    new_panels = [item for item in query_configured if item["is_new_dcn"]]
+    raw_history_ready = [item for item in query_configured if item["raw_history_runs"]]
+    new_panels = [item for item in raw_history_ready if item["is_new_dcn"]]
     return {
         "ok": True,
         "items": items,
         "counts": {
             "enabled_panels": len(items),
             "configured_history_panels": len(query_configured),
-            "new_dcn_panels": len(new_panels),
+            "new_dcn_panels": len([item for item in query_configured if item["is_new_dcn"]]),
+            "raw_history_ready_panels": len(raw_history_ready),
+            "raw_history_ready_new_dcn_panels": len(new_panels),
             "historical_ready": sum(1 for item in items if item["historical_ready"]),
             "active_baselines": sum(1 for item in items if item["active_baseline_id"]),
         },
@@ -412,10 +415,10 @@ def _info_payload() -> dict[str, Any]:
             "minimum_window_coverage_ratio": float(window.get("minimum_coverage_ratio", 0.95)),
             "maximum_window_days": MAX_WINDOW_DAYS,
             "max_fill_missing_points": int(creator.get("max_fill_missing_points") or 2),
-            "download_start": str(creator.get("start_datetime") or "2026-01-01T00:00:00"),
             "timezone": str(_read_json(PROJECT_ROOT / "history_collector" / "config.json").get("timezone") or "Asia/Tehran"),
         },
         "storage": {
+            "history_root": str(_resolve_path((_read_json(PROJECT_ROOT / "history_collector" / "config.json").get("output") or {}).get("directory"), "raw_collector")),
             "baseline_root": str(_resolve_path((core.get("baseline") or {}).get("root"), "data/baseline")),
             "reports_root": str(PROJECT_ROOT / "data" / "reports" / "baseline_builder"),
         },
@@ -657,19 +660,55 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
         raise BaselineStudioError("History source selection is only supported by Manual Baseline mode.")
     selected_count = len(panels)
     selected_folders: list[str] | None = None
+    history_sources: dict[str, dict[str, Any]] = {}
+
+    def _latest_history_source(item: dict[str, Any]) -> dict[str, Any]:
+        available = item.get("raw_history_runs") or []
+        if not available:
+            raise BaselineStudioError(
+                f"No completed Raw History Collector run exists for {item['series_id']} "
+                f"({item['panel_folder']}). Download it first from the History Collector page."
+            )
+        latest = max(
+            available,
+            key=lambda run: (
+                str(run.get("created_at_utc") or ""),
+                str(run.get("date") or ""),
+                str(run.get("run_id") or ""),
+            ),
+        )
+        date = str(latest.get("date") or "")
+        run_id = str(latest.get("run_id") or "")
+        if not _RUN_DATE_RE.fullmatch(date) or not _RUN_ID_RE.fullmatch(run_id):
+            raise BaselineStudioError(
+                f"The latest History source for {item['series_id']} has an invalid run identifier."
+            )
+        return {
+            "date": date,
+            "run_id": run_id,
+            "history_id": date + "/" + run_id,
+            "manifest": latest.get("manifest"),
+            "rows": latest.get("rows"),
+            "start": latest.get("start"),
+            "end": latest.get("end"),
+            "created_at_utc": latest.get("created_at_utc"),
+        }
+
     if mode in {"manual", "automatic_selected"}:
         if folder not in panel_by_folder:
             raise BaselineStudioError("Select a valid target folder from the enabled Collector Registry.")
         item = panel_by_folder[folder]
         selected_folders = [folder]
         selected_count = 1
-        if mode == "automatic_selected" and not item["history_configured"]:
-            raise BaselineStudioError(
-                f"History Collector does not currently include query {item['query_file']}."
-            )
-        available_versions = item.get("history_versions") or []
-        available_raw_runs = item.get("raw_history_runs") or []
-        if mode == "manual":
+        if mode == "automatic_selected":
+            if not item["history_configured"]:
+                raise BaselineStudioError(
+                    f"History Collector does not currently include query {item['query_file']}."
+                )
+            history_sources[folder] = _latest_history_source(item)
+        else:
+            available_versions = item.get("history_versions") or []
+            available_raw_runs = item.get("raw_history_runs") or []
             if bool(history_version_id) and bool(raw_history_date or raw_history_run_id):
                 raise BaselineStudioError("Choose either a prepared snapshot or a raw History Collector run, not both.")
             if bool(raw_history_date) != bool(raw_history_run_id):
@@ -688,19 +727,37 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
                     raise BaselineStudioError("The selected prepared-history version is not available for this Series.")
             elif not item["historical_ready"]:
                 raise BaselineStudioError(
-                    f"No prepared history is available for {folder}. Select a prepared snapshot, a raw History Collector run, or use automatic mode."
+                    f"No prepared history is available for {folder}. Select a prepared snapshot or a Raw History Collector run."
                 )
     elif mode == "automatic_new":
         new_items = [
             item for item in panels
-            if item["is_new_dcn"] and item["history_configured"]
+            if item["is_new_dcn"] and item["history_configured"] and item["raw_history_runs"]
         ]
         selected_folders = [item["panel_folder"] for item in new_items]
         selected_count = len(new_items)
+        for item in new_items:
+            history_sources[item["panel_folder"]] = _latest_history_source(item)
+        if not new_items:
+            raise BaselineStudioError(
+                "No completed Raw History runs are available for the new DCN panels. "
+                "Download those panels from the History Collector page first."
+            )
     elif mode == "automatic_all":
-        selected_count = sum(1 for item in panels if item["history_configured"])
+        available_items = [
+            item for item in panels
+            if item["history_configured"] and item["raw_history_runs"]
+        ]
+        selected_folders = [item["panel_folder"] for item in available_items]
+        selected_count = len(available_items)
+        for item in available_items:
+            history_sources[item["panel_folder"]] = _latest_history_source(item)
+        if not available_items:
+            raise BaselineStudioError(
+                "No completed Raw History runs are available. Download history from the History Collector page first."
+            )
     if selected_count < 1:
-        raise BaselineStudioError("No enabled panel folders match the selected mode.")
+        raise BaselineStudioError("No existing History sources match the selected Baseline mode.")
 
     reports_root = _reports_root()
     with _ACTIVE_LOCK:
@@ -735,6 +792,15 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
             "raw_history_date": raw_history_date or None,
             "raw_history_run_id": raw_history_run_id or None,
             "selected_folders": selected_folders,
+            "history_sources": history_sources,
+            "source": {
+                "source_type": (
+                    "raw_history_collector_runs"
+                    if history_sources else "prepared_history"
+                ),
+                "history_root": str(info["storage"]["history_root"]),
+                "grafana_download_during_baseline": False,
+            },
             "window_days": window_days,
             "min_samples_ready": info["settings"]["min_samples_ready"],
             "started_at_utc": _utc_now(),
@@ -865,6 +931,7 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
         "history_version_id": history_version_id or None,
         "raw_history_date": raw_history_date or None,
         "raw_history_run_id": raw_history_run_id or None,
+        "history_sources": history_sources,
         "run_directory": str(run_dir),
         "message": "Baseline build has been started.",
     }
