@@ -16,6 +16,22 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+
+def _configure_stdio_utf8() -> None:
+    """Make worker logs safe for Unicode text on Windows and redirected streams."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="backslashreplace")
+            except (OSError, ValueError):
+                # Keep the worker operational if a non-standard stream cannot
+                # be reconfigured; the launcher also sets PYTHONIOENCODING.
+                pass
+
+
+_configure_stdio_utf8()
+
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
