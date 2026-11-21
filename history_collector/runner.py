@@ -179,18 +179,6 @@ def _panel_failure_is_retryable(exc: Exception) -> bool:
     return False
 
 
-def _wait_for_retry(seconds: float, stop_file: Path | None) -> bool:
-    """Wait in short interruptible intervals; return False when an operator stop is requested."""
-    deadline = time.monotonic() + max(0.0, seconds)
-    while True:
-        if _stop_requested(stop_file):
-            return False
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return True
-        time.sleep(min(0.5, remaining))
-
-
 def _panel_manifest_entry(
     panel: PanelQueryFile, catalog: dict[str, dict[str, Any]]
 ) -> dict[str, Any]:
@@ -298,11 +286,6 @@ def _epochs_from_bounds(start: datetime, end: datetime, end_inclusive: bool) -> 
 def _epochs(cfg: CollectorConfig) -> tuple[int, int, int, int]:
     end_inclusive = bool(cfg.raw.get("range", {}).get("end_inclusive", True))
     return _epochs_from_bounds(cfg.start, cfg.end, end_inclusive)
-
-
-def _single_window(cfg: CollectorConfig) -> list[tuple[str, datetime, datetime]]:
-    """Exactly one Grafana request per panel attempt; no hidden range fallbacks."""
-    return [("configured", cfg.start, cfg.end)]
 
 
 def _is_confirmed(prompt: str, attempts: int) -> bool:
@@ -960,7 +943,6 @@ def main(argv: list[str] | None = None) -> int:
 
         grafana_cfg = dict(cfg.raw.get("grafana", {}))
         client = GrafanaClient(grafana_cfg)
-        continue_on_error = bool(cfg.raw.get("runtime", {}).get("continue_on_panel_error", True))
         manifest["status"] = "running"
         _persist_run_state(manifest, manifest_path, progress_path)
 
@@ -1068,7 +1050,6 @@ def main(argv: list[str] | None = None) -> int:
         # Panels that succeeded in pass 1 are served from their immutable,
         # checksum-verified CSV + metadata; only unsuccessful panels contact
         # Grafana again. Thus every panel has at most two 10-second requests.
-        retry_rounds = 1
         rechecked_panels = 0
         if not stopped and not _stop_requested(stop_file):
             manifest["status"] = "verification"
