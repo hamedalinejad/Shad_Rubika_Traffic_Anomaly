@@ -161,7 +161,9 @@ def _panel_failure_is_retryable(exc: Exception) -> bool:
     # results[refId].error. Repeating those requests cannot repair the query.
     # Empty results have already exhausted the bounded adaptive-range pass.
     if isinstance(exc, ResponseExtractionError):
-        return False
+        # An empty Grafana result gets one second-pass verification; malformed
+        # frames and datasource/schema errors remain deterministic failures.
+        return _is_empty_extraction_error(exc)
     if isinstance(exc, GrafanaRequestError):
         if exc.status in {400, 401, 403, 404, 405, 422}:
             return False
@@ -298,95 +300,9 @@ def _epochs(cfg: CollectorConfig) -> tuple[int, int, int, int]:
     return _epochs_from_bounds(cfg.start, cfg.end, end_inclusive)
 
 
-def _adaptive_windows(cfg: CollectorConfig) -> list[tuple[str, datetime, datetime]]:
-    """Build ordered (label, start, end) windows: full range first, then shorter.
-
-    Order:
-      1) configured [start, end]
-      2) end-anchored shorter windows from configured end (30d, 14d, ...)
-      3) if configured end is already in the past relative to now, also try
-         now-anchored windows so recent retention still yields data
-
-    Tables are never switched — only the clock filter shrinks.
-    """
-    end_inclusive = bool(cfg.raw.get("range", {}).get("end_inclusive", True))
-    windows: list[tuple[str, datetime, datetime]] = [
-        ("configured", cfg.start, cfg.end),
-    ]
-    runtime = cfg.raw.get("runtime") or {}
-    if not bool(runtime.get("adaptive_range_enabled", True)):
-        return windows
-
-    day_list = runtime.get("adaptive_range_fallback_days")
-    if not isinstance(day_list, list) or not day_list:
-        day_list = [30, 14, 7, 3, 1]
-    hour_list = runtime.get("adaptive_range_fallback_hours")
-    if not isinstance(hour_list, list):
-        hour_list = [12]
-
-    seen: set[tuple[int, int]] = set()
-    primary = _epochs_from_bounds(cfg.start, cfg.end, end_inclusive)
-    seen.add((primary[0], primary[1]))
-
-    def _add(label: str, start: datetime, end: datetime) -> None:
-        try:
-            epochs = _epochs_from_bounds(start, end, end_inclusive)
-        except ConfigurationError:
-            return
-        key = (epochs[0], epochs[1])
-        if key in seen:
-            return
-        seen.add(key)
-        windows.append((label, start, end))
-
-    for days in day_list:
-        try:
-            days_i = int(days)
-        except (TypeError, ValueError):
-            continue
-        if days_i <= 0:
-            continue
-        start = cfg.end - timedelta(days=days_i)
-        if start < cfg.start:
-            start = cfg.start
-        _add(f"last_{days_i}d", start, cfg.end)
-
-    for hours in hour_list:
-        try:
-            hours_i = int(hours)
-        except (TypeError, ValueError):
-            continue
-        if hours_i <= 0:
-            continue
-        start = cfg.end - timedelta(hours=hours_i)
-        if start < cfg.start:
-            start = cfg.start
-        _add(f"last_{hours_i}h", start, cfg.end)
-
-    # Last resort: configured end may be outside Zabbix history retention while
-    # Grafana still shows recent (now-12h) graphs. Pull whatever still exists near now.
-    now_local = datetime.now(cfg.timezone)
-    if now_local > cfg.end + timedelta(hours=1):
-        for days in day_list:
-            try:
-                days_i = int(days)
-            except (TypeError, ValueError):
-                continue
-            if days_i <= 0:
-                continue
-            start = now_local - timedelta(days=days_i)
-            _add(f"now_last_{days_i}d", start, now_local)
-        for hours in hour_list:
-            try:
-                hours_i = int(hours)
-            except (TypeError, ValueError):
-                continue
-            if hours_i <= 0:
-                continue
-            start = now_local - timedelta(hours=hours_i)
-            _add(f"now_last_{hours_i}h", start, now_local)
-
-    return windows
+def _single_window(cfg: CollectorConfig) -> list[tuple[str, datetime, datetime]]:
+    """Exactly one Grafana request per panel attempt; no hidden range fallbacks."""
+    return [("configured", cfg.start, cfg.end)]
 
 
 def _is_confirmed(prompt: str, attempts: int) -> bool:
@@ -662,57 +578,27 @@ def collect_panel(
     }
 
 
-def collect_panel_adaptive(
+def collect_panel_once(
     panel: PanelQueryFile,
     cfg: CollectorConfig,
     client: GrafanaClient,
     panel_info: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Try the configured range, then shorter end-anchored windows until data appears.
-
-    Does not switch history tables. Only shrinks the clock filter. Fails only when
-    every attempted window is empty or a non-empty-related error occurs.
-    """
+    """Issue exactly one configured-range Grafana request for this panel attempt."""
     end_inclusive = bool(cfg.raw.get("range", {}).get("end_inclusive", True))
-    windows = _adaptive_windows(cfg)
-    last_empty_error: ResponseExtractionError | None = None
-
-    for index, (label, start, end) in enumerate(windows):
-        epochs = _epochs_from_bounds(start, end, end_inclusive)
-        body = _panel_request(panel, cfg, epochs)
-        if index == 0:
-            print(f"  range[{label}]: {start.isoformat()} -> {end.isoformat()}")
-        else:
-            print(f"  adaptive retry[{label}]: {start.isoformat()} -> {end.isoformat()}")
-        try:
-            result = collect_panel(
-                panel,
-                body,
-                cfg,
-                client,
-                epochs,
-                effective_start=start,
-                effective_end=end,
-                range_label=label,
-                panel_info=panel_info,
-            )
-            if label != "configured":
-                print(
-                    f"  note: configured range was empty; kept data from window '{label}' "
-                    f"({result['rows']:,} rows)"
-                )
-            return result
-        except ResponseExtractionError as exc:
-            if not _is_empty_extraction_error(exc):
-                raise
-            last_empty_error = exc
-            print(f"  empty for window '{label}' — trying shorter range if available")
-            continue
-
-    if last_empty_error is not None:
-        raise last_empty_error
-    raise ResponseExtractionError("No adaptive windows produced data")
-
+    epochs = _epochs_from_bounds(cfg.start, cfg.end, end_inclusive)
+    body = _panel_request(panel, cfg, epochs)
+    return collect_panel(
+        panel,
+        body,
+        cfg,
+        client,
+        epochs,
+        effective_start=cfg.start,
+        effective_end=cfg.end,
+        range_label="configured",
+        panel_info=panel_info,
+    )
 
 def build_parser() -> Any:
     import argparse
@@ -936,12 +822,13 @@ def main(argv: list[str] | None = None) -> int:
             "runtime": {
                 "adaptive_range_enabled": adaptive_on,
                 "continue_on_panel_error": True,
-                "retry_policy": {
-                    "initial_full_passes": 1,
-                    "retry_rounds": 2,
-                    "final_verification_passes": 1,
-                    "maximum_attempts_per_failed_panel": 4,
-                    "retryable_failures": ["transient Grafana transport", "HTTP 408/425/429/5xx", "invalid/empty Grafana query result"],
+                "request_policy": {
+                    "timeout_seconds_per_request": 10,
+                    "maximum_attempts_per_panel": 2,
+                    "passes": ["initial_full_pass", "full_verification_pass"],
+                    "successful_artifacts_reused": True,
+                    "adaptive_range_fallbacks": False,
+                    "internal_http_retries": 0,
                 },
                 "interval_seconds": int(cfg.raw.get("output", {}).get("interval_seconds", 120)),
                 "max_data_points_cap": int(cfg.raw.get("output", {}).get("max_data_points_cap", 2_000_000)),
@@ -1105,7 +992,7 @@ def main(argv: list[str] | None = None) -> int:
             _persist_run_state(manifest, manifest_path, progress_path)
             print(f"\n{phase.upper()}: {panel.name} (attempt {attempt_number})")
             try:
-                result = collect_panel_adaptive(panel, cfg, client, panel_info=panel_info)
+                result = collect_panel_once(panel, cfg, client, panel_info=panel_info)
             except Exception as exc:
                 retryable = _panel_failure_is_retryable(exc)
                 message = f"{type(exc).__name__}: {exc}"
@@ -1177,57 +1064,27 @@ def main(argv: list[str] | None = None) -> int:
                 stopped = True
                 break
 
-        # Pass 2: at most two bounded retry rounds for transient failures only.
-        retry_rounds = 2
-        for retry_round in range(1, retry_rounds + 1):
-            if stopped or _stop_requested(stop_file):
-                stopped = True
-                break
-            retry_panels = [
-                panel for panel in accepted
-                if panel_by_name[panel.name].get("status") == "retry_pending"
-                and panel_by_name[panel.name].get("last_error_retryable") is True
-            ]
-            if not retry_panels:
-                break
-            manifest["status"] = "retrying"
-            manifest["retry_round"] = retry_round
-            manifest["retry_pending_panels"] = [panel.name for panel in retry_panels]
+        # Pass 2: revisit the complete approved panel list exactly once.
+        # Panels that succeeded in pass 1 are served from their immutable,
+        # checksum-verified CSV + metadata; only unsuccessful panels contact
+        # Grafana again. Thus every panel has at most two 10-second requests.
+        retry_rounds = 1
+        rechecked_panels = 0
+        if not stopped and not _stop_requested(stop_file):
+            manifest["status"] = "verification"
+            manifest["retry_round"] = 1
+            manifest["retry_pending_panels"] = [panel.name for panel in accepted]
             _persist_run_state(manifest, manifest_path, progress_path)
-            retry_delay = min(10.0, max(1.0, float(getattr(client, "backoff", 2.0)) * (2 ** (retry_round - 1))))
-            print(f"\nRETRY ROUND {retry_round}/{retry_rounds}: {len(retry_panels)} panel(s) after the full initial pass; wait={retry_delay:.1f}s")
-            if not _wait_for_retry(retry_delay, stop_file):
-                stopped = True
-                break
-            for panel in retry_panels:
+            print(
+                f"\\nVERIFICATION PASS 2/2: revisiting all {len(accepted)} approved panel(s); "
+                "successful immutable downloads will be reused."
+            )
+            for panel in accepted:
                 if _stop_requested(stop_file):
                     stopped = True
                     break
-                attempt_panel(panel, f"retry_{retry_round}")
-            if stopped:
-                break
-
-        # Final verification is reserved for unresolved transient failures.
-        # Permanent Grafana query errors and extraction/schema errors are never replayed.
-        remaining_panels = [
-            panel for panel in accepted
-            if panel_by_name[panel.name].get("status") == "retry_pending"
-            and panel_by_name[panel.name].get("last_error_retryable") is True
-        ]
-        if remaining_panels and not stopped and not _stop_requested(stop_file):
-            manifest["status"] = "final_verification"
-            manifest["retry_pending_panels"] = [panel.name for panel in remaining_panels]
-            _persist_run_state(manifest, manifest_path, progress_path)
-            final_delay = min(5.0, max(1.0, float(getattr(client, "backoff", 2.0))))
-            print(f"\nFINAL VERIFICATION: checking {len(remaining_panels)} unresolved panel(s) one last time.")
-            if not _wait_for_retry(final_delay, stop_file):
-                stopped = True
-            else:
-                for panel in remaining_panels:
-                    if _stop_requested(stop_file):
-                        stopped = True
-                        break
-                    attempt_panel(panel, "final_verification", terminal=True)
+                rechecked_panels += 1
+                attempt_panel(panel, "verification", terminal=True)
 
         manifest["retry_pending_panels"] = []
         for record in manifest["panels"]:
@@ -1270,7 +1127,7 @@ def main(argv: list[str] | None = None) -> int:
             f"| Output: {cfg.output_dir}"
         )
         attempted = sum(int(record.get("attempt_count") or 0) for record in manifest["panels"])
-        print(f"Panel attempts: {attempted} | Retry rounds: {retry_rounds} | Final verification: transient failures only")
+        print(f"Panel attempts: {attempted} | Maximum Grafana requests per panel: 2 | Verification panels visited: {rechecked_panels}")
         print(f"Manifest: {manifest_path}")
         if manifest["status"] == "cancelled":
             print("Stop requested; current panel was allowed to finish before shutdown.")
