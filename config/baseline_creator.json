@@ -1,8 +1,6 @@
 {
-  "start_date": "2026-01-01",
-  "start_datetime": "2026-01-01T00:00:00",
   "baseline_window_days": 120,
   "max_fill_missing_points": 2,
-  "description": "Automatic baseline creator. Manual uses baseline.json window.default_days; Automatic uses baseline_window_days. Both use BaselineBuilder only.",
+  "description": "Baseline preparation settings only. History data must first be downloaded and stored by History Collector; Baseline uses existing immutable History runs and never queries Grafana.",
   "min_samples_ready_source": "config/baseline.json -> min_samples_ready (no adaptive lowering)"
 }
