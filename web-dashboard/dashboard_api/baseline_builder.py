@@ -374,7 +374,7 @@ def _load_registry() -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, An
             "historical_file": str(historical.relative_to(PROJECT_ROOT)) if historical.exists() else None,
             "history_versions": history_versions,
             "raw_history_runs": raw_history_runs.get(series_id.casefold(), []),
-            "raw_ready": (PROJECT_ROOT / "data" / "raw" / folder).is_dir(),
+            "raw_ready": bool(raw_history_runs.get(series_id.casefold())),
             "active_baseline_id": str(active.get("baseline_id") or "") if active else None,
             "active_baseline": active_manifest,
             "active_baseline_error": active_error,
