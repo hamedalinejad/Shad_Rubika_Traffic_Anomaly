@@ -866,6 +866,9 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
             command.extend(["--raw-history-date", raw_history_date, "--raw-history-run-id", raw_history_run_id])
         environment = os.environ.copy()
         environment["PYTHONUNBUFFERED"] = "1"
+        # The worker writes Unicode reports (including non-ASCII symbols) to a
+        # redirected log file. Pin its text streams to UTF-8 on Windows too.
+        environment["PYTHONIOENCODING"] = "utf-8:backslashreplace"
         creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
         with log_path.open("ab") as log_handle:
             try:
