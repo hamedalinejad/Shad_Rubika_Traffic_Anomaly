@@ -35,6 +35,8 @@ type BaselineInfo = {
     enabled_panels: number;
     configured_history_panels: number;
     new_dcn_panels: number;
+    raw_history_ready_panels: number;
+    raw_history_ready_new_dcn_panels: number;
     historical_ready: number;
     active_baselines: number;
   };
@@ -46,10 +48,9 @@ type BaselineInfo = {
     minimum_window_coverage_ratio: number;
     maximum_window_days: number;
     max_fill_missing_points: number;
-    download_start: string;
     timezone: string;
   };
-  storage: { baseline_root: string; reports_root: string };
+  storage: { history_root: string; baseline_root: string; reports_root: string };
 };
 
 type BaselineRunSummary = {
@@ -83,22 +84,22 @@ const MODES: Array<{ id: BaselineMode; title: string; description: string }> = [
   {
     id: "manual",
     title: "Manual · selected history",
-    description: "Build one Baseline from a specific raw History Collector run, an immutable prepared snapshot, or the current prepared history. Raw runs are prepared in an isolated workspace; Grafana is not queried again.",
+    description: "Build one Baseline from a selected raw History Collector run, an immutable prepared-history snapshot, or current prepared history. This workflow never contacts Grafana.",
   },
   {
     id: "automatic_selected",
     title: "Automatic · selected folder",
-    description: "Download the selected panel from Grafana, prepare its history, validate it, and publish its Baseline.",
+    description: "Build from the latest completed History Collector run already downloaded for the selected Series. No History download or Grafana query is started.",
   },
   {
     id: "automatic_all",
-    title: "Automatic · all enabled panels",
-    description: "Run the complete workflow for every enabled Registry panel whose query is configured in History Collector.",
+    title: "Automatic · all downloaded panels",
+    description: "Build Baselines for all configured Series that already have a completed History Collector run. Each Series uses its latest available downloaded run.",
   },
   {
     id: "automatic_new",
-    title: "Automatic · new DCN panels",
-    description: "Run the complete workflow only for newly added DCN panels, identified from the Collector Registry.",
+    title: "Automatic · downloaded new DCN panels",
+    description: "Build only new DCN Series that already have a completed History Collector run. No new download is performed.",
   },
 ];
 
@@ -197,7 +198,7 @@ export function BaselineStudioPage() {
         const eligible = (infoData.items || []).filter((item: BaselinePanel) =>
           mode === "manual"
             ? (item.historical_ready || Boolean(item.history_versions?.length) || Boolean(item.raw_history_runs?.length))
-            : item.history_configured
+            : item.history_configured && Boolean(item.raw_history_runs?.length)
         );
         return previous && eligible.some((item: BaselinePanel) => item.panel_folder === previous)
           ? previous
@@ -272,10 +273,13 @@ export function BaselineStudioPage() {
         ? selectedPreparedVersionAvailable
         : !selectedPanel.history_versions?.length && selectedPanel.historical_ready)
   );
+  const downloadedHistoryPanels = (info?.items || []).filter(
+    (item) => item.history_configured && Boolean(item.raw_history_runs?.length)
+  );
   const targetCount = mode === "automatic_new"
-    ? (info?.counts.new_dcn_panels || 0)
+    ? downloadedHistoryPanels.filter((item) => item.is_new_dcn).length
     : mode === "automatic_all"
-      ? (info?.counts.configured_history_panels || 0)
+      ? downloadedHistoryPanels.length
       : 1;
 
   function changeMode(next: BaselineMode) {
@@ -334,8 +338,16 @@ export function BaselineStudioPage() {
       setError("Select a prepared-history snapshot or switch the source to a raw History Collector run.");
       return;
     }
-    if (mode === "automatic_new" && !targetCount) {
-      setError("No new DCN panels are available in the enabled Collector Registry.");
+    if ((mode === "automatic_new" || mode === "automatic_all") && !targetCount) {
+      setError(
+        mode === "automatic_new"
+          ? "No new DCN panels have downloaded History. Download them from the History Collector page first."
+          : "No configured Series have downloaded History. Run History Collector first."
+      );
+      return;
+    }
+    if (mode === "automatic_selected" && !selectedPanel?.raw_history_runs?.length) {
+      setError("This Series has no completed History download. Download it from the History Collector page first.");
       return;
     }
     setBusy(true);
@@ -460,9 +472,9 @@ export function BaselineStudioPage() {
             <small>A slot is READY when its own weekday + 2-minute slot group has at least this many valid observations.</small>
           </div>
           <div>
-            <span>Automatic history begins</span>
-            <strong>{info?.settings.download_start || "2026-01-01T00:00:00"}</strong>
-            <small>Timezone: {info?.settings.timezone || "Asia/Tehran"}</small>
+            <span>Automatic Baseline source</span>
+            <strong>Existing History Collector runs</strong>
+            <small>Latest completed run per Series · {info?.settings.timezone || "Asia/Tehran"}</small>
           </div>
         </div>
 
@@ -488,7 +500,7 @@ export function BaselineStudioPage() {
               Target folder / panel
               <select value={folder} onChange={(event) => setFolder(event.target.value)} disabled={active || busy}>
                 {(info?.items || []).map((item) => (
-                  <option key={item.panel_folder} value={item.panel_folder} disabled={mode === "manual" ? (!item.historical_ready && !(item.history_versions?.length) && !(item.raw_history_runs?.length)) : !item.history_configured}>
+                  <option key={item.panel_folder} value={item.panel_folder} disabled={mode === "manual" ? (!item.historical_ready && !(item.history_versions?.length) && !(item.raw_history_runs?.length)) : (!item.history_configured || !(item.raw_history_runs?.length))}>
                     {item.panel_folder} · {item.series_id}
                     {item.is_new_dcn ? " · DCN" : ""}
                     {!item.history_configured ? " · not in History Collector" : ""}
@@ -501,7 +513,13 @@ export function BaselineStudioPage() {
                   {selectedPanel.panel_title}
                   {selectedPanel.axis_name ? " · " + selectedPanel.axis_name : ""}
                   {" · "}
-                  {selectedPanel.historical_ready ? "prepared history available" : (selectedPanel.raw_history_runs?.length ? selectedPanel.raw_history_runs.length + " raw History run(s) available" : "history source missing")}
+                  {mode === "automatic_selected"
+                    ? (selectedPanel.raw_history_runs?.length
+                      ? "latest available run: " + selectedPanel.raw_history_runs[0].date + " / " + selectedPanel.raw_history_runs[0].run_id
+                      : "download History first")
+                    : selectedPanel.historical_ready
+                      ? "prepared history available"
+                      : (selectedPanel.raw_history_runs?.length ? selectedPanel.raw_history_runs.length + " raw History run(s) available" : "history source missing")}
                   {selectedPanel.active_baseline_id ? " · active: " + selectedPanel.active_baseline_id : " · no active Baseline"}
                 </small>
               )}
@@ -582,7 +600,7 @@ export function BaselineStudioPage() {
             <small>
               {mode === "manual"
                 ? (selectedHistorySource === "raw" ? "Prepares the selected raw History CSV in isolation; no Grafana download." : "Uses prepared Historical Parquet; no Grafana download.")
-                : "Per-panel rolling window ending at that panel's latest valid timestamp."}
+                : "Uses only the latest downloaded Raw History run for each selected Series; this Baseline operation does not query Grafana."}
             </small>
           </label>
           <div className="baseline-target-summary">
