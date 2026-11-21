@@ -847,6 +847,9 @@ def run_worker(args: argparse.Namespace) -> int:
     })
 
     try:
+        from src.config import MIN_SAMPLES_READY
+        if args.min_samples_ready is None:
+            args.min_samples_ready = int(MIN_SAMPLES_READY)
         if isinstance(args.min_samples_ready, bool) or args.min_samples_ready < 1:
             raise ValueError("min_samples_ready must be a positive integer.")
         manifest["min_samples_ready"] = int(args.min_samples_ready)
@@ -1068,7 +1071,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--raw-history-date", default=None)
     parser.add_argument("--raw-history-run-id", default=None)
     parser.add_argument("--window-days", type=int, required=True)
-    parser.add_argument("--min-samples-ready", type=int, required=True)
+    parser.add_argument("--min-samples-ready", type=int, default=None)
     parser.add_argument("--stop-file", default=None)
     return parser
 
