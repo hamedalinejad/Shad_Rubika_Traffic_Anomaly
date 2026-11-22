@@ -494,40 +494,41 @@ class HistoricalDataPreparer:
         null_val = int(df["value"].isna().sum())
         duplicates = int(df.duplicated(subset=["timestamp_ms"]).sum())
 
-        # --- Detect real gaps using this Series' configured source cadence ---
-        # Baseline slots remain on the fixed 2-minute grid; source gaps do not.
-        deltas = df["timestamp_ms"].diff()
+        # --- Detect real gaps using vectorized source-cadence arithmetic ---
+        # Pandas row-wise .loc access is expensive for millions of History
+        # samples. Only actual gap candidates are materialized into Python dicts.
+        self._check_stop()
         self.gaps = []
-        jitter_over_source_interval = 0
-
-        for row_number, idx in enumerate(df.index[1:], start=1):
-            if row_number % 512 == 0:
+        timestamps = df["timestamp_ms"].to_numpy(dtype=np.int64, copy=False)
+        delta_ms = np.diff(timestamps)
+        positive = delta_ms > 0
+        expected_steps = np.rint(
+            delta_ms.astype(np.float64) / float(self.source_interval_ms)
+        ).astype(np.int64)
+        residual_ms = np.abs(delta_ms - expected_steps * self.source_interval_ms)
+        aligned = residual_ms <= BASELINE_GRID_TOLERANCE_MS
+        jitter_over_source_interval = int(
+            (positive & ~aligned).sum()
+            + (positive & aligned & (expected_steps <= 1) & (delta_ms > self.source_interval_ms)).sum()
+        )
+        gap_indices = np.flatnonzero(
+            positive & aligned & (expected_steps > 1)
+        )
+        for gap_number, left_index in enumerate(gap_indices):
+            if gap_number % 512 == 0:
                 self._check_stop()
-            prev_row = df.loc[idx - 1]
-            curr_row = df.loc[idx]
-            missing_ms = int(curr_row["timestamp_ms"] - prev_row["timestamp_ms"])
-            if missing_ms <= 0:
-                continue
-
-            expected_steps = int(round(missing_ms / self.source_interval_ms))
-            timing_residual = abs(missing_ms - expected_steps * self.source_interval_ms)
-            if timing_residual > BASELINE_GRID_TOLERANCE_MS:
-                jitter_over_source_interval += 1
-                continue
-            missing_points = max(0, expected_steps - 1)
-
-            if missing_points <= 0:
-                # Consecutive samples; interval only slightly irregular
-                if missing_ms > self.source_interval_ms:
-                    jitter_over_source_interval += 1
-                continue
-
+            left_index = int(left_index)
+            right_index = left_index + 1
+            missing_ms = int(delta_ms[left_index])
+            missing_points = int(expected_steps[left_index] - 1)
+            prev_row = df.iloc[left_index]
+            curr_row = df.iloc[right_index]
             self.gaps.append({
-                "from_ts": int(prev_row["timestamp_ms"]),
-                "to_ts": int(curr_row["timestamp_ms"]),
+                "from_ts": int(timestamps[left_index]),
+                "to_ts": int(timestamps[right_index]),
                 "from_time": f"{prev_row['date']} {prev_row['time']}",
                 "to_time": f"{curr_row['date']} {curr_row['time']}",
-                "missing_points": int(missing_points),
+                "missing_points": missing_points,
                 "gap_minutes": round(missing_ms / 60000, 1),
             })
 
@@ -1050,23 +1051,27 @@ class HistoricalDataPreparer:
             else np.full(len(source_rows), "unknown", dtype=object)
         )
 
-        for index in range(len(source_rows) - 1):
-            if index % 512 == 0:
+        self._check_stop()
+        delta_ms = np.diff(timestamps)
+        expected_steps = np.rint(
+            delta_ms.astype(np.float64) / float(self.source_interval_ms)
+        ).astype(np.int64)
+        residual_ms = np.abs(delta_ms - expected_steps * self.source_interval_ms)
+        candidate_mask = (delta_ms > self.source_interval_ms) & (expected_steps > 1)
+        irregular_intervals = int((candidate_mask & (residual_ms > BASELINE_GRID_TOLERANCE_MS)).sum())
+        gap_indices = np.flatnonzero(
+            candidate_mask & (residual_ms <= BASELINE_GRID_TOLERANCE_MS)
+        )
+
+        # Most adjacent samples are complete. Iterate only actual missing-gap
+        # candidates rather than making a Python pass over every raw point.
+        for gap_number, candidate_index in enumerate(gap_indices):
+            if gap_number % 512 == 0:
                 self._check_stop()
+            index = int(candidate_index)
             left_source_ts = int(timestamps[index])
             right_source_ts = int(timestamps[index + 1])
-            delta = right_source_ts - left_source_ts
-            if delta <= self.source_interval_ms:
-                continue
-            expected_steps = int(round(delta / self.source_interval_ms))
-            if expected_steps <= 1:
-                continue
-            timing_residual = abs(delta - expected_steps * self.source_interval_ms)
-            if timing_residual > BASELINE_GRID_TOLERANCE_MS:
-                irregular_intervals += 1
-                continue
-
-            missing = expected_steps - 1
+            missing = int(expected_steps[index] - 1)
             if missing <= 0:
                 continue
             gap_segments_detected += 1
@@ -1319,23 +1324,30 @@ class HistoricalDataPreparer:
             f"max_nearest_offset_ms={max_mapping_offset}, tolerance_ms={BASELINE_GRID_TOLERANCE_MS}",
         )
 
-        # Real gaps
+        # Real gaps: vectorized candidate detection, then format only gaps.
+        self._check_stop()
+        timestamp_values = ts.to_numpy(dtype=np.int64, copy=False)
+        delta_ms = np.diff(timestamp_values)
+        expected_steps = np.rint(
+            delta_ms.astype(np.float64) / float(self.source_interval_ms)
+        ).astype(np.int64)
+        residual_ms = np.abs(delta_ms - expected_steps * self.source_interval_ms)
+        gap_indices = np.flatnonzero(
+            (delta_ms > 0)
+            & (expected_steps > 1)
+            & (residual_ms <= BASELINE_GRID_TOLERANCE_MS)
+        )
         gaps = []
-        for i in range(1, len(df)):
-            if i % 1024 == 0:
+        for gap_number, left_index in enumerate(gap_indices):
+            if gap_number % 1024 == 0:
                 self._check_stop()
-            missing_ms = int(ts.iloc[i] - ts.iloc[i - 1])
-            if missing_ms <= 0:
-                continue
-            expected_steps = int(round(missing_ms / self.source_interval_ms))
-            mp = max(0, expected_steps - 1)
-            timing_residual = abs(missing_ms - expected_steps * self.source_interval_ms)
-            if mp <= 0 or timing_residual > BASELINE_GRID_TOLERANCE_MS:
-                continue
+            left_index = int(left_index)
+            right_index = left_index + 1
+            missing_ms = int(delta_ms[left_index])
             gaps.append({
-                "from_time": f"{df.iloc[i-1].get('date','')} {df.iloc[i-1].get('time','')}",
-                "to_time": f"{df.iloc[i].get('date','')} {df.iloc[i].get('time','')}",
-                "missing_points": mp,
+                "from_time": f"{df.iloc[left_index].get('date','')} {df.iloc[left_index].get('time','')}",
+                "to_time": f"{df.iloc[right_index].get('date','')} {df.iloc[right_index].get('time','')}",
+                "missing_points": int(expected_steps[left_index] - 1),
                 "gap_minutes": round(missing_ms / 60000, 1),
             })
         total_missing = sum(g["missing_points"] for g in gaps)
