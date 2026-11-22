@@ -416,69 +416,93 @@ class BaselineBuilder:
         df = self.df
         max_ts = int(df["timestamp_ms"].max())
         min_ts_full = int(df["timestamp_ms"].min())
+        expected_slots_per_day = min(
+            720,
+            max(1, (86400 + self.source_interval_seconds - 1) // self.source_interval_seconds),
+        )
+        source_interval_ms = max(1, int(self.source_interval_seconds)) * 1000
 
-        # None = use the entire prepared history. A fixed-day window must
-        # actually contain the requested duration; otherwise a retention-limited
-        # download could silently publish a 30-day baseline labeled as 90 days.
+        # The requested window is a maximum lookback. A shorter available
+        # source span can still produce READY weekday/slot groups when it has
+        # enough weekly recurrences for the selected per-group threshold.
         if self.window_days is None:
             windowed = df.copy().reset_index(drop=True)
             min_ts = min_ts_full
-            window_label = "all"
-            coverage_days = None
-            coverage_ratio = None
+            window_label: int | str = "all"
+            requested_days: int | None = None
+            requested_span_ms: int | None = None
         else:
-            # Integer-millisecond arithmetic avoids float datetime round-trip drift.
-            min_ts = int(max_ts) - int(self.window_days) * 86400000
+            if isinstance(self.window_days, bool) or not isinstance(self.window_days, int) or self.window_days < 1:
+                raise ValueError("window_days must be None or a positive integer.")
+            requested_days = int(self.window_days)
+            requested_span_ms = requested_days * 86400000
+            min_ts = max(0, max_ts - requested_span_ms)
             windowed = df.loc[df["timestamp_ms"] >= min_ts].copy().reset_index(drop=True)
-            window_label = int(self.window_days)
+            window_label = requested_days
             if windowed.empty:
-                raise RuntimeError(
-                    f"No rows inside the last {self.window_days} days window."
-                )
-            actual_start_ts = int(windowed["timestamp_ms"].min())
-            actual_span_ms = max(0, int(max_ts) - actual_start_ts)
-            requested_span_ms = int(self.window_days) * 86400000
-            coverage_days = actual_span_ms / 86400000
-            coverage_ratio = min(1.0, actual_span_ms / requested_span_ms)
-            expected_slots_per_day = min(
-                720,
-                max(1, (86400 + self.source_interval_seconds - 1) // self.source_interval_seconds),
+                raise RuntimeError(f"No rows inside the last {requested_days} days window.")
+
+        if windowed.empty:
+            raise RuntimeError("No valid historical rows remain in the selected Baseline window.")
+
+        actual_start_ts = int(windowed["timestamp_ms"].min())
+        actual_end_ts = int(windowed["timestamp_ms"].max())
+        # Count the final source interval so timestamps exactly one week apart
+        # represent a complete 7-day recurrence.
+        effective_span_ms = max(0, actual_end_ts - actual_start_ts) + source_interval_ms
+        coverage_days = effective_span_ms / 86400000
+        minimum_required_days = 7 * int(self.min_samples)
+        if coverage_days + 1e-9 < minimum_required_days:
+            raise RuntimeError(
+                f"Insufficient actual historical span for min_samples_ready={self.min_samples}: "
+                f"{coverage_days:.2f} days are available, but at least {minimum_required_days} "
+                "days are needed to observe each weekday/slot group that many times. "
+                "Collect more History or lower the READY sample threshold."
             )
-            expected_samples = expected_slots_per_day * int(self.window_days)
-            sample_coverage_ratio = min(1.0, len(windowed) / expected_samples)
+
+        effective_expected_samples = max(
+            1,
+            (effective_span_ms * expected_slots_per_day + 86400000 - 1) // 86400000,
+        )
+        effective_sample_coverage_ratio = min(1.0, len(windowed) / effective_expected_samples)
+
+        if requested_days is not None and requested_span_ms is not None:
+            requested_expected_samples = expected_slots_per_day * requested_days
+            coverage_ratio = min(1.0, effective_span_ms / requested_span_ms)
+            sample_coverage_ratio = min(1.0, len(windowed) / requested_expected_samples)
             effective_coverage_ratio = min(coverage_ratio, sample_coverage_ratio)
             self.meta["window_expected_start_ts"] = int(min_ts)
-            self.meta["window_coverage_days"] = round(coverage_days, 3)
             self.meta["window_coverage_ratio"] = round(coverage_ratio, 4)
             self.meta["window_sample_coverage_ratio"] = round(sample_coverage_ratio, 4)
             self.meta["window_effective_coverage_ratio"] = round(effective_coverage_ratio, 4)
-            self.meta["window_expected_samples"] = int(expected_samples)
-            self.meta["window_minimum_coverage_ratio"] = float(self.minimum_window_coverage_ratio)
-            if coverage_ratio < self.minimum_window_coverage_ratio:
-                raise RuntimeError(
-                    f"Insufficient historical time-span coverage for a {self.window_days}-day "
-                    f"Baseline window: {coverage_days:.2f} days ({coverage_ratio:.1%}) are available; "
-                    f"at least {self.minimum_window_coverage_ratio:.0%} is required. "
-                    "Collect more History or reduce the Baseline window."
-                )
-            if sample_coverage_ratio < self.minimum_window_coverage_ratio:
-                raise RuntimeError(
-                    f"Insufficient historical sample coverage for a {self.window_days}-day "
-                    f"Baseline window: {len(windowed):,} valid slot samples out of "
-                    f"{expected_samples:,} expected ({sample_coverage_ratio:.1%}); "
-                    f"at least {self.minimum_window_coverage_ratio:.0%} is required. "
-                    "The date range may be complete while containing large internal data gaps."
-                )
+            self.meta["window_expected_samples"] = int(requested_expected_samples)
+        else:
+            coverage_ratio = None
+            sample_coverage_ratio = None
+            effective_coverage_ratio = effective_sample_coverage_ratio
 
+        coverage_target = float(self.minimum_window_coverage_ratio)
+        coverage_warning = bool(
+            (coverage_ratio is not None and coverage_ratio < coverage_target)
+            or effective_sample_coverage_ratio < coverage_target
+        )
+        self.meta["window_requested_days"] = requested_days
+        self.meta["window_effective_days"] = round(coverage_days, 3)
+        self.meta["window_coverage_days"] = round(coverage_days, 3)
+        self.meta["window_effective_sample_coverage_ratio"] = round(effective_sample_coverage_ratio, 4)
+        self.meta["window_effective_expected_samples"] = int(effective_expected_samples)
+        self.meta["window_minimum_samples_ready_days"] = int(minimum_required_days)
+        self.meta["window_coverage_warning"] = coverage_warning
+        self.meta["window_minimum_coverage_ratio"] = coverage_target
+
+        # Coverage target is a quality warning, not a second all-or-nothing
+        # READY gate. Each group still requires count >= min_samples_ready.
         self.meta["window_days"] = window_label
-        self.meta["window_start_ts"] = int(windowed["timestamp_ms"].min())
+        self.meta["window_start_ts"] = actual_start_ts
         self.meta["window_end_ts"] = max_ts
         self.meta["window_start"] = str(windowed["date"].min())
         self.meta["window_end"] = str(windowed["date"].max())
         self.meta["rows_in_window"] = len(windowed)
-        self.meta.setdefault("window_coverage_days", coverage_days)
-        self.meta.setdefault("window_coverage_ratio", coverage_ratio)
-        self.meta.setdefault("window_minimum_coverage_ratio", float(self.minimum_window_coverage_ratio))
         self.meta["rows_total_clean"] = len(df)
         self.meta["window_years"] = sorted({int(x) for x in windowed["year"].unique()})
         self.meta["window_months"] = sorted({int(x) for x in windowed["month"].unique()})
@@ -486,7 +510,6 @@ class BaselineBuilder:
         self.df = windowed
         return windowed
 
-    # ------------------------------------------------------------------
     def compute_baseline(self) -> pd.DataFrame:
         if self.df is None or self.df.empty:
             raise RuntimeError("No data after window filter.")
@@ -719,10 +742,13 @@ class BaselineBuilder:
             rows_excluded_conflict=int(self.meta.get("rows_excluded_conflict") or 0),
         )
         manifest = {**identity, **quality, **{k: self.meta.get(k) for k in (
-            "window_days", "window_start", "window_end",
+            "window_days", "window_requested_days", "window_effective_days",
+            "window_start", "window_end",
             "window_expected_start_ts", "window_coverage_days",
             "window_coverage_ratio", "window_sample_coverage_ratio",
             "window_effective_coverage_ratio", "window_expected_samples",
+            "window_effective_sample_coverage_ratio", "window_effective_expected_samples",
+            "window_minimum_samples_ready_days", "window_coverage_warning",
             "window_minimum_coverage_ratio", "source_interval_seconds",
             "expected_slots_per_day",
             "slot_coverage_ratio", "ready_coverage_ratio",

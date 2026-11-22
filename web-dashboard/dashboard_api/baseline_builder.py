@@ -976,7 +976,7 @@ def _stop_run() -> dict[str, Any]:
         "ok": True,
         "stop_requested": True,
         "run_id": run.get("run_id"),
-        "message": "Stop requested. The current panel will finish before the worker stops between panels.",
+        "message": "Stop requested. The worker will stop at its next safe processing checkpoint and will not start another panel."
     }
 
 

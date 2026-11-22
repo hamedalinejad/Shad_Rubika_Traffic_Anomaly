@@ -396,7 +396,7 @@ export function BaselineStudioPage() {
   }
 
   async function stopBuild() {
-    if (!window.confirm("Request a graceful stop after the current panel finishes?")) return;
+    if (!window.confirm("Request a stop at the next safe processing checkpoint? The current panel may stop before its Baseline is published.")) return;
     setBusy(true);
     setError("");
     setNotice("");
@@ -484,13 +484,16 @@ export function BaselineStudioPage() {
           <Metric label="NEW DCN WITH HISTORY" value={info?.counts.raw_history_ready_new_dcn_panels ?? "—"} />
           <Metric label="ACTIVE BASELINES" value={info?.counts.active_baselines ?? "—"} />
           <Metric label="RAW HISTORY RUNS" value={(info?.items || []).reduce((total, item) => total + (item.raw_history_runs?.length || 0), 0)} hint="Completed, Series-matched runs" />
-          <Metric label="MIN HISTORY COVERAGE" value={((info?.settings.minimum_window_coverage_ratio ?? 0.95) * 100).toFixed(0) + "%"} hint="A Baseline cannot publish from a shorter partial window." />
+          <Metric label="COVERAGE WARNING TARGET" value={((info?.settings.minimum_window_coverage_ratio ?? 0.95) * 100).toFixed(0) + "%"} hint="Below-target coverage is reported as a warning; per-slot READY still follows the sample threshold." />
         </div>
         <div className="baseline-policy">
           <div>
             <span>READY threshold</span>
             <strong>{info?.settings.min_samples_ready ?? 3} samples</strong>
-            <small>A slot is READY when its own weekday + 2-minute slot group has at least this many valid observations.</small>
+            <small>
+              A slot is READY only when its weekday + 2-minute slot group has this many valid observations.
+              At least 7 × this setting days of actual History are needed; shorter-than-requested windows are reported explicitly.
+            </small>
           </div>
           <div>
             <span>Automatic Baseline source</span>
@@ -768,10 +771,13 @@ export function BaselineStudioPage() {
                     <br />
                     <small>
                       {item.baseline_window_days && item.baseline_window_days !== "all"
-                        ? String(item.baseline_window_days) + "d requested · span " +
+                        ? String(item.baseline_window_days) + "d requested · actual " +
+                          (typeof item.baseline_window_effective_days === "number" ? item.baseline_window_effective_days.toFixed(2) + "d" : "—") +
+                          " · requested coverage " +
                           (typeof item.baseline_window_coverage_ratio === "number" ? (item.baseline_window_coverage_ratio * 100).toFixed(1) + "%" : "—") +
-                          " · samples " +
-                          (typeof item.baseline_window_sample_coverage_ratio === "number" ? (item.baseline_window_sample_coverage_ratio * 100).toFixed(1) + "%" : "—")
+                          " · actual samples " +
+                          (typeof item.baseline_window_effective_sample_coverage_ratio === "number" ? (item.baseline_window_effective_sample_coverage_ratio * 100).toFixed(1) + "%" : "—") +
+                          (item.baseline_window_coverage_warning ? " · below target (warning)" : "")
                         : "Full available history"}
                     </small>
                   </td>

@@ -210,16 +210,53 @@ def _exclusive_creator_lock():
                 )
 
 
-def _atomic_copy_file(source: Path, destination: Path) -> str:
+_WINDOWS_TRANSIENT_RENAME_ERRORS = frozenset({5, 32, 33})
+_RENAME_RETRY_DELAYS_SECONDS = (0.05, 0.1, 0.2, 0.4, 0.8, 1.0, 1.0, 1.0)
+
+
+def _replace_path_with_retry(source: Path, destination: Path) -> None:
+    """Retry short-lived Windows file/directory locks during atomic publication."""
+    for attempt in range(len(_RENAME_RETRY_DELAYS_SECONDS) + 1):
+        try:
+            os.replace(source, destination)
+            return
+        except OSError as exc:
+            if (
+                getattr(exc, "winerror", None) not in _WINDOWS_TRANSIENT_RENAME_ERRORS
+                or attempt >= len(_RENAME_RETRY_DELAYS_SECONDS)
+            ):
+                raise
+            time.sleep(_RENAME_RETRY_DELAYS_SECONDS[attempt])
+
+
+def _check_stop(stop_file: Path | None, message: str) -> None:
+    if stop_file is not None and stop_file.is_file():
+        raise KeyboardInterrupt(message)
+
+
+def _sha256_with_stop(path: Path, stop_file: Path | None = None) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            _check_stop(stop_file, "Baseline stop requested while verifying a prepared-history artifact.")
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _atomic_copy_file(
+    source: Path, destination: Path, *, stop_file: Path | None = None
+) -> str:
     """Copy one immutable artifact atomically and return its SHA-256."""
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_name(f".{destination.name}.{uuid.uuid4().hex}.tmp")
     try:
+        _check_stop(stop_file, "Baseline stop requested while copying a prepared-history artifact.")
         shutil.copy2(source, temporary)
+        _check_stop(stop_file, "Baseline stop requested after copying a prepared-history artifact.")
         with temporary.open("rb+") as handle:
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, destination)
+        _replace_path_with_retry(temporary, destination)
     finally:
         try:
             temporary.unlink(missing_ok=True)
@@ -246,6 +283,7 @@ def _publish_historical_version(
     query_file_path: Path,
     historical_csv_path: Path | None = None,
     activate_history: bool = True,
+    stop_file: Path | None = None,
 ) -> dict[str, Any]:
     """Publish an immutable, checksummed prepared-history snapshot per panel/run."""
     history_root = context.historical_dir
@@ -255,24 +293,27 @@ def _publish_historical_version(
     if final_dir.exists():
         raise FileExistsError(f"Historical version already exists: {final_dir}")
     temporary_dir = Path(tempfile.mkdtemp(prefix=f".history_{run_id}_", dir=str(versions_root)))
+    preserve_temporary_dir = False
     try:
+        _check_stop(stop_file, "Baseline stop requested before prepared-history snapshot publication.")
         parquet_source = historical_path
         csv_source = Path(historical_csv_path) if historical_csv_path is not None else context.historical_csv()
         if not parquet_source.is_file() or parquet_source.stat().st_size <= 0:
             raise FileNotFoundError(f"Prepared historical Parquet is missing: {parquet_source}")
         parquet_target = temporary_dir / "historical.parquet"
-        parquet_hash = _atomic_copy_file(parquet_source, parquet_target)
+        parquet_hash = _atomic_copy_file(parquet_source, parquet_target, stop_file=stop_file)
         query_snapshot = temporary_dir / "query_definition.json"
-        query_snapshot_hash = _atomic_copy_file(query_file_path, query_snapshot)
+        query_snapshot_hash = _atomic_copy_file(query_file_path, query_snapshot, stop_file=stop_file)
         if query_snapshot_hash != query_hash:
             raise RuntimeError("Query definition changed while the historical version snapshot was being published.")
         csv_hash = None
         if csv_source.is_file() and csv_source.stat().st_size > 0:
             csv_target = temporary_dir / "historical.csv"
-            csv_hash = _atomic_copy_file(csv_source, csv_target)
-        raw_hash = file_sha256(raw_csv)
-        metadata_hash = file_sha256(raw_metadata_path)
-        history_manifest_hash = file_sha256(collection_manifest_path)
+            csv_hash = _atomic_copy_file(csv_source, csv_target, stop_file=stop_file)
+        _check_stop(stop_file, "Baseline stop requested before prepared-history manifest creation.")
+        raw_hash = _sha256_with_stop(raw_csv, stop_file)
+        metadata_hash = _sha256_with_stop(raw_metadata_path, stop_file)
+        history_manifest_hash = _sha256_with_stop(collection_manifest_path, stop_file)
         query_context = raw_metadata.get("panel_context") if isinstance(raw_metadata.get("panel_context"), dict) else {}
         manifest = {
             "schema_version": 2,
@@ -346,7 +387,15 @@ def _publish_historical_version(
             },
         }
         _write_json_atomic(temporary_dir / "manifest.json", manifest)
-        os.replace(temporary_dir, final_dir)
+        _check_stop(stop_file, "Baseline stop requested before prepared-history version publication.")
+        try:
+            _replace_path_with_retry(temporary_dir, final_dir)
+        except OSError as exc:
+            preserve_temporary_dir = True
+            raise RuntimeError(
+                f"Could not publish prepared-history version {final_dir}: "
+                f"{type(exc).__name__}: {exc}. Complete staged version preserved at {temporary_dir}."
+            ) from exc
         temporary_dir = None
         if activate_history:
             pointer_path = history_root / "active.json"
@@ -382,7 +431,7 @@ def _publish_historical_version(
             "source_interval_seconds": int(spec.get("source_interval_seconds") or 120),
         }
     finally:
-        if temporary_dir is not None and temporary_dir.exists():
+        if temporary_dir is not None and temporary_dir.exists() and not preserve_temporary_dir:
             shutil.rmtree(temporary_dir, ignore_errors=True)
 
 def run_automatic_baseline_creator(

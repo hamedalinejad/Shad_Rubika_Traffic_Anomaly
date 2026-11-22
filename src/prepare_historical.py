@@ -122,8 +122,14 @@ class HistoricalDataPreparer:
     Professional pipeline for preparing historical traffic data.
     """
 
-    def __init__(self, series_id: str = SERIES_ID, panel: PanelContext | None = None):
+    def __init__(
+        self,
+        series_id: str = SERIES_ID,
+        panel: PanelContext | None = None,
+        stop_file: Path | None = None,
+    ):
         self.panel = panel
+        self.stop_file = Path(stop_file).resolve() if stop_file is not None else None
         self.series_id = panel.series_id if panel is not None else series_id
         # Sampling cadence is a per-Series Registry property. It is distinct
         # from the fixed 2-minute Baseline feature grid used for slot mapping.
@@ -150,10 +156,18 @@ class HistoricalDataPreparer:
             self.historical_dir = DATA_HISTORICAL
             self.reports_dir = DATA_REPORTS
 
+    def _check_stop(self) -> None:
+        """Abort at safe preparation checkpoints when the Baseline worker is stopped."""
+        if self.stop_file is not None and self.stop_file.is_file():
+            raise KeyboardInterrupt(
+                f"Baseline stop requested while preparing historical data for {self.series_id}."
+            )
+
     # ------------------------------------------------------------------
     # Stage 1: Load, Clean, Merge
     # ------------------------------------------------------------------
     def stage1_load_and_clean(self, input_files: list[Path] | None = None) -> pd.DataFrame:
+        self._check_stop()
         logger.info("Stage 1 | Loading and cleaning raw files...")
 
         if input_files is None:
@@ -165,6 +179,7 @@ class HistoricalDataPreparer:
         frames = []
         self.invalid_input_rows = 0
         for file_path in input_files:
+            self._check_stop()
             logger.info(f"  Reading: {file_path.name}")
             # Read as text first and remove the standard CSV header before
             # numeric conversion. Otherwise the header's NaN can force large
@@ -175,6 +190,7 @@ class HistoricalDataPreparer:
                 dtype="string",
                 keep_default_na=False,
             )
+            self._check_stop()
             if df.shape[1] < 2:
                 self.invalid_input_rows += len(df)
                 continue
@@ -255,7 +271,9 @@ class HistoricalDataPreparer:
         if not df.empty:
             groups = df.groupby("timestamp_ms", sort=True)
             kept_rows: list[dict] = []
-            for ts, group in groups:
+            for group_index, (ts, group) in enumerate(groups):
+                if group_index % 256 == 0:
+                    self._check_stop()
                 values = group["value"].tolist()
                 unique_vals = {v.item() if isinstance(v, np.generic) else v for v in values}
                 if len(group) == 1:
@@ -319,6 +337,7 @@ class HistoricalDataPreparer:
     # Stage 2: Time Conversion
     # ------------------------------------------------------------------
     def stage2_convert_time(self) -> pd.DataFrame:
+        self._check_stop()
         logger.info("Stage 2 | Converting timestamps to Asia/Tehran...")
 
         if self.df is None:
@@ -345,6 +364,7 @@ class HistoricalDataPreparer:
     # Stage 3: Time Features
     # ------------------------------------------------------------------
     def stage3_build_time_features(self) -> pd.DataFrame:
+        self._check_stop()
         logger.info("Stage 3 | Building time features...")
 
         if self.df is None:
@@ -389,6 +409,7 @@ class HistoricalDataPreparer:
         supply a start date and let end_date=None resolve to the latest date
         actually present in this panel's downloaded data.
         """
+        self._check_stop()
         logger.info("Stage 4 | Filtering date range...")
         if self.df is None or self.df.empty:
             raise RuntimeError("DataFrame is empty.")
@@ -460,6 +481,7 @@ class HistoricalDataPreparer:
     # Stage 5: Data Quality & Gap Detection (detailed)
     # ------------------------------------------------------------------
     def stage5_data_quality(self) -> dict:
+        self._check_stop()
         logger.info("Stage 5 | Running data quality checks...")
 
         if self.df is None or self.df.empty:
@@ -478,7 +500,9 @@ class HistoricalDataPreparer:
         self.gaps = []
         jitter_over_source_interval = 0
 
-        for idx in df.index[1:]:
+        for row_number, idx in enumerate(df.index[1:], start=1):
+            if row_number % 512 == 0:
+                self._check_stop()
             prev_row = df.loc[idx - 1]
             curr_row = df.loc[idx]
             missing_ms = int(curr_row["timestamp_ms"] - prev_row["timestamp_ms"])
@@ -795,7 +819,9 @@ class HistoricalDataPreparer:
 
     def fix_time_anomalies(self) -> pd.DataFrame:
         """Map each valid raw timestamp to a nearest Baseline slot without changing it."""
+        self._check_stop()
         df = self.load_saved_historical()
+        self._check_stop()
         df = df.sort_values("timestamp_ms").reset_index(drop=True)
         df = self._rebuild_time_columns(df)
         valid_mask = df["is_valid"].fillna(False).astype(bool)
@@ -816,6 +842,7 @@ class HistoricalDataPreparer:
         out = df[[col for col in out_cols if col in df.columns]].copy()
         parquet_path = self.historical_dir / f"{self.series_id.lower()}_historical.parquet"
         csv_path = self.historical_dir / f"{self.series_id.lower()}_historical.csv"
+        self._check_stop()
         out.to_parquet(parquet_path, index=False)
         out.to_csv(csv_path, index=False)
         report = {
@@ -852,6 +879,7 @@ class HistoricalDataPreparer:
     # ------------------------------------------------------------------
     def stage6_save(self) -> Path:
         """Persist derived historical dataset only (never writes into raw_dir)."""
+        self._check_stop()
         logger.info("Stage 6 | Saving final historical dataset...")
 
         if self.df is None or self.df.empty:
@@ -924,6 +952,7 @@ class HistoricalDataPreparer:
         absent source samples (2 by default). Longer outages and edge gaps remain
         untouched; inserted timestamps are later mapped to Baseline feature slots.
         """
+        self._check_stop()
         logger.info(
             "Gap Filling | method=%s | max_missing_points=%s",
             method, max_missing_points,
@@ -945,6 +974,7 @@ class HistoricalDataPreparer:
             )
 
         df = pd.read_parquet(hist_path)
+        self._check_stop()
         if df.empty:
             raise RuntimeError("Historical file is empty.")
         df["timestamp_ms"] = pd.to_numeric(df["timestamp_ms"], errors="coerce")
@@ -966,7 +996,9 @@ class HistoricalDataPreparer:
         df = df.sort_values("timestamp_ms").reset_index(drop=True)
         if not df.empty:
             parts: list[pd.DataFrame] = []
-            for ts, group in df.groupby("timestamp_ms", sort=True):
+            for group_index, (ts, group) in enumerate(df.groupby("timestamp_ms", sort=True)):
+                if group_index % 256 == 0:
+                    self._check_stop()
                 vals = group["value"].astype(float)
                 if group["value"].nunique(dropna=False) <= 1:
                     row = group.iloc[[0]].copy()
@@ -1014,6 +1046,8 @@ class HistoricalDataPreparer:
         )
 
         for index in range(len(source_rows) - 1):
+            if index % 512 == 0:
+                self._check_stop()
             left_source_ts = int(timestamps[index])
             right_source_ts = int(timestamps[index + 1])
             delta = right_source_ts - left_source_ts
@@ -1140,6 +1174,7 @@ class HistoricalDataPreparer:
         result["timestamp_ms"] = result["timestamp_ms"].astype("int64")
         result = result.sort_values("timestamp_ms").reset_index(drop=True)
 
+        self._check_stop()
         self.historical_dir.mkdir(parents=True, exist_ok=True)
         result.to_parquet(hist_path, index=False)
         csv_path = self.historical_dir / f"{self.series_id.lower()}_historical.csv"
@@ -1212,7 +1247,9 @@ class HistoricalDataPreparer:
         print("  VALIDATE HISTORICAL (pre-baseline)")
         print("=" * 65)
 
+        self._check_stop()
         df = self.load_saved_historical()
+        self._check_stop()
         checks = []
 
         def add(name: str, ok: bool, detail: str, critical: bool = True):
@@ -1278,6 +1315,8 @@ class HistoricalDataPreparer:
         # Real gaps
         gaps = []
         for i in range(1, len(df)):
+            if i % 1024 == 0:
+                self._check_stop()
             missing_ms = int(ts.iloc[i] - ts.iloc[i - 1])
             if missing_ms <= 0:
                 continue
@@ -1390,16 +1429,22 @@ class HistoricalDataPreparer:
         end_date: str | None = None,
         interactive_range: bool = True,
     ) -> Path:
-        """Run stages 1–6 with optional non-interactive date bounds."""
+        """Run stages 1–6 with optional non-interactive date bounds and cooperative stop."""
+        self._check_stop()
         self.stage1_load_and_clean(input_files)
+        self._check_stop()
         self.stage2_convert_time()
+        self._check_stop()
         self.stage3_build_time_features()
+        self._check_stop()
         self.stage4_filter_range(
             start_date=start_date,
             end_date=end_date,
             interactive=interactive_range,
         )
+        self._check_stop()
         self.stage5_data_quality()
+        self._check_stop()
         output_path = self.stage6_save()
         logger.info("Historical data preparation finished successfully.")
         return output_path

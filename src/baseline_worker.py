@@ -164,7 +164,7 @@ def _emit(
     manifest["updated_at_utc"] = _utc_now()
     panels = manifest.get("panels") or []
     completed = sum(1 for p in panels if p.get("status") == "COMPLETED")
-    failed = sum(1 for p in panels if p.get("status") not in {"COMPLETED", "RUNNING", "NOT_STARTED"})
+    failed = sum(1 for p in panels if p.get("status") not in {"COMPLETED", "RUNNING", "NOT_STARTED", "STOPPED"})
     total = int(manifest.get("expected_panels") or len(panels) or 1)
     manifest["summary"] = {
         "total_panels": total,
@@ -441,6 +441,8 @@ def _run_manual(
 ) -> dict[str, Any]:
     if isinstance(total_panels, bool) or not isinstance(total_panels, int) or total_panels < 1:
         raise ValueError("total_panels must be a positive integer.")
+    if stop_file.is_file():
+        raise KeyboardInterrupt("Stop requested before the current Baseline panel started.")
     context, panel = _context_for_folder(folder)
     history_version_dir: Path | None = None
     history_version_manifest: dict[str, Any] | None = None
@@ -478,18 +480,29 @@ def _run_manual(
             stage="preparing_selected_raw_history",
             current_panel=panel["series_id"],
         )
-        preparer = HistoricalDataPreparer(panel=preparation_context)
+        preparer = HistoricalDataPreparer(
+            panel=preparation_context,
+            stop_file=stop_file,
+        )
         prepared_path = preparer.run_full_pipeline(
             input_files=[Path(raw_source["raw_csv"])],
             interactive_range=False,
         )
+        if stop_file.is_file():
+            raise KeyboardInterrupt("Stop requested after raw-history preparation.")
         creator_settings = _load_creator_settings()
         preparer.fix_time_anomalies()
+        if stop_file.is_file():
+            raise KeyboardInterrupt("Stop requested after Baseline slot mapping.")
         preparer.fill_gaps(
             method="linear",
             max_missing_points=int(creator_settings["max_fill_missing_points"]),
         )
+        if stop_file.is_file():
+            raise KeyboardInterrupt("Stop requested after historical gap processing.")
         validation = preparer.validate_for_baseline()
+        if stop_file.is_file():
+            raise KeyboardInterrupt("Stop requested after historical validation.")
         failed_critical = [
             check for check in (validation.get("checks") or [])
             if isinstance(check, dict) and check.get("critical") and not check.get("ok")
@@ -501,6 +514,8 @@ def _run_manual(
             )
         if not prepared_path.is_file() or prepared_path.stat().st_size <= 0:
             raise RuntimeError("Historical preparation did not produce a non-empty Parquet snapshot.")
+        if stop_file.is_file():
+            raise KeyboardInterrupt("Stop requested before prepared-history snapshot publication.")
         history_version = _publish_historical_version(
             context=context,
             run_id=str(manifest.get("run_id") or ""),
@@ -518,8 +533,11 @@ def _run_manual(
             query_hash=str(raw_source["query_sha256"]),
             query_file_path=Path(raw_source["query_path"]),
             activate_history=False,
+            stop_file=stop_file,
         )
         published_history_version_id = str(history_version["history_version_id"])
+        if stop_file.is_file():
+            raise KeyboardInterrupt("Stop requested after prepared-history snapshot publication.")
         historical_path = (
             context.historical_dir
             / "versions"
@@ -709,7 +727,7 @@ def _run_manual(
     )
     manifest["failed_panels"] = sum(
         1 for item in manifest["panels"]
-        if item.get("status") not in {"COMPLETED", "RUNNING", "NOT_STARTED"}
+        if item.get("status") not in {"COMPLETED", "RUNNING", "NOT_STARTED", "STOPPED"}
     )
     _emit(
         manifest_path=manifest_path,
@@ -729,10 +747,16 @@ def _run_manual(
         )
         builder.meta["pipeline_mode"] = pipeline_mode
         builder.meta["min_samples_ready"] = min_samples_ready
+        if stop_file.is_file():
+            raise KeyboardInterrupt("Stop requested before Baseline calculation.")
         builder.load_historical(path=historical_path)
+        if stop_file.is_file():
+            raise KeyboardInterrupt("Stop requested after loading historical data.")
         if source_provenance:
             builder.meta["source_provenance"] = source_provenance
         builder.apply_window()
+        if stop_file.is_file():
+            raise KeyboardInterrupt("Stop requested after applying the Baseline window.")
         _emit(
             manifest_path=manifest_path,
             progress_path=progress_path,
@@ -741,6 +765,8 @@ def _run_manual(
             current_panel=panel["series_id"],
         )
         frame = builder.compute_baseline()
+        if stop_file.is_file():
+            raise KeyboardInterrupt("Stop requested after Baseline calculation.")
         if frame.empty:
             raise RuntimeError("The selected historical window produced an empty Baseline.")
         ready = int(builder.meta.get("ready_slots") or 0)
@@ -777,10 +803,16 @@ def _run_manual(
         "baseline_window_end": builder.meta.get("window_end"),
         "baseline_window_days": builder.meta.get("window_days"),
         "baseline_window_coverage_days": builder.meta.get("window_coverage_days"),
+        "baseline_window_requested_days": builder.meta.get("window_requested_days"),
+        "baseline_window_effective_days": builder.meta.get("window_effective_days"),
         "baseline_window_coverage_ratio": builder.meta.get("window_coverage_ratio"),
         "baseline_window_sample_coverage_ratio": builder.meta.get("window_sample_coverage_ratio"),
         "baseline_window_effective_coverage_ratio": builder.meta.get("window_effective_coverage_ratio"),
+        "baseline_window_effective_sample_coverage_ratio": builder.meta.get("window_effective_sample_coverage_ratio"),
         "baseline_window_expected_samples": builder.meta.get("window_expected_samples"),
+        "baseline_window_effective_expected_samples": builder.meta.get("window_effective_expected_samples"),
+        "baseline_window_minimum_samples_ready_days": builder.meta.get("window_minimum_samples_ready_days"),
+        "baseline_window_coverage_warning": bool(builder.meta.get("window_coverage_warning")),
         "baseline_window_minimum_coverage_ratio": builder.meta.get("window_minimum_coverage_ratio"),
         "min_samples_ready": min_samples_ready,
         "rows_in_window": int(builder.meta.get("rows_in_window") or 0),
@@ -798,7 +830,7 @@ def _run_manual(
     )
     manifest["failed_panels"] = sum(
         1 for item in manifest["panels"]
-        if item.get("status") not in {"COMPLETED", "RUNNING", "NOT_STARTED"}
+        if item.get("status") not in {"COMPLETED", "RUNNING", "NOT_STARTED", "STOPPED"}
     )
     if total_panels == 1:
         manifest["baseline_report"] = builder.meta.get("files")
@@ -863,6 +895,7 @@ def run_worker(args: argparse.Namespace) -> int:
         "updated_at_utc": _utc_now(),
     })
 
+    expected_panels_for_stop: list[dict[str, str]] = []
     try:
         from src.config import MIN_SAMPLES_READY
         if args.min_samples_ready is None:
@@ -888,8 +921,8 @@ def run_worker(args: argparse.Namespace) -> int:
                 pipeline_mode="manual",
                 min_samples_ready=args.min_samples_ready,
             )
-            manifest["status"] = "completed"
-            manifest["stage"] = "completed"
+            manifest["status"] = "stopped" if stop_file.is_file() else "completed"
+            manifest["stage"] = manifest["status"]
             manifest["panels"] = result["panels"]
             manifest["expected_panels"] = result["expected_panels"]
             manifest["completed_panels"] = result["completed_panels"]
@@ -926,6 +959,7 @@ def run_worker(args: argparse.Namespace) -> int:
                     raise RuntimeError(f"Invalid selected History run for {folder}.")
                 expected.append(registry_by_folder[folder])
 
+            expected_panels_for_stop = expected
             manifest["selected_folders"] = requested
             manifest["expected_panels"] = len(expected)
             manifest["source"] = {
@@ -1011,7 +1045,7 @@ def run_worker(args: argparse.Namespace) -> int:
                     })
                     manifest["failed_panels"] = sum(
                         1 for item in manifest["panels"]
-                        if item.get("status") not in {"COMPLETED", "RUNNING", "NOT_STARTED"}
+                        if item.get("status") not in {"COMPLETED", "RUNNING", "NOT_STARTED", "STOPPED"}
                     )
                 manifest["completed_panels"] = sum(
                     1 for item in manifest["panels"] if item.get("status") == "COMPLETED"
@@ -1029,7 +1063,7 @@ def run_worker(args: argparse.Namespace) -> int:
             )
             manifest["failed_panels"] = sum(
                 1 for item in manifest["panels"]
-                if item.get("status") not in {"COMPLETED", "NOT_STARTED"}
+                if item.get("status") not in {"COMPLETED", "NOT_STARTED", "STOPPED"}
             )
             if manifest.get("status") != "stopped":
                 manifest["status"] = (
@@ -1052,14 +1086,70 @@ def run_worker(args: argparse.Namespace) -> int:
             else (130 if manifest["status"] == "stopped" else 1)
         )
     except KeyboardInterrupt:
-        manifest["status"] = "cancelled"
-        manifest["fatal_error"] = "Worker interrupted by operator."
+        if stop_file.is_file():
+            current_series = str(manifest.get("current_panel") or "").casefold()
+            existing_by_folder = {
+                str(item.get("panel_folder") or "").casefold(): item
+                for item in (manifest.get("panels") or [])
+                if isinstance(item, dict)
+            }
+            for item in manifest.get("panels") or []:
+                if isinstance(item, dict) and item.get("status") == "RUNNING":
+                    item["status"] = "STOPPED"
+                    item["reason"] = "Stop requested before this panel could be published."
+            for panel in expected_panels_for_stop:
+                folder_key = str(panel.get("panel_folder") or "").casefold()
+                if folder_key in existing_by_folder:
+                    continue
+                is_current = str(panel.get("series_id") or "").casefold() == current_series
+                manifest.setdefault("panels", []).append({
+                    "panel_folder": panel.get("panel_folder"),
+                    "series_id": panel.get("series_id"),
+                    "panel_title": panel.get("panel_title"),
+                    "query_file": panel.get("query_file"),
+                    "status": "STOPPED" if is_current else "NOT_STARTED",
+                    "reason": (
+                        "Stop requested while this panel was being prepared; no Baseline was published."
+                        if is_current else
+                        "Baseline build stopped before this panel started."
+                    ),
+                })
+            if args.mode == "manual" and args.folder and not manifest.get("panels"):
+                try:
+                    _context, panel = _context_for_folder(args.folder)
+                    manifest["panels"] = [{
+                        "panel_folder": panel["panel_folder"],
+                        "series_id": panel["series_id"],
+                        "panel_title": panel["panel_title"],
+                        "query_file": panel["query_file"],
+                        "status": "STOPPED",
+                        "reason": "Stop requested; no Baseline was published for this panel.",
+                    }]
+                except Exception:
+                    pass
+            manifest["status"] = "stopped"
+            manifest["stop_requested"] = True
+            manifest["stop_reason"] = "Worker stopped at a safe processing checkpoint."
+            terminal_stage = "stopped"
+        else:
+            manifest["status"] = "cancelled"
+            manifest["fatal_error"] = "Worker interrupted by operator."
+            terminal_stage = "cancelled"
+
+        manifest["completed_panels"] = sum(
+            1 for item in manifest.get("panels") or [] if item.get("status") == "COMPLETED"
+        )
+        manifest["failed_panels"] = sum(
+            1 for item in manifest.get("panels") or []
+            if item.get("status") not in {"COMPLETED", "RUNNING", "NOT_STARTED", "STOPPED"}
+        )
         manifest["finished_at_utc"] = _utc_now()
+        manifest["current_panel"] = None
         _emit(
             manifest_path=manifest_path,
             progress_path=progress_path,
             manifest=manifest,
-            stage="cancelled",
+            stage=terminal_stage,
         )
         return 130
     except Exception as exc:
