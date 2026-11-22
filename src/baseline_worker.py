@@ -981,8 +981,13 @@ def run_worker(args: argparse.Namespace) -> int:
             expected_panels_for_stop = expected
             manifest["selected_folders"] = requested
             manifest["expected_panels"] = len(expected)
+            existing_source = (
+                manifest.get("source")
+                if isinstance(manifest.get("source"), dict) else {}
+            )
             manifest["source"] = {
-                "source_type": "raw_history_collector_runs",
+                **existing_source,
+                "source_type": "selected_history_collection",
                 "grafana_download_during_baseline": False,
                 "history_sources": history_sources,
             }
