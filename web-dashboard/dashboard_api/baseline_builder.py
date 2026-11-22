@@ -507,7 +507,7 @@ def _info_payload() -> dict[str, Any]:
             "minimum_window_coverage_ratio": float(window.get("minimum_coverage_ratio", 0.95)),
             "maximum_window_days": MAX_WINDOW_DAYS,
             "max_fill_missing_points": int(creator.get("max_fill_missing_points") or 2),
-            "max_parallel_panels": int(creator.get("max_parallel_panels") or 4),
+            "max_parallel_panels": int(creator.get("max_parallel_panels") or 16),
             "timezone": str(_read_json(PROJECT_ROOT / "history_collector" / "config.json").get("timezone") or "Asia/Tehran"),
         },
         "storage": {
