@@ -168,7 +168,7 @@ def _discover_raw_history_runs() -> dict[str, list[dict[str, Any]]]:
         key=lambda path: (path.parent.name, path.name),
         reverse=True,
     )
-    for run_dir in run_dirs[:500]:
+    for run_dir in run_dirs:
         try:
             manifest = _read_optional_json(run_dir / "collection_manifest.json")
         except BaselineStudioError:
@@ -471,7 +471,7 @@ def _history_collection_index(items: list[dict[str, Any]]) -> list[dict[str, Any
         ),
         reverse=True,
     )
-    return collections[:500]
+    return collections
 
 
 def _info_payload() -> dict[str, Any]:
