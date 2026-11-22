@@ -284,6 +284,7 @@ class BaselineStore:
         series_id_override: str | None,
         kind: str,
         min_samples_ready: int | None = None,
+        baseline_id: str | None = None,
     ) -> bool:
         try:
             if kind == "parquet":
