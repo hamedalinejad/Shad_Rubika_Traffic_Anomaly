@@ -101,7 +101,10 @@ data/baseline/{panel_folder}/
 
 Version IDs are unique per run. Existing versions are never overwritten.
 `active.json` is the only pointer to the currently selected version; a failed
-build must not replace the last good Baseline.
+build must not replace the last good Baseline. The legacy
+`baseline_current.parquet` mirror is eligible only in a folder with no finalized
+version directories. If version directories exist but `active.json` is missing,
+Core fails closed instead of guessing that the mutable mirror is current.
 
 The History Collector `collection_manifest.json` records the exact query selection,
 requested range, per-panel result, raw CSV and metadata sidecar paths, row counts,

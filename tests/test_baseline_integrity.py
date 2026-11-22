@@ -13,8 +13,10 @@ from src.baseline import _group_stats
 from src.utils import TIMEZONE_IRAN
 
 from core.baseline_contract import build_manifest_identity, build_manifest_quality
+from core.baseline_store import BaselineStore
 from core.baseline_versions import (
     publish_version_from_dataframe,
+    read_active,
     resolve_active_artifact,
     validate_version,
 )
@@ -44,7 +46,13 @@ class BaselinePublicationContractTests(unittest.TestCase):
         row.update(overrides)
         return pd.DataFrame([row])
 
-    def publish(self, frame: pd.DataFrame, baseline_id: str):
+    def publish(
+        self,
+        frame: pd.DataFrame,
+        baseline_id: str,
+        *,
+        activate_after: bool = False,
+    ):
         ready = int((frame["status"].astype(str).str.upper() == "READY").sum())
         manifest = {
             **build_manifest_identity(
@@ -65,7 +73,7 @@ class BaselinePublicationContractTests(unittest.TestCase):
             baseline_id=baseline_id,
             frame=frame,
             manifest=manifest,
-            activate_after=False,
+            activate_after=activate_after,
             expected_series_id="TEST_SERIES",
             export_current_mirror=False,
         )
@@ -107,6 +115,53 @@ class BaselinePublicationContractTests(unittest.TestCase):
             ),
             "2022-04-01 04:35:00",
         )
+
+    def test_core_loads_and_hot_reloads_the_active_baseline(self) -> None:
+        first = self.publish(self.frame(), "core_v001", activate_after=True)
+        self.assertTrue(first["published"], first)
+        self.assertTrue(first["activated"], first)
+
+        store = BaselineStore(
+            root=str(self.root),
+            auto_discover=False,
+            panel_map={"TEST_SERIES": "test-panel"},
+        )
+        store.load()
+        initial = store.lookup("TEST_SERIES", 0, 0)
+        self.assertIsNotNone(initial)
+        self.assertEqual(initial["median"], 100.0)
+        self.assertEqual(initial["status"], "READY")
+        initial_signature = store.active_signature()
+
+        second = self.publish(
+            self.frame(median=200.0, p10=190.0, p90=210.0),
+            "core_v002",
+            activate_after=True,
+        )
+        self.assertTrue(second["published"], second)
+        self.assertTrue(second["activated"], second)
+        changed, _ = store.reload_if_active_changed(initial_signature)
+        self.assertTrue(changed)
+        refreshed = store.lookup("TEST_SERIES", 0, 0)
+        self.assertIsNotNone(refreshed)
+        self.assertEqual(refreshed["median"], 200.0)
+        self.assertEqual(
+            store.manifest_for_series("TEST_SERIES")["baseline_id"],
+            "core_v002",
+        )
+
+    def test_failed_publication_preserves_the_previous_active_pointer(self) -> None:
+        first = self.publish(self.frame(), "last_good_v001", activate_after=True)
+        self.assertTrue(first["activated"], first)
+        before = read_active(self.root, "test-panel")
+        failed = self.publish(
+            self.frame(weekday_index=9),
+            "invalid_candidate_v002",
+            activate_after=True,
+        )
+        self.assertFalse(failed["published"])
+        after = read_active(self.root, "test-panel")
+        self.assertEqual(before["baseline_id"], after["baseline_id"])
 
     def test_valid_version_passes_publication_validation(self) -> None:
         result = self.publish(self.frame(), "valid_001")
