@@ -1,6 +1,7 @@
 {
   "baseline_window_days": 120,
   "max_fill_missing_points": 2,
+  "max_parallel_panels": 4,
   "description": "Baseline preparation settings only. History data must first be downloaded and stored by History Collector; Baseline uses existing immutable History runs and never queries Grafana.",
   "min_samples_ready_source": "config/baseline.json -> min_samples_ready (no adaptive lowering)"
 }
