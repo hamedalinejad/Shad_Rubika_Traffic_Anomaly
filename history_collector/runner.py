@@ -1303,11 +1303,11 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(f"Manifest: {manifest_path}")
         if manifest["status"] == "cancelled":
-            print("Stop requested; current panel was allowed to finish before shutdown.")
+            print("Stop requested; in-flight requests were allowed to finish and queued requests were not started.")
             return 130
         return 1 if failed or verification_failed_panels else 0
     except KeyboardInterrupt:
-        print("\nInterrupted by user. No further panels will be processed.", file=sys.stderr)
+        print("\nInterrupted by user. In-flight requests will finish; no queued panels will be started.", file=sys.stderr)
         if manifest is not None and manifest_path is not None and progress_path is not None:
             manifest["status"] = "cancelled"
             manifest["completed_at_utc"] = _utc_iso()
