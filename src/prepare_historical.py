@@ -844,7 +844,9 @@ class HistoricalDataPreparer:
         csv_path = self.historical_dir / f"{self.series_id.lower()}_historical.csv"
         self._check_stop()
         out.to_parquet(parquet_path, index=False)
+        self._check_stop()
         out.to_csv(csv_path, index=False)
+        self._check_stop()
         report = {
             "report_type": "nearest_baseline_slot_mapping",
             "series_id": self.series_id,
@@ -916,10 +918,13 @@ class HistoricalDataPreparer:
         df_final = df_to_save[columns].copy()
 
         parquet_path = self.historical_dir / f"{self.series_id.lower()}_historical.parquet"
+        self._check_stop()
         df_final.to_parquet(parquet_path, index=False)
 
+        self._check_stop()
         csv_path = self.historical_dir / f"{self.series_id.lower()}_historical.csv"
         df_final.to_csv(csv_path, index=False)
+        self._check_stop()
 
         report_path = self.reports_dir / "historical_quality_report.json"
         # Make gaps serializable
@@ -1177,8 +1182,10 @@ class HistoricalDataPreparer:
         self._check_stop()
         self.historical_dir.mkdir(parents=True, exist_ok=True)
         result.to_parquet(hist_path, index=False)
+        self._check_stop()
         csv_path = self.historical_dir / f"{self.series_id.lower()}_historical.csv"
         result.to_csv(csv_path, index=False)
+        self._check_stop()
 
         points_filled = len(result) - original_count
         report = {
