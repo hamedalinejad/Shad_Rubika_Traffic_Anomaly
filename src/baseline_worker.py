@@ -995,7 +995,7 @@ def run_worker(args: argparse.Namespace) -> int:
                 manifest_path=manifest_path,
                 progress_path=progress_path,
                 manifest=manifest,
-                stage="building_from_downloaded_history",
+                stage="building_from_selected_history",
             )
 
             # Pre-create the selected panel list so progress always accounts for every
