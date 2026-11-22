@@ -332,7 +332,8 @@
     }
   },
   "runtime": {
-    "prompt_attempts": 3
+    "prompt_attempts": 3,
+    "max_concurrent_panels": 50
   },
   "_note_a4_2_2": "series identity comes from config/collector.json Registry; source.panel_files only selects which query JSON files to download",
   "_note_adaptive": "When the configured range returns empty frames, the collector retries end-anchored shorter windows and keeps the first non-empty result. Tables are never switched.",
