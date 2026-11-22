@@ -262,7 +262,7 @@ def _atomic_copy_file(
             temporary.unlink(missing_ok=True)
         except OSError:
             pass
-    return file_sha256(destination)
+    return _sha256_with_stop(destination, stop_file)
 
 
 def _publish_historical_version(
