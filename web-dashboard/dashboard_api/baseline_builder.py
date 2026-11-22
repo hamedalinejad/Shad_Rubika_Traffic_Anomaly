@@ -836,10 +836,7 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
             "run_id": run_id,
             "status": "starting",
             "mode": mode,
-            "target_folder": folder or None,
-            "history_version_id": history_version_id or None,
-            "raw_history_date": raw_history_date or None,
-            "raw_history_run_id": raw_history_run_id or None,
+            "target_folder": None,
             "selected_folders": selected_folders,
             "history_sources": history_sources,
             "source": {
