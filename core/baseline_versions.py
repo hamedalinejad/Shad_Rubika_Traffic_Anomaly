@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -88,24 +89,52 @@ def read_active(root: Path, panel_folder: str) -> dict[str, Any] | None:
     return data
 
 
+_WINDOWS_TRANSIENT_RENAME_ERRORS = frozenset({5, 32, 33})
+_RENAME_RETRY_DELAYS_SECONDS = (0.05, 0.1, 0.2, 0.4, 0.8, 1.0, 1.0, 1.0)
+
+
+def _replace_with_retry(source: Path, destination: Path) -> None:
+    """Retry short-lived Windows file/directory locks without changing atomic semantics."""
+    for attempt in range(len(_RENAME_RETRY_DELAYS_SECONDS) + 1):
+        try:
+            os.replace(source, destination)
+            return
+        except OSError as exc:
+            if (
+                getattr(exc, "winerror", None) not in _WINDOWS_TRANSIENT_RENAME_ERRORS
+                or attempt >= len(_RENAME_RETRY_DELAYS_SECONDS)
+            ):
+                raise
+            time.sleep(_RENAME_RETRY_DELAYS_SECONDS[attempt])
+
+
 def write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(
         prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
     )
     tmp = Path(temporary_name)
+    preserve_tmp = False
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, ensure_ascii=False, indent=2, allow_nan=False)
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp, path)
-    finally:
         try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
+            _replace_with_retry(tmp, path)
+        except OSError as exc:
+            preserve_tmp = True
+            raise RuntimeError(
+                f"Could not atomically publish {path}: {type(exc).__name__}: {exc}. "
+                f"The complete staged JSON was preserved at {tmp}."
+            ) from exc
+    finally:
+        if not preserve_tmp:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def validate_version(
@@ -439,6 +468,7 @@ def publish_version_from_dataframe(
         }
 
     tmp_root = Path(tempfile.mkdtemp(prefix=f".bl_{baseline_id}_", dir=str(panel)))
+    preserve_tmp_root = False
     try:
         art_tmp = tmp_root / ARTIFACT_NAME
         man_tmp = tmp_root / MANIFEST_NAME
@@ -461,7 +491,16 @@ def publish_version_from_dataframe(
         # Move temp dir into versions/{id}
         versions = panel / VERSIONS_DIRNAME
         versions.mkdir(parents=True, exist_ok=True)
-        os.replace(tmp_root, final_dir)
+        try:
+            _replace_with_retry(tmp_root, final_dir)
+        except OSError as exc:
+            preserve_tmp_root = True
+            raise RuntimeError(
+                f"Could not publish Baseline version {baseline_id} to {final_dir}: "
+                f"{type(exc).__name__}: {exc}. The complete Parquet+manifest staging "
+                f"directory was preserved at {tmp_root}. Close file handles or release "
+                "the Windows file lock, then retry publication."
+            ) from exc
         tmp_root = None  # moved
 
         validation = validate_version(
@@ -506,7 +545,11 @@ def publish_version_from_dataframe(
             "activation": activation,
         }
     finally:
-        if tmp_root is not None and Path(tmp_root).exists():
+        if (
+            tmp_root is not None
+            and Path(tmp_root).exists()
+            and not preserve_tmp_root
+        ):
             shutil.rmtree(tmp_root, ignore_errors=True)
 
 
