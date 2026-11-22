@@ -128,7 +128,10 @@ maintenance workflow, not every Core restart.
 
 ## 4. Baseline calculation contract
 
-- Timezone: `Asia/Tehran`.
+- Timezone: `Asia/Tehran`, using the full IANA historical rules. The `tzdata`
+  dependency is required for Windows hosts without an operating-system IANA
+  database; a fixed UTC+03:30 fallback is not valid for historical data that
+  includes Iran's 2022 daylight-saving period.
 - Weekly grouping: Saturday-based weekday index.
 - Slot duration: 2 minutes, with the configured phase at :01/:03/:05 etc.
 - Group key: `series_id + weekday_index + slot_index`.

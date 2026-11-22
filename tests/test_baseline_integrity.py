@@ -3,9 +3,13 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
+
+from core.features import features_from_timestamp_ms
+from src.baseline import _group_stats
 
 from core.baseline_contract import build_manifest_identity, build_manifest_quality
 from core.baseline_versions import (
@@ -63,6 +67,38 @@ class BaselinePublicationContractTests(unittest.TestCase):
             activate_after=False,
             expected_series_id="TEST_SERIES",
             export_current_mirror=False,
+        )
+
+    def test_group_statistics_use_median_mad_and_linear_percentiles(self) -> None:
+        stats = _group_stats(pd.Series([10.0, 20.0, 30.0, 40.0]).to_numpy(), 3)
+        self.assertEqual(stats["count"], 4)
+        self.assertEqual(stats["median"], 25.0)
+        self.assertEqual(stats["mad"], 10.0)
+        self.assertAlmostEqual(stats["p10"], 13.0)
+        self.assertAlmostEqual(stats["p90"], 37.0)
+        self.assertEqual(stats["status"], "READY")
+
+    def test_group_readiness_requires_the_configured_sample_count(self) -> None:
+        stats = _group_stats(pd.Series([10.0, 20.0]).to_numpy(), 3)
+        self.assertEqual(stats["count"], 2)
+        self.assertEqual(stats["status"], "INSUFFICIENT")
+
+    def test_core_slot_mapping_uses_tehran_historical_dst_rules(self) -> None:
+        # Iran used UTC+04:30 during April 2022, but UTC+03:30 from 2023.
+        # A fixed-offset fallback on Windows shifts historical weekday/slot keys.
+        before_abolition = int(
+            datetime(2022, 4, 1, 0, 5, tzinfo=timezone.utc).timestamp() * 1000
+        )
+        after_abolition = int(
+            datetime(2023, 4, 1, 0, 5, tzinfo=timezone.utc).timestamp() * 1000
+        )
+        self.assertEqual(
+            features_from_timestamp_ms(before_abolition)["datetime_iran"],
+            "2022-04-01 04:35:00",
+        )
+        self.assertEqual(
+            features_from_timestamp_ms(after_abolition)["datetime_iran"],
+            "2023-04-01 03:35:00",
         )
 
     def test_valid_version_passes_publication_validation(self) -> None:
