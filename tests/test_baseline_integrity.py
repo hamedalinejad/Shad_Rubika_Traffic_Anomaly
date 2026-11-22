@@ -10,6 +10,7 @@ import pandas as pd
 
 from core.features import features_from_timestamp_ms
 from src.baseline import _group_stats
+from src.utils import TIMEZONE_IRAN
 
 from core.baseline_contract import build_manifest_identity, build_manifest_quality
 from core.baseline_versions import (
@@ -100,6 +101,12 @@ class BaselinePublicationContractTests(unittest.TestCase):
             features_from_timestamp_ms(after_abolition)["datetime_iran"],
             "2023-04-01 03:35:00",
         )
+        self.assertEqual(
+            datetime.fromtimestamp(before_abolition // 1000, tz=TIMEZONE_IRAN).strftime(
+                "%Y-%m-%d %H:%M:%S"
+            ),
+            "2022-04-01 04:35:00",
+        )
 
     def test_valid_version_passes_publication_validation(self) -> None:
         result = self.publish(self.frame(), "valid_001")
@@ -133,13 +140,14 @@ class BaselinePublicationContractTests(unittest.TestCase):
             " ".join(result.get("validation", {}).get("errors", [])),
         )
 
-    def test_insufficient_status_above_threshold_is_rejected(self) -> None:
-        result = self.publish(self.frame(status="INSUFFICIENT"), "bad_insufficient_count")
-        self.assertFalse(result["published"])
-        self.assertIn(
-            "status is inconsistent",
-            " ".join(result.get("validation", {}).get("errors", [])),
+    def test_insufficient_status_above_threshold_is_conservatively_allowed(self) -> None:
+        result = self.publish(self.frame(status="INSUFFICIENT"), "conservative_insufficient")
+        self.assertTrue(result["published"], result)
+        report = validate_version(
+            self.root, "test-panel", "conservative_insufficient",
+            expected_series_id="TEST_SERIES",
         )
+        self.assertTrue(report["ok"], report.get("errors"))
 
     def test_quantile_order_is_enforced_before_activation(self) -> None:
         result = self.publish(self.frame(p10=106.0), "bad_quantiles")
@@ -160,6 +168,15 @@ class BaselinePublicationContractTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertFalse(result.get("legacy", False))
         self.assertIn("active Baseline pointer", " ".join(result.get("errors", [])))
+
+    def test_missing_pointer_with_versioned_artifacts_never_uses_legacy_mirror(self) -> None:
+        panel = self.root / "versioned-panel"
+        (panel / "versions" / "baseline_001").mkdir(parents=True)
+        (panel / "baseline_current.parquet").write_bytes(b"stale compatibility mirror")
+        result = resolve_active_artifact(self.root, "versioned-panel")
+        self.assertFalse(result["ok"])
+        self.assertFalse(result.get("legacy", False))
+        self.assertIn("refusing legacy mirror fallback", " ".join(result.get("errors", [])))
 
     def test_absent_pointer_keeps_legacy_compatibility(self) -> None:
         panel = self.root / "legacy-panel"

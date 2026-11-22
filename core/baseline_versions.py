@@ -218,11 +218,12 @@ def _validate_artifact_frame(df: Any, manifest: dict[str, Any], series_id: str) 
         return errors
 
     if counts is not None and "count" in present and present["count"].all():
-        should_be_ready = counts >= minimum_ready
+        # READY must be backed by sufficient samples. INSUFFICIENT is allowed
+        # even above the threshold as a conservative, fail-closed suppression.
         is_ready = statuses.eq("READY").to_numpy(dtype=bool)
-        if np.any(should_be_ready != is_ready):
+        if np.any(is_ready & (counts < minimum_ready)):
             errors.append(
-                "artifact status is inconsistent with count and manifest.min_samples_ready"
+                "artifact READY status is inconsistent with count and manifest.min_samples_ready"
             )
 
     ready_count = int(statuses.eq("READY").sum())
@@ -727,8 +728,35 @@ def resolve_active_artifact(
     pointer = active_path(root, panel_folder)
     if not pointer.is_file():
         # Compatibility fallback is permitted only for genuinely pre-versioned
-        # deployments. A present but invalid pointer is an integrity failure.
-        legacy = panel_dir(root, panel_folder) / "baseline_current.parquet"
+        # deployments. If immutable versions exist, a missing pointer is a
+        # publication/metadata failure; never conceal it with the mutable mirror.
+        panel = panel_dir(root, panel_folder)
+        versions_root = panel / VERSIONS_DIRNAME
+        try:
+            versioned_directories = (
+                [
+                    item for item in versions_root.iterdir()
+                    if item.is_dir() and _SAFE_VERSION_COMPONENT.fullmatch(item.name)
+                ]
+                if versions_root.is_dir()
+                else []
+            )
+        except OSError as exc:
+            return {
+                "ok": False,
+                "legacy": False,
+                "errors": [f"cannot inspect Baseline versions for {panel_folder}: {exc}"],
+            }
+        if versioned_directories:
+            return {
+                "ok": False,
+                "legacy": False,
+                "errors": [
+                    f"active.json is missing while versioned Baseline artifacts exist for {panel_folder}; "
+                    "refusing legacy mirror fallback"
+                ],
+            }
+        legacy = panel / "baseline_current.parquet"
         if legacy.is_file():
             return {
                 "ok": True,
