@@ -232,6 +232,7 @@ class BaselineStore:
                     series_id_override=series_id,
                     kind="parquet",
                     min_samples_ready=series_min_samples,
+                    baseline_id=resolved.get("baseline_id"),
                 )
                 loaded_any = loaded_any or ok
                 if ok:
