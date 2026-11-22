@@ -248,6 +248,10 @@ def _discover_raw_history_runs() -> dict[str, list[dict[str, Any]]]:
                 or raw_rows != record_rows
             ):
                 continue
+            merge_info = manifest.get("merge") if isinstance(manifest.get("merge"), dict) else {}
+            source_info = manifest.get("source") if isinstance(manifest.get("source"), dict) else {}
+            requested_range = manifest.get("requested_range") if isinstance(manifest.get("requested_range"), dict) else {}
+            summary_info = manifest.get("summary") if isinstance(manifest.get("summary"), dict) else {}
             entry = {
                 "date": run_dir.parent.name,
                 "run_id": run_dir.name,
@@ -255,6 +259,12 @@ def _discover_raw_history_runs() -> dict[str, list[dict[str, Any]]]:
                 "status": "downloaded",
                 "created_at_utc": manifest.get("started_at_utc"),
                 "completed_at_utc": manifest.get("completed_at_utc"),
+                "collection_type": "merged" if merge_info or source_info.get("type") == "history_merge" else "download",
+                "collection_name": str(merge_info.get("name") or "").strip(),
+                "collection_total_panels": int(summary_info.get("total_panels") or len(manifest.get("panels") or [])),
+                "collection_start": requested_range.get("start_local"),
+                "collection_end": requested_range.get("end_local"),
+                "collection_timezone": requested_range.get("timezone") or "Asia/Tehran",
                 "rows": panel.get("rows"),
                 "start": panel.get("data_start_local") or panel.get("effective_start_local"),
                 "end": panel.get("data_end_local") or panel.get("effective_end_local"),
@@ -385,8 +395,87 @@ def _load_registry() -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, An
     return items, baseline, creator, core
 
 
+def _history_collection_index(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Group integrity-checked per-Series History artifacts into selectable run collections."""
+    indexed: dict[str, dict[str, Any]] = {}
+    for item in items:
+        for source in item.get("raw_history_runs") or []:
+            collection_id = str(source.get("id") or "").strip()
+            date = str(source.get("date") or "")
+            run_id = str(source.get("run_id") or "")
+            if (
+                not _RUN_DATE_RE.fullmatch(date)
+                or not _RUN_ID_RE.fullmatch(run_id)
+                or collection_id != date + "/" + run_id
+            ):
+                continue
+            entry = indexed.get(collection_id)
+            if entry is None:
+                kind = "merged" if source.get("collection_type") == "merged" else "download"
+                merge_name = str(source.get("collection_name") or "").strip()
+                entry = {
+                    "id": collection_id,
+                    "date": date,
+                    "run_id": run_id,
+                    "kind": kind,
+                    "name": merge_name or ("Merged History" if kind == "merged" else "History Collector run"),
+                    "created_at_utc": source.get("created_at_utc"),
+                    "completed_at_utc": source.get("completed_at_utc"),
+                    "requested_start": source.get("collection_start"),
+                    "requested_end": source.get("collection_end"),
+                    "timezone": source.get("collection_timezone") or "Asia/Tehran",
+                    "reported_panel_count": int(source.get("collection_total_panels") or 0),
+                    "panel_count": 0,
+                    "total_rows": 0,
+                    "panels": [],
+                }
+                indexed[collection_id] = entry
+            if any(
+                str(existing.get("panel_folder") or "").casefold() == str(item["panel_folder"]).casefold()
+                for existing in entry["panels"]
+            ):
+                continue
+            panel_rows = int(source.get("rows") or 0)
+            entry["panels"].append({
+                "panel_folder": item["panel_folder"],
+                "series_id": item["series_id"],
+                "panel_title": item["panel_title"],
+                "query_file": item["query_file"],
+                "rows": panel_rows,
+                "start": source.get("start"),
+                "end": source.get("end"),
+            })
+            entry["panel_count"] += 1
+            entry["total_rows"] += panel_rows
+
+    collections = list(indexed.values())
+    for entry in collections:
+        entry["panels"].sort(
+            key=lambda panel: (
+                str(panel.get("panel_title") or "").casefold(),
+                str(panel.get("panel_folder") or "").casefold(),
+            )
+        )
+        entry["label"] = (
+            f"MERGED · {entry['name']} · {entry['date']} / {entry['run_id']}"
+            if entry["kind"] == "merged"
+            else f"HISTORY · {entry['date']} / {entry['run_id']}"
+        )
+        entry["available_panel_count"] = entry["panel_count"]
+    collections.sort(
+        key=lambda item: (
+            str(item.get("created_at_utc") or ""),
+            str(item.get("date") or ""),
+            str(item.get("run_id") or ""),
+        ),
+        reverse=True,
+    )
+    return collections[:500]
+
+
 def _info_payload() -> dict[str, Any]:
     items, baseline, creator, core = _load_registry()
+    history_collections = _history_collection_index(items)
     window = baseline.get("window") or {}
     try:
         from src.config import MIN_SAMPLES_READY
@@ -399,6 +488,7 @@ def _info_payload() -> dict[str, Any]:
     return {
         "ok": True,
         "items": items,
+        "history_collections": history_collections,
         "counts": {
             "enabled_panels": len(items),
             "configured_history_panels": len(query_configured),
@@ -416,6 +506,7 @@ def _info_payload() -> dict[str, Any]:
             "minimum_window_coverage_ratio": float(window.get("minimum_coverage_ratio", 0.95)),
             "maximum_window_days": MAX_WINDOW_DAYS,
             "max_fill_missing_points": int(creator.get("max_fill_missing_points") or 2),
+            "max_parallel_panels": int(creator.get("max_parallel_panels") or 4),
             "timezone": str(_read_json(PROJECT_ROOT / "history_collector" / "config.json").get("timezone") or "Asia/Tehran"),
         },
         "storage": {
@@ -629,18 +720,16 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
     panels = info["items"]
     panel_by_folder = {item["panel_folder"]: item for item in panels}
     mode = str(payload.get("mode") or "").strip()
-    allowed_modes = {"manual", "automatic_selected", "automatic_all", "automatic_new"}
-    if mode not in allowed_modes:
-        raise BaselineStudioError("mode must be manual, automatic_selected, automatic_all, or automatic_new.")
+    if mode != "selected_history":
+        raise BaselineStudioError(
+            "The only supported Baseline workflow is building from one explicitly selected History collection."
+        )
 
     minimum_window = int(info["settings"]["minimum_window_days"])
     try:
         raw_window = payload.get("window_days")
         if raw_window is None or raw_window == "":
-            raw_window = (
-                info["settings"]["manual_default_window_days"]
-                if mode == "manual" else info["settings"]["automatic_default_window_days"]
-            )
+            raw_window = info["settings"]["automatic_default_window_days"]
         if isinstance(raw_window, bool):
             raise ValueError("window_days must be a whole number.")
         window_days = int(raw_window)
@@ -661,121 +750,64 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
             raise ValueError
     except (TypeError, ValueError, OverflowError) as exc:
         raise BaselineStudioError("min_samples_ready must be a positive whole number.") from exc
-    minimum_feasible_window = 7 * min_samples_ready
-    if window_days < minimum_feasible_window:
+
+    history_collection_id = str(payload.get("history_collection_id") or "").strip()
+    selected_collection = next(
+        (
+            collection for collection in info.get("history_collections") or []
+            if collection.get("id") == history_collection_id
+        ),
+        None,
+    )
+    if selected_collection is None:
         raise BaselineStudioError(
-            f"A {window_days}-day window cannot provide {min_samples_ready} observations "
-            f"for each weekday/slot group. Use at least {minimum_feasible_window} days "
-            "or lower the READY sample threshold."
+            "Select one available History collection. The selected download or merged History may have been removed; refresh the catalog."
         )
 
-    folder = str(payload.get("folder") or "").strip()
-    history_version_id = str(payload.get("history_version_id") or "").strip()
-    raw_history_date = str(payload.get("raw_history_date") or "").strip()
-    raw_history_run_id = str(payload.get("raw_history_run_id") or "").strip()
-    if mode != "manual" and (history_version_id or raw_history_date or raw_history_run_id):
-        raise BaselineStudioError("History source selection is only supported by Manual Baseline mode.")
-    selected_count = len(panels)
-    selected_folders: list[str] | None = None
+    selected_folders: list[str] = []
     history_sources: dict[str, dict[str, Any]] = {}
-
-    def _latest_history_source(item: dict[str, Any]) -> dict[str, Any]:
-        available = item.get("raw_history_runs") or []
-        if not available:
+    for history_panel in selected_collection.get("panels") or []:
+        folder = str(history_panel.get("panel_folder") or "").strip()
+        item = panel_by_folder.get(folder)
+        if (
+            not folder
+            or item is None
+            or str(item.get("series_id") or "").casefold() != str(history_panel.get("series_id") or "").casefold()
+        ):
             raise BaselineStudioError(
-                f"No completed Raw History Collector run exists for {item['series_id']} "
-                f"({item['panel_folder']}). Download it first from the History Collector page."
+                f"History collection contains an unknown or mismatched Series mapping for {folder!r}."
             )
-        latest = max(
-            available,
-            key=lambda run: (
-                str(run.get("created_at_utc") or ""),
-                str(run.get("date") or ""),
-                str(run.get("run_id") or ""),
-            ),
-        )
-        date = str(latest.get("date") or "")
-        run_id = str(latest.get("run_id") or "")
+        if folder in history_sources:
+            raise BaselineStudioError(
+                f"History collection contains duplicate panel folder {folder!r}; refusing ambiguous input."
+            )
+        date = str(selected_collection.get("date") or "")
+        run_id = str(selected_collection.get("run_id") or "")
         if not _RUN_DATE_RE.fullmatch(date) or not _RUN_ID_RE.fullmatch(run_id):
+            raise BaselineStudioError("The selected History collection has an invalid date/run identifier.")
+        if not item.get("history_configured"):
             raise BaselineStudioError(
-                f"The latest History source for {item['series_id']} has an invalid run identifier."
+                f"Selected History contains {item['series_id']} but its query is no longer enabled in the History Collector Registry."
             )
-        return {
+        selected_folders.append(folder)
+        history_sources[folder] = {
             "date": date,
             "run_id": run_id,
-            "history_id": date + "/" + run_id,
-            "manifest": latest.get("manifest"),
-            "rows": latest.get("rows"),
-            "start": latest.get("start"),
-            "end": latest.get("end"),
-            "created_at_utc": latest.get("created_at_utc"),
+            "history_id": history_collection_id,
+            "rows": history_panel.get("rows"),
+            "start": history_panel.get("start"),
+            "end": history_panel.get("end"),
+            "created_at_utc": selected_collection.get("created_at_utc"),
         }
 
-    if mode in {"manual", "automatic_selected"}:
-        if folder not in panel_by_folder:
-            raise BaselineStudioError("Select a valid target folder from the enabled Collector Registry.")
-        item = panel_by_folder[folder]
-        selected_folders = [folder]
-        selected_count = 1
-        if mode == "automatic_selected":
-            if not item["history_configured"]:
-                raise BaselineStudioError(
-                    f"History Collector does not currently include query {item['query_file']}."
-                )
-            history_sources[folder] = _latest_history_source(item)
-        else:
-            available_versions = item.get("history_versions") or []
-            available_raw_runs = item.get("raw_history_runs") or []
-            if bool(history_version_id) and bool(raw_history_date or raw_history_run_id):
-                raise BaselineStudioError("Choose either a prepared snapshot or a raw History Collector run, not both.")
-            if bool(raw_history_date) != bool(raw_history_run_id):
-                raise BaselineStudioError("Both raw_history_date and raw_history_run_id are required.")
-            if raw_history_run_id:
-                if not _RUN_DATE_RE.fullmatch(raw_history_date) or not _RUN_ID_RE.fullmatch(raw_history_run_id):
-                    raise BaselineStudioError("The selected raw History run identifier is invalid.")
-                if not any(
-                    str(run.get("date") or "") == raw_history_date
-                    and str(run.get("run_id") or "") == raw_history_run_id
-                    for run in available_raw_runs
-                ):
-                    raise BaselineStudioError("The selected raw History Collector run is not available for this Series.")
-            elif history_version_id:
-                if not any(str(version.get("id") or "") == history_version_id for version in available_versions):
-                    raise BaselineStudioError("The selected prepared-history version is not available for this Series.")
-            elif not item["historical_ready"]:
-                raise BaselineStudioError(
-                    f"No prepared history is available for {folder}. Select a prepared snapshot or a Raw History Collector run."
-                )
-    elif mode == "automatic_new":
-        new_items = [
-            item for item in panels
-            if item["is_new_dcn"] and item["history_configured"] and item["raw_history_runs"]
-        ]
-        selected_folders = [item["panel_folder"] for item in new_items]
-        selected_count = len(new_items)
-        for item in new_items:
-            history_sources[item["panel_folder"]] = _latest_history_source(item)
-        if not new_items:
-            raise BaselineStudioError(
-                "No completed Raw History runs are available for the new DCN panels. "
-                "Download those panels from the History Collector page first."
-            )
-    elif mode == "automatic_all":
-        available_items = [
-            item for item in panels
-            if item["history_configured"] and item["raw_history_runs"]
-        ]
-        selected_folders = [item["panel_folder"] for item in available_items]
-        selected_count = len(available_items)
-        for item in available_items:
-            history_sources[item["panel_folder"]] = _latest_history_source(item)
-        if not available_items:
-            raise BaselineStudioError(
-                "No completed Raw History runs are available. Download history from the History Collector page first."
-            )
+    selected_folders.sort(key=str.casefold)
+    selected_count = len(selected_folders)
     if selected_count < 1:
-        raise BaselineStudioError("No existing History sources match the selected Baseline mode.")
+        raise BaselineStudioError("The selected History collection has no integrity-checked panel data to build.")
 
+    max_parallel_panels = int(info["settings"].get("max_parallel_panels") or 4)
+    if not 1 <= max_parallel_panels <= 16:
+        raise BaselineStudioError("baseline_creator.max_parallel_panels must be between 1 and 16.")
     reports_root = _reports_root()
     with _ACTIVE_LOCK:
         if _ACTIVE_JOB:
@@ -811,20 +843,32 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
             "selected_folders": selected_folders,
             "history_sources": history_sources,
             "source": {
-                "source_type": (
-                    "raw_history_collector_runs" if history_sources
-                    else (
-                        "raw_history_collector_run" if mode == "manual" and raw_history_run_id
-                        else "prepared_history_version" if mode == "manual" and history_version_id
-                        else "current_prepared_history" if mode == "manual"
-                        else "raw_history_collector_runs"
-                    )
-                ),
+                "source_type": "selected_history_collection",
                 "history_root": str(info["storage"]["history_root"]),
+                "history_collection": {
+                    "id": selected_collection["id"],
+                    "date": selected_collection["date"],
+                    "run_id": selected_collection["run_id"],
+                    "kind": selected_collection["kind"],
+                    "name": selected_collection["name"],
+                    "panel_count": selected_count,
+                    "total_rows": selected_collection["total_rows"],
+                },
+                "history_sources": history_sources,
                 "grafana_download_during_baseline": False,
             },
             "window_days": window_days,
             "min_samples_ready": min_samples_ready,
+            "max_parallel_panels": max_parallel_panels,
+            "selected_history_collection": {
+                "id": selected_collection["id"],
+                "date": selected_collection["date"],
+                "run_id": selected_collection["run_id"],
+                "kind": selected_collection["kind"],
+                "name": selected_collection["name"],
+            },
+            "selected_folders": selected_folders,
+            "history_sources": history_sources,
             "started_at_utc": _utc_now(),
             "process_id": None,
             "expected_panels": selected_count,
@@ -873,15 +917,11 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
             str(window_days),
             "--min-samples-ready",
             str(min_samples_ready),
+            "--max-parallel-panels",
+            str(max_parallel_panels),
             "--stop-file",
             str(stop_file),
         ]
-        if folder:
-            command.extend(["--folder", folder])
-        if mode == "manual" and history_version_id:
-            command.extend(["--history-version", history_version_id])
-        if mode == "manual" and raw_history_run_id:
-            command.extend(["--raw-history-date", raw_history_date, "--raw-history-run-id", raw_history_run_id])
         environment = os.environ.copy()
         environment["PYTHONUNBUFFERED"] = "1"
         # The worker writes Unicode reports (including non-ASCII symbols) to a
