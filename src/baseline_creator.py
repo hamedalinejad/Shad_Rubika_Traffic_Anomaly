@@ -70,7 +70,7 @@ def _load_creator_settings() -> dict[str, Any]:
     settings = {
         "baseline_window_days": AUTO_BASELINE_WINDOW_DAYS,
         "max_fill_missing_points": MAX_FILL_MISSING_POINTS,
-        "max_parallel_panels": 4,
+        "max_parallel_panels": 16,
     }
     path = CONFIG_DIR / "baseline_creator.json"
     if not path.is_file():
