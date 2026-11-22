@@ -199,16 +199,19 @@ def validate_core_config(cfg: dict[str, Any]) -> None:
 
 def normalize_canonical_rules(cfg: dict[str, Any]) -> dict[str, Any]:
     """Attach validated canonical rules list under cfg['_canonical_rules']."""
-    active_series: set[str] = set()
+    # Validate per-series references against the full Collector Registry, not
+    # only enabled series. Disabling a Series is temporary: its rule overrides
+    # must remain dormant and reusable when the Series is enabled again.
+    registered_series: set[str] = set()
     try:
         coll = load_collector_config_required()
         for item in coll.get("series") or []:
-            if isinstance(item, dict) and item.get("enabled", True) and item.get("series_id"):
-                active_series.add(str(item["series_id"]))
+            if isinstance(item, dict) and item.get("series_id"):
+                registered_series.add(str(item["series_id"]))
     except Exception:
         for sid, scfg in (cfg.get("series") or {}).items():
-            if isinstance(scfg, dict) and scfg.get("enabled", True):
-                active_series.add(str(sid))
+            if isinstance(scfg, dict):
+                registered_series.add(str(sid))
 
     section = cfg.get("rules")
     if section is None:
@@ -221,13 +224,13 @@ def normalize_canonical_rules(cfg: dict[str, Any]) -> dict[str, Any]:
         raise ConfigurationError("core.json rules must be a list or {rules: [...]}")
 
     try:
-        normalized = validate_rules_section(rules, active_series_ids=active_series or None)
+        normalized = validate_rules_section(rules, active_series_ids=registered_series or None)
         normalized = migrate_l1_thresholds_into_rules(
             normalized,
             cfg.get("series") or {},
             cfg.get("defaults") or {},
         )
-        normalized = validate_rules_section(normalized, active_series_ids=active_series or None)
+        normalized = validate_rules_section(normalized, active_series_ids=registered_series or None)
     except RuleConfigError as exc:
         raise ConfigurationError(str(exc)) from exc
     cfg["_canonical_rules"] = normalized
