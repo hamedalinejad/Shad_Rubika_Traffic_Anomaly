@@ -265,54 +265,44 @@ class HistoricalDataPreparer:
 
         # B1.2.1: raw CSVs are read-only. All collapse / conflict handling is derived-only.
         # B1.2.2: same timestamp + same value → collapse; same timestamp + different value → conflict.
+        # Use vectorized group reductions so a History file with millions of unique
+        # timestamps does not execute a Python loop once per sample.
         before = len(df)
         conflicts: list[dict] = []
         collapsed = 0
         if not df.empty:
-            groups = df.groupby("timestamp_ms", sort=True)
-            kept_rows: list[dict] = []
-            for group_index, (ts, group) in enumerate(groups):
-                if group_index % 256 == 0:
+            self._check_stop()
+            grouped = df.groupby("timestamp_ms", sort=False)
+            group_sizes = grouped.size()
+            unique_value_counts = grouped["value"].nunique(dropna=False)
+            collapsed = int(
+                (group_sizes.loc[unique_value_counts.eq(1)] - 1).clip(lower=0).sum()
+            )
+            conflict_timestamps = unique_value_counts.index[unique_value_counts.gt(1)]
+            conflict_timestamp_set = set(int(value) for value in conflict_timestamps)
+
+            # Keep the first original row for every timestamp, exactly as the
+            # previous audit policy did, and mark only groups with conflicting
+            # values as excluded from Baseline statistics.
+            kept = df.drop_duplicates(subset=["timestamp_ms"], keep="first").copy()
+            kept["point_source"] = np.where(
+                kept["timestamp_ms"].isin(conflict_timestamp_set),
+                "conflict",
+                "observed",
+            )
+            grouped_for_conflicts = df.groupby("timestamp_ms", sort=False)
+            for conflict_index, timestamp in enumerate(conflict_timestamps):
+                if conflict_index % 256 == 0:
                     self._check_stop()
-                values = group["value"].tolist()
-                unique_vals = {v.item() if isinstance(v, np.generic) else v for v in values}
-                if len(group) == 1:
-                    kept_rows.append(
-                        {
-                            "timestamp_ms": int(ts),
-                            "value": values[0],
-                            "point_source": "observed",
-                        }
-                    )
-                    continue
-                if len(unique_vals) == 1:
-                    collapsed += len(group) - 1
-                    kept_rows.append(
-                        {
-                            "timestamp_ms": int(ts),
-                            "value": values[0],
-                            "point_source": "observed",
-                        }
-                    )
-                    continue
-                # Conflict: do not silently overwrite. Keep first for audit, mark conflict.
+                values = grouped_for_conflicts.get_group(timestamp)["value"].tolist()
                 first_val = values[0].item() if isinstance(values[0], np.generic) else values[0]
-                conflicts.append(
-                    {
-                        "timestamp_ms": int(ts),
-                        "values": [v.item() if isinstance(v, np.generic) else v for v in values],
-                        "kept_value": first_val,
-                        "policy": "retain_first_exclude_from_baseline",
-                    }
-                )
-                kept_rows.append(
-                    {
-                        "timestamp_ms": int(ts),
-                        "value": first_val,
-                        "point_source": "conflict",
-                    }
-                )
-            df = pd.DataFrame(kept_rows)
+                conflicts.append({
+                    "timestamp_ms": int(timestamp),
+                    "values": [value.item() if isinstance(value, np.generic) else value for value in values],
+                    "kept_value": first_val,
+                    "policy": "retain_first_exclude_from_baseline",
+                })
+            df = kept[["timestamp_ms", "value", "point_source"]].reset_index(drop=True)
         else:
             df = pd.DataFrame(columns=["timestamp_ms", "value", "point_source"])
 
@@ -998,26 +988,33 @@ class HistoricalDataPreparer:
         if df.empty:
             raise RuntimeError("No finite rows with valid source timestamps remain in the historical file.")
         df["timestamp_ms"] = df["timestamp_ms"].astype("int64")
-        # B1.2.2: collapse exact duplicates; surface value conflicts (no silent overwrite)
-        df = df.sort_values("timestamp_ms").reset_index(drop=True)
+        # B1.2.2: collapse exact duplicates; surface value conflicts without
+        # constructing one DataFrame object per timestamp group.
+        df = df.sort_values("timestamp_ms", kind="mergesort").reset_index(drop=True)
         if not df.empty:
-            parts: list[pd.DataFrame] = []
-            for group_index, (ts, group) in enumerate(df.groupby("timestamp_ms", sort=True)):
-                if group_index % 256 == 0:
-                    self._check_stop()
-                vals = group["value"].astype(float)
-                if group["value"].nunique(dropna=False) <= 1:
-                    row = group.iloc[[0]].copy()
-                    if "point_source" not in row.columns:
-                        row["point_source"] = "unknown"
-                    elif group["point_source"].astype(str).str.casefold().eq("conflict").any():
-                        row["point_source"] = "conflict"
-                    parts.append(row)
-                else:
-                    row = group.iloc[[0]].copy()
-                    row["point_source"] = "conflict"
-                    parts.append(row)
-            df = pd.concat(parts, ignore_index=True)
+            self._check_stop()
+            grouped = df.groupby("timestamp_ms", sort=False)
+            unique_value_counts = grouped["value"].nunique(dropna=False)
+            conflict_timestamps = set(
+                int(value) for value in unique_value_counts.index[unique_value_counts.gt(1)]
+            )
+            if "point_source" in df.columns:
+                existing_conflict = (
+                    df["point_source"].fillna("unknown").astype(str).str.casefold().eq("conflict")
+                    .groupby(df["timestamp_ms"], sort=False)
+                    .any()
+                )
+                conflict_timestamps.update(
+                    int(value) for value in existing_conflict.index[existing_conflict]
+                )
+            else:
+                df["point_source"] = "unknown"
+            df = df.drop_duplicates(subset=["timestamp_ms"], keep="first").copy()
+            df["point_source"] = np.where(
+                df["timestamp_ms"].isin(conflict_timestamps),
+                "conflict",
+                df["point_source"].fillna("unknown").astype(str),
+            )
         df = df.sort_values("timestamp_ms").reset_index(drop=True)
         if df.empty:
             raise RuntimeError("No valid rows remain in the historical file.")
