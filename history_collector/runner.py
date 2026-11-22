@@ -1025,7 +1025,7 @@ def main(argv: list[str] | None = None) -> int:
                 record.setdefault("started_at_utc", _utc_iso())
                 _persist_run_state(manifest, manifest_path, progress_path)
 
-            print(f"\\n{phase.upper()}: {panel.name} (attempt {attempt_number})")
+            print(f"\n{phase.upper()}: {panel.name} (attempt {attempt_number})")
             try:
                 result = collect_panel_once(panel, cfg, client, panel_info=panel_info)
             except Exception as exc:
@@ -1096,7 +1096,7 @@ def main(argv: list[str] | None = None) -> int:
             return True
 
         print(
-            f"\\nINITIAL PASS: {len(accepted)} selected panel(s), "
+            f"\nINITIAL PASS: {len(accepted)} selected panel(s), "
             f"up to {max_concurrent_panels} concurrent Grafana requests."
         )
         with ThreadPoolExecutor(
@@ -1127,7 +1127,7 @@ def main(argv: list[str] | None = None) -> int:
             manifest["retry_pending_panels"] = [panel.name for panel in accepted]
             _persist_run_state(manifest, manifest_path, progress_path)
             print(
-                f"\\nVERIFICATION PASS 2/2: issuing one final request for all "
+                f"\nVERIFICATION PASS 2/2: issuing one final request for all "
                 f"{len(accepted)} approved panel(s), up to {max_concurrent_panels} at once."
             )
 
