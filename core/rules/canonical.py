@@ -343,6 +343,7 @@ def evaluate_baseline_median(
         STATUS_MATCH if matched else STATUS_NO_MATCH,
         "baseline_deviation_matched" if matched else "baseline_within_band",
         {
+            "baseline_id": baseline_row.get("baseline_id"),
             "deviation_pct": deviation_pct,
             "median": median,
             "value": observed,
