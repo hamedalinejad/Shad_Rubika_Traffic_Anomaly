@@ -872,8 +872,6 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
                 "kind": selected_collection["kind"],
                 "name": selected_collection["name"],
             },
-            "selected_folders": selected_folders,
-            "history_sources": history_sources,
             "started_at_utc": _utc_now(),
             "process_id": None,
             "expected_panels": selected_count,
@@ -1000,12 +998,12 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
         "window_days": window_days,
         "min_samples_ready": min_samples_ready,
         "selected_panels": selected_count,
-        "history_version_id": history_version_id or None,
-        "raw_history_date": raw_history_date or None,
-        "raw_history_run_id": raw_history_run_id or None,
-        "history_sources": history_sources,
+        "history_collection_id": selected_collection["id"],
+        "history_collection_name": selected_collection["name"],
+        "history_collection_kind": selected_collection["kind"],
+        "max_parallel_panels": max_parallel_panels,
         "run_directory": str(run_dir),
-        "message": "Baseline build has been started.",
+        "message": "Baseline build from the selected History collection has been started.",
     }
 
 
