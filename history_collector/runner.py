@@ -9,6 +9,8 @@ import re
 import sys
 import time
 import traceback
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import uuid
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -843,6 +845,7 @@ def main(argv: list[str] | None = None) -> int:
                 "immutable_files": not bool(cfg.raw.get("output", {}).get("overwrite_existing", False)),
             },
             "runtime": {
+                "max_concurrent_panels": int(cfg.raw.get("runtime", {}).get("max_concurrent_panels", 50)),
                 "request_policy": {
                     "timeout_seconds_per_request": 10,
                     "maximum_attempts_per_panel": 2,
@@ -986,66 +989,80 @@ def main(argv: list[str] | None = None) -> int:
         _persist_run_state(manifest, manifest_path, progress_path)
 
         stopped = False
+        state_lock = threading.RLock()
+        max_concurrent_panels = int(
+            cfg.raw.get("runtime", {}).get("max_concurrent_panels", 50)
+        )
+        if not 1 <= max_concurrent_panels <= 50:
+            raise ConfigurationError("runtime.max_concurrent_panels must be from 1 to 50")
+        manifest["runtime"]["max_concurrent_panels"] = max_concurrent_panels
 
-        def attempt_panel(panel: PanelQueryFile, phase: str, *, terminal: bool = False) -> None:
-            record = panel_by_name[panel.name]
-            if _stop_requested(stop_file):
-                return
-            operational_fields = {
-                "status", "rows", "attempt_history", "attempt_count",
-                "error", "error_type", "last_error", "last_error_retryable",
-                "started_at_utc", "completed_at_utc", "last_attempt_phase",
-                "last_attempt_started_at_utc", "last_successful_phase",
-            }
-            panel_info = {
-                key: value for key, value in record.items()
-                if key not in operational_fields
-            }
-            attempt_number = int(record.get("attempt_count") or 0) + 1
-            record["attempt_count"] = attempt_number
-            record["grafana_request_count"] = attempt_number
-            record.setdefault("attempt_history", [])
-            record.update({
-                "status": "running",
-                "last_attempt_phase": phase,
-                "last_attempt_started_at_utc": _utc_iso(),
-            })
-            record.setdefault("started_at_utc", _utc_iso())
-            _persist_run_state(manifest, manifest_path, progress_path)
-            print(f"\n{phase.upper()}: {panel.name} (attempt {attempt_number})")
+        def attempt_panel(panel: PanelQueryFile, phase: str, *, terminal: bool = False) -> bool:
+            """Run one request and serialize only shared-manifest updates."""
+            with state_lock:
+                if _stop_requested(stop_file):
+                    return False
+                record = panel_by_name[panel.name]
+                operational_fields = {
+                    "status", "rows", "attempt_history", "attempt_count",
+                    "error", "error_type", "last_error", "last_error_retryable",
+                    "started_at_utc", "completed_at_utc", "last_attempt_phase",
+                    "last_attempt_started_at_utc", "last_successful_phase",
+                }
+                panel_info = {
+                    key: value for key, value in record.items()
+                    if key not in operational_fields
+                }
+                attempt_number = int(record.get("attempt_count") or 0) + 1
+                record["attempt_count"] = attempt_number
+                record["grafana_request_count"] = attempt_number
+                record.setdefault("attempt_history", [])
+                record.update({
+                    "status": "running",
+                    "last_attempt_phase": phase,
+                    "last_attempt_started_at_utc": _utc_iso(),
+                })
+                record.setdefault("started_at_utc", _utc_iso())
+                _persist_run_state(manifest, manifest_path, progress_path)
+
+            print(f"\\n{phase.upper()}: {panel.name} (attempt {attempt_number})")
             try:
                 result = collect_panel_once(panel, cfg, client, panel_info=panel_info)
             except Exception as exc:
                 retryable = _panel_failure_is_retryable(exc)
                 message = f"{type(exc).__name__}: {exc}"
-                record["attempt_history"].append({
-                    "attempt": attempt_number,
-                    "phase": phase,
-                    "at_utc": _utc_iso(),
-                    "error_type": type(exc).__name__,
-                    "error": str(exc),
-                    "retryable": retryable,
-                })
-                record.update({
-                    "status": "retry_pending" if retryable and not terminal else "failed",
-                    "error_type": type(exc).__name__,
-                    "error": str(exc),
-                    "last_error": message,
-                    "last_error_retryable": retryable,
-                    "completed_at_utc": _utc_iso() if terminal or not retryable else None,
-                })
-                manifest.setdefault("errors", []).append({
-                    "panel_file": panel.name,
-                    "type": type(exc).__name__,
-                    "message": str(exc),
-                    "phase": phase,
-                    "attempt": attempt_number,
-                    "retryable": retryable,
-                })
+                with state_lock:
+                    record["attempt_history"].append({
+                        "attempt": attempt_number,
+                        "phase": phase,
+                        "at_utc": _utc_iso(),
+                        "error_type": type(exc).__name__,
+                        "error": str(exc),
+                        "retryable": retryable,
+                    })
+                    record.update({
+                        "status": "retry_pending" if retryable and not terminal else "failed",
+                        "error_type": type(exc).__name__,
+                        "error": str(exc),
+                        "last_error": message,
+                        "last_error_retryable": retryable,
+                        "completed_at_utc": _utc_iso() if terminal or not retryable else None,
+                    })
+                    manifest.setdefault("errors", []).append({
+                        "panel_file": panel.name,
+                        "type": type(exc).__name__,
+                        "message": str(exc),
+                        "phase": phase,
+                        "attempt": attempt_number,
+                        "retryable": retryable,
+                    })
+                    _persist_run_state(manifest, manifest_path, progress_path)
                 print(f"  ERROR ({phase}, attempt {attempt_number}): {exc}", file=sys.stderr)
                 if not isinstance(exc, (GrafanaRequestError, ResponseExtractionError, QueryConfigurationError, OSError, ValueError)):
                     traceback.print_exc(file=sys.stderr)
-            else:
+                return False
+
+            with state_lock:
                 record.update(result)
                 record.setdefault("attempt_history", []).append({
                     "attempt": attempt_number,
@@ -1063,90 +1080,98 @@ def main(argv: list[str] | None = None) -> int:
                     "completed_at_utc": _utc_iso(),
                     "last_successful_phase": phase,
                 })
-                label = result.get("range_label") or "configured"
-                if result.get("reused_existing_file"):
-                    print(f"  REUSED immutable CSV [{label}]: {result['rows']:,} known rows at {result['csv']}")
-                    if not result.get("existing_row_count_known"):
-                        print("  Note: sidecar row count was unavailable or did not match the CSV hash.")
-                else:
-                    print(f"  OK [{label}]: {result['rows']:,} rows saved to {result['csv']}")
-                if result.get("metadata_warning"):
-                    print(f"  WARNING: CSV is saved, but its metadata sidecar is missing: {result['metadata_warning']}", file=sys.stderr)
-                if result.get("invalid"):
-                    print(f"  Note: {result['invalid']:,} invalid time/value pair(s) were skipped.")
-            _persist_run_state(manifest, manifest_path, progress_path)
+                _persist_run_state(manifest, manifest_path, progress_path)
 
-        # Pass 1: visit every selected, valid panel exactly once before retrying any failure.
-        for panel in accepted:
-            if _stop_requested(stop_file):
-                stopped = True
-                break
-            attempt_panel(panel, "initial")
-            if _stop_requested(stop_file):
-                stopped = True
-                break
+            label = result.get("range_label") or "configured"
+            if result.get("reused_existing_file"):
+                print(f"  REUSED immutable CSV [{label}]: {result['rows']:,} known rows at {result['csv']}")
+                if not result.get("existing_row_count_known"):
+                    print("  Note: sidecar row count was unavailable or did not match the CSV hash.")
+            else:
+                print(f"  OK [{label}]: {result['rows']:,} rows saved to {result['csv']}")
+            if result.get("metadata_warning"):
+                print(f"  WARNING: CSV is saved, but its metadata sidecar is missing: {result['metadata_warning']}", file=sys.stderr)
+            if result.get("invalid"):
+                print(f"  Note: {result['invalid']:,} invalid time/value pair(s) were skipped.")
+            return True
 
-        # Pass 2: issue a second real Grafana request for every approved panel.
-        # A first-pass success is verified without rewriting its immutable CSV;
-        # a first-pass failure gets its one final opportunity to download.
+        print(
+            f"\\nINITIAL PASS: {len(accepted)} selected panel(s), "
+            f"up to {max_concurrent_panels} concurrent Grafana requests."
+        )
+        with ThreadPoolExecutor(
+            max_workers=max_concurrent_panels,
+            thread_name_prefix="history-initial",
+        ) as executor:
+            initial_futures = {
+                executor.submit(attempt_panel, panel, "initial"): panel
+                for panel in accepted
+            }
+            for future in as_completed(initial_futures):
+                future.result()
+
+        if _stop_requested(stop_file):
+            stopped = True
+
+        # Pass 2 keeps the existing contract: exactly one second request per
+        # selected panel, either a verification-only request for a successful
+        # first artifact or the final download attempt for a first-pass failure.
         rechecked_panels = 0
         verified_panels = 0
         verification_failed_panels = 0
+
         if not stopped and not _stop_requested(stop_file):
-            # Keep the lifecycle status active so API process discovery
-            # and the start lock continue to recognize this verification phase.
             manifest["status"] = "running"
             manifest["stage"] = "verification"
             manifest["retry_round"] = 1
             manifest["retry_pending_panels"] = [panel.name for panel in accepted]
             _persist_run_state(manifest, manifest_path, progress_path)
             print(
-                f"\nVERIFICATION PASS 2/2: issuing one final request for all "
-                f"{len(accepted)} approved panel(s)."
+                f"\\nVERIFICATION PASS 2/2: issuing one final request for all "
+                f"{len(accepted)} approved panel(s), up to {max_concurrent_panels} at once."
             )
-            for panel in accepted:
+
+            def verify_or_retry_panel(panel: PanelQueryFile) -> str:
                 if _stop_requested(stop_file):
-                    stopped = True
-                    break
-                rechecked_panels += 1
+                    return "stopped"
                 record = panel_by_name[panel.name]
-                if record.get("status") == "downloaded":
-                    verification_attempt = int(record.get("attempt_count") or 0) + 1
-                    verification_started_at = _utc_iso()
-                    record["status"] = "verifying"
-                    record["attempt_count"] = verification_attempt
-                    record["grafana_request_count"] = verification_attempt
-                    record["last_attempt_phase"] = "verification"
-                    record["last_attempt_started_at_utc"] = verification_started_at
-                    verification_attempt_record = {
-                        "attempt": verification_attempt,
-                        "phase": "verification",
-                        "at_utc": verification_started_at,
-                        "status": "running",
-                        "verification_only": True,
-                    }
-                    record.setdefault("attempt_history", []).append(verification_attempt_record)
-                    record["verification"] = {
-                        "status": "running",
-                        "started_at_utc": verification_started_at,
-                    }
-                    _persist_run_state(manifest, manifest_path, progress_path)
-                    try:
-                        verification = verify_panel_once(panel, cfg, client)
-                        record["verification"] = verification
-                        verification_attempt_record.update({
-                            "at_utc": verification["checked_at_utc"],
-                            "status": "verified",
-                            "success": True,
-                            "rows": verification["rows"],
-                        })
-                        verified_panels += 1
-                        print(
-                            f"  VERIFIED: {panel.name} · {verification['rows']:,} rows "
-                            "(first-pass immutable CSV retained)"
-                        )
-                    except Exception as exc:
-                        checked_at = _utc_iso()
+                with state_lock:
+                    if _stop_requested(stop_file):
+                        return "stopped"
+                    first_pass_downloaded = record.get("status") == "downloaded"
+                    if not first_pass_downloaded:
+                        pass
+                    else:
+                        verification_attempt = int(record.get("attempt_count") or 0) + 1
+                        verification_started_at = _utc_iso()
+                        record["status"] = "verifying"
+                        record["attempt_count"] = verification_attempt
+                        record["grafana_request_count"] = verification_attempt
+                        record["last_attempt_phase"] = "verification"
+                        record["last_attempt_started_at_utc"] = verification_started_at
+                        verification_attempt_record = {
+                            "attempt": verification_attempt,
+                            "phase": "verification",
+                            "at_utc": verification_started_at,
+                            "status": "running",
+                            "verification_only": True,
+                        }
+                        record.setdefault("attempt_history", []).append(verification_attempt_record)
+                        record["verification"] = {
+                            "status": "running",
+                            "started_at_utc": verification_started_at,
+                        }
+                        _persist_run_state(manifest, manifest_path, progress_path)
+
+                if not first_pass_downloaded:
+                    attempt_panel(panel, "verification", terminal=True)
+                    return "retry"
+
+                try:
+                    verification = verify_panel_once(panel, cfg, client)
+                except Exception as exc:
+                    checked_at = _utc_iso()
+                    with state_lock:
                         record["verification"] = {
                             "status": "failed",
                             "error_type": type(exc).__name__,
@@ -1160,26 +1185,57 @@ def main(argv: list[str] | None = None) -> int:
                             "error_type": type(exc).__name__,
                             "error": str(exc),
                         })
-                        verification_failed_panels += 1
                         manifest.setdefault("verification_errors", []).append({
                             "panel_file": panel.name,
                             "type": type(exc).__name__,
                             "message": str(exc),
                         })
-                        # The first-pass artifact already passed the complete
-                        # CSV/metadata/query-integrity checks. A failed second
-                        # observation is diagnostic and must not invalidate it.
-                        print(
-                            f"  VERIFICATION WARNING: {panel.name}: {exc}; "
-                            "retaining the valid first-pass artifact.",
-                            file=sys.stderr,
-                        )
+                        record["status"] = "downloaded"
+                        _persist_run_state(manifest, manifest_path, progress_path)
+                    print(
+                        f"  VERIFICATION WARNING: {panel.name}: {exc}; "
+                        "retaining the valid first-pass artifact.",
+                        file=sys.stderr,
+                    )
+                    return "warning"
+
+                with state_lock:
+                    record["verification"] = verification
+                    verification_attempt_record.update({
+                        "at_utc": verification["checked_at_utc"],
+                        "status": "verified",
+                        "success": True,
+                        "rows": verification["rows"],
+                    })
                     record["status"] = "downloaded"
                     _persist_run_state(manifest, manifest_path, progress_path)
-                else:
-                    # No valid first-pass artifact exists: the second request
-                    # must be the final attempt to download and persist it.
-                    attempt_panel(panel, "verification", terminal=True)
+                print(
+                    f"  VERIFIED: {panel.name} · {verification['rows']:,} rows "
+                    "(first-pass immutable CSV retained)"
+                )
+                return "verified"
+
+            with ThreadPoolExecutor(
+                max_workers=max_concurrent_panels,
+                thread_name_prefix="history-verify",
+            ) as executor:
+                verification_futures = {
+                    executor.submit(verify_or_retry_panel, panel): panel
+                    for panel in accepted
+                }
+                for future in as_completed(verification_futures):
+                    outcome = future.result()
+                    if outcome == "stopped":
+                        stopped = True
+                        continue
+                    rechecked_panels += 1
+                    if outcome == "verified":
+                        verified_panels += 1
+                    elif outcome == "warning":
+                        verification_failed_panels += 1
+
+            if _stop_requested(stop_file):
+                stopped = True
 
             print(
                 f"Verification summary: {verified_panels} confirmed, "
