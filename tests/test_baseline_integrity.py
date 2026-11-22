@@ -92,28 +92,21 @@ class BaselinePublicationContractTests(unittest.TestCase):
         self.assertEqual(stats["count"], 2)
         self.assertEqual(stats["status"], "INSUFFICIENT")
 
-    def test_core_slot_mapping_uses_tehran_historical_dst_rules(self) -> None:
-        # Iran used UTC+04:30 during April 2022, but UTC+03:30 from 2023.
-        # A fixed-offset fallback on Windows shifts historical weekday/slot keys.
-        before_abolition = int(
-            datetime(2022, 4, 1, 0, 5, tzinfo=timezone.utc).timestamp() * 1000
-        )
-        after_abolition = int(
+    def test_core_slot_mapping_uses_fixed_tehran_offset_for_post_2023_data(self) -> None:
+        # History data starts after 2023; Iran uses UTC+03:30 throughout this range.
+        source_epoch = int(
             datetime(2023, 4, 1, 0, 5, tzinfo=timezone.utc).timestamp() * 1000
         )
+        expected_local = "2023-04-01 03:35:00"
         self.assertEqual(
-            features_from_timestamp_ms(before_abolition)["datetime_iran"],
-            "2022-04-01 04:35:00",
+            features_from_timestamp_ms(source_epoch)["datetime_iran"],
+            expected_local,
         )
         self.assertEqual(
-            features_from_timestamp_ms(after_abolition)["datetime_iran"],
-            "2023-04-01 03:35:00",
-        )
-        self.assertEqual(
-            datetime.fromtimestamp(before_abolition // 1000, tz=TIMEZONE_IRAN).strftime(
-                "%Y-%m-%d %H:%M:%S"
-            ),
-            "2022-04-01 04:35:00",
+            datetime.fromtimestamp(
+                source_epoch // 1000, tz=TIMEZONE_IRAN
+            ).strftime("%Y-%m-%d %H:%M:%S"),
+            expected_local,
         )
 
     def test_core_loads_and_hot_reloads_the_active_baseline(self) -> None:

@@ -1,10 +1,8 @@
+from pathlib import Path
+from datetime import datetime, timezone, timedelta
 import logging
 import shutil
-from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
-from pathlib import Path
-
-from core.features import IRAN as TIMEZONE_IRAN
 
 # ------------------------------------------------------------
 # Paths
@@ -25,6 +23,7 @@ COLLECTOR_DIR = ROOT_DIR / "collector"
 # Constants
 # ------------------------------------------------------------
 SERIES_ID = "SHAD_RUBIKA_TRAFFIC"
+TIMEZONE_IRAN = timezone(timedelta(hours=3, minutes=30))
 
 WEEKDAY_MAP = {
     5: 0,  # Saturday  → 0

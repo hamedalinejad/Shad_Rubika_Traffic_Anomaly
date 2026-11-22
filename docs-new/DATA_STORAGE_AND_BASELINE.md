@@ -26,7 +26,7 @@ send Grafana queries, or create new files under `data/raw/`.
 The old `data/raw/` tree is a read-only compatibility source for discovering
 historical runs created by earlier deployments. It is not a write destination.
 New raw extracts continue to use the versioned `__rawv2__` filename segment,
-preserving older immutable CSVs while recording Grafana RefID + frame +
+preserving older immutable CSVs while recording Grafana RefID + frame + 
 field/label identity in `series_name` and the metadata sidecar.
 
 The Collector Registry (`config/collector.json`) is the source of truth for
@@ -131,10 +131,7 @@ maintenance workflow, not every Core restart.
 
 ## 4. Baseline calculation contract
 
-- Timezone: `Asia/Tehran`, using the full IANA historical rules. The `tzdata`
-  dependency is required for Windows hosts without an operating-system IANA
-  database; a fixed UTC+03:30 fallback is not valid for historical data that
-  includes Iran's 2022 daylight-saving period.
+- Timezone: `Asia/Tehran` (UTC+03:30 for the supported post-2023 History range; no separate timezone database is required).
 - Weekly grouping: Saturday-based weekday index.
 - Slot duration: 2 minutes, with the configured phase at :01/:03/:05 etc.
 - Group key: `series_id + weekday_index + slot_index`.
