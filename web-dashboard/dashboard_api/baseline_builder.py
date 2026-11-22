@@ -287,7 +287,8 @@ def _discover_raw_history_runs() -> dict[str, list[dict[str, Any]]]:
             ),
             reverse=True,
         )
-        del entries[25:]
+        # The Baseline selector consumes whole History collections. Do not truncate
+        # each Series independently: older/merged runs must remain selectable.
     _RAW_HISTORY_CACHE = (now, indexed)
     return indexed
 
@@ -750,6 +751,13 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
             raise ValueError
     except (TypeError, ValueError, OverflowError) as exc:
         raise BaselineStudioError("min_samples_ready must be a positive whole number.") from exc
+    minimum_feasible_window = 7 * min_samples_ready
+    if window_days < minimum_feasible_window:
+        raise BaselineStudioError(
+            f"A {window_days}-day window cannot provide {min_samples_ready} observations "
+            f"for every weekday/slot group. Use at least {minimum_feasible_window} days "
+            "or lower the READY sample threshold."
+        )
 
     history_collection_id = str(payload.get("history_collection_id") or "").strip()
     selected_collection = next(
