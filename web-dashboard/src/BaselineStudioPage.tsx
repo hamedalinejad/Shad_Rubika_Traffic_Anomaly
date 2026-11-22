@@ -9,8 +9,6 @@ import {
   setDashboardApiToken,
 } from "./api/client";
 
-type BaselineMode = "selected_history";
-
 type HistoryCollection = {
   id: string;
   date: string;
@@ -109,12 +107,6 @@ type BaselineRun = {
   log_tail?: string;
 };
 
-const MODE_META = {
-  id: "selected_history" as const,
-  title: "Build Baseline from selected History",
-  description: "Choose one complete History Collector download or merged History collection. Every validated panel in that collection will be used; no Grafana requests are made by Baseline Studio.",
-};
-
 function prettyStatus(value: unknown): string {
   return String(value || "unknown").replace(/_/g, " ").toLowerCase();
 }
@@ -160,7 +152,6 @@ function RunStatus({ status }: { status: unknown }) {
 
 export function BaselineStudioPage() {
   const [info, setInfo] = useState<BaselineInfo | null>(null);
-  const [mode] = useState<BaselineMode>("selected_history");
   const [selectedHistoryCollectionId, setSelectedHistoryCollectionId] = useState("");
   const [windowDays, setWindowDays] = useState("60");
   const [minSamplesReady, setMinSamplesReady] = useState("");
@@ -248,7 +239,6 @@ export function BaselineStudioPage() {
   const selectedHistoryCollection = info?.history_collections?.find(
     (item) => item.id === selectedHistoryCollectionId,
   );
-  const modeMeta = MODE_META;
   const targetCount = selectedHistoryCollection?.panel_count || 0;
 
   function applyApiToken() {
