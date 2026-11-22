@@ -153,7 +153,7 @@ function RunStatus({ status }: { status: unknown }) {
 export function BaselineStudioPage() {
   const [info, setInfo] = useState<BaselineInfo | null>(null);
   const [selectedHistoryCollectionId, setSelectedHistoryCollectionId] = useState("");
-  const [windowDays, setWindowDays] = useState("60");
+  const [windowDays, setWindowDays] = useState("120");
   const [minSamplesReady, setMinSamplesReady] = useState("");
   const [tokenDraft, setTokenDraft] = useState("");
   const [tokenConfigured, setTokenConfigured] = useState(false);
