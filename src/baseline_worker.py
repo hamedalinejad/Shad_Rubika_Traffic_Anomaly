@@ -744,6 +744,7 @@ def _run_manual(
             panel=context,
             window_days=window_days,
             min_samples=min_samples_ready,
+            stop_file=stop_file,
         )
         builder.meta["pipeline_mode"] = pipeline_mode
         builder.meta["min_samples_ready"] = min_samples_ready
