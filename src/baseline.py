@@ -549,36 +549,141 @@ class BaselineBuilder:
             raise RuntimeError("No data after window filter.")
 
         df = self.df
-        records: list[dict[str, Any]] = []
-        grouped = df.groupby(GROUP_COLS, sort=True, observed=True)
-        n_groups = int(grouped.ngroups)
         t0 = time.perf_counter()
 
-        for group_index, (key, grp) in enumerate(grouped):
-            if group_index % 128 == 0:
+        if PERCENTILE_METHOD in {"linear", "midpoint"}:
+            # The former implementation materialized a pandas DataFrame for
+            # each of up to 5,040 weekday/slot groups and sorted every group in
+            # Python. Factorize the keys once, then sort and calculate each
+            # statistic with NumPy array operations. The median, percentile,
+            # MAD and overflow rules deliberately mirror _group_stats.
+            source_values = df["value"].to_numpy(dtype=np.float64, copy=False)
+            valid_rows = (
+                np.isfinite(source_values)
+                & df[GROUP_COLS].notna().all(axis=1).to_numpy(dtype=bool)
+            )
+            key_frame = df.loc[valid_rows, GROUP_COLS].reset_index(drop=True)
+            values = source_values[valid_rows]
+            grouped = key_frame.groupby(GROUP_COLS, sort=True, observed=True)
+            n_groups = int(grouped.ngroups)
+
+            if n_groups:
                 self._check_stop()
-            series_id, weekday_index, slot_index = key
-            values = grp["value"].to_numpy(dtype=np.float64, copy=False)
-            values = values[np.isfinite(values)]
-            if values.size == 0:
-                continue
+                group_codes = grouped.ngroup().to_numpy(dtype=np.int64, copy=False)
+                counts = np.bincount(group_codes, minlength=n_groups).astype(np.int64, copy=False)
+                starts = np.cumsum(counts, dtype=np.int64) - counts
 
-            stats = _group_stats(values, self.min_samples, round_to_integer=self._round_to_integer)
-            if not stats:
-                continue
+                order = np.lexsort((values, group_codes))
+                sorted_codes = group_codes[order]
+                sorted_values = values[order]
 
-            records.append(
-                {
+                def _medians_from_sorted(sorted_array: np.ndarray) -> np.ndarray:
+                    lower_index = starts + (counts - 1) // 2
+                    upper_index = starts + counts // 2
+                    lower = sorted_array[lower_index]
+                    upper = sorted_array[upper_index]
+                    even = (counts % 2) == 0
+                    result = upper.copy()
+                    result[even] = lower[even] / 2.0 + upper[even] / 2.0
+                    return result
+
+                def _percentile_from_sorted(percentile: float) -> np.ndarray:
+                    position = (counts - 1) * (percentile / 100.0)
+                    lower_offset = np.floor(position).astype(np.int64)
+                    upper_offset = np.ceil(position).astype(np.int64)
+                    lower = sorted_values[starts + lower_offset]
+                    upper = sorted_values[starts + upper_offset]
+                    if PERCENTILE_METHOD == "midpoint":
+                        result = lower.copy()
+                        interpolate = lower_offset != upper_offset
+                        result[interpolate] = (
+                            lower[interpolate] / 2.0 + upper[interpolate] / 2.0
+                        )
+                        return result
+                    fraction = position - lower_offset
+                    return lower * (1.0 - fraction) + upper * fraction
+
+                medians = _medians_from_sorted(sorted_values)
+                with np.errstate(over="ignore", invalid="ignore"):
+                    deviations = np.abs(sorted_values - medians[sorted_codes])
+                invalid_deviation = ~np.isfinite(deviations)
+                invalid_groups = (
+                    np.bincount(
+                        sorted_codes[invalid_deviation], minlength=n_groups
+                    ) > 0
+                )
+
+                deviation_order = np.lexsort((deviations, sorted_codes))
+                sorted_deviations = deviations[deviation_order]
+                mad = _medians_from_sorted(sorted_deviations)
+                p10 = _percentile_from_sorted(10.0)
+                p90 = _percentile_from_sorted(90.0)
+
+                finite_stats = (
+                    np.isfinite(medians)
+                    & np.isfinite(mad)
+                    & np.isfinite(p10)
+                    & np.isfinite(p90)
+                )
+                valid_groups = (~invalid_groups) & finite_stats
+                group_index = grouped.size().index
+                baseline = group_index[valid_groups].to_frame(index=False)
+                baseline["count"] = counts[valid_groups]
+                baseline["median"] = medians[valid_groups]
+                baseline["mad"] = mad[valid_groups]
+                baseline["p10"] = p10[valid_groups]
+                baseline["p90"] = p90[valid_groups]
+                baseline["status"] = np.where(
+                    counts[valid_groups] >= self.min_samples,
+                    "READY",
+                    "INSUFFICIENT",
+                )
+
+                if self._round_to_integer and not baseline.empty:
+                    int64_max = 9_223_372_036_854_775_807
+                    for column in ("median", "mad", "p10", "p90"):
+                        rounded_values = []
+                        for raw_value in baseline[column].to_numpy(dtype=np.float64, copy=False):
+                            rounded_value = round(float(raw_value))
+                            if abs(rounded_value) > int64_max:
+                                raise OverflowError(
+                                    "rounded Baseline statistic exceeds signed 64-bit range"
+                                )
+                            rounded_values.append(rounded_value)
+                        baseline[column] = pd.Series(
+                            rounded_values, index=baseline.index, dtype="int64"
+                        )
+            else:
+                n_groups = 0
+                baseline = pd.DataFrame(columns=BASELINE_COLUMNS)
+        else:
+            # Preserve support for NumPy percentile methods that pandas does
+            # not expose as GroupBy.quantile interpolation modes.
+            records: list[dict[str, Any]] = []
+            grouped = df.groupby(GROUP_COLS, sort=True, observed=True)
+            n_groups = int(grouped.ngroups)
+            for group_index, (key, grp) in enumerate(grouped):
+                if group_index % 128 == 0:
+                    self._check_stop()
+                series_id, weekday_index, slot_index = key
+                group_values = grp["value"].to_numpy(dtype=np.float64, copy=False)
+                stats = _group_stats(
+                    group_values,
+                    self.min_samples,
+                    round_to_integer=self._round_to_integer,
+                )
+                if not stats:
+                    continue
+                records.append({
                     "series_id": series_id,
                     "weekday_index": int(weekday_index),
                     "slot_index": int(slot_index),
                     **stats,
-                }
-            )
+                })
+            baseline = pd.DataFrame.from_records(records)
 
         self._check_stop()
         elapsed = time.perf_counter() - t0
-        baseline = pd.DataFrame.from_records(records)
 
         if not baseline.empty:
             baseline = baseline[BASELINE_COLUMNS]
