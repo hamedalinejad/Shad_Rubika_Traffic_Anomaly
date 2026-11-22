@@ -32,6 +32,60 @@ jobs:
           PYTHONPATH: web-dashboard
         run: |
           python -c "from collector.config_loader import load_collector_config; from core.config import load_core_config; from history_collector.config import load_config; c=load_collector_config(); k=load_core_config(); h=load_config(); print('enabled_series=', sum(1 for x in c.get('series', []) if x.get('enabled') is True)); print('canonical_rules=', len(k.get('_canonical_rules', []))); print('history_panels=', len(h.panel_files))"
+      - name: Validate History manifest atomic replacement retry
+        env:
+          PYTHONPATH: .
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import tempfile
+          from pathlib import Path
+          from unittest.mock import patch
+
+          from history_collector.storage import StorageError, write_json_atomic
+
+          payload = {"status": "completed", "summary": {"successful_panels": 17}}
+          real_replace = os.replace
+          attempts = {"count": 0}
+
+          def fail_twice_then_replace(source, destination):
+              attempts["count"] += 1
+              if attempts["count"] <= 2:
+                  error = PermissionError(5, "Access is denied", str(destination))
+                  error.winerror = 5
+                  raise error
+              return real_replace(source, destination)
+
+          with tempfile.TemporaryDirectory() as temp:
+              root = Path(temp)
+              manifest = root / "collection_manifest.json"
+              with patch("history_collector.storage.os.replace", side_effect=fail_twice_then_replace):
+                  write_json_atomic(manifest, payload)
+              assert attempts["count"] == 3, attempts
+              assert json.loads(manifest.read_text(encoding="utf-8")) == payload
+              assert not list(root.glob(".collection_manifest.json.*.tmp"))
+
+              locked_manifest = root / "locked_manifest.json"
+
+              def always_locked(source, destination):
+                  error = PermissionError(5, "Access is denied", str(destination))
+                  error.winerror = 5
+                  raise error
+
+              with patch("history_collector.storage.time.sleep", return_value=None):
+                  with patch("history_collector.storage.os.replace", side_effect=always_locked):
+                      try:
+                          write_json_atomic(locked_manifest, payload)
+                      except StorageError as error:
+                          assert "preserved at" in str(error)
+                      else:
+                          raise AssertionError("Persistent Windows lock must be reported")
+              staged = list(root.glob(".locked_manifest.json.*.tmp"))
+              assert len(staged) == 1, staged
+              assert json.loads(staged[0].read_text(encoding="utf-8")) == payload
+          print("history_manifest_atomic_retry=ok")
+          PY
       - name: Validate History Collector query definitions
         env:
           PYTHONPATH: .

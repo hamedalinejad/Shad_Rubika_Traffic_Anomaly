@@ -7,7 +7,6 @@ import math
 import os
 import re
 import sys
-import tempfile
 import time
 import traceback
 import uuid
@@ -26,7 +25,7 @@ from .query_loader import (
     discover_panel_files,
     load_panel_query,
 )
-from .storage import RAW_EXTRACT_SCHEMA_VERSION, StorageError, epoch_ms_to_datetime, file_sha256, make_output_paths, safe_name, write_csv, write_metadata
+from .storage import RAW_EXTRACT_SCHEMA_VERSION, StorageError, epoch_ms_to_datetime, file_sha256, make_output_paths, safe_name, write_csv, write_metadata, write_json_atomic
 
 
 def _series_catalog(cfg: CollectorConfig) -> dict[str, dict[str, Any]]:
@@ -77,27 +76,8 @@ def _utc_iso(value: datetime | None = None) -> str:
 
 
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
-    """Atomically persist a UTF-8 JSON status/manifest on Windows and POSIX."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", newline="",
-            dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp", delete=False,
-        ) as handle:
-            temporary = Path(handle.name)
-            json.dump(payload, handle, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-        temporary = None
-    finally:
-        if temporary is not None:
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                pass
+    """Use the shared Windows-lock-tolerant durable JSON publisher."""
+    write_json_atomic(path, payload)
 
 
 def _prompt_duration_days(attempts: int = 3) -> int:
@@ -262,8 +242,17 @@ def _persist_run_state(
         "updated_at_utc": _utc_iso(),
         **manifest["summary"],
     }
-    _write_json_atomic(progress_path, progress)
+    # The manifest is authoritative. Publish it first so a non-critical progress
+    # sidecar problem cannot abort collection after valid CSVs have been saved.
     _write_json_atomic(manifest_path, manifest)
+    try:
+        _write_json_atomic(progress_path, progress)
+    except OSError as exc:
+        print(
+            f"WARNING: manifest was saved, but progress.json could not be updated: "
+            f"{type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
 
 
 def _panel_label(panel: PanelQueryFile, catalog: dict[str, dict[str, Any]], index: int, total: int) -> str:

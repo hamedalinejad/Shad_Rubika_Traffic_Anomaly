@@ -185,7 +185,7 @@ export function HistoryCollectorPage() {
   const summary = manifest?.summary || shownRun?.progress || {};
   const panelItems = Array.isArray(manifest?.panels) ? manifest.panels : [];
   const percent = Math.max(0, Math.min(100, Number(summary.progress_percent || 0)));
-  const activePanel = shownRun?.progress?.current_panel || panelItems.find((item: any) => ["running", "verifying"].includes(String(item.status || "")))?.panel_file;
+  const activePanel = panelItems.find((item: any) => ["running", "verifying"].includes(String(item.status || "")))?.panel_file || shownRun?.progress?.current_panel;
 
   const selectedSummary = useMemo(
     () => collections.find((item) => item.date + "/" + item.run_id === selectedKey),
