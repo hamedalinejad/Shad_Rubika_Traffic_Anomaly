@@ -1279,11 +1279,13 @@ def api_rule_config_get() -> dict[str, Any]:
     cfg = json.loads(raw.decode("utf-8"))
     rules = cfg.get("rules")
     registry = _load_json(ROOT / "config" / "collector.json")
-    active = {
+    # Disabled rows remain registered so their saved per-Series overrides
+    # survive temporary deactivation and can be reused on re-enable.
+    registered = {
         str(item.get("series_id")) for item in (registry.get("series") or [])
-        if isinstance(item, dict) and item.get("series_id") and item.get("enabled") is True
+        if isinstance(item, dict) and item.get("series_id")
     }
-    rules, aliases = _canonicalize_rule_series_ids(rules, active)
+    rules, aliases = _canonicalize_rule_series_ids(rules, registered)
     revision = hashlib.sha256(raw).hexdigest()
     return {"rules": rules, "revision": revision, "path": str(path.relative_to(ROOT)), "series_id_aliases": aliases}
 
@@ -1315,17 +1317,17 @@ def api_rule_config_post(payload: dict[str, Any]) -> dict[str, Any]:
         from core.rules.config_rules import validate_rules_section
         from collector.config_loader import load_collector_config
         coll = load_collector_config()
-        active = {
+        # Rule overrides are scoped to registered Series, including currently
+        # disabled ones. Their settings are dormant until that Series is enabled.
+        registered = {
             str(item["series_id"])
             for item in (coll.get("series") or [])
-            if isinstance(item, dict)
-            and item.get("series_id")
-            and item.get("enabled") is True
+            if isinstance(item, dict) and item.get("series_id")
         }
-        if not active:
-            raise ValueError("Collector Registry has no enabled series; Rule configuration cannot be validated.")
-        new_rules, _ = _canonicalize_rule_series_ids(new_rules, active)
-        normalized = validate_rules_section(new_rules, active_series_ids=active)
+        if not registered:
+            raise ValueError("Collector Registry has no registered series; Rule configuration cannot be validated.")
+        new_rules, _ = _canonicalize_rule_series_ids(new_rules, registered)
+        normalized = validate_rules_section(new_rules, active_series_ids=registered)
     except Exception as exc:
         return {"ok": False, "error": f"validation_failed: {exc}", "status": 400}
 
@@ -1338,7 +1340,7 @@ def api_rule_config_post(payload: dict[str, Any]) -> dict[str, Any]:
     try:
         previous_rules = validate_rules_section(
             cfg.get("rules"),
-            active_series_ids=active,
+            active_series_ids=registered,
         )
         previous_by_id = {
             str(rule.get("rule_id")): rule
