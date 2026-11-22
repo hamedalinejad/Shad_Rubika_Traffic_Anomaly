@@ -80,13 +80,174 @@ def sha256_file(path: Path) -> str:
 
 
 def read_active(root: Path, panel_folder: str) -> dict[str, Any] | None:
+    """Read an active pointer; return None only when the pointer is absent.
+
+    A present but malformed pointer must never be treated as a request to load
+    the mutable compatibility mirror. Doing so could silently roll Core back
+    to an older or unrelated artifact after a damaged active.json write.
+    """
     path = active_path(root, panel_folder)
     if not path.is_file():
         return None
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict) or not data.get("baseline_id"):
-        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Active Baseline pointer is unreadable: {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"Active Baseline pointer must be a JSON object: {path}")
+    baseline_id = data.get("baseline_id")
+    if not isinstance(baseline_id, str) or not baseline_id.strip():
+        raise ValueError(f"Active Baseline pointer is missing a valid baseline_id: {path}")
+    try:
+        _validate_path_component(baseline_id, _SAFE_VERSION_COMPONENT, "baseline ID")
+    except ValueError as exc:
+        raise ValueError(f"Active Baseline pointer contains an unsafe baseline_id: {path}") from exc
+    pointer_folder = data.get("panel_folder")
+    if pointer_folder is not None and str(pointer_folder) != str(panel_folder):
+        raise ValueError(
+            f"Active Baseline pointer panel_folder={pointer_folder!r} does not match {panel_folder!r}"
+        )
     return data
+
+
+def _validate_artifact_frame(df: Any, manifest: dict[str, Any], series_id: str) -> list[str]:
+    """Validate the complete decision table before a version can be activated.
+
+    Core can skip individual malformed rows during defensive ingestion, but a
+    newly published version must be internally consistent as a whole. In
+    particular, a partially valid table is not a valid Baseline release.
+    """
+    import numpy as np
+    import pandas as pd
+
+    errors: list[str] = []
+    required = {"weekday_index", "slot_index", "count", "median", "status"}
+    missing = sorted(required - set(df.columns))
+    if missing:
+        return [f"artifact missing columns: {missing}"]
+    if df.empty:
+        return ["artifact contains no Baseline slots"]
+
+    numeric: dict[str, np.ndarray] = {}
+    present: dict[str, np.ndarray] = {}
+    optional_numeric = (
+        "mad", "mean", "std", "p10", "p25", "p75", "p90", "iqr", "min", "max"
+    )
+    required_numeric = ("weekday_index", "slot_index", "count", "median")
+    for field in (*required_numeric, *optional_numeric):
+        if field not in df.columns:
+            continue
+        raw = df[field]
+        try:
+            converted = pd.to_numeric(raw, errors="coerce")
+            values = converted.to_numpy(dtype=np.float64, na_value=np.nan)
+            exists = raw.notna().to_numpy(dtype=bool)
+        except (TypeError, ValueError, OverflowError):
+            errors.append(f"artifact {field} column is not numeric")
+            continue
+        boolean_values = raw.map(
+            lambda value: isinstance(value, (bool, np.bool_))
+            or type(value).__name__ == "bool_"
+        ).to_numpy(dtype=bool)
+        invalid = boolean_values | (exists & ~np.isfinite(values))
+        if field in required_numeric:
+            invalid |= ~exists
+        if invalid.any():
+            errors.append(f"artifact {field} contains invalid or non-finite values")
+        numeric[field] = values
+        present[field] = exists & ~boolean_values & np.isfinite(values)
+
+    for field, lower, upper in (
+        ("weekday_index", 0, 6),
+        ("slot_index", 0, 719),
+    ):
+        values = numeric.get(field)
+        if values is not None:
+            valid = present[field]
+            if (
+                not valid.all()
+                or np.any(values[valid] != np.floor(values[valid]))
+                or np.any((values[valid] < lower) | (values[valid] > upper))
+            ):
+                errors.append(
+                    f"artifact {field} must contain integers in [{lower}, {upper}]"
+                )
+
+    counts = numeric.get("count")
+    if counts is not None:
+        valid = present["count"]
+        if (
+            not valid.all()
+            or np.any(counts[valid] < 1)
+            or np.any(counts[valid] != np.floor(counts[valid]))
+        ):
+            errors.append("artifact count must contain positive integers")
+
+    for field in ("mad", "std", "iqr"):
+        values = numeric.get(field)
+        if values is not None:
+            valid = present[field]
+            if np.any(values[valid] < 0):
+                errors.append(f"artifact {field} must be non-negative")
+
+    ordered_fields = ("min", "p10", "p25", "median", "p75", "p90", "max")
+    for left, right in zip(ordered_fields, ordered_fields[1:]):
+        if left not in numeric or right not in numeric:
+            continue
+        comparable = present[left] & present[right]
+        if np.any(numeric[left][comparable] > numeric[right][comparable]):
+            errors.append(f"artifact quantiles are not ordered: {left} > {right}")
+
+    statuses = df["status"].astype("string").str.strip().str.upper()
+    if statuses.isna().any() or not statuses.isin({"READY", "INSUFFICIENT"}).all():
+        errors.append("artifact status must be READY or INSUFFICIENT")
+        return errors
+
+    try:
+        from core.baseline_contract import (
+            DEFAULT_MIN_SAMPLES_READY,
+            minimum_ready_samples_from_config,
+        )
+        minimum_ready = minimum_ready_samples_from_config({
+            "min_samples_ready": manifest.get(
+                "min_samples_ready", DEFAULT_MIN_SAMPLES_READY
+            )
+        })
+    except (TypeError, ValueError, OverflowError) as exc:
+        errors.append(f"manifest min_samples_ready is invalid: {exc}")
+        return errors
+
+    if counts is not None and "count" in present and present["count"].all():
+        should_be_ready = counts >= minimum_ready
+        is_ready = statuses.eq("READY").to_numpy(dtype=bool)
+        if np.any(should_be_ready != is_ready):
+            errors.append(
+                "artifact status is inconsistent with count and manifest.min_samples_ready"
+            )
+
+    ready_count = int(statuses.eq("READY").sum())
+    declared_ready = manifest.get("ready_slots")
+    if declared_ready is not None:
+        if (
+            isinstance(declared_ready, bool)
+            or not isinstance(declared_ready, int)
+            or declared_ready < 0
+            or declared_ready != ready_count
+        ):
+            errors.append(
+                f"manifest.ready_slots={declared_ready!r} does not match artifact READY rows={ready_count}"
+            )
+    declared_ratio = manifest.get("ready_ratio")
+    if declared_ratio is not None:
+        try:
+            ratio = float(declared_ratio)
+        except (TypeError, ValueError, OverflowError):
+            ratio = float("nan")
+        expected_ratio = ready_count / len(df)
+        if not np.isfinite(ratio) or not np.isclose(ratio, expected_ratio, rtol=0.0, atol=1e-9):
+            errors.append("manifest.ready_ratio does not match artifact status counts")
+
+    return errors
 
 
 _WINDOWS_TRANSIENT_RENAME_ERRORS = frozenset({5, 32, 33})
@@ -326,6 +487,7 @@ def validate_version(
 
         df = pd.read_parquet(art)
         row_count = int(len(df))
+        errors.extend(_validate_artifact_frame(df, manifest, str(series_id)))
         required = {"weekday_index", "slot_index", "median", "count", "status"}
         missing = sorted(required - set(df.columns))
         if missing:
@@ -561,10 +723,11 @@ def publish_version_from_dataframe(
 def resolve_active_artifact(
     root: Path, panel_folder: str, *, expected_series_id: str | None = None
 ) -> dict[str, Any]:
-    """Return validated active artifact path for a panel or structured error."""
-    active = read_active(root, panel_folder)
-    if not active:
-        # Legacy fallback: baseline_current.parquet without active.json
+    """Resolve the active version; use the legacy mirror only if no pointer exists."""
+    pointer = active_path(root, panel_folder)
+    if not pointer.is_file():
+        # Compatibility fallback is permitted only for genuinely pre-versioned
+        # deployments. A present but invalid pointer is an integrity failure.
         legacy = panel_dir(root, panel_folder) / "baseline_current.parquet"
         if legacy.is_file():
             return {
@@ -576,7 +739,37 @@ def resolve_active_artifact(
             }
         return {"ok": False, "errors": [f"no active baseline for {panel_folder}"]}
 
+    try:
+        active = read_active(root, panel_folder)
+    except (OSError, ValueError, UnicodeError, json.JSONDecodeError) as exc:
+        return {
+            "ok": False,
+            "legacy": False,
+            "errors": [f"invalid active Baseline pointer for {panel_folder}: {type(exc).__name__}: {exc}"],
+        }
+    if active is None:
+        # The pointer may have disappeared between the existence check and
+        # read. Do not infer a legacy state from an unstable filesystem view.
+        return {
+            "ok": False,
+            "legacy": False,
+            "errors": [f"active Baseline pointer disappeared while being read for {panel_folder}"],
+        }
+
     baseline_id = str(active["baseline_id"])
+    pointer_series = active.get("series_id")
+    if (
+        expected_series_id
+        and pointer_series is not None
+        and str(pointer_series) != str(expected_series_id)
+    ):
+        return {
+            "ok": False,
+            "active": active,
+            "errors": [
+                f"active pointer series_id={pointer_series!r} does not match {expected_series_id!r}"
+            ],
+        }
     report = validate_version(
         root, panel_folder, baseline_id, expected_series_id=expected_series_id
     )

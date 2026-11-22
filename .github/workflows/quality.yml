@@ -99,6 +99,11 @@ jobs:
           panels = [load_panel_query(path) for path in paths]
           print(f"validated_history_panels={len(panels)}")
           PY
+      - name: Validate Baseline publication and active-pointer contract
+        env:
+          PYTHONPATH: .
+        run: python -m unittest discover -s tests -p "test_*.py" -v
+
       - name: Validate Collector-owned DCN dashboard assets
         run: python -m collector.dcn_dashboard --check
       - name: Validate all four Grafana source dashboards and Collector coverage
