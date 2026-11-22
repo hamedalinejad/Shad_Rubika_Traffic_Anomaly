@@ -151,6 +151,7 @@ class BaselineBuilder:
         window_days: Optional[int] = DEFAULT_WINDOW_DAYS,
         min_samples: int = MIN_SAMPLES_READY,
         panel: PanelContext | None = None,
+        stop_file: Path | None = None,
     ):
         resolved_series_id = panel.series_id if panel is not None else series_id
         if not isinstance(resolved_series_id, str) or not resolved_series_id.strip():
@@ -165,6 +166,7 @@ class BaselineBuilder:
             raise ValueError("min_samples must be a positive integer")
 
         self.panel = panel
+        self.stop_file = Path(stop_file).resolve() if stop_file is not None else None
         self.series_id = resolved_series_id.strip()
         self.source_interval_seconds = self._resolve_source_interval_seconds(self.series_id)
         self.window_days = window_days
@@ -195,6 +197,13 @@ class BaselineBuilder:
             self.historical_dir = DATA_HISTORICAL
             self.baseline_dir = DATA_BASELINE
             self.reports_dir = DATA_REPORTS
+
+    def _check_stop(self) -> None:
+        """Cooperatively stop large Baseline operations at bounded checkpoints."""
+        if self.stop_file is not None and self.stop_file.is_file():
+            raise KeyboardInterrupt(
+                f"Baseline stop requested while calculating {self.series_id}."
+            )
 
     @staticmethod
     def _resolve_source_interval_seconds(series_id: str) -> int:
@@ -256,6 +265,7 @@ class BaselineBuilder:
 
     # ------------------------------------------------------------------
     def load_historical(self, path: Path | None = None) -> pd.DataFrame:
+        self._check_stop()
         path = Path(path) if path is not None else self.historical_dir / f"{self.series_id.lower()}_historical.parquet"
         if not path.exists():
             raise FileNotFoundError(
@@ -264,6 +274,7 @@ class BaselineBuilder:
             )
 
         df = pd.read_parquet(path)
+        self._check_stop()
 
         # Raw timestamp/value are authoritative. Calendar and Baseline-slot
         # columns are rebuilt below so stale or corrupt cached features cannot
@@ -410,6 +421,7 @@ class BaselineBuilder:
 
     # ------------------------------------------------------------------
     def apply_window(self) -> pd.DataFrame:
+        self._check_stop()
         if self.df is None or self.df.empty:
             raise RuntimeError("No data loaded.")
 
@@ -507,10 +519,12 @@ class BaselineBuilder:
         self.meta["window_years"] = sorted({int(x) for x in windowed["year"].unique()})
         self.meta["window_months"] = sorted({int(x) for x in windowed["month"].unique()})
 
+        self._check_stop()
         self.df = windowed
         return windowed
 
     def compute_baseline(self) -> pd.DataFrame:
+        self._check_stop()
         if self.df is None or self.df.empty:
             raise RuntimeError("No data after window filter.")
 
@@ -520,7 +534,9 @@ class BaselineBuilder:
         n_groups = int(grouped.ngroups)
         t0 = time.perf_counter()
 
-        for key, grp in grouped:
+        for group_index, (key, grp) in enumerate(grouped):
+            if group_index % 128 == 0:
+                self._check_stop()
             series_id, weekday_index, slot_index = key
             values = grp["value"].to_numpy(dtype=np.float64, copy=False)
             values = values[np.isfinite(values)]
@@ -540,6 +556,7 @@ class BaselineBuilder:
                 }
             )
 
+        self._check_stop()
         elapsed = time.perf_counter() - t0
         baseline = pd.DataFrame.from_records(records)
 
