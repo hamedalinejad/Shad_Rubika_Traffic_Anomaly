@@ -178,6 +178,13 @@ def load_config(path: str | Path | None = None) -> CollectorConfig:
     attempts = runtime_cfg.get("prompt_attempts", 3)
     if not isinstance(attempts, int) or isinstance(attempts, bool) or not 1 <= attempts <= 10:
         raise ConfigurationError("runtime.prompt_attempts must be between 1 and 10")
+    max_concurrent_panels = runtime_cfg.get("max_concurrent_panels", 50)
+    if (
+        not isinstance(max_concurrent_panels, int)
+        or isinstance(max_concurrent_panels, bool)
+        or not 1 <= max_concurrent_panels <= 50
+    ):
+        raise ConfigurationError("runtime.max_concurrent_panels must be an integer from 1 to 50")
     if not isinstance(data.get("range", {}).get("end_inclusive", True), bool):
         raise ConfigurationError("range.end_inclusive must be true or false")
     for section_name, section, keys in (
