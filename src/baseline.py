@@ -293,16 +293,36 @@ class BaselineBuilder:
         before = len(df)
         numeric = df[["timestamp_ms", "value"]].to_numpy(dtype=np.float64, copy=False)
         finite_mask = np.isfinite(numeric).all(axis=1)
-        timestamp_reasons = df["timestamp_ms"].map(grid_timestamp_error)
-        valid_timestamp_mask = (
-            timestamp_reasons.isna()
-            | timestamp_reasons.isin(OFF_GRID_TIMESTAMP_REASONS)
-        ).to_numpy(dtype=bool)
+        timestamp_values = df["timestamp_ms"].to_numpy(dtype=np.float64, copy=False)
         integral_timestamp_mask = (
-            df["timestamp_ms"].to_numpy(dtype=np.float64)
-            == np.floor(df["timestamp_ms"].to_numpy(dtype=np.float64))
+            (timestamp_values == np.floor(timestamp_values))
+            & (timestamp_values > 0)
         )
-        df = df.loc[finite_mask & valid_timestamp_mask & integral_timestamp_mask].copy()
+
+        # Every positive integral millisecond timestamp inside pandas' datetime
+        # range is either on-grid or one of the explicitly allowed off-grid
+        # reasons. Avoid calling Decimal + datetime.fromtimestamp once per row.
+        # Keep the exact scalar validator as a rare fallback for out-of-range
+        # timestamps so malformed/legacy inputs retain the old rejection path.
+        pandas_min_ms = pd.Timestamp.min.value // 1_000_000
+        pandas_max_ms = pd.Timestamp.max.value // 1_000_000
+        outside_vector_range = (
+            integral_timestamp_mask
+            & (
+                (timestamp_values < pandas_min_ms)
+                | (timestamp_values > pandas_max_ms)
+            )
+        )
+        if np.any(outside_vector_range):
+            timestamp_reasons = df["timestamp_ms"].map(grid_timestamp_error)
+            valid_timestamp_mask = (
+                timestamp_reasons.isna()
+                | timestamp_reasons.isin(OFF_GRID_TIMESTAMP_REASONS)
+            ).to_numpy(dtype=bool)
+        else:
+            valid_timestamp_mask = integral_timestamp_mask
+
+        df = df.loc[finite_mask & valid_timestamp_mask].copy()
         self.meta["rows_excluded_invalid_numeric_or_timestamp"] = before - len(df)
         if df.empty:
             raise RuntimeError("No valid finite source timestamps and values remain in historical data.")
