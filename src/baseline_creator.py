@@ -70,6 +70,7 @@ def _load_creator_settings() -> dict[str, Any]:
     settings = {
         "baseline_window_days": AUTO_BASELINE_WINDOW_DAYS,
         "max_fill_missing_points": MAX_FILL_MISSING_POINTS,
+        "max_parallel_panels": 4,
     }
     path = CONFIG_DIR / "baseline_creator.json"
     if not path.is_file():
@@ -102,9 +103,16 @@ def _load_creator_settings() -> dict[str, Any]:
             "baseline_creator.max_fill_missing_points must be between 0 and 720."
         )
 
+    max_parallel = payload.get("max_parallel_panels", settings["max_parallel_panels"])
+    if isinstance(max_parallel, bool) or not isinstance(max_parallel, int):
+        raise RuntimeError("baseline_creator.max_parallel_panels must be an integer.")
+    if not 1 <= max_parallel <= 16:
+        raise RuntimeError("baseline_creator.max_parallel_panels must be between 1 and 16.")
+
     settings.update({
         "baseline_window_days": days,
         "max_fill_missing_points": max_fill,
+        "max_parallel_panels": max_parallel,
     })
     return settings
 
