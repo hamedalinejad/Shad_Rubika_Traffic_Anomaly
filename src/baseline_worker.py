@@ -12,6 +12,9 @@ import os
 import re
 import sys
 import traceback
+import threading
+from contextlib import nullcontext
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -33,6 +36,7 @@ def _configure_stdio_utf8() -> None:
 _configure_stdio_utf8()
 
 ROOT = Path(__file__).resolve().parents[1]
+_MANIFEST_LOCK = threading.RLock()
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
@@ -151,38 +155,39 @@ def _emit(
     stage: str,
     current_panel: str | None = None,
 ) -> None:
-    terminal_statuses = {
-        "completed": "completed",
-        "completed_with_errors": "completed_with_errors",
-        "stopped": "stopped",
-        "cancelled": "cancelled",
-        "failed": "failed",
-    }
-    manifest["status"] = terminal_statuses.get(stage, "running")
-    manifest["stage"] = stage
-    manifest["current_panel"] = current_panel
-    manifest["updated_at_utc"] = _utc_now()
-    panels = manifest.get("panels") or []
-    completed = sum(1 for p in panels if p.get("status") == "COMPLETED")
-    failed = sum(1 for p in panels if p.get("status") not in {"COMPLETED", "RUNNING", "NOT_STARTED", "STOPPED"})
-    total = int(manifest.get("expected_panels") or len(panels) or 1)
-    manifest["summary"] = {
-        "total_panels": total,
-        "completed_panels": completed,
-        "failed_panels": failed,
-        "progress_percent": round((min(total, completed + failed) / total) * 100, 1) if total else 0.0,
-    }
-    progress = {
-        "schema_version": 1,
-        "run_id": manifest.get("run_id"),
-        "status": manifest.get("status"),
-        "stage": stage,
-        "current_panel": current_panel,
-        **manifest["summary"],
-        "updated_at_utc": manifest["updated_at_utc"],
-    }
-    _write_json_atomic(progress_path, progress)
-    _write_json_atomic(manifest_path, manifest)
+    with _MANIFEST_LOCK:
+        terminal_statuses = {
+            "completed": "completed",
+            "completed_with_errors": "completed_with_errors",
+            "stopped": "stopped",
+            "cancelled": "cancelled",
+            "failed": "failed",
+        }
+        manifest["status"] = terminal_statuses.get(stage, "running")
+        manifest["stage"] = stage
+        manifest["current_panel"] = current_panel
+        manifest["updated_at_utc"] = _utc_now()
+        panels = manifest.get("panels") or []
+        completed = sum(1 for p in panels if p.get("status") == "COMPLETED")
+        failed = sum(1 for p in panels if p.get("status") not in {"COMPLETED", "RUNNING", "NOT_STARTED", "STOPPED"})
+        total = int(manifest.get("expected_panels") or len(panels) or 1)
+        manifest["summary"] = {
+            "total_panels": total,
+            "completed_panels": completed,
+            "failed_panels": failed,
+            "progress_percent": round((min(total, completed + failed) / total) * 100, 1) if total else 0.0,
+        }
+        progress = {
+            "schema_version": 1,
+            "run_id": manifest.get("run_id"),
+            "status": manifest.get("status"),
+            "stage": stage,
+            "current_panel": current_panel,
+            **manifest["summary"],
+            "updated_at_utc": manifest["updated_at_utc"],
+        }
+        _write_json_atomic(progress_path, progress)
+        _write_json_atomic(manifest_path, manifest)
 
 
 def _provenance_path(path: Path) -> str:
@@ -438,6 +443,7 @@ def _run_manual(
     total_panels: int = 1,
     pipeline_mode: str = "manual",
     min_samples_ready: int = 3,
+    creator_lock_held: bool = False,
 ) -> dict[str, Any]:
     if isinstance(total_panels, bool) or not isinstance(total_panels, int) or total_panels < 1:
         raise ValueError("total_panels must be a positive integer.")
@@ -686,60 +692,63 @@ def _run_manual(
 
     if isinstance(min_samples_ready, bool) or not isinstance(min_samples_ready, int) or min_samples_ready < 1:
         raise ValueError("min_samples_ready must be a positive integer.")
-    manifest["expected_panels"] = total_panels
-    if not manifest.get("selected_folders"):
-        manifest["selected_folders"] = [folder]
-    existing_source = (
-        manifest.get("source")
-        if isinstance(manifest.get("source"), dict) else {}
-    )
-    panel_source = source_provenance or {"source_type": "current_prepared_history"}
-    if total_panels == 1 or not existing_source:
-        manifest["source"] = {**existing_source, **panel_source}
-        if existing_source.get("history_sources"):
-            manifest["source"]["source_type"] = "raw_history_collector_runs"
-    else:
-        # Multi-panel Automatic runs keep their complete per-Series source map
-        # at run level; each panel carries its own detailed provenance below.
-        manifest["source"] = existing_source
-    manifest["source"]["grafana_download_during_baseline"] = False
+    with _MANIFEST_LOCK:
+        manifest["expected_panels"] = total_panels
+        if not manifest.get("selected_folders"):
+            manifest["selected_folders"] = [folder]
+        existing_source = (
+            manifest.get("source")
+            if isinstance(manifest.get("source"), dict) else {}
+        )
+        panel_source = source_provenance or {"source_type": "current_prepared_history"}
+        if total_panels == 1 or not existing_source:
+            manifest["source"] = {**existing_source, **panel_source}
+            if existing_source.get("history_sources"):
+                manifest["source"]["source_type"] = "raw_history_collector_runs"
+        else:
+            # Multi-panel Automatic runs keep their complete per-Series source map
+            # at run level; each panel carries its own detailed provenance below.
+            manifest["source"] = existing_source
+        manifest["source"]["grafana_download_during_baseline"] = False
 
-    running_panel = {
-        "panel_folder": panel["panel_folder"],
-        "series_id": panel["series_id"],
-        "panel_title": panel["panel_title"],
-        "query_file": panel["query_file"],
-        "status": "RUNNING",
-        "historical_file": str(historical_path.relative_to(ROOT)),
-        "history_version_id": history_version_id or published_history_version_id,
-        "raw_history_date": raw_history_date,
-        "raw_history_run_id": raw_history_run_id,
-        "source_provenance": source_provenance,
-    }
-    previous_panels = [
-        item for item in (manifest.get("panels") or [])
-        if not isinstance(item, dict)
-        or str(item.get("panel_folder") or "").casefold() != folder.casefold()
-    ]
-    manifest["panels"] = [*previous_panels, running_panel]
-    manifest["completed_panels"] = sum(
-        1 for item in manifest["panels"] if item.get("status") == "COMPLETED"
-    )
-    manifest["failed_panels"] = sum(
-        1 for item in manifest["panels"]
-        if item.get("status") not in {"COMPLETED", "RUNNING", "NOT_STARTED", "STOPPED"}
-    )
-    _emit(
-        manifest_path=manifest_path,
-        progress_path=progress_path,
-        manifest=manifest,
-        stage="loading_historical",
-        current_panel=panel["series_id"],
-    )
+        running_panel = {
+            "panel_folder": panel["panel_folder"],
+            "series_id": panel["series_id"],
+            "panel_title": panel["panel_title"],
+            "query_file": panel["query_file"],
+            "status": "RUNNING",
+            "historical_file": str(historical_path.relative_to(ROOT)),
+            "history_version_id": history_version_id or published_history_version_id,
+            "raw_history_date": raw_history_date,
+            "raw_history_run_id": raw_history_run_id,
+            "source_provenance": source_provenance,
+        }
+        previous_panels = [
+            item for item in (manifest.get("panels") or [])
+            if not isinstance(item, dict)
+            or str(item.get("panel_folder") or "").casefold() != folder.casefold()
+        ]
+        manifest["panels"] = [*previous_panels, running_panel]
+        manifest["completed_panels"] = sum(
+            1 for item in manifest["panels"] if item.get("status") == "COMPLETED"
+        )
+        manifest["failed_panels"] = sum(
+            1 for item in manifest["panels"]
+            if item.get("status") not in {"COMPLETED", "RUNNING", "NOT_STARTED", "STOPPED"}
+        )
+        _emit(
+            manifest_path=manifest_path,
+            progress_path=progress_path,
+            manifest=manifest,
+            stage="loading_historical",
+            current_panel=panel["series_id"],
+        )
+
     if stop_file.is_file():
         raise KeyboardInterrupt("Stop requested before manual Baseline build.")
 
-    with _exclusive_creator_lock():
+    lock_context = nullcontext() if creator_lock_held else _exclusive_creator_lock()
+    with lock_context:
         builder = BaselineBuilder(
             panel=context,
             window_days=window_days,
@@ -819,30 +828,31 @@ def _run_manual(
         "rows_in_window": int(builder.meta.get("rows_in_window") or 0),
         "source_provenance": source_provenance,
     }
-    existing_panels = [
-        item for item in (manifest.get("panels") or [])
-        if not isinstance(item, dict)
-        or str(item.get("panel_folder") or "").casefold() != folder.casefold()
-    ]
-    manifest["panels"] = [*existing_panels, result]
-    manifest["expected_panels"] = total_panels
-    manifest["completed_panels"] = sum(
-        1 for item in manifest["panels"] if item.get("status") == "COMPLETED"
-    )
-    manifest["failed_panels"] = sum(
-        1 for item in manifest["panels"]
-        if item.get("status") not in {"COMPLETED", "RUNNING", "NOT_STARTED", "STOPPED"}
-    )
-    if total_panels == 1:
-        manifest["baseline_report"] = builder.meta.get("files")
-    else:
-        manifest.setdefault("baseline_reports", {})[folder] = builder.meta.get("files")
-    return {
-        "status": "COMPLETED",
-        "completed_panels": manifest["completed_panels"],
-        "expected_panels": total_panels,
-        "panels": list(manifest["panels"]),
-    }
+    with _MANIFEST_LOCK:
+        existing_panels = [
+            item for item in (manifest.get("panels") or [])
+            if not isinstance(item, dict)
+            or str(item.get("panel_folder") or "").casefold() != folder.casefold()
+        ]
+        manifest["panels"] = [*existing_panels, result]
+        manifest["expected_panels"] = total_panels
+        manifest["completed_panels"] = sum(
+            1 for item in manifest["panels"] if item.get("status") == "COMPLETED"
+        )
+        manifest["failed_panels"] = sum(
+            1 for item in manifest["panels"]
+            if item.get("status") not in {"COMPLETED", "RUNNING", "NOT_STARTED", "STOPPED"}
+        )
+        if total_panels == 1:
+            manifest["baseline_report"] = builder.meta.get("files")
+        else:
+            manifest.setdefault("baseline_reports", {})[folder] = builder.meta.get("files")
+        return {
+            "status": "COMPLETED",
+            "completed_panels": manifest["completed_panels"],
+            "expected_panels": total_panels,
+            "panels": list(manifest["panels"]),
+        }
 
 
 def run_worker(args: argparse.Namespace) -> int:
@@ -904,6 +914,14 @@ def run_worker(args: argparse.Namespace) -> int:
         if isinstance(args.min_samples_ready, bool) or args.min_samples_ready < 1:
             raise ValueError("min_samples_ready must be a positive integer.")
         manifest["min_samples_ready"] = int(args.min_samples_ready)
+        creator_settings = _load_creator_settings()
+        if args.max_parallel_panels is None:
+            args.max_parallel_panels = int(creator_settings.get("max_parallel_panels") or 4)
+        if isinstance(args.max_parallel_panels, bool) or not isinstance(args.max_parallel_panels, int):
+            raise ValueError("max_parallel_panels must be an integer.")
+        if not 1 <= args.max_parallel_panels <= 16:
+            raise ValueError("max_parallel_panels must be between 1 and 16.")
+        manifest["max_parallel_panels"] = args.max_parallel_panels
 
         if args.mode == "manual":
             if not args.folder:
@@ -975,35 +993,31 @@ def run_worker(args: argparse.Namespace) -> int:
                 stage="building_from_downloaded_history",
             )
 
-            for index, panel in enumerate(expected, start=1):
-                if stop_file.is_file():
-                    for remaining in expected[index - 1:]:
-                        folder = remaining["panel_folder"]
-                        if any(
-                            str(item.get("panel_folder") or "").casefold() == folder.casefold()
-                            for item in manifest["panels"]
-                        ):
-                            continue
-                        manifest["panels"].append({
-                            "panel_folder": folder,
-                            "series_id": remaining["series_id"],
-                            "panel_title": remaining["panel_title"],
-                            "query_file": remaining["query_file"],
-                            "status": "NOT_STARTED",
-                            "reason": "Baseline build stopped before this downloaded History source was processed.",
-                        })
-                    manifest["status"] = "stopped"
-                    break
-
-                folder = panel["panel_folder"]
-                source = history_sources[folder]
+            # Pre-create the selected panel list so progress always accounts for every
+            # Series, including panels that have not started when Stop is requested.
+            with _MANIFEST_LOCK:
+                manifest["panels"] = [
+                    {
+                        "panel_folder": panel["panel_folder"],
+                        "series_id": panel["series_id"],
+                        "panel_title": panel["panel_title"],
+                        "query_file": panel["query_file"],
+                        "status": "NOT_STARTED",
+                    }
+                    for panel in expected
+                ]
                 _emit(
                     manifest_path=manifest_path,
                     progress_path=progress_path,
                     manifest=manifest,
-                    stage="building_from_downloaded_history",
-                    current_panel=panel["series_id"],
+                    stage="building_from_selected_history",
                 )
+
+            def process_selected_panel(panel: dict[str, str]) -> None:
+                folder = panel["panel_folder"]
+                source = history_sources[folder]
+                if stop_file.is_file():
+                    raise KeyboardInterrupt("Stop requested before a queued Baseline panel started.")
                 try:
                     _run_manual(
                         folder=folder,
@@ -1017,7 +1031,16 @@ def run_worker(args: argparse.Namespace) -> int:
                         total_panels=len(expected),
                         pipeline_mode=args.mode,
                         min_samples_ready=args.min_samples_ready,
+                        creator_lock_held=True,
                     )
+                    with _MANIFEST_LOCK:
+                        _emit(
+                            manifest_path=manifest_path,
+                            progress_path=progress_path,
+                            manifest=manifest,
+                            stage="building_from_selected_history",
+                            current_panel=panel["series_id"],
+                        )
                 except KeyboardInterrupt:
                     raise
                 except Exception as exc:
@@ -1032,32 +1055,44 @@ def run_worker(args: argparse.Namespace) -> int:
                         "raw_history_run_id": source.get("run_id"),
                         "error": f"{type(exc).__name__}: {exc}",
                     }
-                    retained = [
-                        item for item in (manifest.get("panels") or [])
-                        if not isinstance(item, dict)
-                        or str(item.get("panel_folder") or "").casefold() != folder.casefold()
-                    ]
-                    manifest["panels"] = [*retained, failed_item]
-                    manifest.setdefault("errors", []).append({
-                        "panel_folder": folder,
-                        "series_id": panel["series_id"],
-                        "error_type": type(exc).__name__,
-                        "message": str(exc),
-                    })
-                    manifest["failed_panels"] = sum(
-                        1 for item in manifest["panels"]
-                        if item.get("status") not in {"COMPLETED", "RUNNING", "NOT_STARTED", "STOPPED"}
-                    )
-                manifest["completed_panels"] = sum(
-                    1 for item in manifest["panels"] if item.get("status") == "COMPLETED"
-                )
-                _emit(
-                    manifest_path=manifest_path,
-                    progress_path=progress_path,
-                    manifest=manifest,
-                    stage="building_from_downloaded_history",
-                    current_panel=panel["series_id"],
-                )
+                    with _MANIFEST_LOCK:
+                        retained = [
+                            item for item in (manifest.get("panels") or [])
+                            if not isinstance(item, dict)
+                            or str(item.get("panel_folder") or "").casefold() != folder.casefold()
+                        ]
+                        manifest["panels"] = [*retained, failed_item]
+                        manifest.setdefault("errors", []).append({
+                            "panel_folder": folder,
+                            "series_id": panel["series_id"],
+                            "error_type": type(exc).__name__,
+                            "message": str(exc),
+                        })
+                        manifest["failed_panels"] = sum(
+                            1 for item in manifest["panels"]
+                            if item.get("status") not in {"COMPLETED", "RUNNING", "NOT_STARTED", "STOPPED"}
+                        )
+                        _emit(
+                            manifest_path=manifest_path,
+                            progress_path=progress_path,
+                            manifest=manifest,
+                            stage="building_from_selected_history",
+                            current_panel=panel["series_id"],
+                        )
+
+            # A single process-wide lock prevents another CLI/worker build from
+            # overlapping this run; its independent panel folders can run concurrently.
+            with _exclusive_creator_lock():
+                with ThreadPoolExecutor(
+                    max_workers=args.max_parallel_panels,
+                    thread_name_prefix="baseline-panel",
+                ) as executor:
+                    panel_futures = {
+                        executor.submit(process_selected_panel, panel): panel
+                        for panel in expected
+                    }
+                    for future in as_completed(panel_futures):
+                        future.result()
 
             manifest["completed_panels"] = sum(
                 1 for item in manifest["panels"] if item.get("status") == "COMPLETED"
@@ -1180,6 +1215,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--raw-history-run-id", default=None)
     parser.add_argument("--window-days", type=int, required=True)
     parser.add_argument("--min-samples-ready", type=int, default=None)
+    parser.add_argument("--max-parallel-panels", type=int, default=None)
     parser.add_argument("--stop-file", default=None)
     return parser
 
