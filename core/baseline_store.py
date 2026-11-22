@@ -363,6 +363,8 @@ class BaselineStore:
             # duplicate row later in one file) from silently replacing a trusted key.
             data = dict(data)
             data["series_id"] = sid
+            if baseline_id:
+                data["baseline_id"] = str(baseline_id)
             key = (sid, wd, slot)
 
             # A duplicate key inside one artifact is ambiguous: do not let
