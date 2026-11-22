@@ -918,7 +918,7 @@ def run_worker(args: argparse.Namespace) -> int:
         manifest["min_samples_ready"] = int(args.min_samples_ready)
         creator_settings = _load_creator_settings()
         if args.max_parallel_panels is None:
-            args.max_parallel_panels = int(creator_settings.get("max_parallel_panels") or 4)
+            args.max_parallel_panels = int(creator_settings.get("max_parallel_panels") or 16)
         if isinstance(args.max_parallel_panels, bool) or not isinstance(args.max_parallel_panels, int):
             raise ValueError("max_parallel_panels must be an integer.")
         if not 1 <= args.max_parallel_panels <= 16:
