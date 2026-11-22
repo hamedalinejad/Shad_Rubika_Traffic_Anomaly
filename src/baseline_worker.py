@@ -1206,7 +1206,7 @@ def run_worker(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="TrafficWatch Baseline Studio worker")
     parser.add_argument("--mode", required=True, choices=[
-        "manual", "automatic_selected", "automatic_all", "automatic_new"
+        "manual", "automatic_selected", "automatic_all", "automatic_new", "selected_history"
     ])
     parser.add_argument("--run-dir", required=True)
     parser.add_argument("--folder", default=None)
