@@ -467,7 +467,14 @@ def publish_version_from_dataframe(
             "errors": [f"version directory already exists: {final_dir}"],
         }
 
-    tmp_root = Path(tempfile.mkdtemp(prefix=f".bl_{baseline_id}_", dir=str(panel)))
+    # Stage beside the final directory. Windows is much more reliable at an
+    # atomic same-parent directory rename than moving a directory from the panel
+    # root into its nested versions folder (the path in the reported WinError 5).
+    versions = panel / VERSIONS_DIRNAME
+    versions.mkdir(parents=True, exist_ok=True)
+    tmp_root = Path(
+        tempfile.mkdtemp(prefix=f".bl_{baseline_id}_", dir=str(versions))
+    )
     preserve_tmp_root = False
     try:
         art_tmp = tmp_root / ARTIFACT_NAME
@@ -488,9 +495,7 @@ def publish_version_from_dataframe(
             handle.flush()
             os.fsync(handle.fileno())
 
-        # Move temp dir into versions/{id}
-        versions = panel / VERSIONS_DIRNAME
-        versions.mkdir(parents=True, exist_ok=True)
+        # Temp and final directories are siblings under versions/{id}.
         try:
             _replace_with_retry(tmp_root, final_dir)
         except OSError as exc:
