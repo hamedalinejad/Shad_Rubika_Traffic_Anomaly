@@ -1296,6 +1296,16 @@ def api_baseline_curves(payload: dict[str, Any]) -> dict[str, Any]:
                 low_value, high_value = None, None
             if inner_low_value is not None and inner_high_value is not None and inner_low_value > inner_high_value:
                 inner_low_value, inner_high_value = None, None
+            # Prevent malformed quantile rows from producing crossed or
+            # misleading envelopes around the median.
+            if low_value is not None and high_value is not None and not (low_value <= value <= high_value):
+                low_value, high_value = None, None
+            if (
+                low_value is not None and high_value is not None
+                and inner_low_value is not None and inner_high_value is not None
+                and not (low_value <= inner_low_value <= value <= inner_high_value <= high_value)
+            ):
+                inner_low_value, inner_high_value = None, None
             points.append({
                 "timestamp_ms": timestamp,
                 "value": value,
