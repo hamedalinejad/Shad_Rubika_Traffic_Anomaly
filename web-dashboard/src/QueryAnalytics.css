@@ -42,10 +42,6 @@
 
 .query-dot-baseline{background:#c026d3;box-shadow:0 0 0 3px #c026d31c;}
 
-.query-legend-low, .query-legend-high { display: inline-block; width: 18px; height: 0; margin-right: 5px; vertical-align: middle; border-top: 2px dotted; }
-.query-legend-low { border-color: #0d9488; }
-.query-legend-high { border-color: #ea580c; }
-
 /* Percentile range overlays: calm, layered and switchable across individual series. */
 .query-band-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 12px;margin:-3px 0 16px;border:1px solid var(--line);border-radius:12px;background:var(--surface);}
 .query-band-controls-label{color:var(--muted);font-size:10px;font-weight:850;margin-right:3px;}
