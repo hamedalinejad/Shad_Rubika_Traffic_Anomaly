@@ -15,6 +15,8 @@ type BaselinePoint = {
   value: number;
   low_value?: number | null;
   high_value?: number | null;
+  inner_low_value?: number | null;
+  inner_high_value?: number | null;
   slot_timestamp_ms: number;
   slot_offset_ms: number;
 };
@@ -78,7 +80,11 @@ function timeLabel(value: number): string {
   }).format(date);
 }
 
-function Chart({ series }: { series: DcnSeries[] }) {
+type BandVisibility = { outer: boolean; inner: boolean; median: boolean };
+
+const DEFAULT_BANDS: BandVisibility = { outer: true, inner: true, median: true };
+
+function Chart({ series, bands = DEFAULT_BANDS }: { series: DcnSeries[]; bands?: BandVisibility }) {
   const drawable = series.filter((item) => item.points.length > 0 || (item.baseline_points?.length || 0) > 0);
   if (!drawable.length) {
     const reasons = [...new Set(series.map((item) => item.reason || item.baseline_reason).filter(Boolean))];
@@ -99,6 +105,8 @@ function Chart({ series }: { series: DcnSeries[] }) {
     point.value,
     ...("low_value" in point && Number.isFinite(point.low_value) ? [Number(point.low_value)] : []),
     ...("high_value" in point && Number.isFinite(point.high_value) ? [Number(point.high_value)] : []),
+    ...("inner_low_value" in point && Number.isFinite(point.inner_low_value) ? [Number(point.inner_low_value)] : []),
+    ...("inner_high_value" in point && Number.isFinite(point.inner_high_value) ? [Number(point.inner_high_value)] : []),
   ]);
   const rawMin = Math.min(...plottedValues);
   const rawMax = Math.max(...plottedValues);
@@ -115,6 +123,15 @@ function Chart({ series }: { series: DcnSeries[] }) {
   const yAt = (value: number) => top + height - ((value - minValue) / (maxValue - minValue)) * height;
   const yTicks = Array.from({ length: 5 }, (_, index) => minValue + ((maxValue - minValue) * index) / 4);
   const xTicks = [minTime, minTime + (maxTime - minTime) / 2, maxTime];
+
+  const bandPath = (points: BaselinePoint[], lowKey: "low_value" | "inner_low_value", highKey: "high_value" | "inner_high_value") => {
+    const valid = [...points].sort((a, b) => a.timestamp_ms - b.timestamp_ms)
+      .filter((point) => Number.isFinite(point[lowKey]) && Number.isFinite(point[highKey]) && Number(point[lowKey]) <= Number(point[highKey]));
+    if (valid.length < 2) return "";
+    const lower = valid.map((point) => `L${xAt(point.timestamp_ms).toFixed(2)},${yAt(Number(point[lowKey])).toFixed(2)}`);
+    const upper = [...valid].reverse().map((point) => `L${xAt(point.timestamp_ms).toFixed(2)},${yAt(Number(point[highKey])).toFixed(2)}`);
+    return `M${xAt(valid[0].timestamp_ms).toFixed(2)},${yAt(Number(valid[0][lowKey])).toFixed(2)} ${lower.slice(1).join(" ")} ${upper.join(" ")} Z`;
+  };
 
   const linePath = (points: Array<{ timestamp_ms: number; value: number }>) =>
     [...points].sort((a, b) => a.timestamp_ms - b.timestamp_ms)
@@ -142,16 +159,16 @@ function Chart({ series }: { series: DcnSeries[] }) {
       {drawable.map((item, index) => {
         const points = item.baseline_points || [];
         if (!points.length) return null;
-        const lowPoints = points.filter((point) => Number.isFinite(point.low_value)).map((point) => ({ timestamp_ms: point.timestamp_ms, value: Number(point.low_value) }));
-        const highPoints = points.filter((point) => Number.isFinite(point.high_value)).map((point) => ({ timestamp_ms: point.timestamp_ms, value: Number(point.high_value) }));
         const key = item.series_id || item.itemid || item.label;
+        const outerPath = bands.outer ? bandPath(points, "low_value", "high_value") : "";
+        const innerPath = bands.inner ? bandPath(points, "inner_low_value", "inner_high_value") : "";
         return (
           <g key={key + "-baseline-" + index}>
-            {lowPoints.length > 0 && <path d={linePath(lowPoints)} fill="none" stroke="#0d9488" strokeWidth="1.8" strokeDasharray="3 4" opacity="0.9"><title>Baseline Low · p10</title></path>}
-            {highPoints.length > 0 && <path d={linePath(highPoints)} fill="none" stroke="#ea580c" strokeWidth="1.8" strokeDasharray="3 4" opacity="0.9"><title>Baseline High · p90</title></path>}
-            <path d={linePath(points)} fill="none" stroke="#c026d3" strokeWidth="2.8" strokeDasharray="8 5" strokeLinecap="round" strokeLinejoin="round" opacity="0.96">
+            {outerPath && <path d={outerPath} fill="#60a5fa" fillOpacity="0.15" stroke="none"><title>Outer Baseline range · P10–P90 (central 80%)</title></path>}
+            {innerPath && <path d={innerPath} fill="#0d9488" fillOpacity="0.22" stroke="none"><title>Inner Baseline range · P25–P75 (central 50%)</title></path>}
+            {bands.median && <path d={linePath(points)} fill="none" stroke="#c026d3" strokeWidth="2.5" strokeDasharray="7 4" strokeLinecap="round" strokeLinejoin="round" opacity="0.96">
               <title>Active Baseline median · {item.baseline_id || "active version"} · {points.length} READY slots</title>
-            </path>
+            </path>}
           </g>
         );
       })}
@@ -269,6 +286,7 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
   const ready = queryCards.filter(({ series }) => series.status === "ready").length;
   const withNoData = queryCards.filter(({ series }) => series.status === "no_data").length;
   const unavailable = queryCards.length - ready - withNoData;
+  const [bandVisibility, setBandVisibility] = useState<BandVisibility>(DEFAULT_BANDS);
   const activeBaselineCount = new Set(queryCards
     .filter(({ series }) => series.series_id && String(series.baseline_status || "").startsWith("active"))
     .map(({ series }) => series.series_id)).size;
@@ -289,6 +307,13 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
         <div><i className="query-dot query-dot-muted" /><strong>{unavailable}</strong><span>غیرفعال / نیازمند بررسی</span></div>
         <div><i className="query-dot query-dot-baseline" /><strong>{activeBaselineCount}</strong><span>Series دارای بیس‌لاین فعال</span></div>
         <small>آخرین {pointLimit} نمونه برای هر سری · بروزرسانی خودکار هر ۳۰ ثانیه</small>
+      </div>
+      <div className="query-band-controls" role="group" aria-label="Baseline range visibility controls">
+        <span className="query-band-controls-label">نمایش محدوده بیس‌لاین</span>
+        <button type="button" className={bandVisibility.outer ? "is-active" : ""} aria-pressed={bandVisibility.outer} onClick={() => setBandVisibility((current) => ({ ...current, outer: !current.outer }))}><i className="query-band-swatch query-band-outer" /> P10–P90 · محدوده بیرونی</button>
+        <button type="button" className={bandVisibility.inner ? "is-active" : ""} aria-pressed={bandVisibility.inner} onClick={() => setBandVisibility((current) => ({ ...current, inner: !current.inner }))}><i className="query-band-swatch query-band-inner" /> P25–P75 · محدوده معمول</button>
+        <button type="button" className={bandVisibility.median ? "is-active" : ""} aria-pressed={bandVisibility.median} onClick={() => setBandVisibility((current) => ({ ...current, median: !current.median }))}><i className="query-band-swatch query-band-median" /> Median</button>
+        <button type="button" className="query-band-reset" onClick={() => setBandVisibility(DEFAULT_BANDS)}>Reset</button>
       </div>
       {queryCards.length ? (
         <div className="query-analytics-grid">
@@ -313,12 +338,12 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
                   <div><span>COLLECTED POINTS</span><strong>{ordered.length.toLocaleString("en-US")}</strong></div>
                   <div><span>CHANGE IN WINDOW</span><strong className={delta === null ? "" : delta > 0 ? "query-positive" : delta < 0 ? "query-negative" : ""}>{delta === null ? "—" : (delta > 0 ? "+" : "") + numberLabel(delta)}</strong></div>
                 </div>
-                <div className="query-chart-plot"><Chart series={[series]} /></div>
+                <div className="query-chart-plot"><Chart series={[series]} bands={bandVisibility} /></div>
                 <div className="query-baseline-legend">
                   <span><i className="query-legend-live" /> LIVE TELEMETRY</span>
                   <span><i className="query-legend-baseline" /> BASELINE MEDIAN</span>
-                  <span><i className="query-legend-low" /> LOW · p10</span>
-                  <span><i className="query-legend-high" /> HIGH · p90</span>
+                  <span><i className="query-legend-outer-band" /> OUTER BAND · P10–P90</span>
+                  <span><i className="query-legend-inner-band" /> INNER BAND · P25–P75</span>
                   <small>{series.baseline_status === "active" || series.baseline_status === "active_no_ready_slots" ? `VERSION · ${series.baseline_id || "ACTIVE"}` : "BASELINE · NOT AVAILABLE"}</small>
                 </div>
                 <div className="query-chart-foot">
