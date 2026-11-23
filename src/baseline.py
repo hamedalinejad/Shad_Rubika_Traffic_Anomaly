@@ -307,7 +307,10 @@ class BaselineBuilder:
         # representable. Conservatively reject the entire unsafe range rather
         # than risk silently changing source measurements during conversion.
         max_exact_float64_integer = 2**53
-        outside_exact_float64_range = (
+        finite_value_mask = np.isfinite(
+            df["value"].to_numpy(dtype=np.float64, na_value=np.nan)
+        )
+        outside_exact_float64_range = finite_value_mask & (
             (df["value"] > max_exact_float64_integer)
             | (df["value"] < -max_exact_float64_integer)
         )
