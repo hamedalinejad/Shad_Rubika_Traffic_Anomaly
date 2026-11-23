@@ -1194,6 +1194,108 @@ def api_monitor_status() -> dict[str, Any]:
     }
 
 
+
+def api_baseline_curves(payload: dict[str, Any]) -> dict[str, Any]:
+    """Return active Baseline medians aligned to the requested live timestamps.
+
+    The active.json pointer and artifact validation are delegated to the same
+    BaselineStore used by Core decisions. No latest-version guessing or
+    baseline_current.parquet fallback is performed here.
+    """
+    requested = payload.get("series_timestamps")
+    if not isinstance(requested, dict):
+        raise ValueError("series_timestamps must be an object keyed by series_id")
+    if len(requested) > 250:
+        raise ValueError("at most 250 series may be requested per dashboard refresh")
+
+    registry = {
+        row["series_id"]: row
+        for row in _collector_series()
+        if row.get("series_id") and row.get("baseline_folder")
+    }
+    panel_map: dict[str, str] = {}
+    normalized_timestamps: dict[str, list[int]] = {}
+    for raw_sid, raw_timestamps in requested.items():
+        sid = str(raw_sid or "").strip()
+        if not sid or sid not in registry:
+            continue
+        if not isinstance(raw_timestamps, list):
+            raise ValueError(f"timestamps for {sid} must be an array")
+        if len(raw_timestamps) > 1000:
+            raise ValueError(f"at most 1000 timestamps may be requested for {sid}")
+        values = []
+        seen: set[int] = set()
+        for raw_timestamp in raw_timestamps:
+            timestamp = _positive_epoch_ms(raw_timestamp)
+            if timestamp is None:
+                continue
+            if timestamp not in seen:
+                values.append(timestamp)
+                seen.add(timestamp)
+        normalized_timestamps[sid] = sorted(values)
+        folder = str(registry[sid]["baseline_folder"]).replace(
+            "data/baseline/", ""
+        ).strip("/").split("/")[-1]
+        panel_map[sid] = folder
+
+    if not panel_map:
+        return {"items": {}, "count": 0}
+
+    from core.baseline_store import BaselineStore
+    from core.features import features_from_nearest_grid_timestamp_ms
+
+    store = BaselineStore(root=str(_baseline_root()), panel_map=panel_map)
+    store.load()
+    items: dict[str, Any] = {}
+    for sid, timestamps in normalized_timestamps.items():
+        pointer = store._active_pointers.get(sid)
+        manifest = store.manifest_for_series(sid)
+        if not pointer or not manifest:
+            items[sid] = {
+                "status": "unavailable",
+                "reason": "no_valid_active_baseline",
+                "baseline_id": None,
+                "points": [],
+            }
+            continue
+
+        points = []
+        for timestamp in timestamps:
+            try:
+                features = features_from_nearest_grid_timestamp_ms(timestamp)
+                row = store.lookup(
+                    sid,
+                    features["weekday_index"],
+                    features["slot_index"],
+                )
+            except (TypeError, ValueError, OverflowError, OSError):
+                continue
+            if not row or str(row.get("status") or "").upper() != "READY":
+                continue
+            median = row.get("median")
+            try:
+                value = float(median)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not math.isfinite(value):
+                continue
+            points.append({
+                "timestamp_ms": timestamp,
+                "value": value,
+                "slot_timestamp_ms": features["baseline_slot_timestamp_ms"],
+                "slot_offset_ms": features["baseline_slot_offset_ms"],
+            })
+
+        items[sid] = {
+            "status": "active" if points else "active_no_ready_slots",
+            "reason": None if points else "no_ready_baseline_slots_in_requested_window",
+            "baseline_id": str(pointer.get("baseline_id") or manifest.get("baseline_id") or ""),
+            "created_at_utc": manifest.get("created_at_utc"),
+            "points": points,
+        }
+
+    return {"items": items, "count": len(items)}
+
 def api_baselines(series_id: str | None = None) -> dict[str, Any]:
     from core.baseline_versions import read_active, manifest_path
 
