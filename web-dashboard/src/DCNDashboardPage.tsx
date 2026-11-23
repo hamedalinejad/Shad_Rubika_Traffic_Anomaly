@@ -85,7 +85,8 @@ type BandVisibility = { outer: boolean; inner: boolean; median: boolean };
 const DEFAULT_BANDS: BandVisibility = { outer: true, inner: true, median: true };
 
 function Chart({ series, bands = DEFAULT_BANDS }: { series: DcnSeries[]; bands?: BandVisibility }) {
-  const drawable = series.filter((item) => item.points.length > 0 || (item.baseline_points?.length || 0) > 0);
+  const baselineVisible = bands.outer || bands.inner || bands.median;
+  const drawable = series.filter((item) => item.points.length > 0 || (baselineVisible && (item.baseline_points?.length || 0) > 0));
   if (!drawable.length) {
     const reasons = [...new Set(series.map((item) => item.reason || item.baseline_reason).filter(Boolean))];
     return (
@@ -98,7 +99,6 @@ function Chart({ series, bands = DEFAULT_BANDS }: { series: DcnSeries[]; bands?:
     );
   }
 
-  const baselineVisible = bands.outer || bands.inner || bands.median;
   const all = drawable.flatMap((item) => [
     ...item.points,
     ...(baselineVisible ? item.baseline_points || [] : []),
