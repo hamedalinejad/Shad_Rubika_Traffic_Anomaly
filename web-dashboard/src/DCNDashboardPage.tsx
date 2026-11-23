@@ -98,15 +98,24 @@ function Chart({ series, bands = DEFAULT_BANDS }: { series: DcnSeries[]; bands?:
     );
   }
 
-  const all = drawable.flatMap((item) => [...item.points, ...(item.baseline_points || [])]);
+  const baselineVisible = bands.outer || bands.inner || bands.median;
+  const all = drawable.flatMap((item) => [
+    ...item.points,
+    ...(baselineVisible ? item.baseline_points || [] : []),
+  ]);
   const minTime = Math.min(...all.map((point) => point.timestamp_ms));
   const maxTime = Math.max(...all.map((point) => point.timestamp_ms));
-  const plottedValues = all.flatMap((point) => [
-    point.value,
-    ...("low_value" in point && Number.isFinite(point.low_value) ? [Number(point.low_value)] : []),
-    ...("high_value" in point && Number.isFinite(point.high_value) ? [Number(point.high_value)] : []),
-    ...("inner_low_value" in point && Number.isFinite(point.inner_low_value) ? [Number(point.inner_low_value)] : []),
-    ...("inner_high_value" in point && Number.isFinite(point.inner_high_value) ? [Number(point.inner_high_value)] : []),
+  const plottedValues = drawable.flatMap((item) => [
+    ...item.points.map((point) => point.value),
+    ...(bands.median ? (item.baseline_points || []).map((point) => point.value) : []),
+    ...(bands.outer ? (item.baseline_points || []).flatMap((point) => [
+      ...(Number.isFinite(point.low_value) ? [Number(point.low_value)] : []),
+      ...(Number.isFinite(point.high_value) ? [Number(point.high_value)] : []),
+    ]) : []),
+    ...(bands.inner ? (item.baseline_points || []).flatMap((point) => [
+      ...(Number.isFinite(point.inner_low_value) ? [Number(point.inner_low_value)] : []),
+      ...(Number.isFinite(point.inner_high_value) ? [Number(point.inner_high_value)] : []),
+    ]) : []),
   ]);
   const rawMin = Math.min(...plottedValues);
   const rawMax = Math.max(...plottedValues);
