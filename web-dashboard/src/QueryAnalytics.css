@@ -45,3 +45,20 @@
 .query-legend-low, .query-legend-high { display: inline-block; width: 18px; height: 0; margin-right: 5px; vertical-align: middle; border-top: 2px dotted; }
 .query-legend-low { border-color: #0d9488; }
 .query-legend-high { border-color: #ea580c; }
+
+/* Percentile range overlays: calm, layered and switchable across individual series. */
+.query-band-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 12px;margin:-3px 0 16px;border:1px solid var(--line);border-radius:12px;background:var(--surface);}
+.query-band-controls-label{color:var(--muted);font-size:10px;font-weight:850;margin-right:3px;}
+.query-band-controls button{display:inline-flex;align-items:center;gap:6px;min-height:30px;padding:5px 9px;border:1px solid var(--line);border-radius:8px;background:var(--surface-soft);color:var(--muted);font:inherit;font-size:10px;font-weight:800;cursor:pointer;transition:background .15s ease,border-color .15s ease,color .15s ease;}
+.query-band-controls button.is-active{color:var(--ink);background:var(--surface);border-color:color-mix(in srgb,var(--blue) 38%,var(--line));}
+.query-band-controls button:hover{border-color:var(--blue);}
+.query-band-controls button:focus-visible{outline:2px solid var(--blue);outline-offset:2px;}
+.query-band-controls .query-band-reset{margin-left:auto;}
+.query-band-swatch{display:inline-block;width:17px;height:10px;border-radius:3px;border:1px solid transparent;}
+.query-band-outer{background:#60a5fa26;border-color:#60a5fa80;}
+.query-band-inner{background:#0d948833;border-color:#0d948880;}
+.query-band-median{height:0;width:18px;border-radius:0;border:0;border-top:2px dashed #c026d3;}
+.query-baseline-legend .query-legend-outer-band,.query-baseline-legend .query-legend-inner-band{width:18px;height:10px;border:1px solid transparent;border-radius:3px;}
+.query-baseline-legend .query-legend-outer-band{background:#60a5fa26;border-color:#60a5fa80;}
+.query-baseline-legend .query-legend-inner-band{background:#0d948833;border-color:#0d948880;}
+@media(max-width:640px){.query-band-controls{align-items:flex-start;}.query-band-controls-label{width:100%;}.query-band-controls .query-band-reset{margin-left:0;}}
