@@ -1248,7 +1248,7 @@ def api_baseline_curves(payload: dict[str, Any]) -> dict[str, Any]:
     store.load()
     items: dict[str, Any] = {}
     for sid, timestamps in normalized_timestamps.items():
-        pointer = store._active_pointers.get(sid)
+        pointer = store.active_pointer_for_series(sid)
         manifest = store.manifest_for_series(sid)
         if not pointer or not manifest:
             items[sid] = {
