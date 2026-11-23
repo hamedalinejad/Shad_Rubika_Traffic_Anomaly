@@ -287,8 +287,41 @@ class BaselineBuilder:
                 "  Re-run menu option 1 to rebuild history."
             )
 
+        # Boolean values are numerically coercible by pandas (True -> 1,
+        # False -> 0), but they are never valid source timestamps or metrics.
+        # Reject them before numeric conversion so malformed Parquet inputs
+        # cannot silently become plausible Baseline observations.
         for col in ("timestamp_ms", "value"):
+            boolean_mask = df[col].map(
+                lambda value: isinstance(value, (bool, np.bool_))
+            )
+            if bool(boolean_mask.any()):
+                raise ValueError(
+                    f"Historical column {col!r} contains boolean values; "
+                    "Baseline inputs must contain numeric source data."
+                )
             df[col] = pd.to_numeric(df[col], errors="coerce")
+
+        # All Baseline statistics and Core's median comparison currently use
+        # IEEE-754 float64. Integers above 2**53 cannot be represented exactly;
+        # converting them would silently change the historical measurements.
+        # Fail closed instead of publishing a numerically corrupted Baseline.
+        max_exact_float64_integer = 2**53
+        value_precision_loss = (
+            (df["value"] > max_exact_float64_integer)
+            | (df["value"] < -max_exact_float64_integer)
+        )
+        if bool(value_precision_loss.any()):
+            examples = [
+                str(value)
+                for value in df.loc[value_precision_loss, "value"].head(5).tolist()
+            ]
+            raise ValueError(
+                "Historical values exceed the exact integer range of float64 "
+                f"(+/-{max_exact_float64_integer}). Baseline statistics would "
+                f"lose source precision; examples: {examples}. "
+                "Use a precision-safe numeric pipeline before building this series."
+            )
 
         before = len(df)
         numeric = df[["timestamp_ms", "value"]].to_numpy(dtype=np.float64, copy=False)
@@ -715,27 +748,18 @@ class BaselineBuilder:
             "%Y-%m-%dT%H:%M:%SZ"
         )
 
-        # Detection layers supported by this baseline (documentation in meta)
+        # Keep the report aligned with the canonical production Rule set.
+        # Only median is consumed by baseline.median_deviation in Core;
+        # MAD and percentiles are descriptive metadata, not active detectors.
         self.meta["detection_layers"] = {
-            "L1_median_percent": {
-                "uses": ["median"],
-                "note": "deviation_percent = (value - median) / median * 100",
+            "active_rule": {
+                "rule_id": "baseline.median_deviation",
+                "uses": ["median", "count", "status"],
+                "note": "Core compares each point with the median of its READY weekday/slot group.",
             },
-            "L2_mad_robust_z": {
-                "uses": ["median", "mad"],
-                "note": "robust_z = |value - median| / (1.4826 * mad)",
-            },
-            "L3_quantile_bounds": {
-                "uses": ["p10", "p90", "p25", "p75", "iqr"],
-                "note": "flag outside p10–p90 or classic IQR fences",
-            },
-            "L4_persistence_rules": {
-                "uses": ["point classifications over time"],
-                "note": "Event engine (next phase): 3 consecutive / 2-of-3",
-            },
-            "L5_ewma_cusum": {
-                "uses": ["stream of values vs baseline"],
-                "note": "Gradual shift detectors (later phase, not in this table)",
+            "diagnostic_statistics": {
+                "uses": ["mad", "p10", "p90"],
+                "note": "Stored for inspection only; they do not trigger production detections.",
             },
         }
 
@@ -1020,12 +1044,9 @@ class BaselineBuilder:
             print(f"  Raw value range   : {_fmt_num(vmin)} … {_fmt_num(vmax)}")
         print(f"  Compute time      : {m.get('compute_seconds')} s")
         self._line()
-        print(title("  Stored layers (for detection)"))
-        print(dim("  L1 Median + % deviation"))
-        print(dim("  L2 MAD + robust z-score"))
-        print(dim("  L3 Quantile bounds (p10/p90, IQR)"))
-        print(dim("  L4 Persistence rules → next phase"))
-        print(dim("  L5 EWMA / CUSUM      → later phase"))
+        print(title("  Production Baseline usage"))
+        print(dim("  Active Core rule: baseline.median_deviation (median + READY status)"))
+        print(dim("  Diagnostic only: MAD, p10 and p90 (not independent detectors)"))
         self._line()
 
         if b is not None and not b.empty:
