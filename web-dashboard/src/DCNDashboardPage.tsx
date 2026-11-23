@@ -13,6 +13,8 @@ type DcnPoint = {
 type BaselinePoint = {
   timestamp_ms: number;
   value: number;
+  low_value?: number | null;
+  high_value?: number | null;
   slot_timestamp_ms: number;
   slot_offset_ms: number;
 };
@@ -93,8 +95,13 @@ function Chart({ series }: { series: DcnSeries[] }) {
   const all = drawable.flatMap((item) => [...item.points, ...(item.baseline_points || [])]);
   const minTime = Math.min(...all.map((point) => point.timestamp_ms));
   const maxTime = Math.max(...all.map((point) => point.timestamp_ms));
-  const rawMin = Math.min(...all.map((point) => point.value));
-  const rawMax = Math.max(...all.map((point) => point.value));
+  const plottedValues = all.flatMap((point) => [
+    point.value,
+    ...("low_value" in point && Number.isFinite(point.low_value) ? [Number(point.low_value)] : []),
+    ...("high_value" in point && Number.isFinite(point.high_value) ? [Number(point.high_value)] : []),
+  ]);
+  const rawMin = Math.min(...plottedValues);
+  const rawMax = Math.max(...plottedValues);
   const span = rawMax - rawMin;
   const pad = span > 0 ? span * 0.08 : Math.max(Math.abs(rawMax) * 0.08, 1);
   const minValue = rawMin - pad;
@@ -135,20 +142,17 @@ function Chart({ series }: { series: DcnSeries[] }) {
       {drawable.map((item, index) => {
         const points = item.baseline_points || [];
         if (!points.length) return null;
+        const lowPoints = points.filter((point) => Number.isFinite(point.low_value)).map((point) => ({ timestamp_ms: point.timestamp_ms, value: Number(point.low_value) }));
+        const highPoints = points.filter((point) => Number.isFinite(point.high_value)).map((point) => ({ timestamp_ms: point.timestamp_ms, value: Number(point.high_value) }));
+        const key = item.series_id || item.itemid || item.label;
         return (
-          <path
-            key={(item.series_id || item.itemid || item.label) + "-baseline-" + index}
-            d={linePath(points)}
-            fill="none"
-            stroke="#c026d3"
-            strokeWidth="2.8"
-            strokeDasharray="8 5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            opacity="0.96"
-          >
-            <title>Active Baseline median · {item.baseline_id || "active version"} · {points.length} READY slots</title>
-          </path>
+          <g key={key + "-baseline-" + index}>
+            {lowPoints.length > 0 && <path d={linePath(lowPoints)} fill="none" stroke="#0d9488" strokeWidth="1.8" strokeDasharray="3 4" opacity="0.9"><title>Baseline Low · p10</title></path>}
+            {highPoints.length > 0 && <path d={linePath(highPoints)} fill="none" stroke="#ea580c" strokeWidth="1.8" strokeDasharray="3 4" opacity="0.9"><title>Baseline High · p90</title></path>}
+            <path d={linePath(points)} fill="none" stroke="#c026d3" strokeWidth="2.8" strokeDasharray="8 5" strokeLinecap="round" strokeLinejoin="round" opacity="0.96">
+              <title>Active Baseline median · {item.baseline_id || "active version"} · {points.length} READY slots</title>
+            </path>
+          </g>
         );
       })}
       {drawable.map((item, index) => {
@@ -312,7 +316,9 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
                 <div className="query-chart-plot"><Chart series={[series]} /></div>
                 <div className="query-baseline-legend">
                   <span><i className="query-legend-live" /> LIVE TELEMETRY</span>
-                  <span><i className="query-legend-baseline" /> ACTIVE BASELINE MEDIAN</span>
+                  <span><i className="query-legend-baseline" /> BASELINE MEDIAN</span>
+                  <span><i className="query-legend-low" /> LOW · p10</span>
+                  <span><i className="query-legend-high" /> HIGH · p90</span>
                   <small>{series.baseline_status === "active" || series.baseline_status === "active_no_ready_slots" ? `VERSION · ${series.baseline_id || "ACTIVE"}` : "BASELINE · NOT AVAILABLE"}</small>
                 </div>
                 <div className="query-chart-foot">
