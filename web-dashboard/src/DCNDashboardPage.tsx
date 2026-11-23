@@ -247,6 +247,9 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
   const ready = queryCards.filter(({ series }) => series.status === "ready").length;
   const withNoData = queryCards.filter(({ series }) => series.status === "no_data").length;
   const unavailable = queryCards.length - ready - withNoData;
+  const activeBaselineCount = new Set(queryCards
+    .filter(({ series }) => series.series_id && String(series.baseline_status || "").startsWith("active"))
+    .map(({ series }) => series.series_id)).size;
 
   return (
     <section className="query-analytics" aria-label="Individual live query analytics">
@@ -262,6 +265,7 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
         <div><i className="query-dot query-dot-ready" /><strong>{ready}</strong><span>با داده</span></div>
         <div><i className="query-dot query-dot-empty" /><strong>{withNoData}</strong><span>در انتظار داده</span></div>
         <div><i className="query-dot query-dot-muted" /><strong>{unavailable}</strong><span>غیرفعال / نیازمند بررسی</span></div>
+        <div><i className="query-dot query-dot-baseline" /><strong>{activeBaselineCount}</strong><span>Series دارای بیس‌لاین فعال</span></div>
         <small>آخرین {pointLimit} نمونه برای هر سری · بروزرسانی خودکار هر ۳۰ ثانیه</small>
       </div>
       {queryCards.length ? (
