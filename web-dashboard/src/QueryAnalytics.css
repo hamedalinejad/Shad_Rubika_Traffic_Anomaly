@@ -39,3 +39,5 @@
 .query-baseline-legend .query-legend-baseline{border-top:3px dashed #c026d3;}
 .query-baseline-legend small{margin-left:auto;color:var(--muted);font-size:8px;font-weight:750;}
 @media(max-width:640px){.query-baseline-legend{gap:9px;}.query-baseline-legend small{width:100%;margin-left:0;}}
+
+.query-dot-baseline{background:#c026d3;box-shadow:0 0 0 3px #c026d31c;}
