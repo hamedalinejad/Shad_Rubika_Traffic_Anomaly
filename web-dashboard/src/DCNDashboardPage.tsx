@@ -147,8 +147,10 @@ function Chart({ series, bands = DEFAULT_BANDS }: { series: DcnSeries[]; bands?:
     const positiveIntervals = ordered.slice(1).map((point, index) => point.timestamp_ms - ordered[index].timestamp_ms)
       .filter((interval) => Number.isFinite(interval) && interval > 0)
       .sort((a, b) => a - b);
+    // Use the lower median for even-sized samples so occasional long gaps
+    // do not inflate the inferred normal cadence and get bridged by the fill.
     const typicalInterval = positiveIntervals.length
-      ? positiveIntervals[Math.floor(positiveIntervals.length / 2)]
+      ? positiveIntervals[Math.floor((positiveIntervals.length - 1) / 2)]
       : null;
     const maxContinuousGap = typicalInterval !== null ? typicalInterval * 2.5 : null;
     for (const point of ordered) {
