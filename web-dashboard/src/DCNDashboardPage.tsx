@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, RefreshCw, Search, Waves } from "lucide-react";
-import { errorMessage, fetchDcnDashboard, fetchMciWanDashboard, fetchSourceDashboard } from "./api/client";
+import { errorMessage, fetchBaselineCurves, fetchDcnDashboard, fetchMciWanDashboard, fetchSourceDashboard } from "./api/client";
 import "./QueryAnalytics.css";
 
 type DcnPoint = {
@@ -8,6 +8,13 @@ type DcnPoint = {
   value: number;
   grid_status?: string;
   source_lag_seconds?: number | null;
+};
+
+type BaselinePoint = {
+  timestamp_ms: number;
+  value: number;
+  slot_timestamp_ms: number;
+  slot_offset_ms: number;
 };
 
 type DcnSeries = {
@@ -19,6 +26,10 @@ type DcnSeries = {
   reason?: string | null;
   display_mode?: string;
   points: DcnPoint[];
+  baseline_points?: BaselinePoint[];
+  baseline_status?: string;
+  baseline_id?: string | null;
+  baseline_reason?: string | null;
 };
 
 type DcnPanel = {
@@ -66,20 +77,20 @@ function timeLabel(value: number): string {
 }
 
 function Chart({ series }: { series: DcnSeries[] }) {
-  const drawable = series.filter((item) => item.points.length > 0);
+  const drawable = series.filter((item) => item.points.length > 0 || (item.baseline_points?.length || 0) > 0);
   if (!drawable.length) {
-    const reasons = [...new Set(series.map((item) => item.reason).filter(Boolean))];
+    const reasons = [...new Set(series.map((item) => item.reason || item.baseline_reason).filter(Boolean))];
     return (
       <div className="dcn-empty-chart">
         <div>
-          <strong>No stored telemetry samples yet</strong>
-          <div>{reasons[0] || "The panel and all its source signals are configured, but the Bus has no points to plot."}</div>
+          <strong>No live samples or READY Baseline slots in this window</strong>
+          <div>{reasons[0] || "The source is registered, but neither live samples nor a usable active Baseline slot is available."}</div>
         </div>
       </div>
     );
   }
 
-  const all = drawable.flatMap((item) => item.points);
+  const all = drawable.flatMap((item) => [...item.points, ...(item.baseline_points || [])]);
   const minTime = Math.min(...all.map((point) => point.timestamp_ms));
   const maxTime = Math.max(...all.map((point) => point.timestamp_ms));
   const rawMin = Math.min(...all.map((point) => point.value));
@@ -98,8 +109,14 @@ function Chart({ series }: { series: DcnSeries[] }) {
   const yTicks = Array.from({ length: 5 }, (_, index) => minValue + ((maxValue - minValue) * index) / 4);
   const xTicks = [minTime, minTime + (maxTime - minTime) / 2, maxTime];
 
+  const linePath = (points: Array<{ timestamp_ms: number; value: number }>) =>
+    [...points].sort((a, b) => a.timestamp_ms - b.timestamp_ms)
+      .map((point, pointIndex) =>
+        (pointIndex === 0 ? "M" : "L") + xAt(point.timestamp_ms).toFixed(2) + "," + yAt(point.value).toFixed(2)
+      ).join(" ");
+
   return (
-    <svg className="dcn-chart" viewBox="0 0 960 238" role="img" aria-label="DCN time-series chart">
+    <svg className="dcn-chart" viewBox="0 0 960 238" role="img" aria-label="Live telemetry with active Baseline median overlay">
       {yTicks.map((value, index) => {
         const y = yAt(value);
         return (
@@ -116,18 +133,37 @@ function Chart({ series }: { series: DcnSeries[] }) {
         </text>
       ))}
       {drawable.map((item, index) => {
-        const points = [...item.points].sort((a, b) => a.timestamp_ms - b.timestamp_ms);
-        const path = points.map((point, pointIndex) =>
-          (pointIndex === 0 ? "M" : "L") + xAt(point.timestamp_ms).toFixed(2) + "," + yAt(point.value).toFixed(2)
-        ).join(" ");
+        const points = item.baseline_points || [];
+        if (!points.length) return null;
         return (
           <path
-            key={(item.series_id || item.itemid || item.label) + "-" + index}
-            className="dcn-chart-line"
-            d={path}
-            stroke={LINE_COLORS[index % LINE_COLORS.length]}
+            key={(item.series_id || item.itemid || item.label) + "-baseline-" + index}
+            d={linePath(points)}
+            fill="none"
+            stroke="#c026d3"
+            strokeWidth="2.8"
+            strokeDasharray="8 5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            opacity="0.96"
           >
-            <title>{item.label}: {points.length} points · latest {numberLabel(points[points.length - 1].value)}</title>
+            <title>Active Baseline median · {item.baseline_id || "active version"} · {points.length} READY slots</title>
+          </path>
+        );
+      })}
+      {drawable.map((item, index) => {
+        const points = item.points;
+        if (!points.length) return null;
+        return (
+          <path
+            key={(item.series_id || item.itemid || item.label) + "-live-" + index}
+            className="dcn-chart-line"
+            d={linePath(points)}
+            stroke={LINE_COLORS[index % LINE_COLORS.length]}
+            strokeWidth="2.1"
+            fill="none"
+          >
+            <title>{item.label}: {points.length} live points · latest {numberLabel([...points].sort((a, b) => a.timestamp_ms - b.timestamp_ms)[points.length - 1].value)}</title>
           </path>
         );
       })}
@@ -252,6 +288,11 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
                   <div><span>CHANGE IN WINDOW</span><strong className={delta === null ? "" : delta > 0 ? "query-positive" : delta < 0 ? "query-negative" : ""}>{delta === null ? "—" : (delta > 0 ? "+" : "") + numberLabel(delta)}</strong></div>
                 </div>
                 <div className="query-chart-plot"><Chart series={[series]} /></div>
+                <div className="query-baseline-legend">
+                  <span><i className="query-legend-live" /> LIVE TELEMETRY</span>
+                  <span><i className="query-legend-baseline" /> ACTIVE BASELINE MEDIAN</span>
+                  <small>{series.baseline_status === "active" || series.baseline_status === "active_no_ready_slots" ? `VERSION · ${series.baseline_id || "ACTIVE"}` : "BASELINE · NOT AVAILABLE"}</small>
+                </div>
                 <div className="query-chart-foot">
                   <span>{series.series_id ? `SERIES · ${series.series_id}` : series.itemid ? `ITEM · ${series.itemid}` : "UNMAPPED SOURCE QUERY"}</span>
                   <span>{latest ? `LATEST · ${timeLabel(latest.timestamp_ms)} IRAN` : series.reason || statusText(series)}</span>
@@ -284,7 +325,44 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
       const result = dashboardType === "mci-wan" ? await fetchMciWanDashboard(Number(limit)) : dashboardType === "dcn" ? await fetchDcnDashboard(Number(limit)) : await fetchSourceDashboard(dashboardType, Number(limit));
       if (requestId !== requestSequence.current) return;
       if (result.status !== "ok") throw new Error(result.error || "Source dashboard data is unavailable.");
-      setData(result as DcnPayload);
+
+      const seriesTimestamps: Record<string, number[]> = {};
+      for (const panel of (result.panels || []) as DcnPanel[]) {
+        for (const series of panel.series || []) {
+          const sid = String(series.series_id || "").trim();
+          if (!sid || !series.points?.length || seriesTimestamps[sid]) continue;
+          seriesTimestamps[sid] = [...new Set(series.points
+            .map((point) => Number(point.timestamp_ms))
+            .filter((timestamp) => Number.isSafeInteger(timestamp) && timestamp > 0))]
+            .sort((a, b) => a - b);
+        }
+      }
+
+      let baselineItems: Record<string, any> = {};
+      if (Object.keys(seriesTimestamps).length) {
+        try {
+          const baselineResult = await fetchBaselineCurves(seriesTimestamps);
+          baselineItems = baselineResult?.items || {};
+        } catch {
+          // A Baseline API issue must never hide or block the live dashboard.
+          baselineItems = {};
+        }
+      }
+      if (requestId !== requestSequence.current) return;
+      const panelsWithBaselines = (result.panels || []).map((panel: DcnPanel) => ({
+        ...panel,
+        series: (panel.series || []).map((series) => {
+          const baseline = series.series_id ? baselineItems[series.series_id] : null;
+          return {
+            ...series,
+            baseline_points: baseline?.points || [],
+            baseline_status: baseline?.status || "unavailable",
+            baseline_id: baseline?.baseline_id || null,
+            baseline_reason: baseline?.reason || (baseline ? null : "active Baseline data could not be loaded"),
+          };
+        }),
+      }));
+      setData({ ...result, panels: panelsWithBaselines } as DcnPayload);
       setLastUpdatedAt(Date.now());
       setError("");
     } catch (reason) {
