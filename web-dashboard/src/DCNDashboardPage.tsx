@@ -232,18 +232,36 @@ function PanelCard({ panel, search }: { panel: DcnPanel; search: string }) {
 
 type QueryAnalyticsProps = { panels: DcnPanel[]; search: string; pointLimit: string };
 
-/** One independent live chart per source query reference (not per Grafana panel). */
+/** One independent live chart per unique collected series; repeated panel references are deduplicated. */
 function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
-  const queryCards = panels.flatMap((panel) => panel.series.map((series, index) => ({
-    key: `${panel.panel_id}:${index}:${series.series_id || series.itemid || series.label}`,
-    panel,
-    series,
-    queryIndex: index + 1,
-  }))).filter(({ panel, series }) => {
-    const term = search.trim().toLowerCase();
-    return !term || [panel.title, series.label, series.series_id, series.itemid]
-      .some((value) => String(value || "").toLowerCase().includes(term));
-  });
+  const uniqueCards = new Map<string, { key: string; panel: DcnPanel; series: DcnSeries; panelTitles: string[] }>();
+  for (const panel of panels) {
+    panel.series.forEach((series, index) => {
+      const identity = series.series_id
+        ? `series:${series.series_id}`
+        : series.itemid
+          ? `item:${series.itemid}`
+          : `query:${panel.panel_id}:${index}:${series.label}`;
+      const existing = uniqueCards.get(identity);
+      if (existing) {
+        if (!existing.panelTitles.includes(panel.title)) existing.panelTitles.push(panel.title);
+        return;
+      }
+      uniqueCards.set(identity, {
+        key: identity,
+        panel,
+        series,
+        panelTitles: [panel.title],
+      });
+    });
+  }
+  const queryCards = [...uniqueCards.values()]
+    .filter(({ panel, panelTitles, series }) => {
+      const term = search.trim().toLowerCase();
+      return !term || [...panelTitles, series.label, series.series_id, series.itemid]
+        .some((value) => String(value || "").toLowerCase().includes(term));
+    })
+    .map((card, index) => ({ ...card, queryIndex: index + 1 }));
   const ready = queryCards.filter(({ series }) => series.status === "ready").length;
   const withNoData = queryCards.filter(({ series }) => series.status === "no_data").length;
   const unavailable = queryCards.length - ready - withNoData;
@@ -257,9 +275,9 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
         <div>
           <span className="query-analytics-kicker">SIGNAL-LEVEL OBSERVABILITY</span>
           <h2>Query-Level Live Analytics</h2>
-          <p>هر Query مستقل، یک نمودار مجزا؛ داده‌ها مستقیماً از سری‌های ذخیره‌شده در Collector Bus خوانده می‌شوند.</p>
+          <p>هر سیگنال جمع‌آوری‌شده یک نمودار مستقل دارد؛ ارجاع‌های تکراری یک Series در پنل‌های مختلف فقط یک‌بار نمایش داده می‌شوند.</p>
         </div>
-        <div className="query-analytics-total"><strong>{queryCards.length}</strong><span>QUERY CHARTS</span></div>
+        <div className="query-analytics-total"><strong>{queryCards.length}</strong><span>UNIQUE LIVE SERIES</span></div>
       </div>
       <div className="query-analytics-summary">
         <div><i className="query-dot query-dot-ready" /><strong>{ready}</strong><span>با داده</span></div>
