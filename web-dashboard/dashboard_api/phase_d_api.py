@@ -1279,9 +1279,24 @@ def api_baseline_curves(payload: dict[str, Any]) -> dict[str, Any]:
                 continue
             if not math.isfinite(value):
                 continue
+            def finite_quantile(field: str) -> float | None:
+                try:
+                    number = float(row.get(field))
+                except (TypeError, ValueError, OverflowError):
+                    return None
+                return number if math.isfinite(number) else None
+
+            low_value = finite_quantile("p10")
+            high_value = finite_quantile("p90")
+            # p10/p90 provide a robust central 80% envelope; min/max are
+            # sample extremes and are deliberately not presented as bounds.
+            if low_value is not None and high_value is not None and low_value > high_value:
+                low_value, high_value = None, None
             points.append({
                 "timestamp_ms": timestamp,
                 "value": value,
+                "low_value": low_value,
+                "high_value": high_value,
                 "slot_timestamp_ms": features["baseline_slot_timestamp_ms"],
                 "slot_offset_ms": features["baseline_slot_offset_ms"],
             })
