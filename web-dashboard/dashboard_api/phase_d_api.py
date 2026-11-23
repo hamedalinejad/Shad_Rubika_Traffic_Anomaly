@@ -1292,18 +1292,25 @@ def api_baseline_curves(payload: dict[str, Any]) -> dict[str, Any]:
             inner_high_value = finite_quantile("p75")
             # Quantile envelopes are only exposed when their ordering is valid.
             # p10/p90 form the outer 80% envelope; p25/p75 form the inner 50%.
-            if low_value is not None and high_value is not None and low_value > high_value:
+            # Validate each envelope independently against the median. A malformed
+            # outer envelope must not suppress a valid inner envelope (or vice versa).
+            if (
+                low_value is not None and high_value is not None
+                and not (low_value <= value <= high_value)
+            ):
                 low_value, high_value = None, None
-            if inner_low_value is not None and inner_high_value is not None and inner_low_value > inner_high_value:
+            if (
+                inner_low_value is not None and inner_high_value is not None
+                and not (inner_low_value <= value <= inner_high_value)
+            ):
                 inner_low_value, inner_high_value = None, None
-            # Prevent malformed quantile rows from producing crossed or
-            # misleading envelopes around the median.
-            if low_value is not None and high_value is not None and not (low_value <= value <= high_value):
-                low_value, high_value = None, None
+            # When both are available, require the inner envelope to be nested
+            # inside the outer envelope. Keep the outer band if only the inner
+            # envelope is malformed.
             if (
                 low_value is not None and high_value is not None
                 and inner_low_value is not None and inner_high_value is not None
-                and not (low_value <= inner_low_value <= value <= inner_high_value <= high_value)
+                and not (low_value <= inner_low_value <= inner_high_value <= high_value)
             ):
                 inner_low_value, inner_high_value = None, None
             points.append({
