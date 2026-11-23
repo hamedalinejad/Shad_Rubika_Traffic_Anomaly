@@ -303,22 +303,22 @@ class BaselineBuilder:
             df[col] = pd.to_numeric(df[col], errors="coerce")
 
         # All Baseline statistics and Core's median comparison currently use
-        # IEEE-754 float64. Integers above 2**53 cannot be represented exactly;
-        # converting them would silently change the historical measurements.
-        # Fail closed instead of publishing a numerically corrupted Baseline.
+        # IEEE-754 float64. Beyond 2**53, not every integer is exactly
+        # representable. Conservatively reject the entire unsafe range rather
+        # than risk silently changing source measurements during conversion.
         max_exact_float64_integer = 2**53
-        value_precision_loss = (
+        outside_exact_float64_range = (
             (df["value"] > max_exact_float64_integer)
             | (df["value"] < -max_exact_float64_integer)
         )
-        if bool(value_precision_loss.any()):
+        if bool(outside_exact_float64_range.any()):
             examples = [
                 str(value)
-                for value in df.loc[value_precision_loss, "value"].head(5).tolist()
+                for value in df.loc[outside_exact_float64_range, "value"].head(5).tolist()
             ]
             raise ValueError(
-                "Historical values exceed the exact integer range of float64 "
-                f"(+/-{max_exact_float64_integer}). Baseline statistics would "
+                "Historical values exceed the float64 safe-integer range "
+                f"(+/-{max_exact_float64_integer}). Baseline statistics may "
                 f"lose source precision; examples: {examples}. "
                 "Use a precision-safe numeric pipeline before building this series."
             )
