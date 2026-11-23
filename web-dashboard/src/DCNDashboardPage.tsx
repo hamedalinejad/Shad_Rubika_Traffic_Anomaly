@@ -125,12 +125,28 @@ function Chart({ series, bands = DEFAULT_BANDS }: { series: DcnSeries[]; bands?:
   const xTicks = [minTime, minTime + (maxTime - minTime) / 2, maxTime];
 
   const bandPath = (points: BaselinePoint[], lowKey: "low_value" | "inner_low_value", highKey: "high_value" | "inner_high_value") => {
-    const valid = [...points].sort((a, b) => a.timestamp_ms - b.timestamp_ms)
-      .filter((point) => Number.isFinite(point[lowKey]) && Number.isFinite(point[highKey]) && Number(point[lowKey]) <= Number(point[highKey]));
-    if (valid.length < 2) return "";
-    const lower = valid.map((point) => `L${xAt(point.timestamp_ms).toFixed(2)},${yAt(Number(point[lowKey])).toFixed(2)}`);
-    const upper = [...valid].reverse().map((point) => `L${xAt(point.timestamp_ms).toFixed(2)},${yAt(Number(point[highKey])).toFixed(2)}`);
-    return `M${xAt(valid[0].timestamp_ms).toFixed(2)},${yAt(Number(valid[0][lowKey])).toFixed(2)} ${lower.slice(1).join(" ")} ${upper.join(" ")} Z`;
+    const ordered = [...points].sort((a, b) => a.timestamp_ms - b.timestamp_ms);
+    // Keep invalid/missing quantiles as breaks instead of silently joining
+    // separated valid points into a misleading continuous filled envelope.
+    const segments: BaselinePoint[][] = [];
+    let current: BaselinePoint[] = [];
+    for (const point of ordered) {
+      const low = point[lowKey];
+      const high = point[highKey];
+      const valid = Number.isFinite(low) && Number.isFinite(high) && Number(low) <= Number(high);
+      if (!valid) {
+        if (current.length >= 2) segments.push(current);
+        current = [];
+        continue;
+      }
+      current.push(point);
+    }
+    if (current.length >= 2) segments.push(current);
+    return segments.map((segment) => {
+      const lower = segment.map((point) => `L${xAt(point.timestamp_ms).toFixed(2)},${yAt(Number(point[lowKey])).toFixed(2)}`);
+      const upper = [...segment].reverse().map((point) => `L${xAt(point.timestamp_ms).toFixed(2)},${yAt(Number(point[highKey])).toFixed(2)}`);
+      return `M${xAt(segment[0].timestamp_ms).toFixed(2)},${yAt(Number(segment[0][lowKey])).toFixed(2)} ${lower.slice(1).join(" ")} ${upper.join(" ")} Z`;
+    }).join(" ");
   };
 
   const linePath = (points: Array<{ timestamp_ms: number; value: number }>) =>
