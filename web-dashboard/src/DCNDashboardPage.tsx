@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, RefreshCw, Search, Waves } from "lucide-react";
 import { errorMessage, fetchDcnDashboard, fetchMciWanDashboard, fetchSourceDashboard } from "./api/client";
+import "./QueryAnalytics.css";
 
 type DcnPoint = {
   timestamp_ms: number;
@@ -193,6 +194,80 @@ function PanelCard({ panel, search }: { panel: DcnPanel; search: string }) {
   );
 }
 
+type QueryAnalyticsProps = { panels: DcnPanel[]; search: string; pointLimit: string };
+
+/** One independent live chart per source query reference (not per Grafana panel). */
+function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
+  const queryCards = panels.flatMap((panel) => panel.series.map((series, index) => ({
+    key: `${panel.panel_id}:${index}:${series.series_id || series.itemid || series.label}`,
+    panel,
+    series,
+    queryIndex: index + 1,
+  }))).filter(({ panel, series }) => {
+    const term = search.trim().toLowerCase();
+    return !term || [panel.title, series.label, series.series_id, series.itemid]
+      .some((value) => String(value || "").toLowerCase().includes(term));
+  });
+  const ready = queryCards.filter(({ series }) => series.status === "ready").length;
+  const withNoData = queryCards.filter(({ series }) => series.status === "no_data").length;
+  const unavailable = queryCards.length - ready - withNoData;
+
+  return (
+    <section className="query-analytics" aria-label="Individual live query analytics">
+      <div className="query-analytics-heading">
+        <div>
+          <span className="query-analytics-kicker">SIGNAL-LEVEL OBSERVABILITY</span>
+          <h2>Query-Level Live Analytics</h2>
+          <p>هر Query مستقل، یک نمودار مجزا؛ داده‌ها مستقیماً از سری‌های ذخیره‌شده در Collector Bus خوانده می‌شوند.</p>
+        </div>
+        <div className="query-analytics-total"><strong>{queryCards.length}</strong><span>QUERY CHARTS</span></div>
+      </div>
+      <div className="query-analytics-summary">
+        <div><i className="query-dot query-dot-ready" /><strong>{ready}</strong><span>با داده</span></div>
+        <div><i className="query-dot query-dot-empty" /><strong>{withNoData}</strong><span>در انتظار داده</span></div>
+        <div><i className="query-dot query-dot-muted" /><strong>{unavailable}</strong><span>غیرفعال / نیازمند بررسی</span></div>
+        <small>آخرین {pointLimit} نمونه برای هر سری · بروزرسانی خودکار هر ۳۰ ثانیه</small>
+      </div>
+      {queryCards.length ? (
+        <div className="query-analytics-grid">
+          {queryCards.map(({ key, panel, series, queryIndex }) => {
+            const ordered = [...series.points].sort((a, b) => a.timestamp_ms - b.timestamp_ms);
+            const latest = ordered.length ? ordered[ordered.length - 1] : null;
+            const first = ordered.length ? ordered[0] : null;
+            const delta = latest && first ? latest.value - first.value : null;
+            const status = series.status === "ready" ? "ready" : series.status === "no_data" ? "waiting" : "attention";
+            return (
+              <article className="query-chart-card" key={key}>
+                <div className="query-chart-card-head">
+                  <div className="query-chart-title-wrap">
+                    <span className="query-chart-index">QUERY {String(queryIndex).padStart(2, "0")} · PANEL {panel.panel_id}</span>
+                    <h3>{series.label || "Unnamed query"}</h3>
+                    <p>{panel.title}</p>
+                  </div>
+                  <span className={`query-status query-status-${status}`}>{status === "ready" ? "LIVE DATA" : status === "waiting" ? "NO SAMPLES" : statusText(series).toUpperCase()}</span>
+                </div>
+                <div className="query-chart-metrics">
+                  <div><span>LATEST VALUE</span><strong>{latest ? numberLabel(latest.value) : "—"}</strong></div>
+                  <div><span>COLLECTED POINTS</span><strong>{ordered.length.toLocaleString("en-US")}</strong></div>
+                  <div><span>CHANGE IN WINDOW</span><strong className={delta === null ? "" : delta > 0 ? "query-positive" : delta < 0 ? "query-negative" : ""}>{delta === null ? "—" : (delta > 0 ? "+" : "") + numberLabel(delta)}</strong></div>
+                </div>
+                <div className="query-chart-plot"><Chart series={[series]} /></div>
+                <div className="query-chart-foot">
+                  <span>{series.series_id ? `SERIES · ${series.series_id}` : series.itemid ? `ITEM · ${series.itemid}` : "UNMAPPED SOURCE QUERY"}</span>
+                  <span>{latest ? `LATEST · ${timeLabel(latest.timestamp_ms)} IRAN` : series.reason || statusText(series)}</span>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="query-analytics-empty">برای فیلتر فعلی هیچ Queryای پیدا نشد.</div>
+      )}
+    </section>
+  );
+}
+
+
 export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "dcn" | "mci-wan" | "keyhan-users" | "shad-rubika" }) {
   const [data, setData] = useState<DcnPayload | null>(null);
   const [limit, setLimit] = useState("180");
@@ -289,6 +364,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
       ) : (
         <div className="dcn-empty-chart">The source dashboard contains no panels to display.</div>
       )}
+      <QueryAnalytics panels={filteredPanels} search={search} pointLimit={limit} />
     </div>
   );
 }
