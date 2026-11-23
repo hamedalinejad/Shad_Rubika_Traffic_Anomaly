@@ -95,7 +95,7 @@ BASELINE_COLUMNS: list[str] = list(
 )
 BASELINE_OUTPUT = _bl.get("output") or {}
 ROUND_STATS_TO_INT: bool = bool(
-    _bl.get("value_policy", {}).get("round_to_integer", True)
+    _bl.get("value_policy", {}).get("round_to_integer", False)
 )
 PERCENTILE_METHOD: str = str(
     _bl.get("value_policy", {}).get("percentile_method", "linear")
