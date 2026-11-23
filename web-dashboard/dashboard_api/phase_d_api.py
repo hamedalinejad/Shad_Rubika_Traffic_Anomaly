@@ -1288,15 +1288,21 @@ def api_baseline_curves(payload: dict[str, Any]) -> dict[str, Any]:
 
             low_value = finite_quantile("p10")
             high_value = finite_quantile("p90")
-            # p10/p90 provide a robust central 80% envelope; min/max are
-            # sample extremes and are deliberately not presented as bounds.
+            inner_low_value = finite_quantile("p25")
+            inner_high_value = finite_quantile("p75")
+            # Quantile envelopes are only exposed when their ordering is valid.
+            # p10/p90 form the outer 80% envelope; p25/p75 form the inner 50%.
             if low_value is not None and high_value is not None and low_value > high_value:
                 low_value, high_value = None, None
+            if inner_low_value is not None and inner_high_value is not None and inner_low_value > inner_high_value:
+                inner_low_value, inner_high_value = None, None
             points.append({
                 "timestamp_ms": timestamp,
                 "value": value,
                 "low_value": low_value,
                 "high_value": high_value,
+                "inner_low_value": inner_low_value,
+                "inner_high_value": inner_high_value,
                 "slot_timestamp_ms": features["baseline_slot_timestamp_ms"],
                 "slot_offset_ms": features["baseline_slot_offset_ms"],
             })
