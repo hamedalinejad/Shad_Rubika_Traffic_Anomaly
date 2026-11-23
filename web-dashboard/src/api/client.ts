@@ -148,6 +148,12 @@ export async function fetchEvaluations(
   return fetchJson(`/api/core/evaluations?${qs}`);
 }
 
+export async function fetchBaselineCurves(
+  seriesTimestamps: Record<string, number[]>,
+): Promise<any> {
+  return postJson("/api/core/baseline-curves", { series_timestamps: seriesTimestamps });
+}
+
 export async function fetchBaselines(seriesId?: string): Promise<any> {
   const qs = seriesId ? `?series_id=${encodeURIComponent(seriesId)}` : "";
   return fetchJson(`/api/core/baselines${qs}`);
