@@ -111,15 +111,15 @@ def handle_core_post(handler, path: str, parsed, services: dict) -> bool:
     if _gone(handler, path):
         return True
 
-    def _body() -> dict:
+    def _body(max_bytes: int = _MAX_REQUEST_BODY_BYTES) -> dict:
         raw_length = handler.headers.get("Content-Length")
         try:
             length = int(raw_length) if raw_length is not None else 0
         except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError("Content-Length must be a valid integer.") from exc
-        if length < 0 or length > _MAX_REQUEST_BODY_BYTES:
+        if length < 0 or length > max_bytes:
             raise ValueError(
-                f"Request body must be between 0 and {_MAX_REQUEST_BODY_BYTES} bytes."
+                f"Request body must be between 0 and {max_bytes} bytes."
             )
         raw = handler.rfile.read(length) if length else b"{}"
         if len(raw) != length and length:
@@ -147,7 +147,7 @@ def handle_core_post(handler, path: str, parsed, services: dict) -> bool:
     if path == "/api/core/baseline-curves":
         from dashboard_api.phase_d_api import api_baseline_curves
         try:
-            result = api_baseline_curves(_body())
+            result = api_baseline_curves(_body(max_bytes=4_194_304))
             handler.send_json(200, result)
         except ValueError as exc:
             handler.send_json(400, {"error": str(exc)})
