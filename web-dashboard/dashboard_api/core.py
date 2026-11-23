@@ -144,6 +144,17 @@ def handle_core_post(handler, path: str, parsed, services: dict) -> bool:
             handler.send_json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
         return True
 
+    if path == "/api/core/baseline-curves":
+        from dashboard_api.phase_d_api import api_baseline_curves
+        try:
+            result = api_baseline_curves(_body())
+            handler.send_json(200, result)
+        except ValueError as exc:
+            handler.send_json(400, {"error": str(exc)})
+        except Exception as exc:
+            handler.send_json(500, {"error": f"{type(exc).__name__}: {exc}"})
+        return True
+
     if path == "/api/core/baselines/activate":
         from dashboard_api.phase_d_api import api_baseline_activate
         try:
