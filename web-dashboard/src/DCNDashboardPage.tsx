@@ -130,16 +130,25 @@ function Chart({ series, bands = DEFAULT_BANDS }: { series: DcnSeries[]; bands?:
     // separated valid points into a misleading continuous filled envelope.
     const segments: BaselinePoint[][] = [];
     let current: BaselinePoint[] = [];
+    const positiveIntervals = ordered.slice(1).map((point, index) => point.timestamp_ms - ordered[index].timestamp_ms)
+      .filter((interval) => Number.isFinite(interval) && interval > 0)
+      .sort((a, b) => a - b);
+    const typicalInterval = positiveIntervals.length
+      ? positiveIntervals[Math.floor(positiveIntervals.length / 2)]
+      : null;
+    const maxContinuousGap = typicalInterval !== null ? typicalInterval * 2.5 : null;
     for (const point of ordered) {
       const low = point[lowKey];
       const high = point[highKey];
       const valid = Number.isFinite(low) && Number.isFinite(high) && Number(low) <= Number(high);
-      if (!valid) {
+      const previous = current[current.length - 1];
+      const hasLargeGap = previous && maxContinuousGap !== null
+        && point.timestamp_ms - previous.timestamp_ms > maxContinuousGap;
+      if (!valid || hasLargeGap) {
         if (current.length >= 2) segments.push(current);
         current = [];
-        continue;
       }
-      current.push(point);
+      if (valid) current.push(point);
     }
     if (current.length >= 2) segments.push(current);
     return segments.map((segment) => {
