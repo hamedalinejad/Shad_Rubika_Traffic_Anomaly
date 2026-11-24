@@ -165,8 +165,12 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
     allowed_statuses = {"completed", "completed_with_errors"}
     if manifest_a.get("status") not in allowed_statuses or manifest_b.get("status") not in allowed_statuses:
         raise HistoryMergeError("Only completed Histories (including completed-with-errors or prior merged Histories) can be merged.")
-    if not panels_a and not panels_b:
-        raise HistoryMergeError("Neither selected History contains a verified downloadable CSV.")
+    if not panels_a or not panels_b:
+        empty_source = "first" if not panels_a else "second"
+        raise HistoryMergeError(
+            f"The {empty_source} selected History contains no verified downloadable CSV; "
+            "both source Histories must contribute data."
+        )
     timezone_a = str((manifest_a.get("requested_range") or {}).get("timezone") or "").strip()
     timezone_b = str((manifest_b.get("requested_range") or {}).get("timezone") or "").strip()
     if timezone_a and timezone_b and timezone_a != timezone_b:
