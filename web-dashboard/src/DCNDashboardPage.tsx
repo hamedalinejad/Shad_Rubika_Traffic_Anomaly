@@ -542,7 +542,7 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
                       <small>%</small>
                     </div>
                   </label>
-                  <small className="query-threshold-help">Each line follows the active Baseline median at every timestamp.</small>
+                  <small className="query-threshold-help">Enter a percentage; leave a field empty to hide its line. Both limits follow the active Baseline median at every timestamp.</small>
                 </div>
                 <div className="query-chart-plot">
                   <Chart series={[series]} bands={bandVisibilityBySeries[key] || DEFAULT_BANDS} thresholds={thresholdValues} />
