@@ -195,8 +195,21 @@ def _validate_artifact_frame(df: Any, manifest: dict[str, Any], series_id: str) 
         if left not in numeric or right not in numeric:
             continue
         comparable = present[left] & present[right]
-        if np.any(numeric[left][comparable] > numeric[right][comparable]):
-            errors.append(f"artifact quantiles are not ordered: {left} > {right}")
+        violating = comparable & (numeric[left] > numeric[right])
+        if np.any(violating):
+            row_index = int(np.flatnonzero(violating)[0])
+            identity_parts = []
+            for identity_field in ("series_id", "weekday_index", "slot_index"):
+                if identity_field in df.columns:
+                    identity_parts.append(
+                        f"{identity_field}={df.iloc[row_index][identity_field]!r}"
+                    )
+            identity = ", ".join(identity_parts) or f"row={row_index}"
+            errors.append(
+                f"artifact quantiles are not ordered at {identity}: "
+                f"{left}={numeric[left][row_index]!r} > "
+                f"{right}={numeric[right][row_index]!r}"
+            )
 
     statuses = df["status"].astype("string").str.strip().str.upper()
     if statuses.isna().any() or not statuses.isin({"READY", "INSUFFICIENT"}).all():
