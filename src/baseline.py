@@ -628,20 +628,22 @@ class BaselineBuilder:
                     return result
 
                 def _percentile_from_sorted(percentile: float) -> np.ndarray:
-                    position = (counts - 1) * (percentile / 100.0)
-                    lower_offset = np.floor(position).astype(np.int64)
-                    upper_offset = np.ceil(position).astype(np.int64)
-                    lower = sorted_values[starts + lower_offset]
-                    upper = sorted_values[starts + upper_offset]
-                    if PERCENTILE_METHOD == "midpoint":
-                        result = lower.copy()
-                        interpolate = lower_offset != upper_offset
-                        result[interpolate] = (
-                            lower[interpolate] / 2.0 + upper[interpolate] / 2.0
+                    # Keep each group's interpolation local to its own sorted
+                    # slice. This deliberately uses the same scalar routine as
+                    # _group_stats so the optimized path cannot drift from the
+                    # canonical percentile semantics at floating-point edges.
+                    result = np.empty(n_groups, dtype=np.float64)
+                    for group_number in range(n_groups):
+                        if group_number % 256 == 0:
+                            self._check_stop()
+                        start = int(starts[group_number])
+                        end = start + int(counts[group_number])
+                        result[group_number] = _stable_percentile(
+                            sorted_values[start:end],
+                            percentile,
+                            PERCENTILE_METHOD,
                         )
-                        return result
-                    fraction = position - lower_offset
-                    return lower * (1.0 - fraction) + upper * fraction
+                    return result
 
                 medians = _medians_from_sorted(sorted_values)
                 with np.errstate(over="ignore", invalid="ignore"):
@@ -669,6 +671,34 @@ class BaselineBuilder:
                     & np.isfinite(p75)
                     & np.isfinite(p90)
                 )
+                # A quantile vector must be monotone for every group.
+                # Fail before writing an artifact and include group coordinates
+                # and raw values so a bad input or algorithm regression is
+                # diagnosable without inspecting an already-published file.
+                quantile_ordered = (
+                    (p10 <= p25)
+                    & (p25 <= medians)
+                    & (medians <= p75)
+                    & (p75 <= p90)
+                )
+                invalid_quantiles = ~quantile_ordered
+                if np.any(invalid_quantiles):
+                    bad_group = int(np.flatnonzero(invalid_quantiles)[0])
+                    group_key = grouped.size().index[bad_group]
+                    start = int(starts[bad_group])
+                    end = start + int(counts[bad_group])
+                    sample_values = sorted_values[start:end]
+                    raise RuntimeError(
+                        "Baseline percentile calculation produced unordered "
+                        f"quantiles for {self.series_id} group={group_key}: "
+                        f"p10={p10[bad_group]!r}, p25={p25[bad_group]!r}, "
+                        f"median={medians[bad_group]!r}, "
+                        f"p75={p75[bad_group]!r}, p90={p90[bad_group]!r}; "
+                        f"sample_count={counts[bad_group]}, "
+                        f"value_min={sample_values[0]!r}, "
+                        f"value_max={sample_values[-1]!r}, "
+                        f"percentile_method={PERCENTILE_METHOD!r}."
+                    )
                 valid_groups = (~invalid_groups) & finite_stats
                 group_index = grouped.size().index
                 baseline = group_index[valid_groups].to_frame(index=False)
