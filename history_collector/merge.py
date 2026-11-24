@@ -387,7 +387,8 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
             if not timestamps:
                 raise HistoryMergeError(f"No valid data rows found for {panel_name}.")
             first_ts, last_ts = timestamps[0], timestamps[-1]
-            requested_start, requested_end = _requested_grid_bounds([s["metadata"] for s in sources], tz_name, 120000, 60000)\n            coverage_audit = _grid_coverage_audit(timestamps, expected_start_ms=requested_start, expected_end_ms=requested_end)
+            requested_start, requested_end = _requested_grid_bounds([s["metadata"] for s in sources], tz_name, 120000, 60000)
+            coverage_audit = _grid_coverage_audit(timestamps, expected_start_ms=requested_start, expected_end_ms=requested_end)
             panel_warnings = []
             if len(sources) == 1:
                 missing_source = "second" if panel_name in panels_a else "first"
