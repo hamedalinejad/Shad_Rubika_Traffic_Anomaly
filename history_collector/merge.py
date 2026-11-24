@@ -402,6 +402,10 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
                 panel_warnings.append(f"Panel exists in only one selected History; {missing_source} source has no panel data.")
             if coverage_audit["coverage_ratio"] < 0.95:
                 panel_warnings.append("Merged timestamp-grid coverage is below 95% (" + format(coverage_audit["coverage_ratio"], ".1%") + ").")
+            for source_audit in source_coverage_records:
+                audit = source_audit.get("coverage_audit") or {}
+                if audit.get("requested_range_audit") and audit.get("coverage_ratio", 1.0) < 0.95:
+                    panel_warnings.append("Source " + str(source_audit.get("source_csv")) + " has requested-range coverage below 95% (" + format(audit["coverage_ratio"], ".1%") + ").")
             if coverage_audit["off_grid_rows"]:
                 panel_warnings.append(str(coverage_audit["off_grid_rows"]) + " rows are outside the 5-second grid-jitter tolerance.")
             base_meta = template["metadata"]
