@@ -96,7 +96,11 @@ def _stable_percentile(
         if method == "midpoint":
             return lower / 2.0 + upper / 2.0
         fraction = position - lower_index
-        return lower * (1.0 - fraction) + upper * fraction
+        # Difference-form interpolation preserves monotonicity more reliably
+        # than summing two independently rounded weighted operands. Historical
+        # inputs are constrained to the exact float64 integer range, so the
+        # subtraction remains finite for all accepted source values.
+        return lower + (upper - lower) * fraction
     return float(np.percentile(sorted_values, percentile, method=method))
 
 
