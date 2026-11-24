@@ -84,7 +84,7 @@ type BandVisibility = { outer: boolean; inner: boolean; median: boolean };
 
 const DEFAULT_BANDS: BandVisibility = { outer: true, inner: true, median: true };
 
-function Chart({ series, bands = DEFAULT_BANDS }: { series: DcnSeries[]; bands?: BandVisibility }) {
+function Chart({ series, bands = { outer: false, inner: false, median: false } }: { series: DcnSeries[]; bands?: BandVisibility }) {
   const baselineVisible = bands.outer || bands.inner || bands.median;
   const safeSeries = series.map((item) => ({
     ...item,
@@ -309,7 +309,7 @@ function PanelCard({ panel, search }: { panel: DcnPanel; search: string }) {
             );
           })}
         </div>
-      ) : <Chart series={visible} />}
+      ) : <Chart series={visible} bands={{ outer: false, inner: false, median: false }} />}
       <div className="dcn-legend">
         {visible.map((item, index) => (
           <div className="dcn-legend-item" key={(item.series_id || "unregistered") + "-" + item.itemid + "-" + index} title={item.reason || item.series_id || ""}>
@@ -363,7 +363,7 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
   const ready = queryCards.filter(({ series }) => series.status === "ready").length;
   const withNoData = queryCards.filter(({ series }) => series.status === "no_data").length;
   const unavailable = queryCards.length - ready - withNoData;
-  const [bandVisibility, setBandVisibility] = useState<BandVisibility>(DEFAULT_BANDS);
+  const [bandVisibilityBySeries, setBandVisibilityBySeries] = useState<Record<string, BandVisibility>>({});
   const activeBaselineCount = new Set(queryCards
     .filter(({ series }) => series.series_id && String(series.baseline_status || "").startsWith("active"))
     .map(({ series }) => series.series_id)).size;
@@ -374,23 +374,16 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
         <div>
           <span className="query-analytics-kicker">SIGNAL-LEVEL OBSERVABILITY</span>
           <h2>Query-Level Live Analytics</h2>
-          <p>هر سیگنال جمع‌آوری‌شده یک نمودار مستقل دارد؛ ارجاع‌های تکراری یک Series در پنل‌های مختلف فقط یک‌بار نمایش داده می‌شوند.</p>
+          <p>Each collected signal has an independent chart. Repeated references to the same series across panels are displayed only once.</p>
         </div>
         <div className="query-analytics-total"><strong>{queryCards.length}</strong><span>UNIQUE LIVE SERIES</span></div>
       </div>
       <div className="query-analytics-summary">
-        <div><i className="query-dot query-dot-ready" /><strong>{ready}</strong><span>با داده</span></div>
-        <div><i className="query-dot query-dot-empty" /><strong>{withNoData}</strong><span>در انتظار داده</span></div>
-        <div><i className="query-dot query-dot-muted" /><strong>{unavailable}</strong><span>غیرفعال / نیازمند بررسی</span></div>
-        <div><i className="query-dot query-dot-baseline" /><strong>{activeBaselineCount}</strong><span>Series دارای بیس‌لاین فعال</span></div>
-        <small>آخرین {pointLimit} نمونه برای هر سری · بروزرسانی خودکار هر ۳۰ ثانیه</small>
-      </div>
-      <div className="query-band-controls" role="group" aria-label="Baseline range visibility controls">
-        <span className="query-band-controls-label">نمایش محدوده بیس‌لاین</span>
-        <button type="button" className={bandVisibility.outer ? "is-active" : ""} aria-pressed={bandVisibility.outer} onClick={() => setBandVisibility((current) => ({ ...current, outer: !current.outer }))}><i className="query-band-swatch query-band-outer" /> P10–P90 · محدوده بیرونی</button>
-        <button type="button" className={bandVisibility.inner ? "is-active" : ""} aria-pressed={bandVisibility.inner} onClick={() => setBandVisibility((current) => ({ ...current, inner: !current.inner }))}><i className="query-band-swatch query-band-inner" /> P25–P75 · محدوده معمول</button>
-        <button type="button" className={bandVisibility.median ? "is-active" : ""} aria-pressed={bandVisibility.median} onClick={() => setBandVisibility((current) => ({ ...current, median: !current.median }))}><i className="query-band-swatch query-band-median" /> Median</button>
-        <button type="button" className="query-band-reset" onClick={() => setBandVisibility(DEFAULT_BANDS)}>Reset</button>
+        <div><i className="query-dot query-dot-ready" /><strong>{ready}</strong><span>With data</span></div>
+        <div><i className="query-dot query-dot-empty" /><strong>{withNoData}</strong><span>Waiting for data</span></div>
+        <div><i className="query-dot query-dot-muted" /><strong>{unavailable}</strong><span>Disabled / Needs attention</span></div>
+        <div><i className="query-dot query-dot-baseline" /><strong>{activeBaselineCount}</strong><span>Series with active Baseline</span></div>
+        <small>Last {pointLimit} points per series · Auto-refresh every 30 seconds</small>
       </div>
       {queryCards.length ? (
         <div className="query-analytics-grid">
@@ -417,7 +410,25 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
                   <div><span>COLLECTED POINTS</span><strong>{ordered.length.toLocaleString("en-US")}</strong></div>
                   <div><span>CHANGE IN WINDOW</span><strong className={delta === null ? "" : delta > 0 ? "query-positive" : delta < 0 ? "query-negative" : ""}>{delta === null ? "—" : (delta > 0 ? "+" : "") + numberLabel(delta)}</strong></div>
                 </div>
-                <div className="query-chart-plot"><Chart series={[series]} bands={bandVisibility} /></div>
+                <div className="query-band-controls query-band-controls-card" role="group" aria-label={"Baseline visibility controls for " + series.label}>
+                  <span className="query-band-controls-label">Baseline</span>
+                  {(["outer", "inner", "median"] as const).map((layer) => {
+                    const current = bandVisibilityBySeries[key] || DEFAULT_BANDS;
+                    const labels = { outer: "P10–P90", inner: "P25–P75", median: "Median" };
+                    const swatches = { outer: "query-band-outer", inner: "query-band-inner", median: "query-band-median" };
+                    return (
+                      <button key={layer} type="button" className={current[layer] ? "is-active" : ""} aria-pressed={current[layer]}
+                        onClick={() => setBandVisibilityBySeries((state) => ({
+                          ...state,
+                          [key]: { ...(state[key] || DEFAULT_BANDS), [layer]: !(state[key] || DEFAULT_BANDS)[layer] },
+                        }))}>
+                        <i className={"query-band-swatch " + swatches[layer]} /> {labels[layer]}
+                      </button>
+                    );
+                  })}
+                  <button type="button" className="query-band-reset" onClick={() => setBandVisibilityBySeries((state) => ({ ...state, [key]: DEFAULT_BANDS }))}>Reset</button>
+                </div>
+                <div className="query-chart-plot"><Chart series={[series]} bands={bandVisibilityBySeries[key] || DEFAULT_BANDS} /></div>
                 <div className="query-baseline-legend">
                   <span><i className="query-legend-live" /> LIVE TELEMETRY</span>
                   <span><i className="query-legend-baseline" /> BASELINE MEDIAN</span>
@@ -434,7 +445,7 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
           })}
         </div>
       ) : (
-        <div className="query-analytics-empty">برای فیلتر فعلی هیچ Queryای پیدا نشد.</div>
+        <div className="query-analytics-empty">No queries match the current filter.</div>
       )}
     </section>
   );
