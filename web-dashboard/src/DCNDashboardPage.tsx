@@ -164,22 +164,24 @@ function Chart({
   );
   const minTime = timeRange.min;
   const maxTime = timeRange.max;
-  const plottedValues = drawable.flatMap((item) => [
-    ...item.points.map((point) => point.value),
-    ...(bands.median ? (item.baseline_points || []).map((point) => point.value) : []),
-    ...(bands.outer ? (item.baseline_points || []).flatMap((point) => [
-      ...(Number.isFinite(point.low_value) ? [Number(point.low_value)] : []),
-      ...(Number.isFinite(point.high_value) ? [Number(point.high_value)] : []),
-    ]) : []),
-    ...(bands.inner ? (item.baseline_points || []).flatMap((point) => [
-      ...(Number.isFinite(point.inner_low_value) ? [Number(point.inner_low_value)] : []),
-      ...(Number.isFinite(point.inner_high_value) ? [Number(point.inner_high_value)] : []),
-    ]) : []),
+  const plottedValues = [
+    ...drawable.flatMap((item) => [
+      ...item.points.map((point) => point.value),
+      ...(bands.median ? (item.baseline_points || []).map((point) => point.value) : []),
+      ...(bands.outer ? (item.baseline_points || []).flatMap((point) => [
+        ...(Number.isFinite(point.low_value) ? [Number(point.low_value)] : []),
+        ...(Number.isFinite(point.high_value) ? [Number(point.high_value)] : []),
+      ]) : []),
+      ...(bands.inner ? (item.baseline_points || []).flatMap((point) => [
+        ...(Number.isFinite(point.inner_low_value) ? [Number(point.inner_low_value)] : []),
+        ...(Number.isFinite(point.inner_high_value) ? [Number(point.inner_high_value)] : []),
+      ]) : []),
+    ]),
     ...thresholdSeries.flatMap((line) => [
       ...line.above.map((point) => point.value),
       ...line.below.map((point) => point.value),
     ]),
-  ]);
+  ];
   if (!plottedValues.length) {
     return (
       <div className="dcn-empty-chart">
@@ -318,7 +320,7 @@ function Chart({
                 <path d={abovePath} fill="none" stroke="#ea580c" strokeWidth="2.8" strokeDasharray="10 4 2 4" strokeLinecap="round" strokeLinejoin="round">
                   <title>Upper Baseline threshold · +{percentLabel(thresholds.abovePercent!)} · Baseline median plus {percentLabel(thresholds.abovePercent!)}</title>
                 </path>
-                {lastAbove && <circle cx={xAt(lastAbove.timestamp_ms)} cy={yAt(lastAbove.value)} r="3.6" fill="#ea580c" stroke="#fff" strokeWidth="1.5" />}
+                {lastAbove && <circle cx={xAt(lastAbove.timestamp_ms)} cy={yAt(lastAbove.value)} r="3.6" fill="#ea580c" stroke="#fff" strokeWidth="1.5"><title>Upper threshold · {numberLabel(lastAbove.value)}</title></circle>}
                 {lastAbove && <text className="dcn-chart-threshold-label dcn-chart-threshold-upper" x={xAt(lastAbove.timestamp_ms) - 7} y={yAt(lastAbove.value) - 8} textAnchor="end">+{percentLabel(thresholds.abovePercent!)}</text>}
               </>
             )}
@@ -328,7 +330,7 @@ function Chart({
                 <path d={belowPath} fill="none" stroke="#0e7490" strokeWidth="2.8" strokeDasharray="4 4" strokeLinecap="round" strokeLinejoin="round">
                   <title>Lower Baseline threshold · −{percentLabel(thresholds.belowPercent!)} · Baseline median minus {percentLabel(thresholds.belowPercent!)}</title>
                 </path>
-                {lastBelow && <circle cx={xAt(lastBelow.timestamp_ms)} cy={yAt(lastBelow.value)} r="3.6" fill="#0e7490" stroke="#fff" strokeWidth="1.5" />}
+                {lastBelow && <circle cx={xAt(lastBelow.timestamp_ms)} cy={yAt(lastBelow.value)} r="3.6" fill="#0e7490" stroke="#fff" strokeWidth="1.5"><title>Lower threshold · {numberLabel(lastBelow.value)}</title></circle>}
                 {lastBelow && <text className="dcn-chart-threshold-label dcn-chart-threshold-lower" x={xAt(lastBelow.timestamp_ms) - 7} y={yAt(lastBelow.value) + 14} textAnchor="end">−{percentLabel(thresholds.belowPercent!)}</text>}
               </>
             )}
