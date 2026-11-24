@@ -771,7 +771,7 @@ class BaselineBuilder:
                 "note": "Core compares each point with the median of its READY weekday/slot group.",
             },
             "diagnostic_statistics": {
-                "uses": ["mad", "p10", "p90"],
+                "uses": ["mad", "p10", "p25", "p75", "p90"],
                 "note": "Stored for inspection only; they do not trigger production detections.",
             },
         }
@@ -1059,7 +1059,7 @@ class BaselineBuilder:
         self._line()
         print(title("  Production Baseline usage"))
         print(dim("  Active Core rule: baseline.median_deviation (median + READY status)"))
-        print(dim("  Diagnostic only: MAD, p10 and p90 (not independent detectors)"))
+        print(dim("  Diagnostic only: MAD, p10, p25, p75 and p90 (not independent detectors)"))
         self._line()
 
         if b is not None and not b.empty:
