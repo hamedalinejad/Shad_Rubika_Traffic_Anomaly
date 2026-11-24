@@ -120,8 +120,10 @@ def _group_stats(
         return {}
     mad_f = _stable_median(np.sort(deviations, kind="mergesort"))
     p10_f = _stable_percentile(v, 10, PERCENTILE_METHOD)
+    p25_f = _stable_percentile(v, 25, PERCENTILE_METHOD)
+    p75_f = _stable_percentile(v, 75, PERCENTILE_METHOD)
     p90_f = _stable_percentile(v, 90, PERCENTILE_METHOD)
-    if not all(np.isfinite(x) for x in (med_f, mad_f, p10_f, p90_f)):
+    if not all(np.isfinite(x) for x in (med_f, mad_f, p10_f, p25_f, p75_f, p90_f)):
         return {}
 
     def _store(x: float):
@@ -137,6 +139,8 @@ def _group_stats(
         "median": _store(med_f),
         "mad": _store(mad_f),
         "p10": _store(p10_f),
+        "p25": _store(p25_f),
+        "p75": _store(p75_f),
         "p90": _store(p90_f),
         "status": "READY" if n >= min_samples else "INSUFFICIENT",
     }
@@ -653,12 +657,16 @@ class BaselineBuilder:
                 sorted_deviations = deviations[deviation_order]
                 mad = _medians_from_sorted(sorted_deviations)
                 p10 = _percentile_from_sorted(10.0)
+                p25 = _percentile_from_sorted(25.0)
+                p75 = _percentile_from_sorted(75.0)
                 p90 = _percentile_from_sorted(90.0)
 
                 finite_stats = (
                     np.isfinite(medians)
                     & np.isfinite(mad)
                     & np.isfinite(p10)
+                    & np.isfinite(p25)
+                    & np.isfinite(p75)
                     & np.isfinite(p90)
                 )
                 valid_groups = (~invalid_groups) & finite_stats
@@ -668,6 +676,8 @@ class BaselineBuilder:
                 baseline["median"] = medians[valid_groups]
                 baseline["mad"] = mad[valid_groups]
                 baseline["p10"] = p10[valid_groups]
+                baseline["p25"] = p25[valid_groups]
+                baseline["p75"] = p75[valid_groups]
                 baseline["p90"] = p90[valid_groups]
                 baseline["status"] = np.where(
                     counts[valid_groups] >= self.min_samples,
@@ -677,7 +687,7 @@ class BaselineBuilder:
 
                 if self._round_to_integer and not baseline.empty:
                     int64_max = 9_223_372_036_854_775_807
-                    for column in ("median", "mad", "p10", "p90"):
+                    for column in ("median", "mad", "p10", "p25", "p75", "p90"):
                         rounded_values = []
                         for raw_value in baseline[column].to_numpy(dtype=np.float64, copy=False):
                             rounded_value = round(float(raw_value))
@@ -728,7 +738,7 @@ class BaselineBuilder:
             ).reset_index(drop=True)
 
             # Respect the configured output schema. The production contract
-            # intentionally omits legacy statistics such as mean/std/p25/p75.
+            # intentionally omits legacy statistics such as mean/std.
             # Only coerce columns that are actually present in this frame.
             integer_columns = {"count", "weekday_index", "slot_index"}
             for col in integer_columns.intersection(baseline.columns):
