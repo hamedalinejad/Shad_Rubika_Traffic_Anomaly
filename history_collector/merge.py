@@ -78,7 +78,7 @@ def _load_source(run_dir: Path) -> tuple[dict[str, Any], dict[str, dict[str, Any
             continue
         name = str(panel.get("panel_file") or "").strip()
         if not name or Path(name).name != name:
-            continue
+            raise HistoryMergeError("Downloaded panel has an invalid panel_file identity.")
         csv_path = None
         recorded_csv = panel.get("csv")
         if isinstance(recorded_csv, str) and recorded_csv.strip():
@@ -96,12 +96,18 @@ def _load_source(run_dir: Path) -> tuple[dict[str, Any], dict[str, dict[str, Any
             # Portable fallback for older manifests or moved History folders.
             candidates = list(run_dir.glob(f"**/{Path(name).stem}__rawv*.csv"))
             if len(candidates) != 1:
-                continue
+                raise HistoryMergeError(
+                    f"Expected exactly one CSV for downloaded panel {name}; found {len(candidates)}."
+                )
             csv_path = candidates[0].resolve()
         folder = csv_path.parent.relative_to(run_dir.resolve()).as_posix()
         if not folder or folder.startswith(".."):
             raise HistoryMergeError(f"Invalid panel folder for {name}.")
         metadata_path = csv_path.with_name(csv_path.stem + ".metadata.json")
+        try:
+            metadata_path.resolve().relative_to(run_dir.resolve())
+        except ValueError as exc:
+            raise HistoryMergeError(f"Metadata sidecar for {name} escapes its History folder.") from exc
         if not metadata_path.is_file():
             raise HistoryMergeError(f"Missing metadata sidecar for {csv_path.relative_to(run_dir)}.")
         metadata = _read_json(metadata_path)
@@ -156,10 +162,16 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
     manifest_a, panels_a = _load_source(source_a)
     manifest_b, panels_b = _load_source(source_b)
     allowed_statuses = {"completed", "completed_with_errors"}
-    if (manifest_a.get("status") not in allowed_statuses and not manifest_a.get("merge")) or (manifest_b.get("status") not in allowed_statuses and not manifest_b.get("merge")):
+    if manifest_a.get("status") not in allowed_statuses or manifest_b.get("status") not in allowed_statuses:
         raise HistoryMergeError("Only completed Histories (including completed-with-errors or prior merged Histories) can be merged.")
     if not panels_a and not panels_b:
         raise HistoryMergeError("Neither selected History contains a verified downloadable CSV.")
+    timezone_a = str((manifest_a.get("requested_range") or {}).get("timezone") or "").strip()
+    timezone_b = str((manifest_b.get("requested_range") or {}).get("timezone") or "").strip()
+    if timezone_a and timezone_b and timezone_a != timezone_b:
+        raise HistoryMergeError(
+            f"History timezones differ ({timezone_a} vs {timezone_b}); normalize the source Histories before merging."
+        )
     common = set(panels_a) & set(panels_b)
     for panel_name in common:
         left, right = panels_a[panel_name], panels_b[panel_name]
@@ -170,6 +182,8 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
         lctx, rctx = lm.get("panel_context") or {}, rm.get("panel_context") or {}
         if str(lctx.get("series_id") or lp.get("series_id") or "") != str(rctx.get("series_id") or rp.get("series_id") or ""):
             raise HistoryMergeError(f"Series identity differs between sources for {panel_name}.")
+        if left["folder"].casefold() != right["folder"].casefold():
+            raise HistoryMergeError(f"Storage folder differs between sources for {panel_name}.")
         # request_sql_sha256 hashes the range-expanded SQL sent to Grafana;
         # it is expected to differ between collection windows. The immutable
         # panel_sha256 above fingerprints the canonical query definition.
@@ -227,8 +241,14 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
                             ts = int(row["timestamp_ms"])
                         except (TypeError, ValueError) as exc:
                             raise HistoryMergeError(f"Invalid timestamp in {source['csv_path'].name}.") from exc
-                        if ts < 0 or row.get("value") is None or str(row.get("value")) == "":
-                            raise HistoryMergeError(f"Invalid data row in {source['csv_path'].name}.")
+                        raw_value = row.get("value")
+                        try:
+                            numeric_value = float(raw_value)
+                        except (TypeError, ValueError, OverflowError) as exc:
+                            raise HistoryMergeError(f"Non-numeric value in {source['csv_path'].name}.") from exc
+                        import math
+                        if ts < 0 or not math.isfinite(numeric_value):
+                            raise HistoryMergeError(f"Invalid timestamp or non-finite value in {source['csv_path'].name}.")
                         if previous_source_ts is not None and ts < previous_source_ts:
                             raise HistoryMergeError(f"Timestamps are not sorted in {source['csv_path'].name}.")
                         previous_source_ts = ts
