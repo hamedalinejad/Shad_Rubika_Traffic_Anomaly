@@ -48,29 +48,73 @@ def _sha256(path: Path) -> str:
 
 
 
-def _grid_coverage_audit(timestamps: list[int], interval_ms: int = 120_000, phase_ms: int = 60_000) -> dict[str, Any]:
-    """Audit merged timestamps against the canonical sampling grid; never fill data."""
+def _requested_grid_bounds(source_metadata: list[dict[str, Any]], timezone_name: str,
+                           interval_ms: int, phase_ms: int) -> tuple[int | None, int | None]:
+    """Resolve the union of source request ranges to inclusive canonical grid slots."""
+    try:
+        from .config import resolve_timezone
+        tz = resolve_timezone(timezone_name)
+        bounds = []
+        for metadata in source_metadata:
+            ranges = (metadata.get("range") or {}).get("source_ranges") or [metadata.get("range") or {}]
+            for item in ranges:
+                start_raw, end_raw = item.get("start_local"), item.get("end_local")
+                if not start_raw or not end_raw:
+                    continue
+                start_dt, end_dt = datetime.fromisoformat(str(start_raw)), datetime.fromisoformat(str(end_raw))
+                if start_dt.tzinfo is None:
+                    start_dt = start_dt.replace(tzinfo=tz)
+                if end_dt.tzinfo is None:
+                    end_dt = end_dt.replace(tzinfo=tz)
+                start_ms, end_ms = int(start_dt.timestamp()*1000), int(end_dt.timestamp()*1000)
+                if end_ms < start_ms:
+                    continue
+                first_slot = phase_ms + math.ceil((start_ms-phase_ms)/interval_ms)*interval_ms
+                last_slot = phase_ms + math.floor((end_ms-phase_ms)/interval_ms)*interval_ms
+                if last_slot >= first_slot:
+                    bounds.append((int(first_slot), int(last_slot)))
+        if not bounds:
+            return None, None
+        return min(x[0] for x in bounds), max(x[1] for x in bounds)
+    except Exception:
+        # Do not turn a quality-reporting limitation into a merge failure.
+        return None, None
+
+
+def _grid_coverage_audit(timestamps: list[int], interval_ms: int = 120_000,
+                         phase_ms: int = 60_000, expected_start_ms: int | None = None,
+                         expected_end_ms: int | None = None) -> dict[str, Any]:
+    """Audit merged samples against canonical slots, including requested-range edges."""
     if not timestamps:
         return {"expected_slots": 0, "observed_grid_slots": 0, "missing_grid_slots": 0,
                 "coverage_ratio": 0.0, "off_grid_rows": 0, "largest_gap_slots": 0,
-                "gap_count": 0, "gap_ranges": []}
-    slots = sorted({int(phase_ms + round((int(ts) - phase_ms) / interval_ms) * interval_ms
-                       for ts in timestamps})
-    off_grid = sum(1 for ts in timestamps if abs(int(ts) - (phase_ms + round((int(ts)-phase_ms)/interval_ms)*interval_ms)) > 5000)
-    first, last = slots[0], slots[-1]
-    expected = max(1, ((last-first)//interval_ms)+1)
+                "gap_count": 0, "gap_ranges": [], "requested_range_audit": bool(expected_start_ms is not None and expected_end_ms is not None)}
+    slots = sorted({int(phase_ms + round((int(ts)-phase_ms)/interval_ms)*interval_ms for ts in timestamps)})
+    off_grid = sum(1 for ts in timestamps if abs(int(ts)-(phase_ms+round((int(ts)-phase_ms)/interval_ms)*interval_ms)) > 5000)
+    data_first, data_last = slots[0], slots[-1]
+    first = expected_start_ms if expected_start_ms is not None else data_first
+    last = expected_end_ms if expected_end_ms is not None else data_last
+    expected = max(1, ((last-first)//interval_ms)+1) if last >= first else 0
+    observed_slots = [slot for slot in slots if first <= slot <= last]
     gaps = []
-    for left, right in zip(slots, slots[1:]):
-        missing = max(0, (right-left)//interval_ms - 1)
-        if missing:
-            gaps.append({"after_timestamp_ms": left, "before_timestamp_ms": right, "missing_slots": int(missing)})
-    observed = len(slots)
+    if expected:
+        if observed_slots and observed_slots[0] > first:
+            gaps.append({"after_timestamp_ms": None, "before_timestamp_ms": observed_slots[0], "missing_slots": int((observed_slots[0]-first)//interval_ms)})
+        for left, right in zip(observed_slots, observed_slots[1:]):
+            missing = max(0, (right-left)//interval_ms-1)
+            if missing:
+                gaps.append({"after_timestamp_ms": left, "before_timestamp_ms": right, "missing_slots": int(missing)})
+        if observed_slots and observed_slots[-1] < last:
+            gaps.append({"after_timestamp_ms": observed_slots[-1], "before_timestamp_ms": None, "missing_slots": int((last-observed_slots[-1])//interval_ms)})
+    observed = len(observed_slots)
+    missing = max(0, expected-observed)
     return {"expected_slots": int(expected), "observed_grid_slots": int(observed),
-            "missing_grid_slots": int(max(0, expected-observed)),
-            "coverage_ratio": round(min(1.0, observed/expected), 6) if expected else 0.0,
-            "off_grid_rows": int(off_grid), "largest_gap_slots": int(max((g["missing_slots"] for g in gaps), default=0)),
-            "gap_count": len(gaps), "gap_ranges": gaps[:100],
-            "gap_ranges_truncated": len(gaps) > 100}
+            "missing_grid_slots": int(missing), "coverage_ratio": round(min(1.0, observed/expected),6) if expected else 0.0,
+            "off_grid_rows": int(off_grid), "largest_gap_slots": int(max((g["missing_slots"] for g in gaps),default=0)),
+            "gap_count": len(gaps), "gap_ranges": gaps[:100], "gap_ranges_truncated": len(gaps)>100,
+            "requested_range_audit": bool(expected_start_ms is not None and expected_end_ms is not None),
+            "data_first_slot_ms": int(data_first), "data_last_slot_ms": int(data_last),
+            "expected_start_slot_ms": int(first), "expected_end_slot_ms": int(last)}
 
 def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
     write_json_atomic(path, payload)
@@ -343,7 +387,7 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
             if not timestamps:
                 raise HistoryMergeError(f"No valid data rows found for {panel_name}.")
             first_ts, last_ts = timestamps[0], timestamps[-1]
-            coverage_audit = _grid_coverage_audit(timestamps)
+            requested_start, requested_end = _requested_grid_bounds([s["metadata"] for s in sources], tz_name, 120000, 60000)\n            coverage_audit = _grid_coverage_audit(timestamps, expected_start_ms=requested_start, expected_end_ms=requested_end)
             panel_warnings = []
             if len(sources) == 1:
                 missing_source = "second" if panel_name in panels_a else "first"
