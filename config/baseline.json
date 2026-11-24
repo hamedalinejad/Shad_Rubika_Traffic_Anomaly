@@ -24,6 +24,8 @@
       "median",
       "mad",
       "p10",
+      "p25",
+      "p75",
       "p90"
     ],
     "status": [
@@ -37,6 +39,8 @@
       "median",
       "mad",
       "p10",
+      "p25",
+      "p75",
       "p90",
       "status"
     ]
@@ -49,6 +53,8 @@
     "median": "Reference median for baseline.median_deviation rule",
     "mad": "Median absolute deviation (diagnostic / future use)",
     "p10": "10th percentile (diagnostic / future use)",
+    "p25": "25th percentile (inner Baseline range, diagnostic only)",
+    "p75": "75th percentile (inner Baseline range, diagnostic only)",
     "p90": "90th percentile (diagnostic / future use)",
     "status": "READY if count >= min_samples_ready, else INSUFFICIENT"
   },
