@@ -390,6 +390,8 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
             requested_start, requested_end = _requested_grid_bounds([s["metadata"] for s in sources], tz_name, 120000, 60000)
             coverage_audit = _grid_coverage_audit(timestamps, expected_start_ms=requested_start, expected_end_ms=requested_end)
             panel_warnings = []
+            if not coverage_audit.get("requested_range_audit"):
+                panel_warnings.append("Requested-range coverage could not be resolved from source metadata; coverage is limited to observed data boundaries.")
             if len(sources) == 1:
                 missing_source = "second" if panel_name in panels_a else "first"
                 panel_warnings.append(f"Panel exists in only one selected History; {missing_source} source has no panel data.")
