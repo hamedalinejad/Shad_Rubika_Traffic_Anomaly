@@ -9,6 +9,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -246,7 +247,6 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
                             numeric_value = float(raw_value)
                         except (TypeError, ValueError, OverflowError) as exc:
                             raise HistoryMergeError(f"Non-numeric value in {source['csv_path'].name}.") from exc
-                        import math
                         if ts < 0 or not math.isfinite(numeric_value):
                             raise HistoryMergeError(f"Invalid timestamp or non-finite value in {source['csv_path'].name}.")
                         if previous_source_ts is not None and ts < previous_source_ts:
