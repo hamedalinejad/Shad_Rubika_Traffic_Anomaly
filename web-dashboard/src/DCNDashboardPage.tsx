@@ -81,15 +81,52 @@ function timeLabel(value: number): string {
 }
 
 type BandVisibility = { outer: boolean; inner: boolean; median: boolean };
+type BaselineThresholds = { abovePercent: number | null; belowPercent: number | null };
+type ThresholdInput = { above: string; below: string };
 
 const DEFAULT_BANDS: BandVisibility = { outer: true, inner: true, median: true };
+const EMPTY_THRESHOLD_INPUT: ThresholdInput = { above: "", below: "" };
 
-function Chart({ series, bands = { outer: false, inner: false, median: false } }: { series: DcnSeries[]; bands?: BandVisibility }) {
-  const baselineVisible = bands.outer || bands.inner || bands.median;
+function parseThresholdPercent(value: string): number | null {
+  if (!value.trim()) return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
+
+function percentLabel(value: number): string {
+  return Number(value.toFixed(2)).toLocaleString("en-US", { maximumFractionDigits: 2 }) + "%";
+}
+
+function Chart({
+  series,
+  bands = { outer: false, inner: false, median: false },
+  thresholds = { abovePercent: null, belowPercent: null },
+}: {
+  series: DcnSeries[];
+  bands?: BandVisibility;
+  thresholds?: BaselineThresholds;
+}) {
+  const thresholdsEnabled = thresholds.abovePercent !== null || thresholds.belowPercent !== null;
+  const baselineVisible = bands.outer || bands.inner || bands.median || thresholdsEnabled;
   const safeSeries = series.map((item) => ({
     ...item,
     points: item.points.filter((point) => Number.isFinite(point.timestamp_ms) && Number.isFinite(point.value)),
     baseline_points: (item.baseline_points || []).filter((point) => Number.isFinite(point.timestamp_ms) && Number.isFinite(point.value)),
+  }));
+  const makeThresholdPoints = (item: DcnSeries, percentage: number | null, direction: "above" | "below") => {
+    if (percentage === null || !Number.isFinite(percentage)) return [];
+    return [...(item.baseline_points || [])]
+      .sort((a, b) => a.timestamp_ms - b.timestamp_ms)
+      .map((point) => ({
+        timestamp_ms: point.timestamp_ms,
+        value: point.value + (direction === "above" ? 1 : -1) * Math.abs(point.value) * percentage / 100,
+      }))
+      .filter((point) => Number.isFinite(point.value));
+  };
+  const thresholdSeries = safeSeries.map((item) => ({
+    key: item.series_id || item.itemid || item.label,
+    above: makeThresholdPoints(item, thresholds.abovePercent, "above"),
+    below: makeThresholdPoints(item, thresholds.belowPercent, "below"),
   }));
   const drawable = safeSeries.filter((item) => item.points.length > 0 || (baselineVisible && (item.baseline_points?.length || 0) > 0));
   if (!drawable.length) {
@@ -138,6 +175,10 @@ function Chart({ series, bands = { outer: false, inner: false, median: false } }
       ...(Number.isFinite(point.inner_low_value) ? [Number(point.inner_low_value)] : []),
       ...(Number.isFinite(point.inner_high_value) ? [Number(point.inner_high_value)] : []),
     ]) : []),
+    ...thresholdSeries.flatMap((line) => [
+      ...line.above.map((point) => point.value),
+      ...line.below.map((point) => point.value),
+    ]),
   ]);
   if (!plottedValues.length) {
     return (
@@ -263,6 +304,37 @@ function Chart({ series, bands = { outer: false, inner: false, median: false } }
           </path>
         );
       })}
+      {thresholdsEnabled && thresholdSeries.map((line, index) => {
+        const abovePath = line.above.length ? linePath(line.above) : "";
+        const belowPath = line.below.length ? linePath(line.below) : "";
+        const lastAbove = line.above[line.above.length - 1];
+        const lastBelow = line.below[line.below.length - 1];
+        const key = String(line.key || index);
+        return (
+          <g key={key + "-baseline-thresholds"}>
+            {abovePath && (
+              <>
+                <path d={abovePath} fill="none" stroke="#f97316" strokeWidth="6" opacity="0.15" strokeLinecap="round" />
+                <path d={abovePath} fill="none" stroke="#ea580c" strokeWidth="2.8" strokeDasharray="10 4 2 4" strokeLinecap="round" strokeLinejoin="round">
+                  <title>Upper Baseline threshold · +{percentLabel(thresholds.abovePercent!)} · Baseline median plus {percentLabel(thresholds.abovePercent!)}</title>
+                </path>
+                {lastAbove && <circle cx={xAt(lastAbove.timestamp_ms)} cy={yAt(lastAbove.value)} r="3.6" fill="#ea580c" stroke="#fff" strokeWidth="1.5" />}
+                {lastAbove && <text className="dcn-chart-threshold-label dcn-chart-threshold-upper" x={xAt(lastAbove.timestamp_ms) - 7} y={yAt(lastAbove.value) - 8} textAnchor="end">+{percentLabel(thresholds.abovePercent!)}</text>}
+              </>
+            )}
+            {belowPath && (
+              <>
+                <path d={belowPath} fill="none" stroke="#0891b2" strokeWidth="6" opacity="0.15" strokeLinecap="round" />
+                <path d={belowPath} fill="none" stroke="#0e7490" strokeWidth="2.8" strokeDasharray="4 4" strokeLinecap="round" strokeLinejoin="round">
+                  <title>Lower Baseline threshold · −{percentLabel(thresholds.belowPercent!)} · Baseline median minus {percentLabel(thresholds.belowPercent!)}</title>
+                </path>
+                {lastBelow && <circle cx={xAt(lastBelow.timestamp_ms)} cy={yAt(lastBelow.value)} r="3.6" fill="#0e7490" stroke="#fff" strokeWidth="1.5" />}
+                {lastBelow && <text className="dcn-chart-threshold-label dcn-chart-threshold-lower" x={xAt(lastBelow.timestamp_ms) - 7} y={yAt(lastBelow.value) + 14} textAnchor="end">−{percentLabel(thresholds.belowPercent!)}</text>}
+              </>
+            )}
+          </g>
+        );
+      })}
     </svg>
   );
 }
@@ -364,6 +436,7 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
   const withNoData = queryCards.filter(({ series }) => series.status === "no_data").length;
   const unavailable = queryCards.length - ready - withNoData;
   const [bandVisibilityBySeries, setBandVisibilityBySeries] = useState<Record<string, BandVisibility>>({});
+  const [thresholdInputBySeries, setThresholdInputBySeries] = useState<Record<string, ThresholdInput>>({});
   const activeBaselineCount = new Set(queryCards
     .filter(({ series }) => series.series_id && String(series.baseline_status || "").startsWith("active"))
     .map(({ series }) => series.series_id)).size;
@@ -398,6 +471,21 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
             const hasInnerQuantiles = (series.baseline_points || []).some(
               (point) => Number.isFinite(point.inner_low_value) && Number.isFinite(point.inner_high_value),
             );
+            const thresholdInput = thresholdInputBySeries[key] || EMPTY_THRESHOLD_INPUT;
+            const thresholdValues: BaselineThresholds = {
+              abovePercent: parseThresholdPercent(thresholdInput.above),
+              belowPercent: parseThresholdPercent(thresholdInput.below),
+            };
+            const hasThresholdInput = thresholdValues.abovePercent !== null || thresholdValues.belowPercent !== null;
+            const hasBaselineMedian = (series.baseline_points || []).some(
+              (point) => Number.isFinite(point.timestamp_ms) && Number.isFinite(point.value),
+            );
+            const updateThresholdInput = (field: keyof ThresholdInput, value: string) => {
+              setThresholdInputBySeries((state) => ({
+                ...state,
+                [key]: { ...(state[key] || EMPTY_THRESHOLD_INPUT), [field]: value },
+              }));
+            };
             return (
               <article className="query-chart-card" key={key}>
                 <div className="query-chart-card-head">
@@ -431,7 +519,35 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
                   })}
                   <button type="button" className="query-band-reset" onClick={() => setBandVisibilityBySeries((state) => ({ ...state, [key]: DEFAULT_BANDS }))}>Reset</button>
                 </div>
-                <div className="query-chart-plot"><Chart series={[series]} bands={bandVisibilityBySeries[key] || DEFAULT_BANDS} /></div>
+                <div className="query-threshold-controls" role="group" aria-label={"Dynamic Baseline threshold controls for " + series.label}>
+                  <label className="query-threshold-field query-threshold-above">
+                    <span><i /> + ABOVE BASELINE</span>
+                    <div>
+                      <input type="number" min="0" step="any" inputMode="decimal" value={thresholdInput.above}
+                        aria-label={"Percent above Baseline for " + series.label}
+                        placeholder="Off"
+                        onChange={(event) => updateThresholdInput("above", event.target.value)} />
+                      <small>%</small>
+                    </div>
+                  </label>
+                  <label className="query-threshold-field query-threshold-below">
+                    <span><i /> − BELOW BASELINE</span>
+                    <div>
+                      <input type="number" min="0" step="any" inputMode="decimal" value={thresholdInput.below}
+                        aria-label={"Percent below Baseline for " + series.label}
+                        placeholder="Off"
+                        onChange={(event) => updateThresholdInput("below", event.target.value)} />
+                      <small>%</small>
+                    </div>
+                  </label>
+                  <small className="query-threshold-help">Each line follows the active Baseline median at every timestamp.</small>
+                </div>
+                <div className="query-chart-plot">
+                  <Chart series={[series]} bands={bandVisibilityBySeries[key] || DEFAULT_BANDS} thresholds={thresholdValues} />
+                </div>
+                {hasThresholdInput && !hasBaselineMedian && (
+                  <p className="query-threshold-notice">Threshold values are saved for this query, but no active READY Baseline median points are available to draw the lines.</p>
+                )}
                 {series.baseline_points?.length && !hasInnerQuantiles && (
                   <p className="query-baseline-notice">
                     P25–P75 values are not stored in this active Baseline version. Rebuild the Baseline to generate the inner range.
@@ -442,6 +558,8 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
                   <span><i className="query-legend-baseline" /> BASELINE MEDIAN</span>
                   <span><i className="query-legend-outer-band" /> OUTER BAND · P10–P90</span>
                   <span><i className="query-legend-inner-band" /> INNER BAND · P25–P75</span>
+                  {thresholdValues.abovePercent !== null && <span><i className="query-legend-threshold-upper" /> +{percentLabel(thresholdValues.abovePercent)} ABOVE</span>}
+                  {thresholdValues.belowPercent !== null && <span><i className="query-legend-threshold-lower" /> −{percentLabel(thresholdValues.belowPercent)} BELOW</span>}
                   <small>{series.baseline_status === "active" || series.baseline_status === "active_no_ready_slots" ? `VERSION · ${series.baseline_id || "ACTIVE"}` : "BASELINE · NOT AVAILABLE"}</small>
                 </div>
                 <div className="query-chart-foot">
