@@ -65,3 +65,5 @@
 .query-band-controls-card button{min-height:27px;padding:4px 7px;font-size:9px;}
 .query-band-controls-card .query-band-reset{margin-left:auto;}
 @media(max-width:640px){.query-band-controls-card{gap:5px;}.query-band-controls-card .query-band-reset{margin-left:auto;}}
+
+.query-baseline-notice{margin:4px 0 8px;padding:7px 9px;border-left:3px solid #d99b35;border-radius:5px;background:var(--surface-soft);color:var(--muted);font-size:9px;line-height:1.5;}
