@@ -395,6 +395,9 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
             const first = ordered.length ? ordered[0] : null;
             const delta = latest && first ? latest.value - first.value : null;
             const status = series.status === "ready" ? "ready" : series.status === "no_data" ? "waiting" : "attention";
+            const hasInnerQuantiles = (series.baseline_points || []).some(
+              (point) => Number.isFinite(point.inner_low_value) && Number.isFinite(point.inner_high_value),
+            );
             return (
               <article className="query-chart-card" key={key}>
                 <div className="query-chart-card-head">
@@ -429,6 +432,11 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
                   <button type="button" className="query-band-reset" onClick={() => setBandVisibilityBySeries((state) => ({ ...state, [key]: DEFAULT_BANDS }))}>Reset</button>
                 </div>
                 <div className="query-chart-plot"><Chart series={[series]} bands={bandVisibilityBySeries[key] || DEFAULT_BANDS} /></div>
+                {series.baseline_points?.length && !hasInnerQuantiles && (
+                  <p className="query-baseline-notice">
+                    P25–P75 values are not stored in this active Baseline version. Rebuild the Baseline to generate the inner range.
+                  </p>
+                )}
                 <div className="query-baseline-legend">
                   <span><i className="query-legend-live" /> LIVE TELEMETRY</span>
                   <span><i className="query-legend-baseline" /> BASELINE MEDIAN</span>
