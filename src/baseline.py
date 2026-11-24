@@ -781,6 +781,28 @@ class BaselineBuilder:
                 for col in {"median", "mad", "p10", "p25", "p75", "p90", "iqr", "min", "max", "mean", "std"}.intersection(baseline.columns):
                     baseline[col] = pd.to_numeric(baseline[col], errors="raise").round()
 
+        if not baseline.empty:
+            quantile_columns = ("p10", "p25", "median", "p75", "p90")
+            if all(column in baseline.columns for column in quantile_columns):
+                quantile_values = baseline.loc[:, quantile_columns].to_numpy(dtype=np.float64)
+                ordered_rows = np.all(
+                    quantile_values[:, :-1] <= quantile_values[:, 1:],
+                    axis=1,
+                )
+                if not bool(np.all(ordered_rows)):
+                    bad_position = int(np.flatnonzero(~ordered_rows)[0])
+                    bad_row = baseline.iloc[bad_position]
+                    raise RuntimeError(
+                        "Baseline quantiles became unordered after output "
+                        "normalization for "
+                        f"{self.series_id} weekday_index={int(bad_row['weekday_index'])}, "
+                        f"slot_index={int(bad_row['slot_index'])}: "
+                        + ", ".join(
+                            f"{column}={bad_row[column]!r}"
+                            for column in quantile_columns
+                        )
+                    )
+
         ready = int((baseline["status"] == "READY").sum()) if len(baseline) else 0
         insuf = int((baseline["status"] == "INSUFFICIENT").sum()) if len(baseline) else 0
 
