@@ -47,6 +47,31 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+
+def _grid_coverage_audit(timestamps: list[int], interval_ms: int = 120_000, phase_ms: int = 60_000) -> dict[str, Any]:
+    """Audit merged timestamps against the canonical sampling grid; never fill data."""
+    if not timestamps:
+        return {"expected_slots": 0, "observed_grid_slots": 0, "missing_grid_slots": 0,
+                "coverage_ratio": 0.0, "off_grid_rows": 0, "largest_gap_slots": 0,
+                "gap_count": 0, "gap_ranges": []}
+    slots = sorted({int(phase_ms + round((int(ts) - phase_ms) / interval_ms) * interval_ms
+                       for ts in timestamps})
+    off_grid = sum(1 for ts in timestamps if abs(int(ts) - (phase_ms + round((int(ts)-phase_ms)/interval_ms)*interval_ms)) > 5000)
+    first, last = slots[0], slots[-1]
+    expected = max(1, ((last-first)//interval_ms)+1)
+    gaps = []
+    for left, right in zip(slots, slots[1:]):
+        missing = max(0, (right-left)//interval_ms - 1)
+        if missing:
+            gaps.append({"after_timestamp_ms": left, "before_timestamp_ms": right, "missing_slots": int(missing)})
+    observed = len(slots)
+    return {"expected_slots": int(expected), "observed_grid_slots": int(observed),
+            "missing_grid_slots": int(max(0, expected-observed)),
+            "coverage_ratio": round(min(1.0, observed/expected), 6) if expected else 0.0,
+            "off_grid_rows": int(off_grid), "largest_gap_slots": int(max((g["missing_slots"] for g in gaps), default=0)),
+            "gap_count": len(gaps), "gap_ranges": gaps[:100],
+            "gap_ranges_truncated": len(gaps) > 100}
+
 def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
     write_json_atomic(path, payload)
 
@@ -318,6 +343,15 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
             if not timestamps:
                 raise HistoryMergeError(f"No valid data rows found for {panel_name}.")
             first_ts, last_ts = timestamps[0], timestamps[-1]
+            coverage_audit = _grid_coverage_audit(timestamps)
+            panel_warnings = []
+            if len(sources) == 1:
+                missing_source = "second" if panel_name in panels_a else "first"
+                panel_warnings.append(f"Panel exists in only one selected History; {missing_source} source has no panel data.")
+            if coverage_audit["coverage_ratio"] < 0.95:
+                panel_warnings.append(f"Merged timestamp-grid coverage is below 95% ({coverage_audit[\"coverage_ratio\"]:.1%}).")
+            if coverage_audit["off_grid_rows"]:
+                panel_warnings.append(f"{coverage_audit[\"off_grid_rows\"]} rows are outside the 5-second grid-jitter tolerance.")
             base_meta = template["metadata"]
             context = dict(base_meta.get("panel_context") or {})
             range_a = (sources[0]["metadata"].get("range") or {})
@@ -370,6 +404,8 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
                     "expected_grid_interval_ms": 120000,
                     "expected_grid_phase_ms": 60000,
                     "jitter_tolerance_ms": 5000,
+                    "coverage_audit": coverage_audit,
+                    "warnings": panel_warnings,
                 },
             }
             _atomic_json(metadata_path, metadata)
@@ -392,6 +428,7 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
                 "range_label": "merged",
                 "output_folder": folder,
                 "merge": metadata["merge"],
+                "quality": {"coverage": coverage_audit, "warnings": panel_warnings},
             })
             panel_records.append(panel_template)
             total_rows += len(timestamps)
@@ -421,6 +458,7 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
             "summary": {"total_panels": len(panel_records), "completed_panels": len(panel_records), "successful_panels": len(panel_records), "failed_panels": 0, "total_rows": total_rows, "progress_percent": 100},
             "panels": panel_records,
             "errors": [],
+            "quality": {"panels_with_warnings": sum(1 for p in panel_records if (p.get("quality") or {}).get("warnings")), "panel_warning_count": sum(len((p.get("quality") or {}).get("warnings") or []) for p in panel_records), "warning_panels": [p["panel_file"] for p in panel_records if (p.get("quality") or {}).get("warnings")], "coverage_audit_version": "grid_coverage_v1"},
         }
         _atomic_json(output / "collection_manifest.json", result_manifest)
         _atomic_json(output / "progress.json", {"schema_version": 1, "run_id": run_id, "status": "completed", **result_manifest["summary"]})
