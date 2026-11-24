@@ -588,203 +588,79 @@ class BaselineBuilder:
         return windowed
 
     def compute_baseline(self) -> pd.DataFrame:
+        """Compute all statistics from one canonical, independently sorted group.
+
+        The previous vectorized path maintained a second percentile
+        implementation and a parallel group-code/index alignment. Since the
+        Baseline table is small (at most 7 * 720 groups), prefer one canonical
+        group routine over that duplicated optimization. This guarantees that
+        every percentile in a row is derived from the exact same sorted sample.
+        """
         self._check_stop()
         if self.df is None or self.df.empty:
             raise RuntimeError("No data after window filter.")
 
         df = self.df
         t0 = time.perf_counter()
+        records: list[dict[str, Any]] = []
+        grouped = df.groupby(GROUP_COLS, sort=True, observed=True)
+        n_groups = int(grouped.ngroups)
 
-        if PERCENTILE_METHOD in {"linear", "midpoint"}:
-            # The former implementation materialized a pandas DataFrame for
-            # each of up to 5,040 weekday/slot groups and sorted every group in
-            # Python. Factorize the keys once, then sort and calculate each
-            # statistic with NumPy array operations. The median, percentile,
-            # MAD and overflow rules deliberately mirror _group_stats.
-            source_values = df["value"].to_numpy(dtype=np.float64, copy=False)
-            valid_rows = (
-                np.isfinite(source_values)
-                & df[GROUP_COLS].notna().all(axis=1).to_numpy(dtype=bool)
-            )
-            key_frame = df.loc[valid_rows, GROUP_COLS].reset_index(drop=True)
-            values = source_values[valid_rows]
-            grouped = key_frame.groupby(GROUP_COLS, sort=True, observed=True)
-            n_groups = int(grouped.ngroups)
-
-            if n_groups:
+        for group_number, (key, group) in enumerate(grouped):
+            if group_number % 128 == 0:
                 self._check_stop()
-                group_codes = grouped.ngroup().to_numpy(dtype=np.int64, copy=False)
-                counts = np.bincount(group_codes, minlength=n_groups).astype(np.int64, copy=False)
-                starts = np.cumsum(counts, dtype=np.int64) - counts
+            series_id, weekday_index, slot_index = key
+            group_values = pd.to_numeric(
+                group["value"], errors="coerce"
+            ).to_numpy(dtype=np.float64, na_value=np.nan)
+            stats = _group_stats(
+                group_values,
+                self.min_samples,
+                round_to_integer=self._round_to_integer,
+            )
+            if not stats:
+                continue
+            records.append({
+                "series_id": str(series_id),
+                "weekday_index": int(weekday_index),
+                "slot_index": int(slot_index),
+                **stats,
+            })
 
-                order = np.lexsort((values, group_codes))
-                sorted_codes = group_codes[order]
-                sorted_values = values[order]
-
-                def _medians_from_sorted(sorted_array: np.ndarray) -> np.ndarray:
-                    lower_index = starts + (counts - 1) // 2
-                    upper_index = starts + counts // 2
-                    lower = sorted_array[lower_index]
-                    upper = sorted_array[upper_index]
-                    even = (counts % 2) == 0
-                    result = upper.copy()
-                    result[even] = lower[even] / 2.0 + upper[even] / 2.0
-                    return result
-
-                def _percentile_from_sorted(percentile: float) -> np.ndarray:
-                    # Keep each group's interpolation local to its own sorted
-                    # slice. This deliberately uses the same scalar routine as
-                    # _group_stats so the optimized path cannot drift from the
-                    # canonical percentile semantics at floating-point edges.
-                    result = np.empty(n_groups, dtype=np.float64)
-                    for group_number in range(n_groups):
-                        if group_number % 256 == 0:
-                            self._check_stop()
-                        start = int(starts[group_number])
-                        end = start + int(counts[group_number])
-                        result[group_number] = _stable_percentile(
-                            sorted_values[start:end],
-                            percentile,
-                            PERCENTILE_METHOD,
-                        )
-                    return result
-
-                medians = _medians_from_sorted(sorted_values)
-                with np.errstate(over="ignore", invalid="ignore"):
-                    deviations = np.abs(sorted_values - medians[sorted_codes])
-                invalid_deviation = ~np.isfinite(deviations)
-                invalid_groups = (
-                    np.bincount(
-                        sorted_codes[invalid_deviation], minlength=n_groups
-                    ) > 0
-                )
-
-                deviation_order = np.lexsort((deviations, sorted_codes))
-                sorted_deviations = deviations[deviation_order]
-                mad = _medians_from_sorted(sorted_deviations)
-                p10 = _percentile_from_sorted(10.0)
-                p25 = _percentile_from_sorted(25.0)
-                p75 = _percentile_from_sorted(75.0)
-                p90 = _percentile_from_sorted(90.0)
-
-                finite_stats = (
-                    np.isfinite(medians)
-                    & np.isfinite(mad)
-                    & np.isfinite(p10)
-                    & np.isfinite(p25)
-                    & np.isfinite(p75)
-                    & np.isfinite(p90)
-                )
-                # A quantile vector must be monotone for every group.
-                # Fail before writing an artifact and include group coordinates
-                # and raw values so a bad input or algorithm regression is
-                # diagnosable without inspecting an already-published file.
-                quantile_ordered = (
-                    (p10 <= p25)
-                    & (p25 <= medians)
-                    & (medians <= p75)
-                    & (p75 <= p90)
-                )
-                invalid_quantiles = ~quantile_ordered
-                if np.any(invalid_quantiles):
-                    bad_group = int(np.flatnonzero(invalid_quantiles)[0])
-                    group_key = grouped.size().index[bad_group]
-                    start = int(starts[bad_group])
-                    end = start + int(counts[bad_group])
-                    sample_values = sorted_values[start:end]
-                    raise RuntimeError(
-                        "Baseline percentile calculation produced unordered "
-                        f"quantiles for {self.series_id} group={group_key}: "
-                        f"p10={p10[bad_group]!r}, p25={p25[bad_group]!r}, "
-                        f"median={medians[bad_group]!r}, "
-                        f"p75={p75[bad_group]!r}, p90={p90[bad_group]!r}; "
-                        f"sample_count={counts[bad_group]}, "
-                        f"value_min={sample_values[0]!r}, "
-                        f"value_max={sample_values[-1]!r}, "
-                        f"percentile_method={PERCENTILE_METHOD!r}."
-                    )
-                valid_groups = (~invalid_groups) & finite_stats
-                group_index = grouped.size().index
-                baseline = group_index[valid_groups].to_frame(index=False)
-                baseline["count"] = counts[valid_groups]
-                baseline["median"] = medians[valid_groups]
-                baseline["mad"] = mad[valid_groups]
-                baseline["p10"] = p10[valid_groups]
-                baseline["p25"] = p25[valid_groups]
-                baseline["p75"] = p75[valid_groups]
-                baseline["p90"] = p90[valid_groups]
-                baseline["status"] = np.where(
-                    counts[valid_groups] >= self.min_samples,
-                    "READY",
-                    "INSUFFICIENT",
-                )
-
-                if self._round_to_integer and not baseline.empty:
-                    int64_max = 9_223_372_036_854_775_807
-                    for column in ("median", "mad", "p10", "p25", "p75", "p90"):
-                        rounded_values = []
-                        for raw_value in baseline[column].to_numpy(dtype=np.float64, copy=False):
-                            rounded_value = round(float(raw_value))
-                            if abs(rounded_value) > int64_max:
-                                raise OverflowError(
-                                    "rounded Baseline statistic exceeds signed 64-bit range"
-                                )
-                            rounded_values.append(rounded_value)
-                        baseline[column] = pd.Series(
-                            rounded_values, index=baseline.index, dtype="int64"
-                        )
-            else:
-                n_groups = 0
-                baseline = pd.DataFrame(columns=BASELINE_COLUMNS)
-        else:
-            # Preserve support for NumPy percentile methods that pandas does
-            # not expose as GroupBy.quantile interpolation modes.
-            records: list[dict[str, Any]] = []
-            grouped = df.groupby(GROUP_COLS, sort=True, observed=True)
-            n_groups = int(grouped.ngroups)
-            for group_index, (key, grp) in enumerate(grouped):
-                if group_index % 128 == 0:
-                    self._check_stop()
-                series_id, weekday_index, slot_index = key
-                group_values = grp["value"].to_numpy(dtype=np.float64, copy=False)
-                stats = _group_stats(
-                    group_values,
-                    self.min_samples,
-                    round_to_integer=self._round_to_integer,
-                )
-                if not stats:
-                    continue
-                records.append({
-                    "series_id": series_id,
-                    "weekday_index": int(weekday_index),
-                    "slot_index": int(slot_index),
-                    **stats,
-                })
-            baseline = pd.DataFrame.from_records(records)
-
+        baseline = pd.DataFrame.from_records(records)
         self._check_stop()
         elapsed = time.perf_counter() - t0
 
         if not baseline.empty:
-            baseline = baseline[BASELINE_COLUMNS]
-            baseline = baseline.sort_values(
+            missing_output_columns = sorted(set(BASELINE_COLUMNS) - set(baseline.columns))
+            if missing_output_columns:
+                raise RuntimeError(
+                    "Baseline statistics are missing configured output columns: "
+                    f"{missing_output_columns}"
+                )
+            baseline = baseline[BASELINE_COLUMNS].sort_values(
                 ["series_id", "weekday_index", "slot_index"]
             ).reset_index(drop=True)
 
-            # Respect the configured output schema. The production contract
-            # intentionally omits legacy statistics such as mean/std.
-            # Only coerce columns that are actually present in this frame.
             integer_columns = {"count", "weekday_index", "slot_index"}
             for col in integer_columns.intersection(baseline.columns):
-                baseline[col] = pd.to_numeric(baseline[col], errors="raise").astype("int64")
+                baseline[col] = pd.to_numeric(
+                    baseline[col], errors="raise"
+                ).astype("int64")
             if ROUND_STATS_TO_INT:
-                for col in {"median", "mad", "p10", "p25", "p75", "p90", "iqr", "min", "max", "mean", "std"}.intersection(baseline.columns):
-                    baseline[col] = pd.to_numeric(baseline[col], errors="raise").round()
+                for col in {
+                    "median", "mad", "p10", "p25", "p75", "p90",
+                    "iqr", "min", "max", "mean", "std",
+                }.intersection(baseline.columns):
+                    baseline[col] = pd.to_numeric(
+                        baseline[col], errors="raise"
+                    ).round()
 
-        if not baseline.empty:
             quantile_columns = ("p10", "p25", "median", "p75", "p90")
             if all(column in baseline.columns for column in quantile_columns):
-                quantile_values = baseline.loc[:, quantile_columns].to_numpy(dtype=np.float64)
+                quantile_values = baseline.loc[
+                    :, quantile_columns
+                ].to_numpy(dtype=np.float64)
                 ordered_rows = np.all(
                     quantile_values[:, :-1] <= quantile_values[:, 1:],
                     axis=1,
@@ -793,8 +669,7 @@ class BaselineBuilder:
                     bad_position = int(np.flatnonzero(~ordered_rows)[0])
                     bad_row = baseline.iloc[bad_position]
                     raise RuntimeError(
-                        "Baseline quantiles became unordered after output "
-                        "normalization for "
+                        "Canonical Baseline quantiles are not monotonic for "
                         f"{self.series_id} weekday_index={int(bad_row['weekday_index'])}, "
                         f"slot_index={int(bad_row['slot_index'])}: "
                         + ", ".join(
@@ -816,10 +691,7 @@ class BaselineBuilder:
         self.meta["built_at_utc"] = datetime.now(timezone.utc).strftime(
             "%Y-%m-%dT%H:%M:%SZ"
         )
-
-        # Keep the report aligned with the canonical production Rule set.
-        # Only median is consumed by baseline.median_deviation in Core;
-        # MAD and percentiles are descriptive metadata, not active detectors.
+        self.meta["percentile_engine"] = "canonical_per_group_sorted_v2"
         self.meta["detection_layers"] = {
             "active_rule": {
                 "rule_id": "baseline.median_deviation",
@@ -832,7 +704,11 @@ class BaselineBuilder:
             },
         }
 
-        expected_slots_per_day = min(720, max(1, (86400 + self.source_interval_seconds - 1) // self.source_interval_seconds))
+        expected_slots_per_day = min(
+            720,
+            max(1, (86400 + self.source_interval_seconds - 1)
+                // self.source_interval_seconds),
+        )
         expected_full_week_slots = 7 * expected_slots_per_day
         observed_slots = int(len(baseline))
         ready_slots = ready
@@ -841,7 +717,6 @@ class BaselineBuilder:
             self.meta["count_max"] = int(baseline["count"].max())
             self.meta["count_median"] = float(baseline["count"].median())
             self.meta["median_of_medians"] = float(baseline["median"].median())
-            # Backward-compatible ratio: READY among observed weekday/slot groups.
             self.meta["ready_ratio"] = round(ready / observed_slots, 4)
             weekday_coverage = {}
             for weekday in range(7):
@@ -858,14 +733,20 @@ class BaselineBuilder:
             self.meta["median_of_medians"] = None
             self.meta["ready_ratio"] = 0.0
             weekday_coverage = {
-                str(weekday): {"observed_slots": 0, "ready_slots": 0, "expected_slots": expected_slots_per_day}
+                str(weekday): {
+                    "observed_slots": 0,
+                    "ready_slots": 0,
+                    "expected_slots": expected_slots_per_day,
+                }
                 for weekday in range(7)
             }
 
         self.meta["source_interval_seconds"] = int(self.source_interval_seconds)
         self.meta["expected_slots_per_day"] = int(expected_slots_per_day)
         self.meta["observed_slots"] = observed_slots
-        self.meta["missing_slots"] = max(0, expected_full_week_slots - observed_slots)
+        self.meta["missing_slots"] = max(
+            0, expected_full_week_slots - observed_slots
+        )
         self.meta["expected_full_week_slots"] = expected_full_week_slots
         self.meta["slot_coverage_ratio"] = round(
             min(1.0, observed_slots / expected_full_week_slots), 4
@@ -873,9 +754,9 @@ class BaselineBuilder:
         self.meta["ready_coverage_ratio"] = round(
             ready_slots / expected_full_week_slots, 4
         )
-        self.meta["observed_ready_ratio"] = round(
-            ready_slots / observed_slots, 4
-        ) if observed_slots else 0.0
+        self.meta["observed_ready_ratio"] = (
+            round(ready_slots / observed_slots, 4) if observed_slots else 0.0
+        )
         self.meta["weekday_coverage"] = weekday_coverage
 
         self.baseline = baseline
