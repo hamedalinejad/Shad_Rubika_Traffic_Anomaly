@@ -351,7 +351,7 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
             if coverage_audit["coverage_ratio"] < 0.95:
                 panel_warnings.append(f"Merged timestamp-grid coverage is below 95% ({coverage_audit[\"coverage_ratio\"]:.1%}).")
             if coverage_audit["off_grid_rows"]:
-                panel_warnings.append(f"{coverage_audit[\"off_grid_rows\"]} rows are outside the 5-second grid-jitter tolerance.")
+                panel_warnings.append(str(coverage_audit["off_grid_rows"]) + " rows are outside the 5-second grid-jitter tolerance.")
             base_meta = template["metadata"]
             context = dict(base_meta.get("panel_context") or {})
             range_a = (sources[0]["metadata"].get("range") or {})
