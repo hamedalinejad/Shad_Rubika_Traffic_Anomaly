@@ -108,8 +108,25 @@ function Chart({ series, bands = DEFAULT_BANDS }: { series: DcnSeries[]; bands?:
     ...item.points,
     ...(baselineVisible ? item.baseline_points || [] : []),
   ]);
-  const minTime = Math.min(...all.map((point) => point.timestamp_ms));
-  const maxTime = Math.max(...all.map((point) => point.timestamp_ms));
+  if (!all.length) {
+    return (
+      <div className="dcn-empty-chart">
+        <div>
+          <strong>No finite samples are available to plot</strong>
+          <div>All received points were empty or contained invalid numeric values.</div>
+        </div>
+      </div>
+    );
+  }
+  const timeRange = all.reduce(
+    (range, point) => ({
+      min: Math.min(range.min, point.timestamp_ms),
+      max: Math.max(range.max, point.timestamp_ms),
+    }),
+    { min: Number.POSITIVE_INFINITY, max: Number.NEGATIVE_INFINITY },
+  );
+  const minTime = timeRange.min;
+  const maxTime = timeRange.max;
   const plottedValues = drawable.flatMap((item) => [
     ...item.points.map((point) => point.value),
     ...(bands.median ? (item.baseline_points || []).map((point) => point.value) : []),
@@ -122,8 +139,25 @@ function Chart({ series, bands = DEFAULT_BANDS }: { series: DcnSeries[]; bands?:
       ...(Number.isFinite(point.inner_high_value) ? [Number(point.inner_high_value)] : []),
     ]) : []),
   ]);
-  const rawMin = Math.min(...plottedValues);
-  const rawMax = Math.max(...plottedValues);
+  if (!plottedValues.length) {
+    return (
+      <div className="dcn-empty-chart">
+        <div>
+          <strong>No visible values are available to plot</strong>
+          <div>Enable a Baseline layer or wait for finite live samples.</div>
+        </div>
+      </div>
+    );
+  }
+  const valueRange = plottedValues.reduce(
+    (range, value) => ({
+      min: Math.min(range.min, value),
+      max: Math.max(range.max, value),
+    }),
+    { min: Number.POSITIVE_INFINITY, max: Number.NEGATIVE_INFINITY },
+  );
+  const rawMin = valueRange.min;
+  const rawMax = valueRange.max;
   const span = rawMax - rawMin;
   const pad = span > 0 ? span * 0.08 : Math.max(Math.abs(rawMax) * 0.08, 1);
   const minValue = rawMin - pad;
@@ -260,7 +294,9 @@ function PanelCard({ panel, search }: { panel: DcnPanel; search: string }) {
       {["stat", "gauge"].includes(String(panel.viz_type || "").toLowerCase()) ? (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))", gap: 10, padding: "12px 0" }}>
           {visible.map((item, index) => {
-            const ordered = [...item.points].sort((a, b) => a.timestamp_ms - b.timestamp_ms);
+            const ordered = item.points
+              .filter((point) => Number.isFinite(point.timestamp_ms) && Number.isFinite(point.value))
+              .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
             const latest = ordered.length ? ordered[ordered.length - 1] : null;
             const maximum = ordered.length ? ordered.reduce((best, point) => point.value > best.value ? point : best, ordered[0]) : null;
             const selected = item.display_mode === "max" ? maximum : latest;
@@ -318,7 +354,7 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
     });
   }
   const queryCards = [...uniqueCards.values()]
-    .filter(({ panel, panelTitles, series }) => {
+    .filter(({ panelTitles, series }) => {
       const term = search.trim().toLowerCase();
       return !term || [...panelTitles, series.label, series.series_id, series.itemid]
         .some((value) => String(value || "").toLowerCase().includes(term));
@@ -359,7 +395,9 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
       {queryCards.length ? (
         <div className="query-analytics-grid">
           {queryCards.map(({ key, panel, series, queryIndex }) => {
-            const ordered = [...series.points].sort((a, b) => a.timestamp_ms - b.timestamp_ms);
+            const ordered = series.points
+              .filter((point) => Number.isFinite(point.timestamp_ms) && Number.isFinite(point.value))
+              .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
             const latest = ordered.length ? ordered[ordered.length - 1] : null;
             const first = ordered.length ? ordered[0] : null;
             const delta = latest && first ? latest.value - first.value : null;
