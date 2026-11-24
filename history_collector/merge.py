@@ -301,11 +301,13 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
             conflicting_exact = 0
             near_collisions = 0
             all_rows = 0
+            source_coverage_records = []
             for source in sources:
                 source_rows = 0
                 source_first_ts = None
                 source_last_ts = None
                 previous_source_ts = None
+                source_timestamps = []
                 with source["csv_path"].open("r", encoding="utf-8-sig", newline="") as stream:
                     reader = csv.DictReader(stream)
                     if reader.fieldnames is None or not set(_CSV_FIELDS).issubset(set(reader.fieldnames)):
@@ -327,6 +329,7 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
                         previous_source_ts = ts
                         source_first_ts = ts if source_first_ts is None else source_first_ts
                         source_last_ts = ts
+                        source_timestamps.append(ts)
                         source_rows += 1
                         all_rows += 1
                         normalized = {field: str(row.get(field) or "") for field in _CSV_FIELDS}
@@ -368,6 +371,8 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
                     )
                 if source_first_ts != source["metadata"].get("first_timestamp_ms") or source_last_ts != source["metadata"].get("last_timestamp_ms"):
                     raise HistoryMergeError(f"CSV time boundaries do not match metadata for {source['csv_path'].name}.")
+                src_start, src_end = _requested_grid_bounds([source["metadata"]], tz_name, 120000, 60000)
+                source_coverage_records.append({"source_csv": source["csv_path"].name, "coverage_audit": _grid_coverage_audit(source_timestamps, expected_start_ms=src_start, expected_end_ms=src_end)})
             rows_by_timestamp = sorted(
                 by_timestamp.values(), key=lambda item: int(item["timestamp_ms"])
             )
@@ -452,6 +457,7 @@ def merge_histories(root: Path, date_a: str, run_a: str, date_b: str, run_b: str
                     "expected_grid_phase_ms": 60000,
                     "jitter_tolerance_ms": 5000,
                     "coverage_audit": coverage_audit,
+                    "source_coverage_audits": source_coverage_records,
                     "warnings": panel_warnings,
                 },
             }
