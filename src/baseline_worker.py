@@ -13,6 +13,8 @@ import re
 import sys
 import traceback
 import threading
+import time
+import uuid
 from contextlib import nullcontext
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -55,15 +57,39 @@ def _utc_now() -> str:
 
 
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    """Atomically publish worker state, tolerating transient Windows file locks."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    # A PID-only name collides when separate worker processes publish the same
+    # state file. A UUID also makes stale temporary files harmless.
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex}.tmp")
     try:
         with temporary.open("w", encoding="utf-8", newline="") as handle:
             json.dump(payload, handle, ensure_ascii=False, indent=2, default=str, allow_nan=False)
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary, path)
+
+        # Windows can temporarily deny replacement while antivirus, indexing,
+        # or a concurrent reader has the destination open without delete-share.
+        # Retry only the replace operation; the fully flushed temp file remains
+        # intact and readers never observe a partially written JSON document.
+        last_error: PermissionError | None = None
+        for attempt in range(8):
+            try:
+                os.replace(temporary, path)
+                last_error = None
+                break
+            except PermissionError as exc:
+                last_error = exc
+                if attempt == 7:
+                    break
+                time.sleep(min(0.05 * (2 ** attempt), 0.8))
+        if last_error is not None:
+            raise PermissionError(
+                f"Could not publish {path.name} after 8 attempts; the destination "
+                "is still locked by another process. Close tools that may hold "
+                "the report file open and retry."
+            ) from last_error
     finally:
         try:
             temporary.unlink(missing_ok=True)
