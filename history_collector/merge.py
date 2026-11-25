@@ -89,7 +89,7 @@ def _grid_coverage_audit(timestamps: list[int], interval_ms: int = 120_000,
         return {"expected_slots": 0, "observed_grid_slots": 0, "missing_grid_slots": 0,
                 "coverage_ratio": 0.0, "off_grid_rows": 0, "largest_gap_slots": 0,
                 "gap_count": 0, "gap_ranges": [], "requested_range_audit": bool(expected_start_ms is not None and expected_end_ms is not None)}
-    slots = sorted({int(phase_ms + round((int(ts)-phase_ms)/interval_ms)*interval_ms for ts in timestamps)})
+    slots = sorted({int(phase_ms + round((int(ts)-phase_ms)/interval_ms) * interval_ms) for ts in timestamps})
     off_grid = sum(1 for ts in timestamps if abs(int(ts)-(phase_ms+round((int(ts)-phase_ms)/interval_ms)*interval_ms)) > 5000)
     data_first, data_last = slots[0], slots[-1]
     first = expected_start_ms if expected_start_ms is not None else data_first
