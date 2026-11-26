@@ -38,6 +38,7 @@ from src.utils import (
     short_path,
 )
 from src.colors import info, ok, warn, title, dim
+from src.baseline_model import build_weighted_seasonal_baseline
 
 from src.config import (
     DEFAULT_WINDOW_DAYS,
@@ -184,6 +185,7 @@ class BaselineBuilder:
             baseline_config = load_baseline_config()
             vp = baseline_config.get("value_policy") if isinstance(baseline_config.get("value_policy"), dict) else {}
             window_cfg = baseline_config.get("window") if isinstance(baseline_config.get("window"), dict) else {}
+            self.algorithm_config = baseline_config.get("algorithm") if isinstance(baseline_config.get("algorithm"), dict) else {}
             self._round_to_integer = bool(vp.get("round_to_integer", False))
             self.minimum_window_coverage_ratio = float(window_cfg.get("minimum_coverage_ratio", 0.95))
         except Exception as exc:
@@ -527,14 +529,8 @@ class BaselineBuilder:
         # represent a complete 7-day recurrence.
         effective_span_ms = max(0, actual_end_ts - actual_start_ts) + source_interval_ms
         coverage_days = effective_span_ms / 86400000
-        minimum_required_days = 7 * int(self.min_samples)
-        if coverage_days + 1e-9 < minimum_required_days:
-            raise RuntimeError(
-                f"Insufficient actual historical span for min_samples_ready={self.min_samples}: "
-                f"{coverage_days:.2f} days are available, but at least {minimum_required_days} "
-                "days are needed to observe each weekday/slot group that many times. "
-                "Collect more History or lower the READY sample threshold."
-            )
+        # Minimum independent recurrence count is checked after the model selects
+        # daily or weekly seasonality in compute_baseline().
 
         effective_expected_samples = max(
             1,
@@ -567,7 +563,7 @@ class BaselineBuilder:
         self.meta["window_coverage_days"] = round(coverage_days, 3)
         self.meta["window_effective_sample_coverage_ratio"] = round(effective_sample_coverage_ratio, 4)
         self.meta["window_effective_expected_samples"] = int(effective_expected_samples)
-        self.meta["window_minimum_samples_ready_days"] = int(minimum_required_days)
+        self.meta["window_minimum_samples_ready_days"] = None
         self.meta["window_coverage_warning"] = coverage_warning
         self.meta["window_minimum_coverage_ratio"] = coverage_target
 
@@ -588,179 +584,151 @@ class BaselineBuilder:
         return windowed
 
     def compute_baseline(self) -> pd.DataFrame:
-        """Compute all statistics from one canonical, independently sorted group.
-
-        The previous vectorized path maintained a second percentile
-        implementation and a parallel group-code/index alignment. Since the
-        Baseline table is small (at most 7 * 720 groups), prefer one canonical
-        group routine over that duplicated optimization. This guarantees that
-        every percentile in a row is derived from the exact same sorted sample.
-        """
+        """Build the v2 weighted seasonal model from observed historical samples."""
         self._check_stop()
         if self.df is None or self.df.empty:
             raise RuntimeError("No data after window filter.")
 
-        df = self.df
-        t0 = time.perf_counter()
-        records: list[dict[str, Any]] = []
-        grouped = df.groupby(GROUP_COLS, sort=True, observed=True)
-        n_groups = int(grouped.ngroups)
-
-        for group_number, (key, group) in enumerate(grouped):
-            if group_number % 128 == 0:
-                self._check_stop()
-            series_id, weekday_index, slot_index = key
-            group_values = pd.to_numeric(
-                group["value"], errors="coerce"
-            ).to_numpy(dtype=np.float64, na_value=np.nan)
-            stats = _group_stats(
-                group_values,
-                self.min_samples,
-                round_to_integer=self._round_to_integer,
-            )
-            if not stats:
-                continue
-            records.append({
-                "series_id": str(series_id),
-                "weekday_index": int(weekday_index),
-                "slot_index": int(slot_index),
-                **stats,
-            })
-
-        baseline = pd.DataFrame.from_records(records)
+        started = time.perf_counter()
+        frame, model_meta = build_weighted_seasonal_baseline(
+            self.df,
+            config=self.algorithm_config,
+            min_samples_ready=self.min_samples,
+            check_stop=self._check_stop,
+        )
         self._check_stop()
-        elapsed = time.perf_counter() - t0
 
-        if not baseline.empty:
-            missing_output_columns = sorted(set(BASELINE_COLUMNS) - set(baseline.columns))
-            if missing_output_columns:
+        period_days = int(model_meta.get("period_days") or 7)
+        required_days = period_days * int(self.min_samples)
+        effective_days = float(self.meta.get("window_effective_days") or 0.0)
+        if effective_days + 1e-9 < required_days:
+            raise RuntimeError(
+                f"Insufficient history for selected {model_meta.get('selected_period')} seasonality: "
+                f"{effective_days:.2f} days available; at least {required_days} days are required "
+                f"for {self.min_samples} independent recurrence cycles."
+            )
+
+        missing_columns = sorted(set(BASELINE_COLUMNS) - set(frame.columns))
+        if missing_columns:
+            raise RuntimeError(
+                "Baseline v2 output is missing configured columns: "
+                f"{missing_columns}"
+            )
+        frame = frame[BASELINE_COLUMNS].sort_values(
+            ["series_id", "weekday_index", "slot_index"]
+        ).reset_index(drop=True)
+
+        integer_columns = {"count", "cycle_count", "period_samples", "weekday_index", "slot_index"}
+        for col in integer_columns.intersection(frame.columns):
+            frame[col] = pd.to_numeric(frame[col], errors="raise").astype("int64")
+
+        if self._round_to_integer:
+            raw_stat_columns = {
+                "median", "mad", "p10", "p25", "p75", "p90",
+                "lower_bound", "upper_bound",
+            }
+            for col in raw_stat_columns.intersection(frame.columns):
+                frame[col] = pd.to_numeric(frame[col], errors="raise").round()
+
+        quantile_columns = ("p10", "p25", "median", "p75", "p90")
+        if all(column in frame.columns for column in quantile_columns):
+            quantile_values = frame.loc[:, quantile_columns].to_numpy(dtype=np.float64)
+            ordered_rows = np.all(quantile_values[:, :-1] <= quantile_values[:, 1:], axis=1)
+            if not bool(np.all(ordered_rows)):
+                bad_position = int(np.flatnonzero(~ordered_rows)[0])
+                bad_row = frame.iloc[bad_position]
                 raise RuntimeError(
-                    "Baseline statistics are missing configured output columns: "
-                    f"{missing_output_columns}"
+                    "Baseline v2 quantiles are not monotonic for "
+                    f"{self.series_id} weekday_index={int(bad_row['weekday_index'])}, "
+                    f"slot_index={int(bad_row['slot_index'])}."
                 )
-            baseline = baseline[BASELINE_COLUMNS].sort_values(
-                ["series_id", "weekday_index", "slot_index"]
-            ).reset_index(drop=True)
+        if {"lower_bound", "median", "upper_bound"}.issubset(frame.columns):
+            bounds = frame[["lower_bound", "median", "upper_bound"]].to_numpy(dtype=np.float64)
+            if not bool(np.all(bounds[:, 0] <= bounds[:, 1]) and np.all(bounds[:, 1] <= bounds[:, 2])):
+                raise RuntimeError("Baseline v2 robust display bounds do not contain their center.")
 
-            integer_columns = {"count", "weekday_index", "slot_index"}
-            for col in integer_columns.intersection(baseline.columns):
-                baseline[col] = pd.to_numeric(
-                    baseline[col], errors="raise"
-                ).astype("int64")
-            if ROUND_STATS_TO_INT:
-                for col in {
-                    "median", "mad", "p10", "p25", "p75", "p90",
-                    "iqr", "min", "max", "mean", "std",
-                }.intersection(baseline.columns):
-                    baseline[col] = pd.to_numeric(
-                        baseline[col], errors="raise"
-                    ).round()
+        ready = int((frame["status"] == "READY").sum())
+        insufficient = int((frame["status"] == "INSUFFICIENT").sum())
+        elapsed = time.perf_counter() - started
 
-            quantile_columns = ("p10", "p25", "median", "p75", "p90")
-            if all(column in baseline.columns for column in quantile_columns):
-                quantile_values = baseline.loc[
-                    :, quantile_columns
-                ].to_numpy(dtype=np.float64)
-                ordered_rows = np.all(
-                    quantile_values[:, :-1] <= quantile_values[:, 1:],
-                    axis=1,
-                )
-                if not bool(np.all(ordered_rows)):
-                    bad_position = int(np.flatnonzero(~ordered_rows)[0])
-                    bad_row = baseline.iloc[bad_position]
-                    raise RuntimeError(
-                        "Canonical Baseline quantiles are not monotonic for "
-                        f"{self.series_id} weekday_index={int(bad_row['weekday_index'])}, "
-                        f"slot_index={int(bad_row['slot_index'])}: "
-                        + ", ".join(
-                            f"{column}={bad_row[column]!r}"
-                            for column in quantile_columns
-                        )
-                    )
-
-        ready = int((baseline["status"] == "READY").sum()) if len(baseline) else 0
-        insuf = int((baseline["status"] == "INSUFFICIENT").sum()) if len(baseline) else 0
+        self.meta["algorithm"] = model_meta["algorithm"]
+        self.meta["algorithm_version"] = int(model_meta["algorithm_version"])
+        self.meta["seasonality_diagnostics"] = model_meta["seasonality"]
+        self.meta["selected_period"] = model_meta["selected_period"]
+        self.meta["period_samples"] = int(model_meta["period_samples"])
+        self.meta["period_days"] = period_days
+        self.meta["history_cycles_requested"] = int(model_meta["history_cycles_requested"])
+        self.meta["minimum_independent_cycles"] = int(model_meta["minimum_independent_cycles"])
+        self.meta["window_radius_minutes"] = float(model_meta["window_radius_minutes"])
+        self.meta["window_radius_slots"] = int(model_meta["window_radius_slots"])
+        self.meta["recency_lambda"] = float(model_meta["recency_lambda"])
+        self.meta["sigma_floor"] = float(model_meta["sigma_floor"])
+        self.meta["display_band_sigma"] = float(model_meta["display_band_sigma"])
+        self.meta["value_transform"] = model_meta["value_transform"]
+        self.meta["scale_domain"] = model_meta["scale_domain"]
+        self.meta["model_diagnostics"] = model_meta["diagnostics"]
 
         self.meta["group_key"] = list(GROUP_COLS)
-        self.meta["groups_seen"] = n_groups
-        self.meta["total_slots"] = len(baseline)
+        self.meta["groups_seen"] = int(len(frame))
+        self.meta["total_slots"] = int(len(frame))
         self.meta["ready_slots"] = ready
-        self.meta["insufficient_slots"] = insuf
+        self.meta["insufficient_slots"] = insufficient
         self.meta["min_samples"] = int(self.min_samples)
+        self.meta["min_samples_ready"] = int(self.min_samples)
         self.meta["compute_seconds"] = round(elapsed, 3)
-        self.meta["built_at_utc"] = datetime.now(timezone.utc).strftime(
-            "%Y-%m-%dT%H:%M:%SZ"
-        )
-        self.meta["percentile_engine"] = "canonical_per_group_sorted_v2"
+        self.meta["built_at_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.meta["percentile_engine"] = "weighted_empirical_quantile_v2"
         self.meta["detection_layers"] = {
             "active_rule": {
                 "rule_id": "baseline.median_deviation",
                 "uses": ["median", "count", "status"],
-                "note": "Core compares each point with the median of its READY weekday/slot group.",
+                "note": "The existing Core rule remains unchanged; the robust envelope is initially visual-only.",
+            },
+            "robust_model": {
+                "uses": ["median", "robust_sigma", "sigma_noise", "sigma", "lower_bound", "upper_bound", "cycle_count"],
+                "note": "Weighted seasonal median + weighted MAD; lower/upper are a robust 3-sigma display envelope, not a conformal coverage guarantee.",
             },
             "diagnostic_statistics": {
                 "uses": ["mad", "p10", "p25", "p75", "p90"],
-                "note": "Stored for inspection only; they do not trigger production detections.",
+                "note": "Weighted empirical quantiles are descriptive only; P10-P90 is not a 99.7% detection boundary.",
             },
         }
 
         expected_slots_per_day = min(
             720,
-            max(1, (86400 + self.source_interval_seconds - 1)
-                // self.source_interval_seconds),
+            max(1, (86400 + self.source_interval_seconds - 1) // self.source_interval_seconds),
         )
         expected_full_week_slots = 7 * expected_slots_per_day
-        observed_slots = int(len(baseline))
-        ready_slots = ready
-        if len(baseline):
-            self.meta["count_min"] = int(baseline["count"].min())
-            self.meta["count_max"] = int(baseline["count"].max())
-            self.meta["count_median"] = float(baseline["count"].median())
-            self.meta["median_of_medians"] = float(baseline["median"].median())
-            self.meta["ready_ratio"] = round(ready / observed_slots, 4)
-            weekday_coverage = {}
-            for weekday in range(7):
-                subset = baseline.loc[baseline["weekday_index"] == weekday]
-                weekday_coverage[str(weekday)] = {
-                    "observed_slots": int(subset["slot_index"].nunique()),
-                    "ready_slots": int((subset["status"] == "READY").sum()),
-                    "expected_slots": expected_slots_per_day,
-                }
-        else:
-            self.meta["count_min"] = 0
-            self.meta["count_max"] = 0
-            self.meta["count_median"] = 0.0
-            self.meta["median_of_medians"] = None
-            self.meta["ready_ratio"] = 0.0
-            weekday_coverage = {
-                str(weekday): {
-                    "observed_slots": 0,
-                    "ready_slots": 0,
-                    "expected_slots": expected_slots_per_day,
-                }
-                for weekday in range(7)
+        observed_slots = int(len(frame))
+        self.meta["count_min"] = int(frame["count"].min()) if observed_slots else 0
+        self.meta["count_max"] = int(frame["count"].max()) if observed_slots else 0
+        self.meta["count_median"] = float(frame["count"].median()) if observed_slots else 0.0
+        self.meta["median_of_medians"] = float(frame["median"].median()) if observed_slots else None
+        self.meta["ready_ratio"] = round(ready / observed_slots, 4) if observed_slots else 0.0
+        self.meta["cycle_count_median"] = float(frame["cycle_count"].median()) if observed_slots else 0.0
+
+        weekday_coverage = {}
+        for weekday in range(7):
+            subset = frame.loc[frame["weekday_index"] == weekday]
+            weekday_coverage[str(weekday)] = {
+                "observed_slots": int(subset["slot_index"].nunique()),
+                "ready_slots": int((subset["status"] == "READY").sum()),
+                "expected_slots": expected_slots_per_day,
+                "median_independent_cycles": float(subset["cycle_count"].median()) if len(subset) else 0.0,
             }
 
         self.meta["source_interval_seconds"] = int(self.source_interval_seconds)
         self.meta["expected_slots_per_day"] = int(expected_slots_per_day)
         self.meta["observed_slots"] = observed_slots
-        self.meta["missing_slots"] = max(
-            0, expected_full_week_slots - observed_slots
-        )
+        self.meta["missing_slots"] = max(0, expected_full_week_slots - observed_slots)
         self.meta["expected_full_week_slots"] = expected_full_week_slots
-        self.meta["slot_coverage_ratio"] = round(
-            min(1.0, observed_slots / expected_full_week_slots), 4
-        )
-        self.meta["ready_coverage_ratio"] = round(
-            ready_slots / expected_full_week_slots, 4
-        )
-        self.meta["observed_ready_ratio"] = (
-            round(ready_slots / observed_slots, 4) if observed_slots else 0.0
-        )
+        self.meta["slot_coverage_ratio"] = round(min(1.0, observed_slots / expected_full_week_slots), 4)
+        self.meta["ready_coverage_ratio"] = round(ready / expected_full_week_slots, 4)
+        self.meta["observed_ready_ratio"] = round(ready / observed_slots, 4) if observed_slots else 0.0
         self.meta["weekday_coverage"] = weekday_coverage
 
-        self.baseline = baseline
-        return baseline
+        self.baseline = frame
+        return frame
 
     # ------------------------------------------------------------------
     def save(self) -> Path:
@@ -848,6 +816,7 @@ class BaselineBuilder:
             window_start=str(self.meta.get("window_start") or ""),
             window_end=str(self.meta.get("window_end") or ""),
             min_samples_ready=int(self.min_samples),
+            builder_version="baseline_builder_v2",
             pipeline_mode=str(self.meta.get("pipeline_mode") or "manual"),
         )
         quality = build_manifest_quality(
@@ -868,7 +837,10 @@ class BaselineBuilder:
             "window_minimum_coverage_ratio", "source_interval_seconds",
             "expected_slots_per_day",
             "slot_coverage_ratio", "ready_coverage_ratio",
-            "group_key", "columns",
+            "group_key", "columns", "algorithm", "algorithm_version", "selected_period",
+            "period_samples", "period_days", "history_cycles_requested", "minimum_independent_cycles",
+            "window_radius_minutes", "window_radius_slots", "recency_lambda", "sigma_floor",
+            "display_band_sigma", "value_transform", "scale_domain", "seasonality_diagnostics",
         )}}
         if source_provenance:
             manifest["source_provenance"] = source_provenance
@@ -892,6 +864,8 @@ class BaselineBuilder:
             "ready_coverage_ratio": float(self.meta.get("ready_coverage_ratio") or 0.0),
             "observed_ready_ratio": float(self.meta.get("observed_ready_ratio") or 0.0),
             "weekday_coverage": self.meta.get("weekday_coverage") or {},
+            "cycle_count_median": float(self.meta.get("cycle_count_median") or 0.0),
+            "model_diagnostics": self.meta.get("model_diagnostics") or {},
         }
         self.meta["manifest"] = manifest
 
@@ -962,6 +936,10 @@ class BaselineBuilder:
         self._line()
         print(f"  Series        : {self.series_id}")
         print(f"  Group key     : series + weekday_index + slot_index")
+        print(f"  Algorithm     : {m.get('algorithm', 'legacy')}")
+        print(f"  Seasonality   : {m.get('selected_period', '—')} (ACF={m.get('seasonality_diagnostics', {}).get('acf_daily')} daily / {m.get('seasonality_diagnostics', {}).get('acf_weekly')} weekly)")
+        print(f"  Transform     : {m.get('value_transform', '—')}")
+        print(f"  Window / band: ±{m.get('window_radius_minutes', 0)} min · ±{m.get('display_band_sigma', 3)} robust sigma")
         print(f"  Window        : {m.get('window_days')} days  ('all' = full historical range)")
         print(f"  Range         : {m.get('window_start')}  →  {m.get('window_end')}")
         print(f"  Rows in window: {m.get('rows_in_window', 0):,}")
@@ -996,7 +974,8 @@ class BaselineBuilder:
         self._line()
         print(title("  Production Baseline usage"))
         print(dim("  Active Core rule: baseline.median_deviation (median + READY status)"))
-        print(dim("  Diagnostic only: MAD, p10, p25, p75 and p90 (not independent detectors)"))
+        print(dim("  Visual robust envelope: lower_bound / upper_bound (weighted MAD based)"))
+        print(dim("  Diagnostic quantiles: weighted P10/P25/P75/P90; not alarm thresholds"))
         self._line()
 
         if b is not None and not b.empty:
