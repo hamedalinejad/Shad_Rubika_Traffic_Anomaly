@@ -1259,6 +1259,19 @@ def api_baseline_curves(payload: dict[str, Any]) -> dict[str, Any]:
             }
             continue
 
+        # Dashboards now deliberately display Baseline v2 only. Never silently
+        # mix old v1 percentile templates with the new robust weighted model.
+        builder_version = str(manifest.get("builder_version") or "")
+        if builder_version != "baseline_builder_v2":
+            items[sid] = {
+                "status": "legacy_unavailable",
+                "reason": "active_baseline_is_not_v2; rebuild_this_series_with_baseline_studio",
+                "baseline_id": str(pointer.get("baseline_id") or manifest.get("baseline_id") or ""),
+                "builder_version": builder_version or None,
+                "points": [],
+            }
+            continue
+
         points = []
         for timestamp in timestamps:
             try:
@@ -1286,14 +1299,12 @@ def api_baseline_curves(payload: dict[str, Any]) -> dict[str, Any]:
                     return None
                 return number if math.isfinite(number) else None
 
-            # Baseline v2 exposes a robust weighted-MAD envelope. Legacy
-            # v1 artifacts remain visually usable through their descriptive P10/P90.
+            # Only v2 robust bounds are shown. Percentile fallback is
+            # intentionally removed so the dashboards cannot display legacy
+            # v1 P10/P90 as if it were the new Baseline.
             low_value = finite_quantile("lower_bound")
             high_value = finite_quantile("upper_bound")
-            envelope_type = "robust_3sigma" if low_value is not None and high_value is not None else "legacy_p10_p90"
-            if low_value is None or high_value is None:
-                low_value = finite_quantile("p10")
-                high_value = finite_quantile("p90")
+            envelope_type = "robust_3sigma"
             inner_low_value = finite_quantile("p25")
             inner_high_value = finite_quantile("p75")
             # Quantile envelopes are only exposed when their ordering is valid.
