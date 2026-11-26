@@ -92,7 +92,7 @@
   },
   "value_policy": {
     "round_to_integer": false,
-    "percentile_method": "weighted_empirical"
+    "percentile_method": "linear"
   },
   "algorithm": {
     "seasonality": "auto",
