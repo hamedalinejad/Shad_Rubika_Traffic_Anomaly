@@ -403,6 +403,11 @@ function PanelCard({ panel, search }: { panel: DcnPanel; search: string }) {
           {visible.filter((item) => item.status !== "ready").length} signal(s) have no plotted samples or need attention. They are still listed above.
         </div>
       )}
+      {visible.some((item) => item.series_id && item.baseline_status !== "active" && item.baseline_status !== "active_no_ready_slots") && (
+        <div className="dcn-panel-alert">
+          Some signals have no active Baseline v2. Older Baseline versions are intentionally hidden; rebuild these signals in Baseline Studio to display the robust median and envelope.
+        </div>
+      )}
     </section>
   );
 }
