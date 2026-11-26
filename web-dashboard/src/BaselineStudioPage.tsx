@@ -76,6 +76,17 @@ type BaselineInfo = {
     max_fill_missing_points: number;
     max_parallel_panels: number;
     timezone: string;
+    algorithm: {
+      seasonality?: string;
+      weekly_cycles?: number;
+      daily_cycles?: number;
+      window_radius_minutes?: number;
+      recency_lambda?: number;
+      transform?: string;
+      sigma_floor?: number;
+      display_band_sigma?: number;
+      minimum_points_per_cycle?: number;
+    };
   };
   storage: { history_root: string; baseline_root: string; reports_root: string };
 };
@@ -258,14 +269,17 @@ export function BaselineStudioPage() {
     }
     const minSamples = Number(minSamplesReady || info?.settings.min_samples_ready || 3);
     if (!Number.isInteger(minSamples) || minSamples < 1) {
-      setError("Minimum READY samples must be a positive whole number.");
+      setError("Minimum independent recurrence cycles must be a positive whole number.");
       return;
     }
-    if (window < 7 * minSamples) {
+    const configuredSeasonality = String(info?.settings.algorithm?.seasonality || "auto").toLowerCase();
+    const requiredPeriodDays = configuredSeasonality === "weekly" ? 7 : 1;
+    const requiredWindowDays = requiredPeriodDays * minSamples;
+    if (window < requiredWindowDays) {
       setError(
         "A " + window + "-day window cannot provide " + minSamples +
-        " observations for each weekday/slot group. Use at least " +
-        (7 * minSamples) + " days or lower the READY sample threshold.",
+        " independent " + (configuredSeasonality === "weekly" ? "weekly" : "daily") +
+        " recurrence cycles. Use at least " + requiredWindowDays + " days.",
       );
       return;
     }
@@ -384,21 +398,31 @@ export function BaselineStudioPage() {
           <Metric label="AVAILABLE HISTORY COLLECTIONS" value={info?.history_collections?.length ?? "—"} hint="Includes original downloads and merged collections" />
           <Metric label="ACTIVE BASELINES" value={info?.counts.active_baselines ?? "—"} />
           <Metric label="BASELINE PARALLELISM" value={info?.settings.max_parallel_panels ?? 4} hint="Independent panel builds at a time" />
-          <Metric label="COVERAGE WARNING TARGET" value={((info?.settings.minimum_window_coverage_ratio ?? 0.95) * 100).toFixed(0) + "%"} hint="Below-target coverage is reported as a warning; per-slot READY still follows the sample threshold." />
+          <Metric label="COVERAGE WARNING TARGET" value={((info?.settings.minimum_window_coverage_ratio ?? 0.95) * 100).toFixed(0) + "%"} hint="Below-target coverage is reported as a warning; per-slot READY still requires independent recurrence cycles." />
         </div>
         <div className="baseline-policy">
           <div>
             <span>READY threshold</span>
-            <strong>{info?.settings.min_samples_ready ?? 3} samples</strong>
+            <strong>{info?.settings.min_samples_ready ?? 3} cycles</strong>
             <small>
-              A slot is READY only when its weekday + 2-minute slot group has this many valid observations.
-              At least 7 × this setting days of actual History are needed; shorter-than-requested windows are reported explicitly.
+              A slot is READY only when it has this many independent recurrence cycles. The model selects daily or weekly seasonality from autocorrelation unless explicitly configured otherwise.
             </small>
           </div>
           <div>
             <span>History source policy</span>
             <strong>One explicitly selected collection</strong>
             <small>Original download or merged History · {info?.settings.timezone || "Asia/Tehran"}</small>
+          </div>
+          <div>
+            <span>Baseline v2 model</span>
+            <strong>Weighted Seasonal Median + MAD</strong>
+            <small>
+              {info?.settings.algorithm?.seasonality || "auto"} seasonality ·
+              {" "}{info?.settings.algorithm?.window_radius_minutes ?? 30} min local window ·
+              {" "}{info?.settings.algorithm?.display_band_sigma ?? 3}σ robust visual envelope ·
+              {" "}transform: {info?.settings.algorithm?.transform || "auto"} ·
+              {" "}≥{info?.settings.algorithm?.minimum_points_per_cycle ?? 5} points/cycle
+            </small>
           </div>
         </div>
 
@@ -460,7 +484,7 @@ export function BaselineStudioPage() {
             </small>
           </label>
           <label className="baseline-field">
-            Minimum samples for READY
+            Minimum independent cycles for READY
             <input
               type="number"
               min={1}
@@ -470,7 +494,7 @@ export function BaselineStudioPage() {
               onChange={(event) => setMinSamplesReady(event.target.value)}
             />
             <small>
-              Each weekday + 2-minute slot needs at least this many valid observations. The setting is saved with each Baseline version.
+              Each slot needs this many independent daily or weekly recurrences. Nearby samples improve the estimate but do not count as separate cycles.
             </small>
           </label>
           <div className="baseline-target-summary">

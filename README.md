@@ -93,7 +93,7 @@ raw_collector/
 
 ## Baseline Studio (web + CLI)
 
-The Baseline readiness threshold is centralized in `config/baseline.json` as `min_samples_ready=3`. A weekday + 2-minute slot is READY only when at least three valid, non-interpolated samples contribute to that group. Core reads the same threshold through the shared Baseline contract.
+The Baseline readiness threshold is centralized in `config/baseline.json` as `min_samples_ready=3`. Baseline v2 builds a weighted seasonal reference from six weekly or fourteen daily recurrences, with a ±30-minute local window and recency weighting. A weekday + 2-minute slot is READY only when it has at least three independent recurrence cycles, each with at least five valid observations inside the local window; neighboring samples improve the estimate but do not count as separate cycles. Core reads the same threshold through the shared Baseline contract.
 
 **First-run behavior:** Core can start before any Baseline has been published. Enabled LIVE rules continue to evaluate incoming fresh points; `baseline.median_deviation` is recorded as `SKIPPED` with `baseline_unavailable` until a valid Baseline version is built and activated. The `live.value_threshold` rule remains intentionally disabled until explicit, approved per-series thresholds are configured; no threshold is guessed.
 
@@ -104,7 +104,7 @@ The dashboard includes a **Baseline Studio** page with four workflows:
 - **Automatic · all enabled panels:** run the complete workflow for all query-configured enabled Registry panels.
 - **Automatic · new DCN panels:** run only the DCN query files configured in History Collector.
 
-Target folders and their exact `series_id` values come from `config/collector.json` (the Collector Registry). The published Baseline is stored under `data/baseline/{baseline_folder}/versions/{baseline_id}/` and becomes active only after artifact/manifest validation. The dashboard runs the existing Python Baseline engine as a child worker, exposes progress, supports a graceful stop between panels, and stores dated run reports under `data/reports/baseline_builder/YYYY-MM-DD/{run-id}/`.
+Target folders and their exact `series_id` values come from `config/collector.json` (the Collector Registry). The published Baseline is stored under `data/baseline/{baseline_folder}/versions/{baseline_id}/` and becomes active only after artifact/manifest validation. Baseline v2 stores a weighted seasonal median, weighted MAD scale, short-term noise scale, independent cycle count, and a visual robust envelope. The existing Core percentage-deviation rule is unchanged; the robust envelope is initially visual-only and is not a calibrated alert boundary. Legacy schema-v1 Baselines remain readable. The dashboard runs the Python Baseline engine as a child worker, exposes progress, supports a graceful stop between panels, and stores dated run reports under `data/reports/baseline_builder/YYYY-MM-DD/{run-id}/`.
 
 CLI options remain available: option 6 builds a manual Baseline; option 11 builds all configured Baselines; option 12 runs the new DCN group; option 13 runs an automatically collected, selected Registry folder.
 
@@ -112,6 +112,7 @@ CLI options remain available: option 6 builds a manual Baseline; option 11 build
 
 - [مستند فنی و عملکرد پروژه](docs-new/PROJECT_DOCUMENTATION.md)
 - [قوانین و اهداف قطعی پروژه](docs-new/PROJECT_RULES.md)
+- [Baseline v2 — Robust Weighted Seasonal Model](docs-new/BASELINE_V2.md)
 
 ## پیکربندی
 

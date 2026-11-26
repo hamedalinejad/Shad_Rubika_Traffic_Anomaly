@@ -121,6 +121,11 @@ def _validate_artifact_frame(df: Any, manifest: dict[str, Any], series_id: str) 
     import pandas as pd
 
     errors: list[str] = []
+    is_v2_model = str(manifest.get("builder_version") or "") == "baseline_builder_v2"
+    if is_v2_model and manifest.get("schema_version") != BASELINE_SCHEMA_VERSION:
+        errors.append(
+            f"Baseline v2 builder requires schema_version={BASELINE_SCHEMA_VERSION}"
+        )
     required = {"weekday_index", "slot_index", "count", "median", "status"}
     missing = sorted(required - set(df.columns))
     if missing:
@@ -131,9 +136,24 @@ def _validate_artifact_frame(df: Any, manifest: dict[str, Any], series_id: str) 
     numeric: dict[str, np.ndarray] = {}
     present: dict[str, np.ndarray] = {}
     optional_numeric = (
-        "mad", "mean", "std", "p10", "p25", "p75", "p90", "iqr", "min", "max"
+        "mad", "mean", "std", "p10", "p25", "p75", "p90", "iqr", "min", "max",
+        "robust_sigma", "sigma_noise", "sigma", "lower_bound", "upper_bound",
+        "cycle_count", "period_samples",
     )
     required_numeric = ("weekday_index", "slot_index", "count", "median")
+    if is_v2_model:
+        required_v2 = {
+            "cycle_count", "period_samples", "robust_sigma", "sigma_noise",
+            "sigma", "lower_bound", "upper_bound", "value_transform", "seasonality",
+        }
+        missing_v2 = sorted(required_v2 - set(df.columns))
+        if missing_v2:
+            errors.append(f"Baseline v2 artifact missing columns: {missing_v2}")
+        required_numeric = (
+            *required_numeric, "cycle_count", "period_samples",
+            "robust_sigma", "sigma_noise", "sigma",
+            "lower_bound", "upper_bound",
+        )
     for field in (*required_numeric, *optional_numeric):
         if field not in df.columns:
             continue
@@ -173,17 +193,18 @@ def _validate_artifact_frame(df: Any, manifest: dict[str, Any], series_id: str) 
                     f"artifact {field} must contain integers in [{lower}, {upper}]"
                 )
 
-    counts = numeric.get("count")
-    if counts is not None:
-        valid = present["count"]
-        if (
-            not valid.all()
-            or np.any(counts[valid] < 1)
-            or np.any(counts[valid] != np.floor(counts[valid]))
-        ):
-            errors.append("artifact count must contain positive integers")
+    for field in ("count", "cycle_count", "period_samples"):
+        values = numeric.get(field)
+        if values is not None:
+            valid = present[field]
+            if (
+                (field in required_numeric and not valid.all())
+                or np.any(values[valid] < 1)
+                or np.any(values[valid] != np.floor(values[valid]))
+            ):
+                errors.append(f"artifact {field} must contain positive integers")
 
-    for field in ("mad", "std", "iqr"):
+    for field in ("mad", "std", "iqr", "robust_sigma", "sigma_noise", "sigma"):
         values = numeric.get(field)
         if values is not None:
             valid = present[field]
@@ -211,6 +232,28 @@ def _validate_artifact_frame(df: Any, manifest: dict[str, Any], series_id: str) 
                 f"{right}={numeric[right][row_index]!r}"
             )
 
+    if {"lower_bound", "median", "upper_bound"}.issubset(numeric):
+        lower = numeric["lower_bound"]
+        center = numeric["median"]
+        upper = numeric["upper_bound"]
+        valid_bounds = present["lower_bound"] & present["median"] & present["upper_bound"]
+        if np.any(valid_bounds & ((lower > center) | (center > upper))):
+            errors.append("artifact robust bounds must satisfy lower_bound <= median <= upper_bound")
+
+    if is_v2_model:
+        transforms = df["value_transform"].astype("string").str.strip().str.lower()
+        seasons = df["seasonality"].astype("string").str.strip().str.lower()
+        if transforms.isna().any() or not transforms.isin({"log1p", "identity"}).all():
+            errors.append("Baseline v2 value_transform must be log1p or identity")
+        if seasons.isna().any() or not seasons.isin({"daily", "weekly"}).all():
+            errors.append("Baseline v2 seasonality must be daily or weekly")
+        elif "period_samples" in numeric and present.get("period_samples") is not None:
+            expected_period = np.where(seasons.eq("weekly").to_numpy(), 5040.0, 720.0)
+            period_values = numeric["period_samples"]
+            valid_periods = present["period_samples"]
+            if np.any(valid_periods & (period_values != expected_period)):
+                errors.append("Baseline v2 period_samples does not match daily/weekly seasonality")
+
     statuses = df["status"].astype("string").str.strip().str.upper()
     if statuses.isna().any() or not statuses.isin({"READY", "INSUFFICIENT"}).all():
         errors.append("artifact status must be READY or INSUFFICIENT")
@@ -231,13 +274,18 @@ def _validate_artifact_frame(df: Any, manifest: dict[str, Any], series_id: str) 
         return errors
 
     if counts is not None and "count" in present and present["count"].all():
-        # READY must be backed by sufficient samples. INSUFFICIENT is allowed
-        # even above the threshold as a conservative, fail-closed suppression.
+        # READY must be backed by enough observations and, for v2, independent cycles.
         is_ready = statuses.eq("READY").to_numpy(dtype=bool)
         if np.any(is_ready & (counts < minimum_ready)):
             errors.append(
                 "artifact READY status is inconsistent with count and manifest.min_samples_ready"
             )
+        if is_v2_model and "cycle_count" in present:
+            cycles = numeric["cycle_count"]
+            if np.any(is_ready & (cycles < minimum_ready)):
+                errors.append(
+                    "Baseline v2 READY status is inconsistent with independent cycle_count"
+                )
 
     ready_count = int(statuses.eq("READY").sum())
     declared_ready = manifest.get("ready_slots")
@@ -356,14 +404,15 @@ def validate_version(
         )
 
     schema_version = manifest.get("schema_version")
+    supported_schema_versions = {1, BASELINE_SCHEMA_VERSION}
     if schema_version is not None and (
         isinstance(schema_version, bool)
         or not isinstance(schema_version, int)
-        or schema_version != BASELINE_SCHEMA_VERSION
+        or schema_version not in supported_schema_versions
     ):
         errors.append(
             f"unsupported manifest.schema_version={schema_version!r}; "
-            f"expected {BASELINE_SCHEMA_VERSION}"
+            f"supported versions are {sorted(supported_schema_versions)}"
         )
 
     grid_contract = str(manifest.get("grid_contract_version") or "").strip()

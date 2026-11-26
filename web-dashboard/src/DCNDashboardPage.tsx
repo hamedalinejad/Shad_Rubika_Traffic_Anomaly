@@ -17,6 +17,11 @@ type BaselinePoint = {
   high_value?: number | null;
   inner_low_value?: number | null;
   inner_high_value?: number | null;
+  sigma?: number | null;
+  cycle_count?: number | null;
+  band_type?: "robust_3sigma" | "legacy_p10_p90";
+  seasonality?: "daily" | "weekly" | "";
+  value_transform?: "log1p" | "identity" | "";
   slot_timestamp_ms: number;
   slot_offset_ms: number;
 };
@@ -282,7 +287,7 @@ function Chart({
         const innerPath = bands.inner ? bandPath(points, "inner_low_value", "inner_high_value") : "";
         return (
           <g key={key + "-baseline-" + index}>
-            {outerPath && <path d={outerPath} fill="#60a5fa" fillOpacity="0.15" stroke="none"><title>Outer Baseline range · P10–P90 (central 80%)</title></path>}
+            {outerPath && <path d={outerPath} fill="#60a5fa" fillOpacity="0.15" stroke="none"><title>{points.some((point) => point.band_type === "robust_3sigma") ? "Robust weighted-MAD envelope · ±3σ (visual only)" : "Legacy Baseline range · P10–P90 (central 80%)"}</title></path>}
             {innerPath && <path d={innerPath} fill="#0d9488" fillOpacity="0.22" stroke="none"><title>Inner Baseline range · P25–P75 (central 50%)</title></path>}
             {bands.median && <path d={linePath(points)} fill="none" stroke="#c026d3" strokeWidth="2.5" strokeDasharray="7 4" strokeLinecap="round" strokeLinejoin="round" opacity="0.96">
               <title>Active Baseline median · {item.baseline_id || "active version"} · {points.length} READY slots</title>
@@ -558,7 +563,7 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
                 <div className="query-baseline-legend">
                   <span><i className="query-legend-live" /> LIVE TELEMETRY</span>
                   <span><i className="query-legend-baseline" /> BASELINE MEDIAN</span>
-                  <span><i className="query-legend-outer-band" /> OUTER BAND · P10–P90</span>
+                  <span><i className="query-legend-outer-band" /> ROBUST ENVELOPE · ±3σ (legacy P10–P90)</span>
                   <span><i className="query-legend-inner-band" /> INNER BAND · P25–P75</span>
                   {thresholdValues.abovePercent !== null && <span><i className="query-legend-threshold-upper" /> +{percentLabel(thresholdValues.abovePercent)} ABOVE</span>}
                   {thresholdValues.belowPercent !== null && <span><i className="query-legend-threshold-lower" /> −{percentLabel(thresholdValues.belowPercent)} BELOW</span>}

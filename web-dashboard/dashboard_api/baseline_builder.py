@@ -501,6 +501,7 @@ def _info_payload() -> dict[str, Any]:
         },
         "settings": {
             "min_samples_ready": min_samples,
+            "algorithm": baseline.get("algorithm") or {},
             "manual_default_window_days": int(window.get("default_days") or 60),
             "automatic_default_window_days": int(creator.get("baseline_window_days") or 120),
             "minimum_window_days": int(window.get("min_days") or 7),
@@ -751,12 +752,15 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
             raise ValueError
     except (TypeError, ValueError, OverflowError) as exc:
         raise BaselineStudioError("min_samples_ready must be a positive whole number.") from exc
-    minimum_feasible_window = 7 * min_samples_ready
+    algorithm_settings = info["settings"].get("algorithm") if isinstance(info["settings"].get("algorithm"), dict) else {}
+    configured_seasonality = str(algorithm_settings.get("seasonality") or "auto").strip().lower()
+    minimum_period_days = 7 if configured_seasonality == "weekly" else 1
+    minimum_feasible_window = minimum_period_days * min_samples_ready
     if window_days < minimum_feasible_window:
+        period_label = "weekly" if configured_seasonality == "weekly" else "daily"
         raise BaselineStudioError(
-            f"A {window_days}-day window cannot provide {min_samples_ready} observations "
-            f"for every weekday/slot group. Use at least {minimum_feasible_window} days "
-            "or lower the READY sample threshold."
+            f"A {window_days}-day window cannot provide {min_samples_ready} independent "
+            f"{period_label} recurrence cycles. Use at least {minimum_feasible_window} days."
         )
 
     history_collection_id = str(payload.get("history_collection_id") or "").strip()

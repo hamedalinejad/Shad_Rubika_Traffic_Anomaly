@@ -1,6 +1,6 @@
 {
-  "version": "1.1",
-  "description": "Production baseline configuration for SHAD + RUBIKA. Used only by baseline.median_deviation rule (weekday + slot median reference).",
+  "version": "2.0",
+  "description": "Robust weighted seasonal Baseline v2 for SHAD + RUBIKA; legacy artifacts remain readable.",
   "window": {
     "default_days": 60,
     "min_days": 7,
@@ -21,12 +21,21 @@
     ],
     "stats": [
       "count",
+      "cycle_count",
+      "period_samples",
       "median",
       "mad",
+      "robust_sigma",
+      "sigma_noise",
+      "sigma",
+      "lower_bound",
+      "upper_bound",
       "p10",
       "p25",
       "p75",
-      "p90"
+      "p90",
+      "value_transform",
+      "seasonality"
     ],
     "status": [
       "status"
@@ -36,27 +45,45 @@
       "weekday_index",
       "slot_index",
       "count",
+      "cycle_count",
+      "period_samples",
       "median",
       "mad",
+      "robust_sigma",
+      "sigma_noise",
+      "sigma",
+      "lower_bound",
+      "upper_bound",
       "p10",
       "p25",
       "p75",
       "p90",
+      "value_transform",
+      "seasonality",
       "status"
     ]
   },
   "column_roles": {
     "series_id": "Series identifier",
-    "weekday_index": "Weekday index (Saturday=0 ... Friday=6)",
-    "slot_index": "2-minute slot index within day (0..719)",
-    "count": "Number of historical samples in the group",
-    "median": "Reference median for baseline.median_deviation rule",
-    "mad": "Median absolute deviation (diagnostic / future use)",
-    "p10": "10th percentile (diagnostic / future use)",
-    "p25": "25th percentile (inner Baseline range, diagnostic only)",
-    "p75": "75th percentile (inner Baseline range, diagnostic only)",
-    "p90": "90th percentile (diagnostic / future use)",
-    "status": "READY if count >= min_samples_ready, else INSUFFICIENT"
+    "weekday_index": "Saturday-based weekday index (0..6); preserved for the Core lookup contract",
+    "slot_index": "Two-minute time-of-day slot (0..719)",
+    "count": "Number of observed historical samples contributing to the weighted local seasonal reference",
+    "cycle_count": "Number of independent daily or weekly recurrences with at least minimum_points_per_cycle observed values",
+    "period_samples": "Seasonal period length in two-minute samples (720 daily or 5040 weekly)",
+    "median": "Weighted seasonal median in raw metric units; inverse-transformed from log1p when selected",
+    "mad": "Weighted median absolute deviation in raw metric units",
+    "robust_sigma": "1.4826 × weighted MAD in transformed model space before adding short-term noise",
+    "sigma_noise": "Robust short-term residual noise estimate from the latest seven days, in model space",
+    "sigma": "Combined robust scale sqrt(robust_sigma² + sigma_noise²), subject to a scale floor",
+    "lower_bound": "Visual-only lower robust envelope at median ± configured sigma multiple",
+    "upper_bound": "Visual-only upper robust envelope at median ± configured sigma multiple",
+    "p10": "Weighted empirical 10th percentile; descriptive only",
+    "p25": "Weighted empirical 25th percentile; descriptive only",
+    "p75": "Weighted empirical 75th percentile; descriptive only",
+    "p90": "Weighted empirical 90th percentile; descriptive only",
+    "value_transform": "Transformation selected for the metric: log1p or identity",
+    "seasonality": "Selected seasonal period: daily or weekly",
+    "status": "READY only when the minimum number of independent recurrence cycles is available"
   },
   "output": {
     "parquet": "data/baseline/baseline_current.parquet",
@@ -66,5 +93,18 @@
   "value_policy": {
     "round_to_integer": false,
     "percentile_method": "linear"
+  },
+  "algorithm": {
+    "seasonality": "auto",
+    "weekly_cycles": 6,
+    "daily_cycles": 14,
+    "window_radius_minutes": 30,
+    "recency_lambda": 0.25,
+    "minimum_acf": 0.15,
+    "transform": "auto",
+    "sigma_floor": 0.02,
+    "display_band_sigma": 3,
+    "weekly_acf_margin": 0.05,
+    "minimum_points_per_cycle": 5
   }
 }

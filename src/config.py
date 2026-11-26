@@ -62,7 +62,7 @@ def load_baseline_config() -> dict[str, Any]:
     if "round_to_integer" in value_policy and not isinstance(value_policy["round_to_integer"], bool):
         raise ValueError("baseline.value_policy.round_to_integer must be a boolean")
     percentile_method = value_policy.get("percentile_method", "linear")
-    if not isinstance(percentile_method, str) or percentile_method not in {"linear", "lower", "higher", "midpoint", "nearest"}:
+    if not isinstance(percentile_method, str) or percentile_method not in {"linear", "lower", "higher", "midpoint", "nearest", "weighted_empirical"}:
         raise ValueError("baseline.value_policy.percentile_method is not supported")
     output = config.get("output", {})
     if not isinstance(output, dict):

@@ -1286,8 +1286,14 @@ def api_baseline_curves(payload: dict[str, Any]) -> dict[str, Any]:
                     return None
                 return number if math.isfinite(number) else None
 
-            low_value = finite_quantile("p10")
-            high_value = finite_quantile("p90")
+            # Baseline v2 exposes a robust weighted-MAD envelope. Legacy
+            # v1 artifacts remain visually usable through their descriptive P10/P90.
+            low_value = finite_quantile("lower_bound")
+            high_value = finite_quantile("upper_bound")
+            envelope_type = "robust_3sigma" if low_value is not None and high_value is not None else "legacy_p10_p90"
+            if low_value is None or high_value is None:
+                low_value = finite_quantile("p10")
+                high_value = finite_quantile("p90")
             inner_low_value = finite_quantile("p25")
             inner_high_value = finite_quantile("p75")
             # Quantile envelopes are only exposed when their ordering is valid.
@@ -1320,6 +1326,11 @@ def api_baseline_curves(payload: dict[str, Any]) -> dict[str, Any]:
                 "high_value": high_value,
                 "inner_low_value": inner_low_value,
                 "inner_high_value": inner_high_value,
+                "sigma": finite_quantile("sigma"),
+                "cycle_count": finite_quantile("cycle_count"),
+                "seasonality": str(row.get("seasonality") or manifest.get("selected_period") or ""),
+                "value_transform": str(row.get("value_transform") or manifest.get("value_transform") or ""),
+                "band_type": envelope_type,
                 "slot_timestamp_ms": features["baseline_slot_timestamp_ms"],
                 "slot_offset_ms": features["baseline_slot_offset_ms"],
             })
