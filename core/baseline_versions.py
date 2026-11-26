@@ -136,7 +136,7 @@ def _validate_artifact_frame(df: Any, manifest: dict[str, Any], series_id: str) 
         "cycle_count", "period_samples",
     )
     required_numeric = ("weekday_index", "slot_index", "count", "median")
-    if schema_version == BASELINE_SCHEMA_VERSION:
+    if is_v2_model:
         required_v2 = {
             "cycle_count", "period_samples", "robust_sigma", "sigma_noise",
             "sigma", "lower_bound", "upper_bound", "value_transform", "seasonality",
@@ -231,7 +231,7 @@ def _validate_artifact_frame(df: Any, manifest: dict[str, Any], series_id: str) 
         if np.any(valid_bounds & ((lower > center) | (center > upper))):
             errors.append("artifact robust bounds must satisfy lower_bound <= median <= upper_bound")
 
-    if schema_version == BASELINE_SCHEMA_VERSION:
+    if is_v2_model:
         transforms = df["value_transform"].astype("string").str.strip().str.lower()
         seasons = df["seasonality"].astype("string").str.strip().str.lower()
         if transforms.isna().any() or not transforms.isin({"log1p", "identity"}).all():
@@ -265,7 +265,7 @@ def _validate_artifact_frame(df: Any, manifest: dict[str, Any], series_id: str) 
             errors.append(
                 "artifact READY status is inconsistent with count and manifest.min_samples_ready"
             )
-        if schema_version == BASELINE_SCHEMA_VERSION and "cycle_count" in present:
+        if is_v2_model and "cycle_count" in present:
             cycles = numeric["cycle_count"]
             if np.any(is_ready & (cycles < minimum_ready)):
                 errors.append(
