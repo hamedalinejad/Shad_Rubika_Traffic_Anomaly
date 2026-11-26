@@ -388,7 +388,7 @@ function PanelCard({ panel, search }: { panel: DcnPanel; search: string }) {
             );
           })}
         </div>
-      ) : <Chart series={visible} bands={{ outer: false, inner: false, median: false }} />}
+      ) : <Chart series={visible} bands={{ outer: true, inner: false, median: true }} />}
       <div className="dcn-legend">
         {visible.map((item, index) => (
           <div className="dcn-legend-item" key={(item.series_id || "unregistered") + "-" + item.itemid + "-" + index} title={item.reason || item.series_id || ""}>
