@@ -76,6 +76,16 @@ type BaselineInfo = {
     max_fill_missing_points: number;
     max_parallel_panels: number;
     timezone: string;
+    algorithm: {
+      seasonality?: string;
+      weekly_cycles?: number;
+      daily_cycles?: number;
+      window_radius_minutes?: number;
+      recency_lambda?: number;
+      transform?: string;
+      sigma_floor?: number;
+      display_band_sigma?: number;
+    };
   };
   storage: { history_root: string; baseline_root: string; reports_root: string };
 };
@@ -391,14 +401,23 @@ export function BaselineStudioPage() {
             <span>READY threshold</span>
             <strong>{info?.settings.min_samples_ready ?? 3} samples</strong>
             <small>
-              A slot is READY only when its weekday + 2-minute slot group has this many valid observations.
-              At least 7 × this setting days of actual History are needed; shorter-than-requested windows are reported explicitly.
+              A slot is READY only when it has this many independent recurrence cycles. The model selects daily or weekly seasonality from autocorrelation unless explicitly configured otherwise.
             </small>
           </div>
           <div>
             <span>History source policy</span>
             <strong>One explicitly selected collection</strong>
             <small>Original download or merged History · {info?.settings.timezone || "Asia/Tehran"}</small>
+          </div>
+          <div>
+            <span>Baseline v2 model</span>
+            <strong>Weighted Seasonal Median + MAD</strong>
+            <small>
+              {info?.settings.algorithm?.seasonality || "auto"} seasonality ·
+              {" "}{info?.settings.algorithm?.window_radius_minutes ?? 30} min local window ·
+              {" "}{info?.settings.algorithm?.display_band_sigma ?? 3}σ robust visual envelope ·
+              {" "}transform: {info?.settings.algorithm?.transform || "auto"}
+            </small>
           </div>
         </div>
 
@@ -460,7 +479,7 @@ export function BaselineStudioPage() {
             </small>
           </label>
           <label className="baseline-field">
-            Minimum samples for READY
+            Minimum independent cycles for READY
             <input
               type="number"
               min={1}
@@ -470,7 +489,7 @@ export function BaselineStudioPage() {
               onChange={(event) => setMinSamplesReady(event.target.value)}
             />
             <small>
-              Each weekday + 2-minute slot needs at least this many valid observations. The setting is saved with each Baseline version.
+              Each slot needs this many independent daily or weekly recurrences. Nearby samples improve the estimate but do not count as separate cycles.
             </small>
           </label>
           <div className="baseline-target-summary">
