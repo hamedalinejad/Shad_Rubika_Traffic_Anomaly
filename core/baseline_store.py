@@ -38,9 +38,13 @@ def _row_to_dict(row: Any, columns: list[str]) -> dict[str, Any]:
 
 _BASELINE_NUMERIC_FIELDS = (
     "median", "mad", "mean", "std", "p10", "p25", "p75", "p90",
-    "iqr", "min", "max", "count",
+    "iqr", "min", "max", "count", "cycle_count", "period_samples",
+    "robust_sigma", "sigma_noise", "sigma", "lower_bound", "upper_bound",
 )
-_BASELINE_NONNEGATIVE_FIELDS = ("mad", "std", "iqr", "count")
+_BASELINE_NONNEGATIVE_FIELDS = (
+    "mad", "std", "iqr", "count", "cycle_count", "period_samples",
+    "robust_sigma", "sigma_noise", "sigma",
+)
 _BASELINE_ORDERED_FIELDS = ("min", "p10", "p25", "median", "p75", "p90", "max")
 def _load_min_samples_ready() -> int:
     """Load the same readiness threshold used by src.config / Baseline Builder."""
@@ -106,8 +110,8 @@ def _normalize_baseline_row(
             return None, f"{field}_not_finite"
         if field in _BASELINE_NONNEGATIVE_FIELDS and number < 0:
             return None, f"{field}_negative"
-        if field == "count" and not number.is_integer():
-            return None, "count_not_integer"
+        if field in {"count", "cycle_count", "period_samples"} and not number.is_integer():
+            return None, f"{field}_not_integer"
         values[field] = number
         normalized[field] = int(number) if field == "count" else number
 
@@ -115,6 +119,11 @@ def _normalize_baseline_row(
     for (left_name, left_value), (right_name, right_value) in zip(ordered, ordered[1:]):
         if left_value > right_value:
             return None, f"quantile_order:{left_name}>{right_name}"
+    lower, center, upper = values.get("lower_bound"), values.get("median"), values.get("upper_bound")
+    if lower is not None and center is not None and lower > center:
+        return None, "lower_bound_above_median"
+    if upper is not None and center is not None and center > upper:
+        return None, "upper_bound_below_median"
 
     # A READY flag is not enough by itself: it must be backed by the same
     # minimum sample count used by the baseline builder. Older files without
@@ -139,6 +148,9 @@ def _normalize_baseline_row(
     ):
         status = "INSUFFICIENT"
         normalized["status_downgrade_reason"] = "ready_below_min_samples"
+    if status == "READY" and values.get("cycle_count") is not None and values["cycle_count"] < threshold:
+        status = "INSUFFICIENT"
+        normalized["status_downgrade_reason"] = "ready_below_min_independent_cycles"
     if status == "READY" and values.get("median") is None:
         status = "INSUFFICIENT"
         normalized["status_downgrade_reason"] = "ready_missing_median"
