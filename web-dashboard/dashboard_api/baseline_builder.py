@@ -501,6 +501,7 @@ def _info_payload() -> dict[str, Any]:
         },
         "settings": {
             "min_samples_ready": min_samples,
+            "algorithm": baseline.get("algorithm") or {},
             "manual_default_window_days": int(window.get("default_days") or 60),
             "automatic_default_window_days": int(creator.get("baseline_window_days") or 120),
             "minimum_window_days": int(window.get("min_days") or 7),
