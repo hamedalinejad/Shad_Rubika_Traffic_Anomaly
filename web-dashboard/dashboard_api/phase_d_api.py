@@ -1307,10 +1307,9 @@ def api_baseline_curves(payload: dict[str, Any]) -> dict[str, Any]:
             envelope_type = "robust_3sigma"
             inner_low_value = finite_quantile("p25")
             inner_high_value = finite_quantile("p75")
-            # Quantile envelopes are only exposed when their ordering is valid.
-            # p10/p90 form the outer 80% envelope; p25/p75 form the inner 50%.
-            # Validate each envelope independently against the median. A malformed
-            # outer envelope must not suppress a valid inner envelope (or vice versa).
+            # Descriptive quantiles are only exposed when their ordering is valid.
+            # P25/P75 are descriptive, not the robust ±3σ display bounds.
+            # Validate independently so malformed quantiles do not hide the v2 robust envelope.
             if (
                 low_value is not None and high_value is not None
                 and not (low_value <= value <= high_value)
