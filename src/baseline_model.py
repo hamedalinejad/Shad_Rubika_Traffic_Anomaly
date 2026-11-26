@@ -300,14 +300,14 @@ def build_weighted_seasonal_baseline(
             upper = _inverse(center_t + band_sigma * sigma, transform)
             if transform == "log1p":
                 lower = max(0.0, lower)
-            week_count = int(valid_cycles)
-            ready = week_count >= int(min_samples_ready)
+            cycle_count = int(valid_cycles)
+            ready = cycle_count >= int(min_samples_ready)
             records.append({
                 "series_id": str(ordered["series_id"].iloc[0]) if "series_id" in ordered.columns else "",
                 "weekday_index": int(weekday_index),
                 "slot_index": int(slot_index),
                 "count": int(len(sample_values)),
-                "week_count": week_count,
+                "cycle_count": cycle_count,
                 "period_samples": int(period_samples),
                 "median": float(raw_center),
                 "mad": float(raw_mad) if np.isfinite(raw_mad) else 0.0,
@@ -327,7 +327,7 @@ def build_weighted_seasonal_baseline(
             diagnostics["slots_ready"] += int(ready)
             diagnostics["slots_insufficient_cycles"] += int(not ready)
             diagnostics["reference_samples"] += len(sample_values)
-            diagnostics["cycle_counts"].append(week_count)
+            diagnostics["cycle_counts"].append(cycle_count)
 
     if not records:
         raise RuntimeError("No Baseline slots could be built from the selected history window.")
