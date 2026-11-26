@@ -512,7 +512,7 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
                   <span className="query-band-controls-label">Baseline</span>
                   {(["outer", "inner", "median"] as const).map((layer) => {
                     const current = bandVisibilityBySeries[key] || DEFAULT_BANDS;
-                    const labels = { outer: "P10–P90", inner: "P25–P75", median: "Median" };
+                    const labels = { outer: "Robust ±3σ", inner: "P25–P75", median: "Median" };
                     const swatches = { outer: "query-band-outer", inner: "query-band-inner", median: "query-band-median" };
                     return (
                       <button key={layer} type="button" className={current[layer] ? "is-active" : ""} aria-pressed={current[layer]}
@@ -557,14 +557,14 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
                 )}
                 {series.baseline_points?.length && !hasInnerQuantiles && (
                   <p className="query-baseline-notice">
-                    P25–P75 values are not stored in this active Baseline version. Rebuild the Baseline to generate the inner range.
+                    Descriptive P25–P75 quantiles are unavailable in this active Baseline. Rebuild using Baseline v2 if these values are required.
                   </p>
                 )}
                 <div className="query-baseline-legend">
                   <span><i className="query-legend-live" /> LIVE TELEMETRY</span>
                   <span><i className="query-legend-baseline" /> BASELINE MEDIAN</span>
-                  <span><i className="query-legend-outer-band" /> ROBUST ENVELOPE · ±3σ (legacy P10–P90)</span>
-                  <span><i className="query-legend-inner-band" /> INNER BAND · P25–P75</span>
+                  <span><i className="query-legend-outer-band" /> ROBUST ENVELOPE · ±3σ (Baseline v2)</span>
+                  <span><i className="query-legend-inner-band" /> DESCRIPTIVE QUARTILES · P25–P75</span>
                   {thresholdValues.abovePercent !== null && <span><i className="query-legend-threshold-upper" /> +{percentLabel(thresholdValues.abovePercent)} ABOVE</span>}
                   {thresholdValues.belowPercent !== null && <span><i className="query-legend-threshold-lower" /> −{percentLabel(thresholdValues.belowPercent)} BELOW</span>}
                   <small>{series.baseline_status === "active" || series.baseline_status === "active_no_ready_slots" ? `VERSION · ${series.baseline_id || "ACTIVE"}` : "BASELINE · NOT AVAILABLE"}</small>
