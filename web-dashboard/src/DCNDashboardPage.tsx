@@ -487,6 +487,13 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
             const hasBaselineMedian = (series.baseline_points || []).some(
               (point) => Number.isFinite(point.timestamp_ms) && Number.isFinite(point.value),
             );
+            const baselineMetaPoint = (series.baseline_points || []).find(
+              (point) => point.seasonality || point.value_transform || Number.isFinite(point.cycle_count),
+            );
+            const minBaselineCycles = (series.baseline_points || [])
+              .map((point) => Number(point.cycle_count))
+              .filter((value) => Number.isFinite(value))
+              .reduce((minimum, value) => Math.min(minimum, value), Number.POSITIVE_INFINITY);
             const updateThresholdInput = (field: keyof ThresholdInput, value: string) => {
               setThresholdInputBySeries((state) => ({
                 ...state,
@@ -578,6 +585,7 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
                   {thresholdValues.abovePercent !== null && <span><i className="query-legend-threshold-upper" /> +{percentLabel(thresholdValues.abovePercent)} ABOVE</span>}
                   {thresholdValues.belowPercent !== null && <span><i className="query-legend-threshold-lower" /> −{percentLabel(thresholdValues.belowPercent)} BELOW</span>}
                   <small>{series.baseline_status === "active" || series.baseline_status === "active_no_ready_slots" ? `VERSION · ${series.baseline_id || "ACTIVE"}` : "BASELINE · NOT AVAILABLE"}</small>
+                  {baselineMetaPoint && <small>MODEL · {baselineMetaPoint.seasonality || "—"} seasonality · {baselineMetaPoint.value_transform || "—"} transform · {Number.isFinite(minBaselineCycles) ? `≥${minBaselineCycles} cycles` : "cycle count unavailable"}</small>}
                 </div>
                 <div className="query-chart-foot">
                   <span>{series.series_id ? `SERIES · ${series.series_id}` : series.itemid ? `ITEM · ${series.itemid}` : "UNMAPPED SOURCE QUERY"}</span>
