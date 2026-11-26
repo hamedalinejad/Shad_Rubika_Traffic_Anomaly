@@ -287,7 +287,7 @@ function Chart({
         const innerPath = bands.inner ? bandPath(points, "inner_low_value", "inner_high_value") : "";
         return (
           <g key={key + "-baseline-" + index}>
-            {outerPath && <path d={outerPath} fill="#60a5fa" fillOpacity="0.15" stroke="none"><title>{points.some((point) => point.band_type === "robust_3sigma") ? "Robust weighted-MAD envelope · ±3σ (visual only)" : "Legacy Baseline range · P10–P90 (central 80%)"}</title></path>}
+            {outerPath && <path d={outerPath} fill="#60a5fa" fillOpacity="0.15" stroke="none"><title>Baseline v2 robust weighted-MAD envelope · ±3σ (visual only; not conformal-calibrated)</title></path>}
             {innerPath && <path d={innerPath} fill="#0d9488" fillOpacity="0.22" stroke="none"><title>Inner Baseline range · P25–P75 (central 50%)</title></path>}
             {bands.median && <path d={linePath(points)} fill="none" stroke="#c026d3" strokeWidth="2.5" strokeDasharray="7 4" strokeLinecap="round" strokeLinejoin="round" opacity="0.96">
               <title>Active Baseline median · {item.baseline_id || "active version"} · {points.length} READY slots</title>
@@ -555,9 +555,19 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
                 {hasThresholdInput && !hasBaselineMedian && (
                   <p className="query-threshold-notice">Threshold values are saved for this query, but no active READY Baseline median points are available to draw the lines.</p>
                 )}
+                {series.baseline_status === "legacy_unavailable" && (
+                  <p className="query-baseline-notice">
+                    This query's active Baseline is an older version and is intentionally not shown. Rebuild it in Baseline Studio with Baseline v2 to display the new robust median and ±3σ envelope.
+                  </p>
+                )}
+                {series.baseline_status === "unavailable" && (
+                  <p className="query-baseline-notice">
+                    No active Baseline v2 is available for this query. Build and activate a v2 Baseline in Baseline Studio.
+                  </p>
+                )}
                 {series.baseline_points?.length && !hasInnerQuantiles && (
                   <p className="query-baseline-notice">
-                    Descriptive P25–P75 quantiles are unavailable in this active Baseline. Rebuild using Baseline v2 if these values are required.
+                    Descriptive P25–P75 quantiles are unavailable in this active Baseline v2 artifact.
                   </p>
                 )}
                 <div className="query-baseline-legend">
