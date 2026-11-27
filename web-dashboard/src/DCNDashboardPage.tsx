@@ -714,6 +714,7 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
         {typeof buildMetrics.total_build_seconds === "number" && <span>Artifact build: <b>{buildMetrics.total_build_seconds.toFixed(1)}s</b></span>}
         <span style={{ marginLeft: "auto", color: "var(--muted)" }}>{useHistoricalArtifact ? "Saved CSV · historical time range · not a live overlay" : series.formula_v3_source === "collector_bus_recomputed" || series.formula_v3_source === "persistent_live_cache" ? "Collector Bus · live" : "Saved artifact · live timestamp match"}</span>
       </div>
+      {!useHistoricalArtifact && (
       <section className="formula-v3-validation" aria-label={"Walk-forward accuracy evidence for " + series.label}>
         <div className="formula-v3-validation-heading">
           <div>
@@ -738,6 +739,8 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
           WAPE = sum of absolute errors ÷ sum of absolute actual values. Comparison uses the same paired samples against the exact same-slot value one week earlier. Positive reduction means Formula v3 has lower error; missing pairs are excluded.
         </small>
       </section>
+      )}
+      {useHistoricalArtifact && <small className="formula-v3-validation-note">This is the saved historical CSV artifact, not a live timestamp overlay. Live accuracy metrics are intentionally not calculated across different time ranges.</small>}
       <svg viewBox="0 0 960 198" role="img" aria-label="Live telemetry compared with Formula v3 expected values and calibrated 50 and 80 percent bands" style={{ width: "100%", height: "auto", display: "block" }}>
         <path d={band(lower80, upper80)} fill="#60a5fa" fillOpacity="0.14" />
         <path d={band(lower50, upper50)} fill="#0d9488" fillOpacity="0.22" />
