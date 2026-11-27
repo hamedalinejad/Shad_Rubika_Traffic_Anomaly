@@ -428,8 +428,10 @@ type FormulaV3ValidationMetrics = {
 };
 
 /**
- * Compare only causal READY predictions with an actual observation at the
- * exact same source timestamp. WAPE avoids per-point division by zero.
+ * Compare model points with actual observations at the exact same source
+ * timestamp. The default path accepts only causal READY predictions; the
+ * explicitly selected Frozen V3 test mode may also score FROZEN_TEST points.
+ * WAPE avoids per-point division by zero.
  */
 function formulaV3ValidationMetrics(
   series: DcnSeries,
