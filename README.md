@@ -107,13 +107,17 @@ Baseline Studio از Prepared History موجود استفاده می‌کند و
 
 پنجره پیش‌فرض History در این شاخه ۸۴ روز است. با تاریخچه کمتر، ردیف‌ها به‌درستی در وضعیت warm-up یا insufficient باقی می‌مانند؛ معیار READY پنهانی کاهش داده نمی‌شود.
 
-### اجرای تک‌پنلی، پردازش موازی و نمایش نمودار
+### انتخاب چندپنلی، پردازش موازی و نمایش Shadow
 
-- در Baseline Studio ابتدا یک History collection و سپس دقیقاً یک Panel/Query از همان مجموعه انتخاب می‌شود؛ هر Run فقط همان یک پنل را پردازش می‌کند.
-- محاسبه مرجع شش‌هفته‌ای با جست‌وجوی برداری timestamp، chunkهای حداکثر ۵۰٬۰۰۰ ردیفی و پنج Worker موازی اجرا می‌شود. محاسبات مستقل Level و Calibration نیز موازی شده‌اند.
-- تعداد Worker از `config/baseline.json → algorithm.formula_v3.reference_workers` کنترل می‌شود؛ مقدار پیش‌فرض ۵ است.
-- پس از تکمیل Run، دکمه **View curve** نمودار ۶۰۰ نقطه آخر را از CSV واقعی باز می‌کند: Observed، Expected، باندهای ۵۰٪ و ۸۰٪.
-- این بهینه‌سازی برای افزایش توان پردازش طراحی شده است؛ ضریب سرعت واقعی هنوز باید روی سرور و داده واقعی اندازه‌گیری شود و ۵ برابر بودن تا آن زمان ادعا نمی‌شود.
+- در Baseline Studio می‌توان یک، چند یا تمام پنل‌های واجد شرایط یک History collection را انتخاب کرد. پنل‌های انتخاب‌نشده پردازش نمی‌شوند.
+- پنل‌های انتخاب‌شده با سقف هم‌زمانی `config/baseline_creator.json → max_parallel_panels` اجرا می‌شوند؛ مقدار فعلی ۴ است. محاسبات داخلی هر پنل از `config/baseline.json → algorithm.formula_v3.reference_workers` استفاده می‌کنند؛ مقدار فعلی ۵ است.
+- cadence فعلی Formula v3 همچنان ۱۲۰ ثانیه است؛ پنل‌های با cadence متفاوت در UI غیرفعال و در API رد می‌شوند.
+- پس از تکمیل Run، **View curve** نمودار تا ۶۰۰ نقطه آخر را از CSV واقعی باز می‌کند: Observed، Expected، باندهای ۵۰٪ و ۸۰٪ و Z-score.
+- داشبوردهای DCN، MCI-WAN، Keyhan و Shad/Rubika علاوه بر Baseline فعال فعلی، خروجی Formula v3 را در لایه مستقل **Shadow** نمایش می‌دهند: Observed در برابر Expected، باندهای کالیبره ۵۰/۸۰٪، Z-score و تعداد نقاط خارج از باند ۸۰٪.
+- Shadow از آخرین Artifact تکمیل‌شده هر Series استفاده می‌کند و timestampهای زنده را دقیقاً با timestampهای Artifact تطبیق می‌دهد؛ در هر refresh حداکثر ۱۸۰ نقطه اخیر هر Series درخواست می‌شود.
+- Shadow فقط خواندنی است؛ Active Baseline، Active Pointer، Ruleها، هشدارها، Core و Collector را تغییر نمی‌دهد.
+- این بهینه‌سازی برای افزایش توان پردازش طراحی شده است؛ ضریب سرعت واقعی هنوز benchmark نشده و ۵ برابر بودن ادعا نمی‌شود.
+- Build فرانت‌اند، اجرای محیطی و پذیرش روی داده واقعی جداگانه باقی مانده‌اند.
 
 
 
