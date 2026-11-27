@@ -1068,16 +1068,7 @@ def _preview_payload(run_dir: Path, panel_folder: str) -> dict[str, Any]:
     artifact_value = str(panel.get("baseline_file") or "").strip()
     if not artifact_value:
         raise BaselineStudioError("The Formula v3 CSV path is missing from this panel result.")
-    artifact = Path(artifact_value).expanduser()
-    if not artifact.is_absolute():
-        artifact = PROJECT_ROOT / artifact
-    try:
-        artifact = artifact.resolve()
-        artifact.relative_to((PROJECT_ROOT / "data" / "reports").resolve())
-    except (OSError, ValueError) as exc:
-        raise BaselineStudioError("The Formula v3 artifact is outside the permitted reports directory.") from exc
-    if not artifact.is_file() or artifact.stat().st_size <= 0:
-        raise BaselineStudioError("The Formula v3 CSV artifact is missing or empty.")
+    artifact = _resolve_formula_artifact(panel)
 
     model_meta = panel.get("formula_v3") or panel.get("experimental_v3_preview") or {}
     try:
@@ -1242,10 +1233,9 @@ def _read_shadow_artifact_tail(artifact: Path, *, expected_is_log1p: bool) -> di
 def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
     """Return causal live Formula v3 curves, with historical artifact fallback.
 
-    Live points are recomputed from the read-only Collector Bus using the canonical
-    Formula v3 walk-forward engine. A completed historical preview artifact is used
-    only for Series that have no usable live result; the response identifies its
-    source so the dashboard cannot silently present it as a live calculation.
+    The newest matching completed Studio artifact is preferred for its own Series
+    when timestamps overlap. The causal live Collector Bus model is a fallback only
+    when no saved artifact overlaps. Every response identifies the exact source.
 
     This endpoint never reads or changes Core's active Baseline pointers and never
     writes to Collector or Core state.
@@ -1448,7 +1438,13 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
             },
             "points": points,
         }
-    return {"ok": True, "mode": "live_formula_v3" if live_ready else "shadow_only", "items": items}
+    selected_sources = {str(item.get("source") or "") for item in items.values() if isinstance(item, dict)}
+    mode = (
+        "saved_formula_v3_candidate" if "historical_artifact" in selected_sources
+        else "live_formula_v3" if live_ready
+        else "shadow_only"
+    )
+    return {"ok": True, "mode": mode, "items": items}
 
 def handle_baseline_builder_get(handler, path: str, parsed, services: dict | None = None) -> bool:
     if path == "/api/baselines/builder/info":
