@@ -1403,6 +1403,7 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
                         "historical_artifact_source": "historical_artifact",
                         "historical_artifact_id": f"{stale_date}/{stale_run_id}",
                         "historical_artifact": str(stale_artifact.relative_to(PROJECT_ROOT)),
+                        "formula_v3": stale_panel.get("formula_v3") or stale_panel.get("experimental_v3_preview") or {},
                         "historical_build_metrics": historical_metrics,
                     }
                 else:
@@ -1412,6 +1413,7 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
                         "source": "historical_artifact",
                         "baseline_id": f"{stale_date}/{stale_run_id}",
                         "artifact": str(stale_artifact.relative_to(PROJECT_ROOT)),
+                        "formula_v3": stale_panel.get("formula_v3") or stale_panel.get("experimental_v3_preview") or {},
                         "historical_artifact_points": historical_points,
                         "historical_artifact_source": "historical_artifact",
                         "historical_artifact_id": f"{stale_date}/{stale_run_id}",
