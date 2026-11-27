@@ -616,6 +616,13 @@ def build_live_formula_v3_shadow(
                 continue
             upper_ms = max(timestamps) + _GRID_MS // 2
             lower_ms = min(timestamps) - _HISTORY_MS
+            frozen_points: list[dict[str, Any]] = []
+            frozen_meta: dict[str, Any] = {
+                "mode": "frozen_historical_v3_test_only",
+                "status": "unavailable",
+                "reason": "Frozen reference calculation did not complete.",
+                "not_operational_ready": True,
+            }
             try:
                 bus_rows, bus_fingerprint = _bus_rows(bus, table, series_id, lower_ms, upper_ms)
                 artifact_rows, artifact_fingerprint, artifact_path = _historical_artifact_rows(
@@ -756,13 +763,8 @@ def build_live_formula_v3_shadow(
                 results[series_id] = {
                     "status": "live_shadow_error",
                     "reason": f"{type(exc).__name__}: {exc}",
-                    "frozen_reference_points": frozen_points if "frozen_points" in locals() else [],
-                    "frozen_reference_meta": frozen_meta if "frozen_meta" in locals() else {
-                        "mode": "frozen_historical_v3_test_only",
-                        "status": "unavailable",
-                        "reason": "Frozen reference calculation did not complete.",
-                        "not_operational_ready": True,
-                    },
+                    "frozen_reference_points": frozen_points,
+                    "frozen_reference_meta": frozen_meta,
                     "points": [],
                 }
     return results
