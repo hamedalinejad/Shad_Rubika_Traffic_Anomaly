@@ -38,7 +38,10 @@ from src.utils import (
     short_path,
 )
 from src.colors import info, ok, warn, title, dim
-from src.baseline_model import build_weighted_seasonal_baseline
+from src.baseline_model import (
+    build_weighted_seasonal_baseline,
+    build_weekly_profile_preview_v3,
+)
 
 from src.config import (
     DEFAULT_WINDOW_DAYS,
@@ -727,6 +730,53 @@ class BaselineBuilder:
         self.meta["observed_ready_ratio"] = round(ready / observed_slots, 4) if observed_slots else 0.0
         self.meta["weekday_coverage"] = weekday_coverage
 
+        # Experimental v3 is generated as an isolated preview only. It never
+        # replaces the v2 frame, active pointer, or Core decision artifact.
+        preview_cfg = self.algorithm_config.get("preview_v3")
+        if isinstance(preview_cfg, dict) and preview_cfg.get("enabled") is True:
+            self._check_stop()
+            preview_frame, preview_meta = build_weekly_profile_preview_v3(
+                self.df,
+                config=preview_cfg,
+                min_samples_ready=self.min_samples,
+                check_stop=self._check_stop,
+            )
+            self._check_stop()
+            self.reports_dir.mkdir(parents=True, exist_ok=True)
+            preview_name = (
+                "baseline_v3_profile_preview_"
+                + uuid.uuid4().hex[:10]
+                + ".csv"
+            )
+            preview_path = self.reports_dir / preview_name
+            temporary_path = preview_path.with_name(
+                preview_path.name + ".tmp"
+            )
+            try:
+                preview_frame.to_csv(
+                    temporary_path,
+                    index=False,
+                    encoding="utf-8",
+                    lineterminator="\n",
+                )
+                self._check_stop()
+                os.replace(temporary_path, preview_path)
+            finally:
+                try:
+                    temporary_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            self.meta["experimental_v3_preview"] = {
+                **preview_meta,
+                "artifact_csv": short_path(preview_path),
+                "rows": int(len(preview_frame)),
+            }
+        else:
+            self.meta["experimental_v3_preview"] = {
+                "enabled": False,
+                "activation": "preview_only",
+            }
+
         self.baseline = frame
         return frame
 
@@ -937,6 +987,10 @@ class BaselineBuilder:
         print(f"  Series        : {self.series_id}")
         print(f"  Group key     : series + weekday_index + slot_index")
         print(f"  Algorithm     : {m.get('algorithm', 'legacy')}")
+        preview = m.get("experimental_v3_preview") or {}
+        if preview.get("artifact_csv"):
+            print(f"  V3 Preview    : {preview.get('artifact_csv')}  "
+                  f"(READY={preview.get('diagnostics', {}).get('ready_slots', 0):,})")
         print(f"  Seasonality   : {m.get('selected_period', '—')} (ACF={m.get('seasonality_diagnostics', {}).get('acf_daily')} daily / {m.get('seasonality_diagnostics', {}).get('acf_weekly')} weekly)")
         print(f"  Transform     : {m.get('value_transform', '—')}")
         print(f"  Window / band: ±{m.get('window_radius_minutes', 0)} min · ±{m.get('display_band_sigma', 3)} robust sigma")
