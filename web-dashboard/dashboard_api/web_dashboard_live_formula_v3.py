@@ -291,9 +291,13 @@ def build_live_formula_v3_shadow(
                     calibration_coverage = float(formula_cfg.get("minimum_calibration_coverage_ratio", 0.95))
                     expected_calibration_samples = int(round(calibration_days * 86_400_000 / _GRID_MS))
                     minimum_calibration_samples = int(math.ceil(expected_calibration_samples * calibration_coverage))
+                    cached_ready = any(
+                        isinstance(point, dict) and str(point.get("status") or "").upper() == "READY"
+                        for point in cached
+                    )
                     results[series_id] = {
-                        "status": "shadow_ready" if cached else "shadow_warmup",
-                        "reason": None,
+                        "status": "shadow_ready" if cached_ready else "shadow_warmup",
+                        "reason": None if cached_ready else "Live Formula v3 points exist, but none are READY yet.",
                         "source": "persistent_live_cache",
                         "formula_v3": {
                             "algorithm": "causal_weekly_mad_adaptive_level_quantile_v3",
@@ -335,9 +339,17 @@ def build_live_formula_v3_shadow(
                     # history. The Bus remains authoritative for rebuilds.
                     tail = list(by_timestamp.values())[-_CACHE_TAIL_ROWS:]
                     _write_cached(cache_path, series_id, fingerprint, tail)
+                points_ready = any(
+                    str(point.get("status") or "").upper() == "READY"
+                    for point in points
+                )
                 results[series_id] = {
-                    "status": "shadow_ready" if points else "shadow_warmup",
-                    "reason": None if points else "No requested live timestamps have a valid canonical slot.",
+                    "status": "shadow_ready" if points_ready else "shadow_warmup",
+                    "reason": (
+                        None if points_ready
+                        else "Matched live timestamps exist, but Formula v3 has no READY samples yet."
+                        if points else "No requested live timestamps have a valid canonical slot."
+                    ),
                     "source": "collector_bus_recomputed",
                     "matched_rows": len(points),
                     "formula_v3": {"diagnostics": metadata.get("diagnostics") or {}, "algorithm": metadata.get("algorithm"), "algorithm_version": metadata.get("algorithm_version")},
