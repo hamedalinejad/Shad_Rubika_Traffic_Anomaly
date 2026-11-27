@@ -1425,9 +1425,18 @@ def api_baseline_curves(payload: dict[str, Any]) -> dict[str, Any]:
                 "slot_offset_ms": features["baseline_slot_offset_ms"],
             })
 
+        if not timestamps:
+            projection_status = "active_no_requested_timestamps"
+            projection_reason = "no_live_timestamps_to_project_active_baseline"
+        elif points:
+            projection_status = "active"
+            projection_reason = None
+        else:
+            projection_status = "active_no_ready_slots"
+            projection_reason = "no_ready_baseline_slots_in_requested_window"
         items[sid] = {
-            "status": "active" if points else "active_no_ready_slots",
-            "reason": None if points else "no_ready_baseline_slots_in_requested_window",
+            "status": projection_status,
+            "reason": projection_reason,
             "baseline_id": str(
                 pointer.get("baseline_id") or (manifest or {}).get("baseline_id") or ""
             ) or None,
