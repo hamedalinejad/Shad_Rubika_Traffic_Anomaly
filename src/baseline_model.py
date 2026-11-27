@@ -485,7 +485,7 @@ def build_weekly_profile_preview_v3(
                 for offset in offsets:
                     candidate_ms = int(anchor_ms + int(offset) * GRID_INTERVAL_MS)
                     # Strictly causal: no sample later than the latest input.
-                    if candidate_ms > latest_ms:
+                    if candidate_ms >= latest_ms:
                         continue
                     candidate_local = pd.Timestamp(
                         candidate_ms, unit="ms", tz="UTC"
