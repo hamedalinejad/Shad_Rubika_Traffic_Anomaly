@@ -154,6 +154,12 @@ export async function fetchBaselineCurves(
   return postJson("/api/core/baseline-curves", { series_timestamps: seriesTimestamps });
 }
 
+export async function fetchFormulaV3ShadowCurves(
+  seriesTimestamps: Record<string, number[]>,
+): Promise<any> {
+  return postJson("/api/baselines/builder/shadow-curves", { series_timestamps: seriesTimestamps });
+}
+
 export async function fetchBaselines(seriesId?: string): Promise<any> {
   const qs = seriesId ? `?series_id=${encodeURIComponent(seriesId)}` : "";
   return fetchJson(`/api/core/baselines${qs}`);
