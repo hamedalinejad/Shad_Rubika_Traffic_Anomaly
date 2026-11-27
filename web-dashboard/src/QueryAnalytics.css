@@ -119,7 +119,7 @@
 .formula-v3-executive-heading h3{margin:5px 0 3px;color:var(--ink);font-size:18px;letter-spacing:-.025em;}
 .formula-v3-executive-heading p{margin:0;color:var(--muted);font-size:10px;line-height:1.55;}
 .formula-v3-executive-source{flex:0 0 auto;padding:6px 8px;border:1px solid var(--line);border-radius:7px;color:var(--muted);font-size:8px;font-weight:900;letter-spacing:.07em;}
-.formula-v3-executive-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;}
+.formula-v3-executive-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:9px;}
 .formula-v3-executive-grid>div{min-width:0;padding:11px 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface-soft);}
 .formula-v3-executive-grid span{display:block;color:var(--muted);font-size:8px;font-weight:900;letter-spacing:.055em;line-height:1.45;}
 .formula-v3-executive-grid strong{display:block;margin-top:6px;color:var(--ink);font-size:22px;font-variant-numeric:tabular-nums;letter-spacing:-.035em;}
@@ -131,7 +131,7 @@
 .formula-v3-validation-heading strong{color:var(--ink-secondary);font-size:9px;font-weight:950;letter-spacing:.08em;}
 .formula-v3-validation-heading span{color:var(--muted);font-size:8px;line-height:1.4;}
 .formula-v3-validation-heading>b{flex:0 0 auto;color:var(--blue);font-size:10px;font-variant-numeric:tabular-nums;}
-.formula-v3-validation-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:7px;}
+.formula-v3-validation-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:7px;}
 .formula-v3-validation-grid>div{min-width:0;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--surface);}
 .formula-v3-validation-grid span{display:block;color:var(--muted);font-size:7px;font-weight:900;letter-spacing:.035em;line-height:1.4;}
 .formula-v3-validation-grid strong{display:block;margin-top:5px;color:var(--ink);font-size:14px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;}
