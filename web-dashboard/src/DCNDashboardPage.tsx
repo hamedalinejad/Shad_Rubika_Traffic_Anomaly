@@ -1014,10 +1014,16 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
                 </div>
                 <div className="query-band-controls query-band-controls-card" role="group" aria-label={"Baseline source and visibility controls for " + series.label}>
                   <span className="query-band-controls-label">Source</span>
-                  <button type="button" className={baselineSource === "formula_v3_candidate" ? "is-active" : ""} aria-pressed={baselineSource === "formula_v3_candidate"} disabled={!formulaCandidateAvailable}
+                  <button type="button" className={baselineSource === "formula_v3_candidate" ? "is-active" : ""} aria-pressed={baselineSource === "formula_v3_candidate"} disabled={!formulaCandidateAvailable && !(series.formula_v3_points || []).length}
+                    title={formulaCandidateAvailable ? "Select READY Formula v3 expected values and calibrated bands" : (series.formula_v3_points || []).length ? "Live model points exist but none are READY; selecting this source will show the readiness reason, not an expected curve" : "No live Formula v3 points are available"}
                     onClick={() => setBaselineSourceBySeries((state) => ({ ...state, [key]: "formula_v3_candidate" }))}>{series.formula_v3_source === "historical_artifact" ? "Saved Formula v3" : "Formula v3 Live"}</button>
                   <button type="button" className={baselineSource === "core_active" ? "is-active" : ""} aria-pressed={baselineSource === "core_active"}
                     onClick={() => setBaselineSourceBySeries((state) => ({ ...state, [key]: "core_active" }))}>Core Active</button>
+                  {baselineSource === "formula_v3_candidate" && !formulaCandidateAvailable && (series.formula_v3_points || []).length > 0 && (
+                    <small className="query-threshold-help" style={{ flexBasis: "100%" }}>
+                      Formula v3 Live is selected, but the live window has no READY samples yet. The saved historical artifact is a separate time range and is not substituted into this live chart.
+                    </small>
+                  )}
                   <span className="query-band-controls-label">Layers</span>
                   {(["outer", "inner", "median"] as const).map((layer) => {
                     const current = bandVisibilityBySeries[key] || DEFAULT_BANDS;
