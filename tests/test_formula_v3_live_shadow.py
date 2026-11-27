@@ -3,13 +3,13 @@ from pathlib import Path
 
 import pandas as pd
 
-from web_dashboard_live_formula_v3 import _normalise_observations, _slot
+from dashboard_api.web_dashboard_live_formula_v3 import _normalise_observations, _slot
 
 
 def test_two_minute_grid_phase_is_preserved():
     assert _slot(60_000) == 60_000
     assert _slot(180_000) == 180_000
-    assert _slot(120_000) == 180_000
+    assert _slot(120_000) == 60_000
     assert _slot(240_000) == 180_000
 
 
