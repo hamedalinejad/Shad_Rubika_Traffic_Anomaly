@@ -140,13 +140,18 @@ def _bus_rows(
 
 
 def _normalise_observations(rows: list[dict[str, Any]]) -> pd.DataFrame:
-    by_slot: dict[int, list[float]] = {}
+    # Formula v3 needs one observation per canonical 2-minute slot. Match the
+    # historical preparation contract: after excluding interpolated/conflict
+    # rows, retain the latest valid source observation mapped to each slot.
+    # The raw Bus rows remain untouched; this is a derived model input only.
+    latest_by_slot: dict[int, tuple[int, int, float]] = {}
     for row in rows:
         status = str(row.get("grid_status") or "unknown").strip().casefold()
         if status in {"interpolated", "conflict"}:
             continue
         try:
             timestamp = int(row["source_ts"])
+            row_id = int(row.get("row_id") or 0)
         except (TypeError, ValueError, OverflowError):
             continue
         if timestamp <= 0:
@@ -157,17 +162,14 @@ def _normalise_observations(rows: list[dict[str, Any]]) -> pd.DataFrame:
         slot = _slot(timestamp)
         if slot % _GRID_MS != _GRID_PHASE_MS:
             continue
-        by_slot.setdefault(slot, []).append(value)
+        previous = latest_by_slot.get(slot)
+        candidate = (timestamp, row_id, value)
+        if previous is None or candidate[:2] > previous[:2]:
+            latest_by_slot[slot] = candidate
 
-    # A slot with disagreeing source observations is ambiguous. Exclude it
-    # rather than choosing an arbitrary winner or silently averaging it.
-    observations: list[tuple[int, float]] = []
-    for timestamp, values in sorted(by_slot.items()):
-        if not values:
-            continue
-        if max(values) - min(values) > max(1e-12, abs(float(np.median(values))) * 1e-9):
-            continue
-        observations.append((timestamp, float(np.median(values))))
+    observations = sorted(
+        (slot, selected[2]) for slot, selected in latest_by_slot.items()
+    )
     return pd.DataFrame(
         {
             "series_id": [""] * len(observations),
