@@ -539,13 +539,10 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
   const liveModelPoints = (series.formula_v3_points || [])
     .filter((point) => Number.isFinite(point.timestamp_ms))
     .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
-  const liveDrawable = liveModelPoints.filter((point) => point.status === "READY" && Number.isFinite(point.expected));
   const historicalModelPoints = (series.formula_v3_historical_points || [])
     .filter((point) => Number.isFinite(point.timestamp_ms))
     .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
-  const useHistoricalArtifact = historicalModelPoints.some(
-    (point) => point.status === "READY" && Number.isFinite(point.expected),
-  );
+  const useHistoricalArtifact = historicalModelPoints.length > 0;
   const points = useHistoricalArtifact ? historicalModelPoints : liveModelPoints;
   const drawable = points.filter((point) => point.status === "READY" && Number.isFinite(point.expected));
   const buildMetrics = useHistoricalArtifact
