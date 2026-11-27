@@ -435,7 +435,9 @@ function PanelCard({ panel, search }: { panel: DcnPanel; search: string }) {
           <Chart series={visible} bands={{ outer: false, inner: false, median: true }} />
           {visible.some((item) => (item.baseline_points || []).length > 0) && (
             <div className="dcn-baseline-legend">
-              <i /> ACTIVE BASELINE MEDIAN · v{visible.find((item) => item.baseline_quality?.algorithm_version)?.baseline_quality?.algorithm_version || "legacy"}
+              <i /> ACTIVE BASELINE MEDIAN · {visible.find((item) => item.baseline_quality?.algorithm_version)
+                ? "v" + visible.find((item) => item.baseline_quality?.algorithm_version)?.baseline_quality?.algorithm_version
+                : "LEGACY"}
             </div>
           )}
         </>
@@ -496,10 +498,13 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
   const [bandVisibilityBySeries, setBandVisibilityBySeries] = useState<Record<string, BandVisibility>>({});
   const [thresholdInputBySeries, setThresholdInputBySeries] = useState<Record<string, ThresholdInput>>({});
   const activeBaselineCount = new Set(queryCards
-    .filter(({ series }) => series.series_id && series.baseline_status === "active")
+    .filter(({ series }) => series.series_id && String(series.baseline_status || "").startsWith("active"))
     .map(({ series }) => series.series_id)).size;
   const baselineNoReadyCount = new Set(queryCards
     .filter(({ series }) => series.series_id && series.baseline_status === "active_no_ready_slots")
+    .map(({ series }) => series.series_id)).size;
+  const baselineNoTimestampCount = new Set(queryCards
+    .filter(({ series }) => series.series_id && series.baseline_status === "active_no_requested_timestamps")
     .map(({ series }) => series.series_id)).size;
   const baselineUnavailableCount = new Set(queryCards
     .filter(({ series }) => series.series_id && (!series.baseline_status || series.baseline_status === "unavailable"))
@@ -521,6 +526,7 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
         <div><i className="query-dot query-dot-muted" /><strong>{unavailable}</strong><span>Disabled / Needs attention</span></div>
         <div><i className="query-dot query-dot-baseline" /><strong>{activeBaselineCount}</strong><span>Active Baselines</span></div>
         <div><i className="query-dot query-dot-empty" /><strong>{baselineNoReadyCount}</strong><span>Active · no READY slots in view</span></div>
+        <div><i className="query-dot query-dot-muted" /><strong>{baselineNoTimestampCount}</strong><span>Active · waiting for live timestamps</span></div>
         <div><i className="query-dot query-dot-muted" /><strong>{baselineUnavailableCount}</strong><span>Unavailable</span></div>
         <small>Last {pointLimit} points per series · Auto-refresh every 30 seconds</small>
       </div>
@@ -634,9 +640,9 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
                   {thresholdValues.abovePercent !== null && <span><i className="query-legend-threshold-upper" /> +{percentLabel(thresholdValues.abovePercent)} ABOVE</span>}
                   {thresholdValues.belowPercent !== null && <span><i className="query-legend-threshold-lower" /> −{percentLabel(thresholdValues.belowPercent)} BELOW</span>}
                   <small title={series.baseline_reason || undefined}>
-                    {series.baseline_status === "active" || series.baseline_status === "active_no_ready_slots"
-                      ? `${series.baseline_legacy ? "LEGACY" : "VERSION"} · ${series.baseline_id || "ACTIVE"}`
-                      : `BASELINE · NOT AVAILABLE${series.baseline_reason ? " · " + series.baseline_reason.slice(0, 150) : ""}`}
+                    {String(series.baseline_status || "").startsWith("active")
+                      ? `${series.baseline_legacy ? "LEGACY" : "VERSION"} · ${series.baseline_id || "ACTIVE"} · ${series.baseline_status === "active_no_requested_timestamps" ? "WAITING FOR LIVE DATA" : series.baseline_status === "active_no_ready_slots" ? "NO READY SLOTS IN VIEW" : "READY"}`
+                      : `BASELINE · NOT AVAILABLE${series.baseline_reason ? " · " + series.baseline_reason.slice(0, 150) : ""`}
                   </small>
                 </div>
                 {series.baseline_quality && (
