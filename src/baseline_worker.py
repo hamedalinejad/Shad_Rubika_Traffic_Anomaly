@@ -852,11 +852,26 @@ def _run_manual(
             int(preview_diagnostics.get("insufficient_slots") or 0)
             if preview_only else int(builder.meta.get("insufficient_slots") or 0)
         ),
-        "baseline_observed_slots": int(builder.meta.get("observed_slots") or 0),
-        "baseline_missing_slots": int(builder.meta.get("missing_slots") or 0),
-        "baseline_slot_coverage_ratio": float(builder.meta.get("slot_coverage_ratio") or 0.0),
-        "baseline_ready_coverage_ratio": float(builder.meta.get("ready_coverage_ratio") or 0.0),
-        "baseline_observed_ready_ratio": float(builder.meta.get("observed_ready_ratio") or 0.0),
+        "baseline_observed_slots": (
+            int(preview_result.get("rows") or 0)
+            if preview_only else int(builder.meta.get("observed_slots") or 0)
+        ),
+        "baseline_missing_slots": (
+            max(0, 5040 - int(preview_result.get("rows") or 0))
+            if preview_only else int(builder.meta.get("missing_slots") or 0)
+        ),
+        "baseline_slot_coverage_ratio": (
+            round(min(1.0, int(preview_result.get("rows") or 0) / 5040.0), 4)
+            if preview_only else float(builder.meta.get("slot_coverage_ratio") or 0.0)
+        ),
+        "baseline_ready_coverage_ratio": (
+            round(ready / 5040.0, 4)
+            if preview_only else float(builder.meta.get("ready_coverage_ratio") or 0.0)
+        ),
+        "baseline_observed_ready_ratio": (
+            round(ready / max(1, int(preview_result.get("rows") or 0)), 4)
+            if preview_only else float(builder.meta.get("observed_ready_ratio") or 0.0)
+        ),
         "baseline_source_interval_seconds": int(builder.meta.get("source_interval_seconds") or 120),
         "baseline_expected_slots_per_day": int(builder.meta.get("expected_slots_per_day") or 720),
         "baseline_weekday_coverage": builder.meta.get("weekday_coverage") or {},
