@@ -113,7 +113,8 @@
       "recency_half_life_days": 28,
       "transform": "auto",
       "sigma_floor": 0.07,
-      "display_band_sigma": 3
+      "display_band_sigma": 3,
+      "preview_only": true
     }
   }
 }
