@@ -1374,23 +1374,32 @@ def api_baseline_curves(payload: dict[str, Any]) -> dict[str, Any]:
                     return None
                 return number if math.isfinite(number) else None
 
-            low_value = finite_quantile("lower_bound")
-            high_value = finite_quantile("upper_bound")
-            envelope_type = (
-                "robust_3sigma"
-                if low_value is not None and high_value is not None
-                else "legacy_p10_p90"
+            robust_low = finite_quantile("lower_bound")
+            robust_high = finite_quantile("upper_bound")
+            robust_valid = (
+                robust_low is not None
+                and robust_high is not None
+                and robust_low <= value <= robust_high
             )
-            if low_value is None or high_value is None:
-                low_value = finite_quantile("p10")
-                high_value = finite_quantile("p90")
+            if robust_valid:
+                low_value, high_value = robust_low, robust_high
+                envelope_type = "robust_3sigma"
+            else:
+                # A partially present or malformed robust envelope must not
+                # suppress a valid legacy percentile envelope.
+                percentile_low = finite_quantile("p10")
+                percentile_high = finite_quantile("p90")
+                percentile_valid = (
+                    percentile_low is not None
+                    and percentile_high is not None
+                    and percentile_low <= value <= percentile_high
+                )
+                low_value = percentile_low if percentile_valid else None
+                high_value = percentile_high if percentile_valid else None
+                envelope_type = "legacy_p10_p90" if percentile_valid else "none"
+
             inner_low_value = finite_quantile("p25")
             inner_high_value = finite_quantile("p75")
-            if (
-                low_value is not None and high_value is not None
-                and not (low_value <= value <= high_value)
-            ):
-                low_value, high_value = None, None
             if (
                 inner_low_value is not None and inner_high_value is not None
                 and not (inner_low_value <= value <= inner_high_value)
