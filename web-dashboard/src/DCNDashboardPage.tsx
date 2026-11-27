@@ -405,6 +405,10 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
   const latest = points[points.length - 1];
   const absZ = latest.z === null ? null : Math.abs(latest.z);
   const stateLabel = latest.status || "UNKNOWN";
+  const outside80Count = drawable.filter((point) => {
+    const observed = liveByTime.get(point.timestamp_ms);
+    return observed !== undefined && ((point.upper_80 !== null && observed > point.upper_80) || (point.lower_80 !== null && observed < point.lower_80));
+  }).length;
   const zValues = drawable.map((point) => point.z);
   const zPath = zValues.reduce((path, value, index) => {
     if (value === null || !Number.isFinite(value)) return path;
@@ -421,6 +425,7 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
         <span>{points.length.toLocaleString("en-US")} matched · {drawable.length.toLocaleString("en-US")} READY</span>
         <span>Latest Z: <b>{latest.z === null ? "—" : latest.z.toFixed(2)}</b></span>
         <span>Latest model state: <b>{stateLabel}</b></span>
+        <span>Outside calibrated 80% band: <b>{outside80Count}</b></span>
         <span style={{ marginLeft: "auto", color: "var(--muted)" }}>Run {series.formula_v3_run_id || "—"}</span>
       </div>
       <svg viewBox="0 0 960 198" role="img" aria-label="Live telemetry compared with Formula v3 expected values and calibrated 50 and 80 percent bands" style={{ width: "100%", height: "auto", display: "block" }}>
@@ -550,6 +555,7 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
   const activeBaselineCount = new Set(queryCards
     .filter(({ series }) => series.series_id && String(series.baseline_status || "").startsWith("active"))
     .map(({ series }) => series.series_id)).size;
+  const formulaV3MatchedCount = queryCards.filter(({ series }) => series.formula_v3_status === "shadow_ready").length;
 
   return (
     <section className="query-analytics" aria-label="Individual live query analytics">
@@ -566,7 +572,8 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
         <div><i className="query-dot query-dot-empty" /><strong>{withNoData}</strong><span>Waiting for data</span></div>
         <div><i className="query-dot query-dot-muted" /><strong>{unavailable}</strong><span>Disabled / Needs attention</span></div>
         <div><i className="query-dot query-dot-baseline" /><strong>{activeBaselineCount}</strong><span>Series with active Baseline</span></div>
-        <small>Last {pointLimit} points per series · Auto-refresh every 30 seconds</small>
+        <div><i className="query-dot query-dot-ready" /><strong>{formulaV3MatchedCount}</strong><span>Formula v3 Shadow matched</span></div>
+        <small>Live and Shadow refresh every 30 seconds · Shadow matches up to 180 recent points per series</small>
       </div>
       {queryCards.length ? (
         <div className="query-analytics-grid">
@@ -659,7 +666,7 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     <strong style={{ fontSize: 11, letterSpacing: ".06em" }}>EXPERIMENTAL MODEL · FORMULA V3</strong>
                     <span className={"query-status " + (series.formula_v3_status === "shadow_ready" ? "query-status-ready" : "query-status-waiting")}>
-                      {series.formula_v3_status === "shadow_ready" ? "SHADOW MATCHED" : series.formula_v3_status === "shadow_no_overlap" ? "NO TIME OVERLAP" : "PREVIEW NOT AVAILABLE"}
+                      {series.formula_v3_status === "shadow_ready" ? "ARTIFACT MATCHED" : series.formula_v3_status === "shadow_no_overlap" ? "NO TIME OVERLAP" : "PREVIEW NOT AVAILABLE"}
                     </span>
                   </div>
                   <FormulaV3ShadowChart series={series} />
