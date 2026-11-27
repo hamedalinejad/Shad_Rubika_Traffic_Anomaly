@@ -679,9 +679,10 @@ class BaselineStore:
                 "mean": sum(ordered) / n, "max": ordered[-1],
             }
 
-        # Baseline coverage must use each series' actual source cadence.
-        # Versioned Baselines carry this value in quality_summary; legacy
-        # artifacts fall back to the validated Collector Registry.
+        # Baseline rows always represent the fixed 2-minute decision grid
+        # (7 × 720 slots). Source cadence is kept as separate provenance; using
+        # it as the denominator here made 5-minute sources appear >100% covered
+        # and silently clipped that to 100%.
         source_intervals: dict[str, int] = {}
         for series_id in grouped:
             manifest = self._manifest_by_series.get(series_id) or {}
@@ -716,11 +717,32 @@ class BaselineStore:
             counts = sorted(item.pop("sample_counts"))
             field_values = item.pop("field_values")
             interval = source_intervals.get(series_id, 120)
-            expected_slots_per_day = min(720, max(1, (86400 + interval - 1) // interval))
             item["source_interval_seconds"] = interval
-            item["expected_slots"] = 7 * expected_slots_per_day
+            item["expected_slots_per_day"] = 720
+            item["expected_slots"] = 7 * 720
             item["missing_slots"] = max(0, item["expected_slots"] - item["slots_total"])
-            item["slot_coverage_pct"] = round(item["slots_total"] / item["expected_slots"] * 100, 2)
+            item["slot_coverage_pct"] = round(
+                min(1.0, item["slots_total"] / item["expected_slots"]) * 100, 2
+            )
+            manifest = self._manifest_by_series.get(series_id) or {}
+            quality = manifest.get("quality_summary") if isinstance(manifest.get("quality_summary"), dict) else {}
+            item["selected_period"] = manifest.get("selected_period")
+            item["value_transform"] = manifest.get("value_transform")
+            item["window_requested_days"] = manifest.get("window_requested_days")
+            item["window_effective_days"] = manifest.get("window_effective_days")
+            item["window_coverage_warning"] = bool(manifest.get("window_coverage_warning"))
+            item["window_effective_sample_coverage_ratio"] = manifest.get(
+                "window_effective_sample_coverage_ratio"
+            )
+            item["source_slot_coverage_pct"] = (
+                round(float(quality.get("source_slot_coverage_ratio")) * 100, 2)
+                if isinstance(quality.get("source_slot_coverage_ratio"), (int, float))
+                else None
+            )
+            item["cycle_count_median"] = quality.get("cycle_count_median")
+            item["ready_coverage_pct"] = round(
+                min(1.0, item["ready_slots"] / item["expected_slots"]) * 100, 2
+            )
             item["total_samples"] = sum(counts)
             item["sample_count_min"] = counts[0] if counts else None
             if counts:
