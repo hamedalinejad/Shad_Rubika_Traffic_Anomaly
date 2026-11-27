@@ -1,7 +1,9 @@
 """Control-plane API for the Python Baseline Studio worker."""
 from __future__ import annotations
 
+import csv
 import json
+import math
 import os
 import re
 import subprocess
@@ -9,6 +11,7 @@ import sys
 import threading
 import time
 import uuid
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -1026,6 +1029,75 @@ def _stop_run() -> dict[str, Any]:
     }
 
 
+def _preview_payload(run_dir: Path, panel_folder: str) -> dict[str, Any]:
+    """Return a bounded tail of one formula-v3 CSV for dashboard visualization."""
+    if not _FOLDER_RE.fullmatch(panel_folder):
+        raise BaselineStudioError("Invalid panel folder.")
+    manifest = _read_json(run_dir / "manifest.json")
+    matches = [
+        item for item in (manifest.get("panels") or [])
+        if isinstance(item, dict)
+        and str(item.get("panel_folder") or "").casefold() == panel_folder.casefold()
+    ]
+    if len(matches) != 1:
+        raise BaselineStudioError("The selected panel does not have exactly one result in this Baseline run.")
+    panel = matches[0]
+    if str(panel.get("status") or "").upper() != "COMPLETED":
+        raise BaselineStudioError("The selected panel has no completed Formula v3 artifact yet.")
+    artifact_value = str(panel.get("baseline_file") or "").strip()
+    if not artifact_value:
+        raise BaselineStudioError("The Formula v3 CSV path is missing from this panel result.")
+    artifact = Path(artifact_value).expanduser()
+    if not artifact.is_absolute():
+        artifact = PROJECT_ROOT / artifact
+    try:
+        artifact = artifact.resolve()
+        artifact.relative_to((PROJECT_ROOT / "data" / "reports").resolve())
+    except (OSError, ValueError) as exc:
+        raise BaselineStudioError("The Formula v3 artifact is outside the permitted reports directory.") from exc
+    if not artifact.is_file() or artifact.stat().st_size <= 0:
+        raise BaselineStudioError("The Formula v3 CSV artifact is missing or empty.")
+
+    tail: deque[dict[str, Any]] = deque(maxlen=600)
+    try:
+        with artifact.open("r", encoding="utf-8-sig", newline="") as handle:
+            reader = csv.DictReader(handle)
+            required = {
+                "timestamp_ms", "value_raw", "expected",
+                "lower_50", "upper_50", "lower_80", "upper_80", "z", "status",
+            }
+            if not reader.fieldnames or not required.issubset(set(reader.fieldnames)):
+                raise BaselineStudioError("The selected CSV does not match the Formula v3 chart schema.")
+            for row in reader:
+                item: dict[str, Any] = {"status": str(row.get("status") or "")}
+                for key in required - {"status"}:
+                    raw = row.get(key)
+                    try:
+                        value = float(raw) if raw not in (None, "") else None
+                    except (TypeError, ValueError, OverflowError):
+                        value = None
+                    item[key] = value if value is not None and math.isfinite(value) else None
+                tail.append(item)
+    except BaselineStudioError:
+        raise
+    except (OSError, csv.Error, UnicodeError) as exc:
+        raise BaselineStudioError(f"Cannot read Formula v3 CSV: {exc}") from exc
+    if not tail:
+        raise BaselineStudioError("The Formula v3 CSV contains no chartable rows.")
+
+    return {
+        "ok": True,
+        "panel_folder": panel_folder,
+        "series_id": panel.get("series_id"),
+        "panel_title": panel.get("panel_title"),
+        "artifact": artifact_value,
+        "available_rows": int(panel.get("baseline_rows") or len(tail)),
+        "returned_rows": len(tail),
+        "formula_v3": panel.get("formula_v3") or panel.get("experimental_v3_preview") or {},
+        "rows": list(tail),
+    }
+
+
 def handle_baseline_builder_get(handler, path: str, parsed, services: dict | None = None) -> bool:
     if path == "/api/baselines/builder/info":
         try:
@@ -1056,6 +1128,21 @@ def handle_baseline_builder_get(handler, path: str, parsed, services: dict | Non
             if result and len(items) < limit:
                 items.append(_summary(result))
         handler.send_json(200, {"ok": True, "items": items, "total": len(run_dirs)})
+        return True
+
+    prefix = "/api/baselines/builder/preview/"
+    if path.startswith(prefix):
+        try:
+            parts = path[len(prefix):].split("/")
+            if len(parts) != 2:
+                raise BaselineStudioError("Preview route requires date and run ID.")
+            run_dir = _safe_run_dir(_reports_root(), parts[0], parts[1])
+            query = parse_qs(parsed.query)
+            panel_folder = str((query.get("panel_folder") or [""])[0]).strip()
+            handler.send_json(200, _preview_payload(run_dir, panel_folder))
+        except BaselineStudioError as exc:
+            status = 404 if "not found" in str(exc).casefold() or "no completed" in str(exc).casefold() else 400
+            handler.send_json(status, {"ok": False, "error": str(exc)})
         return True
 
     prefix = "/api/baselines/builder/runs/"
