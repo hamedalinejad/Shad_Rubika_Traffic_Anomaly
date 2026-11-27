@@ -1,7 +1,7 @@
 # نقشه راه مرحله‌ای پیاده‌سازی Baseline 3
 
-> شاخه توسعه: \`new-baseline-3\`  
-> شاخه والد: \`new-baseline\`  
+> شاخه توسعه: `new-baseline-3`  
+> شاخه والد: `new-baseline`  
 > هدف: پیشرفت کوچک، قابل استقرار، قابل مشاهده و قابل بازگشت؛ بدون تغییر ناخواسته مسیر عملیاتی فعلی.
 
 ## 1. اصول کار
@@ -33,7 +33,7 @@
 | مرحله | تغییر محدود | محل تغییر | نتیجه قابل مشاهده روی سرور | وضعیت |
 |---|---|---|---|---|
 | 0 | تثبیت نقشه راه، مرزها و پروتکل Deploy | همین سند | مرجع واحد اجرای گام‌ها | انجام شد |
-| 1 | ساخت Weekly Seasonal Profile v3 به شکل Preview آفلاین و مستقل از Active v2 | \`src/baseline_model.py\`, \`src/baseline.py\`, تنظیمات | CSV جداگانه و خلاصه کیفیت در گزارش Baseline | در حال انجام |
+| 1 | ساخت Weekly Seasonal Profile v3 به شکل Preview آفلاین و مستقل از Active v2 | `src/baseline_model.py`, `src/baseline.py`, `src/baseline_worker.py`, تنظیمات | CSV جداگانه و خلاصه کیفیت در گزارش Baseline | کد ثبت شد؛ پذیرش سرور pending |
 | 2 | مقایسه Profile v2 و v3 روی تاریخچه یکسان: اختلاف Median، Coverage، تعداد READY و رفتار weekday/slot | گزارش Builder | گزارش مقایسه برای پنل منتخب | برنامه‌ریزی‌شده |
 | 3 | تثبیت قرارداد Residual و تولید Residualهای Walk-Forward؛ بدون Detector زنده | Baseline/گزارش آفلاین | توزیع Residual و Bias هر گروه | برنامه‌ریزی‌شده |
 | 4 | Conditional MAD و مقایسه Scale/Floorها | Baseline/گزارش آفلاین | جدول Scale و کیفیت گروه‌ها | برنامه‌ریزی‌شده |
@@ -72,12 +72,12 @@
 
 Artifact جداگانه با نامی مانند:
 
-\`baseline_v3_profile_preview.csv\`
+`baseline_v3_profile_preview.csv`
 
 این فایل فقط Preview است و نباید:
-- در \`active.json\` ثبت شود؛
-- به \`BaselineStore\` عملیاتی داده شود؛
-- جایگزین \`baseline_current\` شود؛
+- در `active.json` ثبت شود؛
+- به `BaselineStore` عملیاتی داده شود؛
+- جایگزین `baseline_current` شود؛
 - در Core برای Rule تصمیم‌گیری مصرف شود.
 
 گزارش Builder باید مسیر فایل، الگوریتم، نسخه، پنجره، تعداد چرخه، شعاع، Transform، کف Scale، تعداد READY/INSUFFICIENT و هشدارهای کیفیت را ثبت کند.
