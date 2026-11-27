@@ -160,6 +160,17 @@ Evaluation منبع حقیقت تصمیم Rule است. کلید idempotency:
 - CI جدید، test framework، mock، fixture یا harness جدید
 - abstraction، framework، لایه یا فایل جدید بدون نیاز و caller مشخص
 
+### استثنای محدود و مجاز مالک محصول — شاخه new-baseline-3
+
+درخواست صریح مالک محصول در 2026-11-27 برای ایجاد شاخه `new-baseline-3` و پیاده‌سازی مرحله‌ای سند `docs-new/ANOMALY_ENGINE_IMPLEMENTATION_TARGET.md`، مجوز محدود توسعه نسل بعدی موتور است؛ این مجوز فقط در محدوده مراحل و شروط `docs-new/BASELINE_V3_STEPWISE_ROADMAP.md` معتبر است.
+
+- توسعه باید مرحله‌ای، کوچک و قابل Deploy/Rollback باشد.
+- تا پایان پذیرش Profile و Residual، هیچ تغییری در تصمیم Live/Core یا Baseline فعال مجاز نیست.
+- Preview تاریخی باید Artifact جداگانه بسازد و هرگز Active Pointer یا خروجی عملیاتی v2 را overwrite نکند.
+- توسعه Detector، Adaptive State، Forecast و Dashboard فقط در مرحله مربوط به نقشه راه و با حفظ قرارداد Core انجام می‌شود.
+- این استثنا به `main` یا شاخه‌های دیگر تعمیم ندارد.
+- ممنوعیت ساخت/اجرای Test Suite، mock و fixture همچنان برقرار است؛ پذیرش نهایی با اجرای واقعی روی سرور انجام می‌شود.
+
 ## 12. استاندارد تغییر کد
 
 1. پیش از تغییر، callerها، importها، CLI، API routeها و تنظیمات مصرف‌کننده را بررسی کنید؛ صرفاً نبودن یک import مستقیم دلیل حذف نیست.
