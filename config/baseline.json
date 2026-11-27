@@ -104,6 +104,16 @@
     "weekly_acf_lift": 0.03,
     "transform": "auto",
     "sigma_floor": 0.02,
-    "display_band_sigma": 3
+    "display_band_sigma": 3,
+    "preview_v3": {
+      "enabled": true,
+      "history_cycles": 8,
+      "minimum_cycles": 6,
+      "window_radius_slots": 1,
+      "recency_half_life_days": 28,
+      "transform": "auto",
+      "sigma_floor": 0.07,
+      "display_band_sigma": 3
+    }
   }
 }
