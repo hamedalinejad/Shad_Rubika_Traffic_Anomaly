@@ -105,7 +105,8 @@
       "calibration_days": 14,
       "minimum_calibration_coverage_ratio": 0.95,
       "preview_only": true,
-      "reference_workers": 5
+      "reference_workers": 5,
+      "reference_chunk_rows": 50000
     }
   }
 }
