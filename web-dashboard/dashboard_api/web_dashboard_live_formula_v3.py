@@ -25,9 +25,11 @@ from src.baseline_v3_model import build_formula_v3_walk_forward
 
 _GRID_MS = 120_000
 _GRID_PHASE_MS = 60_000
-_HISTORY_MS = 56 * 86_400_000
+_DAY_MS = 86_400_000
+_WEEK_MS = 7 * _DAY_MS
+_HISTORY_MS = 56 * _DAY_MS
 _CACHE_TAIL_ROWS = 5_000
-_CACHE_MODEL_REVISION = 2
+_CACHE_MODEL_REVISION = 3
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _LOCK = threading.RLock()
 
@@ -317,10 +319,23 @@ def build_live_formula_v3_shadow(
                 frame["series_id"] = series_id
                 frame = frame.sort_values("baseline_slot_timestamp_ms").reset_index(drop=True)
                 model, metadata = build_formula_v3_walk_forward(frame, config=formula_cfg)
-                by_timestamp = {
-                    int(row["timestamp_ms"]): _safe_point(row)
-                    for _, row in model.iterrows()
+                # Same-slot previous-week value is a causal seasonal-naive
+                # benchmark. It is included only when that exact past slot exists.
+                raw_value_by_slot = {
+                    int(timestamp): float(value)
+                    for timestamp, value in zip(
+                        pd.to_numeric(frame["baseline_slot_timestamp_ms"], errors="coerce"),
+                        pd.to_numeric(frame["value"], errors="coerce"),
+                    )
+                    if pd.notna(timestamp) and pd.notna(value)
+                    and math.isfinite(float(timestamp)) and math.isfinite(float(value))
                 }
+                by_timestamp: dict[int, dict[str, Any]] = {}
+                for _, row in model.iterrows():
+                    slot_timestamp = int(row["timestamp_ms"])
+                    point = _safe_point(row)
+                    point["benchmark_last_week"] = raw_value_by_slot.get(slot_timestamp - _WEEK_MS)
+                    by_timestamp[slot_timestamp] = point
                 # The UI's timestamps are the source timestamps. Match them to
                 # their canonical two-minute slot, preserving exact source time
                 # in the response so the live line can be joined without drift.
