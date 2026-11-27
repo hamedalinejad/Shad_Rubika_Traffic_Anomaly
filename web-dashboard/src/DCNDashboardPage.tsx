@@ -464,13 +464,21 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
         ? "BELOW 80% BAND"
         : "WITHIN 80% BAND";
   const zValues = drawable.map((point) => point.z);
-  const zPath = zValues.reduce((path, value, index) => {
-    if (value === null || !Number.isFinite(value)) return path;
-    const clipped = Math.max(-8, Math.min(8, value));
-    const px = 28 + (index / Math.max(1, zValues.length - 1)) * 904;
-    const py = 12 + ((8 - clipped) / 16) * 96;
-    return path + (index ? " L " : "M ") + px + " " + py;
-  }, "");
+  const zPath = (() => {
+    let drawing = false;
+    return zValues.reduce((path, value, index) => {
+      if (value === null || !Number.isFinite(value)) {
+        drawing = false;
+        return path;
+      }
+      const clipped = Math.max(-8, Math.min(8, value));
+      const px = 28 + (index / Math.max(1, zValues.length - 1)) * 904;
+      const py = 12 + ((8 - clipped) / 16) * 96;
+      const segment = drawing ? " L " : " M ";
+      drawing = true;
+      return path + segment + px + " " + py;
+    }, "");
+  })();
   const zY = (value: number) => 12 + ((8 - value) / 16) * 96;
   return (
     <div style={{ display: "grid", gap: 8 }}>
