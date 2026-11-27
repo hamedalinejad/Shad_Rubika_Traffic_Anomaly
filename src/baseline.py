@@ -38,14 +38,7 @@ from src.utils import (
 from src.colors import info, ok, warn, title, dim
 from src.baseline_v3_model import build_formula_v3_walk_forward
 
-from src.config import (
-    DEFAULT_WINDOW_DAYS,
-    MIN_SAMPLES_READY,
-    GROUP_COLS,
-    BASELINE_COLUMNS,
-    ROUND_STATS_TO_INT,
-    PERCENTILE_METHOD,
-)
+from src.config import DEFAULT_WINDOW_DAYS, MIN_SAMPLES_READY
 
 logger = setup_logger("baseline")
 
@@ -55,98 +48,6 @@ def short_path(path: Path) -> str:
         return str(path.relative_to(ROOT_DIR))
     except ValueError:
         return str(path)
-
-
-def _fmt_num(x: float, digits: int = 0) -> str:
-    if x is None or (isinstance(x, float) and (np.isnan(x) or np.isinf(x))):
-        return "n/a"
-    if digits == 0:
-        return f"{x:,.0f}"
-    return f"{x:,.{digits}f}"
-
-
-def _stable_median(sorted_values: np.ndarray) -> float:
-    """Median for sorted finite values without adding two large middle values."""
-    count = int(sorted_values.size)
-    if count == 0:
-        return float("nan")
-    if count % 2:
-        return float(sorted_values[count // 2])
-    return float(sorted_values[count // 2 - 1] / 2.0 + sorted_values[count // 2] / 2.0)
-
-
-def _stable_percentile(
-    sorted_values: np.ndarray,
-    percentile: float,
-    method: str,
-) -> float:
-    """Percentile calculation with overflow-safe interpolation for linear/midpoint."""
-    count = int(sorted_values.size)
-    if count == 0:
-        return float("nan")
-    if method in {"linear", "midpoint"}:
-        position = (count - 1) * (float(percentile) / 100.0)
-        lower_index = int(np.floor(position))
-        upper_index = int(np.ceil(position))
-        lower = float(sorted_values[lower_index])
-        upper = float(sorted_values[upper_index])
-        if lower_index == upper_index:
-            return lower
-        if method == "midpoint":
-            return lower / 2.0 + upper / 2.0
-        fraction = position - lower_index
-        # Difference-form interpolation preserves monotonicity more reliably
-        # than summing two independently rounded weighted operands. Historical
-        # inputs are constrained to the exact float64 integer range, so the
-        # subtraction remains finite for all accepted source values.
-        return lower + (upper - lower) * fraction
-    return float(np.percentile(sorted_values, percentile, method=method))
-
-
-def _group_stats(
-    values: np.ndarray,
-    min_samples: int,
-    *,
-    round_to_integer: bool = False,
-) -> dict[str, Any]:
-    """Build finite, overflow-aware Baseline statistics from observed values."""
-    raw = np.asarray(values, dtype=np.float64).reshape(-1)
-    raw = raw[np.isfinite(raw)]
-    n = int(raw.size)
-    if n == 0:
-        return {}
-    v = np.sort(raw, kind="mergesort")
-    med_f = _stable_median(v)
-    with np.errstate(over="ignore", invalid="ignore"):
-        deviations = np.abs(v - med_f)
-    if np.any(~np.isfinite(deviations)):
-        return {}
-    mad_f = _stable_median(np.sort(deviations, kind="mergesort"))
-    p10_f = _stable_percentile(v, 10, PERCENTILE_METHOD)
-    p25_f = _stable_percentile(v, 25, PERCENTILE_METHOD)
-    p75_f = _stable_percentile(v, 75, PERCENTILE_METHOD)
-    p90_f = _stable_percentile(v, 90, PERCENTILE_METHOD)
-    if not all(np.isfinite(x) for x in (med_f, mad_f, p10_f, p25_f, p75_f, p90_f)):
-        return {}
-
-    def _store(x: float):
-        if not round_to_integer:
-            return float(x)
-        rounded = round(x)
-        if abs(rounded) > 9_223_372_036_854_775_807:
-            raise OverflowError("rounded Baseline statistic exceeds signed 64-bit range")
-        return int(rounded)
-
-    return {
-        "count": n,
-        "median": _store(med_f),
-        "mad": _store(mad_f),
-        "p10": _store(p10_f),
-        "p25": _store(p25_f),
-        "p75": _store(p75_f),
-        "p90": _store(p90_f),
-        "status": "READY" if n >= min_samples else "INSUFFICIENT",
-    }
 
 
 class BaselineBuilder:
