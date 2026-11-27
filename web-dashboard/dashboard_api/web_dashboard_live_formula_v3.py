@@ -192,7 +192,7 @@ def _historical_artifact_rows(
             # BaselineWorker persists relative paths using the host OS
             # separator (backslashes on the Windows server). Normalise them so
             # the same reports can be inspected/tested cross-platform.
-            artifact = Path(artifact_value.replace("\", "/")).expanduser()
+            artifact = Path(artifact_value.replace("\\", "/")).expanduser()
             if not artifact.is_absolute():
                 artifact = project_root / artifact
             try:
