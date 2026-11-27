@@ -134,6 +134,15 @@ def _positive_epoch_ms(value: Any) -> int | None:
     return int(number)
 
 
+def _baseline_folder_component(value: Any) -> str:
+    """Normalize a Baseline Registry folder on both Windows and POSIX hosts."""
+    raw = str(value or "").strip().replace("\\", "/")
+    parts = [part for part in raw.strip("/").split("/") if part and part != "."]
+    if not parts or ".." in parts:
+        return ""
+    return parts[-1]
+
+
 def _collector_series() -> list[dict[str, Any]]:
     cfg = _load_json(ROOT / "config" / "collector.json")
     out = []
@@ -175,7 +184,7 @@ def _collector_series() -> list[dict[str, Any]]:
             "enabled": bool(item.get("enabled", True)),
             "status": "enabled" if item.get("enabled", True) else "disabled",
             "bus_table": item.get("bus_table") or item.get("table"),
-            "baseline_folder": item.get("baseline_folder"),
+            "baseline_folder": _baseline_folder_component(item.get("baseline_folder")),
             "interval_seconds": source_interval,
             "source_interval_seconds": source_interval,
             "expected_lag_seconds": expected_lag,
@@ -1196,12 +1205,7 @@ def api_monitor_status() -> dict[str, Any]:
 
 
 def api_baseline_curves(payload: dict[str, Any]) -> dict[str, Any]:
-    """Return active Baseline medians aligned to the requested live timestamps.
-
-    The active.json pointer and artifact validation are delegated to the same
-    BaselineStore used by Core decisions. No latest-version guessing or
-    baseline_current.parquet fallback is performed here.
-    """
+    """Return active Baseline medians and actionable per-Series availability diagnostics."""
     requested = payload.get("series_timestamps")
     if not isinstance(requested, dict):
         raise ValueError("series_timestamps must be an object keyed by series_id")
@@ -1213,47 +1217,89 @@ def api_baseline_curves(payload: dict[str, Any]) -> dict[str, Any]:
         for row in _collector_series()
         if row.get("series_id") and row.get("baseline_folder")
     }
+    root = _baseline_root()
     panel_map: dict[str, str] = {}
     normalized_timestamps: dict[str, list[int]] = {}
+    items: dict[str, Any] = {}
+
     for raw_sid, raw_timestamps in requested.items():
         sid = str(raw_sid or "").strip()
-        if not sid or sid not in registry:
+        if not sid:
+            continue
+        if sid not in registry:
+            items[sid] = {
+                "status": "unavailable",
+                "reason": "series_not_registered_or_missing_baseline_folder",
+                "baseline_id": None,
+                "points": [],
+            }
             continue
         if not isinstance(raw_timestamps, list):
             raise ValueError(f"timestamps for {sid} must be an array")
         if len(raw_timestamps) > 1000:
             raise ValueError(f"at most 1000 timestamps may be requested for {sid}")
+
         values = []
         seen: set[int] = set()
         for raw_timestamp in raw_timestamps:
             timestamp = _positive_epoch_ms(raw_timestamp)
-            if timestamp is None:
-                continue
-            if timestamp not in seen:
+            if timestamp is not None and timestamp not in seen:
                 values.append(timestamp)
                 seen.add(timestamp)
         normalized_timestamps[sid] = sorted(values)
-        folder = str(registry[sid]["baseline_folder"]).replace(
-            "data/baseline/", ""
-        ).strip("/").split("/")[-1]
-        panel_map[sid] = folder
+        panel_map[sid] = str(registry[sid]["baseline_folder"])
 
     if not panel_map:
-        return {"items": {}, "count": 0}
+        return {"items": items, "count": len(items)}
 
     from core.baseline_store import BaselineStore
+    from core.baseline_versions import resolve_active_artifact
     from core.features import features_from_nearest_grid_timestamp_ms
 
-    store = BaselineStore(root=str(_baseline_root()), panel_map=panel_map)
-    store.load()
-    items: dict[str, Any] = {}
+    store = BaselineStore(root=str(root), panel_map=panel_map)
+    try:
+        store.load()
+    except Exception as exc:
+        reason = f"baseline_store_load_failed: {type(exc).__name__}: {exc}"
+        for sid in panel_map:
+            items[sid] = {
+                "status": "unavailable",
+                "reason": reason,
+                "baseline_id": None,
+                "points": [],
+            }
+        return {"items": items, "count": len(items)}
+
+    sources = {
+        str(source.get("series_id_override") or ""): source
+        for source in store.sources()
+        if source.get("series_id_override")
+    }
+
     for sid, timestamps in normalized_timestamps.items():
         pointer = store.active_pointer_for_series(sid)
         manifest = store.manifest_for_series(sid)
         if not pointer or not manifest:
+            try:
+                resolution = resolve_active_artifact(
+                    root, panel_map[sid], expected_series_id=sid
+                )
+                errors = resolution.get("errors") or []
+                reason = " | ".join(str(error) for error in errors) or "active Baseline could not be indexed"
+            except Exception as exc:
+                reason = f"baseline_resolution_failed: {type(exc).__name__}: {exc}"
+
+            source = sources.get(sid) or {}
+            if source:
+                reason += (
+                    f" | artifact_rows_indexed={source.get('rows_indexed', 0)}"
+                    f", invalid_keys={source.get('invalid_keys', 0)}"
+                    f", invalid_values={source.get('invalid_values', 0)}"
+                    f", duplicates={source.get('duplicates_skipped', 0)}"
+                )
             items[sid] = {
                 "status": "unavailable",
-                "reason": "no_valid_active_baseline",
+                "reason": reason,
                 "baseline_id": None,
                 "points": [],
             }
@@ -1272,13 +1318,13 @@ def api_baseline_curves(payload: dict[str, Any]) -> dict[str, Any]:
                 continue
             if not row or str(row.get("status") or "").upper() != "READY":
                 continue
-            median = row.get("median")
             try:
-                value = float(median)
+                value = float(row.get("median"))
             except (TypeError, ValueError, OverflowError):
                 continue
             if not math.isfinite(value):
                 continue
+
             def finite_quantile(field: str) -> float | None:
                 try:
                     number = float(row.get(field))
@@ -1286,20 +1332,18 @@ def api_baseline_curves(payload: dict[str, Any]) -> dict[str, Any]:
                     return None
                 return number if math.isfinite(number) else None
 
-            # Baseline v2 exposes a robust weighted-MAD envelope. Legacy
-            # v1 artifacts remain visually usable through their descriptive P10/P90.
             low_value = finite_quantile("lower_bound")
             high_value = finite_quantile("upper_bound")
-            envelope_type = "robust_3sigma" if low_value is not None and high_value is not None else "legacy_p10_p90"
+            envelope_type = (
+                "robust_3sigma"
+                if low_value is not None and high_value is not None
+                else "legacy_p10_p90"
+            )
             if low_value is None or high_value is None:
                 low_value = finite_quantile("p10")
                 high_value = finite_quantile("p90")
             inner_low_value = finite_quantile("p25")
             inner_high_value = finite_quantile("p75")
-            # Quantile envelopes are only exposed when their ordering is valid.
-            # p10/p90 form the outer 80% envelope; p25/p75 form the inner 50%.
-            # Validate each envelope independently against the median. A malformed
-            # outer envelope must not suppress a valid inner envelope (or vice versa).
             if (
                 low_value is not None and high_value is not None
                 and not (low_value <= value <= high_value)
@@ -1310,9 +1354,6 @@ def api_baseline_curves(payload: dict[str, Any]) -> dict[str, Any]:
                 and not (inner_low_value <= value <= inner_high_value)
             ):
                 inner_low_value, inner_high_value = None, None
-            # When both are available, require the inner envelope to be nested
-            # inside the outer envelope. Keep the outer band if only the inner
-            # envelope is malformed.
             if (
                 low_value is not None and high_value is not None
                 and inner_low_value is not None and inner_high_value is not None
@@ -1343,6 +1384,7 @@ def api_baseline_curves(payload: dict[str, Any]) -> dict[str, Any]:
 
     return {"items": items, "count": len(items)}
 
+
 def api_baselines(series_id: str | None = None) -> dict[str, Any]:
     from core.baseline_versions import read_active, manifest_path
 
@@ -1356,7 +1398,10 @@ def api_baselines(series_id: str | None = None) -> dict[str, Any]:
         if not folder:
             items.append({"series_id": s["series_id"], "status": "unavailable", "reason": "no_baseline_folder"})
             continue
-        panel_folder = str(folder).replace("data/baseline/", "").strip("/").split("/")[-1]
+        panel_folder = _baseline_folder_component(folder)
+        if not panel_folder:
+            items.append({"series_id": s["series_id"], "status": "unavailable", "reason": "invalid_baseline_folder"})
+            continue
         try:
             active = read_active(root, panel_folder)
         except Exception as exc:
@@ -1414,7 +1459,9 @@ def api_baseline_activate(payload: dict[str, Any]) -> dict[str, Any]:
     try:
         from core.baseline_versions import activate
         root = _baseline_root()
-        panel_folder = str(folder).replace("data/baseline/", "").strip("/").split("/")[-1]
+        panel_folder = _baseline_folder_component(folder)
+        if not panel_folder:
+            return {"ok": False, "error": "invalid_baseline_folder"}
         result = activate(root, panel_folder, baseline_id, expected_series_id=series_id)
         return {"ok": True, "series_id": series_id, "result": result}
     except Exception as exc:
