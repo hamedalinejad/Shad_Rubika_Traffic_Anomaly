@@ -181,6 +181,14 @@ function FormulaPreviewChart({ rows }: { rows: Array<Record<string, any>> }) {
     const yy = y(row[key]);
     return yy === null ? "" : (index === 0 || y(rows[index - 1]?.[key]) === null ? "M" : "L") + x(index).toFixed(1) + "," + yy.toFixed(1);
   }).filter(Boolean).join(" ");
+  const zLimit = 8;
+  const zPath = rows.map((row, index) => {
+    if (typeof row.z !== "number" || !Number.isFinite(row.z)) return "";
+    const bounded = Math.max(-zLimit, Math.min(zLimit, row.z));
+    const yy = 160 - ((bounded + zLimit) / (2 * zLimit)) * 132;
+    return (index === 0 || typeof rows[index - 1]?.z !== "number" ? "M" : "L") + x(index).toFixed(1) + "," + yy.toFixed(1);
+  }).filter(Boolean).join(" ");
+  const zY = (value: number) => 160 - ((value + zLimit) / (2 * zLimit)) * 132;
   return (
     <div>
       <div style={{ display: "flex", flexWrap: "wrap", gap: "14px", marginBottom: "12px", fontSize: "12px" }}>
@@ -200,6 +208,13 @@ function FormulaPreviewChart({ rows }: { rows: Array<Record<string, any>> }) {
         <path d={path("lower_50")} fill="none" stroke="#0ea5e9" strokeWidth="1.3" strokeDasharray="3 5" />
         <path d={path("expected")} fill="none" stroke="#0f766e" strokeWidth="2.5" />
         <path d={path("value_raw")} fill="none" stroke="#2563eb" strokeWidth="2" />
+      </svg>
+      <p style={{ margin: "14px 0 4px", fontWeight: 600, fontSize: "13px" }}>Walk-forward Z-score · display clipped at ±8</p>
+      <svg viewBox="0 0 1000 180" role="img" aria-label="Formula v3 walk-forward Z score" style={{ width: "100%", height: "auto", display: "block" }}>
+        <line x1="0" x2="1000" y1={zY(0)} y2={zY(0)} stroke="currentColor" opacity="0.35" />
+        <line x1="0" x2="1000" y1={zY(3)} y2={zY(3)} stroke="#d97706" strokeDasharray="5 5" opacity="0.75" />
+        <line x1="0" x2="1000" y1={zY(-3)} y2={zY(-3)} stroke="#d97706" strokeDasharray="5 5" opacity="0.75" />
+        <path d={zPath} fill="none" stroke="#7c3aed" strokeWidth="2" />
       </svg>
       <div style={{ display: "flex", justifyContent: "space-between", color: "var(--muted, #64748b)", fontSize: "11px" }}><span>Older samples</span><span>Newest sample</span></div>
     </div>
@@ -423,8 +438,7 @@ export function BaselineStudioPage() {
           <div>
             <h2>Baseline Studio</h2>
             <p className="baseline-muted">
-              Build Baselines from one explicitly selected History Collector download or merged History collection.
-              Every eligible panel in that collection is processed from the same immutable source run.
+              Build a Formula v3 preview from exactly one selected panel in an immutable History Collector download or merged History collection. Other panels in that collection are not processed.
             </p>
           </div>
           <RunStatus status={active ? currentStatus : (currentStatus === "idle" ? "ready" : currentStatus)} />
