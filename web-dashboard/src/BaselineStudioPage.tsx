@@ -359,7 +359,7 @@ export function BaselineStudioPage() {
       setPreviewError("");
       setNotice(
         "Formula v3 started · " + selectedHistoryPanel.series_id +
-        " · 5 parallel reference workers · " + selectedHistoryCollection.label,
+        " · " + (result.reference_workers || info?.settings.reference_workers || 5) + " parallel workers · " + selectedHistoryCollection.label,
       );
       await refresh();
     } catch (reason) {
@@ -474,7 +474,7 @@ export function BaselineStudioPage() {
           <Metric label="ENABLED REGISTRY PANELS" value={info?.counts.enabled_panels ?? "—"} />
           <Metric label="AVAILABLE HISTORY COLLECTIONS" value={info?.history_collections?.length ?? "—"} hint="Includes original downloads and merged collections" />
           <Metric label="ACTIVE BASELINES" value={info?.counts.active_baselines ?? "—"} />
-          <Metric label="BASELINE PARALLELISM" value={info?.settings.reference_workers ?? 5} hint="Parallel weekly-reference workers for this one panel" />
+          <Metric label="FORMULA COMPUTE WORKERS" value={info?.settings.reference_workers ?? 5} hint="Parallel weekly-reference workers for this one panel" />
           <Metric label="COVERAGE WARNING TARGET" value={((info?.settings.minimum_window_coverage_ratio ?? 0.95) * 100).toFixed(0) + "%"} hint="Below-target coverage is reported as a warning; per-slot READY still follows the sample threshold." />
         </div>
         <div className="baseline-policy">
@@ -618,7 +618,7 @@ export function BaselineStudioPage() {
               <div><span>Stage</span><strong>{shownManifest.stage || shownManifest.current_stage || "—"}</strong></div>
               <div><span>Current panel</span><strong>{shownManifest.current_panel || "—"}</strong></div>
               <div><span>Window</span><strong>{shownManifest.window_days || shownManifest.baseline_window?.days || "—"} days</strong></div>
-              <div><span>Min READY samples</span><strong>{shownManifest.min_samples_ready ?? info?.settings.min_samples_ready ?? 3}</strong></div>
+              <div><span>Parallel workers</span><strong>{shownManifest.reference_workers ?? 5}</strong></div>
               <div><span>Started</span><strong>{formatTime(shownManifest.started_at_utc)}</strong></div>
               <div><span>Finished</span><strong>{formatTime(shownManifest.finished_at_utc)}</strong></div>
               <div className="wide"><span>Report folder</span><strong>{shownManifest.storage?.run_directory || "—"}</strong></div>
@@ -682,8 +682,8 @@ export function BaselineStudioPage() {
                 <th>Series ID</th>
                 <th>Status</th>
                 <th>Window</th>
-                <th>READY slots</th>
-                <th>Week coverage</th>
+                <th>READY rows</th>
+                <th>READY coverage</th>
                 <th>Formula v3 artifact / chart</th>
                 <th>Result / error</th>
               </tr>
