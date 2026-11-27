@@ -1119,6 +1119,8 @@ def _preview_payload(run_dir: Path, panel_folder: str) -> dict[str, Any]:
         "artifact": artifact_value,
         "available_rows": int(panel.get("baseline_rows") or len(tail)),
         "returned_rows": len(tail),
+        "compute_seconds": panel.get("baseline_compute_seconds"),
+        "total_build_seconds": panel.get("baseline_total_seconds"),
         "formula_v3": panel.get("formula_v3") or panel.get("experimental_v3_preview") or {},
         "rows": list(tail),
     }
