@@ -1195,10 +1195,15 @@ def _read_shadow_artifact_tail(artifact: Path, *, expected_is_log1p: bool) -> di
 
 
 def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    """Match requested live timestamps to the newest completed Formula v3 preview artifacts.
+    """Return causal live Formula v3 curves, with historical artifact fallback.
 
-    This endpoint is deliberately read-only: it does not consult or update Core's active
-    Baseline pointers and never changes Collector or Core state.
+    Live points are recomputed from the read-only Collector Bus using the canonical
+    Formula v3 walk-forward engine. A completed historical preview artifact is used
+    only for Series that have no usable live result; the response identifies its
+    source so the dashboard cannot silently present it as a live calculation.
+
+    This endpoint never reads or changes Core's active Baseline pointers and never
+    writes to Collector or Core state.
     """
     requested = payload.get("series_timestamps")
     if not isinstance(requested, dict) or not requested:
