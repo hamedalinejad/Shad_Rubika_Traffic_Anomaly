@@ -804,10 +804,13 @@ class BaselineBuilder:
                 )
             self.meta["publication_mode"] = "preview_only"
             self.meta["active_baseline_changed"] = False
-            self.meta["files"] = {"preview_csv": short_path(preview_path)}
             report_path = self.reports_dir / (
                 "baseline_v3_preview_report_" + uuid.uuid4().hex[:10] + ".json"
             )
+            self.meta["files"] = {
+                "preview_csv": short_path(preview_path),
+                "report": short_path(report_path),
+            }
             self.reports_dir.mkdir(parents=True, exist_ok=True)
             temporary = report_path.with_name(report_path.name + ".tmp")
             try:
@@ -821,7 +824,6 @@ class BaselineBuilder:
                     temporary.unlink(missing_ok=True)
                 except OSError:
                     pass
-            self.meta["files"]["report"] = short_path(report_path)
             return preview_path
 
         if int(self.meta.get("ready_slots") or 0) < 1:
@@ -1023,6 +1025,8 @@ class BaselineBuilder:
         print(f"  Series        : {self.series_id}")
         print(f"  Group key     : series + weekday_index + slot_index")
         print(f"  Algorithm     : {m.get('algorithm', 'legacy')}")
+        if m.get("publication_mode") == "preview_only":
+            print("  Publication   : V3 PREVIEW ONLY — active Baseline unchanged")
         preview = m.get("experimental_v3_preview") or {}
         if preview.get("artifact_csv"):
             print(f"  V3 Preview    : {preview.get('artifact_csv')}  "
