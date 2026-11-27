@@ -430,7 +430,16 @@ function PanelCard({ panel, search }: { panel: DcnPanel; search: string }) {
             );
           })}
         </div>
-      ) : <Chart series={visible} bands={{ outer: false, inner: false, median: true }} />}
+      ) : (
+        <>
+          <Chart series={visible} bands={{ outer: false, inner: false, median: true }} />
+          {visible.some((item) => (item.baseline_points || []).length > 0) && (
+            <div className="dcn-baseline-legend">
+              <i /> ACTIVE BASELINE MEDIAN · v{visible.find((item) => item.baseline_quality?.algorithm_version)?.baseline_quality?.algorithm_version || "legacy"}
+            </div>
+          )}
+        </>
+      )}
       <div className="dcn-legend">
         {visible.map((item, index) => (
           <div className="dcn-legend-item" key={(item.series_id || "unregistered") + "-" + item.itemid + "-" + index} title={item.reason || item.series_id || ""}>
@@ -624,11 +633,18 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
                   <span><i className="query-legend-inner-band" /> INNER BAND · P25–P75</span>
                   {thresholdValues.abovePercent !== null && <span><i className="query-legend-threshold-upper" /> +{percentLabel(thresholdValues.abovePercent)} ABOVE</span>}
                   {thresholdValues.belowPercent !== null && <span><i className="query-legend-threshold-lower" /> −{percentLabel(thresholdValues.belowPercent)} BELOW</span>}
-                  <small title={series.baseline_reason || undefined}>{series.baseline_status === "active" || series.baseline_status === "active_no_ready_slots" ? `VERSION · ${series.baseline_id || "ACTIVE"}` : `BASELINE · NOT AVAILABLE${series.baseline_reason ? " · " + series.baseline_reason.slice(0, 150) : ""}`}</small>
+                  <small title={series.baseline_reason || undefined}>
+                    {series.baseline_status === "active" || series.baseline_status === "active_no_ready_slots"
+                      ? `${series.baseline_legacy ? "LEGACY" : "VERSION"} · ${series.baseline_id || "ACTIVE"}`
+                      : `BASELINE · NOT AVAILABLE${series.baseline_reason ? " · " + series.baseline_reason.slice(0, 150) : ""}`}
+                  </small>
                 </div>
                 {series.baseline_quality && (
                   <div className={"query-baseline-quality" + (series.baseline_quality.window_coverage_warning ? " is-warning" : "")}>
-                    <strong>{String(series.baseline_quality.selected_period || "seasonal").toUpperCase()} MODEL</strong>
+                    <strong>
+                      {String(series.baseline_quality.selected_period || "seasonal").toUpperCase()} MODEL
+                      {series.baseline_quality.algorithm_version ? " · v" + series.baseline_quality.algorithm_version : ""}
+                    </strong>
                     <span>
                       {typeof series.baseline_quality.window_effective_days === "number"
                         ? "HISTORY " + series.baseline_quality.window_effective_days.toFixed(1) + "d"
