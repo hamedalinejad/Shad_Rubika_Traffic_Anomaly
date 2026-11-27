@@ -574,8 +574,9 @@ class BaselineBuilder:
         self.meta["total_slots"] = rows_total
         self.meta["ready_ratio"] = ready_ratio
         self.meta["observed_slots"] = rows_total
-        self.meta["slot_coverage_ratio"] = 1.0
-        self.meta["ready_coverage_ratio"] = ready_ratio
+        self.meta["slot_coverage_ratio"] = float(self.meta.get("window_effective_sample_coverage_ratio") or 0.0)
+        expected_history_samples = int(self.meta.get("window_effective_expected_samples") or rows_total)
+        self.meta["ready_coverage_ratio"] = round(rows_ready / max(1, expected_history_samples), 6)
         self.meta["observed_ready_ratio"] = ready_ratio
         self.baseline = frame
         return frame
