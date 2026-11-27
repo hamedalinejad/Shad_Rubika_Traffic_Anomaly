@@ -807,11 +807,26 @@ def _run_manual(
             raise KeyboardInterrupt("Stop requested after Baseline calculation.")
         if frame.empty:
             raise RuntimeError("The selected historical window produced an empty Baseline.")
-        ready = int(builder.meta.get("ready_slots") or 0)
+        preview_cfg = builder.algorithm_config.get("preview_v3")
+        preview_only = (
+            isinstance(preview_cfg, dict)
+            and preview_cfg.get("enabled") is True
+            and preview_cfg.get("preview_only") is True
+        )
+        if preview_only:
+            preview_meta = builder.meta.get("experimental_v3_preview") or {}
+            preview_diagnostics = preview_meta.get("diagnostics") or {}
+            ready = int(preview_diagnostics.get("ready_slots") or 0)
+        else:
+            ready = int(builder.meta.get("ready_slots") or 0)
         if ready <= 0:
             raise RuntimeError(
-                f"No READY slots were produced with min_samples_ready={min_samples_ready}. "
-                "The existing active Baseline was preserved."
+                (
+                    "Baseline v3 preview produced no READY slots; the active Baseline was preserved."
+                    if preview_only
+                    else f"No READY slots were produced with min_samples_ready={min_samples_ready}. "
+                    "The existing active Baseline was preserved."
+                )
             )
         if stop_file.is_file():
             raise KeyboardInterrupt("Stop requested before Baseline publication.")
