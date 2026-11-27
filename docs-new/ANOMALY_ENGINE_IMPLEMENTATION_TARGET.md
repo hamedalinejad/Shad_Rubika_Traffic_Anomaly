@@ -2,7 +2,7 @@
 
 > **وضعیت سند:** هدف معماری و مبنای طراحی برای نسل بعدی موتور تحلیل. این سند به‌تنهایی به معنی پیاده‌سازی، فعال‌سازی یا تأیید نهایی پارامترها نیست. همه پارامترهای عددی تا زمان عبور از Backtest، مقدار آزمایشی محسوب می‌شوند.
 >
-> **شاخه ثبت سند:** \`new-baseline\`  
+> **شاخه ثبت سند:** `new-baseline`  
 > **دامنه:** فقط پروژه Shad / Rubika Traffic Anomaly  
 > **قاعده اصلی:** ابتدا روش‌ها و فرمول‌ها را کامل بررسی و مقایسه می‌کنیم؛ سپس معماری و پارامترهای نسخه اجرایی را تثبیت می‌کنیم.
 
@@ -38,7 +38,7 @@
 
 ## 2. مرزبندی با معماری فعلی پروژه
 
-این طرح باید با قوانین الزام‌آور موجود در \`docs-new/PROJECT_RULES.md\` و قرارداد داده در \`docs-new/DATA_CONTRACT_GRAFANA.md\` سازگار بماند.
+این طرح باید با قوانین الزام‌آور موجود در `docs-new/PROJECT_RULES.md` و قرارداد داده در `docs-new/DATA_CONTRACT_GRAFANA.md` سازگار بماند.
 
 ### 2.1 مالکیت مسئولیت‌ها
 
@@ -56,26 +56,26 @@
 
 مسیر محصول فعلی فقط سه Rule canonical دارد:
 
-- \`live.value_threshold\`
-- \`live.change_pct_from_previous\`
-- \`baseline.median_deviation\`
+- `live.value_threshold`
+- `live.change_pct_from_previous`
+- `baseline.median_deviation`
 
 در نسل جدید، Point Detector، Multi-Window، EWMA و CUSUM باید اجزای داخلی و قابل توضیح ارزیابی Core باشند؛ نه Ruleهای موازی و مستقل خارج از قرارداد فعلی.
 
-پیشنهاد اولیه این است که توسعه آماری جدید با نسخه‌بندی معنای \`baseline.median_deviation\` یا یک نسخه جایگزین سازگار انجام شود. افزودن Rule جدید، Alert lifecycle مستقل یا احیای L1–L4 فقط با بازنگری صریح قوانین محصول مجاز است.
+پیشنهاد اولیه این است که توسعه آماری جدید با نسخه‌بندی معنای `baseline.median_deviation` یا یک نسخه جایگزین سازگار انجام شود. افزودن Rule جدید، Alert lifecycle مستقل یا احیای L1–L4 فقط با بازنگری صریح قوانین محصول مجاز است.
 
-قرارداد Evaluation فعلی نیز حفظ می‌شود: \`MATCH\`، \`NO_MATCH\`، \`SKIPPED\` و \`ERROR\`. جزئیات امتیازها و علت تصمیم در payload قابل ممیزی قرار می‌گیرند؛ Dashboard وضعیت پنجم یا منطق تصمیم مستقل اختراع نمی‌کند.
+قرارداد Evaluation فعلی نیز حفظ می‌شود: `MATCH`، `NO_MATCH`، `SKIPPED` و `ERROR`. جزئیات امتیازها و علت تصمیم در payload قابل ممیزی قرار می‌گیرند؛ Dashboard وضعیت پنجم یا منطق تصمیم مستقل اختراع نمی‌کند.
 
 ### 2.3 Baseline v2 موجود، نقطه مقایسه است
 
-کد فعلی \`src/baseline_model.py\` یک سازنده مرجع تاریخی است و در توضیح خودش Adaptive/Online Detector را به Core واگذار می‌کند. در تنظیمات فعلی \`config/baseline.json\`، مدل v2 از جمله این مشخصات را دارد:
+کد فعلی `src/baseline_model.py` یک سازنده مرجع تاریخی است و در توضیح خودش Adaptive/Online Detector را به Core واگذار می‌کند. در تنظیمات فعلی `config/baseline.json`، مدل v2 از جمله این مشخصات را دارد:
 
 - انتخاب خودکار فصل‌مندی روزانه یا هفتگی با ACF؛
 - ۱۴ چرخه روزانه یا ۶ چرخه هفتگی، بر اساس فصل‌مندی انتخاب‌شده؛
 - شعاع محلی ۳۰ دقیقه، یعنی ۱۵ اسلات در هر طرف؛
-- وزن‌دهی Recency با \`recency_lambda=0.25\`؛
+- وزن‌دهی Recency با `recency_lambda=0.25`؛
 - انتخاب خودکار Log1p یا Identity؛
-- \`sigma_floor=0.02\`؛
+- `sigma_floor=0.02`؛
 - برآورد نویز کوتاه‌مدت و ترکیب آن با مقیاس فصلی.
 
 این طرح جایگزین فوری v2 نیست. v2 باید سالم و قابل بازگشت بماند تا مقایسه Shadow و Walk-Forward معتبر انجام شود. هیچ Baseline فعال، فایل تاریخی یا Artifact موجود نباید در جریان آزمایش overwrite شود.
@@ -90,9 +90,9 @@
 
 قرارداد فعلی پروژه:
 
-- منطقه زمانی برچسب‌های محلی: \`Asia/Tehran\`.
+- منطقه زمانی برچسب‌های محلی: `Asia/Tehran`.
 - اسلات تاریخی: ۲ دقیقه و ۷۲۰ اسلات در هر روز.
-- فاز نمونه‌برداری متریک‌های دارای cadence دو دقیقه: دقیقه فرد، ثانیه صفر؛ فاز epoch برابر \`timestamp_ms % 120000 == 60000\`.
+- فاز نمونه‌برداری متریک‌های دارای cadence دو دقیقه: دقیقه فرد، ثانیه صفر؛ فاز epoch برابر `timestamp_ms % 120000 == 60000`.
 - شماره روز هفته در قرارداد پروژه: شنبه = ۰ تا جمعه = ۶.
 - timestamp خام منبع، زمان دریافت و source lag سه مفهوم مستقل هستند.
 - timestamp خام و مقدار خام immutable هستند؛ فقط کلید زمانی مشتق Baseline می‌تواند با قرارداد مشترک به اسلات نگاشت شود.
@@ -560,28 +560,28 @@ ForecastUpper_{t+h}=F_{t+h}+q_{high}(h)
 
 | Field | معنا |
 |---|---|
-| \`actual_raw\` | مقدار خام واقعی منبع |
-| \`actual_transformed\` | مقدار تبدیل‌شده مورد استفاده مدل |
-| \`historical_seasonal\` | Historical Seasonal Profile |
-| \`adaptive_level\` | وضعیت Level تطبیقی |
-| \`adaptive_expected\` | Expected نهایی |
-| \`residual\` | اختلاف در فضای تبدیل‌شده |
-| \`residual_location\` | مرکز Residual گروه زمانی |
-| \`robust_scale\` | مقیاس مقاوم همان گروه |
-| \`robust_z\` | Z-Score مرکزگذاری‌شده |
-| \`normal_lower\` / \`normal_upper\` | باند تغییرات معمول |
-| \`alert_lower\` / \`alert_upper\` | مرزهای هشدار کالیبره‌شده |
-| \`point_score\` | امتیاز نقطه‌ای |
-| \`window_scores\` | امتیازهای پنجره‌ای |
-| \`ewma_score\` | خروجی EWMA |
-| \`cusum_positive\` / \`cusum_negative\` | خروجی CUSUM |
-| \`forecast\` | پیش‌بینی نقطه‌ای هر افق |
-| \`forecast_lower\` / \`forecast_upper\` | بازه پیش‌بینی هر افق |
-| \`decision\` | نتیجه تصمیم داخلی Core |
-| \`reason_codes\` | دلایل قابل توضیح |
-| \`data_quality\` | کیفیت و کفایت داده ورودی |
-| \`model_version\` | نسخه الگوریتم و تنظیمات |
-| \`baseline_id\` | شناسه مرجع تاریخی استفاده‌شده |
+| `actual_raw` | مقدار خام واقعی منبع |
+| `actual_transformed` | مقدار تبدیل‌شده مورد استفاده مدل |
+| `historical_seasonal` | Historical Seasonal Profile |
+| `adaptive_level` | وضعیت Level تطبیقی |
+| `adaptive_expected` | Expected نهایی |
+| `residual` | اختلاف در فضای تبدیل‌شده |
+| `residual_location` | مرکز Residual گروه زمانی |
+| `robust_scale` | مقیاس مقاوم همان گروه |
+| `robust_z` | Z-Score مرکزگذاری‌شده |
+| `normal_lower` / `normal_upper` | باند تغییرات معمول |
+| `alert_lower` / `alert_upper` | مرزهای هشدار کالیبره‌شده |
+| `point_score` | امتیاز نقطه‌ای |
+| `window_scores` | امتیازهای پنجره‌ای |
+| `ewma_score` | خروجی EWMA |
+| `cusum_positive` / `cusum_negative` | خروجی CUSUM |
+| `forecast` | پیش‌بینی نقطه‌ای هر افق |
+| `forecast_lower` / `forecast_upper` | بازه پیش‌بینی هر افق |
+| `decision` | نتیجه تصمیم داخلی Core |
+| `reason_codes` | دلایل قابل توضیح |
+| `data_quality` | کیفیت و کفایت داده ورودی |
+| `model_version` | نسخه الگوریتم و تنظیمات |
+| `baseline_id` | شناسه مرجع تاریخی استفاده‌شده |
 
 نام و schema دقیق فیلدها باید پیش از پیاده‌سازی API تثبیت شوند. Dashboard فقط آن‌ها را می‌خواند و نمایش می‌دهد.
 
