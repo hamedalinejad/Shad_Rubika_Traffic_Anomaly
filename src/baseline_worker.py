@@ -862,6 +862,7 @@ def _run_manual(
         "window_radius_minutes": builder.meta.get("window_radius_minutes"),
         "display_band_sigma": builder.meta.get("display_band_sigma"),
         "model_diagnostics": builder.meta.get("model_diagnostics"),
+        "experimental_v3_preview": builder.meta.get("experimental_v3_preview"),
         "rows_in_window": int(builder.meta.get("rows_in_window") or 0),
         "source_provenance": source_provenance,
     }
