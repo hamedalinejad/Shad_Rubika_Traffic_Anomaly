@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 import uuid
-from collections import deque
+from collections import OrderedDict, deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -27,6 +27,10 @@ _RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _FOLDER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,120}$")
 _ACTIVE_LOCK = threading.RLock()
 _ACTIVE_JOB: dict[str, Any] | None = None
+_SHADOW_CACHE_LOCK = threading.RLock()
+_SHADOW_ARTIFACT_CACHE: OrderedDict[str, tuple[int, int, dict[int, dict[str, Any]]]] = OrderedDict()
+_SHADOW_ARTIFACT_CACHE_MAX = 256
+_SHADOW_ARTIFACT_CACHE_ROWS = 240
 MAX_BODY_BYTES = 16 * 1024
 MAX_WINDOW_DAYS = 3650
 
@@ -1133,6 +1137,46 @@ def _resolve_formula_artifact(panel: dict[str, Any]) -> Path:
     return artifact
 
 
+def _read_shadow_artifact_tail(artifact: Path) -> dict[int, dict[str, Any]]:
+    """Read and cache only the recent timestamp tail needed by the live Shadow charts."""
+    stat = artifact.stat()
+    cache_key = str(artifact)
+    signature = (int(stat.st_mtime_ns), int(stat.st_size))
+    with _SHADOW_CACHE_LOCK:
+        cached = _SHADOW_ARTIFACT_CACHE.get(cache_key)
+        if cached and cached[0:2] == signature:
+            _SHADOW_ARTIFACT_CACHE.move_to_end(cache_key)
+            return cached[2]
+
+    tail: deque[dict[str, Any]] = deque(maxlen=_SHADOW_ARTIFACT_CACHE_ROWS)
+    required = {"timestamp_ms", "expected", "lower_50", "upper_50", "lower_80", "upper_80", "z", "status"}
+    with artifact.open("r", encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle)
+        if not reader.fieldnames or not required.issubset(set(reader.fieldnames)):
+            raise BaselineStudioError("Formula v3 artifact does not match the Shadow chart schema.")
+        for row in reader:
+            try:
+                timestamp = int(float(row.get("timestamp_ms") or ""))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            point: dict[str, Any] = {"timestamp_ms": timestamp, "status": str(row.get("status") or "")}
+            for key in ("expected", "lower_50", "upper_50", "lower_80", "upper_80", "z"):
+                try:
+                    number = float(row.get(key)) if row.get(key) not in (None, "") else None
+                except (TypeError, ValueError, OverflowError):
+                    number = None
+                point[key] = number if number is not None and math.isfinite(number) else None
+            tail.append(point)
+
+    rows_by_timestamp = {int(point["timestamp_ms"]): point for point in tail}
+    with _SHADOW_CACHE_LOCK:
+        _SHADOW_ARTIFACT_CACHE[cache_key] = (signature[0], signature[1], rows_by_timestamp)
+        _SHADOW_ARTIFACT_CACHE.move_to_end(cache_key)
+        while len(_SHADOW_ARTIFACT_CACHE) > _SHADOW_ARTIFACT_CACHE_MAX:
+            _SHADOW_ARTIFACT_CACHE.popitem(last=False)
+    return rows_by_timestamp
+
+
 def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
     """Match requested live timestamps to the newest completed Formula v3 preview artifacts.
 
@@ -1214,29 +1258,8 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
             }
             continue
         artifact, panel, run_date, run_id = match
-        wanted = set(timestamps)
-        rows_by_timestamp: dict[int, dict[str, Any]] = {}
         try:
-            with artifact.open("r", encoding="utf-8-sig", newline="") as handle:
-                reader = csv.DictReader(handle)
-                required = {"timestamp_ms", "expected", "lower_50", "upper_50", "lower_80", "upper_80", "z", "status"}
-                if not reader.fieldnames or not required.issubset(set(reader.fieldnames)):
-                    raise BaselineStudioError("Formula v3 artifact does not match the Shadow chart schema.")
-                for row in reader:
-                    try:
-                        timestamp = int(float(row.get("timestamp_ms") or ""))
-                    except (TypeError, ValueError, OverflowError):
-                        continue
-                    if timestamp not in wanted:
-                        continue
-                    point: dict[str, Any] = {"timestamp_ms": timestamp, "status": str(row.get("status") or "")}
-                    for key in ("expected", "lower_50", "upper_50", "lower_80", "upper_80", "z"):
-                        try:
-                            number = float(row.get(key)) if row.get(key) not in (None, "") else None
-                        except (TypeError, ValueError, OverflowError):
-                            number = None
-                        point[key] = number if number is not None and math.isfinite(number) else None
-                    rows_by_timestamp[timestamp] = point
+            rows_by_timestamp = _read_shadow_artifact_tail(artifact)
         except BaselineStudioError as exc:
             items[series_id] = {"status": "shadow_error", "reason": str(exc), "points": []}
             continue
