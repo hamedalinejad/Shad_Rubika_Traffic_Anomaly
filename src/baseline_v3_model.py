@@ -1,0 +1,221 @@
+"""Causal formula-based anomaly reference engine (v3).
+
+Offline walk-forward artifact builder. It does not publish an active Baseline
+or evaluate live points.
+"""
+from __future__ import annotations
+
+from typing import Any, Callable
+
+import numpy as np
+import pandas as pd
+
+GRID_INTERVAL_MS = 120_000
+DAY_MS = 86_400_000
+WEEK_MS = 7 * DAY_MS
+
+
+def _median(values: list[float] | np.ndarray) -> float:
+    array = np.asarray(values, dtype=np.float64)
+    array = array[np.isfinite(array)]
+    return float(np.median(array)) if array.size else float("nan")
+
+
+def build_formula_v3_walk_forward(
+    frame: pd.DataFrame,
+    *,
+    config: dict[str, Any],
+    check_stop: Callable[[], None] | None = None,
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Build causal Base/Residual/Level/Expected/Z and calibrated bands."""
+    if frame is None or frame.empty:
+        raise RuntimeError("Formula v3 requires non-empty prepared historical data.")
+    required = {"baseline_slot_timestamp_ms", "value"}
+    missing = sorted(required - set(frame.columns))
+    if missing:
+        raise ValueError(f"Formula v3 input is missing columns: {missing}")
+
+    cfg = config if isinstance(config, dict) else {}
+    weeks = int(cfg.get("history_weeks", 6))
+    radius = int(cfg.get("window_radius_slots", 3))
+    sigma_floor = float(cfg.get("sigma_floor", 0.07))
+    level_window_hours = float(cfg.get("level_window_hours", 24))
+    level_exclusion_hours = float(cfg.get("level_exclusion_hours", 2))
+    calibration_days = float(cfg.get("calibration_days", 14))
+    calibration_coverage = float(cfg.get("minimum_calibration_coverage_ratio", 0.95))
+    if weeks != 6 or radius != 3:
+        raise ValueError("Formula v3 requires six history weeks and a +/-3-slot reference window.")
+    if not np.isfinite(sigma_floor) or sigma_floor <= 0:
+        raise ValueError("Formula v3 sigma_floor must be finite and positive.")
+    if not np.isfinite(level_window_hours) or level_window_hours <= 0:
+        raise ValueError("Formula v3 level_window_hours must be finite and positive.")
+    if not np.isfinite(level_exclusion_hours) or level_exclusion_hours < 0:
+        raise ValueError("Formula v3 level_exclusion_hours must be finite and non-negative.")
+    if not np.isfinite(calibration_days) or calibration_days <= 0:
+        raise ValueError("Formula v3 calibration_days must be finite and positive.")
+    if not 0 < calibration_coverage <= 1:
+        raise ValueError("Formula v3 calibration coverage ratio must be in (0, 1].")
+
+    ordered = frame.sort_values("baseline_slot_timestamp_ms").reset_index(drop=True)
+    ts_raw = pd.to_numeric(ordered["baseline_slot_timestamp_ms"], errors="coerce").to_numpy(dtype=np.float64)
+    y_raw = pd.to_numeric(ordered["value"], errors="coerce").to_numpy(dtype=np.float64)
+    valid = np.isfinite(ts_raw) & np.isfinite(y_raw)
+    ts_raw, y_raw = ts_raw[valid], y_raw[valid]
+    if not y_raw.size:
+        raise RuntimeError("Formula v3 has no finite observations.")
+    if np.any(ts_raw != np.floor(ts_raw)):
+        raise ValueError("Formula v3 requires integral millisecond timestamps.")
+    timestamps = ts_raw.astype(np.int64)
+    if np.any(np.diff(timestamps) <= 0):
+        raise ValueError("Formula v3 requires unique, strictly increasing timestamps.")
+    if np.any((timestamps % GRID_INTERVAL_MS) != 60_000):
+        raise ValueError("Formula v3 requires the project's two-minute odd-minute :00 timestamp grid.")
+    if np.any(y_raw < 0):
+        raise ValueError("Formula v3 ln(1+y) is undefined for negative metric values.")
+
+    x = np.log1p(y_raw)
+    values_by_ts = {int(ts): float(value) for ts, value in zip(timestamps, x)}
+    offsets_ms = tuple(j * GRID_INTERVAL_MS for j in range(-radius, radius + 1))
+    n = len(timestamps)
+    base = np.full(n, np.nan, dtype=np.float64)
+    sigma = np.full(n, np.nan, dtype=np.float64)
+    reference_count = np.zeros(n, dtype=np.int16)
+
+    # Six prior weekly recurrences, each with seven local samples: max 42.
+    for pos, target_ms in enumerate(timestamps):
+        if check_stop and pos % 2048 == 0:
+            check_stop()
+        reference: list[float] = []
+        for week in range(1, weeks + 1):
+            anchor = int(target_ms) - week * WEEK_MS
+            for offset in offsets_ms:
+                candidate = anchor + offset
+                if candidate >= int(target_ms):
+                    continue
+                value = values_by_ts.get(candidate)
+                if value is not None and np.isfinite(value):
+                    reference.append(value)
+        if reference:
+            center = _median(reference)
+            mad = _median(np.abs(np.asarray(reference, dtype=np.float64) - center))
+            if np.isfinite(center) and np.isfinite(mad):
+                base[pos] = center
+                sigma[pos] = max(1.4826 * mad, sigma_floor)
+                reference_count[pos] = len(reference)
+
+    residual = x - base
+    valid_residual = np.isfinite(residual) & np.isfinite(sigma) & (sigma > 0)
+    clean_residual = np.full(n, np.nan, dtype=np.float64)
+    clean_mask = valid_residual & (np.abs(residual / sigma) < 3.0)
+    clean_residual[clean_mask] = residual[clean_mask]
+
+    utc_index = pd.to_datetime(timestamps, unit="ms", utc=True)
+    # Shift residual timestamps +2h. A trailing 24h median queried at t
+    # then covers exactly [t-26h, t-2h].
+    shifted_index = utc_index + pd.Timedelta(hours=level_exclusion_hours)
+    level_source = pd.Series(clean_residual, index=shifted_index)
+    level = level_source.rolling(
+        f"{level_window_hours:g}h", min_periods=1, closed="both"
+    ).median().reindex(utc_index).to_numpy(dtype=np.float64)
+    level_count = pd.Series(
+        np.isfinite(clean_residual).astype(np.int32), index=shifted_index
+    ).rolling(
+        f"{level_window_hours:g}h", min_periods=1, closed="both"
+    ).sum().reindex(utc_index).fillna(0).to_numpy(dtype=np.int32)
+
+    expected = base + level
+    z = np.full(n, np.nan, dtype=np.float64)
+    z_mask = np.isfinite(x) & np.isfinite(expected) & np.isfinite(sigma) & (sigma > 0)
+    z[z_mask] = (x[z_mask] - expected[z_mask]) / sigma[z_mask]
+    abs_z = np.abs(z)
+
+    # Closed-left makes the 14-day calibration strictly past-only.
+    abs_z_series = pd.Series(abs_z, index=utc_index)
+    calibration_window = f"{calibration_days:g}D"
+    m50 = abs_z_series.rolling(
+        calibration_window, min_periods=1, closed="left"
+    ).quantile(0.50).to_numpy(dtype=np.float64)
+    m80 = abs_z_series.rolling(
+        calibration_window, min_periods=1, closed="left"
+    ).quantile(0.80).to_numpy(dtype=np.float64)
+    calibration_count = pd.Series(
+        np.isfinite(abs_z).astype(np.int32), index=utc_index
+    ).rolling(
+        calibration_window, min_periods=1, closed="left"
+    ).sum().fillna(0).to_numpy(dtype=np.int32)
+
+    expected_calibration_samples = int(round(calibration_days * DAY_MS / GRID_INTERVAL_MS))
+    minimum_calibration_samples = int(np.ceil(expected_calibration_samples * calibration_coverage))
+    lower50, upper50 = np.expm1(expected - m50 * sigma), np.expm1(expected + m50 * sigma)
+    lower80, upper80 = np.expm1(expected - m80 * sigma), np.expm1(expected + m80 * sigma)
+    lower50, lower80 = np.maximum(0.0, lower50), np.maximum(0.0, lower80)
+
+    status = np.full(n, "INSUFFICIENT_REFERENCE", dtype=object)
+    has_reference = np.isfinite(base) & np.isfinite(sigma)
+    status[has_reference] = "INSUFFICIENT_LEVEL"
+    has_level = has_reference & np.isfinite(level)
+    status[has_level] = "CALIBRATION_WARMUP"
+    calibrated = has_level & np.isfinite(m50) & np.isfinite(m80) & (
+        calibration_count >= minimum_calibration_samples
+    )
+    status[calibrated] = "READY"
+
+    result = pd.DataFrame({
+        "series_id": str(ordered["series_id"].iloc[0]) if "series_id" in ordered.columns else "",
+        "timestamp_ms": timestamps,
+        "value_raw": y_raw,
+        "value_log1p": x,
+        "base": base,
+        "reference_count": reference_count,
+        "sigma": sigma,
+        "residual": residual,
+        "clean_residual": clean_residual,
+        "level": level,
+        "level_sample_count": level_count,
+        "expected": expected,
+        "z": z,
+        "abs_z": abs_z,
+        "m50": m50,
+        "m80": m80,
+        "calibration_sample_count": calibration_count,
+        "lower_50": lower50,
+        "upper_50": upper50,
+        "lower_80": lower80,
+        "upper_80": upper80,
+        "status": status,
+    })
+    diagnostics = {
+        "rows_input": int(n),
+        "rows_with_reference": int(has_reference.sum()),
+        "rows_with_level": int(has_level.sum()),
+        "rows_ready": int(calibrated.sum()),
+        "rows_calibration_warmup": int((status == "CALIBRATION_WARMUP").sum()),
+        "rows_insufficient_reference": int((status == "INSUFFICIENT_REFERENCE").sum()),
+        "rows_insufficient_level": int((status == "INSUFFICIENT_LEVEL").sum()),
+        "reference_count_min": int(reference_count[reference_count > 0].min()) if np.any(reference_count > 0) else 0,
+        "reference_count_median": float(np.median(reference_count[reference_count > 0])) if np.any(reference_count > 0) else 0.0,
+        "reference_count_max": int(reference_count.max()) if n else 0,
+        "level_sample_count_median": float(np.median(level_count[level_count > 0])) if np.any(level_count > 0) else 0.0,
+        "calibration_sample_count_median": float(np.median(calibration_count[calibration_count > 0])) if np.any(calibration_count > 0) else 0.0,
+        "minimum_calibration_samples": minimum_calibration_samples,
+        "latest_input_timestamp_ms": int(timestamps[-1]),
+        "future_samples_used": 0,
+        "reference_max_samples": weeks * (2 * radius + 1),
+    }
+    metadata = {
+        "algorithm": "causal_weekly_mad_adaptive_level_quantile_v3",
+        "algorithm_version": 3,
+        "transform": "log1p",
+        "history_weeks": weeks,
+        "window_radius_slots": radius,
+        "reference_max_samples": weeks * (2 * radius + 1),
+        "sigma_formula": "max(1.4826 * MAD(R_t), 0.07)",
+        "level_window": f"[t-{level_window_hours + level_exclusion_hours:g}h, t-{level_exclusion_hours:g}h]",
+        "level_mask": "abs(residual_i / sigma_i) < 3",
+        "calibration_window": f"[t-{calibration_days:g}d, t)",
+        "calibration_quantiles": {"m50": 0.50, "m80": 0.80},
+        "minimum_calibration_coverage_ratio": calibration_coverage,
+        "diagnostics": diagnostics,
+        "activation": "offline_preview_only",
+    }
+    return result, metadata
