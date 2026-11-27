@@ -32,6 +32,9 @@ type FormulaV3Point = {
   lower_80: number | null;
   upper_80: number | null;
   z: number | null;
+  reference_count?: number | null;
+  level_sample_count?: number | null;
+  calibration_sample_count?: number | null;
   status: string;
 };
 
@@ -524,6 +527,10 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
         <span>{points.length.toLocaleString("en-US")} matched · {drawable.length.toLocaleString("en-US")} READY</span>
         <span>Latest Z: <b>{latest.z === null ? "—" : latest.z.toFixed(2)}</b></span>
         <span>Latest model state: <b>{stateLabel}</b></span>
+        <span>Weekly references: <b>{latest.reference_count ?? "—"}/42</b></span>
+        <span>Level samples: <b>{latest.level_sample_count ?? "—"}</b></span>
+        <span>Calibration samples: <b>{latest.calibration_sample_count ?? "—"}{typeof modelDiagnostics.minimum_calibration_samples === "number" ? " / " + modelDiagnostics.minimum_calibration_samples.toLocaleString("en-US") : ""}</b></span>
+        {typeof modelDiagnostics.rows_input === "number" && <span>Model history: <b>{modelDiagnostics.rows_input.toLocaleString("en-US")} rows</b></span>}
         <span>Outside calibrated 80% band: <b>{outside80Count}</b></span>
         <span>Longest same-side run: <b>{maxOutside80Streak} samples</b></span>
         <span>Latest READY: <b>{latestReadyDirection}</b></span>
