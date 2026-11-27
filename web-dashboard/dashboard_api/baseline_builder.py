@@ -1384,6 +1384,13 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
             ),
             "reason": (
                 None if has_ready_point
+                else (
+                    "The saved Formula v3 build contains "
+                    + f"{int(panel.get('baseline_ready_slots') or 0):,} READY rows overall, "
+                    + f"but none of the {len(points):,} timestamps matched in the current live window are READY. "
+                    + "This is a live-window overlap/warm-up condition, not a failed build."
+                )
+                if points and int(panel.get("baseline_ready_slots") or 0) > 0
                 else "The matching Formula v3 artifact has no READY samples in the requested live window."
                 if points else "No requested live timestamps overlap this Formula v3 artifact."
             ),
