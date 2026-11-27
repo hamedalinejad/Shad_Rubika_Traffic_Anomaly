@@ -195,7 +195,7 @@ def build_formula_v3_walk_forward(
         "rows_input": int(n),
         "rows_with_reference": int(has_reference.sum()),
         "rows_with_level": int(has_level.sum()),
-        "rows_ready": int(calibrated.sum()),
+        "rows_ready": int((status == "READY").sum()),
         "rows_calibration_warmup": int((status == "CALIBRATION_WARMUP").sum()),
         "rows_invalid_band_range": int((status == "INVALID_BAND_RANGE").sum()),
         "rows_insufficient_reference": int((status == "INSUFFICIENT_REFERENCE").sum()),
