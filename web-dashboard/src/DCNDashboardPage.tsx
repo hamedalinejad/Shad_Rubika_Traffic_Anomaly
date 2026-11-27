@@ -75,6 +75,7 @@ type DcnSeries = {
   formula_v3_reason?: string | null;
   formula_v3_run_id?: string | null;
   formula_v3_meta?: Record<string, any> | null;
+  formula_v3_live_meta?: Record<string, any> | null;
   formula_v3_build_metrics?: FormulaV3BuildMetrics | null;
 };
 
@@ -549,7 +550,7 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
   const buildMetrics = useHistoricalArtifact
     ? series.formula_v3_historical_build_metrics || series.formula_v3_build_metrics || {}
     : series.formula_v3_build_metrics || {};
-  const liveDiagnostics = series.formula_v3_meta?.diagnostics || {};
+  const liveDiagnostics = series.formula_v3_live_meta?.diagnostics || {};
   if (!drawable.length) {
     const matched = points.length;
     const latestStatus = matched ? points[matched - 1].status : "NO_MATCH";
@@ -1226,6 +1227,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
             formula_v3_reason: formulaV3?.reason || null,
             formula_v3_run_id: formulaV3?.baseline_id || null,
             formula_v3_meta: formulaV3?.formula_v3 || null,
+            formula_v3_live_meta: formulaV3?.live_formula_v3 || formulaV3?.formula_v3 || null,
             formula_v3_build_metrics: formulaV3?.build_metrics || null,
           };
         }),
