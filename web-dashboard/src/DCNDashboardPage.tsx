@@ -989,7 +989,7 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
                 <div className="query-band-controls query-band-controls-card" role="group" aria-label={"Baseline source and visibility controls for " + series.label}>
                   <span className="query-band-controls-label">Source</span>
                   <button type="button" className={baselineSource === "formula_v3_candidate" ? "is-active" : ""} aria-pressed={baselineSource === "formula_v3_candidate"} disabled={!formulaCandidateAvailable}
-                    onClick={() => setBaselineSourceBySeries((state) => ({ ...state, [key]: "formula_v3_candidate" }))}>Formula v3 Candidate</button>
+                    onClick={() => setBaselineSourceBySeries((state) => ({ ...state, [key]: "formula_v3_candidate" }))}>{series.formula_v3_source === "historical_artifact" ? "Saved Formula v3" : "Formula v3 Live"}</button>
                   <button type="button" className={baselineSource === "core_active" ? "is-active" : ""} aria-pressed={baselineSource === "core_active"}
                     onClick={() => setBaselineSourceBySeries((state) => ({ ...state, [key]: "core_active" }))}>Core Active</button>
                   <span className="query-band-controls-label">Layers</span>
@@ -1067,7 +1067,7 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
                   {thresholdValues.abovePercent !== null && <span><i className="query-legend-threshold-upper" /> +{percentLabel(thresholdValues.abovePercent)} ABOVE</span>}
                   {thresholdValues.belowPercent !== null && <span><i className="query-legend-threshold-lower" /> −{percentLabel(thresholdValues.belowPercent)} BELOW</span>}
                   <small>{baselineSource === "formula_v3_candidate"
-                    ? `FORMULA V3 CANDIDATE · VERSION ${series.formula_v3_run_id || "SAVED BUILD"}`
+                    ? `FORMULA V3 · ${series.formula_v3_source === "historical_artifact" ? "SAVED CANDIDATE" : "LIVE RECOMPUTED"} · ${series.formula_v3_run_id || "NO BUILD ID"}`
                     : series.baseline_status === "active"
                     ? `CORE BASELINE · VERSION ${series.baseline_id || "ACTIVE"}`
                     : series.baseline_status === "active_no_ready_slots"
