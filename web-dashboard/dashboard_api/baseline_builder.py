@@ -1237,7 +1237,9 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
         return {"ok": True, "mode": "shadow_only", "items": {}}
 
     unresolved = set(normalized)
-    selected: dict[str, tuple[Path, dict[str, Any], str, str]] = {}
+    selected: dict[str, tuple[Path, dict[str, Any], str, str, dict[int, dict[str, Any]]]] = {}
+    artifact_candidates: set[str] = set()
+    artifact_errors: dict[str, str] = {}
     for run_dir in _iter_runs(_reports_root()):
         if not unresolved:
             break
@@ -1260,34 +1262,46 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
                 artifact = _resolve_formula_artifact(panel)
             except BaselineStudioError:
                 continue
-            selected[series_id] = (artifact, panel, run_dir.parent.name, run_dir.name)
+            artifact_candidates.add(series_id)
+            model_meta = panel.get("formula_v3") or panel.get("experimental_v3_preview") or {}
+            try:
+                expected_is_log1p = int(model_meta.get("artifact_schema_version") or 1) < 2
+            except (TypeError, ValueError):
+                expected_is_log1p = True
+            try:
+                rows_by_timestamp = _read_shadow_artifact_tail(artifact, expected_is_log1p=expected_is_log1p)
+            except BaselineStudioError as exc:
+                artifact_errors.setdefault(series_id, str(exc))
+                continue
+            except (OSError, csv.Error, UnicodeError) as exc:
+                artifact_errors.setdefault(series_id, f"Cannot read Formula v3 artifact: {exc}")
+                continue
+            if not any(timestamp in rows_by_timestamp for timestamp in normalized[series_id]):
+                # A newer build may have been created from an older History collection.
+                # Keep searching older completed builds until a timestamp-overlapping
+                # artifact is found for the current live window.
+                continue
+            selected[series_id] = (
+                artifact, panel, run_dir.parent.name, run_dir.name, rows_by_timestamp
+            )
             unresolved.remove(series_id)
 
     items: dict[str, Any] = {}
     for series_id, timestamps in normalized.items():
         match = selected.get(series_id)
         if match is None:
-            items[series_id] = {
-                "status": "shadow_unavailable",
-                "reason": "No completed Formula v3 preview artifact exists for this Series.",
-                "points": [],
-            }
+            if series_id in artifact_errors:
+                status = "shadow_error"
+                reason = artifact_errors[series_id]
+            elif series_id in artifact_candidates:
+                status = "shadow_no_overlap"
+                reason = "Completed Formula v3 artifacts exist, but none overlap the recent live timestamps."
+            else:
+                status = "shadow_unavailable"
+                reason = "No completed Formula v3 preview artifact exists for this Series."
+            items[series_id] = {"status": status, "reason": reason, "points": []}
             continue
-        artifact, panel, run_date, run_id = match
-        model_meta = panel.get("formula_v3") or panel.get("experimental_v3_preview") or {}
-        try:
-            expected_is_log1p = int(model_meta.get("artifact_schema_version") or 1) < 2
-        except (TypeError, ValueError):
-            expected_is_log1p = True
-        try:
-            rows_by_timestamp = _read_shadow_artifact_tail(artifact, expected_is_log1p=expected_is_log1p)
-        except BaselineStudioError as exc:
-            items[series_id] = {"status": "shadow_error", "reason": str(exc), "points": []}
-            continue
-        except (OSError, csv.Error, UnicodeError) as exc:
-            items[series_id] = {"status": "shadow_error", "reason": f"Cannot read Formula v3 artifact: {exc}", "points": []}
-            continue
-
+        artifact, panel, run_date, run_id, rows_by_timestamp = match
         points = [rows_by_timestamp[timestamp] for timestamp in timestamps if timestamp in rows_by_timestamp]
         items[series_id] = {
             "status": "shadow_ready" if points else "shadow_no_overlap",
