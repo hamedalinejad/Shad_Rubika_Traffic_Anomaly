@@ -420,10 +420,41 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
   const readyCoverage = typeof buildMetrics.ready_coverage_ratio === "number"
     ? (buildMetrics.ready_coverage_ratio * 100).toFixed(1) + "%"
     : "—";
-  const outside80Count = drawable.filter((point) => {
+  let outside80Count = 0;
+  let maxOutside80Streak = 0;
+  let currentOutside80Streak = 0;
+  let previousOutsideTimestamp: number | null = null;
+  let previousOutsideDirection: "above" | "below" | null = null;
+  for (const point of drawable) {
     const observed = liveByTime.get(point.timestamp_ms);
-    return observed !== undefined && ((point.upper_80 !== null && observed > point.upper_80) || (point.lower_80 !== null && observed < point.lower_80));
-  }).length;
+    const direction = observed === undefined
+      ? null
+      : point.upper_80 !== null && observed > point.upper_80
+        ? "above"
+        : point.lower_80 !== null && observed < point.lower_80
+          ? "below"
+          : null;
+    if (direction) outside80Count += 1;
+    if (direction && direction === previousOutsideDirection && previousOutsideTimestamp !== null &&
+        point.timestamp_ms - previousOutsideTimestamp === 120_000) {
+      currentOutside80Streak += 1;
+    } else {
+      currentOutside80Streak = direction ? 1 : 0;
+    }
+    maxOutside80Streak = Math.max(maxOutside80Streak, currentOutside80Streak);
+    previousOutsideTimestamp = point.timestamp_ms;
+    previousOutsideDirection = direction;
+  }
+  const latestReadyPoint = drawable[drawable.length - 1];
+  const latestReadyObserved = liveByTime.get(latestReadyPoint.timestamp_ms);
+  const latestReadyDelta = latestReadyObserved === undefined ? null : latestReadyObserved - (latestReadyPoint.expected ?? latestReadyObserved);
+  const latestReadyDirection = latestReadyObserved === undefined
+    ? "NO LIVE MATCH"
+    : latestReadyPoint.upper_80 !== null && latestReadyObserved > latestReadyPoint.upper_80
+      ? "ABOVE 80% BAND"
+      : latestReadyPoint.lower_80 !== null && latestReadyObserved < latestReadyPoint.lower_80
+        ? "BELOW 80% BAND"
+        : "WITHIN 80% BAND";
   const zValues = drawable.map((point) => point.z);
   const zPath = zValues.reduce((path, value, index) => {
     if (value === null || !Number.isFinite(value)) return path;
@@ -441,6 +472,9 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
         <span>Latest Z: <b>{latest.z === null ? "—" : latest.z.toFixed(2)}</b></span>
         <span>Latest model state: <b>{stateLabel}</b></span>
         <span>Outside calibrated 80% band: <b>{outside80Count}</b></span>
+        <span>Longest same-side run: <b>{maxOutside80Streak} samples</b></span>
+        <span>Latest READY: <b>{latestReadyDirection}</b></span>
+        {latestReadyDelta !== null && <span>Observed − Expected: <b>{latestReadyDelta > 0 ? "+" : ""}{numberLabel(latestReadyDelta)}</b></span>}
         <span>Historical READY: <b>{Number(buildMetrics.ready_slots || 0).toLocaleString("en-US")}/{Number(buildMetrics.observed_slots || 0).toLocaleString("en-US")} · {readyCoverage}</b></span>
         <span>Build: <b>{typeof buildMetrics.total_build_seconds === "number" ? buildMetrics.total_build_seconds.toFixed(1) + "s" : "—"}</b></span>
         <span style={{ marginLeft: "auto", color: "var(--muted)" }}>Run {series.formula_v3_run_id || "—"}</span>
@@ -474,7 +508,7 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
         <span>Workers · {Number(modelDiagnostics.reference_workers || 0)}</span>
         <span>Reference compute · {typeof modelDiagnostics.reference_compute_seconds === "number" ? modelDiagnostics.reference_compute_seconds.toFixed(2) + "s" : "—"}</span>
       </div>
-      <small style={{ color: "var(--muted)", fontSize: 9 }}>The ±3σ lines are visual reference guides only; the calibrated 80% band count above is a separate empirical comparison, not an automatic alert.</small>
+      <small style={{ color: "var(--muted)", fontSize: 9 }}>The ±3σ lines are visual reference guides only. Same-side runs and 80% band excursions are diagnostics, not automatic alerts or confirmed incidents.</small>
     </div>
   );
 }
