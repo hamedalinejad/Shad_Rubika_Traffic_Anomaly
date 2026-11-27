@@ -1161,11 +1161,13 @@ def _read_shadow_artifact_tail(artifact: Path, *, expected_is_log1p: bool) -> di
             return cached[2]
 
     tail: deque[dict[str, Any]] = deque(maxlen=_SHADOW_ARTIFACT_CACHE_ROWS)
+    raw_values_by_timestamp: dict[int, float] = {}
     required = {"timestamp_ms", "expected", "lower_50", "upper_50", "lower_80", "upper_80", "z", "status"}
     with artifact.open("r", encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle)
         if not reader.fieldnames or not required.issubset(set(reader.fieldnames)):
             raise BaselineStudioError("Formula v3 artifact does not match the Shadow chart schema.")
+        has_raw_values = "value_raw" in set(reader.fieldnames)
         for row in reader:
             try:
                 timestamp = int(float(row.get("timestamp_ms") or ""))
@@ -1183,8 +1185,21 @@ def _read_shadow_artifact_tail(artifact: Path, *, expected_is_log1p: bool) -> di
                     except OverflowError:
                         number = None
                 point[key] = number if number is not None and math.isfinite(number) else None
+            if has_raw_values:
+                try:
+                    raw_value = float(row.get("value_raw")) if row.get("value_raw") not in (None, "") else None
+                except (TypeError, ValueError, OverflowError):
+                    raw_value = None
+                if raw_value is not None and math.isfinite(raw_value):
+                    raw_values_by_timestamp[timestamp] = raw_value
             tail.append(point)
 
+    # The historical artifact can supply the same causal seasonal-naive
+    # benchmark as the live engine: exact same slot, one full week earlier.
+    for point in tail:
+        point["benchmark_last_week"] = raw_values_by_timestamp.get(
+            int(point["timestamp_ms"]) - 7 * 86_400_000
+        )
     rows_by_timestamp = {int(point["timestamp_ms"]): point for point in tail}
     with _SHADOW_CACHE_LOCK:
         _SHADOW_ARTIFACT_CACHE[cache_key] = (signature[0], signature[1], rows_by_timestamp)
