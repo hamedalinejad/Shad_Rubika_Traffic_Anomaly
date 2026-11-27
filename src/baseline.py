@@ -675,245 +675,52 @@ class BaselineBuilder:
 
     # ------------------------------------------------------------------
     def save(self) -> Path:
-        """Write the formula-v3 report only; active Baseline publication is disabled."""
+        """Write only the isolated formula-v3 CSV and its report; never publish Active."""
         if self.baseline is None or self.baseline.empty:
-            raise RuntimeError("No baseline to save.")
-
-        preview_cfg = self.algorithm_config.get("formula_v3")
+            raise RuntimeError("No formula-v3 artifact is available to report.")
+        formula_cfg = self.algorithm_config.get("formula_v3")
         if (
-            isinstance(preview_cfg, dict)
-            and preview_cfg.get("enabled", True) is True
-            and preview_cfg.get("preview_only", True) is True
+            not isinstance(formula_cfg, dict)
+            or formula_cfg.get("enabled") is not True
+            or formula_cfg.get("preview_only") is not True
         ):
-            preview = self.meta.get("experimental_v3_preview")
-            if not isinstance(preview, dict) or not preview.get("artifact_csv"):
-                raise RuntimeError(
-                    "Baseline v3 preview-only mode is enabled, but no preview artifact exists."
-                )
-            preview_path = self.reports_dir / Path(str(preview["artifact_csv"])).name
-            if not preview_path.is_file() or preview_path.stat().st_size <= 0:
-                raise RuntimeError(
-                    f"Baseline v3 preview artifact is missing or empty: {preview_path}"
-                )
-            self.meta["publication_mode"] = "preview_only"
-            self.meta["active_baseline_changed"] = False
-            report_path = self.reports_dir / (
-                "baseline_v3_walk_forward_report_" + uuid.uuid4().hex[:10] + ".json"
-            )
-            self.meta["files"] = {
-                "formula_v3_csv": short_path(preview_path),
-                "report": short_path(report_path),
-            }
-            self.reports_dir.mkdir(parents=True, exist_ok=True)
-            temporary = report_path.with_name(report_path.name + ".tmp")
-            try:
-                temporary.write_text(
-                    json.dumps(self.meta, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
-                    encoding="utf-8",
-                )
-                os.replace(temporary, report_path)
-            finally:
-                try:
-                    temporary.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            return preview_path
-
-        if isinstance(preview_cfg, dict) and preview_cfg.get("enabled") is True:
             raise RuntimeError(
-                "Formula v3 is restricted to offline preview artifacts. "
-                "Publishing it as an active Baseline is not supported."
+                "This branch permits formula-v3 offline preview only; "
+                "active Baseline publication is disabled."
             )
 
-        if int(self.meta.get("ready_slots") or 0) < 1:
-            raise RuntimeError("Baseline has no READY slots; refusing to publish an unusable reference.")
+        preview = self.meta.get("experimental_v3_preview")
+        if not isinstance(preview, dict) or not preview.get("artifact_csv"):
+            raise RuntimeError("Formula-v3 CSV artifact is missing from builder metadata.")
+        preview_path = self.reports_dir / Path(str(preview["artifact_csv"])).name
+        if not preview_path.is_file() or preview_path.stat().st_size <= 0:
+            raise RuntimeError(f"Formula-v3 CSV artifact is missing or empty: {preview_path}")
 
-        import time
-        from core.baseline_contract import build_manifest_identity, build_manifest_quality
-        from core.baseline_versions import publish_version_from_dataframe
-        from src.utils import DATA_BASELINE, short_path
-
-        version = time.strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:8]
-        self.meta["baseline_version"] = version
-        self.meta["series_id"] = self.series_id
-        self.meta["columns"] = list(BASELINE_COLUMNS)
-        self.meta["min_samples_ready"] = int(self.min_samples)
-
-        panel_folder = None
-        if self.panel is not None:
-            panel_folder = self.panel.panel_key
-            baseline_root = self.panel.baseline_dir.parent  # data/baseline
-        else:
-            # Single-series fallback: use series_id lowercased as folder
-            panel_folder = str(self.series_id).lower()
-            baseline_root = DATA_BASELINE
-
-        source_provenance = self.meta.get("source_provenance") if isinstance(self.meta.get("source_provenance"), dict) else {}
-        if not source_provenance and self.panel is not None:
-            # Manual builds can inherit provenance only when the mutable
-            # compatibility Parquet is byte-identical to the active history version.
-            try:
-                from core.baseline_versions import sha256_file
-                pointer_path = self.historical_dir / "active.json"
-                pointer = json.loads(pointer_path.read_text(encoding="utf-8")) if pointer_path.is_file() else {}
-                history_id = str(pointer.get("history_version_id") or "") if isinstance(pointer, dict) else ""
-                history_dir = self.historical_dir / "versions" / history_id if history_id else None
-                history_manifest_path = history_dir / "manifest.json" if history_dir else None
-                history_manifest = json.loads(history_manifest_path.read_text(encoding="utf-8")) if history_manifest_path and history_manifest_path.is_file() else {}
-                active_history_artifact = history_dir / "historical.parquet" if history_dir else None
-                current_history_artifact = self.historical_dir / f"{self.series_id.lower()}_historical.parquet"
-                prepared = history_manifest.get("prepared_artifacts") if isinstance(history_manifest.get("prepared_artifacts"), dict) else {}
-                if (
-                    str(history_manifest.get("series_id") or "") == self.series_id
-                    and active_history_artifact is not None
-                    and active_history_artifact.is_file()
-                    and current_history_artifact.is_file()
-                    and sha256_file(active_history_artifact) == sha256_file(current_history_artifact)
-                ):
-                    collection = history_manifest.get("collection") if isinstance(history_manifest.get("collection"), dict) else {}
-                    query_definition = dict(
-                        history_manifest.get("query_definition")
-                        if isinstance(history_manifest.get("query_definition"), dict) else {}
-                    )
-                    if query_definition.get("snapshot"):
-                        query_definition["snapshot"] = short_path(history_dir / str(query_definition["snapshot"]))
-                    source_provenance = {
-                        "history_version_id": history_id,
-                        "history_manifest": short_path(history_manifest_path),
-                        "history_manifest_sha256": sha256_file(history_manifest_path),
-                        "historical_parquet": short_path(active_history_artifact),
-                        "historical_parquet_sha256": str(prepared.get("parquet_sha256") or ""),
-                        "raw_csv": str(collection.get("raw_csv") or ""),
-                        "raw_csv_sha256": str(collection.get("raw_csv_sha256") or ""),
-                        "raw_metadata": str(collection.get("raw_metadata") or ""),
-                        "raw_metadata_sha256": str(collection.get("raw_metadata_sha256") or ""),
-                        "query_identity": str(history_manifest.get("query_identity") or ""),
-                        "query_hash": str(query_definition.get("sha256") or ""),
-                        "query_definition": query_definition,
-                        "source_context": history_manifest.get("source_context") or {},
-                    }
-            except (OSError, ValueError, TypeError, json.JSONDecodeError):
-                source_provenance = {}
-        identity = build_manifest_identity(
-            baseline_id=str(version),
-            series_id=str(self.series_id),
-            query_identity=str(source_provenance.get("query_identity") or ""),
-            query_hash=str(source_provenance.get("query_hash") or (source_provenance.get("query_definition") or {}).get("sha256") or ""),
-            window_start=str(self.meta.get("window_start") or ""),
-            window_end=str(self.meta.get("window_end") or ""),
-            min_samples_ready=int(self.min_samples),
-            builder_version="baseline_builder_v2",
-            pipeline_mode=str(self.meta.get("pipeline_mode") or "manual"),
+        report_path = self.reports_dir / (
+            "baseline_v3_walk_forward_report_" + uuid.uuid4().hex[:10] + ".json"
         )
-        quality = build_manifest_quality(
-            ready_slots=int(self.meta.get("ready_slots") or 0),
-            total_slots=int(self.meta.get("total_slots") or 0),
-            rows_in_window=int(self.meta.get("rows_in_window") or 0),
-            rows_excluded_interpolated=int(self.meta.get("rows_excluded_interpolated") or 0),
-            rows_excluded_conflict=int(self.meta.get("rows_excluded_conflict") or 0),
-        )
-        manifest = {**identity, **quality, **{k: self.meta.get(k) for k in (
-            "window_days", "window_requested_days", "window_effective_days",
-            "window_start", "window_end",
-            "window_expected_start_ts", "window_coverage_days",
-            "window_coverage_ratio", "window_sample_coverage_ratio",
-            "window_effective_coverage_ratio", "window_expected_samples",
-            "window_effective_sample_coverage_ratio", "window_effective_expected_samples",
-            "window_minimum_samples_ready_days", "window_coverage_warning",
-            "window_minimum_coverage_ratio", "source_interval_seconds",
-            "expected_slots_per_day",
-            "slot_coverage_ratio", "ready_coverage_ratio",
-            "group_key", "columns", "algorithm", "algorithm_version", "selected_period",
-            "period_samples", "period_days", "history_cycles_requested", "minimum_independent_cycles",
-            "window_radius_minutes", "window_radius_slots", "recency_lambda", "sigma_floor",
-            "display_band_sigma", "value_transform", "scale_domain", "seasonality_diagnostics",
-            "experimental_v3_preview",
-        )}}
-        if source_provenance:
-            manifest["source_provenance"] = source_provenance
-        manifest["quality_summary"] = {
-            "rows_loaded": int(self.meta.get("rows_loaded") or 0),
-            "rows_after_clean": int(self.meta.get("rows_after_clean") or 0),
-            "rows_in_window": int(self.meta.get("rows_in_window") or 0),
-            "rows_excluded_invalid_numeric_or_timestamp": int(self.meta.get("rows_excluded_invalid_numeric_or_timestamp") or 0),
-            "rows_excluded_interpolated": int(self.meta.get("rows_excluded_interpolated") or 0),
-            "rows_excluded_conflict": int(self.meta.get("rows_excluded_conflict") or 0),
-            "rows_collapsed_same_baseline_slot": int(self.meta.get("rows_collapsed_same_baseline_slot") or 0),
-            "ready_slots": int(self.meta.get("ready_slots") or 0),
-            "insufficient_slots": int(self.meta.get("insufficient_slots") or 0),
-            "ready_ratio": float(self.meta.get("ready_ratio") or 0.0),
-            "observed_slots": int(self.meta.get("observed_slots") or 0),
-            "missing_slots": int(self.meta.get("missing_slots") or 0),
-            "expected_full_week_slots": int(self.meta.get("expected_full_week_slots") or 5040),
-            "source_interval_seconds": int(self.meta.get("source_interval_seconds") or 120),
-            "expected_slots_per_day": int(self.meta.get("expected_slots_per_day") or 720),
-            "slot_coverage_ratio": float(self.meta.get("slot_coverage_ratio") or 0.0),
-            "ready_coverage_ratio": float(self.meta.get("ready_coverage_ratio") or 0.0),
-            "observed_ready_ratio": float(self.meta.get("observed_ready_ratio") or 0.0),
-            "weekday_coverage": self.meta.get("weekday_coverage") or {},
-            "cycle_count_median": float(self.meta.get("cycle_count_median") or 0.0),
-            "model_diagnostics": self.meta.get("model_diagnostics") or {},
-        }
-        self.meta["manifest"] = manifest
-
-        result = publish_version_from_dataframe(
-            root=baseline_root,
-            panel_folder=panel_folder,
-            baseline_id=str(version),
-            frame=self.baseline,
-            manifest=manifest,
-            activate_after=True,
-            expected_series_id=str(self.series_id),
-            export_current_mirror=True,
-        )
-        if not result.get("published"):
-            raise RuntimeError(f"Baseline publish failed: {result.get('errors') or result}")
-        if not result.get("activated"):
-            activation = result.get("activation") or {}
-            raise RuntimeError(
-                "Baseline version was written and validated but was not activated; "
-                "Core will continue using the previous active version. "
-                f"Activation details: {activation.get('errors') or activation}"
-            )
-
-        art = (
-            baseline_root / panel_folder / "versions" / str(version) / "baseline.parquet"
-        )
+        self.meta["publication_mode"] = "offline_preview_only"
+        self.meta["active_baseline_changed"] = False
         self.meta["files"] = {
-            "parquet": short_path(art),
-            "manifest": short_path(
-                baseline_root / panel_folder / "versions" / str(version) / "manifest.json"
-            ),
-            "active": short_path(baseline_root / panel_folder / "active.json"),
-            "publish": result,
+            "formula_v3_csv": short_path(preview_path),
+            "report": short_path(report_path),
         }
-        # Also write report under panel reports if available
+        self.reports_dir.mkdir(parents=True, exist_ok=True)
+        temporary = report_path.with_name(report_path.name + ".tmp")
         try:
-            report_path = self.reports_dir / "baseline_report.json"
-            versioned_report_path = self.reports_dir / f"baseline_report_{version}.json"
-            report_path.parent.mkdir(parents=True, exist_ok=True)
-            import json
-            report_payload = json.dumps(self.meta, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
-            for target in (versioned_report_path, report_path):
-                temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
-                try:
-                    with temporary.open("w", encoding="utf-8", newline="\n") as handle:
-                        handle.write(report_payload)
-                        handle.flush()
-                        os.fsync(handle.fileno())
-                    os.replace(temporary, target)
-                finally:
-                    try:
-                        temporary.unlink(missing_ok=True)
-                    except OSError:
-                        pass
-            self.meta["files"]["report"] = short_path(report_path)
-            self.meta["files"]["versioned_report"] = short_path(versioned_report_path)
-        except OSError:
-            pass
-        return art
+            temporary.write_text(
+                json.dumps(self.meta, ensure_ascii=False, indent=2, allow_nan=False) + "\\n",
+                encoding="utf-8",
+            )
+            os.replace(temporary, report_path)
+        finally:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return preview_path
 
-
+    # ------------------------------------------------------------------
     def print_report(self) -> None:
         b = self.baseline
         m = self.meta
