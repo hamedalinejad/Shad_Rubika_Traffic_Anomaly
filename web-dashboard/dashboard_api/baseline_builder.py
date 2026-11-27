@@ -1257,6 +1257,15 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
             "available_rows": int(panel.get("baseline_rows") or 0),
             "matched_rows": len(points),
             "formula_v3": panel.get("formula_v3") or panel.get("experimental_v3_preview") or {},
+            "build_metrics": {
+                "ready_slots": int(panel.get("baseline_ready_slots") or 0),
+                "observed_slots": int(panel.get("baseline_observed_slots") or 0),
+                "ready_coverage_ratio": panel.get("baseline_ready_coverage_ratio"),
+                "compute_seconds": panel.get("baseline_compute_seconds"),
+                "total_build_seconds": panel.get("baseline_total_seconds"),
+                "window_start": panel.get("baseline_window_start"),
+                "window_end": panel.get("baseline_window_end"),
+            },
             "points": points,
         }
     return {"ok": True, "mode": "shadow_only", "items": items}
