@@ -536,10 +536,14 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
   const liveModelPoints = (series.formula_v3_points || [])
     .filter((point) => Number.isFinite(point.timestamp_ms))
     .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
+  const liveReadyPoints = liveModelPoints.filter((point) => point.status === "READY" && Number.isFinite(point.expected));
   const historicalModelPoints = (series.formula_v3_historical_points || [])
     .filter((point) => Number.isFinite(point.timestamp_ms))
     .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
-  const useHistoricalArtifact = historicalModelPoints.length > 0;
+  // A stale saved artifact must never replace a usable live model curve.
+  // Show its historical chart only when the current live model has no READY rows.
+  const useHistoricalArtifact = historicalModelPoints.length > 0 && liveReadyPoints.length === 0;
+  const usingSavedArtifact = useHistoricalArtifact || series.formula_v3_source === "historical_artifact";
   const points = useHistoricalArtifact ? historicalModelPoints : liveModelPoints;
   const drawable = points.filter((point) => point.status === "READY" && Number.isFinite(point.expected));
   const buildMetrics = useHistoricalArtifact
@@ -698,7 +702,7 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
   return (
     <div style={{ display: "grid", gap: 8 }}>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", fontSize: 10 }}>
-        <strong style={{ color: "var(--ink)" }}>{useHistoricalArtifact ? "SAVED FORMULA V3 · HISTORICAL ARTIFACT" : "FORMULA V3 · LIVE SHADOW"}</strong>
+        <strong style={{ color: "var(--ink)" }}>{useHistoricalArtifact ? "SAVED FORMULA V3 · HISTORICAL ARTIFACT" : usingSavedArtifact ? "SAVED FORMULA V3 · MATCHED TO LIVE TIMESTAMPS" : "FORMULA V3 · LIVE SHADOW"}</strong>
         <span>{points.length.toLocaleString("en-US")} matched · {drawable.length.toLocaleString("en-US")} READY</span>
         <span>Latest Z: <b>{latest.z === null ? "—" : latest.z.toFixed(2)}</b></span>
         <span>Latest model state: <b>{stateLabel}</b></span>
@@ -714,7 +718,7 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
         {useHistoricalArtifact && series.formula_v3_historical_run_id && <span>Saved run: <b>{series.formula_v3_historical_run_id}</b></span>}
         {typeof buildMetrics.observed_slots === "number" && <span>Artifact READY: <b>{Number(buildMetrics.ready_slots || 0).toLocaleString("en-US")}/{Number(buildMetrics.observed_slots || 0).toLocaleString("en-US")} · {readyCoverage}</b></span>}
         {typeof buildMetrics.total_build_seconds === "number" && <span>Artifact build: <b>{buildMetrics.total_build_seconds.toFixed(1)}s</b></span>}
-        <span style={{ marginLeft: "auto", color: "var(--muted)" }}>{useHistoricalArtifact ? "Saved CSV · historical time range · not a live overlay" : series.formula_v3_source === "collector_bus_recomputed" || series.formula_v3_source === "persistent_live_cache" ? "Collector Bus · live" : "Saved artifact · live timestamp match"}</span>
+        <span style={{ marginLeft: "auto", color: "var(--muted)" }}>{useHistoricalArtifact ? "Saved CSV · historical time range · not a live overlay" : usingSavedArtifact ? "Saved CSV candidate · joined to exact live source timestamps" : series.formula_v3_source === "collector_bus_recomputed" || series.formula_v3_source === "persistent_live_cache" ? "Collector Bus · live recomputation" : "Formula v3 source unavailable"}</span>
       </div>
       {!useHistoricalArtifact && (
       <section className="formula-v3-validation" aria-label={"Walk-forward accuracy evidence for " + series.label}>
