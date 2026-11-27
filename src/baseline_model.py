@@ -583,6 +583,7 @@ def build_weekly_profile_preview_v3(
         "value_transform": transform,
         "scale_domain": "transformed" if transform == "log1p" else "raw",
         "diagnostics": {
+            "slots_expected": int(7 * DAY_SLOTS),
             "slots_with_reference": int(len(records)),
             "ready_slots": int(ready_slots),
             "insufficient_slots": int(len(records) - ready_slots),
