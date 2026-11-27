@@ -231,7 +231,11 @@ m50 و m80 از quantileهای ۵۰٪ و ۸۰٪ قدرمطلق z در پنجره
 - وضعیت‌های Artifact شامل `INSUFFICIENT_REFERENCE`، `INSUFFICIENT_LEVEL`، `CALIBRATION_WARMUP` و `READY` هستند.
 - برای کالیبراسیون ۱۴ روزه cadence دو دقیقه، حداقل ۹۵٪ از ۱۰٬۰۸۰ نمونه مورد انتظار لازم است.
 - خروجی فعلی Offline Preview است؛ Active Pointer و Baseline Store عملیاتی تغییر نمی‌کنند.
-- اتصال Live، تغییر Ruleهای Core و نمایش نمودارهای جدید مراحل جداگانه و پس از پذیرش داده واقعی هستند.
+- Baseline Studio در هر Run دقیقاً یک پنل از History انتخاب‌شده می‌گیرد و پنل‌های دیگر را پردازش نمی‌کند.
+- محاسبه مرجع هفتگی برداری و با پنج Worker اجرا می‌شود؛ Level و Calibration مستقل نیز موازی هستند.
+- API و UI نمودار Observed، Expected، باندهای ۵۰/۸۰ درصد و Z را از CSV همان Run نمایش می‌دهند (۶۰۰ نقطه آخر).
+- ضریب سرعت واقعی هنوز benchmark نشده؛ پنج Worker به‌معنای پنج برابر شدن تأییدشده نیست.
+- اتصال Live و تغییر Ruleهای Core مراحل جداگانه و پس از پذیرش داده واقعی هستند.
 
 مستند دقیق فرمول و rollout در:
 `docs-new/ANOMALY_ENGINE_IMPLEMENTATION_TARGET.md` و
