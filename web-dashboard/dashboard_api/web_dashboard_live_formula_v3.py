@@ -416,12 +416,19 @@ def build_live_formula_v3_shadow(
                     results[series_id] = {
                         "status": "shadow_ready" if cached_ready else "shadow_warmup",
                         "reason": None if cached_ready else "Live Formula v3 points exist, but none are READY yet.",
-                        "source": "persistent_live_cache",
+                        "source": "saved_artifact_warm_started" if artifact_rows else "persistent_live_cache",
+                        "historical_context_source": artifact_fingerprint,
+                        "historical_context_artifact": artifact_path,
+                        "historical_context_rows": len(artifact_rows),
+                        "live_bus_rows": len(bus_rows),
                         "formula_v3": {
                             "algorithm": "causal_weekly_mad_adaptive_level_quantile_v3",
                             "algorithm_version": 3,
                             "diagnostics": {
                                 "minimum_calibration_samples": minimum_calibration_samples,
+                                "historical_context_rows": len(artifact_rows),
+                                "live_bus_rows": len(bus_rows),
+                                "history_source": "saved_formula_v3_artifact_raw_values" if artifact_rows else "collector_bus_only",
                             },
                         },
                         "matched_rows": len(cached),
