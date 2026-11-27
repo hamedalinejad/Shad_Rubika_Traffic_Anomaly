@@ -819,14 +819,10 @@ def _run_manual(
             ready = int(preview_diagnostics.get("ready_slots") or 0)
         else:
             ready = int(builder.meta.get("ready_slots") or 0)
-        if ready <= 0:
+        if ready <= 0 and not preview_only:
             raise RuntimeError(
-                (
-                    "Formula v3 produced no fully calibrated rows; the active Baseline was preserved."
-                    if preview_only
-                    else f"No READY slots were produced with min_samples_ready={min_samples_ready}. "
-                    "The existing active Baseline was preserved."
-                )
+                f"No READY slots were produced with min_samples_ready={min_samples_ready}. "
+                "The existing active Baseline was preserved."
             )
         if stop_file.is_file():
             raise KeyboardInterrupt("Stop requested before Baseline publication.")
