@@ -376,8 +376,24 @@ def _load_registry() -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, An
                     active_error = "active pointer is malformed"
             except (BaselineStudioError, OSError, ValueError, TypeError) as exc:
                 active_error = f"{type(exc).__name__}: {exc}"
+        schedule = row.get("schedule") if isinstance(row.get("schedule"), dict) else {}
+        source_interval = schedule.get("source_interval_seconds")
+        if source_interval is None:
+            source_interval = row.get("source_interval_seconds", row.get("interval_seconds"))
+        if source_interval is None:
+            source_interval = (collector.get("poll") or {}).get("interval_seconds", 120)
+        try:
+            source_interval_seconds = int(source_interval)
+            if isinstance(source_interval, bool) or float(source_interval) != source_interval_seconds or source_interval_seconds <= 0:
+                raise ValueError
+        except (TypeError, ValueError, OverflowError):
+            raise BaselineStudioError(
+                f"Collector Registry cadence is invalid for Series {series_id}: {source_interval!r}."
+            )
+
         items.append({
             "series_id": series_id,
+            "source_interval_seconds": source_interval_seconds,
             "panel_folder": folder,
             "panel_title": str(row.get("panel_title") or series_id),
             "axis_name": str(row.get("axis_name") or ""),
@@ -445,6 +461,7 @@ def _history_collection_index(items: list[dict[str, Any]]) -> list[dict[str, Any
                 "series_id": item["series_id"],
                 "panel_title": item["panel_title"],
                 "query_file": item["query_file"],
+                "source_interval_seconds": int(item.get("source_interval_seconds") or 120),
                 "rows": panel_rows,
                 "start": source.get("start"),
                 "end": source.get("end"),
@@ -800,6 +817,11 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
     if not item.get("history_configured"):
         raise BaselineStudioError(
             f"Selected History panel {item['series_id']} is no longer enabled in the History Collector Registry."
+        )
+    if int(item.get("source_interval_seconds") or 120) != 120:
+        raise BaselineStudioError(
+            f"Formula v3 currently requires a 120-second cadence; "
+            f"{item['series_id']} is configured for {item.get('source_interval_seconds')} seconds."
         )
 
     date = str(selected_collection.get("date") or "")
