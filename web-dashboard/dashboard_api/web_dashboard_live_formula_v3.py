@@ -218,12 +218,21 @@ def _historical_artifact_rows(
                             value = float(row.get("value_raw") or "")
                         except (TypeError, ValueError, OverflowError):
                             continue
-                        if timestamp <= 0 or timestamp >= before_ms or not math.isfinite(value) or value <= -1:
+                        if timestamp <= 0 or not math.isfinite(value) or value <= -1:
                             continue
+                        # Keep the complete immutable artifact in the cache. Apply
+                        # the requested-time cutoff after loading so a later live
+                        # refresh can still use the full saved history and anchor.
                         rows.append({
                             "source_ts": timestamp,
                             "raw_value": value,
                             "grid_status": "unknown",
+                            "artifact_status": str(row.get("status") or "").strip().upper(),
+                            "level": _finite(row.get("level")),
+                            "m50": _finite(row.get("m50")),
+                            "m80": _finite(row.get("m80")),
+                            "level_sample_count": _finite(row.get("level_sample_count")),
+                            "calibration_sample_count": _finite(row.get("calibration_sample_count")),
                         })
                 cached_rows = rows
                 _ARTIFACT_CACHE[cache_key] = (stat.st_mtime_ns, stat.st_size, artifact_hash, cached_rows)
@@ -274,6 +283,199 @@ def _normalise_observations(rows: list[dict[str, Any]]) -> pd.DataFrame:
             "value": [item[1] for item in observations],
         }
     )
+
+
+def _latest_ready_artifact_anchor(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Get the latest fully calibrated V3 parameter snapshot from the saved artifact."""
+    latest: dict[str, Any] | None = None
+    for row in rows:
+        if str(row.get("artifact_status") or "").upper() != "READY":
+            continue
+        try:
+            timestamp = int(row.get("source_ts") or 0)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        level = _finite(row.get("level"))
+        m50 = _finite(row.get("m50"))
+        m80 = _finite(row.get("m80"))
+        if timestamp <= 0 or level is None or m50 is None or m80 is None:
+            continue
+        if m50 < 0 or m80 < m50:
+            continue
+        if latest is None or timestamp > int(latest["timestamp_ms"]):
+            latest = {
+                "timestamp_ms": timestamp,
+                "level": level,
+                "m50": m50,
+                "m80": m80,
+                "level_sample_count": _finite(row.get("level_sample_count")),
+                "calibration_sample_count": _finite(row.get("calibration_sample_count")),
+            }
+    return latest
+
+
+def _build_frozen_reference_points(
+    timestamps: list[int],
+    artifact_rows: list[dict[str, Any]],
+    live_rows: list[dict[str, Any]],
+    formula_cfg: dict[str, Any],
+    anchor: dict[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Project the saved V3 seasonal reference onto current live timestamps.
+
+    Weekly Base/Sigma are recalculated from the saved artifact's raw observations.
+    Level and the calibrated m50/m80 quantiles are frozen at the latest READY
+    artifact row. This is a deliberately test-only overlay for immediate visual
+    validation; it is not the rolling live V3 model and must never be treated as
+    operational READY or published to Core.
+    """
+    anchor = anchor or _latest_ready_artifact_anchor(artifact_rows)
+    if anchor is None:
+        return [], {
+            "mode": "frozen_historical_v3_test_only",
+            "status": "unavailable",
+            "reason": "The saved Formula v3 artifact has no earlier READY row with valid Level, m50 and m80 parameters.",
+            "not_operational_ready": True,
+        }
+
+    historical = _normalise_observations(artifact_rows)
+    if historical.empty:
+        return [], {
+            "mode": "frozen_historical_v3_test_only",
+            "status": "unavailable",
+            "reason": "The saved Formula v3 artifact has no usable raw observations for weekly references.",
+            "anchor_timestamp_ms": anchor["timestamp_ms"],
+            "not_operational_ready": True,
+        }
+
+    history_by_slot: dict[int, float] = {}
+    for raw_timestamp, raw_value in zip(
+        pd.to_numeric(historical["baseline_slot_timestamp_ms"], errors="coerce"),
+        pd.to_numeric(historical["value"], errors="coerce"),
+    ):
+        if pd.notna(raw_timestamp) and pd.notna(raw_value):
+            timestamp = int(raw_timestamp)
+            value = float(raw_value)
+            if math.isfinite(value) and value > -1:
+                history_by_slot[timestamp] = value
+
+    live_by_timestamp: dict[int, float] = {}
+    for row in live_rows:
+        grid_status = str(row.get("grid_status") or "unknown").strip().casefold()
+        if grid_status in {"interpolated", "conflict"}:
+            continue
+        try:
+            timestamp = int(row.get("source_ts") or 0)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        value = _finite(row.get("raw_value"))
+        if timestamp > 0 and value is not None and value > -1:
+            live_by_timestamp[timestamp] = value
+
+    sigma_floor = _finite(formula_cfg.get("sigma_floor"))
+    sigma_floor = sigma_floor if sigma_floor is not None and sigma_floor > 0 else 0.07
+    anchor_level = float(anchor["level"])
+    m50 = float(anchor["m50"])
+    m80 = float(anchor["m80"])
+    points: list[dict[str, Any]] = []
+    reference_counts: list[int] = []
+
+    for timestamp in sorted(set(int(value) for value in timestamps if int(value) > 0)):
+        slot = _slot(timestamp)
+        references: list[float] = []
+        for week in range(1, 7):
+            week_target = slot - week * _WEEK_MS
+            for offset in range(-3, 4):
+                reference_slot = week_target + offset * _GRID_MS
+                # Every reference is strictly earlier than the live point.
+                if reference_slot < slot and reference_slot in history_by_slot:
+                    references.append(math.log1p(history_by_slot[reference_slot]))
+
+        reference_count = len(references)
+        reference_counts.append(reference_count)
+        actual = live_by_timestamp.get(timestamp)
+        base = sigma = expected_log1p = expected = None
+        lower_50 = upper_50 = lower_80 = upper_80 = z = residual = None
+        status = "FROZEN_REFERENCE_INSUFFICIENT"
+
+        if references:
+            base_value = float(np.median(np.asarray(references, dtype=np.float64)))
+            mad = float(np.median(np.abs(np.asarray(references, dtype=np.float64) - base_value)))
+            sigma_value = max(1.4826 * mad, sigma_floor)
+            expected_log_value = base_value + anchor_level
+
+            def _raw_scale(value: float) -> float | None:
+                try:
+                    converted = math.expm1(value)
+                except (OverflowError, ValueError):
+                    return None
+                return converted if math.isfinite(converted) else None
+
+            expected_value = _raw_scale(expected_log_value)
+            lower_50_value = _raw_scale(expected_log_value - m50 * sigma_value)
+            upper_50_value = _raw_scale(expected_log_value + m50 * sigma_value)
+            lower_80_value = _raw_scale(expected_log_value - m80 * sigma_value)
+            upper_80_value = _raw_scale(expected_log_value + m80 * sigma_value)
+            if all(value is not None for value in (
+                expected_value, lower_50_value, upper_50_value, lower_80_value, upper_80_value
+            )):
+                base = base_value
+                sigma = sigma_value
+                expected_log1p = expected_log_value
+                expected = expected_value
+                lower_50, upper_50 = lower_50_value, upper_50_value
+                lower_80, upper_80 = lower_80_value, upper_80_value
+                if actual is not None:
+                    actual_log1p = math.log1p(actual)
+                    z = (actual_log1p - expected_log_value) / sigma_value
+                    residual = actual_log1p - base_value
+                status = "FROZEN_TEST"
+
+        points.append({
+            "timestamp_ms": timestamp,
+            "baseline_slot_timestamp_ms": slot,
+            "actual": actual,
+            "expected": expected,
+            "expected_log1p": expected_log1p,
+            "lower_50": lower_50,
+            "upper_50": upper_50,
+            "lower_80": lower_80,
+            "upper_80": upper_80,
+            "z": z,
+            "base": base,
+            "level": anchor_level,
+            "sigma": sigma,
+            "residual": residual,
+            "reference_count": reference_count,
+            "level_sample_count": anchor.get("level_sample_count"),
+            "calibration_sample_count": anchor.get("calibration_sample_count"),
+            "m50": m50,
+            "m80": m80,
+            "anchor_timestamp_ms": int(anchor["timestamp_ms"]),
+            "benchmark_last_week": history_by_slot.get(slot - _WEEK_MS),
+            "status": status,
+        })
+
+    valid_points = [point for point in points if point["status"] == "FROZEN_TEST"]
+    meta = {
+        "mode": "frozen_historical_v3_test_only",
+        "status": "available" if valid_points else "insufficient_reference",
+        "reason": None if valid_points else "No requested live timestamp has a usable saved weekly reference.",
+        "not_operational_ready": True,
+        "anchor_timestamp_ms": int(anchor["timestamp_ms"]),
+        "anchor_level_log1p": anchor_level,
+        "anchor_m50": m50,
+        "anchor_m80": m80,
+        "anchor_level_sample_count": anchor.get("level_sample_count"),
+        "anchor_calibration_sample_count": anchor.get("calibration_sample_count"),
+        "reference_max_samples": 42,
+        "available_points": len(valid_points),
+        "requested_points": len(points),
+        "reference_count_min": min(reference_counts) if reference_counts else 0,
+        "reference_count_max": max(reference_counts) if reference_counts else 0,
+        "reference_count_median": float(np.median(reference_counts)) if reference_counts else 0.0,
+    }
+    return points, meta
 
 
 def _read_cached(
@@ -395,6 +597,10 @@ def build_live_formula_v3_shadow(
                 artifact_rows, artifact_fingerprint, artifact_path = _historical_artifact_rows(
                     project_root, series_id, min(timestamps)
                 )
+                frozen_anchor = _latest_ready_artifact_anchor(artifact_rows)
+                frozen_points, frozen_meta = _build_frozen_reference_points(
+                    timestamps, artifact_rows, bus_rows, formula_cfg, frozen_anchor
+                )
                 # Artifact rows are inserted first; current Bus rows win when
                 # both sources contain the same canonical slot.
                 rows = artifact_rows + bus_rows
@@ -421,6 +627,8 @@ def build_live_formula_v3_shadow(
                         "historical_context_artifact": artifact_path,
                         "historical_context_rows": len(artifact_rows),
                         "live_bus_rows": len(bus_rows),
+                        "frozen_reference_points": frozen_points,
+                        "frozen_reference_meta": frozen_meta,
                         "formula_v3": {
                             "algorithm": "causal_weekly_mad_adaptive_level_quantile_v3",
                             "algorithm_version": 3,
@@ -437,7 +645,13 @@ def build_live_formula_v3_shadow(
                     continue
                 frame = _normalise_observations(rows)
                 if frame.empty:
-                    results[series_id] = {"status": "no_usable_observations", "reason": "No valid observations exist in the saved artifact plus live Bus context.", "points": []}
+                    results[series_id] = {
+                        "status": "no_usable_observations",
+                        "reason": "No valid observations exist in the saved artifact plus live Bus context.",
+                        "frozen_reference_points": frozen_points,
+                        "frozen_reference_meta": frozen_meta,
+                        "points": [],
+                    }
                     continue
                 frame["series_id"] = series_id
                 frame = frame.sort_values("baseline_slot_timestamp_ms").reset_index(drop=True)
@@ -493,6 +707,8 @@ def build_live_formula_v3_shadow(
                     "historical_context_artifact": artifact_path,
                     "historical_context_rows": len(artifact_rows),
                     "live_bus_rows": len(bus_rows),
+                    "frozen_reference_points": frozen_points,
+                    "frozen_reference_meta": frozen_meta,
                     "matched_rows": len(points),
                     "formula_v3": {
                         "diagnostics": {
