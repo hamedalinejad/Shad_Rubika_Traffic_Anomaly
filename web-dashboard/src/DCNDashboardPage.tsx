@@ -1067,7 +1067,9 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
                     <strong style={{ fontSize: 11, letterSpacing: ".06em" }}>EXPERIMENTAL MODEL · FORMULA V3</strong>
                     <span className={"query-status " + (series.formula_v3_status === "shadow_ready" ? "query-status-ready" : "query-status-waiting")}>
                       {series.formula_v3_source === "collector_bus_recomputed" || series.formula_v3_source === "persistent_live_cache"
-                        ? series.formula_v3_status === "shadow_ready" ? "LIVE READY" : "LIVE WARMUP"
+                        ? series.formula_v3_status === "shadow_ready"
+                          ? (series.formula_v3_historical_points || []).some((point) => point.status === "READY") ? "LIVE READY · SAVED BUILD AVAILABLE" : "LIVE READY"
+                          : (series.formula_v3_historical_points || []).some((point) => point.status === "READY") ? "LIVE WARMUP · SAVED BUILD READY" : "LIVE WARMUP"
                         : series.formula_v3_status === "shadow_ready" ? "ARTIFACT READY"
                           : series.formula_v3_status === "shadow_warmup"
                             ? (series.formula_v3_historical_points || []).some((point) => point.status === "READY") ? "ARTIFACT READY · OUTSIDE LIVE WINDOW" : "ARTIFACT WARMUP"
