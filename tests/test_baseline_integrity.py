@@ -160,18 +160,19 @@ class BaselinePublicationContractTests(unittest.TestCase):
         self.assertEqual(before["baseline_id"], after["baseline_id"])
 
     def _v2_frame(self, **overrides) -> pd.DataFrame:
-        return self.frame(
-            cycle_count=3,
-            period_samples=720,
-            robust_sigma=0.1,
-            sigma_noise=0.05,
-            sigma=0.2,
-            lower_bound=90.0,
-            upper_bound=110.0,
-            value_transform="log1p",
-            seasonality="daily",
-            **overrides,
-        )
+        fields = {
+            "cycle_count": 3,
+            "period_samples": 720,
+            "robust_sigma": 0.1,
+            "sigma_noise": 0.05,
+            "sigma": 0.2,
+            "lower_bound": 90.0,
+            "upper_bound": 110.0,
+            "value_transform": "log1p",
+            "seasonality": "daily",
+        }
+        fields.update(overrides)
+        return self.frame(**fields)
 
     @staticmethod
     def _v2_manifest() -> dict:
