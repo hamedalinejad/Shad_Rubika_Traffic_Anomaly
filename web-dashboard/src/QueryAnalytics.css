@@ -108,3 +108,22 @@
 }
 
 .query-baseline-notice{margin:4px 0 8px;padding:7px 9px;border-left:3px solid #d99b35;border-radius:5px;background:var(--surface-soft);color:var(--muted);font-size:9px;line-height:1.5;}
+
+
+/* Model provenance and coverage are shown separately from live telemetry. */
+.query-baseline-quality{
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  padding:8px 10px;margin:6px 0 8px;border:1px solid var(--line);
+  border-radius:9px;background:var(--surface-soft);color:var(--muted);
+  font-size:8px;font-weight:800;letter-spacing:.035em;
+}
+.query-baseline-quality>strong:first-child{color:var(--ink-secondary);}
+.query-baseline-quality-warning{color:#a16207;}
+.query-baseline-quality.is-warning{border-color:color-mix(in srgb,#d99b35 42%,var(--line));}
+.dcn-baseline-legend{
+  display:flex;align-items:center;gap:7px;margin:2px 0 8px;
+  color:var(--muted);font:800 8px var(--font-mono);letter-spacing:.06em;
+}
+.dcn-baseline-legend i{
+  display:inline-block;width:19px;height:0;border-top:3px dashed #c026d3;
+}
