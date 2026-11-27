@@ -1444,6 +1444,13 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
             isinstance(point, dict) and str(point.get("status") or "").upper() == "READY"
             for point in points
         )
+        needs_historical_context = (
+            not has_ready_point and int(panel.get("baseline_ready_slots") or 0) > 0
+        )
+        historical_points_for_display = (
+            sorted(rows_by_timestamp.values(), key=lambda point: int(point.get("timestamp_ms") or 0))
+            if needs_historical_context else []
+        )
         items[series_id] = {
             "status": (
                 "shadow_ready" if has_ready_point
@@ -1472,6 +1479,16 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
             "available_rows": int(panel.get("baseline_rows") or 0),
             "matched_rows": len(points),
             "formula_v3": panel.get("formula_v3") or panel.get("experimental_v3_preview") or {},
+            "historical_artifact_points": historical_points_for_display,
+            "historical_artifact_source": "historical_artifact" if needs_historical_context else None,
+            "historical_artifact_id": f"{run_date}/{run_id}" if needs_historical_context else None,
+            "historical_build_metrics": {
+                "ready_slots": int(panel.get("baseline_ready_slots") or 0),
+                "observed_slots": int(panel.get("baseline_observed_slots") or panel.get("baseline_rows") or 0),
+                "ready_coverage_ratio": panel.get("baseline_ready_coverage_ratio"),
+                "window_start": panel.get("baseline_window_start"),
+                "window_end": panel.get("baseline_window_end"),
+            } if needs_historical_context else None,
             "build_metrics": {
                 "ready_slots": int(panel.get("baseline_ready_slots") or 0),
                 "observed_slots": int(panel.get("baseline_observed_slots") or 0),
