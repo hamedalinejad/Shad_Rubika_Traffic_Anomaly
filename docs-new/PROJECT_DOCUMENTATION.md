@@ -231,11 +231,13 @@ m50 و m80 از quantileهای ۵۰٪ و ۸۰٪ قدرمطلق z در پنجره
 - وضعیت‌های Artifact شامل `INSUFFICIENT_REFERENCE`، `INSUFFICIENT_LEVEL`، `CALIBRATION_WARMUP`، `INVALID_BAND_RANGE` و `READY` هستند.
 - برای کالیبراسیون ۱۴ روزه cadence دو دقیقه، حداقل ۹۵٪ از ۱۰٬۰۸۰ نمونه مورد انتظار لازم است.
 - خروجی فعلی Offline Preview است؛ Active Pointer و Baseline Store عملیاتی تغییر نمی‌کنند.
-- Baseline Studio در هر Run دقیقاً یک پنل از History انتخاب‌شده می‌گیرد و پنل‌های دیگر را پردازش نمی‌کند.
-- محاسبه مرجع هفتگی برداری و chunkبندی‌شده (۵۰٬۰۰۰ ردیف) با پنج Worker اجرا می‌شود؛ Level و Calibration مستقل نیز موازی هستند.
-- API و UI نمودار Observed، Expected، باندهای ۵۰/۸۰ درصد و Z را از CSV همان Run نمایش می‌دهند (۶۰۰ نقطه آخر).
+- Baseline Studio در هر Run یک، چند یا تمام پنل‌های واجد شرایط از History collection را می‌پذیرد؛ انتخاب‌ها در API اعتبارسنجی می‌شوند و پنل‌های انتخاب‌نشده دست‌نخورده می‌مانند.
+- اجرای پنل‌ها با سقف هم‌زمانی ۴ و محاسبات داخلی Formula v3 با پنج Worker تنظیم شده است؛ benchmark واقعی هنوز انجام نشده است.
+- API و UI نمودار Observed، Expected، باندهای ۵۰/۸۰ درصد و Z را از CSV مستقل هر پنل نمایش می‌دهند (تا ۶۰۰ نقطه آخر).
+- داشبوردهای DCN، MCI-WAN، Keyhan و Shad/Rubika لایه مستقل Shadow دارند که آخرین Artifact تکمیل‌شده را با timestampهای زنده تطبیق می‌دهد؛ حداکثر ۱۸۰ نقطه اخیر هر Series استفاده می‌شود.
+- Shadow فقط نقاط READY را در نمودار Expected/Bands نمایش می‌دهد، Z-score و تعداد نقاط خارج از باند ۸۰٪ را نشان می‌دهد و به Core، Collector، Ruleها یا Active Baseline دست نمی‌زند.
 - ضریب سرعت واقعی هنوز benchmark نشده؛ پنج Worker به‌معنای پنج برابر شدن تأییدشده نیست.
-- اتصال Live و تغییر Ruleهای Core مراحل جداگانه و پس از پذیرش داده واقعی هستند.
+- Build و پذیرش روی سرور و بررسی Artifact واقعی باقی مانده‌اند؛ اتصال تصمیم‌گیری به Core مرحله‌ای جدا و نیازمند تأیید صریح است.
 
 مستند دقیق فرمول و rollout در:
 `docs-new/ANOMALY_ENGINE_IMPLEMENTATION_TARGET.md` و
@@ -243,7 +245,7 @@ m50 و m80 از quantileهای ۵۰٪ و ۸۰٪ قدرمطلق z در پنجره
 
 ## 8. Dashboard و API
 
-Dashboard از Python HTTP server و React/TypeScript/Vite تشکیل شده است. سرور API داده را از Registry، Bus، Evaluation Store و Baseline Store می‌خواند. UI هیچ Rule مستقلی برای anomaly اجرا نمی‌کند.
+Dashboard از Python HTTP server و React/TypeScript/Vite تشکیل شده است. سرور API داده را از Registry، Bus، Evaluation Store و Baseline Store می‌خواند. در شاخه `new-baseline-3`، لایه Formula v3 Shadow صرفاً Artifactهای آفلاین تکمیل‌شده را می‌خواند و با timestampهای live تطبیق می‌دهد؛ این لایه مستقل از Ruleها و Core است و تصمیم عملیاتی اجرا نمی‌کند.
 
 مسیرهای رسمی:
 
