@@ -121,6 +121,24 @@ def _validate_artifact_frame(df: Any, manifest: dict[str, Any], series_id: str) 
     import pandas as pd
 
     errors: list[str] = []
+    # Version detection must be local to this validator. Older artifacts may
+    # omit algorithm metadata, so use their complete v2 column signature only
+    # as a compatibility fallback; never classify Formula v3 as v2.
+    v2_columns = {
+        "cycle_count", "period_samples", "robust_sigma", "sigma_noise",
+        "sigma", "lower_bound", "upper_bound", "value_transform", "seasonality",
+    }
+    raw_algorithm_version = manifest.get("algorithm_version")
+    try:
+        algorithm_version = int(raw_algorithm_version)
+    except (TypeError, ValueError, OverflowError):
+        algorithm_version = None
+    algorithm_name = str(manifest.get("algorithm") or "").strip().casefold()
+    is_v2_model = (
+        algorithm_version == 2
+        or "v2" in algorithm_name
+        or (algorithm_version is None and v2_columns.issubset(set(df.columns)))
+    )
     required = {"weekday_index", "slot_index", "count", "median", "status"}
     missing = sorted(required - set(df.columns))
     if missing:
@@ -167,6 +185,10 @@ def _validate_artifact_frame(df: Any, manifest: dict[str, Any], series_id: str) 
             errors.append(f"artifact {field} contains invalid or non-finite values")
         numeric[field] = values
         present[field] = exists & ~boolean_values & np.isfinite(values)
+
+    # Reuse the validated numeric representation below; this also keeps
+    # boolean/non-finite counts from satisfying READY consistency checks.
+    counts = numeric.get("count")
 
     for field, lower, upper in (
         ("weekday_index", 0, 6),
