@@ -32,6 +32,7 @@ type FormulaV3Point = {
   lower_80: number | null;
   upper_80: number | null;
   z: number | null;
+  benchmark_last_week?: number | null;
   reference_count?: number | null;
   level_sample_count?: number | null;
   calibration_sample_count?: number | null;
@@ -386,6 +387,10 @@ type FormulaV3ValidationMetrics = {
   coverage80Samples: number;
   coverage50Hits: number;
   coverage80Hits: number;
+  comparisonSamples: number;
+  benchmarkWapePercent: number | null;
+  formulaWapeOnBenchmarkPercent: number | null;
+  wapeImprovementPercent: number | null;
   fromTimestamp: number | null;
   toTimestamp: number | null;
 };
@@ -418,6 +423,7 @@ function formulaV3ValidationMetrics(series: DcnSeries): FormulaV3ValidationMetri
       upper50: point.upper_50,
       lower80: point.lower_80,
       upper80: point.upper_80,
+      benchmarkLastWeek: point.benchmark_last_week,
     }))
     .sort((a, b) => a.timestamp - b.timestamp);
 
@@ -429,6 +435,10 @@ function formulaV3ValidationMetrics(series: DcnSeries): FormulaV3ValidationMetri
   let coverage80Hits = 0;
   let coverage50Samples = 0;
   let coverage80Samples = 0;
+  let benchmarkErrorSum = 0;
+  let formulaErrorOnBenchmarkSum = 0;
+  let benchmarkActualMagnitudeSum = 0;
+  let comparisonSamples = 0;
 
   for (const point of matched) {
     const error = point.expected - point.actual;
@@ -436,6 +446,12 @@ function formulaV3ValidationMetrics(series: DcnSeries): FormulaV3ValidationMetri
     squaredErrorSum += error * error;
     signedErrorSum += error;
     actualMagnitudeSum += Math.abs(point.actual);
+    if (typeof point.benchmarkLastWeek === "number" && Number.isFinite(point.benchmarkLastWeek)) {
+      benchmarkErrorSum += Math.abs(point.benchmarkLastWeek - point.actual);
+      formulaErrorOnBenchmarkSum += Math.abs(point.expected - point.actual);
+      benchmarkActualMagnitudeSum += Math.abs(point.actual);
+      comparisonSamples += 1;
+    }
 
     if (
       typeof point.lower50 === "number" && Number.isFinite(point.lower50) &&
@@ -457,6 +473,17 @@ function formulaV3ValidationMetrics(series: DcnSeries): FormulaV3ValidationMetri
 
   const evaluatedSamples = matched.length;
   const denominatorAvailable = actualMagnitudeSum > 1e-12;
+  const benchmarkDenominatorAvailable = benchmarkActualMagnitudeSum > 1e-12;
+  const benchmarkWapePercent = benchmarkDenominatorAvailable
+    ? benchmarkErrorSum / benchmarkActualMagnitudeSum * 100
+    : null;
+  const formulaWapeOnBenchmarkPercent = benchmarkDenominatorAvailable
+    ? formulaErrorOnBenchmarkSum / benchmarkActualMagnitudeSum * 100
+    : null;
+  const wapeImprovementPercent = benchmarkWapePercent !== null && benchmarkWapePercent > 1e-12
+    && formulaWapeOnBenchmarkPercent !== null
+    ? (benchmarkWapePercent - formulaWapeOnBenchmarkPercent) / benchmarkWapePercent * 100
+    : null;
   return {
     evaluatedSamples,
     mae: evaluatedSamples ? absoluteErrorSum / evaluatedSamples : null,
@@ -469,6 +496,10 @@ function formulaV3ValidationMetrics(series: DcnSeries): FormulaV3ValidationMetri
     coverage80Samples,
     coverage50Hits,
     coverage80Hits,
+    comparisonSamples,
+    benchmarkWapePercent,
+    formulaWapeOnBenchmarkPercent,
+    wapeImprovementPercent,
     fromTimestamp: evaluatedSamples ? matched[0].timestamp : null,
     toTimestamp: evaluatedSamples ? matched[evaluatedSamples - 1].timestamp : null,
   };
@@ -668,6 +699,7 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
           <div><span>MAE · ACTUAL UNITS</span><strong>{validation.mae === null ? "—" : validation.mae.toLocaleString("en-US", { maximumFractionDigits: 3 })}</strong></div>
           <div><span>RMSE · ACTUAL UNITS</span><strong>{validation.rmse === null ? "—" : validation.rmse.toLocaleString("en-US", { maximumFractionDigits: 3 })}</strong></div>
           <div><span>WAPE · RELATIVE ERROR</span><strong>{percentMetric(validation.wapePercent)}</strong></div>
+          <div><span>VS LAST WEEK · ERROR CHANGE</span><strong>{percentMetric(validation.wapeImprovementPercent)}</strong><small>{validation.comparisonSamples.toLocaleString("en-US")} paired samples · {validation.benchmarkWapePercent === null ? "naive WAPE —" : "naive WAPE " + percentMetric(validation.benchmarkWapePercent)}</small></div>
           <div><span>BIAS · EXPECTED − ACTUAL</span><strong>{percentMetric(validation.biasPercent)}</strong></div>
           <div><span>INSIDE 50% BAND</span><strong>{percentMetric(validation.coverage50Percent)}</strong><small>{validation.coverage50Samples.toLocaleString("en-US")} valid intervals · target 50%</small></div>
           <div><span>INSIDE 80% BAND</span><strong>{percentMetric(validation.coverage80Percent)}</strong><small>{validation.coverage80Samples.toLocaleString("en-US")} valid intervals · target 80%</small></div>
@@ -676,7 +708,7 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
           {validation.fromTimestamp !== null && validation.toTimestamp !== null
             ? "Measured window · " + timeLabel(validation.fromTimestamp) + " to " + timeLabel(validation.toTimestamp) + " Iran · "
             : ""}
-          WAPE = sum of absolute errors ÷ sum of absolute actual values. MAE remains in this signal's own unit. Missing READY or unmatched samples are excluded, not filled.
+          WAPE = sum of absolute errors ÷ sum of absolute actual values. Comparison uses the same paired samples against the exact same-slot value one week earlier. Positive reduction means Formula v3 has lower error; missing pairs are excluded.
         </small>
       </section>
       <svg viewBox="0 0 960 198" role="img" aria-label="Live telemetry compared with Formula v3 expected values and calibrated 50 and 80 percent bands" style={{ width: "100%", height: "auto", display: "block" }}>
@@ -824,6 +856,12 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
     .map(({ metrics }) => metrics.wapePercent)
     .filter((value): value is number => value !== null);
   const medianSeriesWape = medianNumber(wapeSeries);
+  const medianWapeImprovement = medianNumber(
+    validatedSeries
+      .map(({ metrics }) => metrics.wapeImprovementPercent)
+      .filter((value): value is number => value !== null),
+  );
+  const comparisonSeriesCount = validatedSeries.filter(({ metrics }) => metrics.wapeImprovementPercent !== null).length;
   const pooledCoverage80Samples = validatedSeries.reduce((sum, item) => sum + item.metrics.coverage80Samples, 0);
   const pooledCoverage80Hits = validatedSeries.reduce((sum, item) => sum + item.metrics.coverage80Hits, 0);
   const pooledCoverage50Samples = validatedSeries.reduce((sum, item) => sum + item.metrics.coverage50Samples, 0);
@@ -856,7 +894,8 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
           <div className="formula-v3-executive-source">FORMULA V3 · READ ONLY</div>
         </div>
         <div className="formula-v3-executive-grid">
-          <div><span>MEDIAN WAPE · PER SIGNAL</span><strong>{percentMetric(medianSeriesWape)}</strong><small>Lower is better · median across {wapeSeries.length} signals with a valid denominator</small></div>
+          <div><span>FORMULA V3 · MEDIAN WAPE</span><strong>{percentMetric(medianSeriesWape)}</strong><small>Lower is better · {wapeSeries.length} signals with valid denominator</small></div>
+          <div><span>WAPE REDUCTION VS LAST WEEK</span><strong>{percentMetric(medianWapeImprovement)}</strong><small>Positive is better · median across {comparisonSeriesCount} comparable signals</small></div>
           <div><span>OBSERVED INSIDE 80% BAND</span><strong>{percentMetric(coverage80Overall)}</strong><small>Target 80% · {pooledCoverage80Samples.toLocaleString("en-US")} valid intervals</small></div>
           <div><span>OBSERVED INSIDE 50% BAND</span><strong>{percentMetric(coverage50Overall)}</strong><small>Target 50% · {pooledCoverage50Samples.toLocaleString("en-US")} valid intervals</small></div>
           <div><span>VALIDATED SAMPLES</span><strong>{totalValidationSamples.toLocaleString("en-US")}</strong><small>Across {validatedSeries.length} of {queryCards.length} visible signals</small></div>
