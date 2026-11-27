@@ -43,6 +43,7 @@ type FormulaV3Point = {
   m80?: number | null;
   benchmark_last_week?: number | null;
   actual?: number | null;
+  anchor_timestamp_ms?: number | null;
   reference_count?: number | null;
   level_sample_count?: number | null;
   calibration_sample_count?: number | null;
@@ -79,6 +80,8 @@ type DcnSeries = {
   formula_v3_historical_source?: string | null;
   formula_v3_historical_run_id?: string | null;
   formula_v3_historical_build_metrics?: FormulaV3BuildMetrics | null;
+  formula_v3_frozen_points?: FormulaV3Point[];
+  formula_v3_frozen_meta?: Record<string, any> | null;
   formula_v3_status?: string;
   formula_v3_source?: string | null;
   formula_v3_reason?: string | null;
@@ -425,7 +428,11 @@ type FormulaV3ValidationMetrics = {
  * Compare only causal READY predictions with an actual observation at the
  * exact same source timestamp. WAPE avoids per-point division by zero.
  */
-function formulaV3ValidationMetrics(series: DcnSeries): FormulaV3ValidationMetrics {
+function formulaV3ValidationMetrics(
+  series: DcnSeries,
+  modelPoints: FormulaV3Point[] = series.formula_v3_points || [],
+  includeFrozenTest = false,
+): FormulaV3ValidationMetrics {
   const liveByTime = new Map<number, number>();
   for (const point of series.points || []) {
     if (Number.isFinite(point.timestamp_ms) && Number.isFinite(point.value)) {
@@ -433,9 +440,9 @@ function formulaV3ValidationMetrics(series: DcnSeries): FormulaV3ValidationMetri
     }
   }
 
-  const matched = (series.formula_v3_points || [])
+  const matched = modelPoints
     .filter((point) =>
-      point.status === "READY" &&
+      (point.status === "READY" || (includeFrozenTest && point.status === "FROZEN_TEST")) &&
       Number.isFinite(point.timestamp_ms) &&
       typeof point.expected === "number" &&
       Number.isFinite(point.expected) &&
@@ -542,7 +549,11 @@ function medianNumber(values: number[]): number | null {
   return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 }
 
-function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
+function FormulaV3ShadowChart({ series, mode = "live" }: { series: DcnSeries; mode?: "live" | "frozen" }) {
+  const frozenMode = mode === "frozen";
+  const frozenModelPoints = (series.formula_v3_frozen_points || [])
+    .filter((point) => Number.isFinite(point.timestamp_ms))
+    .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
   const liveModelPoints = (series.formula_v3_points || [])
     .filter((point) => Number.isFinite(point.timestamp_ms))
     .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
@@ -552,24 +563,33 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
     .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
   // A stale saved artifact must never replace a usable live model curve.
   // Show its historical chart only when the current live model has no READY rows.
-  const useHistoricalArtifact = historicalModelPoints.length > 0 && liveReadyPoints.length === 0;
-  const usingSavedArtifact = useHistoricalArtifact || series.formula_v3_source === "historical_artifact";
-  const points = useHistoricalArtifact ? historicalModelPoints : liveModelPoints;
-  const drawable = points.filter((point) => point.status === "READY" && Number.isFinite(point.expected));
-  const buildMetrics = useHistoricalArtifact
+  const useHistoricalArtifact = !frozenMode && historicalModelPoints.length > 0 && liveReadyPoints.length === 0;
+  const usingSavedArtifact = frozenMode || useHistoricalArtifact || series.formula_v3_source === "historical_artifact";
+  const points = frozenMode ? frozenModelPoints : useHistoricalArtifact ? historicalModelPoints : liveModelPoints;
+  const drawable = points.filter((point) =>
+    (frozenMode ? point.status === "FROZEN_TEST" : point.status === "READY") &&
+    typeof point.expected === "number" && Number.isFinite(point.expected)
+  );
+  const buildMetrics = frozenMode ? {} : useHistoricalArtifact
     ? series.formula_v3_historical_build_metrics || series.formula_v3_build_metrics || {}
     : series.formula_v3_build_metrics || {};
-  const liveDiagnostics = series.formula_v3_live_meta?.diagnostics || {};
+  const liveDiagnostics = frozenMode
+    ? series.formula_v3_frozen_meta || {}
+    : series.formula_v3_live_meta?.diagnostics || {};
   if (!drawable.length) {
     const matched = points.length;
     const latestStatus = matched ? points[matched - 1].status : "NO_MATCH";
     return <div className="dcn-empty-chart" style={{ minHeight: 72, display: "grid", gap: 5 }}>
-      <strong>{useHistoricalArtifact
-        ? Number(buildMetrics.ready_slots || 0) > 0 ? "Saved Formula v3 build has READY rows; none are in the displayed tail" : "Saved Formula v3 artifact has no READY rows"
-        : buildMetrics.artifact_ready_outside_live_window ? "Saved Formula v3 build is READY; current live window is not" : "Formula v3 has no READY samples in this live window"}</strong>
-      <span>{useHistoricalArtifact
-        ? "Latest saved artifact tail · " + matched + " rows · READY in full build " + Number(buildMetrics.ready_slots || 0).toLocaleString("en-US") + " / " + Number(buildMetrics.observed_slots || 0).toLocaleString("en-US")
-        : series.formula_v3_reason || (matched ? "Matched " + matched + " samples; latest model state: " + latestStatus : "No Formula v3 Shadow artifact overlaps the current live time window.")}</span>
+      <strong>{frozenMode
+        ? "Frozen historical V3 reference is not available"
+        : useHistoricalArtifact
+          ? Number(buildMetrics.ready_slots || 0) > 0 ? "Saved Formula v3 build has READY rows; none are in the displayed tail" : "Saved Formula v3 artifact has no READY rows"
+          : buildMetrics.artifact_ready_outside_live_window ? "Saved Formula v3 build is READY; current live window is not" : "Formula v3 has no READY samples in this live window"}</strong>
+      <span>{frozenMode
+        ? series.formula_v3_frozen_meta?.reason || "No eligible saved V3 anchor or weekly references were found for these live timestamps."
+        : useHistoricalArtifact
+          ? "Latest saved artifact tail · " + matched + " rows · READY in full build " + Number(buildMetrics.ready_slots || 0).toLocaleString("en-US") + " / " + Number(buildMetrics.observed_slots || 0).toLocaleString("en-US")
+          : series.formula_v3_reason || (matched ? "Matched " + matched + " samples; latest model state: " + latestStatus : "No Formula v3 Shadow artifact overlaps the current live time window.")}</span>
       {!useHistoricalArtifact && Object.keys(liveDiagnostics).length > 0 && (
         <span>
           Live diagnostics · READY {Number(liveDiagnostics.rows_ready || 0).toLocaleString("en-US")} / {Number(liveDiagnostics.rows_input || 0).toLocaleString("en-US")}
@@ -658,14 +678,16 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
   const upper50 = drawable.map((point) => point.upper_50);
   const lower80 = drawable.map((point) => point.lower_80);
   const upper80 = drawable.map((point) => point.upper_80);
-  const latest = points[points.length - 1];
+  const latest = drawable.length ? drawable[drawable.length - 1] : points[points.length - 1];
   const absZ = latest.z === null ? null : Math.abs(latest.z);
   const stateLabel = latest.status || "UNKNOWN";
-  const modelDiagnostics = series.formula_v3_meta?.diagnostics || {};
+  const modelDiagnostics = frozenMode
+    ? series.formula_v3_frozen_meta || {}
+    : series.formula_v3_meta?.diagnostics || {};
   const readyCoverage = typeof buildMetrics.ready_coverage_ratio === "number"
     ? (buildMetrics.ready_coverage_ratio * 100).toFixed(1) + "%"
     : "—";
-  const validation = formulaV3ValidationMetrics(series);
+  const validation = formulaV3ValidationMetrics(series, points, frozenMode);
   let outside80Count = 0;
   let maxOutside80Streak = 0;
   let currentOutside80Streak = 0;
@@ -722,8 +744,8 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
   return (
     <div style={{ display: "grid", gap: 8 }}>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", fontSize: 10 }}>
-        <strong style={{ color: "var(--ink)" }}>{useHistoricalArtifact ? "SAVED FORMULA V3 · HISTORICAL ARTIFACT" : usingSavedArtifact ? "SAVED FORMULA V3 · MATCHED TO LIVE TIMESTAMPS" : "FORMULA V3 · LIVE SHADOW"}</strong>
-        <span>{points.length.toLocaleString("en-US")} matched · {drawable.length.toLocaleString("en-US")} READY</span>
+        <strong style={{ color: "var(--ink)" }}>{frozenMode ? "FROZEN HISTORICAL V3 · LIVE TEST OVERLAY" : useHistoricalArtifact ? "SAVED FORMULA V3 · HISTORICAL ARTIFACT" : usingSavedArtifact ? "SAVED FORMULA V3 · MATCHED TO LIVE TIMESTAMPS" : "FORMULA V3 · LIVE SHADOW"}</strong>
+        <span>{points.length.toLocaleString("en-US")} matched · {drawable.length.toLocaleString("en-US")} {frozenMode ? "TEST" : "READY"}</span>
         <span>Latest Z: <b>{latest.z === null ? "—" : latest.z.toFixed(2)}</b></span>
         <span>Latest model state: <b>{stateLabel}</b></span>
         <span>Actual: <b>{typeof latest.actual === "number" ? numberLabel(latest.actual) : liveByTime.has(latest.timestamp_ms) ? numberLabel(liveByTime.get(latest.timestamp_ms)!) : "—"}</b></span>
@@ -738,9 +760,10 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
         {typeof modelDiagnostics.rows_input === "number" && <span>Model history: <b>{modelDiagnostics.rows_input.toLocaleString("en-US")} rows</b></span>}
         <span>Outside calibrated 80% band: <b>{outside80Count}</b></span>
         <span>Longest same-side run: <b>{maxOutside80Streak} samples</b></span>
-        <span>Latest READY: <b>{latestReadyDirection}</b></span>
+        <span>{frozenMode ? "Latest test comparison" : "Latest READY"}: <b>{latestReadyDirection}</b></span>
         {latestReadyDelta !== null && <span>Observed − Expected: <b>{latestReadyDelta > 0 ? "+" : ""}{numberLabel(latestReadyDelta)}</b></span>}
-        <span>{useHistoricalArtifact ? "Saved artifact tail READY" : "Live window READY"}: <b>{drawable.length.toLocaleString("en-US")}/{points.length.toLocaleString("en-US")}</b></span>
+        <span>{frozenMode ? "Frozen test points" : useHistoricalArtifact ? "Saved artifact tail READY" : "Live window READY"}: <b>{drawable.length.toLocaleString("en-US")}/{points.length.toLocaleString("en-US")}</b></span>
+        {frozenMode && typeof series.formula_v3_frozen_meta?.anchor_timestamp_ms === "number" && <span>Frozen anchor: <b>{timeLabel(series.formula_v3_frozen_meta.anchor_timestamp_ms)} Iran</b></span>}
         {useHistoricalArtifact && series.formula_v3_historical_run_id && <span>Saved run: <b>{series.formula_v3_historical_run_id}</b></span>}
         {typeof buildMetrics.observed_slots === "number" && <span>Artifact READY: <b>{Number(buildMetrics.ready_slots || 0).toLocaleString("en-US")}/{Number(buildMetrics.observed_slots || 0).toLocaleString("en-US")} · {readyCoverage}</b></span>}
         {typeof buildMetrics.total_build_seconds === "number" && <span>Artifact build: <b>{buildMetrics.total_build_seconds.toFixed(1)}s</b></span>}
@@ -803,13 +826,25 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
         <span>Reference compute · {typeof modelDiagnostics.reference_compute_seconds === "number" ? modelDiagnostics.reference_compute_seconds.toFixed(2) + "s" : "—"}</span>
       </div>
       <div style={{ border: "1px solid var(--line)", borderRadius: 8, padding: "9px 11px", display: "grid", gap: 5, fontSize: 10 }}>
-        <strong>HOW FORMULA V3 BUILDS THIS POINT</strong>
-        <span>History source: <b>{series.formula_v3_source === "saved_artifact_warm_started" ? "Saved artifact raw observations + new Collector Bus observations" : series.formula_v3_source || "not available"}</b>. Saved Expected values are not copied onto current timestamps.</span>
-        <span>1 · Weekly Base = median of up to 42 exact historical references (six prior weeks × seven nearby 2-minute slots).</span>
-        <span>2 · Sigma = max(1.4826 × MAD of those references, 0.07). It scales the deviation in log1p space.</span>
-        <span>3 · Adaptive Level = median of clean past residuals in [t−26h, t−2h]; Expected = Base + Level.</span>
-        <span>4 · Z = (log1p(Actual) − Expected in log1p space) ÷ Sigma. Calibration bands use only prior 14-day |Z| values.</span>
-        <span>5 · READY requires at least 95% of the expected calibration samples. Missing/gapped points are not filled.</span>
+        <strong>{frozenMode ? "HOW THE FROZEN V3 TEST OVERLAY IS BUILT" : "HOW FORMULA V3 BUILDS THIS POINT"}</strong>
+        {frozenMode ? (
+          <>
+            <span>History source: <b>the saved Formula v3 artifact raw observations only</b>. New live points are not added to the historical training reference.</span>
+            <span>1 · Weekly Base and Sigma are recalculated per live timestamp from up to 42 exact references in the artifact (six prior weeks × seven nearby 2-minute slots).</span>
+            <span>2 · Level, m50 and m80 are frozen from the latest earlier READY row in the saved artifact.</span>
+            <span>3 · Current live Actual is compared with Expected = Base + frozen Level; Z and the calibrated 50% / 80% bands are calculated in log1p space.</span>
+            <span>4 · This is an immediate visual test only. It is not rolling live READY, does not update calibration, and cannot activate Core or alerts.</span>
+          </>
+        ) : (
+          <>
+            <span>History source: <b>{series.formula_v3_source === "saved_artifact_warm_started" ? "Saved artifact raw observations + new Collector Bus observations" : series.formula_v3_source || "not available"}</b>. Saved Expected values are not copied onto current timestamps.</span>
+            <span>1 · Weekly Base = median of up to 42 exact historical references (six prior weeks × seven nearby 2-minute slots).</span>
+            <span>2 · Sigma = max(1.4826 × MAD of those references, 0.07). It scales the deviation in log1p space.</span>
+            <span>3 · Adaptive Level = median of clean past residuals in [t−26h, t−2h]; Expected = Base + Level.</span>
+            <span>4 · Z = (log1p(Actual) − Expected in log1p space) ÷ Sigma. Calibration bands use only prior 14-day |Z| values.</span>
+            <span>5 · READY requires at least 95% of the expected calibration samples. Missing/gapped points are not filled.</span>
+          </>
+        )}
       </div>
       <small style={{ color: "var(--muted)", fontSize: 9 }}>The ±3σ lines are visual reference guides only. Same-side runs and 80% band excursions are diagnostics, not automatic alerts or confirmed incidents.</small>
     </div>
@@ -913,7 +948,7 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
   const withNoData = queryCards.filter(({ series }) => series.status === "no_data").length;
   const unavailable = queryCards.length - ready - withNoData;
   const [bandVisibilityBySeries, setBandVisibilityBySeries] = useState<Record<string, BandVisibility>>({});
-  const [baselineSourceBySeries, setBaselineSourceBySeries] = useState<Record<string, "core_active" | "formula_v3_candidate">>({});
+  const [baselineSourceBySeries, setBaselineSourceBySeries] = useState<Record<string, "core_active" | "formula_v3_candidate" | "formula_v3_frozen_reference">>({});
   const [thresholdInputBySeries, setThresholdInputBySeries] = useState<Record<string, ThresholdInput>>({});
   const activeBaselineCount = new Set(queryCards
     .filter(({ series }) => series.series_id && String(series.baseline_status || "").startsWith("active"))
@@ -1010,10 +1045,29 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
                 band_type: "robust_3sigma",
               }));
             const formulaCandidateAvailable = formulaCandidatePoints.length > 0;
-            const baselineSource = baselineSourceBySeries[key] || (formulaCandidateAvailable ? "formula_v3_candidate" : "core_active");
+            const formulaV3FrozenPoints = (series.formula_v3_frozen_points || [])
+              .filter((point) => point.status === "FROZEN_TEST" && Number.isFinite(point.timestamp_ms) && Number.isFinite(point.expected))
+              .map((point): BaselinePoint => ({
+                timestamp_ms: point.timestamp_ms,
+                slot_timestamp_ms: point.baseline_slot_timestamp_ms ?? point.timestamp_ms,
+                slot_offset_ms: 0,
+                value: Number(point.expected),
+                low_value: point.lower_80,
+                high_value: point.upper_80,
+                inner_low_value: point.lower_50,
+                inner_high_value: point.upper_50,
+                band_type: "robust_3sigma",
+              }));
+            const formulaV3FrozenAvailable = formulaV3FrozenPoints.length > 0;
+            const defaultBaselineSource = formulaCandidateAvailable
+              ? "formula_v3_candidate"
+              : formulaV3FrozenAvailable ? "formula_v3_frozen_reference" : "core_active";
+            const baselineSource = baselineSourceBySeries[key] || defaultBaselineSource;
             const displaySeries: DcnSeries = baselineSource === "formula_v3_candidate"
               ? { ...series, baseline_points: formulaCandidatePoints, baseline_display_source: "formula_v3_candidate", baseline_id: series.formula_v3_run_id || "Formula v3 candidate" }
-              : { ...series, baseline_display_source: "core_active" };
+              : baselineSource === "formula_v3_frozen_reference"
+                ? { ...series, baseline_points: formulaV3FrozenPoints, baseline_display_source: "formula_v3_candidate", baseline_id: "Frozen Formula v3 test reference" }
+                : { ...series, baseline_display_source: "core_active" };
             const hasInnerQuantiles = (displaySeries.baseline_points || []).some(
               (point) => Number.isFinite(point.inner_low_value) && Number.isFinite(point.inner_high_value),
             );
@@ -1050,19 +1104,27 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
                 <div className="query-band-controls query-band-controls-card" role="group" aria-label={"Baseline source and visibility controls for " + series.label}>
                   <span className="query-band-controls-label">Source</span>
                   <button type="button" className={baselineSource === "formula_v3_candidate" ? "is-active" : ""} aria-pressed={baselineSource === "formula_v3_candidate"} disabled={!formulaCandidateAvailable && !(series.formula_v3_points || []).length}
-                    title={formulaCandidateAvailable ? "Select READY Formula v3 expected values and calibrated bands" : (series.formula_v3_points || []).length ? "Live model points exist but none are READY; selecting this source will show the readiness reason, not an expected curve" : "No live Formula v3 points are available"}
+                    title={formulaCandidateAvailable ? "Select strict rolling live Formula v3 READY expected values and calibrated bands" : (series.formula_v3_points || []).length ? "Live model points exist but none are READY; selecting this source will show the readiness reason, not an expected curve" : "No live Formula v3 points are available"}
                     onClick={() => setBaselineSourceBySeries((state) => ({ ...state, [key]: "formula_v3_candidate" }))}>{series.formula_v3_source === "historical_artifact" ? "Saved Formula v3" : "Formula v3 Live"}</button>
+                  <button type="button" className={baselineSource === "formula_v3_frozen_reference" ? "is-active" : ""} aria-pressed={baselineSource === "formula_v3_frozen_reference"} disabled={!formulaV3FrozenAvailable}
+                    title={formulaV3FrozenAvailable ? "Test the saved historical V3 reference against current live telemetry; frozen Level and calibration, not operational READY" : (series.formula_v3_frozen_meta?.reason || "No saved READY V3 anchor is available for this Series")}
+                    onClick={() => setBaselineSourceBySeries((state) => ({ ...state, [key]: "formula_v3_frozen_reference" }))}>Frozen V3 test</button>
                   <button type="button" className={baselineSource === "core_active" ? "is-active" : ""} aria-pressed={baselineSource === "core_active"}
                     onClick={() => setBaselineSourceBySeries((state) => ({ ...state, [key]: "core_active" }))}>Core Active</button>
                   {baselineSource === "formula_v3_candidate" && !formulaCandidateAvailable && (series.formula_v3_points || []).length > 0 && (
                     <small className="query-threshold-help" style={{ flexBasis: "100%" }}>
-                      Formula v3 Live is selected, but the live window has no READY samples yet. The saved historical artifact is a separate time range and is not substituted into this live chart.
+                      Formula v3 Live is selected, but the live window has no READY samples yet. Select Frozen V3 test to compare current telemetry against a clearly labelled, fixed historical reference.
+                    </small>
+                  )}
+                  {baselineSource === "formula_v3_frozen_reference" && (
+                    <small className="query-threshold-help" style={{ flexBasis: "100%" }}>
+                      TEST ONLY · Weekly Base/Sigma come from the saved artifact; Level and m50/m80 are frozen at its last READY row. This does not change Core, active baselines or alerts.
                     </small>
                   )}
                   <span className="query-band-controls-label">Layers</span>
                   {(["outer", "inner", "median"] as const).map((layer) => {
                     const current = bandVisibilityBySeries[key] || DEFAULT_BANDS;
-                    const labels = baselineSource === "formula_v3_candidate"
+                    const labels = baselineSource === "formula_v3_candidate" || baselineSource === "formula_v3_frozen_reference"
                       ? { outer: "80% band", inner: "50% band", median: "Expected" }
                       : { outer: "P10–P90", inner: "P25–P75", median: "Median" };
                     const swatches = { outer: "query-band-outer", inner: "query-band-inner", median: "query-band-median" };
@@ -1120,7 +1182,7 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
                               : "PREVIEW NOT AVAILABLE"}
                     </span>
                   </div>
-                  <FormulaV3ShadowChart series={series} />
+                  <FormulaV3ShadowChart series={series} mode={baselineSource === "formula_v3_frozen_reference" ? "frozen" : "live"} />
                   <small style={{ color: "var(--muted)", fontSize: 9 }}>Read-only comparison · up to the latest 180 samples per Series. Formula v3 does not change active Baseline, alerts, Core decisions or Collector behavior.</small>
                 </section>
                 {hasThresholdInput && !hasBaselineMedian && (
@@ -1246,6 +1308,8 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
             formula_v3_historical_source: formulaV3?.historical_artifact_source || null,
             formula_v3_historical_run_id: formulaV3?.historical_artifact_id || null,
             formula_v3_historical_build_metrics: formulaV3?.historical_build_metrics || null,
+            formula_v3_frozen_points: formulaV3?.frozen_reference_points || [],
+            formula_v3_frozen_meta: formulaV3?.frozen_reference_meta || null,
             formula_v3_status: formulaV3?.status || "shadow_unavailable",
             formula_v3_source: formulaV3?.source || null,
             formula_v3_reason: formulaV3?.reason || null,
