@@ -182,11 +182,11 @@ function FormulaPreviewChart({ rows }: { rows: Array<Record<string, any>> }) {
   }).filter(Boolean).join(" ");
   return (
     <div>
-      <div className="baseline-chart-legend">
-        <span><i className="baseline-chart-key observed" /> Observed</span>
-        <span><i className="baseline-chart-key expected" /> Expected</span>
-        <span><i className="baseline-chart-key band" /> 80% calibrated band</span>
-        <span><i className="baseline-chart-key band50" /> 50% calibrated band</span>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "14px", marginBottom: "12px", fontSize: "12px" }}>
+        <span><i style={{ display: "inline-block", width: "18px", borderTop: "3px solid #2563eb", marginRight: "5px", verticalAlign: "middle" }} />Observed</span>
+        <span><i style={{ display: "inline-block", width: "18px", borderTop: "3px solid #0f766e", marginRight: "5px", verticalAlign: "middle" }} />Expected</span>
+        <span><i style={{ display: "inline-block", width: "18px", borderTop: "2px dashed #94a3b8", marginRight: "5px", verticalAlign: "middle" }} />80% calibrated band</span>
+        <span><i style={{ display: "inline-block", width: "18px", borderTop: "2px dashed #0ea5e9", marginRight: "5px", verticalAlign: "middle" }} />50% calibrated band</span>
       </div>
       <svg viewBox="0 0 1000 320" role="img" aria-label="Formula v3 observed traffic, expected value and calibrated bands" style={{ width: "100%", height: "auto", display: "block" }}>
         {[0, 1, 2, 3].map((step) => {
@@ -200,7 +200,7 @@ function FormulaPreviewChart({ rows }: { rows: Array<Record<string, any>> }) {
         <path d={path("expected")} fill="none" stroke="#0f766e" strokeWidth="2.5" />
         <path d={path("value_raw")} fill="none" stroke="#2563eb" strokeWidth="2" />
       </svg>
-      <div className="baseline-chart-axis"><span>Older samples</span><span>Newest sample</span></div>
+      <div style={{ display: "flex", justifyContent: "space-between", color: "var(--muted, #64748b)", fontSize: "11px" }}><span>Older samples</span><span>Newest sample</span></div>
     </div>
   );
 }
