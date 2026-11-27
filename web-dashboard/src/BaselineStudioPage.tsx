@@ -766,6 +766,7 @@ export function BaselineStudioPage() {
             <Metric label="REFERENCE ROWS" value={previewData.formula_v3?.diagnostics?.rows_with_reference?.toLocaleString?.() ?? "—"} />
             <Metric label="LEVEL ROWS" value={previewData.formula_v3?.diagnostics?.rows_with_level?.toLocaleString?.() ?? "—"} />
             <Metric label="REFERENCE WORKERS" value={previewData.formula_v3?.reference_workers ?? 5} />
+            <Metric label="TOTAL BUILD" value={typeof previewData.total_build_seconds === "number" ? previewData.total_build_seconds.toFixed(2) + "s" : "—"} />
             <Metric label="REFERENCE CALC" value={typeof previewData.formula_v3?.diagnostics?.reference_compute_seconds === "number" ? previewData.formula_v3.diagnostics.reference_compute_seconds.toFixed(2) + "s" : "—"} />
             <Metric label="LEVEL + CALIBRATION" value={
               typeof previewData.formula_v3?.diagnostics?.level_compute_seconds === "number"
