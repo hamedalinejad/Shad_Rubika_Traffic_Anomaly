@@ -591,8 +591,10 @@ class BaselineBuilder:
 
         started = time.perf_counter()
         formula_cfg = self.algorithm_config.get("formula_v3")
-        if not isinstance(formula_cfg, dict):
-            raise RuntimeError("baseline.algorithm.formula_v3 configuration is missing.")
+        if not isinstance(formula_cfg, dict) or formula_cfg.get("enabled") is not True:
+            raise RuntimeError("baseline.algorithm.formula_v3 must be explicitly enabled.")
+        if formula_cfg.get("preview_only") is not True:
+            raise RuntimeError("Formula v3 is offline-preview-only; publication to the active Baseline is disabled.")
 
         frame, model_meta = build_formula_v3_walk_forward(
             self.df,
@@ -718,6 +720,12 @@ class BaselineBuilder:
                 except OSError:
                     pass
             return preview_path
+
+        if isinstance(preview_cfg, dict) and preview_cfg.get("enabled") is True:
+            raise RuntimeError(
+                "Formula v3 is restricted to offline preview artifacts. "
+                "Publishing it as an active Baseline is not supported."
+            )
 
         if int(self.meta.get("ready_slots") or 0) < 1:
             raise RuntimeError("Baseline has no READY slots; refusing to publish an unusable reference.")
