@@ -159,6 +159,8 @@ U80_t=\exp(Expected_t+m80_t\sigma_t)-1
 | Quantileها | ۵۰٪ و ۸۰٪ |
 | حداقل پوشش Calibration | ۹۵٪ |
 | پنجره پیش‌فرض History در Builder | ۸۴ روز |
+| Workerهای محاسباتی | ۵ |
+| اندازه Chunk مرجع | ۵۰٬۰۰۰ ردیف |
 | حداقل پنجره Builder | ۶۰ روز |
 
 پارامترها تا زمان مشاهده داده واقعی و پذیرش، قطعی عملیاتی محسوب نمی‌شوند؛ اما فرمول و حدود زمانی فوق قرارداد پیاده‌سازی فعلی هستند.
@@ -167,7 +169,7 @@ U80_t=\exp(Expected_t+m80_t\sigma_t)-1
 
 - کاربر یک History collection و دقیقاً یک پنل از همان collection انتخاب می‌کند.
 - API عضویت پنل در History collection را دوباره بررسی می‌کند؛ Worker فقط همان یک پنل را دریافت می‌کند.
-- مرجع هفتگی با ماتریس برداری و `numpy.searchsorted` ساخته می‌شود؛ recurrenceهای مستقل در حداکثر پنج Worker اجرا می‌شوند.
+- مرجع هفتگی با ماتریس برداری و `numpy.searchsorted` ساخته می‌شود؛ recurrenceهای مستقل در حداکثر پنج Worker و chunkهای حداکثر ۵۰٬۰۰۰ ردیفی اجرا می‌شوند تا حافظه محدود بماند و Stop checkpoint حفظ شود.
 - محاسبات مستقل Level و m50/m80/Calibration Count نیز با ThreadPool اجرا می‌شوند.
 - تعداد Worker در `algorithm.formula_v3.reference_workers` است و مقدار فعلی ۵ است.
 - Dashboard پس از پایان Run، داده را مستقیماً از CSV خروجی می‌خواند و تا ۶۰۰ نقطه آخر را برای نمودار Observed/Expected/Bands نمایش می‌دهد.
