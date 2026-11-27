@@ -472,6 +472,7 @@ def build_weekly_profile_preview_v3(
                 weekday_index, slot_index, latest_ms, period_ms
             )
             samples: list[float] = []
+            raw_samples: list[float] = []
             weights: list[float] = []
             valid_cycles = 0
             for cycle in range(1, cycles + 1):
@@ -497,6 +498,7 @@ def build_weekly_profile_preview_v3(
                     if not np.isfinite(weight) or weight <= 0:
                         continue
                     samples.append(value)
+                    raw_samples.append(raw_values_by_ts[candidate_ms])
                     weights.append(weight)
                     found_this_cycle = True
                 valid_cycles += int(found_this_cycle)
@@ -509,8 +511,13 @@ def build_weekly_profile_preview_v3(
             if not np.isfinite(center):
                 continue
             deviations = np.abs(sample_array - center)
-            mad = _weighted_median(deviations, weight_array)
-            robust_sigma = 1.4826 * mad if np.isfinite(mad) else 0.0
+            mad_transformed = _weighted_median(deviations, weight_array)
+            robust_sigma = 1.4826 * mad_transformed if np.isfinite(mad_transformed) else 0.0
+            raw_array = np.asarray(raw_samples, dtype=np.float64)
+            raw_center_for_mad = _weighted_median(raw_array, weight_array)
+            raw_mad = _weighted_median(
+                np.abs(raw_array - raw_center_for_mad), weight_array
+            )
             sigma = max(float(robust_sigma), sigma_floor)
             lower_t = center - band_sigma * sigma
             upper_t = center + band_sigma * sigma
@@ -541,7 +548,7 @@ def build_weekly_profile_preview_v3(
                 "cycle_count": int(valid_cycles),
                 "period_samples": int(WEEK_SLOTS),
                 "median": float(raw_center),
-                "mad": float(mad) if np.isfinite(mad) else 0.0,
+                "mad": float(raw_mad) if np.isfinite(raw_mad) else 0.0,
                 "robust_sigma": float(robust_sigma),
                 "sigma_noise": 0.0,
                 "sigma": float(sigma),
