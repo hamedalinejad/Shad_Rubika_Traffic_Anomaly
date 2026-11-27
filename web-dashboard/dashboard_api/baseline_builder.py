@@ -784,58 +784,52 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
             "Select one available History collection. The selected download or merged History may have been removed; refresh the catalog."
         )
 
-    selected_panel_folder = str(payload.get("panel_folder") or "").strip()
-    if not selected_panel_folder or not _FOLDER_RE.fullmatch(selected_panel_folder):
-        raise BaselineStudioError("Select exactly one panel/query from the selected History collection.")
-
-    selected_history_panel = next(
-        (
-            item for item in (selected_collection.get("panels") or [])
-            if str(item.get("panel_folder") or "").casefold() == selected_panel_folder.casefold()
-        ),
-        None,
-    )
-    if selected_history_panel is None:
-        raise BaselineStudioError(
-            "The selected panel is not part of this History collection. Refresh the catalog and select a panel from the chosen collection."
-        )
-    item = panel_by_folder.get(selected_panel_folder)
-    if (
-        item is None
-        or str(item.get("series_id") or "").casefold()
-        != str(selected_history_panel.get("series_id") or "").casefold()
-    ):
-        raise BaselineStudioError(
-            f"History collection contains an unknown or mismatched Series mapping for {selected_panel_folder!r}."
-        )
-    if not item.get("history_configured"):
-        raise BaselineStudioError(
-            f"Selected History panel {item['series_id']} is no longer enabled in the History Collector Registry."
-        )
-    if int(item.get("source_interval_seconds") or 120) != 120:
-        raise BaselineStudioError(
-            f"Formula v3 currently requires a 120-second cadence; "
-            f"{item['series_id']} is configured for {item.get('source_interval_seconds')} seconds."
-        )
+    raw_folders = payload.get("panel_folders")
+    if raw_folders is None:
+        raw_folders = [payload.get("panel_folder")] if payload.get("panel_folder") else []
+    if not isinstance(raw_folders, list) or not raw_folders:
+        raise BaselineStudioError("Select one or more panels, or use Select all.")
+    selected_folders: list[str] = []
+    seen_folders: set[str] = set()
+    collection_panels = {str(item.get("panel_folder") or "").casefold(): item for item in (selected_collection.get("panels") or []) if isinstance(item, dict)}
+    selected_history_panels = []
+    for raw_folder in raw_folders:
+        folder = str(raw_folder or "").strip()
+        if not folder or not _FOLDER_RE.fullmatch(folder):
+            raise BaselineStudioError("Every selected panel must have a valid panel folder.")
+        key = folder.casefold()
+        if key in seen_folders:
+            raise BaselineStudioError("Panel selection contains duplicate folders.")
+        seen_folders.add(key)
+        history_panel = collection_panels.get(key)
+        if history_panel is None:
+            raise BaselineStudioError(f"Selected panel {folder!r} is not part of this History collection.")
+        item = panel_by_folder.get(folder)
+        if item is None or str(item.get("series_id") or "").casefold() != str(history_panel.get("series_id") or "").casefold():
+            raise BaselineStudioError(f"History collection contains an unknown or mismatched Series mapping for {folder!r}.")
+        if not item.get("history_configured"):
+            raise BaselineStudioError(f"Selected History panel {item['series_id']} is no longer enabled in the History Collector Registry.")
+        if int(item.get("source_interval_seconds") or 120) != 120:
+            raise BaselineStudioError(f"Formula v3 requires a 120-second cadence; {item['series_id']} is configured for {item.get('source_interval_seconds')} seconds.")
+        selected_folders.append(folder)
+        selected_history_panels.append((folder, item, history_panel))
 
     date = str(selected_collection.get("date") or "")
     source_run_id = str(selected_collection.get("run_id") or "")
     if not _RUN_DATE_RE.fullmatch(date) or not _RUN_ID_RE.fullmatch(source_run_id):
         raise BaselineStudioError("The selected History collection has an invalid date/run identifier.")
-
-    selected_folders = [selected_panel_folder]
     history_sources = {
-        selected_panel_folder: {
-            "date": date,
-            "run_id": source_run_id,
-            "history_id": history_collection_id,
-            "rows": selected_history_panel.get("rows"),
-            "start": selected_history_panel.get("start"),
-            "end": selected_history_panel.get("end"),
-            "created_at_utc": selected_collection.get("created_at_utc"),
-        }
+        folder: {"date": date, "run_id": source_run_id, "history_id": history_collection_id,
+                 "rows": history_panel.get("rows"), "start": history_panel.get("start"),
+                 "end": history_panel.get("end"), "created_at_utc": selected_collection.get("created_at_utc")}
+        for folder, _item, history_panel in selected_history_panels
     }
-    selected_count = 1
+    selected_count = len(selected_folders)
+    creator_settings = _read_json(CREATOR_CONFIG_PATH)
+    max_parallel_panels = int(creator_settings.get("max_parallel_panels") or 1)
+    if not 1 <= max_parallel_panels <= 16:
+        raise BaselineStudioError("max_parallel_panels must be between 1 and 16.")
+    max_parallel_panels = min(max_parallel_panels, selected_count)
     reference_workers = int(info["settings"].get("reference_workers") or 5)
     if not 1 <= reference_workers <= 6:
         raise BaselineStudioError("algorithm.formula_v3.reference_workers must be between 1 and 6.")
@@ -869,7 +863,7 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
             "mode": mode,
             "target_folder": None,
             "selected_folders": selected_folders,
-            "selected_panel_folder": selected_panel_folder,
+            "selected_panel_folders": selected_folders,
             "history_sources": history_sources,
             "source": {
                 "source_type": "selected_history_collection",
@@ -881,8 +875,8 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
                     "kind": selected_collection["kind"],
                     "name": selected_collection["name"],
                     "panel_count": selected_count,
-                    "selected_panel_folder": selected_panel_folder,
-                    "total_rows": selected_collection["total_rows"],
+                    "selected_panel_folders": selected_folders,
+                    "total_rows": sum(int(panel.get("rows") or 0) for _folder, _item, panel in selected_history_panels),
                 },
                 "history_sources": history_sources,
                 "grafana_download_during_baseline": False,
@@ -946,7 +940,7 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
             "--min-samples-ready",
             str(min_samples_ready),
             "--max-parallel-panels",
-            "1",
+            str(max_parallel_panels),
             "--stop-file",
             str(stop_file),
         ]
@@ -1023,13 +1017,14 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
         "window_days": window_days,
         "min_samples_ready": min_samples_ready,
         "selected_panels": selected_count,
-        "selected_panel_folder": selected_panel_folder,
+        "selected_panel_folders": selected_folders,
+        "max_parallel_panels": max_parallel_panels,
         "reference_workers": reference_workers,
         "history_collection_id": selected_collection["id"],
         "history_collection_name": selected_collection["name"],
         "history_collection_kind": selected_collection["kind"],
         "run_directory": str(run_dir),
-        "message": "Formula v3 build for the single selected History panel has been started.",
+        "message": f"Formula v3 build for {selected_count} selected History panel(s) has been started.",
     }
 
 
