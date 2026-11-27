@@ -113,13 +113,15 @@ def build_formula_v3_walk_forward(
     # Shift residual timestamps +2h. A trailing 24h median queried at t
     # then covers exactly [t-26h, t-2h].
     shifted_index = utc_index + pd.Timedelta(hours=level_exclusion_hours)
-    level_source = pd.Series(clean_residual, index=shifted_index)
+    query_index = shifted_index.union(utc_index).sort_values()
+    level_source = pd.Series(clean_residual, index=shifted_index).reindex(query_index)
     level = level_source.rolling(
         f"{level_window_hours:g}h", min_periods=1, closed="both"
     ).median().reindex(utc_index).to_numpy(dtype=np.float64)
-    level_count = pd.Series(
+    level_count_source = pd.Series(
         np.isfinite(clean_residual).astype(np.int32), index=shifted_index
-    ).rolling(
+    ).reindex(query_index)
+    level_count = level_count_source.rolling(
         f"{level_window_hours:g}h", min_periods=1, closed="both"
     ).sum().reindex(utc_index).fillna(0).to_numpy(dtype=np.int32)
 
