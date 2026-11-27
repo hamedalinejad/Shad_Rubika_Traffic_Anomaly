@@ -2,8 +2,6 @@
 import sys
 from pathlib import Path
 
-import pandas as pd
-
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 WEB_DIR = PROJECT_ROOT / "web-dashboard"
 if str(WEB_DIR) not in sys.path:
