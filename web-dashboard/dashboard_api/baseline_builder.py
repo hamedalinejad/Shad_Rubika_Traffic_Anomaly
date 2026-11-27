@@ -1185,7 +1185,7 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
         if not run:
             continue
         manifest = run.get("manifest") or {}
-        if str(manifest.get("status") or "").upper() != "COMPLETED":
+        if str(manifest.get("status") or "").upper() not in {"COMPLETED", "COMPLETED_WITH_ERRORS", "STOPPED"}:
             continue
         for panel in manifest.get("panels") or []:
             if not isinstance(panel, dict) or str(panel.get("status") or "").upper() != "COMPLETED":
