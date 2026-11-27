@@ -112,7 +112,8 @@ CLI options remain available: option 6 builds a manual Baseline; option 11 build
 
 - [مستند فنی و عملکرد پروژه](docs-new/PROJECT_DOCUMENTATION.md)
 - [قوانین و اهداف قطعی پروژه](docs-new/PROJECT_RULES.md)
-- [هدف پیاده‌سازی موتور نسل بعد تشخیص ناهنجاری و پیش‌بینی](docs-new/ANOMALY_ENGINE_IMPLEMENTATION_TARGET.md) — سند هدف معماری؛ هنوز پیاده‌سازی نشده است.
+- [هدف معماری موتور نسل بعد](docs-new/ANOMALY_ENGINE_IMPLEMENTATION_TARGET.md)
+- [نقشه راه مرحله‌ای Baseline v3 و پروتکل Deploy سرور](docs-new/BASELINE_V3_STEPWISE_ROADMAP.md)
 
 ## پیکربندی
 
