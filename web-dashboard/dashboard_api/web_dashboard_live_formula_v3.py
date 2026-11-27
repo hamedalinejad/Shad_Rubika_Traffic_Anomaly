@@ -27,9 +27,9 @@ _GRID_MS = 120_000
 _GRID_PHASE_MS = 60_000
 _DAY_MS = 86_400_000
 _WEEK_MS = 7 * _DAY_MS
-_HISTORY_MS = 56 * _DAY_MS
+_HISTORY_MS = 60 * _DAY_MS
 _CACHE_TAIL_ROWS = 5_000
-_CACHE_MODEL_REVISION = 3
+_CACHE_MODEL_REVISION = 4
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _LOCK = threading.RLock()
 
@@ -239,9 +239,12 @@ def build_live_formula_v3_shadow(
 ) -> dict[str, dict[str, Any]]:
     """Calculate live Formula v3 points for every requested Series.
 
-    The query is bounded to the 56 days required by six weekly references and
-    the 14-day calibration window. No interpolation, zero-fill, or future
-    observations are introduced. A separate cache survives API process restarts.
+    The query uses a 60-day causal history floor. The 56-day sum of six weeks
+    plus 14-day calibration omits the additional 26-hour Level lookback needed
+    to produce the earliest calibration residuals; that can leave recent live
+    points below the 95% calibration threshold even when the offline 84-day
+    artifact is READY. No interpolation, zero-fill, or future observations
+    are introduced. A separate cache survives API process restarts.
     """
     collector_cfg = _read_json(project_root / "config" / "collector.json")
     baseline_cfg = _read_json(project_root / "config" / "baseline.json")
@@ -323,7 +326,7 @@ def build_live_formula_v3_shadow(
                     continue
                 frame = _normalise_observations(rows)
                 if frame.empty:
-                    results[series_id] = {"status": "no_usable_observations", "reason": "No valid, non-conflicting observations exist in the 56-day causal window.", "points": []}
+                    results[series_id] = {"status": "no_usable_observations", "reason": "No valid, non-conflicting observations exist in the 60-day causal window.", "points": []}
                     continue
                 frame["series_id"] = series_id
                 frame = frame.sort_values("baseline_slot_timestamp_ms").reset_index(drop=True)
