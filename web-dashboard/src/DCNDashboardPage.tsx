@@ -33,6 +33,7 @@ type FormulaV3Point = {
   upper_80: number | null;
   z: number | null;
   benchmark_last_week?: number | null;
+  actual?: number | null;
   reference_count?: number | null;
   level_sample_count?: number | null;
   calibration_sample_count?: number | null;
@@ -54,6 +55,15 @@ type DcnSeries = {
   baseline_reason?: string | null;
   baseline_display_source?: "core_active" | "formula_v3_candidate";
   formula_v3_points?: FormulaV3Point[];
+  formula_v3_historical_points?: FormulaV3Point[];
+  formula_v3_historical_source?: string | null;
+  formula_v3_historical_run_id?: string | null;
+  formula_v3_historical_build_metrics?: {
+    ready_slots?: number;
+    observed_slots?: number;
+    window_start?: string | null;
+    window_end?: string | null;
+  } | null;
   formula_v3_status?: string;
   formula_v3_source?: string | null;
   formula_v3_reason?: string | null;
@@ -526,11 +536,21 @@ function medianNumber(values: number[]): number | null {
 }
 
 function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
-  const points = (series.formula_v3_points || [])
+  const liveModelPoints = (series.formula_v3_points || [])
     .filter((point) => Number.isFinite(point.timestamp_ms))
     .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
+  const liveDrawable = liveModelPoints.filter((point) => point.status === "READY" && Number.isFinite(point.expected));
+  const historicalModelPoints = (series.formula_v3_historical_points || [])
+    .filter((point) => Number.isFinite(point.timestamp_ms))
+    .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
+  const useHistoricalArtifact = !liveDrawable.length && historicalModelPoints.some(
+    (point) => point.status === "READY" && Number.isFinite(point.expected),
+  );
+  const points = useHistoricalArtifact ? historicalModelPoints : liveModelPoints;
   const drawable = points.filter((point) => point.status === "READY" && Number.isFinite(point.expected));
-  const buildMetrics = series.formula_v3_build_metrics || {};
+  const buildMetrics = useHistoricalArtifact
+    ? series.formula_v3_historical_build_metrics || series.formula_v3_build_metrics || {}
+    : series.formula_v3_build_metrics || {};
   if (!drawable.length) {
     const matched = points.length;
     const latestStatus = matched ? points[matched - 1].status : "NO_MATCH";
@@ -544,7 +564,7 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
   const combined = drawable.flatMap((point) => [
     point.expected,
     point.lower_50, point.upper_50, point.lower_80, point.upper_80,
-    liveByTime.get(point.timestamp_ms) ?? null,
+    liveByTime.get(point.timestamp_ms) ?? (useHistoricalArtifact ? point.actual ?? null : null),
   ]).filter((value): value is number => value !== null && Number.isFinite(value));
   const min = Math.min(...combined);
   const max = Math.max(...combined);
@@ -611,7 +631,7 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
     return paths.join(" ");
   };
   const expected = drawable.map((point) => point.expected);
-  const live = drawable.map((point) => liveByTime.get(point.timestamp_ms) ?? null);
+  const live = drawable.map((point) => liveByTime.get(point.timestamp_ms) ?? (useHistoricalArtifact ? point.actual ?? null : null));
   const lower50 = drawable.map((point) => point.lower_50);
   const upper50 = drawable.map((point) => point.upper_50);
   const lower80 = drawable.map((point) => point.lower_80);
@@ -630,7 +650,7 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
   let previousOutsideTimestamp: number | null = null;
   let previousOutsideDirection: "above" | "below" | null = null;
   for (const point of drawable) {
-    const observed = liveByTime.get(point.timestamp_ms);
+    const observed = liveByTime.get(point.timestamp_ms) ?? (useHistoricalArtifact ? point.actual ?? undefined : undefined);
     const direction = observed === undefined
       ? null
       : point.upper_80 !== null && observed > point.upper_80
@@ -651,7 +671,7 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
     previousOutsideDirection = direction;
   }
   const latestReadyPoint = drawable[drawable.length - 1];
-  const latestReadyObserved = liveByTime.get(latestReadyPoint.timestamp_ms);
+  const latestReadyObserved = liveByTime.get(latestReadyPoint.timestamp_ms) ?? (useHistoricalArtifact ? latestReadyPoint.actual ?? undefined : undefined);
   const latestReadyDelta = latestReadyObserved === undefined ? null : latestReadyObserved - (latestReadyPoint.expected ?? latestReadyObserved);
   const latestReadyDirection = latestReadyObserved === undefined
     ? "NO LIVE MATCH"
@@ -680,7 +700,7 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
   return (
     <div style={{ display: "grid", gap: 8 }}>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", fontSize: 10 }}>
-        <strong style={{ color: "var(--ink)" }}>FORMULA V3 · SHADOW ONLY</strong>
+        <strong style={{ color: "var(--ink)" }}>{useHistoricalArtifact ? "SAVED FORMULA V3 · HISTORICAL ARTIFACT" : "FORMULA V3 · LIVE SHADOW"}</strong>
         <span>{points.length.toLocaleString("en-US")} matched · {drawable.length.toLocaleString("en-US")} READY</span>
         <span>Latest Z: <b>{latest.z === null ? "—" : latest.z.toFixed(2)}</b></span>
         <span>Latest model state: <b>{stateLabel}</b></span>
@@ -695,7 +715,7 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
         <span>Live window READY: <b>{drawable.length.toLocaleString("en-US")}/{points.length.toLocaleString("en-US")}</b></span>
         {typeof buildMetrics.observed_slots === "number" && <span>Artifact READY: <b>{Number(buildMetrics.ready_slots || 0).toLocaleString("en-US")}/{Number(buildMetrics.observed_slots || 0).toLocaleString("en-US")} · {readyCoverage}</b></span>}
         {typeof buildMetrics.total_build_seconds === "number" && <span>Artifact build: <b>{buildMetrics.total_build_seconds.toFixed(1)}s</b></span>}
-        <span style={{ marginLeft: "auto", color: "var(--muted)" }}>{series.formula_v3_source === "collector_bus_recomputed" || series.formula_v3_source === "persistent_live_cache" ? "Collector Bus · live" : "Historical artifact"}</span>
+        <span style={{ marginLeft: "auto", color: "var(--muted)" }}>{useHistoricalArtifact ? "Saved CSV · historical time range · not a live overlay" : series.formula_v3_source === "collector_bus_recomputed" || series.formula_v3_source === "persistent_live_cache" ? "Collector Bus · live" : "Saved artifact · live timestamp match"}</span>
       </div>
       <section className="formula-v3-validation" aria-label={"Walk-forward accuracy evidence for " + series.label}>
         <div className="formula-v3-validation-heading">
@@ -1170,6 +1190,10 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
             baseline_id: baseline?.baseline_id || null,
             baseline_reason: baseline?.reason || (baseline ? null : "active Baseline data could not be loaded"),
             formula_v3_points: formulaV3?.points || [],
+            formula_v3_historical_points: formulaV3?.historical_artifact_points || [],
+            formula_v3_historical_source: formulaV3?.historical_artifact_source || null,
+            formula_v3_historical_run_id: formulaV3?.historical_artifact_id || null,
+            formula_v3_historical_build_metrics: formulaV3?.historical_build_metrics || null,
             formula_v3_status: formulaV3?.status || "shadow_unavailable",
             formula_v3_source: formulaV3?.source || null,
             formula_v3_reason: formulaV3?.reason || null,
