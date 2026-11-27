@@ -592,11 +592,16 @@ function FormulaV3ShadowChart({ series, mode = "live" }: { series: DcnSeries; mo
           : series.formula_v3_reason || (matched ? "Matched " + matched + " samples; latest model state: " + latestStatus : "No Formula v3 Shadow artifact overlaps the current live time window.")}</span>
       {!useHistoricalArtifact && Object.keys(liveDiagnostics).length > 0 && (
         <span>
-          Live diagnostics · READY {Number(liveDiagnostics.rows_ready || 0).toLocaleString("en-US")} / {Number(liveDiagnostics.rows_input || 0).toLocaleString("en-US")}
-          · reference {Number(liveDiagnostics.rows_with_reference || 0).toLocaleString("en-US")}
-          · level {Number(liveDiagnostics.rows_with_level || 0).toLocaleString("en-US")}
-          · calibration warmup {Number(liveDiagnostics.rows_calibration_warmup || 0).toLocaleString("en-US")}
-          · required calibration {Number(liveDiagnostics.minimum_calibration_samples || 0).toLocaleString("en-US")}
+          {frozenMode
+            ? "Frozen test · valid points " + Number(liveDiagnostics.available_points || 0).toLocaleString("en-US") +
+              " / " + Number(liveDiagnostics.requested_points || 0).toLocaleString("en-US") +
+              " · weekly reference median " + Number(liveDiagnostics.reference_count_median || 0).toFixed(1) + " / 42"
+            : "Live diagnostics · READY " + Number(liveDiagnostics.rows_ready || 0).toLocaleString("en-US") +
+              " / " + Number(liveDiagnostics.rows_input || 0).toLocaleString("en-US") +
+              " · reference " + Number(liveDiagnostics.rows_with_reference || 0).toLocaleString("en-US") +
+              " · level " + Number(liveDiagnostics.rows_with_level || 0).toLocaleString("en-US") +
+              " · calibration warmup " + Number(liveDiagnostics.rows_calibration_warmup || 0).toLocaleString("en-US") +
+              " · required calibration " + Number(liveDiagnostics.minimum_calibration_samples || 0).toLocaleString("en-US")}
         </span>
       )}
       {typeof buildMetrics.ready_slots === "number" && <span>Saved artifact READY rows: {Number(buildMetrics.ready_slots).toLocaleString("en-US")} / {Number(buildMetrics.observed_slots || 0).toLocaleString("en-US")} · Build window: {buildMetrics.window_start || "—"} to {buildMetrics.window_end || "—"}</span>}
@@ -773,8 +778,8 @@ function FormulaV3ShadowChart({ series, mode = "live" }: { series: DcnSeries; mo
       <section className="formula-v3-validation" aria-label={"Walk-forward accuracy evidence for " + series.label}>
         <div className="formula-v3-validation-heading">
           <div>
-            <strong>WALK-FORWARD VALIDATION</strong>
-            <span>READY predictions compared with actual samples at the same timestamps</span>
+            <strong>{frozenMode ? "FROZEN REFERENCE TEST VALIDATION" : "WALK-FORWARD VALIDATION"}</strong>
+            <span>{frozenMode ? "Current live observations compared with the saved V3 reference · test only, not rolling READY" : "READY predictions compared with actual samples at the same timestamps"}</span>
           </div>
           <b>{validation.evaluatedSamples.toLocaleString("en-US")} samples</b>
         </div>
@@ -791,7 +796,9 @@ function FormulaV3ShadowChart({ series, mode = "live" }: { series: DcnSeries; mo
           {validation.fromTimestamp !== null && validation.toTimestamp !== null
             ? "Measured window · " + timeLabel(validation.fromTimestamp) + " to " + timeLabel(validation.toTimestamp) + " Iran · "
             : ""}
-          WAPE = sum of absolute errors ÷ sum of absolute actual values. Comparison uses the same paired samples against the exact same-slot value one week earlier. Positive reduction means Formula v3 has lower error; missing pairs are excluded.
+          {frozenMode
+            ? "Frozen-reference WAPE and coverage are descriptive only. Level and calibration quantiles are held at the last historical READY point; these figures are not a rolling walk-forward acceptance result."
+            : "WAPE = sum of absolute errors ÷ sum of absolute actual values. Comparison uses the same paired samples against the exact same-slot value one week earlier. Positive reduction means Formula v3 has lower error; missing pairs are excluded."}
         </small>
       </section>
       )}
@@ -1169,8 +1176,10 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
                 <section aria-label={"Formula v3 shadow analysis for " + series.label} style={{ borderTop: "1px solid var(--line)", paddingTop: 12, marginTop: 12, display: "grid", gap: 8 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     <strong style={{ fontSize: 11, letterSpacing: ".06em" }}>EXPERIMENTAL MODEL · FORMULA V3</strong>
-                    <span className={"query-status " + (series.formula_v3_status === "shadow_ready" ? "query-status-ready" : "query-status-waiting")}>
-                      {series.formula_v3_source === "collector_bus_recomputed" || series.formula_v3_source === "persistent_live_cache" || series.formula_v3_source === "saved_artifact_warm_started"
+                    <span className={"query-status " + (baselineSource === "formula_v3_frozen_reference" ? "query-status-waiting" : series.formula_v3_status === "shadow_ready" ? "query-status-ready" : "query-status-waiting")}>
+                      {baselineSource === "formula_v3_frozen_reference"
+                        ? "FROZEN TEST · NOT OPERATIONAL"
+                        : series.formula_v3_source === "collector_bus_recomputed" || series.formula_v3_source === "persistent_live_cache" || series.formula_v3_source === "saved_artifact_warm_started"
                         ? series.formula_v3_status === "shadow_ready"
                           ? (series.formula_v3_historical_points || []).some((point) => point.status === "READY") ? "LIVE READY · SAVED BUILD AVAILABLE" : "LIVE READY"
                           : (series.formula_v3_historical_points || []).some((point) => point.status === "READY") ? "LIVE WARMUP · SAVED BUILD READY" : "LIVE WARMUP"
