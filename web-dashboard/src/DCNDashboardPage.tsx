@@ -552,8 +552,12 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
     const matched = points.length;
     const latestStatus = matched ? points[matched - 1].status : "NO_MATCH";
     return <div className="dcn-empty-chart" style={{ minHeight: 72, display: "grid", gap: 5 }}>
-      <strong>{buildMetrics.artifact_ready_outside_live_window ? "Saved Formula v3 build is READY; current live window is not" : "Formula v3 has no READY samples in this live window"}</strong>
-      <span>{series.formula_v3_reason || (matched ? "Matched " + matched + " samples; latest model state: " + latestStatus : "No Formula v3 Shadow artifact overlaps the current live time window.")}</span>
+      <strong>{useHistoricalArtifact
+        ? Number(buildMetrics.ready_slots || 0) > 0 ? "Saved Formula v3 build has READY rows; none are in the displayed tail" : "Saved Formula v3 artifact has no READY rows"
+        : buildMetrics.artifact_ready_outside_live_window ? "Saved Formula v3 build is READY; current live window is not" : "Formula v3 has no READY samples in this live window"}</strong>
+      <span>{useHistoricalArtifact
+        ? "Latest saved artifact tail · " + matched + " rows · READY in full build " + Number(buildMetrics.ready_slots || 0).toLocaleString("en-US") + " / " + Number(buildMetrics.observed_slots || 0).toLocaleString("en-US")
+        : series.formula_v3_reason || (matched ? "Matched " + matched + " samples; latest model state: " + latestStatus : "No Formula v3 Shadow artifact overlaps the current live time window.")}</span>
       {typeof buildMetrics.ready_slots === "number" && <span>Saved artifact READY rows: {Number(buildMetrics.ready_slots).toLocaleString("en-US")} / {Number(buildMetrics.observed_slots || 0).toLocaleString("en-US")} · Build window: {buildMetrics.window_start || "—"} to {buildMetrics.window_end || "—"}</span>}
     </div>;
   }
@@ -709,7 +713,8 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
         <span>Longest same-side run: <b>{maxOutside80Streak} samples</b></span>
         <span>Latest READY: <b>{latestReadyDirection}</b></span>
         {latestReadyDelta !== null && <span>Observed − Expected: <b>{latestReadyDelta > 0 ? "+" : ""}{numberLabel(latestReadyDelta)}</b></span>}
-        <span>Live window READY: <b>{drawable.length.toLocaleString("en-US")}/{points.length.toLocaleString("en-US")}</b></span>
+        <span>{useHistoricalArtifact ? "Saved artifact tail READY" : "Live window READY"}: <b>{drawable.length.toLocaleString("en-US")}/{points.length.toLocaleString("en-US")}</b></span>
+        {useHistoricalArtifact && series.formula_v3_historical_run_id && <span>Saved run: <b>{series.formula_v3_historical_run_id}</b></span>}
         {typeof buildMetrics.observed_slots === "number" && <span>Artifact READY: <b>{Number(buildMetrics.ready_slots || 0).toLocaleString("en-US")}/{Number(buildMetrics.observed_slots || 0).toLocaleString("en-US")} · {readyCoverage}</b></span>}
         {typeof buildMetrics.total_build_seconds === "number" && <span>Artifact build: <b>{buildMetrics.total_build_seconds.toFixed(1)}s</b></span>}
         <span style={{ marginLeft: "auto", color: "var(--muted)" }}>{useHistoricalArtifact ? "Saved CSV · historical time range · not a live overlay" : series.formula_v3_source === "collector_bus_recomputed" || series.formula_v3_source === "persistent_live_cache" ? "Collector Bus · live" : "Saved artifact · live timestamp match"}</span>
