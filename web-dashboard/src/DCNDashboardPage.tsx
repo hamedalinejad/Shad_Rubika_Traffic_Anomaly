@@ -771,6 +771,13 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
         ]);
         baselineItems = baselineResult?.items || {};
         formulaV3Items = shadowResult?.items || {};
+        for (const seriesId of Object.keys(seriesTimestamps).slice(250)) {
+          formulaV3Items[seriesId] = {
+            status: "shadow_unavailable",
+            reason: "This dashboard refresh is capped at 250 Series for the Formula v3 Shadow layer.",
+            points: [],
+          };
+        }
       }
       if (requestId !== requestSequence.current) return;
       const panelsWithBaselines = (result.panels || []).map((panel: DcnPanel) => ({
