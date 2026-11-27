@@ -38,7 +38,7 @@ from src.utils import (
     short_path,
 )
 from src.colors import info, ok, warn, title, dim
-from src.baseline_model import build_weighted_seasonal_baseline
+from src.baseline_model import DAY_SLOTS, build_weighted_seasonal_baseline
 
 from src.config import (
     DEFAULT_WINDOW_DAYS,
@@ -694,12 +694,20 @@ class BaselineBuilder:
             },
         }
 
-        expected_slots_per_day = min(
-            720,
-            max(1, (86400 + self.source_interval_seconds - 1) // self.source_interval_seconds),
-        )
+        # The Baseline decision grid is always 2 minutes, regardless of
+        # how frequently a source emits observations. Input-data density is
+        # reported separately from the number of published decision slots.
+        expected_slots_per_day = int(DAY_SLOTS)
         expected_full_week_slots = 7 * expected_slots_per_day
         observed_slots = int(len(frame))
+        source_expected_slots_per_day = min(
+            int(DAY_SLOTS),
+            max(1, (86400 + self.source_interval_seconds - 1) // self.source_interval_seconds),
+        )
+        source_expected_full_week_slots = 7 * source_expected_slots_per_day
+        source_observed_slots = int(
+            self.df[["weekday_index", "slot_index"]].drop_duplicates().shape[0]
+        ) if self.df is not None and not self.df.empty else 0
         self.meta["count_min"] = int(frame["count"].min()) if observed_slots else 0
         self.meta["count_max"] = int(frame["count"].max()) if observed_slots else 0
         self.meta["count_median"] = float(frame["count"].median()) if observed_slots else 0.0
@@ -725,6 +733,12 @@ class BaselineBuilder:
         self.meta["slot_coverage_ratio"] = round(min(1.0, observed_slots / expected_full_week_slots), 4)
         self.meta["ready_coverage_ratio"] = round(ready / expected_full_week_slots, 4)
         self.meta["observed_ready_ratio"] = round(ready / observed_slots, 4) if observed_slots else 0.0
+        self.meta["source_expected_slots_per_day"] = int(source_expected_slots_per_day)
+        self.meta["source_expected_full_week_slots"] = int(source_expected_full_week_slots)
+        self.meta["source_observed_slots"] = int(source_observed_slots)
+        self.meta["source_slot_coverage_ratio"] = round(
+            min(1.0, source_observed_slots / source_expected_full_week_slots), 4
+        ) if source_expected_full_week_slots else 0.0
         self.meta["weekday_coverage"] = weekday_coverage
 
         self.baseline = frame
@@ -816,7 +830,7 @@ class BaselineBuilder:
             window_start=str(self.meta.get("window_start") or ""),
             window_end=str(self.meta.get("window_end") or ""),
             min_samples_ready=int(self.min_samples),
-            builder_version="baseline_builder_v2",
+            builder_version="baseline_builder_v3",
             pipeline_mode=str(self.meta.get("pipeline_mode") or "manual"),
         )
         quality = build_manifest_quality(
@@ -836,6 +850,8 @@ class BaselineBuilder:
             "window_minimum_samples_ready_days", "window_coverage_warning",
             "window_minimum_coverage_ratio", "source_interval_seconds",
             "expected_slots_per_day",
+            "source_expected_slots_per_day", "source_expected_full_week_slots",
+            "source_observed_slots", "source_slot_coverage_ratio",
             "slot_coverage_ratio", "ready_coverage_ratio",
             "group_key", "columns", "algorithm", "algorithm_version", "selected_period",
             "period_samples", "period_days", "history_cycles_requested", "minimum_independent_cycles",
@@ -859,7 +875,11 @@ class BaselineBuilder:
             "missing_slots": int(self.meta.get("missing_slots") or 0),
             "expected_full_week_slots": int(self.meta.get("expected_full_week_slots") or 5040),
             "source_interval_seconds": int(self.meta.get("source_interval_seconds") or 120),
-            "expected_slots_per_day": int(self.meta.get("expected_slots_per_day") or 720),
+            "expected_slots_per_day": int(self.meta.get("expected_slots_per_day") or DAY_SLOTS),
+            "source_expected_slots_per_day": int(self.meta.get("source_expected_slots_per_day") or DAY_SLOTS),
+            "source_expected_full_week_slots": int(self.meta.get("source_expected_full_week_slots") or 7 * DAY_SLOTS),
+            "source_observed_slots": int(self.meta.get("source_observed_slots") or 0),
+            "source_slot_coverage_ratio": float(self.meta.get("source_slot_coverage_ratio") or 0.0),
             "slot_coverage_ratio": float(self.meta.get("slot_coverage_ratio") or 0.0),
             "ready_coverage_ratio": float(self.meta.get("ready_coverage_ratio") or 0.0),
             "observed_ready_ratio": float(self.meta.get("observed_ready_ratio") or 0.0),
