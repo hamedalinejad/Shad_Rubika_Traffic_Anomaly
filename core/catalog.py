@@ -39,6 +39,15 @@ def _as_bool(value: Any, default: bool = True) -> bool:
     return default
 
 
+def _baseline_folder_component(value: Any) -> str:
+    """Normalize Registry folder names from POSIX or Windows-style paths."""
+    raw = str(value or "").strip().replace("\\", "/")
+    parts = [part for part in raw.strip("/").split("/") if part and part != "."]
+    if not parts or ".." in parts:
+        return ""
+    return parts[-1]
+
+
 def _int_or_default(value: Any, default: int) -> int:
     try:
         if value is None or value == "":
@@ -130,7 +139,7 @@ def build_series_catalog(
             "source_interval_seconds": interval_i,
             "expected_lag_seconds": lag_f,
             "panel_title": str(item.get("panel_title") or item.get("axis_name") or sid),
-            "baseline_folder": str(item.get("baseline_folder") or ""),
+            "baseline_folder": _baseline_folder_component(item.get("baseline_folder")),
             "axis_name": str(item.get("axis_name") or ""),
             "panel_id": item.get("panel_id"),
             "itemid": str(item.get("itemid") or ""),
