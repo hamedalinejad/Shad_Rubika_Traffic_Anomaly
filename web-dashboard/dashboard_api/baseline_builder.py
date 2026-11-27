@@ -925,7 +925,7 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
             "--min-samples-ready",
             str(min_samples_ready),
             "--max-parallel-panels",
-            str(max_parallel_panels),
+            "1",
             "--stop-file",
             str(stop_file),
         ]
@@ -1005,7 +1005,6 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
         "history_collection_id": selected_collection["id"],
         "history_collection_name": selected_collection["name"],
         "history_collection_kind": selected_collection["kind"],
-        "reference_workers": reference_workers,
         "run_directory": str(run_dir),
         "message": "Baseline build from the selected History collection has been started.",
     }
