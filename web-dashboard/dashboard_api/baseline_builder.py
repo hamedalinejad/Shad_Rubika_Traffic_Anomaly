@@ -1077,6 +1077,12 @@ def _preview_payload(run_dir: Path, panel_folder: str) -> dict[str, Any]:
     if not artifact.is_file() or artifact.stat().st_size <= 0:
         raise BaselineStudioError("The Formula v3 CSV artifact is missing or empty.")
 
+    model_meta = panel.get("formula_v3") or panel.get("experimental_v3_preview") or {}
+    try:
+        expected_is_log1p = int(model_meta.get("artifact_schema_version") or 1) < 2
+    except (TypeError, ValueError):
+        expected_is_log1p = True
+
     tail: deque[dict[str, Any]] = deque(maxlen=600)
     try:
         with artifact.open("r", encoding="utf-8-sig", newline="") as handle:
@@ -1095,6 +1101,11 @@ def _preview_payload(run_dir: Path, panel_folder: str) -> dict[str, Any]:
                         value = float(raw) if raw not in (None, "") else None
                     except (TypeError, ValueError, OverflowError):
                         value = None
+                    if key == "expected" and value is not None and expected_is_log1p:
+                        try:
+                            value = math.expm1(value)
+                        except OverflowError:
+                            value = None
                     item[key] = value if value is not None and math.isfinite(value) else None
                 tail.append(item)
     except BaselineStudioError:
@@ -1137,7 +1148,7 @@ def _resolve_formula_artifact(panel: dict[str, Any]) -> Path:
     return artifact
 
 
-def _read_shadow_artifact_tail(artifact: Path) -> dict[int, dict[str, Any]]:
+def _read_shadow_artifact_tail(artifact: Path, *, expected_is_log1p: bool) -> dict[int, dict[str, Any]]:
     """Read and cache only the recent timestamp tail needed by the live Shadow charts."""
     stat = artifact.stat()
     cache_key = str(artifact)
@@ -1165,6 +1176,11 @@ def _read_shadow_artifact_tail(artifact: Path) -> dict[int, dict[str, Any]]:
                     number = float(row.get(key)) if row.get(key) not in (None, "") else None
                 except (TypeError, ValueError, OverflowError):
                     number = None
+                if key == "expected" and number is not None and expected_is_log1p:
+                    try:
+                        number = math.expm1(number)
+                    except OverflowError:
+                        number = None
                 point[key] = number if number is not None and math.isfinite(number) else None
             tail.append(point)
 
@@ -1258,8 +1274,13 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
             }
             continue
         artifact, panel, run_date, run_id = match
+        model_meta = panel.get("formula_v3") or panel.get("experimental_v3_preview") or {}
         try:
-            rows_by_timestamp = _read_shadow_artifact_tail(artifact)
+            expected_is_log1p = int(model_meta.get("artifact_schema_version") or 1) < 2
+        except (TypeError, ValueError):
+            expected_is_log1p = True
+        try:
+            rows_by_timestamp = _read_shadow_artifact_tail(artifact, expected_is_log1p=expected_is_log1p)
         except BaselineStudioError as exc:
             items[series_id] = {"status": "shadow_error", "reason": str(exc), "points": []}
             continue
