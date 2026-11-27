@@ -1322,6 +1322,16 @@ def handle_baseline_builder_get(handler, path: str, parsed, services: dict | Non
 
 
 def handle_baseline_builder_post(handler, path: str, parsed, services: dict | None = None) -> bool:
+    if path == "/api/baselines/builder/shadow-curves":
+        try:
+            payload = _body(handler)
+            handler.send_json(200, _shadow_curves_payload(payload))
+        except BaselineStudioError as exc:
+            handler.send_json(400, {"ok": False, "error": str(exc)})
+        except Exception as exc:
+            handler.send_json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+        return True
+
     if path == "/api/baselines/builder/start":
         try:
             payload = _body(handler)
