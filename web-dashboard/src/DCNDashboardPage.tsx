@@ -406,7 +406,10 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
     : 120_000;
   // Preserve genuine telemetry outages. A gap larger than 1.5× the observed
   // cadence starts a new visual segment instead of drawing a misleading bridge.
-  const maximumContinuousGap = Math.max(120_000, typicalCadence * 1.5);
+  const maximumContinuousGap = Math.min(
+    30 * 60_000,
+    Math.max(120_000, typicalCadence * 1.5),
+  );
   const line = (values: Array<number | null>, offset = 0) => {
     let drawing = false;
     return values.reduce((path, value, index) => {
@@ -477,7 +480,8 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
           : null;
     if (direction) outside80Count += 1;
     if (direction && direction === previousOutsideDirection && previousOutsideTimestamp !== null &&
-        point.timestamp_ms - previousOutsideTimestamp === 120_000) {
+        point.timestamp_ms - previousOutsideTimestamp > 0 &&
+        point.timestamp_ms - previousOutsideTimestamp <= maximumContinuousGap) {
       currentOutside80Streak += 1;
     } else {
       currentOutside80Streak = direction ? 1 : 0;
