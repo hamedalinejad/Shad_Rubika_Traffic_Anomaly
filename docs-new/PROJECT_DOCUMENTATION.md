@@ -177,28 +177,65 @@ Evaluationها در جدول `evaluations` در SQLite تنظیم‌شده با 
 
 چرخه عمر Alert، severity ladder و تأیید انسانی در مسیر محصول پایه نیستند. `alerts.sqlite` هنوز برای state و ledger عملیاتی/پردازش استفاده می‌شود؛ وجود این فایل به معنی فعال بودن سیستم Alert قدیمی نیست.
 
-## 7. تاریخچه و Baseline
+## 7. History و موتور فرمول‌محور v3
 
-### 7.1 آماده‌سازی تاریخچه
+### 7.1 ورودی و کیفیت داده
 
-Historical Collector داده تاریخی Grafana را دریافت می‌کند. فایل‌های خام در مسیر داده خام per-series نگهداری می‌شوند. آماده‌سازی روی داده مشتق‌شده انجام می‌شود و نباید فایل خام را بازنویسی کند.
+History Collector تنها مؤلفه مجاز برای دریافت تاریخچه از Grafana است. Baseline Studio فقط از Prepared Historical Data معتبر یا snapshot نسخه‌دار همان History استفاده می‌کند. فایل خام immutable می‌ماند.
 
-قواعد کیفیت:
+قواعد کیفیت داده:
 - timestamp و value خام تغییر نمی‌کنند.
-- duplicate هم‌زمان با مقدار یکسان می‌تواند در خروجی مشتق collapse شود.
-- timestamp تکراری با مقدارهای متفاوت conflict است و نباید با میانگین‌گیری یا انتخاب تصادفی پنهان شود.
-- ردیف off-grid یا نامعتبر وارد Baseline نمی‌شود.
-- gap نباید با interpolation به داده واقعی تبدیل شود؛ هر مقدار مشتق‌شده باید قابل تشخیص و از Baseline تصمیم‌گیری کنار گذاشته شود.
+- duplicate یکسان فقط در Artifact مشتق و مطابق قرارداد آماده‌سازی قابل collapse است.
+- timestamp تکراری با مقدار متفاوت conflict است و نباید با میانگین‌گیری یا انتخاب تصادفی پنهان شود.
+- off-grid، مقدار نامعتبر و gap نباید وارد آمار شوند.
+- interpolation یا forward-fill نباید به‌عنوان مشاهده واقعی وارد موتور فرمولی شود.
 
-### 7.2 ساخت و فعال‌سازی
+### 7.2 موتور فعال این شاخه
 
-Baseline با کلید گروه‌بندی `series_id + weekday_index + slot_index` ساخته می‌شود. آمار اصلی مورد استفاده شامل count، median، MAD و percentileهای مورد نیاز است. حداقل نمونه READY از `config/baseline.json -> min_samples_ready` خوانده می‌شود؛ مقدار فعلی ۳ است. این مقدار از طریق قرارداد مشترک `core/baseline_contract.py` هم برای اعتبارسنجی Baseline در Core استفاده می‌شود.
+در شاخه `new-baseline-3` روش مرجع، فرمول causal جدید است؛ روش‌های قدیمی از مسیر محاسباتی این شاخه کنار گذاشته شده‌اند و فقط در شاخه مستقل خودشان توسعه/بررسی می‌شوند.
 
-Baseline نسخه‌دار است. Artifact و Manifest باید پیش از انتشار اعتبارسنجی شوند. فعال‌سازی از طریق active pointer انجام می‌شود و rollback نسخه باید ممکن باشد. Core فقط نسخه فعال هر سری را می‌خواند؛ فایل CSV مسیر تصمیم Core نیست و صرفاً می‌تواند خروجی/سازگاری تاریخی باشد.
+برای cadence دو دقیقه:
 
-ساختار عملیاتی معمول:
-`data/baseline/<baseline_folder>/versions/<baseline_id>/`
-به‌همراه manifest و active pointer همان سری.
+[
+x_t=\ln(1+y_t)
+]
+
+[
+R_t=\{x_{t-k\cdot7d+j\cdot2m}:k=1..6, j=-3..3\}
+]
+
+[
+Base_t=median(R_t),\qquad
+\sigma_t=max(1.4826\cdot MAD(R_t),0.07)
+]
+
+[
+r_t=x_t-Base_t
+]
+
+[
+Level_t=median\{r_i:t-26h\le i\le t-2h,\ |r_i/\sigma_i|<3\}
+]
+
+[
+Expected_t=Base_t+Level_t,\qquad
+z_t=(x_t-Expected_t)/\sigma_t
+]
+
+m50 و m80 از quantileهای ۵۰٪ و ۸۰٪ قدرمطلق z در پنجره گذشته ۱۴ روزه `[t-14d,t)` به دست می‌آیند. باندها پس از محاسبه در فضای لگاریتمی با `exp(.)-1` به مقیاس خام بازمی‌گردند.
+
+### 7.3 خروجی و فعال‌سازی
+
+- ورودی همان Prepared Historical Data معتبر موجود در Baseline Studio است؛ این موتور به Grafana متصل نمی‌شود.
+- خروجی یک CSV Walk-Forward با یک ردیف به‌ازای timestamp و یک JSON گزارش است.
+- وضعیت‌های Artifact شامل `INSUFFICIENT_REFERENCE`، `INSUFFICIENT_LEVEL`، `CALIBRATION_WARMUP` و `READY` هستند.
+- برای کالیبراسیون ۱۴ روزه cadence دو دقیقه، حداقل ۹۵٪ از ۱۰٬۰۸۰ نمونه مورد انتظار لازم است.
+- خروجی فعلی Offline Preview است؛ Active Pointer و Baseline Store عملیاتی تغییر نمی‌کنند.
+- اتصال Live، تغییر Ruleهای Core و نمایش نمودارهای جدید مراحل جداگانه و پس از پذیرش داده واقعی هستند.
+
+مستند دقیق فرمول و rollout در:
+`docs-new/ANOMALY_ENGINE_IMPLEMENTATION_TARGET.md` و
+`docs-new/BASELINE_V3_STEPWISE_ROADMAP.md`.
 
 ## 8. Dashboard و API
 
