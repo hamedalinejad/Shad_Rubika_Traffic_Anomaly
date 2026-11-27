@@ -1115,6 +1115,147 @@ def _preview_payload(run_dir: Path, panel_folder: str) -> dict[str, Any]:
     }
 
 
+
+def _resolve_formula_artifact(panel: dict[str, Any]) -> Path:
+    artifact_value = str(panel.get("baseline_file") or "").strip()
+    if not artifact_value:
+        raise BaselineStudioError("Formula v3 artifact path is missing.")
+    artifact = Path(artifact_value).expanduser()
+    if not artifact.is_absolute():
+        artifact = PROJECT_ROOT / artifact
+    try:
+        artifact = artifact.resolve()
+        artifact.relative_to((PROJECT_ROOT / "data" / "reports").resolve())
+    except (OSError, ValueError) as exc:
+        raise BaselineStudioError("Formula v3 artifact is outside the permitted reports directory.") from exc
+    if not artifact.is_file() or artifact.stat().st_size <= 0:
+        raise BaselineStudioError("Formula v3 artifact is missing or empty.")
+    return artifact
+
+
+def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Match requested live timestamps to the newest completed Formula v3 preview artifacts.
+
+    This endpoint is deliberately read-only: it does not consult or update Core's active
+    Baseline pointers and never changes Collector or Core state.
+    """
+    requested = payload.get("series_timestamps")
+    if not isinstance(requested, dict) or not requested:
+        raise BaselineStudioError("series_timestamps must be a non-empty object.")
+    if len(requested) > 250:
+        raise BaselineStudioError("At most 250 series may be requested per Shadow refresh.")
+
+    normalized: dict[str, list[int]] = {}
+    for raw_series_id, raw_timestamps in requested.items():
+        series_id = str(raw_series_id or "").strip()
+        if not series_id or len(series_id) > 160:
+            raise BaselineStudioError("A requested Series ID is invalid.")
+        if not isinstance(raw_timestamps, list) or not raw_timestamps:
+            continue
+        if len(raw_timestamps) > 1000:
+            raise BaselineStudioError(f"Too many timestamps requested for {series_id}.")
+        values: list[int] = []
+        seen: set[int] = set()
+        for raw in raw_timestamps:
+            if isinstance(raw, bool):
+                continue
+            try:
+                value = int(raw)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if value <= 0 or value > 9_007_199_254_740_991 or value in seen:
+                continue
+            seen.add(value)
+            values.append(value)
+        if values:
+            normalized[series_id] = values
+    if not normalized:
+        return {"ok": True, "mode": "shadow_only", "items": {}}
+
+    unresolved = set(normalized)
+    selected: dict[str, tuple[Path, dict[str, Any], str, str]] = {}
+    for run_dir in _iter_runs(_reports_root()):
+        if not unresolved:
+            break
+        run = _read_run(run_dir)
+        if not run:
+            continue
+        manifest = run.get("manifest") or {}
+        if str(manifest.get("status") or "").upper() != "COMPLETED":
+            continue
+        for panel in manifest.get("panels") or []:
+            if not isinstance(panel, dict) or str(panel.get("status") or "").upper() != "COMPLETED":
+                continue
+            series_id = str(panel.get("series_id") or "").strip()
+            if series_id not in unresolved:
+                continue
+            folder = str(panel.get("panel_folder") or "").strip()
+            if not _FOLDER_RE.fullmatch(folder):
+                continue
+            try:
+                artifact = _resolve_formula_artifact(panel)
+            except BaselineStudioError:
+                continue
+            selected[series_id] = (artifact, panel, run.get("date") or "", run.get("run_id") or "")
+            unresolved.remove(series_id)
+
+    items: dict[str, Any] = {}
+    for series_id, timestamps in normalized.items():
+        match = selected.get(series_id)
+        if match is None:
+            items[series_id] = {
+                "status": "shadow_unavailable",
+                "reason": "No completed Formula v3 preview artifact exists for this Series.",
+                "points": [],
+            }
+            continue
+        artifact, panel, run_date, run_id = match
+        wanted = set(timestamps)
+        rows_by_timestamp: dict[int, dict[str, Any]] = {}
+        try:
+            with artifact.open("r", encoding="utf-8-sig", newline="") as handle:
+                reader = csv.DictReader(handle)
+                required = {"timestamp_ms", "expected", "lower_50", "upper_50", "lower_80", "upper_80", "z", "status"}
+                if not reader.fieldnames or not required.issubset(set(reader.fieldnames)):
+                    raise BaselineStudioError("Formula v3 artifact does not match the Shadow chart schema.")
+                for row in reader:
+                    try:
+                        timestamp = int(float(row.get("timestamp_ms") or ""))
+                    except (TypeError, ValueError, OverflowError):
+                        continue
+                    if timestamp not in wanted:
+                        continue
+                    point: dict[str, Any] = {"timestamp_ms": timestamp, "status": str(row.get("status") or "")}
+                    for key in ("expected", "lower_50", "upper_50", "lower_80", "upper_80", "z"):
+                        try:
+                            number = float(row.get(key)) if row.get(key) not in (None, "") else None
+                        except (TypeError, ValueError, OverflowError):
+                            number = None
+                        point[key] = number if number is not None and math.isfinite(number) else None
+                    rows_by_timestamp[timestamp] = point
+        except BaselineStudioError:
+            raise
+        except (OSError, csv.Error, UnicodeError) as exc:
+            items[series_id] = {"status": "shadow_error", "reason": f"Cannot read Formula v3 artifact: {exc}", "points": []}
+            continue
+
+        points = [rows_by_timestamp[timestamp] for timestamp in timestamps if timestamp in rows_by_timestamp]
+        items[series_id] = {
+            "status": "shadow_ready" if points else "shadow_no_overlap",
+            "reason": None if points else "No requested live timestamps overlap this Formula v3 artifact.",
+            "baseline_id": f"{run_date}/{run_id}",
+            "run_date": run_date,
+            "run_id": run_id,
+            "panel_folder": str(panel.get("panel_folder") or ""),
+            "panel_title": panel.get("panel_title"),
+            "artifact": str(artifact.relative_to(PROJECT_ROOT)),
+            "available_rows": int(panel.get("baseline_rows") or 0),
+            "matched_rows": len(points),
+            "formula_v3": panel.get("formula_v3") or panel.get("experimental_v3_preview") or {},
+            "points": points,
+        }
+    return {"ok": True, "mode": "shadow_only", "items": items}
+
 def handle_baseline_builder_get(handler, path: str, parsed, services: dict | None = None) -> bool:
     if path == "/api/baselines/builder/info":
         try:
