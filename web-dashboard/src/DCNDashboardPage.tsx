@@ -777,7 +777,7 @@ function FormulaV3ShadowChart({ series, mode = "live" }: { series: DcnSeries; mo
         {useHistoricalArtifact && series.formula_v3_historical_run_id && <span>Saved run: <b>{series.formula_v3_historical_run_id}</b></span>}
         {typeof buildMetrics.observed_slots === "number" && <span>Artifact READY: <b>{Number(buildMetrics.ready_slots || 0).toLocaleString("en-US")}/{Number(buildMetrics.observed_slots || 0).toLocaleString("en-US")} · {readyCoverage}</b></span>}
         {typeof buildMetrics.total_build_seconds === "number" && <span>Artifact build: <b>{buildMetrics.total_build_seconds.toFixed(1)}s</b></span>}
-        <span style={{ marginLeft: "auto", color: "var(--muted)" }}>{useHistoricalArtifact ? "Saved CSV · historical time range · not a live overlay" : usingSavedArtifact ? "Saved CSV candidate · joined to exact live source timestamps" : series.formula_v3_source === "saved_artifact_warm_started" ? "Saved artifact raw history + Collector Bus · live continuation" : series.formula_v3_source === "collector_bus_recomputed" || series.formula_v3_source === "persistent_live_cache" ? "Collector Bus · live recomputation" : "Formula v3 source unavailable"}</span>
+        <span style={{ marginLeft: "auto", color: "var(--muted)" }}>{frozenMode ? "Saved raw artifact seasonal references + exact current Bus observations · frozen Level/calibration" : useHistoricalArtifact ? "Saved CSV · historical time range · not a live overlay" : usingSavedArtifact ? "Saved CSV candidate · joined to exact live source timestamps" : series.formula_v3_source === "saved_artifact_warm_started" ? "Saved artifact raw history + Collector Bus · live continuation" : series.formula_v3_source === "collector_bus_recomputed" || series.formula_v3_source === "persistent_live_cache" ? "Collector Bus · live recomputation" : "Formula v3 source unavailable"}</span>
       </div>
       {!useHistoricalArtifact && (
       <section className="formula-v3-validation" aria-label={"Walk-forward accuracy evidence for " + series.label}>
@@ -966,10 +966,27 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
     .filter(({ series }) => series.series_id && String(series.baseline_status || "").startsWith("active"))
     .map(({ series }) => series.series_id)).size;
   const formulaV3MatchedCount = queryCards.filter(({ series }) => series.formula_v3_status === "shadow_ready").length;
-  const validationBySeries = queryCards.map(({ series }) => ({
-    series,
-    metrics: formulaV3ValidationMetrics(series),
-  }));
+  const validationBySeries = queryCards.map(({ key, series }) => {
+    const strictPoints = series.formula_v3_points || [];
+    const frozenPoints = series.formula_v3_frozen_points || [];
+    const hasStrictReady = strictPoints.some((point) =>
+      point.status === "READY" && typeof point.expected === "number" && Number.isFinite(point.expected)
+    );
+    const hasFrozenTest = frozenPoints.some((point) =>
+      point.status === "FROZEN_TEST" && typeof point.expected === "number" && Number.isFinite(point.expected)
+    );
+    const selectedSource = baselineSourceBySeries[key] ||
+      (hasStrictReady ? "formula_v3_candidate" : hasFrozenTest ? "formula_v3_frozen_reference" : "core_active");
+    const frozenSelected = selectedSource === "formula_v3_frozen_reference";
+    return {
+      series,
+      metrics: formulaV3ValidationMetrics(
+        series,
+        frozenSelected ? frozenPoints : strictPoints,
+        frozenSelected,
+      ),
+    };
+  });
   const validatedSeries = validationBySeries.filter(({ metrics }) => metrics.evaluatedSamples > 0);
   const wapeSeries = validatedSeries
     .map(({ metrics }) => metrics.wapePercent)
@@ -1007,8 +1024,8 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
         <div className="formula-v3-executive-heading">
           <div>
             <span>MANAGEMENT VIEW · MODEL EVIDENCE</span>
-            <h3>Formula v3 Candidate · Accuracy &amp; Validation</h3>
-            <p>Candidate Formula v3 · walk-forward Expected values compared with observed telemetry. This is read-only and does not replace Core's active Baseline.</p>
+            <h3>Formula v3 · Live Accuracy &amp; Validation</h3>
+            <p>Per-Series comparison of current observations with the selected rolling READY model or the clearly labelled Frozen V3 test reference. Both are read-only and do not replace Core's active Baseline.</p>
           </div>
           <div className="formula-v3-executive-source">FORMULA V3 · READ ONLY</div>
         </div>
@@ -1022,7 +1039,7 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
         <div className="formula-v3-executive-foot">
           Current dashboard window · up to the latest 180 live timestamps per signal (about 6 hours at 120-second cadence).
           Comparator · same signal and same 2-minute slot one week earlier; only exact prior-week pairs are scored.
-          Positive reduction means lower error than this reference; negative means higher error. This snapshot does not prove a global minimum error.
+          Positive reduction means lower error than this reference; negative means higher error. Frozen V3 metrics use a fixed historical Level/calibration anchor and are test-only, not rolling operational acceptance. This snapshot does not prove a global minimum error.
         </div>
       </section>
       <div className="query-analytics-summary">
