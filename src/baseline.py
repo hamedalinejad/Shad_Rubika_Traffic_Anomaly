@@ -399,9 +399,9 @@ class BaselineBuilder:
         )
         source_interval_ms = max(1, int(self.source_interval_seconds)) * 1000
 
-        # The requested window is a maximum lookback. A shorter available
-        # source span can still produce READY weekday/slot groups when it has
-        # enough weekly recurrences for the selected per-group threshold.
+        # The requested window is a maximum lookback. Formula v3 reports
+        # insufficient reference/level/calibration rows when causal history
+        # or warm-up windows are not fully available.
         if self.window_days is None:
             windowed = df.copy().reset_index(drop=True)
             min_ts = min_ts_full
@@ -428,8 +428,8 @@ class BaselineBuilder:
         # represent a complete 7-day recurrence.
         effective_span_ms = max(0, actual_end_ts - actual_start_ts) + source_interval_ms
         coverage_days = effective_span_ms / 86400000
-        # Minimum independent recurrence count is checked after the model selects
-        # daily or weekly seasonality in compute_baseline().
+        # Formula v3 readiness is determined by causal reference and calibration
+        # coverage, not by a per-weekday recurrence threshold.
 
         effective_expected_samples = max(
             1,
@@ -466,8 +466,8 @@ class BaselineBuilder:
         self.meta["window_coverage_warning"] = coverage_warning
         self.meta["window_minimum_coverage_ratio"] = coverage_target
 
-        # Coverage target is a quality warning, not a second all-or-nothing
-        # READY gate. Each group still requires count >= min_samples_ready.
+        # History-window coverage is descriptive metadata; Formula v3 applies
+        # its separate 95% calibration coverage gate per timestamp.
         self.meta["window_days"] = window_label
         self.meta["window_start_ts"] = actual_start_ts
         self.meta["window_end_ts"] = max_ts
@@ -669,7 +669,7 @@ class BaselineBuilder:
         total_steps = 5
         print()
         print(title("  BUILD FORMULA V3 WALK-FORWARD (offline preview)"))
-        print(dim("  Config: config/baseline.json | single table | weekday + slot"))
+        print(dim("  Config: config/baseline.json | causal timestamp-level Formula v3"))
         print()
 
         self._step(1, total_steps, "Loading historical data...")
@@ -733,7 +733,7 @@ def build_baseline_pipeline(
     interactive_window: bool = False,
     mode: str = "manual",
 ):
-    """Shared Manual/Automatic baseline path (B2.1)."""
+    """Shared single-panel Formula v3 offline-preview pipeline."""
     from src.config import MIN_SAMPLES_READY
     ms = int(min_samples) if min_samples is not None else int(MIN_SAMPLES_READY)
     builder = BaselineBuilder(panel=panel, window_days=window_days, min_samples=ms)
