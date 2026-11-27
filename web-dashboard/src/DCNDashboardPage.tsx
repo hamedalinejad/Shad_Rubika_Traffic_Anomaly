@@ -403,7 +403,6 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
   const lower80 = drawable.map((point) => point.lower_80);
   const upper80 = drawable.map((point) => point.upper_80);
   const latest = points[points.length - 1];
-  const latestReady = drawable[drawable.length - 1];
   const absZ = latest.z === null ? null : Math.abs(latest.z);
   const stateLabel = latest.status || "UNKNOWN";
   const zValues = drawable.map((point) => point.z);
@@ -664,7 +663,7 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
                     </span>
                   </div>
                   <FormulaV3ShadowChart series={series} />
-                  <small style={{ color: "var(--muted)", fontSize: 9 }}>Read-only comparison. Formula v3 does not change active Baseline, alerts, Core decisions or Collector behavior.</small>
+                  <small style={{ color: "var(--muted)", fontSize: 9 }}>Read-only comparison · up to the latest 180 samples per Series. Formula v3 does not change active Baseline, alerts, Core decisions or Collector behavior.</small>
                 </section>
                 {hasThresholdInput && !hasBaselineMedian && (
                   <p className="query-threshold-notice">Threshold values are saved for this query, but no active READY Baseline median points are available to draw the lines.</p>
@@ -731,9 +730,12 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
       let baselineItems: Record<string, any> = {};
       let formulaV3Items: Record<string, any> = {};
       if (Object.keys(seriesTimestamps).length) {
+        const shadowTimestamps = Object.fromEntries(
+          Object.entries(seriesTimestamps).slice(0, 250).map(([seriesId, timestamps]) => [seriesId, timestamps.slice(-180)]),
+        );
         const [baselineResult, shadowResult] = await Promise.all([
           fetchBaselineCurves(seriesTimestamps).catch(() => null),
-          fetchFormulaV3ShadowCurves(seriesTimestamps).catch(() => null),
+          fetchFormulaV3ShadowCurves(shadowTimestamps).catch(() => null),
         ]);
         baselineItems = baselineResult?.items || {};
         formulaV3Items = shadowResult?.items || {};
