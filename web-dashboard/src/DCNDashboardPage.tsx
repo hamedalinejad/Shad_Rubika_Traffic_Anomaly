@@ -334,8 +334,8 @@ function Chart({
         const innerPath = bands.inner ? bandPath(points, "inner_low_value", "inner_high_value") : "";
         return (
           <g key={key + "-baseline-" + index}>
-            {outerPath && <path d={outerPath} fill="#60a5fa" fillOpacity="0.15" stroke="none"><title>{points.some((point) => point.band_type === "robust_3sigma") ? "Robust weighted-MAD envelope · ±3σ (visual only)" : "Legacy Baseline range · P10–P90 (central 80%)"}</title></path>}
-            {innerPath && <path d={innerPath} fill="#0d9488" fillOpacity="0.22" stroke="none"><title>Inner Baseline range · P25–P75 (central 50%)</title></path>}
+            {outerPath && <path d={outerPath} fill="#60a5fa" fillOpacity="0.15" stroke="none"><title>{item.baseline_display_source === "formula_v3_candidate" ? "Formula v3 calibrated 80% prediction band" : points.some((point) => point.band_type === "robust_3sigma") ? "Robust weighted-MAD envelope · ±3σ (visual only)" : "Legacy Baseline range · P10–P90 (central 80%)"}</title></path>}
+            {innerPath && <path d={innerPath} fill="#0d9488" fillOpacity="0.22" stroke="none"><title>{item.baseline_display_source === "formula_v3_candidate" ? "Formula v3 calibrated 50% prediction band" : "Inner Baseline range · P25–P75 (central 50%)"}</title></path>}
             {bands.median && <path d={linePath(points)} fill="none" stroke="#c026d3" strokeWidth="2.5" strokeDasharray="7 4" strokeLinecap="round" strokeLinejoin="round" opacity="0.96">
               <title>{item.baseline_display_source === "formula_v3_candidate" ? "Formula v3 Expected candidate" : "Core Active Baseline median"} · {item.baseline_id || "selected version"} · {points.length} plotted slots</title>
             </path>}
