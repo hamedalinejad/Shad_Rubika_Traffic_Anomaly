@@ -245,7 +245,7 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
             traffic_artifact.write_bytes(artifact.read_bytes())
             digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
             traffic_digest = hashlib.sha256(traffic_artifact.read_bytes()).hexdigest()
-            worker_path = str(artifact.relative_to(project_root)).replace("/", "\\")
+            sessions_worker_path = str(artifact.relative_to(project_root)).replace("/", "\\")
             traffic_worker_path = str(traffic_artifact.relative_to(project_root)).replace("/", "\\")
             (run_dir / "manifest.json").write_text(json.dumps({
                 "status": "COMPLETED",
