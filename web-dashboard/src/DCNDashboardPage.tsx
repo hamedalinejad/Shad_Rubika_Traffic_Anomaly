@@ -50,6 +50,7 @@ type DcnSeries = {
   baseline_reason?: string | null;
   formula_v3_points?: FormulaV3Point[];
   formula_v3_status?: string;
+  formula_v3_source?: string | null;
   formula_v3_reason?: string | null;
   formula_v3_run_id?: string | null;
   formula_v3_meta?: Record<string, any> | null;
@@ -741,7 +742,7 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     <strong style={{ fontSize: 11, letterSpacing: ".06em" }}>EXPERIMENTAL MODEL · FORMULA V3</strong>
                     <span className={"query-status " + (series.formula_v3_status === "shadow_ready" ? "query-status-ready" : "query-status-waiting")}>
-                      {series.formula_v3_status === "shadow_ready" ? "ARTIFACT MATCHED" : series.formula_v3_status === "shadow_no_overlap" ? "NO TIME OVERLAP" : "PREVIEW NOT AVAILABLE"}
+                      {series.formula_v3_source === "collector_bus_recomputed" || series.formula_v3_source === "persistent_live_cache" ? "LIVE COMPUTED" : series.formula_v3_status === "shadow_ready" ? "ARTIFACT MATCHED" : series.formula_v3_status === "shadow_no_overlap" ? "NO TIME OVERLAP" : "PREVIEW NOT AVAILABLE"}
                     </span>
                   </div>
                   <FormulaV3ShadowChart series={series} />
@@ -843,6 +844,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
             baseline_reason: baseline?.reason || (baseline ? null : "active Baseline data could not be loaded"),
             formula_v3_points: formulaV3?.points || [],
             formula_v3_status: formulaV3?.status || "shadow_unavailable",
+            formula_v3_source: formulaV3?.source || null,
             formula_v3_reason: formulaV3?.reason || null,
             formula_v3_run_id: formulaV3?.baseline_id || null,
             formula_v3_meta: formulaV3?.formula_v3 || null,
