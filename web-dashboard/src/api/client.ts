@@ -249,9 +249,21 @@ export async function fetchBaselineBuilderRun(date: string, runId: string): Prom
   );
 }
 
+export async function fetchBaselineBuilderPreview(
+  date: string,
+  runId: string,
+  panelFolder: string,
+): Promise<any> {
+  const query = new URLSearchParams({ panel_folder: panelFolder });
+  return fetchJson(
+    `/api/baselines/builder/preview/${encodeURIComponent(date)}/${encodeURIComponent(runId)}?${query.toString()}`,
+  );
+}
+
 export async function postBaselineBuilderStart(payload: {
   mode: "selected_history";
   history_collection_id: string;
+  panel_folder: string;
   window_days: number;
   min_samples_ready: number;
 }): Promise<any> {
