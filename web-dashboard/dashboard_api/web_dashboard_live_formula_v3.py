@@ -199,9 +199,16 @@ def _read_cached(
     except (TypeError, json.JSONDecodeError):
         return None
     by_timestamp = {int(point["timestamp_ms"]): point for point in cached}
-    if not all(timestamp in by_timestamp for timestamp in requested):
+    slots = [_slot(timestamp) for timestamp in requested]
+    if not all(slot in by_timestamp for slot in slots):
         return None
-    return [by_timestamp[timestamp] for timestamp in requested]
+    result: list[dict[str, Any]] = []
+    for timestamp, slot in zip(requested, slots):
+        point = dict(by_timestamp[slot])
+        point["baseline_slot_timestamp_ms"] = slot
+        point["timestamp_ms"] = timestamp
+        result.append(point)
+    return result
 
 
 def _write_cached(
