@@ -699,7 +699,7 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
           <div><span>MAE · ACTUAL UNITS</span><strong>{validation.mae === null ? "—" : validation.mae.toLocaleString("en-US", { maximumFractionDigits: 3 })}</strong></div>
           <div><span>RMSE · ACTUAL UNITS</span><strong>{validation.rmse === null ? "—" : validation.rmse.toLocaleString("en-US", { maximumFractionDigits: 3 })}</strong></div>
           <div><span>WAPE · RELATIVE ERROR</span><strong>{percentMetric(validation.wapePercent)}</strong></div>
-          <div><span>VS LAST WEEK · ERROR CHANGE</span><strong>{percentMetric(validation.wapeImprovementPercent)}</strong><small>{validation.comparisonSamples.toLocaleString("en-US")} paired samples · {validation.benchmarkWapePercent === null ? "naive WAPE —" : "naive WAPE " + percentMetric(validation.benchmarkWapePercent)}</small></div>
+          <div><span>VS LAST WEEK · ERROR CHANGE</span><strong>{percentMetric(validation.wapeImprovementPercent)}</strong><small>{validation.comparisonSamples.toLocaleString("en-US")} paired samples · Formula WAPE {percentMetric(validation.formulaWapeOnBenchmarkPercent)} vs prior-week WAPE {percentMetric(validation.benchmarkWapePercent)}</small></div>
           <div><span>BIAS · EXPECTED − ACTUAL</span><strong>{percentMetric(validation.biasPercent)}</strong></div>
           <div><span>INSIDE 50% BAND</span><strong>{percentMetric(validation.coverage50Percent)}</strong><small>{validation.coverage50Samples.toLocaleString("en-US")} valid intervals · target 50%</small></div>
           <div><span>INSIDE 80% BAND</span><strong>{percentMetric(validation.coverage80Percent)}</strong><small>{validation.coverage80Samples.toLocaleString("en-US")} valid intervals · target 80%</small></div>
@@ -902,7 +902,8 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
         </div>
         <div className="formula-v3-executive-foot">
           Current dashboard window · up to the latest 180 live timestamps per signal (about 6 hours at 120-second cadence).
-          This is an operational accuracy snapshot, not proof of the lowest possible error. Confirming “best” requires a longer held-out evaluation and comparison with reference methods.
+          Comparator · same signal and same 2-minute slot one week earlier; only exact prior-week pairs are scored.
+          This is an operational accuracy snapshot, not proof of the lowest possible error across all models.
         </div>
       </section>
       <div className="query-analytics-summary">
