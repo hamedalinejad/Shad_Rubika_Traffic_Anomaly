@@ -1462,8 +1462,47 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
             }
             continue
         artifact, panel, run_date, run_id, rows_by_timestamp = match
-        points = [rows_by_timestamp[timestamp] for timestamp in timestamps if timestamp in rows_by_timestamp]
         live_item = live_items.get(series_id) if isinstance(live_items.get(series_id), dict) else {}
+        live_points_by_timestamp = {
+            int(point["timestamp_ms"]): point
+            for point in (live_item.get("points") or [])
+            if isinstance(point, dict)
+            and point.get("timestamp_ms") is not None
+        }
+
+        # A dashboard refresh may straddle the saved artifact's final timestamp.
+        # Keep the immutable artifact result wherever it has a READY prediction,
+        # but continue the same Formula v3 model from historical raw values + Bus
+        # for timestamps outside that file (or where the saved point is not READY).
+        # Returning only the intersecting CSV rows silently dropped the newest
+        # live samples whenever even one older timestamp overlapped the artifact.
+        points: list[dict[str, Any]] = []
+        artifact_matched_rows = 0
+        live_continuation_rows = 0
+        for timestamp in timestamps:
+            artifact_point = rows_by_timestamp.get(timestamp)
+            live_point = live_points_by_timestamp.get(timestamp)
+            artifact_ready = (
+                isinstance(artifact_point, dict)
+                and str(artifact_point.get("status") or "").upper() == "READY"
+                and isinstance(artifact_point.get("expected"), (int, float))
+                and math.isfinite(float(artifact_point["expected"]))
+            )
+            if artifact_ready:
+                selected_point = artifact_point
+                artifact_matched_rows += 1
+            elif live_point is not None:
+                selected_point = live_point
+                live_continuation_rows += 1
+            elif artifact_point is not None:
+                selected_point = artifact_point
+                artifact_matched_rows += 1
+            else:
+                continue
+            point_copy = dict(selected_point)
+            point_copy["timestamp_ms"] = timestamp
+            points.append(point_copy)
+
         has_ready_point = any(
             isinstance(point, dict) and str(point.get("status") or "").upper() == "READY"
             for point in points
@@ -1493,7 +1532,11 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
                 else "The matching Formula v3 artifact has no READY samples in the requested live window."
                 if points else "No requested live timestamps overlap this Formula v3 artifact."
             ),
-            "source": "historical_artifact",
+            "source": (
+                "saved_artifact_live_continuation" if live_continuation_rows and artifact_matched_rows
+                else (live_item.get("source") or "collector_bus_recomputed") if live_continuation_rows
+                else "historical_artifact"
+            ),
             "baseline_id": f"{run_date}/{run_id}",
             "run_date": run_date,
             "run_id": run_id,
@@ -1502,7 +1545,12 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
             "artifact": str(artifact.relative_to(PROJECT_ROOT)),
             "available_rows": int(panel.get("baseline_rows") or 0),
             "matched_rows": len(points),
+            "artifact_matched_rows": artifact_matched_rows,
+            "live_continuation_rows": live_continuation_rows,
+            "historical_context_rows": int(live_item.get("historical_context_rows") or 0),
+            "live_bus_rows": int(live_item.get("live_bus_rows") or 0),
             "formula_v3": panel.get("formula_v3") or panel.get("experimental_v3_preview") or {},
+            "live_formula_v3": live_item.get("formula_v3") or {},
             "historical_artifact_points": historical_points_for_display,
             "historical_artifact_source": "historical_artifact" if needs_historical_context else None,
             "historical_artifact_id": f"{run_date}/{run_id}" if needs_historical_context else None,
@@ -1536,7 +1584,8 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
         }
     selected_sources = {str(item.get("source") or "") for item in items.values() if isinstance(item, dict)}
     mode = (
-        "saved_formula_v3_candidate" if "historical_artifact" in selected_sources
+        "saved_formula_v3_candidate"
+        if {"historical_artifact", "saved_artifact_live_continuation"} & selected_sources
         else "live_formula_v3" if live_ready
         else "shadow_only"
     )
