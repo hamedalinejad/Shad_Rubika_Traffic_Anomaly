@@ -1213,6 +1213,11 @@ def _read_shadow_artifact_tail(artifact: Path, *, expected_is_log1p: bool) -> di
                     raw_value = None
                 if raw_value is not None and math.isfinite(raw_value):
                     raw_values_by_timestamp[timestamp] = raw_value
+                    point["actual"] = raw_value
+                else:
+                    point["actual"] = None
+            else:
+                point["actual"] = None
             tail.append(point)
 
     # The historical artifact can supply the same causal seasonal-naive
@@ -1316,6 +1321,7 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
     }
     unresolved = set(normalized)
     selected: dict[str, tuple[Path, dict[str, Any], str, str, dict[int, dict[str, Any]]]] = {}
+    stale_selected: dict[str, tuple[Path, dict[str, Any], str, str, dict[int, dict[str, Any]]]] = {}
     artifact_candidates: set[str] = set()
     artifact_errors: dict[str, str] = {}
     for run_dir in _iter_runs(_reports_root()):
@@ -1343,7 +1349,9 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
                 continue
             try:
                 artifact = _resolve_formula_artifact(panel)
-            except BaselineStudioError:
+            except BaselineStudioError as exc:
+                artifact_errors.setdefault(series_id, str(exc))
+                unresolved.remove(series_id)
                 continue
             artifact_candidates.add(series_id)
             model_meta = panel.get("formula_v3") or panel.get("experimental_v3_preview") or {}
@@ -1355,25 +1363,63 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
                 rows_by_timestamp = _read_shadow_artifact_tail(artifact, expected_is_log1p=expected_is_log1p)
             except BaselineStudioError as exc:
                 artifact_errors.setdefault(series_id, str(exc))
+                unresolved.remove(series_id)
                 continue
             except (OSError, csv.Error, UnicodeError) as exc:
                 artifact_errors.setdefault(series_id, f"Cannot read Formula v3 artifact: {exc}")
+                unresolved.remove(series_id)
                 continue
-            if not any(timestamp in rows_by_timestamp for timestamp in normalized[series_id]):
-                # A newer build may have been created from an older History collection.
-                # Keep searching older completed builds until a timestamp-overlapping
-                # artifact is found for the current live window.
-                continue
-            selected[series_id] = (
+            artifact_match = (
                 artifact, panel, run_dir.parent.name, run_dir.name, rows_by_timestamp
             )
+            if any(timestamp in rows_by_timestamp for timestamp in normalized[series_id]):
+                selected[series_id] = artifact_match
+            else:
+                # Keep the newest saved candidate visible as a historical chart;
+                # never silently substitute an older build for the current one.
+                stale_selected[series_id] = artifact_match
             unresolved.remove(series_id)
 
     items: dict[str, Any] = {}
     for series_id, timestamps in normalized.items():
         match = selected.get(series_id)
         if match is None:
-            # No matching saved build: fall back to the causal live model and
+            stale_match = stale_selected.get(series_id)
+            if stale_match is not None:
+                stale_artifact, stale_panel, stale_date, stale_run_id, stale_rows = stale_match
+                historical_points = sorted(stale_rows.values(), key=lambda point: int(point.get("timestamp_ms") or 0))
+                historical_ready = sum(1 for point in historical_points if str(point.get("status") or "").upper() == "READY")
+                live_item = live_items.get(series_id)
+                historical_metrics = {
+                    "ready_slots": int(stale_panel.get("baseline_ready_slots") or historical_ready),
+                    "observed_slots": int(stale_panel.get("baseline_observed_slots") or stale_panel.get("baseline_rows") or len(historical_points)),
+                    "window_start": stale_panel.get("baseline_window_start"),
+                    "window_end": stale_panel.get("baseline_window_end"),
+                }
+                if isinstance(live_item, dict) and live_item.get("points"):
+                    items[series_id] = {
+                        **live_item,
+                        "historical_artifact_points": historical_points,
+                        "historical_artifact_source": "historical_artifact",
+                        "historical_artifact_id": f"{stale_date}/{stale_run_id}",
+                        "historical_artifact": str(stale_artifact.relative_to(PROJECT_ROOT)),
+                        "historical_build_metrics": historical_metrics,
+                    }
+                else:
+                    items[series_id] = {
+                        "status": "shadow_no_overlap",
+                        "reason": "The newest saved Formula v3 build is available as a historical artifact, but its timestamps do not overlap current live telemetry.",
+                        "source": "historical_artifact",
+                        "baseline_id": f"{stale_date}/{stale_run_id}",
+                        "artifact": str(stale_artifact.relative_to(PROJECT_ROOT)),
+                        "historical_artifact_points": historical_points,
+                        "historical_artifact_source": "historical_artifact",
+                        "historical_artifact_id": f"{stale_date}/{stale_run_id}",
+                        "historical_build_metrics": historical_metrics,
+                        "points": [],
+                    }
+                continue
+            # No saved artifact exists: fall back to the causal live model and
             # preserve its warm-up/error diagnostics.
             live_item = live_items.get(series_id)
             if isinstance(live_item, dict) and live_item.get("points"):
