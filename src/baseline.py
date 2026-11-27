@@ -664,6 +664,12 @@ class BaselineBuilder:
         self.meta["rows_in_formula_artifact"] = rows_total
         self.meta["ready_slots"] = rows_ready
         self.meta["insufficient_slots"] = rows_total - rows_ready
+        self.meta["total_slots"] = rows_total
+        self.meta["ready_ratio"] = ready_ratio
+        self.meta["observed_slots"] = rows_total
+        self.meta["slot_coverage_ratio"] = 1.0
+        self.meta["ready_coverage_ratio"] = ready_ratio
+        self.meta["observed_ready_ratio"] = ready_ratio
         self.baseline = frame
         return frame
 
