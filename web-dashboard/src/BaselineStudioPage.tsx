@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   fetchBaselineBuilderInfo,
+  fetchBaselineBuilderPreview,
   fetchBaselineBuilderRun,
   fetchBaselineBuilderRuns,
   fetchBaselineBuilderStatus,
@@ -74,7 +75,8 @@ type BaselineInfo = {
     minimum_window_coverage_ratio: number;
     maximum_window_days: number;
     max_fill_missing_points: number;
-    max_parallel_panels: number;
+    reference_workers: number;
+    formula_v3: Record<string, any>;
     timezone: string;
     algorithm: {
       seasonality?: string;
@@ -163,8 +165,11 @@ function RunStatus({ status }: { status: unknown }) {
 export function BaselineStudioPage() {
   const [info, setInfo] = useState<BaselineInfo | null>(null);
   const [selectedHistoryCollectionId, setSelectedHistoryCollectionId] = useState("");
-  const [windowDays, setWindowDays] = useState("120");
-  const [minSamplesReady, setMinSamplesReady] = useState("");
+  const [selectedPanelFolder, setSelectedPanelFolder] = useState("");
+  const [windowDays, setWindowDays] = useState("84");
+  const [previewData, setPreviewData] = useState<any>(null);
+  const [previewError, setPreviewError] = useState("");
+  const [previewBusy, setPreviewBusy] = useState(false);
   const [tokenDraft, setTokenDraft] = useState("");
   const [tokenConfigured, setTokenConfigured] = useState(false);
   const [current, setCurrent] = useState<BaselineRun | null>(null);
@@ -249,7 +254,15 @@ export function BaselineStudioPage() {
   const selectedHistoryCollection = info?.history_collections?.find(
     (item) => item.id === selectedHistoryCollectionId,
   );
-  const targetCount = selectedHistoryCollection?.panel_count || 0;
+  const selectedHistoryPanel = selectedHistoryCollection?.panels.find((panel) => panel.panel_folder === selectedPanelFolder);
+  const targetCount = selectedHistoryPanel ? 1 : 0;
+
+  useEffect(() => {
+    const firstPanel = selectedHistoryCollection?.panels?.[0]?.panel_folder || "";
+    if (!selectedHistoryCollection?.panels?.some((panel) => panel.panel_folder === selectedPanelFolder)) {
+      setSelectedPanelFolder(firstPanel);
+    }
+  }, [selectedHistoryCollection, selectedPanelFolder]);
 
   function applyApiToken() {
     setDashboardApiToken(tokenDraft);
@@ -271,16 +284,8 @@ export function BaselineStudioPage() {
       setError("Minimum READY samples must be a positive whole number.");
       return;
     }
-    if (window < 7 * minSamples) {
-      setError(
-        "A " + window + "-day window cannot provide " + minSamples +
-        " observations for each weekday/slot group. Use at least " +
-        (7 * minSamples) + " days or lower the READY sample threshold.",
-      );
-      return;
-    }
-    if (!selectedHistoryCollection || !selectedHistoryCollection.panel_count) {
-      setError("Select a completed History download or merged History collection.");
+    if (!selectedHistoryCollection || !selectedHistoryPanel) {
+      setError("Select exactly one panel/query from the selected History collection.");
       return;
     }
     setBusy(true);
@@ -290,16 +295,17 @@ export function BaselineStudioPage() {
       const result = await postBaselineBuilderStart({
         mode: "selected_history",
         history_collection_id: selectedHistoryCollection.id,
+        panel_folder: selectedHistoryPanel.panel_folder,
         window_days: window,
         min_samples_ready: minSamples,
       });
       setSelectedRunKey("");
       setSelectedRun(null);
+      setPreviewData(null);
+      setPreviewError("");
       setNotice(
-        "Baseline run started · " + result.selected_panels + " panel(s) from " +
-        selectedHistoryCollection.label + " · " +
-        "up to " + (result.max_parallel_panels || info?.settings.max_parallel_panels || 4) +
-        " panels in parallel.",
+        "Formula v3 started · " + selectedHistoryPanel.series_id +
+        " · 5 parallel reference workers · " + selectedHistoryCollection.label,
       );
       await refresh();
     } catch (reason) {
@@ -398,26 +404,19 @@ export function BaselineStudioPage() {
         </div>
         <div className="baseline-policy">
           <div>
-            <span>READY threshold</span>
-            <strong>{info?.settings.min_samples_ready ?? 3} samples</strong>
-            <small>
-              A slot is READY only when it has this many independent recurrence cycles. The model selects daily or weekly seasonality from autocorrelation unless explicitly configured otherwise.
-            </small>
+            <span>Reference model</span>
+            <strong>Formula v3 · 6 weekly cycles</strong>
+            <small>±3 two-minute slots · maximum 42 reference observations · Log1p + robust MAD</small>
           </div>
           <div>
-            <span>History source policy</span>
-            <strong>One explicitly selected collection</strong>
-            <small>Original download or merged History · {info?.settings.timezone || "Asia/Tehran"}</small>
+            <span>Adaptive Level</span>
+            <strong>24h window · 2h exclusion</strong>
+            <small>Only past residuals with |r / σ| &lt; 3 are accepted.</small>
           </div>
           <div>
-            <span>Baseline v2 model</span>
-            <strong>Weighted Seasonal Median + MAD</strong>
-            <small>
-              {info?.settings.algorithm?.seasonality || "auto"} seasonality ·
-              {" "}{info?.settings.algorithm?.window_radius_minutes ?? 30} min local window ·
-              {" "}{info?.settings.algorithm?.display_band_sigma ?? 3}σ robust visual envelope ·
-              {" "}transform: {info?.settings.algorithm?.transform || "auto"}
-            </small>
+            <span>Calibration / parallelism</span>
+            <strong>14 days · 95% coverage · 5 workers</strong>
+            <small>m50/m80 are calculated from strictly previous Z values. One selected panel per run.</small>
           </div>
         </div>
 
@@ -441,21 +440,31 @@ export function BaselineStudioPage() {
               Select any completed History download or merged History. Only integrity-checked panels present in that exact collection are processed.
             </small>
           </label>
+          <label className="baseline-field">
+            Panel / Query (exactly one)
+            <select
+              value={selectedPanelFolder}
+              onChange={(event) => setSelectedPanelFolder(event.target.value)}
+              disabled={active || busy || !selectedHistoryCollection}
+            >
+              {(selectedHistoryCollection?.panels || []).map((panel) => (
+                <option key={panel.panel_folder} value={panel.panel_folder}>
+                  {panel.panel_title} · {panel.series_id} · {panel.rows.toLocaleString()} rows
+                </option>
+              ))}
+            </select>
+            <small>
+              Only this query will be prepared and processed. Other panels in the same History collection are not touched.
+            </small>
+          </label>
           {selectedHistoryCollection ? (
             <div className="baseline-field baseline-history-selection">
               <strong>{selectedHistoryCollection.label}</strong>
               <small>
-                {selectedHistoryCollection.panel_count} eligible panel(s)
-                {" · "}{selectedHistoryCollection.total_rows.toLocaleString()} source rows
+                {selectedHistoryCollection.panel_count} eligible panel(s) · {selectedHistoryCollection.total_rows.toLocaleString()} source rows
                 {" · "}{selectedHistoryCollection.requested_start || "start unavailable"}
                 {" → "}{selectedHistoryCollection.requested_end || "end unavailable"}
                 {" · "}{selectedHistoryCollection.timezone || "Asia/Tehran"}
-              </small>
-              <small>
-                Included Series: {selectedHistoryCollection.panels.slice(0, 8).map((panel) => panel.series_id).join(", ")}
-                {selectedHistoryCollection.panels.length > 8
-                  ? " · +" + (selectedHistoryCollection.panels.length - 8) + " more"
-                  : ""}
               </small>
             </div>
           ) : (
@@ -475,7 +484,7 @@ export function BaselineStudioPage() {
               onChange={(event) => setWindowDays(event.target.value)}
             />
             <small>
-              Maximum lookback applied independently to every panel in the selected collection. Baseline never contacts Grafana.
+              Historical lookback for this one selected panel. Baseline never contacts Grafana.
             </small>
           </label>
           <label className="baseline-field">
@@ -484,7 +493,7 @@ export function BaselineStudioPage() {
               type="number"
               min={1}
               step={1}
-              value={minSamplesReady || String(info?.settings.min_samples_ready ?? 3)}
+              value={minSamplesReady || "1"}
               disabled={active || busy}
               onChange={(event) => setMinSamplesReady(event.target.value)}
             />
@@ -493,12 +502,12 @@ export function BaselineStudioPage() {
             </small>
           </label>
           <div className="baseline-target-summary">
-            <span>Selected History set</span>
-            <strong>{selectedHistoryCollection?.kind === "merged" ? "Merged History" : "History Collector download"}</strong>
+            <span>Selected build target</span>
+            <strong>{selectedHistoryPanel?.series_id || "No panel selected"}</strong>
             <small>
-              {selectedHistoryCollection
-                ? selectedHistoryCollection.panel_count + " Baseline(s) will be built from " + selectedHistoryCollection.id
-                : "Select one History collection to continue."}
+              {selectedHistoryPanel
+                ? selectedHistoryPanel.panel_title + " · " + selectedHistoryPanel.rows.toLocaleString() + " source rows · exactly 1 Baseline artifact"
+                : "Choose one panel from the selected History collection."}
             </small>
           </div>
         </div>
@@ -511,7 +520,7 @@ export function BaselineStudioPage() {
           </button>
           <button type="button" onClick={() => void refresh()} disabled={busy}>Refresh</button>
           <span className="baseline-muted">
-            {selectedHistoryCollection ? selectedHistoryCollection.panel_count + " panels from selected History" : "No History collection selected"}
+            {selectedHistoryPanel ? "1 panel selected · " + selectedHistoryPanel.series_id : "Select one panel"}
           </span>
         </div>
       </section>
@@ -521,7 +530,7 @@ export function BaselineStudioPage() {
           <div>
             <h2>{selectedRunKey ? "Selected Baseline report" : "Live Baseline progress"}</h2>
             <p className="baseline-muted">
-              Builds every eligible Baseline contained in the selected History collection. Original and merged History source files remain unchanged; this page never queries Grafana.
+              Builds exactly one selected query from the chosen immutable History collection. Original and merged History files remain unchanged; this page never queries Grafana.
             </p>
           </div>
           {shownManifest && <RunStatus status={shownManifest.status} />}
