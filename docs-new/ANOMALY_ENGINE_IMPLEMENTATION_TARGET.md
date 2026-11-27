@@ -141,7 +141,7 @@ U80_t=\exp(Expected_t+m80_t\sigma_t)-1
 - `baseline_v3_walk_forward_<id>.csv`: یک ردیف به‌ازای هر timestamp تاریخی.
 - `baseline_v3_walk_forward_report_<id>.json`: پارامترها، پوشش، warm-up و جزئیات اجرای مدل.
 
-این خروجی فقط Offline Preview است. انتشار نسخه، تغییر Active Pointer، تغییر Core و تصمیم‌گیری Live در این مرحله ممنوع است.
+این خروجی فقط Offline Preview است. حتی اگر هنوز هیچ ردیف READY نباشد، CSV و گزارش warm-up برای بررسی ذخیره می‌شوند. انتشار نسخه، تغییر Active Pointer، تغییر Core و تصمیم‌گیری Live در این مرحله ممنوع است.
 
 ## 7. پارامترهای جاری
 
