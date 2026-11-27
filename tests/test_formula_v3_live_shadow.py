@@ -198,9 +198,11 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
             reports_root = project_root / "data" / "reports"
             run_dir = reports_root / "baseline_builder" / "2026-11-27" / "200951_007eb20f"
             artifact_dir = reports_root / "shad_sessions"
+            traffic_artifact_dir = reports_root / "shad_traffic"
             bus_path = project_root / "data" / "bus" / "points.sqlite"
             run_dir.mkdir(parents=True)
             artifact_dir.mkdir(parents=True)
+            traffic_artifact_dir.mkdir(parents=True)
             bus_path.parent.mkdir(parents=True)
 
             grid_ms = 120_000
@@ -239,46 +241,64 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
                 writer.writeheader()
                 writer.writerows(artifact_rows)
 
+            traffic_artifact = traffic_artifact_dir / "baseline_v3_walk_forward_01f755da4f.csv"
+            traffic_artifact.write_bytes(artifact.read_bytes())
             digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
-            worker_path = str(artifact.relative_to(project_root)).replace("/", "\\\\")
+            traffic_digest = hashlib.sha256(traffic_artifact.read_bytes()).hexdigest()
+            sessions_worker_path = str(artifact.relative_to(project_root)).replace("/", "\\\\")
+            traffic_worker_path = str(traffic_artifact.relative_to(project_root)).replace("/", "\\\\")
             (run_dir / "manifest.json").write_text(json.dumps({
                 "status": "COMPLETED",
                 "run_id": "200951_007eb20f",
-                "panels": [{
-                    "status": "COMPLETED",
-                    "series_id": "SHAD_RUBIKA_SESSIONS",
-                    "panel_folder": "shad_sessions",
-                    "baseline_file": worker_path,
-                    "baseline_artifact_sha256": digest,
-                }],
+                "panels": [
+                    {
+                        "status": "COMPLETED",
+                        "series_id": "SHAD_RUBIKA_SESSIONS",
+                        "panel_folder": "shad_sessions",
+                        "baseline_file": sessions_worker_path,
+                        "baseline_artifact_sha256": digest,
+                    },
+                    {
+                        "status": "COMPLETED",
+                        "series_id": "SHAD_RUBIKA_TRAFFIC",
+                        "panel_folder": "shad_traffic",
+                        "baseline_file": traffic_worker_path,
+                        "baseline_artifact_sha256": traffic_digest,
+                    },
+                ],
             }), encoding="utf-8")
 
             connection = sqlite3.connect(str(bus_path))
             try:
-                connection.execute("""
-                    CREATE TABLE points_shad_rubika_sessions (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        series_id TEXT NOT NULL,
-                        timestamp_ms INTEGER NOT NULL,
-                        source_timestamp_ms INTEGER,
-                        value REAL NOT NULL,
-                        value_raw REAL,
-                        grid_status TEXT
-                    )
-                """)
-                connection.execute("""
-                    INSERT INTO points_shad_rubika_sessions (
-                        series_id, timestamp_ms, source_timestamp_ms,
-                        value, value_raw, grid_status
-                    ) VALUES (?, ?, ?, ?, ?, ?)
-                """, (
-                    "SHAD_RUBIKA_SESSIONS",
-                    live_timestamp,
-                    live_timestamp,
-                    130.0,
-                    130.0,
-                    "unknown",
-                ))
+                for table in ("points_shad_rubika_sessions", "points"):
+                    connection.execute(f"""
+                        CREATE TABLE {table} (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            series_id TEXT NOT NULL,
+                            timestamp_ms INTEGER NOT NULL,
+                            source_timestamp_ms INTEGER,
+                            value REAL NOT NULL,
+                            value_raw REAL,
+                            grid_status TEXT
+                        )
+                    """)
+                for table, series_id in (
+                    ("points_shad_rubika_sessions", "SHAD_RUBIKA_SESSIONS"),
+                    ("points", "SHAD_RUBIKA_TRAFFIC"),
+                ):
+                    connection.execute(f"""
+                        INSERT INTO {table} (
+                            series_id, timestamp_ms, source_timestamp_ms,
+                            value, value_raw, grid_status
+                        ) VALUES (?, ?, ?, ?, ?, ?)
+                    """, (
+                        series_id,
+                        live_timestamp,
+                        live_timestamp,
+                        130.0,
+                        130.0,
+                        "unknown",
+                    ))
                 connection.commit()
             finally:
                 connection.close()
@@ -286,11 +306,18 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
             (project_root / "config").mkdir()
             (project_root / "config" / "collector.json").write_text(json.dumps({
                 "bus": {"sqlite_path": "data/bus/points.sqlite", "table": "points"},
-                "series": [{
-                    "series_id": "SHAD_RUBIKA_SESSIONS",
-                    "enabled": True,
-                    "bus_table": "points_shad_rubika_sessions",
-                }],
+                "series": [
+                    {
+                        "series_id": "SHAD_RUBIKA_SESSIONS",
+                        "enabled": True,
+                        "bus_table": "points_shad_rubika_sessions",
+                    },
+                    {
+                        "series_id": "SHAD_RUBIKA_TRAFFIC",
+                        "enabled": True,
+                        "bus_table": "points",
+                    },
+                ],
             }), encoding="utf-8")
             (project_root / "config" / "baseline.json").write_text(json.dumps({
                 "algorithm": {"formula_v3": {
@@ -308,24 +335,30 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
                 }},
             }), encoding="utf-8")
 
-            result = build_live_formula_v3_shadow(
-                {"SHAD_RUBIKA_SESSIONS": [live_timestamp]},
+            results = build_live_formula_v3_shadow(
+                {
+                    "SHAD_RUBIKA_SESSIONS": [live_timestamp],
+                    "SHAD_RUBIKA_TRAFFIC": [live_timestamp],
+                },
                 project_root,
-            )["SHAD_RUBIKA_SESSIONS"]
+            )
 
-            self.assertEqual(result["source"], "saved_artifact_warm_started")
-            self.assertGreater(result["historical_context_rows"], 0)
-            self.assertEqual(result["live_bus_rows"], 1)
-            self.assertEqual(result["frozen_reference_meta"]["status"], "available")
-            self.assertTrue(result["frozen_reference_meta"]["not_operational_ready"])
-            self.assertEqual(len(result["frozen_reference_points"]), 1)
-            frozen = result["frozen_reference_points"][0]
-            self.assertEqual(frozen["status"], "FROZEN_TEST")
-            self.assertEqual(frozen["timestamp_ms"], live_timestamp)
-            self.assertEqual(frozen["actual"], 130.0)
-            self.assertIsNotNone(frozen["expected"])
-            self.assertEqual(frozen["reference_count"], 42)
-            self.assertEqual(frozen["anchor_timestamp_ms"], anchor_timestamp)
+            for series_id in ("SHAD_RUBIKA_SESSIONS", "SHAD_RUBIKA_TRAFFIC"):
+                with self.subTest(series_id=series_id):
+                    result = results[series_id]
+                    self.assertEqual(result["source"], "saved_artifact_warm_started")
+                    self.assertGreater(result["historical_context_rows"], 0)
+                    self.assertEqual(result["live_bus_rows"], 1)
+                    self.assertEqual(result["frozen_reference_meta"]["status"], "available")
+                    self.assertTrue(result["frozen_reference_meta"]["not_operational_ready"])
+                    self.assertEqual(len(result["frozen_reference_points"]), 1)
+                    frozen = result["frozen_reference_points"][0]
+                    self.assertEqual(frozen["status"], "FROZEN_TEST")
+                    self.assertEqual(frozen["timestamp_ms"], live_timestamp)
+                    self.assertEqual(frozen["actual"], 130.0)
+                    self.assertIsNotNone(frozen["expected"])
+                    self.assertEqual(frozen["reference_count"], 42)
+                    self.assertEqual(frozen["anchor_timestamp_ms"], anchor_timestamp)
 
     def test_frozen_reference_does_not_claim_live_validation_without_exact_bus_value(self):
         grid_ms = 120_000
