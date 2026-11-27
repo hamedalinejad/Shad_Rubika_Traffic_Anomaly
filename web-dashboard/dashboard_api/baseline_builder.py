@@ -43,7 +43,7 @@ def _utc_now() -> str:
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 from process_utils import is_process_alive
-from web_dashboard_live_formula_v3 import build_live_formula_v3_shadow
+from dashboard_api.web_dashboard_live_formula_v3 import build_live_formula_v3_shadow
 
 
 class BaselineStudioError(RuntimeError):
