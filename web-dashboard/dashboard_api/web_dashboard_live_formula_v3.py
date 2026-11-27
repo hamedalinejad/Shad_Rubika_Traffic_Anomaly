@@ -151,7 +151,6 @@ def _normalise_observations(rows: list[dict[str, Any]]) -> pd.DataFrame:
             continue
         try:
             timestamp = int(row["source_ts"])
-            row_id = int(row.get("row_id") or 0)
         except (TypeError, ValueError, OverflowError):
             continue
         if timestamp <= 0:
@@ -163,9 +162,10 @@ def _normalise_observations(rows: list[dict[str, Any]]) -> pd.DataFrame:
         if slot % _GRID_MS != _GRID_PHASE_MS:
             continue
         previous = latest_by_slot.get(slot)
-        candidate = (timestamp, row_id, value)
-        if previous is None or candidate[:2] > previous[:2]:
-            latest_by_slot[slot] = candidate
+        # _bus_rows orders by source timestamp then row ID ascending, so the
+        # later iteration also wins when timestamps are identical.
+        if previous is None or timestamp >= previous[0]:
+            latest_by_slot[slot] = (timestamp, 0, value)
 
     observations = sorted(
         (slot, selected[2]) for slot, selected in latest_by_slot.items()
