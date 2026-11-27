@@ -835,6 +835,7 @@ def _run_manual(
 
     preview_result = builder.meta.get("experimental_v3_preview") or {}
     preview_diagnostics = preview_result.get("diagnostics") or {}
+    preview_expected_slots = int(preview_diagnostics.get("slots_expected") or 0)
     result = {
         "panel_folder": panel["panel_folder"],
         "series_id": panel["series_id"],
@@ -857,15 +858,15 @@ def _run_manual(
             if preview_only else int(builder.meta.get("observed_slots") or 0)
         ),
         "baseline_missing_slots": (
-            max(0, 5040 - int(preview_result.get("rows") or 0))
+            max(0, preview_expected_slots - int(preview_result.get("rows") or 0))
             if preview_only else int(builder.meta.get("missing_slots") or 0)
         ),
         "baseline_slot_coverage_ratio": (
-            round(min(1.0, int(preview_result.get("rows") or 0) / 5040.0), 4)
+            round(min(1.0, int(preview_result.get("rows") or 0) / max(1, preview_expected_slots)), 4)
             if preview_only else float(builder.meta.get("slot_coverage_ratio") or 0.0)
         ),
         "baseline_ready_coverage_ratio": (
-            round(ready / 5040.0, 4)
+            round(ready / max(1, preview_expected_slots), 4)
             if preview_only else float(builder.meta.get("ready_coverage_ratio") or 0.0)
         ),
         "baseline_observed_ready_ratio": (
