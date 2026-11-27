@@ -396,10 +396,18 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
   const high = max + spread * 0.08;
   const x = (index: number) => 28 + (index / Math.max(1, drawable.length - 1)) * 904;
   const y = (value: number) => 12 + ((high - value) / (high - low)) * 168;
-  const line = (values: Array<number | null>, offset = 0) => values.reduce((path, value, index) => {
-    if (value === null || !Number.isFinite(value)) return path;
-    return path + (path ? " L " : "M ") + x(index + offset) + " " + y(value);
-  }, "");
+  const line = (values: Array<number | null>, offset = 0) => {
+    let drawing = false;
+    return values.reduce((path, value, index) => {
+      if (value === null || !Number.isFinite(value)) {
+        drawing = false;
+        return path;
+      }
+      const segment = drawing ? " L " : " M ";
+      drawing = true;
+      return path + segment + x(index + offset) + " " + y(value);
+    }, "");
+  };
   const band = (lower: Array<number | null>, upper: Array<number | null>) => {
     const upperPath = upper.map((value, index) => value === null ? null : [x(index), y(value)] as const).filter((item): item is readonly [number, number] => item !== null);
     const lowerPath = lower.map((value, index) => value === null ? null : [x(index), y(value)] as const).filter((item): item is readonly [number, number] => item !== null).reverse();
@@ -461,7 +469,7 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
     const clipped = Math.max(-8, Math.min(8, value));
     const px = 28 + (index / Math.max(1, zValues.length - 1)) * 904;
     const py = 12 + ((8 - clipped) / 16) * 96;
-    return path + (path ? " L " : "M ") + px + " " + py;
+    return path + (index ? " L " : "M ") + px + " " + py;
   }, "");
   const zY = (value: number) => 12 + ((8 - value) / 16) * 96;
   return (
