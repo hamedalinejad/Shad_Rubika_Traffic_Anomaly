@@ -822,7 +822,7 @@ def _run_manual(
         if ready <= 0:
             raise RuntimeError(
                 (
-                    "Baseline v3 preview produced no READY slots; the active Baseline was preserved."
+                    "Formula v3 produced no fully calibrated rows; the active Baseline was preserved."
                     if preview_only
                     else f"No READY slots were produced with min_samples_ready={min_samples_ready}. "
                     "The existing active Baseline was preserved."
