@@ -850,22 +850,38 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
       let baselineItems: Record<string, any> = {};
       let formulaV3Items: Record<string, any> = {};
       if (Object.keys(seriesTimestamps).length) {
-        const shadowTimestamps = Object.fromEntries(
-          Object.entries(seriesTimestamps).slice(0, 250).map(([seriesId, timestamps]) => [seriesId, timestamps.slice(-180)]),
-        );
-        const [baselineResult, shadowResult] = await Promise.all([
+        const shadowEntries = Object.entries(seriesTimestamps).map(([seriesId, timestamps]) => [
+          seriesId,
+          timestamps.slice(-180),
+        ] as const);
+        const [baselineResult, shadowItems] = await Promise.all([
           fetchBaselineCurves(seriesTimestamps).catch(() => null),
-          fetchFormulaV3ShadowCurves(shadowTimestamps).catch(() => null),
+          (async () => {
+            const combined: Record<string, any> = {};
+            // The API intentionally limits each request to 250 Series / 50,000
+            // timestamps. Process every dashboard Series in bounded batches,
+            // sequentially, so large dashboards are complete without a burst
+            // of expensive concurrent model rebuilds.
+            for (let start = 0; start < shadowEntries.length; start += 250) {
+              const batch = Object.fromEntries(shadowEntries.slice(start, start + 250));
+              try {
+                const result = await fetchFormulaV3ShadowCurves(batch);
+                Object.assign(combined, result?.items || {});
+              } catch (reason) {
+                for (const [seriesId] of shadowEntries.slice(start, start + 250)) {
+                  combined[seriesId] = {
+                    status: "shadow_unavailable",
+                    reason: errorMessage(reason),
+                    points: [],
+                  };
+                }
+              }
+            }
+            return combined;
+          })(),
         ]);
         baselineItems = baselineResult?.items || {};
-        formulaV3Items = shadowResult?.items || {};
-        for (const seriesId of Object.keys(seriesTimestamps).slice(250)) {
-          formulaV3Items[seriesId] = {
-            status: "shadow_unavailable",
-            reason: "This dashboard refresh is capped at 250 Series for the Formula v3 Shadow layer.",
-            points: [],
-          };
-        }
+        formulaV3Items = shadowItems;
       }
       if (requestId !== requestSequence.current) return;
       const panelsWithBaselines = (result.panels || []).map((panel: DcnPanel) => ({
