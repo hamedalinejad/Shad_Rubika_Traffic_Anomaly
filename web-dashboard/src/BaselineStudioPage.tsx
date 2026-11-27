@@ -224,7 +224,7 @@ function FormulaPreviewChart({ rows }: { rows: Array<Record<string, any>> }) {
 export function BaselineStudioPage() {
   const [info, setInfo] = useState<BaselineInfo | null>(null);
   const [selectedHistoryCollectionId, setSelectedHistoryCollectionId] = useState("");
-  const [selectedPanelFolder, setSelectedPanelFolder] = useState("");
+  const [selectedPanelFolders, setSelectedPanelFolders] = useState<string[]>([]);
   const [windowDays, setWindowDays] = useState("84");
   const [previewData, setPreviewData] = useState<any>(null);
   const [previewError, setPreviewError] = useState("");
@@ -313,15 +313,17 @@ export function BaselineStudioPage() {
   const selectedHistoryCollection = info?.history_collections?.find(
     (item) => item.id === selectedHistoryCollectionId,
   );
-  const selectedHistoryPanel = selectedHistoryCollection?.panels.find((panel) => panel.panel_folder === selectedPanelFolder && (panel.source_interval_seconds ?? 120) === 120);
-  const targetCount = selectedHistoryPanel ? 1 : 0;
+  const eligibleHistoryPanels = (selectedHistoryCollection?.panels || []).filter((panel) => (panel.source_interval_seconds ?? 120) === 120);
+  const selectedHistoryPanels = eligibleHistoryPanels.filter((panel) => selectedPanelFolders.includes(panel.panel_folder));
+  const targetCount = selectedHistoryPanels.length;
 
   useEffect(() => {
-    const firstPanel = selectedHistoryCollection?.panels?.find((panel) => (panel.source_interval_seconds ?? 120) === 120)?.panel_folder || "";
-    if (!selectedHistoryCollection?.panels?.some((panel) => panel.panel_folder === selectedPanelFolder && (panel.source_interval_seconds ?? 120) === 120)) {
-      setSelectedPanelFolder(firstPanel);
-    }
-  }, [selectedHistoryCollection, selectedPanelFolder]);
+    const available = new Set(eligibleHistoryPanels.map((panel) => panel.panel_folder));
+    setSelectedPanelFolders((previous) => {
+      const retained = previous.filter((folder) => available.has(folder));
+      return retained.length ? retained : (eligibleHistoryPanels[0] ? [eligibleHistoryPanels[0].panel_folder] : []);
+    });
+  }, [selectedHistoryCollectionId, info]);
 
   function applyApiToken() {
     setDashboardApiToken(tokenDraft);
@@ -338,8 +340,8 @@ export function BaselineStudioPage() {
       setError("Baseline window must be a whole number between " + minWindow + " and " + maxWindow + " days.");
       return;
     }
-    if (!selectedHistoryCollection || !selectedHistoryPanel) {
-      setError("Select exactly one panel/query from the selected History collection.");
+    if (!selectedHistoryCollection || !selectedHistoryPanels.length) {
+      setError("Select at least one supported panel/query from the selected History collection.");
       return;
     }
     setBusy(true);
@@ -349,7 +351,7 @@ export function BaselineStudioPage() {
       const result = await postBaselineBuilderStart({
         mode: "selected_history",
         history_collection_id: selectedHistoryCollection.id,
-        panel_folder: selectedHistoryPanel.panel_folder,
+        panel_folders: selectedHistoryPanels.map((panel) => panel.panel_folder),
         window_days: window,
         min_samples_ready: 1,
       });
@@ -358,8 +360,10 @@ export function BaselineStudioPage() {
       setPreviewData(null);
       setPreviewError("");
       setNotice(
-        "Formula v3 started · " + selectedHistoryPanel.series_id +
-        " · " + (result.reference_workers || info?.settings.reference_workers || 5) + " parallel workers · " + selectedHistoryCollection.label,
+        "Formula v3 started · " + selectedHistoryPanels.length + " panel(s) · " +
+        (result.max_parallel_panels || 1) + " panel workers × " +
+        (result.reference_workers || info?.settings.reference_workers || 5) + " formula workers · " +
+        selectedHistoryCollection.label,
       );
       await refresh();
     } catch (reason) {
@@ -438,7 +442,7 @@ export function BaselineStudioPage() {
           <div>
             <h2>Baseline Studio</h2>
             <p className="baseline-muted">
-              Build a Formula v3 preview from exactly one selected panel in an immutable History Collector download or merged History collection. Other panels in that collection are not processed.
+              Build Formula v3 previews for one, several or all eligible panels in an immutable History download or merged collection. Unselected panels remain untouched.
             </p>
           </div>
           <RunStatus status={active ? currentStatus : (currentStatus === "idle" ? "ready" : currentStatus)} />
@@ -474,7 +478,7 @@ export function BaselineStudioPage() {
           <Metric label="ENABLED REGISTRY PANELS" value={info?.counts.enabled_panels ?? "—"} />
           <Metric label="AVAILABLE HISTORY COLLECTIONS" value={info?.history_collections?.length ?? "—"} hint="Includes original downloads and merged collections" />
           <Metric label="ACTIVE BASELINES" value={info?.counts.active_baselines ?? "—"} />
-          <Metric label="FORMULA COMPUTE WORKERS" value={info?.settings.reference_workers ?? 5} hint="Parallel weekly-reference workers for this one panel" />
+          <Metric label="FORMULA COMPUTE WORKERS" value={info?.settings.reference_workers ?? 5} hint="Parallel workers inside each selected panel" />
           <Metric label="COVERAGE WARNING TARGET" value={((info?.settings.minimum_window_coverage_ratio ?? 0.95) * 100).toFixed(0) + "%"} hint="Below-target coverage is reported as a warning; per-slot READY still follows the sample threshold." />
         </div>
         <div className="baseline-policy">
@@ -490,8 +494,8 @@ export function BaselineStudioPage() {
           </div>
           <div>
             <span>Calibration / parallelism</span>
-            <strong>14 days · 95% coverage · 5 workers</strong>
-            <small>m50/m80 are calculated from strictly previous Z values. One selected panel per run.</small>
+            <strong>14 days · 95% coverage · panel-parallel</strong>
+            <small>m50/m80 use strictly previous Z values. Selected panels run concurrently within the configured limit.</small>
           </div>
         </div>
 
@@ -515,28 +519,29 @@ export function BaselineStudioPage() {
               Select any completed History download or merged History. Only integrity-checked panels present in that exact collection are processed.
             </small>
           </label>
-          <label className="baseline-field">
-            Panel / Query (exactly one)
-            <select
-              value={selectedPanelFolder}
-              onChange={(event) => setSelectedPanelFolder(event.target.value)}
-              disabled={active || busy || !selectedHistoryCollection}
-            >
-              {(selectedHistoryCollection?.panels || []).map((panel) => (
-                <option
-                  key={panel.panel_folder}
-                  value={panel.panel_folder}
-                  disabled={(panel.source_interval_seconds ?? 120) !== 120}
-                >
-                  {panel.panel_title} · {panel.series_id} · {panel.source_interval_seconds ?? 120}s · {panel.rows.toLocaleString()} rows
-                  {(panel.source_interval_seconds ?? 120) !== 120 ? " · unsupported cadence" : ""}
-                </option>
-              ))}
-            </select>
-            <small>
-              Only this query will be prepared and processed. Formula v3 currently accepts two-minute (120s) panels; other cadences are disabled. Other panels in the same History collection are not touched.
-            </small>
-          </label>
+          <div className="baseline-field">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+              <strong>Panel / Query selection</strong>
+              <span style={{ display: "flex", gap: 8 }}>
+                <button type="button" onClick={() => setSelectedPanelFolders(eligibleHistoryPanels.map((panel) => panel.panel_folder))} disabled={active || busy || !eligibleHistoryPanels.length}>Select all</button>
+                <button type="button" onClick={() => setSelectedPanelFolders([])} disabled={active || busy || !selectedPanelFolders.length}>Clear</button>
+              </span>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 8, maxHeight: 280, overflowY: "auto", padding: "8px 2px" }}>
+              {(selectedHistoryCollection?.panels || []).map((panel) => {
+                const supported = (panel.source_interval_seconds ?? 120) === 120;
+                const checked = selectedPanelFolders.includes(panel.panel_folder);
+                return (
+                  <label key={panel.panel_folder} style={{ display: "flex", alignItems: "flex-start", gap: 8, padding: 9, border: "1px solid var(--border, #dbe2ea)", borderRadius: 8, opacity: supported ? 1 : 0.55 }}>
+                    <input type="checkbox" checked={checked} disabled={active || busy || !supported}
+                      onChange={(event) => setSelectedPanelFolders((previous) => event.target.checked ? [...previous, panel.panel_folder] : previous.filter((folder) => folder !== panel.panel_folder))} />
+                    <span><strong>{panel.panel_title}</strong><small style={{ display: "block" }}>{panel.series_id} · {panel.source_interval_seconds ?? 120}s · {panel.rows.toLocaleString()} rows{supported ? "" : " · unsupported cadence"}</small></span>
+                  </label>
+                );
+              })}
+            </div>
+            <small>Choose one, several or all. Unsupported cadences are disabled; only checked panels are processed.</small>
+          </div>
           {selectedHistoryCollection ? (
             <div className="baseline-field baseline-history-selection">
               <strong>{selectedHistoryCollection.label}</strong>
@@ -564,16 +569,16 @@ export function BaselineStudioPage() {
               onChange={(event) => setWindowDays(event.target.value)}
             />
             <small>
-              Historical lookback for this one selected panel. Baseline never contacts Grafana.
+              Historical lookback applied independently to every selected panel. Baseline never contacts Grafana.
             </small>
           </label>
           <div className="baseline-target-summary">
-            <span>Selected build target</span>
-            <strong>{selectedHistoryPanel?.series_id || "No panel selected"}</strong>
+            <span>Selected build targets</span>
+            <strong>{targetCount} / {eligibleHistoryPanels.length} panels</strong>
             <small>
-              {selectedHistoryPanel
-                ? selectedHistoryPanel.panel_title + " · " + selectedHistoryPanel.rows.toLocaleString() + " source rows · exactly 1 Baseline artifact"
-                : "Choose one panel from the selected History collection."}
+              {selectedHistoryPanels.length
+                ? selectedHistoryPanels.reduce((sum, panel) => sum + panel.rows, 0).toLocaleString() + " source rows · " + selectedHistoryPanels.length + " independent Formula v3 artifacts"
+                : "Select one or more supported panels from the History collection."}
             </small>
           </div>
         </div>
@@ -586,7 +591,7 @@ export function BaselineStudioPage() {
           </button>
           <button type="button" onClick={() => void refresh()} disabled={busy}>Refresh</button>
           <span className="baseline-muted">
-            {selectedHistoryPanel ? "1 panel selected · " + selectedHistoryPanel.series_id : "Select one panel"}
+            {targetCount ? targetCount + " panel(s) selected" : "Select one or more panels"}
           </span>
         </div>
       </section>
@@ -596,7 +601,7 @@ export function BaselineStudioPage() {
           <div>
             <h2>{selectedRunKey ? "Selected Baseline report" : "Live Baseline progress"}</h2>
             <p className="baseline-muted">
-              Builds exactly one selected query from the chosen immutable History collection. Original and merged History files remain unchanged; this page never queries Grafana.
+              Builds each selected query from the chosen immutable History collection. Original and merged History files remain unchanged; this page never queries Grafana.
             </p>
           </div>
           {shownManifest && <RunStatus status={shownManifest.status} />}
