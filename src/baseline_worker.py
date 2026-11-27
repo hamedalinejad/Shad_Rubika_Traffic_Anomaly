@@ -833,6 +833,8 @@ def _run_manual(
         artifact = builder.save()
         builder.print_report()
 
+    preview_result = builder.meta.get("experimental_v3_preview") or {}
+    preview_diagnostics = preview_result.get("diagnostics") or {}
     result = {
         "panel_folder": panel["panel_folder"],
         "series_id": panel["series_id"],
@@ -841,9 +843,15 @@ def _run_manual(
         "status": "COMPLETED",
         "baseline_file": str(artifact.relative_to(ROOT)),
         "baseline_version": builder.meta.get("baseline_version"),
-        "baseline_rows": int(builder.meta.get("total_slots") or len(frame)),
+        "baseline_rows": (
+            int(preview_result.get("rows") or 0)
+            if preview_only else int(builder.meta.get("total_slots") or len(frame))
+        ),
         "baseline_ready_slots": ready,
-        "baseline_insufficient_slots": int(builder.meta.get("insufficient_slots") or 0),
+        "baseline_insufficient_slots": (
+            int(preview_diagnostics.get("insufficient_slots") or 0)
+            if preview_only else int(builder.meta.get("insufficient_slots") or 0)
+        ),
         "baseline_observed_slots": int(builder.meta.get("observed_slots") or 0),
         "baseline_missing_slots": int(builder.meta.get("missing_slots") or 0),
         "baseline_slot_coverage_ratio": float(builder.meta.get("slot_coverage_ratio") or 0.0),
