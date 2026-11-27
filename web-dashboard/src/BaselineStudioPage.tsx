@@ -322,11 +322,6 @@ export function BaselineStudioPage() {
       setError("Baseline window must be a whole number between " + minWindow + " and " + maxWindow + " days.");
       return;
     }
-    const minSamples = Number(minSamplesReady || 1);
-    if (!Number.isInteger(minSamples) || minSamples < 1) {
-      setError("Minimum READY samples must be a positive whole number.");
-      return;
-    }
     if (!selectedHistoryCollection || !selectedHistoryPanel) {
       setError("Select exactly one panel/query from the selected History collection.");
       return;
@@ -340,7 +335,7 @@ export function BaselineStudioPage() {
         history_collection_id: selectedHistoryCollection.id,
         panel_folder: selectedHistoryPanel.panel_folder,
         window_days: window,
-        min_samples_ready: minSamples,
+        min_samples_ready: 1,
       });
       setSelectedRunKey("");
       setSelectedRun(null);
@@ -550,20 +545,6 @@ export function BaselineStudioPage() {
             />
             <small>
               Historical lookback for this one selected panel. Baseline never contacts Grafana.
-            </small>
-          </label>
-          <label className="baseline-field">
-            Minimum independent cycles for READY
-            <input
-              type="number"
-              min={1}
-              step={1}
-              value={minSamplesReady || "1"}
-              disabled={active || busy}
-              onChange={(event) => setMinSamplesReady(event.target.value)}
-            />
-            <small>
-              Each slot needs this many independent daily or weekly recurrences. Nearby samples improve the estimate but do not count as separate cycles.
             </small>
           </label>
           <div className="baseline-target-summary">
