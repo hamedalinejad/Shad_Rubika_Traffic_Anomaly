@@ -374,6 +374,113 @@ function Chart({
 }
 
 
+type FormulaV3ValidationMetrics = {
+  evaluatedSamples: number;
+  mae: number | null;
+  rmse: number | null;
+  wapePercent: number | null;
+  biasPercent: number | null;
+  coverage50Percent: number | null;
+  coverage80Percent: number | null;
+  coverage50Samples: number;
+  coverage80Samples: number;
+  fromTimestamp: number | null;
+  toTimestamp: number | null;
+};
+
+/**
+ * Compare only causal READY predictions with an actual observation at the
+ * exact same source timestamp. WAPE avoids per-point division by zero.
+ */
+function formulaV3ValidationMetrics(series: DcnSeries): FormulaV3ValidationMetrics {
+  const liveByTime = new Map<number, number>();
+  for (const point of series.points || []) {
+    if (Number.isFinite(point.timestamp_ms) && Number.isFinite(point.value)) {
+      liveByTime.set(point.timestamp_ms, point.value);
+    }
+  }
+
+  const matched = (series.formula_v3_points || [])
+    .filter((point) =>
+      point.status === "READY" &&
+      Number.isFinite(point.timestamp_ms) &&
+      typeof point.expected === "number" &&
+      Number.isFinite(point.expected) &&
+      liveByTime.has(point.timestamp_ms)
+    )
+    .map((point) => ({
+      timestamp: point.timestamp_ms,
+      actual: liveByTime.get(point.timestamp_ms)!,
+      expected: point.expected as number,
+      lower50: point.lower_50,
+      upper50: point.upper_50,
+      lower80: point.lower_80,
+      upper80: point.upper_80,
+    }))
+    .sort((a, b) => a.timestamp - b.timestamp);
+
+  let absoluteErrorSum = 0;
+  let squaredErrorSum = 0;
+  let signedErrorSum = 0;
+  let actualMagnitudeSum = 0;
+  let coverage50Hits = 0;
+  let coverage80Hits = 0;
+  let coverage50Samples = 0;
+  let coverage80Samples = 0;
+
+  for (const point of matched) {
+    const error = point.expected - point.actual;
+    absoluteErrorSum += Math.abs(error);
+    squaredErrorSum += error * error;
+    signedErrorSum += error;
+    actualMagnitudeSum += Math.abs(point.actual);
+
+    if (
+      typeof point.lower50 === "number" && Number.isFinite(point.lower50) &&
+      typeof point.upper50 === "number" && Number.isFinite(point.upper50) &&
+      point.lower50 <= point.upper50
+    ) {
+      coverage50Samples += 1;
+      if (point.actual >= point.lower50 && point.actual <= point.upper50) coverage50Hits += 1;
+    }
+    if (
+      typeof point.lower80 === "number" && Number.isFinite(point.lower80) &&
+      typeof point.upper80 === "number" && Number.isFinite(point.upper80) &&
+      point.lower80 <= point.upper80
+    ) {
+      coverage80Samples += 1;
+      if (point.actual >= point.lower80 && point.actual <= point.upper80) coverage80Hits += 1;
+    }
+  }
+
+  const evaluatedSamples = matched.length;
+  const denominatorAvailable = actualMagnitudeSum > 1e-12;
+  return {
+    evaluatedSamples,
+    mae: evaluatedSamples ? absoluteErrorSum / evaluatedSamples : null,
+    rmse: evaluatedSamples ? Math.sqrt(squaredErrorSum / evaluatedSamples) : null,
+    wapePercent: denominatorAvailable ? absoluteErrorSum / actualMagnitudeSum * 100 : null,
+    biasPercent: denominatorAvailable ? signedErrorSum / actualMagnitudeSum * 100 : null,
+    coverage50Percent: coverage50Samples ? coverage50Hits / coverage50Samples * 100 : null,
+    coverage80Percent: coverage80Samples ? coverage80Hits / coverage80Samples * 100 : null,
+    coverage50Samples,
+    coverage80Samples,
+    fromTimestamp: evaluatedSamples ? matched[0].timestamp : null,
+    toTimestamp: evaluatedSamples ? matched[evaluatedSamples - 1].timestamp : null,
+  };
+}
+
+function percentMetric(value: number | null): string {
+  return value === null || !Number.isFinite(value) ? "—" : value.toFixed(1) + "%";
+}
+
+function medianNumber(values: number[]): number | null {
+  const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
+  if (!sorted.length) return null;
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
 function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
   const points = (series.formula_v3_points || [])
     .filter((point) => Number.isFinite(point.timestamp_ms))
@@ -471,6 +578,7 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
   const readyCoverage = typeof buildMetrics.ready_coverage_ratio === "number"
     ? (buildMetrics.ready_coverage_ratio * 100).toFixed(1) + "%"
     : "—";
+  const validation = formulaV3ValidationMetrics(series);
   let outside80Count = 0;
   let maxOutside80Streak = 0;
   let currentOutside80Streak = 0;
@@ -544,6 +652,28 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
         {typeof buildMetrics.total_build_seconds === "number" && <span>Artifact build: <b>{buildMetrics.total_build_seconds.toFixed(1)}s</b></span>}
         <span style={{ marginLeft: "auto", color: "var(--muted)" }}>{series.formula_v3_source === "collector_bus_recomputed" || series.formula_v3_source === "persistent_live_cache" ? "Collector Bus · live" : "Historical artifact"}</span>
       </div>
+      <section className="formula-v3-validation" aria-label={"Walk-forward accuracy evidence for " + series.label}>
+        <div className="formula-v3-validation-heading">
+          <div>
+            <strong>WALK-FORWARD VALIDATION</strong>
+            <span>READY predictions compared with actual samples at the same timestamps</span>
+          </div>
+          <b>{validation.evaluatedSamples.toLocaleString("en-US")} samples</b>
+        </div>
+        <div className="formula-v3-validation-grid">
+          <div><span>MAE · ACTUAL UNITS</span><strong>{validation.mae === null ? "—" : numberLabel(validation.mae)}</strong></div>
+          <div><span>WAPE · RELATIVE ERROR</span><strong>{percentMetric(validation.wapePercent)}</strong></div>
+          <div><span>BIAS · EXPECTED − ACTUAL</span><strong>{percentMetric(validation.biasPercent)}</strong></div>
+          <div><span>INSIDE 50% BAND</span><strong>{percentMetric(validation.coverage50Percent)}</strong><small>{validation.coverage50Samples.toLocaleString("en-US")} valid intervals · target 50%</small></div>
+          <div><span>INSIDE 80% BAND</span><strong>{percentMetric(validation.coverage80Percent)}</strong><small>{validation.coverage80Samples.toLocaleString("en-US")} valid intervals · target 80%</small></div>
+        </div>
+        <small className="formula-v3-validation-note">
+          {validation.fromTimestamp !== null && validation.toTimestamp !== null
+            ? "Measured window · " + timeLabel(validation.fromTimestamp) + " to " + timeLabel(validation.toTimestamp) + " Iran · "
+            : ""}
+          WAPE = sum of absolute errors ÷ sum of absolute actual values. MAE remains in this signal's own unit. Missing READY or unmatched samples are excluded, not filled.
+        </small>
+      </section>
       <svg viewBox="0 0 960 198" role="img" aria-label="Live telemetry compared with Formula v3 expected values and calibrated 50 and 80 percent bands" style={{ width: "100%", height: "auto", display: "block" }}>
         <path d={band(lower80, upper80)} fill="#60a5fa" fillOpacity="0.14" />
         <path d={band(lower50, upper50)} fill="#0d9488" fillOpacity="0.22" />
@@ -680,6 +810,29 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
     .filter(({ series }) => series.series_id && String(series.baseline_status || "").startsWith("active"))
     .map(({ series }) => series.series_id)).size;
   const formulaV3MatchedCount = queryCards.filter(({ series }) => series.formula_v3_status === "shadow_ready").length;
+  const validationBySeries = queryCards.map(({ series }) => ({
+    series,
+    metrics: formulaV3ValidationMetrics(series),
+  }));
+  const validatedSeries = validationBySeries.filter(({ metrics }) => metrics.evaluatedSamples > 0);
+  const medianSeriesWape = medianNumber(
+    validatedSeries
+      .map(({ metrics }) => metrics.wapePercent)
+      .filter((value): value is number => value !== null),
+  );
+  const pooledCoverage80Samples = validatedSeries.reduce((sum, item) => sum + item.metrics.coverage80Samples, 0);
+  const pooledCoverage80Hits = validatedSeries.reduce((sum, item) =>
+    sum + Math.round((item.metrics.coverage80Percent ?? 0) * item.metrics.coverage80Samples / 100), 0);
+  const pooledCoverage50Samples = validatedSeries.reduce((sum, item) => sum + item.metrics.coverage50Samples, 0);
+  const pooledCoverage50Hits = validatedSeries.reduce((sum, item) =>
+    sum + Math.round((item.metrics.coverage50Percent ?? 0) * item.metrics.coverage50Samples / 100), 0);
+  const totalValidationSamples = validatedSeries.reduce((sum, item) => sum + item.metrics.evaluatedSamples, 0);
+  const coverage80Overall = pooledCoverage80Samples
+    ? pooledCoverage80Hits / pooledCoverage80Samples * 100
+    : null;
+  const coverage50Overall = pooledCoverage50Samples
+    ? pooledCoverage50Hits / pooledCoverage50Samples * 100
+    : null;
 
   return (
     <section className="query-analytics" aria-label="Individual live query analytics">
@@ -691,6 +844,26 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
         </div>
         <div className="query-analytics-total"><strong>{queryCards.length}</strong><span>UNIQUE LIVE SERIES</span></div>
       </div>
+      <section className="formula-v3-executive" aria-label="Formula v3 executive validation summary">
+        <div className="formula-v3-executive-heading">
+          <div>
+            <span>MANAGEMENT VIEW · MODEL EVIDENCE</span>
+            <h3>Baseline Accuracy &amp; Validation</h3>
+            <p>Out-of-sample, walk-forward Expected values compared with observed telemetry. Only READY, timestamp-matched samples are scored.</p>
+          </div>
+          <div className="formula-v3-executive-source">FORMULA V3 · READ ONLY</div>
+        </div>
+        <div className="formula-v3-executive-grid">
+          <div><span>MEDIAN WAPE · PER SIGNAL</span><strong>{percentMetric(medianSeriesWape)}</strong><small>Lower is better · median across {validatedSeries.length} evaluated signals</small></div>
+          <div><span>OBSERVED INSIDE 80% BAND</span><strong>{percentMetric(coverage80Overall)}</strong><small>Target 80% · {pooledCoverage80Samples.toLocaleString("en-US")} valid intervals</small></div>
+          <div><span>OBSERVED INSIDE 50% BAND</span><strong>{percentMetric(coverage50Overall)}</strong><small>Target 50% · {pooledCoverage50Samples.toLocaleString("en-US")} valid intervals</small></div>
+          <div><span>VALIDATED SAMPLES</span><strong>{totalValidationSamples.toLocaleString("en-US")}</strong><small>Across {validatedSeries.length} of {queryCards.length} visible signals</small></div>
+        </div>
+        <div className="formula-v3-executive-foot">
+          Current dashboard window · up to the latest 180 live timestamps per signal (about 6 hours at 120-second cadence).
+          This is an operational accuracy snapshot, not proof of the lowest possible error. Confirming “best” requires a longer held-out evaluation and comparison with reference methods.
+        </div>
+      </section>
       <div className="query-analytics-summary">
         <div><i className="query-dot query-dot-ready" /><strong>{ready}</strong><span>With data</span></div>
         <div><i className="query-dot query-dot-empty" /><strong>{withNoData}</strong><span>Waiting for data</span></div>
