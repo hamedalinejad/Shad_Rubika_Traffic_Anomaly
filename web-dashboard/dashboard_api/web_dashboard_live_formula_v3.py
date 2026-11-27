@@ -625,6 +625,12 @@ def build_live_formula_v3_shadow(
                 frozen_points, frozen_meta = _build_frozen_reference_points(
                     timestamps, artifact_rows, bus_rows, formula_cfg, frozen_anchor
                 )
+                frozen_meta.update({
+                    "historical_context_rows": len(artifact_rows),
+                    "live_bus_rows": len(bus_rows),
+                    "historical_context_source": artifact_fingerprint,
+                    "historical_context_artifact": artifact_path,
+                })
                 # Artifact rows are inserted first; current Bus rows win when
                 # both sources contain the same canonical slot.
                 rows = artifact_rows + bus_rows
@@ -750,6 +756,13 @@ def build_live_formula_v3_shadow(
                 results[series_id] = {
                     "status": "live_shadow_error",
                     "reason": f"{type(exc).__name__}: {exc}",
+                    "frozen_reference_points": frozen_points if "frozen_points" in locals() else [],
+                    "frozen_reference_meta": frozen_meta if "frozen_meta" in locals() else {
+                        "mode": "frozen_historical_v3_test_only",
+                        "status": "unavailable",
+                        "reason": "Frozen reference calculation did not complete.",
+                        "not_operational_ready": True,
+                    },
                     "points": [],
                 }
     return results
