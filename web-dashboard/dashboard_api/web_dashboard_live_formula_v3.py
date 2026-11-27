@@ -440,7 +440,12 @@ def _build_frozen_reference_points(
                     actual_log1p = math.log1p(actual)
                     z = (actual_log1p - expected_log_value) / sigma_value
                     residual = actual_log1p - base_value
-                status = "FROZEN_TEST"
+                    status = "FROZEN_TEST"
+                else:
+                    # Do not advertise a reference-only curve as a live test.
+                    # The exact live observation must be present in the same Bus
+                    # timestamp sent by the Dashboard.
+                    status = "FROZEN_LIVE_VALUE_MISSING"
 
         points.append({
             "timestamp_ms": timestamp,
@@ -468,11 +473,19 @@ def _build_frozen_reference_points(
         })
 
     valid_points = [point for point in points if point["status"] == "FROZEN_TEST"]
+    reference_points = [point for point in points if point["status"] in {"FROZEN_TEST", "FROZEN_LIVE_VALUE_MISSING"}]
     meta = {
         "mode": "frozen_historical_v3_test_only",
-        "status": "available" if valid_points else "insufficient_reference",
-        "reason": None if valid_points else "No requested live timestamp has a usable saved weekly reference.",
+        "status": "available" if valid_points else (
+            "live_value_missing" if reference_points else "insufficient_reference"
+        ),
+        "reason": None if valid_points else (
+            "Saved V3 references were found, but no exact matching usable live Bus observations were available."
+            if reference_points else "No requested live timestamp has a usable saved weekly reference."
+        ),
         "not_operational_ready": True,
+        "live_matched_points": len(valid_points),
+        "reference_only_points": len(reference_points) - len(valid_points),
         "anchor_timestamp_ms": int(anchor["timestamp_ms"]),
         "anchor_level_log1p": anchor_level,
         "anchor_m50": m50,
