@@ -715,13 +715,13 @@ class BaselineBuilder:
         self._step(3, total_steps, "Computing causal formula-v3 walk-forward statistics...")
         self.compute_baseline()
         print(dim(
-            f"         slots={self.meta['total_slots']:,}  "
+            f"         rows={self.meta['total_slots']:,}  "
             f"READY={self.meta['ready_slots']:,}  "
             f"INSUFFICIENT={self.meta['insufficient_slots']:,}  "
             f"({self.meta['compute_seconds']}s)"
         ))
 
-        self._step(4, total_steps, "Saving baseline files...")
+        self._step(4, total_steps, "Saving formula-v3 offline preview artifacts...")
         path = self.save()
         print(dim(f"         {short_path(path)}"))
 
