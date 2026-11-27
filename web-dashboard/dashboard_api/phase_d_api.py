@@ -134,6 +134,47 @@ def _positive_epoch_ms(value: Any) -> int | None:
     return int(number)
 
 
+def _baseline_quality_payload(manifest: Any) -> dict[str, Any] | None:
+    """Expose the frozen model/window quality needed to interpret a chart overlay."""
+    if not isinstance(manifest, dict):
+        return None
+    quality = manifest.get("quality_summary") if isinstance(manifest.get("quality_summary"), dict) else {}
+    diagnostics = quality.get("model_diagnostics") if isinstance(quality.get("model_diagnostics"), dict) else {}
+    return {
+        "algorithm": manifest.get("algorithm"),
+        "algorithm_version": manifest.get("algorithm_version"),
+        "selected_period": manifest.get("selected_period"),
+        "weekday_policy": manifest.get("weekday_policy"),
+        "value_transform": manifest.get("value_transform"),
+        "source_interval_seconds": manifest.get("source_interval_seconds")
+            or quality.get("source_interval_seconds"),
+        "window_requested_days": manifest.get("window_requested_days")
+            or manifest.get("window_days"),
+        "window_effective_days": manifest.get("window_effective_days"),
+        "window_coverage_ratio": manifest.get("window_effective_coverage_ratio")
+            if manifest.get("window_effective_coverage_ratio") is not None
+            else manifest.get("window_coverage_ratio"),
+        "window_effective_sample_coverage_ratio": manifest.get(
+            "window_effective_sample_coverage_ratio"
+        ),
+        "window_coverage_warning": bool(manifest.get("window_coverage_warning")),
+        "window_minimum_coverage_ratio": manifest.get("window_minimum_coverage_ratio"),
+        "ready_slots": manifest.get("ready_slots", quality.get("ready_slots")),
+        "total_slots": manifest.get("total_slots", quality.get("total_slots")),
+        "ready_ratio": manifest.get("ready_ratio", quality.get("ready_ratio")),
+        "cycle_count_median": quality.get("cycle_count_median"),
+        "cycle_count_min": diagnostics.get("cycle_count_min"),
+        "cycle_count_max": diagnostics.get("cycle_count_max"),
+        "minimum_independent_cycles": manifest.get("minimum_independent_cycles"),
+        "source_slot_coverage_ratio": quality.get("source_slot_coverage_ratio"),
+        "source_observed_slots": quality.get("source_observed_slots"),
+        "source_expected_full_week_slots": quality.get("source_expected_full_week_slots"),
+        "baseline_slot_coverage_ratio": manifest.get("slot_coverage_ratio")
+            if manifest.get("slot_coverage_ratio") is not None
+            else quality.get("slot_coverage_ratio"),
+    }
+
+
 def _baseline_folder_component(value: Any) -> str:
     """Normalize a Baseline Registry folder on both Windows and POSIX hosts."""
     raw = str(value or "").strip().replace("\\", "/")
@@ -1279,7 +1320,8 @@ def api_baseline_curves(payload: dict[str, Any]) -> dict[str, Any]:
     for sid, timestamps in normalized_timestamps.items():
         pointer = store.active_pointer_for_series(sid)
         manifest = store.manifest_for_series(sid)
-        if not pointer or not manifest:
+        is_legacy = bool(pointer and pointer.get("legacy"))
+        if not pointer or (not manifest and not is_legacy):
             try:
                 resolution = resolve_active_artifact(
                     root, panel_map[sid], expected_series_id=sid
@@ -1377,8 +1419,12 @@ def api_baseline_curves(payload: dict[str, Any]) -> dict[str, Any]:
         items[sid] = {
             "status": "active" if points else "active_no_ready_slots",
             "reason": None if points else "no_ready_baseline_slots_in_requested_window",
-            "baseline_id": str(pointer.get("baseline_id") or manifest.get("baseline_id") or ""),
-            "created_at_utc": manifest.get("created_at_utc"),
+            "baseline_id": str(
+                pointer.get("baseline_id") or (manifest or {}).get("baseline_id") or ""
+            ) or None,
+            "created_at_utc": (manifest or {}).get("created_at_utc"),
+            "legacy": is_legacy,
+            "quality": _baseline_quality_payload(manifest),
             "points": points,
         }
 
@@ -1386,48 +1432,71 @@ def api_baseline_curves(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def api_baselines(series_id: str | None = None) -> dict[str, Any]:
-    from core.baseline_versions import read_active, manifest_path
+    """Return only Baselines that pass the same artifact validation as Core."""
+    from core.baseline_versions import resolve_active_artifact
 
     series = _collector_series()
     root = _baseline_root()
     items = []
-    for s in series:
-        if series_id and s["series_id"] != series_id:
+    for row in series:
+        sid = str(row.get("series_id") or "")
+        if series_id and sid != series_id:
             continue
-        folder = s.get("baseline_folder")
+        folder = row.get("baseline_folder")
         if not folder:
-            items.append({"series_id": s["series_id"], "status": "unavailable", "reason": "no_baseline_folder"})
+            items.append({
+                "series_id": sid,
+                "status": "unavailable",
+                "reason": "no_baseline_folder",
+            })
             continue
         panel_folder = _baseline_folder_component(folder)
         if not panel_folder:
-            items.append({"series_id": s["series_id"], "status": "unavailable", "reason": "invalid_baseline_folder"})
+            items.append({
+                "series_id": sid,
+                "status": "unavailable",
+                "reason": "invalid_baseline_folder",
+            })
             continue
         try:
-            active = read_active(root, panel_folder)
+            resolved = resolve_active_artifact(
+                root, panel_folder, expected_series_id=sid
+            )
         except Exception as exc:
-            items.append({"series_id": s["series_id"], "status": "unavailable", "reason": str(exc), "panel_folder": panel_folder})
+            items.append({
+                "series_id": sid,
+                "status": "unavailable",
+                "reason": f"{type(exc).__name__}: {exc}",
+                "panel_folder": panel_folder,
+            })
             continue
-        if not active:
-            items.append({"series_id": s["series_id"], "status": "unavailable", "reason": "no_active_pointer", "panel_folder": panel_folder})
+        if not resolved.get("ok"):
+            items.append({
+                "series_id": sid,
+                "status": "unavailable",
+                "reason": " | ".join(str(value) for value in (resolved.get("errors") or []))
+                    or "active Baseline failed validation",
+                "active": resolved.get("active"),
+                "panel_folder": panel_folder,
+                "validation": resolved,
+            })
             continue
-        bid = str(active.get("baseline_id") or "")
-        man_path = manifest_path(root, panel_folder, bid)
-        manifest = None
-        if man_path.is_file():
-            try:
-                manifest = json.loads(man_path.read_text(encoding="utf-8"))
-            except Exception as exc:
-                items.append({"series_id": s["series_id"], "status": "unavailable", "reason": f"manifest_read:{exc}", "active": active})
-                continue
-        else:
-            items.append({"series_id": s["series_id"], "status": "unavailable", "reason": "manifest_missing", "active": active})
-            continue
+
+        manifest = resolved.get("manifest")
+        baseline_id = resolved.get("baseline_id")
         items.append({
-            "series_id": s["series_id"],
-            "status": "active",
-            "active": active,
+            "series_id": sid,
+            "status": "legacy" if resolved.get("legacy") else "active",
+            "active": resolved.get("active") or {
+                "baseline_id": baseline_id,
+                "legacy": True,
+                "panel_folder": panel_folder,
+            },
+            "baseline_id": baseline_id,
             "manifest": manifest,
+            "quality": _baseline_quality_payload(manifest),
             "panel_folder": panel_folder,
+            "validation": resolved.get("validation"),
         })
     return {"items": items, "count": len(items)}
 
