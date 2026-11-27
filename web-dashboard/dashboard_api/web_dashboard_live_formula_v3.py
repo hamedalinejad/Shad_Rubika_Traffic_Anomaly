@@ -63,7 +63,7 @@ def _safe_point(row: Any) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key in (
         "timestamp_ms", "expected", "lower_50", "upper_50", "lower_80",
-        "upper_80", "z", "base", "level", "sigma", "reference_count",
+        "upper_80", "z", "base", "level", "sigma", "residual", "reference_count",
         "level_sample_count", "calibration_sample_count", "status",
     ):
         value = row[key]
@@ -157,7 +157,7 @@ def _historical_artifact_rows(
     candidates: list[Path] = []
     try:
         for day_dir in reports_root.iterdir():
-            if not day_dir.is_dir() or not re.fullmatch(r"\\d{4}-\\d{2}-\\d{2}", day_dir.name):
+            if not day_dir.is_dir() or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day_dir.name):
                 continue
             for run_dir in day_dir.iterdir():
                 if run_dir.is_dir() and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_dir.name):
