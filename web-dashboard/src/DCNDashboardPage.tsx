@@ -1069,8 +1069,11 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
                       {series.formula_v3_source === "collector_bus_recomputed" || series.formula_v3_source === "persistent_live_cache"
                         ? series.formula_v3_status === "shadow_ready" ? "LIVE READY" : "LIVE WARMUP"
                         : series.formula_v3_status === "shadow_ready" ? "ARTIFACT READY"
-                          : series.formula_v3_status === "shadow_warmup" ? "ARTIFACT WARMUP"
-                            : series.formula_v3_status === "shadow_no_overlap" ? "NO TIME OVERLAP" : "PREVIEW NOT AVAILABLE"}
+                          : series.formula_v3_status === "shadow_warmup"
+                            ? (series.formula_v3_historical_points || []).some((point) => point.status === "READY") ? "ARTIFACT READY · OUTSIDE LIVE WINDOW" : "ARTIFACT WARMUP"
+                            : series.formula_v3_status === "shadow_no_overlap"
+                              ? (series.formula_v3_historical_points || []).some((point) => point.status === "READY") ? "SAVED ARTIFACT READY · NO LIVE OVERLAP" : "NO TIME OVERLAP"
+                              : "PREVIEW NOT AVAILABLE"}
                     </span>
                   </div>
                   <FormulaV3ShadowChart series={series} />
