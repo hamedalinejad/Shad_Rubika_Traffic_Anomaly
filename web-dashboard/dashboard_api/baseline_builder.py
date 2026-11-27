@@ -486,6 +486,7 @@ def _info_payload() -> dict[str, Any]:
     query_configured = [item for item in items if item["history_configured"]]
     raw_history_ready = [item for item in query_configured if item["raw_history_runs"]]
     new_panels = [item for item in raw_history_ready if item["is_new_dcn"]]
+    formula_cfg = ((baseline.get("algorithm") or {}).get("formula_v3") or {})
     return {
         "ok": True,
         "items": items,
@@ -502,13 +503,14 @@ def _info_payload() -> dict[str, Any]:
         "settings": {
             "min_samples_ready": min_samples,
             "algorithm": baseline.get("algorithm") or {},
-            "manual_default_window_days": int(window.get("default_days") or 60),
-            "automatic_default_window_days": int(creator.get("baseline_window_days") or 120),
+            "manual_default_window_days": int(window.get("default_days") or 84),
+            "automatic_default_window_days": int(creator.get("baseline_window_days") or 84),
             "minimum_window_days": int(window.get("min_days") or 7),
             "minimum_window_coverage_ratio": float(window.get("minimum_coverage_ratio", 0.95)),
             "maximum_window_days": MAX_WINDOW_DAYS,
             "max_fill_missing_points": int(creator.get("max_fill_missing_points") or 2),
-            "max_parallel_panels": int(creator.get("max_parallel_panels") or 16),
+            "reference_workers": int(formula_cfg.get("reference_workers") or 5),
+            "formula_v3": formula_cfg,
             "timezone": str(_read_json(PROJECT_ROOT / "history_collector" / "config.json").get("timezone") or "Asia/Tehran"),
         },
         "storage": {
@@ -752,13 +754,8 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
             raise ValueError
     except (TypeError, ValueError, OverflowError) as exc:
         raise BaselineStudioError("min_samples_ready must be a positive whole number.") from exc
-    minimum_feasible_window = 7 * min_samples_ready
-    if window_days < minimum_feasible_window:
-        raise BaselineStudioError(
-            f"A {window_days}-day window cannot provide {min_samples_ready} observations "
-            f"for every weekday/slot group. Use at least {minimum_feasible_window} days "
-            "or lower the READY sample threshold."
-        )
+    # Formula v3 uses a six-week causal reference plus a 14-day calibration
+    # warm-up; the legacy per-weekday minimum-sample rule does not apply.
 
     history_collection_id = str(payload.get("history_collection_id") or "").strip()
     selected_collection = next(
@@ -773,50 +770,56 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
             "Select one available History collection. The selected download or merged History may have been removed; refresh the catalog."
         )
 
-    selected_folders: list[str] = []
-    history_sources: dict[str, dict[str, Any]] = {}
-    for history_panel in selected_collection.get("panels") or []:
-        folder = str(history_panel.get("panel_folder") or "").strip()
-        item = panel_by_folder.get(folder)
-        if (
-            not folder
-            or item is None
-            or str(item.get("series_id") or "").casefold() != str(history_panel.get("series_id") or "").casefold()
-        ):
-            raise BaselineStudioError(
-                f"History collection contains an unknown or mismatched Series mapping for {folder!r}."
-            )
-        if folder in history_sources:
-            raise BaselineStudioError(
-                f"History collection contains duplicate panel folder {folder!r}; refusing ambiguous input."
-            )
-        date = str(selected_collection.get("date") or "")
-        run_id = str(selected_collection.get("run_id") or "")
-        if not _RUN_DATE_RE.fullmatch(date) or not _RUN_ID_RE.fullmatch(run_id):
-            raise BaselineStudioError("The selected History collection has an invalid date/run identifier.")
-        if not item.get("history_configured"):
-            raise BaselineStudioError(
-                f"Selected History contains {item['series_id']} but its query is no longer enabled in the History Collector Registry."
-            )
-        selected_folders.append(folder)
-        history_sources[folder] = {
+    selected_panel_folder = str(payload.get("panel_folder") or "").strip()
+    if not selected_panel_folder or not _FOLDER_RE.fullmatch(selected_panel_folder):
+        raise BaselineStudioError("Select exactly one panel/query from the selected History collection.")
+
+    selected_history_panel = next(
+        (
+            item for item in (selected_collection.get("panels") or [])
+            if str(item.get("panel_folder") or "").casefold() == selected_panel_folder.casefold()
+        ),
+        None,
+    )
+    if selected_history_panel is None:
+        raise BaselineStudioError(
+            "The selected panel is not part of this History collection. Refresh the catalog and select a panel from the chosen collection."
+        )
+    item = panel_by_folder.get(selected_panel_folder)
+    if (
+        item is None
+        or str(item.get("series_id") or "").casefold()
+        != str(selected_history_panel.get("series_id") or "").casefold()
+    ):
+        raise BaselineStudioError(
+            f"History collection contains an unknown or mismatched Series mapping for {selected_panel_folder!r}."
+        )
+    if not item.get("history_configured"):
+        raise BaselineStudioError(
+            f"Selected History panel {item['series_id']} is no longer enabled in the History Collector Registry."
+        )
+
+    date = str(selected_collection.get("date") or "")
+    source_run_id = str(selected_collection.get("run_id") or "")
+    if not _RUN_DATE_RE.fullmatch(date) or not _RUN_ID_RE.fullmatch(source_run_id):
+        raise BaselineStudioError("The selected History collection has an invalid date/run identifier.")
+
+    selected_folders = [selected_panel_folder]
+    history_sources = {
+        selected_panel_folder: {
             "date": date,
-            "run_id": run_id,
+            "run_id": source_run_id,
             "history_id": history_collection_id,
-            "rows": history_panel.get("rows"),
-            "start": history_panel.get("start"),
-            "end": history_panel.get("end"),
+            "rows": selected_history_panel.get("rows"),
+            "start": selected_history_panel.get("start"),
+            "end": selected_history_panel.get("end"),
             "created_at_utc": selected_collection.get("created_at_utc"),
         }
-
-    selected_folders.sort(key=str.casefold)
-    selected_count = len(selected_folders)
-    if selected_count < 1:
-        raise BaselineStudioError("The selected History collection has no integrity-checked panel data to build.")
-
-    max_parallel_panels = int(info["settings"].get("max_parallel_panels") or 4)
-    if not 1 <= max_parallel_panels <= 16:
-        raise BaselineStudioError("baseline_creator.max_parallel_panels must be between 1 and 16.")
+    }
+    selected_count = 1
+    reference_workers = int(info["settings"].get("reference_workers") or 5)
+    if not 1 <= reference_workers <= 6:
+        raise BaselineStudioError("algorithm.formula_v3.reference_workers must be between 1 and 6.")
     reports_root = _reports_root()
     with _ACTIVE_LOCK:
         if _ACTIVE_JOB:
@@ -846,7 +849,7 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
             "status": "starting",
             "mode": mode,
             "target_folder": None,
-            "selected_folders": selected_folders,
+            "selected_folders": selected_folders,\n            "selected_panel_folder": selected_panel_folder,
             "history_sources": history_sources,
             "source": {
                 "source_type": "selected_history_collection",
@@ -857,7 +860,7 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
                     "run_id": selected_collection["run_id"],
                     "kind": selected_collection["kind"],
                     "name": selected_collection["name"],
-                    "panel_count": selected_count,
+                    "panel_count": selected_count,\n                    "selected_panel_folder": selected_panel_folder,
                     "total_rows": selected_collection["total_rows"],
                 },
                 "history_sources": history_sources,
@@ -865,7 +868,7 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
             },
             "window_days": window_days,
             "min_samples_ready": min_samples_ready,
-            "max_parallel_panels": max_parallel_panels,
+            "reference_workers": reference_workers,
             "selected_history_collection": {
                 "id": selected_collection["id"],
                 "date": selected_collection["date"],
@@ -998,11 +1001,11 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
         "date": date_token,
         "window_days": window_days,
         "min_samples_ready": min_samples_ready,
-        "selected_panels": selected_count,
+        "selected_panels": selected_count,\n        "selected_panel_folder": selected_panel_folder,\n        "reference_workers": reference_workers,
         "history_collection_id": selected_collection["id"],
         "history_collection_name": selected_collection["name"],
         "history_collection_kind": selected_collection["kind"],
-        "max_parallel_panels": max_parallel_panels,
+        "reference_workers": reference_workers,
         "run_directory": str(run_dir),
         "message": "Baseline build from the selected History collection has been started.",
     }
