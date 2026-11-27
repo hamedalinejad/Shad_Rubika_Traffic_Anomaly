@@ -38,10 +38,7 @@ from src.utils import (
     short_path,
 )
 from src.colors import info, ok, warn, title, dim
-from src.baseline_model import (
-    build_weighted_seasonal_baseline,
-    build_weekly_profile_preview_v3,
-)
+from src.baseline_v3_model import build_formula_v3_walk_forward
 
 from src.config import (
     DEFAULT_WINDOW_DAYS,
@@ -587,196 +584,86 @@ class BaselineBuilder:
         return windowed
 
     def compute_baseline(self) -> pd.DataFrame:
-        """Build the v2 weighted seasonal model from observed historical samples."""
+        """Build the causal formula-v3 walk-forward artifact; legacy models are not called."""
         self._check_stop()
         if self.df is None or self.df.empty:
             raise RuntimeError("No data after window filter.")
 
         started = time.perf_counter()
-        frame, model_meta = build_weighted_seasonal_baseline(
+        formula_cfg = self.algorithm_config.get("formula_v3")
+        if not isinstance(formula_cfg, dict):
+            raise RuntimeError("baseline.algorithm.formula_v3 configuration is missing.")
+
+        frame, model_meta = build_formula_v3_walk_forward(
             self.df,
-            config=self.algorithm_config,
-            min_samples_ready=self.min_samples,
+            config=formula_cfg,
             check_stop=self._check_stop,
         )
         self._check_stop()
 
-        period_days = int(model_meta.get("period_days") or 7)
-        required_days = period_days * int(self.min_samples)
-        effective_days = float(self.meta.get("window_effective_days") or 0.0)
-        if effective_days + 1e-9 < required_days:
+        diagnostics = dict(model_meta.get("diagnostics") or {})
+        rows_ready = int(diagnostics.get("rows_ready") or 0)
+        if rows_ready < 1:
             raise RuntimeError(
-                f"Insufficient history for selected {model_meta.get('selected_period')} seasonality: "
-                f"{effective_days:.2f} days available; at least {required_days} days are required "
-                f"for {self.min_samples} independent recurrence cycles."
+                "Formula v3 produced no fully calibrated rows. "
+                "More historical data is required for the six-week reference, "
+                "causal level window and 14-day calibration."
             )
 
-        missing_columns = sorted(set(BASELINE_COLUMNS) - set(frame.columns))
-        if missing_columns:
-            raise RuntimeError(
-                "Baseline v2 output is missing configured columns: "
-                f"{missing_columns}"
+        self.reports_dir.mkdir(parents=True, exist_ok=True)
+        artifact_path = self.reports_dir / (
+            "baseline_v3_walk_forward_" + uuid.uuid4().hex[:10] + ".csv"
+        )
+        temporary_path = artifact_path.with_name(artifact_path.name + ".tmp")
+        try:
+            frame.to_csv(
+                temporary_path,
+                index=False,
+                encoding="utf-8",
+                lineterminator="\\n",
             )
-        frame = frame[BASELINE_COLUMNS].sort_values(
-            ["series_id", "weekday_index", "slot_index"]
-        ).reset_index(drop=True)
+            self._check_stop()
+            os.replace(temporary_path, artifact_path)
+        finally:
+            try:
+                temporary_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
-        integer_columns = {"count", "cycle_count", "period_samples", "weekday_index", "slot_index"}
-        for col in integer_columns.intersection(frame.columns):
-            frame[col] = pd.to_numeric(frame[col], errors="raise").astype("int64")
+        rows_total = int(len(frame))
+        ready_ratio = rows_ready / rows_total if rows_total else 0.0
+        diagnostics.update({
+            "ready_slots": rows_ready,
+            "insufficient_slots": max(0, rows_total - rows_ready),
+            "slots_expected": rows_total,
+            "ready_ratio": round(ready_ratio, 6),
+        })
+        model_meta["diagnostics"] = diagnostics
+        model_meta["artifact_csv"] = short_path(artifact_path)
+        model_meta["rows"] = rows_total
 
-        if self._round_to_integer:
-            raw_stat_columns = {
-                "median", "mad", "p10", "p25", "p75", "p90",
-                "lower_bound", "upper_bound",
-            }
-            for col in raw_stat_columns.intersection(frame.columns):
-                frame[col] = pd.to_numeric(frame[col], errors="raise").round()
-
-        quantile_columns = ("p10", "p25", "median", "p75", "p90")
-        if all(column in frame.columns for column in quantile_columns):
-            quantile_values = frame.loc[:, quantile_columns].to_numpy(dtype=np.float64)
-            ordered_rows = np.all(quantile_values[:, :-1] <= quantile_values[:, 1:], axis=1)
-            if not bool(np.all(ordered_rows)):
-                bad_position = int(np.flatnonzero(~ordered_rows)[0])
-                bad_row = frame.iloc[bad_position]
-                raise RuntimeError(
-                    "Baseline v2 quantiles are not monotonic for "
-                    f"{self.series_id} weekday_index={int(bad_row['weekday_index'])}, "
-                    f"slot_index={int(bad_row['slot_index'])}."
-                )
-        if {"lower_bound", "median", "upper_bound"}.issubset(frame.columns):
-            bounds = frame[["lower_bound", "median", "upper_bound"]].to_numpy(dtype=np.float64)
-            if not bool(np.all(bounds[:, 0] <= bounds[:, 1]) and np.all(bounds[:, 1] <= bounds[:, 2])):
-                raise RuntimeError("Baseline v2 robust display bounds do not contain their center.")
-
-        ready = int((frame["status"] == "READY").sum())
-        insufficient = int((frame["status"] == "INSUFFICIENT").sum())
         elapsed = time.perf_counter() - started
-
         self.meta["algorithm"] = model_meta["algorithm"]
         self.meta["algorithm_version"] = int(model_meta["algorithm_version"])
-        self.meta["seasonality_diagnostics"] = model_meta["seasonality"]
-        self.meta["selected_period"] = model_meta["selected_period"]
-        self.meta["period_samples"] = int(model_meta["period_samples"])
-        self.meta["period_days"] = period_days
-        self.meta["history_cycles_requested"] = int(model_meta["history_cycles_requested"])
-        self.meta["minimum_independent_cycles"] = int(model_meta["minimum_independent_cycles"])
-        self.meta["window_radius_minutes"] = float(model_meta["window_radius_minutes"])
-        self.meta["window_radius_slots"] = int(model_meta["window_radius_slots"])
-        self.meta["recency_lambda"] = float(model_meta["recency_lambda"])
-        self.meta["sigma_floor"] = float(model_meta["sigma_floor"])
-        self.meta["display_band_sigma"] = float(model_meta["display_band_sigma"])
-        self.meta["value_transform"] = model_meta["value_transform"]
-        self.meta["scale_domain"] = model_meta["scale_domain"]
-        self.meta["model_diagnostics"] = model_meta["diagnostics"]
-
-        self.meta["group_key"] = list(GROUP_COLS)
-        self.meta["groups_seen"] = int(len(frame))
-        self.meta["total_slots"] = int(len(frame))
-        self.meta["ready_slots"] = ready
-        self.meta["insufficient_slots"] = insufficient
-        self.meta["min_samples"] = int(self.min_samples)
-        self.meta["min_samples_ready"] = int(self.min_samples)
-        self.meta["compute_seconds"] = round(elapsed, 3)
-        self.meta["built_at_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        self.meta["percentile_engine"] = "weighted_empirical_quantile_v2"
-        self.meta["detection_layers"] = {
-            "active_rule": {
-                "rule_id": "baseline.median_deviation",
-                "uses": ["median", "count", "status"],
-                "note": "The existing Core rule remains unchanged; the robust envelope is initially visual-only.",
-            },
-            "robust_model": {
-                "uses": ["median", "robust_sigma", "sigma_noise", "sigma", "lower_bound", "upper_bound", "cycle_count"],
-                "note": "Weighted seasonal median + weighted MAD; lower/upper are a robust 3-sigma display envelope, not a conformal coverage guarantee.",
-            },
-            "diagnostic_statistics": {
-                "uses": ["mad", "p10", "p25", "p75", "p90"],
-                "note": "Weighted empirical quantiles are descriptive only; P10-P90 is not a 99.7% detection boundary.",
-            },
+        self.meta["selected_period"] = "weekly"
+        self.meta["period_samples"] = 5040
+        self.meta["minimum_independent_cycles"] = 6
+        self.meta["value_transform"] = "log1p"
+        self.meta["window_radius_minutes"] = 6.0
+        self.meta["display_band_sigma"] = None
+        self.meta["model_diagnostics"] = diagnostics
+        self.meta["formula_v3"] = model_meta
+        self.meta["experimental_v3_preview"] = {
+            **model_meta,
+            "activation": "offline_preview_only",
+            "diagnostics": diagnostics,
         }
-
-        expected_slots_per_day = min(
-            720,
-            max(1, (86400 + self.source_interval_seconds - 1) // self.source_interval_seconds),
-        )
-        expected_full_week_slots = 7 * expected_slots_per_day
-        observed_slots = int(len(frame))
-        self.meta["count_min"] = int(frame["count"].min()) if observed_slots else 0
-        self.meta["count_max"] = int(frame["count"].max()) if observed_slots else 0
-        self.meta["count_median"] = float(frame["count"].median()) if observed_slots else 0.0
-        self.meta["median_of_medians"] = float(frame["median"].median()) if observed_slots else None
-        self.meta["ready_ratio"] = round(ready / observed_slots, 4) if observed_slots else 0.0
-        self.meta["cycle_count_median"] = float(frame["cycle_count"].median()) if observed_slots else 0.0
-
-        weekday_coverage = {}
-        for weekday in range(7):
-            subset = frame.loc[frame["weekday_index"] == weekday]
-            weekday_coverage[str(weekday)] = {
-                "observed_slots": int(subset["slot_index"].nunique()),
-                "ready_slots": int((subset["status"] == "READY").sum()),
-                "expected_slots": expected_slots_per_day,
-                "median_independent_cycles": float(subset["cycle_count"].median()) if len(subset) else 0.0,
-            }
-
-        self.meta["source_interval_seconds"] = int(self.source_interval_seconds)
-        self.meta["expected_slots_per_day"] = int(expected_slots_per_day)
-        self.meta["observed_slots"] = observed_slots
-        self.meta["missing_slots"] = max(0, expected_full_week_slots - observed_slots)
-        self.meta["expected_full_week_slots"] = expected_full_week_slots
-        self.meta["slot_coverage_ratio"] = round(min(1.0, observed_slots / expected_full_week_slots), 4)
-        self.meta["ready_coverage_ratio"] = round(ready / expected_full_week_slots, 4)
-        self.meta["observed_ready_ratio"] = round(ready / observed_slots, 4) if observed_slots else 0.0
-        self.meta["weekday_coverage"] = weekday_coverage
-
-        # Experimental v3 is generated as an isolated preview only. It never
-        # replaces the v2 frame, active pointer, or Core decision artifact.
-        preview_cfg = self.algorithm_config.get("preview_v3")
-        if isinstance(preview_cfg, dict) and preview_cfg.get("enabled") is True:
-            self._check_stop()
-            preview_frame, preview_meta = build_weekly_profile_preview_v3(
-                self.df,
-                config=preview_cfg,
-                min_samples_ready=self.min_samples,
-                check_stop=self._check_stop,
-            )
-            self._check_stop()
-            self.reports_dir.mkdir(parents=True, exist_ok=True)
-            preview_name = (
-                "baseline_v3_profile_preview_"
-                + uuid.uuid4().hex[:10]
-                + ".csv"
-            )
-            preview_path = self.reports_dir / preview_name
-            temporary_path = preview_path.with_name(
-                preview_path.name + ".tmp"
-            )
-            try:
-                preview_frame.to_csv(
-                    temporary_path,
-                    index=False,
-                    encoding="utf-8",
-                    lineterminator="\n",
-                )
-                self._check_stop()
-                os.replace(temporary_path, preview_path)
-            finally:
-                try:
-                    temporary_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            self.meta["experimental_v3_preview"] = {
-                **preview_meta,
-                "artifact_csv": short_path(preview_path),
-                "rows": int(len(preview_frame)),
-            }
-        else:
-            self.meta["experimental_v3_preview"] = {
-                "enabled": False,
-                "activation": "preview_only",
-            }
-
+        self.meta["publication_mode"] = "offline_preview_only"
+        self.meta["active_baseline_changed"] = False
+        self.meta["compute_seconds"] = round(elapsed, 3)
+        self.meta["rows_in_formula_artifact"] = rows_total
+        self.meta["ready_slots"] = rows_ready
+        self.meta["insufficient_slots"] = rows_total - rows_ready
         self.baseline = frame
         return frame
 
@@ -786,11 +673,11 @@ class BaselineBuilder:
         if self.baseline is None or self.baseline.empty:
             raise RuntimeError("No baseline to save.")
 
-        preview_cfg = self.algorithm_config.get("preview_v3")
+        preview_cfg = self.algorithm_config.get("formula_v3")
         if (
             isinstance(preview_cfg, dict)
-            and preview_cfg.get("enabled") is True
-            and preview_cfg.get("preview_only") is True
+            and preview_cfg.get("enabled", True) is True
+            and preview_cfg.get("preview_only", True) is True
         ):
             preview = self.meta.get("experimental_v3_preview")
             if not isinstance(preview, dict) or not preview.get("artifact_csv"):
@@ -805,10 +692,10 @@ class BaselineBuilder:
             self.meta["publication_mode"] = "preview_only"
             self.meta["active_baseline_changed"] = False
             report_path = self.reports_dir / (
-                "baseline_v3_preview_report_" + uuid.uuid4().hex[:10] + ".json"
+                "baseline_v3_walk_forward_report_" + uuid.uuid4().hex[:10] + ".json"
             )
             self.meta["files"] = {
-                "preview_csv": short_path(preview_path),
+                "formula_v3_csv": short_path(preview_path),
                 "report": short_path(report_path),
             }
             self.reports_dir.mkdir(parents=True, exist_ok=True)
