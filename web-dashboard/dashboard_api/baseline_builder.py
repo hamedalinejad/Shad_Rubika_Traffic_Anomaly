@@ -1237,8 +1237,9 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
                             number = None
                         point[key] = number if number is not None and math.isfinite(number) else None
                     rows_by_timestamp[timestamp] = point
-        except BaselineStudioError:
-            raise
+        except BaselineStudioError as exc:
+            items[series_id] = {"status": "shadow_error", "reason": str(exc), "points": []}
+            continue
         except (OSError, csv.Error, UnicodeError) as exc:
             items[series_id] = {"status": "shadow_error", "reason": f"Cannot read Formula v3 artifact: {exc}", "points": []}
             continue
