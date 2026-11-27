@@ -888,8 +888,8 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
         <div className="formula-v3-executive-heading">
           <div>
             <span>MANAGEMENT VIEW · MODEL EVIDENCE</span>
-            <h3>Baseline Accuracy &amp; Validation</h3>
-            <p>Out-of-sample, walk-forward Expected values compared with observed telemetry. Only READY, timestamp-matched samples are scored.</p>
+            <h3>Formula v3 Candidate · Accuracy &amp; Validation</h3>
+            <p>Candidate Formula v3 · walk-forward Expected values compared with observed telemetry. This is read-only and does not replace Core's active Baseline.</p>
           </div>
           <div className="formula-v3-executive-source">FORMULA V3 · READ ONLY</div>
         </div>
@@ -903,7 +903,7 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
         <div className="formula-v3-executive-foot">
           Current dashboard window · up to the latest 180 live timestamps per signal (about 6 hours at 120-second cadence).
           Comparator · same signal and same 2-minute slot one week earlier; only exact prior-week pairs are scored.
-          This is an operational accuracy snapshot, not proof of the lowest possible error across all models.
+          Positive reduction means lower error than this reference; negative means higher error. This snapshot does not prove a global minimum error.
         </div>
       </section>
       <div className="query-analytics-summary">
