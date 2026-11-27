@@ -1257,9 +1257,16 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
             for series_id in normalized
         }
 
+    # A model row is not automatically usable just because it exists:
+    # INSUFFICIENT_REFERENCE / INSUFFICIENT_LEVEL / CALIBRATION_WARMUP rows
+    # must not suppress a READY historical preview artifact for the same
+    # requested timestamps.
     live_ready = {
         series_id for series_id, item in live_items.items()
-        if isinstance(item, dict) and item.get("points")
+        if isinstance(item, dict) and any(
+            isinstance(point, dict) and str(point.get("status") or "").upper() == "READY"
+            for point in (item.get("points") or [])
+        )
     }
     unresolved = set(normalized) - live_ready
     selected: dict[str, tuple[Path, dict[str, Any], str, str, dict[int, dict[str, Any]]]] = {}
@@ -1317,6 +1324,11 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
             continue
         match = selected.get(series_id)
         if match is None:
+            # Keep an explicit live warm-up/error result. Replacing it with a
+            # generic artifact-unavailable response would hide the real cause.
+            live_item = items.get(series_id)
+            if isinstance(live_item, dict) and live_item.get("points"):
+                continue
             if series_id in artifact_errors:
                 status = "shadow_error"
                 reason = artifact_errors[series_id]
@@ -1330,9 +1342,22 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
             continue
         artifact, panel, run_date, run_id, rows_by_timestamp = match
         points = [rows_by_timestamp[timestamp] for timestamp in timestamps if timestamp in rows_by_timestamp]
+        has_ready_point = any(
+            isinstance(point, dict) and str(point.get("status") or "").upper() == "READY"
+            for point in points
+        )
         items[series_id] = {
-            "status": "shadow_ready" if points else "shadow_no_overlap",
-            "reason": None if points else "No requested live timestamps overlap this Formula v3 artifact.",
+            "status": (
+                "shadow_ready" if has_ready_point
+                else "shadow_warmup" if points
+                else "shadow_no_overlap"
+            ),
+            "reason": (
+                None if has_ready_point
+                else "The matching Formula v3 artifact has no READY samples in the requested live window."
+                if points else "No requested live timestamps overlap this Formula v3 artifact."
+            ),
+            "source": "historical_artifact",
             "baseline_id": f"{run_date}/{run_id}",
             "run_date": run_date,
             "run_id": run_id,
