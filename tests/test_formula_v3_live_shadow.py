@@ -165,7 +165,7 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
 
             digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
             # This is the Windows-style relative path persisted by BaselineWorker.
-            worker_path = str(artifact.relative_to(project_root)).replace("/", "\")
+            worker_path = str(artifact.relative_to(project_root)).replace("/", "\\")
             (run_dir / "manifest.json").write_text(json.dumps({
                 "status": "COMPLETED",
                 "run_id": "200951_007eb20f",
@@ -245,8 +245,8 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
             traffic_artifact.write_bytes(artifact.read_bytes())
             digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
             traffic_digest = hashlib.sha256(traffic_artifact.read_bytes()).hexdigest()
-            worker_path = str(artifact.relative_to(project_root)).replace("/", "\")
-            traffic_worker_path = str(traffic_artifact.relative_to(project_root)).replace("/", "\")
+            worker_path = str(artifact.relative_to(project_root)).replace("/", "\\")
+            traffic_worker_path = str(traffic_artifact.relative_to(project_root)).replace("/", "\\")
             (run_dir / "manifest.json").write_text(json.dumps({
                 "status": "COMPLETED",
                 "run_id": "200951_007eb20f",
