@@ -649,6 +649,7 @@ class BaselineBuilder:
         print(f"  Level available     : {diagnostics.get('rows_with_level', 0):,}")
         print(f"  READY               : {diagnostics.get('rows_ready', 0):,}")
         print(f"  Calibration warmup  : {diagnostics.get('rows_calibration_warmup', 0):,}")
+        print(f"  Invalid band range  : {diagnostics.get('rows_invalid_band_range', 0):,}")
         print(f"  Insufficient ref    : {diagnostics.get('rows_insufficient_reference', 0):,}")
         print(f"  Min calibration n   : {diagnostics.get('minimum_calibration_samples', 0):,}")
         print(f"  Future samples used : {diagnostics.get('future_samples_used', 0)}")
