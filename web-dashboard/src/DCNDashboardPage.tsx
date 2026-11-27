@@ -727,11 +727,11 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
         <span>Latest Z: <b>{latest.z === null ? "—" : latest.z.toFixed(2)}</b></span>
         <span>Latest model state: <b>{stateLabel}</b></span>
         <span>Actual: <b>{typeof latest.actual === "number" ? numberLabel(latest.actual) : liveByTime.has(latest.timestamp_ms) ? numberLabel(liveByTime.get(latest.timestamp_ms)!) : "—"}</b></span>
-        <span>Base (weekly): <b>{typeof latest.base === "number" ? latest.base.toFixed(4) : "—"}</b></span>
-        <span>Level (adaptive): <b>{typeof latest.level === "number" ? latest.level.toFixed(4) : "—"}</b></span>
+        <span>Base (log1p): <b>{typeof latest.base === "number" ? latest.base.toFixed(4) : "—"}</b></span>
+        <span>Level (log1p): <b>{typeof latest.level === "number" ? latest.level.toFixed(4) : "—"}</b></span>
         <span>Expected: <b>{typeof latest.expected === "number" ? numberLabel(latest.expected) : "—"}</b></span>
-        <span>Sigma: <b>{typeof latest.sigma === "number" ? latest.sigma.toFixed(4) : "—"}</b></span>
-        <span>Residual: <b>{typeof latest.residual === "number" ? latest.residual.toFixed(4) : "—"}</b></span>
+        <span>Sigma (log1p): <b>{typeof latest.sigma === "number" ? latest.sigma.toFixed(4) : "—"}</b></span>
+        <span>Residual (log1p): <b>{typeof latest.residual === "number" ? latest.residual.toFixed(4) : "—"}</b></span>
         <span>Weekly references: <b>{latest.reference_count ?? "—"}/42</b></span>
         <span>Level samples: <b>{latest.level_sample_count ?? "—"}</b></span>
         <span>Calibration samples: <b>{latest.calibration_sample_count ?? "—"}{typeof modelDiagnostics.minimum_calibration_samples === "number" ? " / " + modelDiagnostics.minimum_calibration_samples.toLocaleString("en-US") : ""}</b></span>
@@ -744,7 +744,7 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
         {useHistoricalArtifact && series.formula_v3_historical_run_id && <span>Saved run: <b>{series.formula_v3_historical_run_id}</b></span>}
         {typeof buildMetrics.observed_slots === "number" && <span>Artifact READY: <b>{Number(buildMetrics.ready_slots || 0).toLocaleString("en-US")}/{Number(buildMetrics.observed_slots || 0).toLocaleString("en-US")} · {readyCoverage}</b></span>}
         {typeof buildMetrics.total_build_seconds === "number" && <span>Artifact build: <b>{buildMetrics.total_build_seconds.toFixed(1)}s</b></span>}
-        <span style={{ marginLeft: "auto", color: "var(--muted)" }}>{useHistoricalArtifact ? "Saved CSV · historical time range · not a live overlay" : usingSavedArtifact ? "Saved CSV candidate · joined to exact live source timestamps" : series.formula_v3_source === "collector_bus_recomputed" || series.formula_v3_source === "persistent_live_cache" ? "Collector Bus · live recomputation" : "Formula v3 source unavailable"}</span>
+        <span style={{ marginLeft: "auto", color: "var(--muted)" }}>{useHistoricalArtifact ? "Saved CSV · historical time range · not a live overlay" : usingSavedArtifact ? "Saved CSV candidate · joined to exact live source timestamps" : series.formula_v3_source === "collector_bus_recomputed" || series.formula_v3_source === "persistent_live_cache" || series.formula_v3_source === "saved_artifact_warm_started" ? "Collector Bus · live recomputation" : "Formula v3 source unavailable"}</span>
       </div>
       {!useHistoricalArtifact && (
       <section className="formula-v3-validation" aria-label={"Walk-forward accuracy evidence for " + series.label}>
@@ -804,6 +804,7 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
       </div>
       <div style={{ border: "1px solid var(--line)", borderRadius: 8, padding: "9px 11px", display: "grid", gap: 5, fontSize: 10 }}>
         <strong>HOW FORMULA V3 BUILDS THIS POINT</strong>
+        <span>History source: <b>{series.formula_v3_source === "saved_artifact_warm_started" ? "Saved artifact raw observations + new Collector Bus observations" : series.formula_v3_source || "not available"}</b>. Saved Expected values are not copied onto current timestamps.</span>
         <span>1 · Weekly Base = median of up to 42 exact historical references (six prior weeks × seven nearby 2-minute slots).</span>
         <span>2 · Sigma = max(1.4826 × MAD of those references, 0.07). It scales the deviation in log1p space.</span>
         <span>3 · Adaptive Level = median of clean past residuals in [t−26h, t−2h]; Expected = Base + Level.</span>
@@ -1107,7 +1108,7 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     <strong style={{ fontSize: 11, letterSpacing: ".06em" }}>EXPERIMENTAL MODEL · FORMULA V3</strong>
                     <span className={"query-status " + (series.formula_v3_status === "shadow_ready" ? "query-status-ready" : "query-status-waiting")}>
-                      {series.formula_v3_source === "collector_bus_recomputed" || series.formula_v3_source === "persistent_live_cache"
+                      {series.formula_v3_source === "collector_bus_recomputed" || series.formula_v3_source === "persistent_live_cache" || series.formula_v3_source === "saved_artifact_warm_started"
                         ? series.formula_v3_status === "shadow_ready"
                           ? (series.formula_v3_historical_points || []).some((point) => point.status === "READY") ? "LIVE READY · SAVED BUILD AVAILABLE" : "LIVE READY"
                           : (series.formula_v3_historical_points || []).some((point) => point.status === "READY") ? "LIVE WARMUP · SAVED BUILD READY" : "LIVE WARMUP"
