@@ -162,14 +162,15 @@ Evaluation منبع حقیقت تصمیم Rule است. کلید idempotency:
 
 ### استثنای محدود و مجاز مالک محصول — شاخه new-baseline-3
 
-درخواست صریح مالک محصول در 2026-11-27 برای ایجاد شاخه `new-baseline-3` و پیاده‌سازی مرحله‌ای سند `docs-new/ANOMALY_ENGINE_IMPLEMENTATION_TARGET.md`، مجوز محدود توسعه نسل بعدی موتور است؛ این مجوز فقط در محدوده مراحل و شروط `docs-new/BASELINE_V3_STEPWISE_ROADMAP.md` معتبر است.
+درخواست صریح مالک محصول در 2026-11-27 برای توسعه موتور فرمول‌محور جدید، مجوز محدود تغییرات در شاخه `new-baseline-3` است. این شاخه مسیر مستقل الگوریتمی دارد و اسناد اجرایی آن در `docs-new/ANOMALY_ENGINE_IMPLEMENTATION_TARGET.md` و `docs-new/BASELINE_V3_STEPWISE_ROADMAP.md` تعریف شده‌اند.
 
+- Baseline v2 و روش‌های قبلی نباید در محاسبات یا معیار پذیرش این شاخه استفاده شوند؛ توسعه و بررسی آن‌ها فقط در شاخه مستقل قبلی انجام می‌شود.
+- Baseline Studio در این شاخه فقط موتور فرمولی v3 را اجرا می‌کند.
+- خروجی فعلی باید Artifact آفلاین مجزا باشد؛ Active Pointer، Baseline Store عملیاتی، Core Evaluation و تصمیم Live نباید تغییر کنند.
+- تا پذیرش خروجی Walk-Forward روی داده واقعی، هیچ اتصال عملیاتی به Core مجاز نیست.
 - توسعه باید مرحله‌ای، کوچک و قابل Deploy/Rollback باشد.
-- تا پایان پذیرش Profile و Residual، هیچ تغییری در تصمیم Live/Core یا Baseline فعال مجاز نیست.
-- Preview تاریخی باید Artifact جداگانه بسازد و هرگز Active Pointer یا خروجی عملیاتی v2 را overwrite نکند.
-- توسعه Detector، Adaptive State، Forecast و Dashboard فقط در مرحله مربوط به نقشه راه و با حفظ قرارداد Core انجام می‌شود.
 - این استثنا به `main` یا شاخه‌های دیگر تعمیم ندارد.
-- ممنوعیت ساخت/اجرای Test Suite، mock و fixture همچنان برقرار است؛ پذیرش نهایی با اجرای واقعی روی سرور انجام می‌شود.
+- ممنوعیت ساخت/اجرای Test Suite، mock و fixture همچنان برقرار است؛ پذیرش رفتاری با اجرای واقعی روی سرور و داده واقعی انجام می‌شود.
 
 ## 12. استاندارد تغییر کد
 
