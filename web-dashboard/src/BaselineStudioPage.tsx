@@ -31,6 +31,7 @@ type HistoryCollection = {
     series_id: string;
     panel_title: string;
     query_file: string;
+    source_interval_seconds?: number;
     rows: number;
     start?: string | null;
     end?: string | null;
@@ -297,12 +298,12 @@ export function BaselineStudioPage() {
   const selectedHistoryCollection = info?.history_collections?.find(
     (item) => item.id === selectedHistoryCollectionId,
   );
-  const selectedHistoryPanel = selectedHistoryCollection?.panels.find((panel) => panel.panel_folder === selectedPanelFolder);
+  const selectedHistoryPanel = selectedHistoryCollection?.panels.find((panel) => panel.panel_folder === selectedPanelFolder && (panel.source_interval_seconds ?? 120) === 120);
   const targetCount = selectedHistoryPanel ? 1 : 0;
 
   useEffect(() => {
-    const firstPanel = selectedHistoryCollection?.panels?.[0]?.panel_folder || "";
-    if (!selectedHistoryCollection?.panels?.some((panel) => panel.panel_folder === selectedPanelFolder)) {
+    const firstPanel = selectedHistoryCollection?.panels?.find((panel) => (panel.source_interval_seconds ?? 120) === 120)?.panel_folder || "";
+    if (!selectedHistoryCollection?.panels?.some((panel) => panel.panel_folder === selectedPanelFolder && (panel.source_interval_seconds ?? 120) === 120)) {
       setSelectedPanelFolder(firstPanel);
     }
   }, [selectedHistoryCollection, selectedPanelFolder]);
@@ -508,13 +509,18 @@ export function BaselineStudioPage() {
               disabled={active || busy || !selectedHistoryCollection}
             >
               {(selectedHistoryCollection?.panels || []).map((panel) => (
-                <option key={panel.panel_folder} value={panel.panel_folder}>
-                  {panel.panel_title} · {panel.series_id} · {panel.rows.toLocaleString()} rows
+                <option
+                  key={panel.panel_folder}
+                  value={panel.panel_folder}
+                  disabled={(panel.source_interval_seconds ?? 120) !== 120}
+                >
+                  {panel.panel_title} · {panel.series_id} · {panel.source_interval_seconds ?? 120}s · {panel.rows.toLocaleString()} rows
+                  {(panel.source_interval_seconds ?? 120) !== 120 ? " · unsupported cadence" : ""}
                 </option>
               ))}
             </select>
             <small>
-              Only this query will be prepared and processed. Other panels in the same History collection are not touched.
+              Only this query will be prepared and processed. Formula v3 currently accepts two-minute (120s) panels; other cadences are disabled. Other panels in the same History collection are not touched.
             </small>
           </label>
           {selectedHistoryCollection ? (
