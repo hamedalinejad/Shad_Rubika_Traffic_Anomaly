@@ -104,7 +104,8 @@
       "level_exclusion_hours": 2,
       "calibration_days": 14,
       "minimum_calibration_coverage_ratio": 0.95,
-      "preview_only": true
+      "preview_only": true,
+      "reference_workers": 5
     }
   }
 }
