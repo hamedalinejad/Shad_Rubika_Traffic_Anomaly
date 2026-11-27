@@ -384,6 +384,8 @@ type FormulaV3ValidationMetrics = {
   coverage80Percent: number | null;
   coverage50Samples: number;
   coverage80Samples: number;
+  coverage50Hits: number;
+  coverage80Hits: number;
   fromTimestamp: number | null;
   toTimestamp: number | null;
 };
@@ -465,6 +467,8 @@ function formulaV3ValidationMetrics(series: DcnSeries): FormulaV3ValidationMetri
     coverage80Percent: coverage80Samples ? coverage80Hits / coverage80Samples * 100 : null,
     coverage50Samples,
     coverage80Samples,
+    coverage50Hits,
+    coverage80Hits,
     fromTimestamp: evaluatedSamples ? matched[0].timestamp : null,
     toTimestamp: evaluatedSamples ? matched[evaluatedSamples - 1].timestamp : null,
   };
@@ -661,7 +665,8 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
           <b>{validation.evaluatedSamples.toLocaleString("en-US")} samples</b>
         </div>
         <div className="formula-v3-validation-grid">
-          <div><span>MAE · ACTUAL UNITS</span><strong>{validation.mae === null ? "—" : numberLabel(validation.mae)}</strong></div>
+          <div><span>MAE · ACTUAL UNITS</span><strong>{validation.mae === null ? "—" : validation.mae.toLocaleString("en-US", { maximumFractionDigits: 3 })}</strong></div>
+          <div><span>RMSE · ACTUAL UNITS</span><strong>{validation.rmse === null ? "—" : validation.rmse.toLocaleString("en-US", { maximumFractionDigits: 3 })}</strong></div>
           <div><span>WAPE · RELATIVE ERROR</span><strong>{percentMetric(validation.wapePercent)}</strong></div>
           <div><span>BIAS · EXPECTED − ACTUAL</span><strong>{percentMetric(validation.biasPercent)}</strong></div>
           <div><span>INSIDE 50% BAND</span><strong>{percentMetric(validation.coverage50Percent)}</strong><small>{validation.coverage50Samples.toLocaleString("en-US")} valid intervals · target 50%</small></div>
@@ -815,17 +820,14 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
     metrics: formulaV3ValidationMetrics(series),
   }));
   const validatedSeries = validationBySeries.filter(({ metrics }) => metrics.evaluatedSamples > 0);
-  const medianSeriesWape = medianNumber(
-    validatedSeries
-      .map(({ metrics }) => metrics.wapePercent)
-      .filter((value): value is number => value !== null),
-  );
+  const wapeSeries = validatedSeries
+    .map(({ metrics }) => metrics.wapePercent)
+    .filter((value): value is number => value !== null);
+  const medianSeriesWape = medianNumber(wapeSeries);
   const pooledCoverage80Samples = validatedSeries.reduce((sum, item) => sum + item.metrics.coverage80Samples, 0);
-  const pooledCoverage80Hits = validatedSeries.reduce((sum, item) =>
-    sum + Math.round((item.metrics.coverage80Percent ?? 0) * item.metrics.coverage80Samples / 100), 0);
+  const pooledCoverage80Hits = validatedSeries.reduce((sum, item) => sum + item.metrics.coverage80Hits, 0);
   const pooledCoverage50Samples = validatedSeries.reduce((sum, item) => sum + item.metrics.coverage50Samples, 0);
-  const pooledCoverage50Hits = validatedSeries.reduce((sum, item) =>
-    sum + Math.round((item.metrics.coverage50Percent ?? 0) * item.metrics.coverage50Samples / 100), 0);
+  const pooledCoverage50Hits = validatedSeries.reduce((sum, item) => sum + item.metrics.coverage50Hits, 0);
   const totalValidationSamples = validatedSeries.reduce((sum, item) => sum + item.metrics.evaluatedSamples, 0);
   const coverage80Overall = pooledCoverage80Samples
     ? pooledCoverage80Hits / pooledCoverage80Samples * 100
@@ -854,7 +856,7 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
           <div className="formula-v3-executive-source">FORMULA V3 · READ ONLY</div>
         </div>
         <div className="formula-v3-executive-grid">
-          <div><span>MEDIAN WAPE · PER SIGNAL</span><strong>{percentMetric(medianSeriesWape)}</strong><small>Lower is better · median across {validatedSeries.length} evaluated signals</small></div>
+          <div><span>MEDIAN WAPE · PER SIGNAL</span><strong>{percentMetric(medianSeriesWape)}</strong><small>Lower is better · median across {wapeSeries.length} signals with a valid denominator</small></div>
           <div><span>OBSERVED INSIDE 80% BAND</span><strong>{percentMetric(coverage80Overall)}</strong><small>Target 80% · {pooledCoverage80Samples.toLocaleString("en-US")} valid intervals</small></div>
           <div><span>OBSERVED INSIDE 50% BAND</span><strong>{percentMetric(coverage50Overall)}</strong><small>Target 50% · {pooledCoverage50Samples.toLocaleString("en-US")} valid intervals</small></div>
           <div><span>VALIDATED SAMPLES</span><strong>{totalValidationSamples.toLocaleString("en-US")}</strong><small>Across {validatedSeries.length} of {queryCards.length} visible signals</small></div>
