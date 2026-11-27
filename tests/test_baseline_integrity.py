@@ -52,6 +52,7 @@ class BaselinePublicationContractTests(unittest.TestCase):
         baseline_id: str,
         *,
         activate_after: bool = False,
+        manifest_overrides: dict | None = None,
     ):
         ready = int((frame["status"].astype(str).str.upper() == "READY").sum())
         manifest = {
@@ -67,6 +68,8 @@ class BaselinePublicationContractTests(unittest.TestCase):
                 rows_in_window=int(pd.to_numeric(frame["count"]).sum()),
             ),
         }
+        if manifest_overrides:
+            manifest.update(manifest_overrides)
         return publish_version_from_dataframe(
             root=self.root,
             panel_folder="test-panel",
@@ -155,6 +158,61 @@ class BaselinePublicationContractTests(unittest.TestCase):
         self.assertFalse(failed["published"])
         after = read_active(self.root, "test-panel")
         self.assertEqual(before["baseline_id"], after["baseline_id"])
+
+    def _v2_frame(self, **overrides) -> pd.DataFrame:
+        return self.frame(
+            cycle_count=3,
+            period_samples=720,
+            robust_sigma=0.1,
+            sigma_noise=0.05,
+            sigma=0.2,
+            lower_bound=90.0,
+            upper_bound=110.0,
+            value_transform="log1p",
+            seasonality="daily",
+            **overrides,
+        )
+
+    @staticmethod
+    def _v2_manifest() -> dict:
+        return {
+            "builder_version": "baseline_builder_v2",
+            "algorithm": "weighted_seasonal_median_mad_v2",
+            "algorithm_version": 2,
+        }
+
+    def test_v2_artifact_passes_model_specific_publication_validation(self) -> None:
+        result = self.publish(
+            self._v2_frame(),
+            "valid_v2_001",
+            manifest_overrides=self._v2_manifest(),
+        )
+        self.assertTrue(result["published"], result)
+        self.assertTrue(result["validation"]["ok"], result["validation"].get("errors"))
+
+    def test_v2_ready_status_requires_enough_independent_cycles(self) -> None:
+        result = self.publish(
+            self._v2_frame(cycle_count=2),
+            "insufficient_v2_cycles",
+            manifest_overrides=self._v2_manifest(),
+        )
+        self.assertFalse(result["published"])
+        self.assertIn(
+            "independent cycle_count",
+            " ".join(result.get("validation", {}).get("errors", [])),
+        )
+
+    def test_v2_missing_model_column_returns_schema_error_not_unreadable_error(self) -> None:
+        frame = self._v2_frame().drop(columns=["seasonality"])
+        result = self.publish(
+            frame,
+            "missing_v2_seasonality",
+            manifest_overrides=self._v2_manifest(),
+        )
+        self.assertFalse(result["published"])
+        errors = " ".join(result.get("validation", {}).get("errors", []))
+        self.assertIn("Baseline v2 artifact missing columns", errors)
+        self.assertNotIn("artifact unreadable", errors)
 
     def test_valid_version_passes_publication_validation(self) -> None:
         result = self.publish(self.frame(), "valid_001")
