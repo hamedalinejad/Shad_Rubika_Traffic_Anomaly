@@ -26,6 +26,7 @@ type BaselinePoint = {
 
 type FormulaV3Point = {
   timestamp_ms: number;
+  baseline_slot_timestamp_ms?: number;
   expected: number | null;
   lower_50: number | null;
   upper_50: number | null;
@@ -153,6 +154,8 @@ function percentLabel(value: number): string {
 }
 
 function itemLabelForChart(series: DcnSeries[]): string {
+  const frozen = series.some((item) => item.baseline_id === "Frozen Formula v3 test reference");
+  if (frozen) return "Live telemetry with Frozen Formula v3 test reference overlay";
   const candidate = series.some((item) => item.baseline_display_source === "formula_v3_candidate");
   return candidate
     ? "Live telemetry with Formula v3 Expected candidate overlay"
