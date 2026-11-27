@@ -8,6 +8,7 @@ safe: the Bus remains the source of truth and the tail is rebuilt from it.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -26,6 +27,7 @@ _GRID_MS = 120_000
 _GRID_PHASE_MS = 60_000
 _HISTORY_MS = 56 * 86_400_000
 _CACHE_TAIL_ROWS = 5_000
+_CACHE_MODEL_REVISION = 2
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _LOCK = threading.RLock()
 
@@ -119,10 +121,19 @@ def _bus_rows(
         ORDER BY {ts_expr} ASC, {id_expr} ASC
     '''
     rows = conn.execute(query, (series_id, lower_ms, upper_ms)).fetchall()
-    max_id = max((int(row["row_id"]) for row in rows if row["row_id"] is not None), default=0) if isinstance(rows, list) else 0
+    max_id = max((int(row["row_id"]) for row in rows if row["row_id"] is not None), default=0)
     count = len(rows)
     max_ts = max((int(row["source_ts"]) for row in rows if row["source_ts"] is not None), default=0)
-    fingerprint = f"{max_id}:{count}:{max_ts}:{lower_ms}:{upper_ms}"
+    # Include row contents, not just row counts and max IDs: a corrected or
+    # deleted historical value must invalidate derived Expected curves too.
+    content_digest = hashlib.sha256()
+    for row in rows:
+        content_digest.update(
+            repr((row["row_id"], row["source_ts"], row["raw_value"], row["grid_status"]))
+            .encode("utf-8", errors="backslashreplace")
+        )
+        content_digest.update(b"\\n")
+    fingerprint = f"{max_id}:{count}:{max_ts}:{lower_ms}:{upper_ms}:{content_digest.hexdigest()}"
     return [dict(row) for row in rows], fingerprint
 
 
@@ -270,13 +281,28 @@ def build_live_formula_v3_shadow(
             lower_ms = min(timestamps) - _HISTORY_MS
             try:
                 rows, fingerprint = _bus_rows(bus, table, series_id, lower_ms, upper_ms)
+                config_signature = hashlib.sha256(
+                    json.dumps(formula_cfg, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+                ).hexdigest()
+                fingerprint = f"{fingerprint}:{table}:model-v3-r{_CACHE_MODEL_REVISION}:{config_signature}"
                 cached = _read_cached(cache_path, series_id, fingerprint, timestamps)
                 if cached is not None:
+                    calibration_days = float(formula_cfg.get("calibration_days", 14))
+                    calibration_coverage = float(formula_cfg.get("minimum_calibration_coverage_ratio", 0.95))
+                    expected_calibration_samples = int(round(calibration_days * 86_400_000 / _GRID_MS))
+                    minimum_calibration_samples = int(math.ceil(expected_calibration_samples * calibration_coverage))
                     results[series_id] = {
                         "status": "shadow_ready" if cached else "shadow_warmup",
                         "reason": None,
                         "source": "persistent_live_cache",
-                        "formula_v3": {"algorithm": "causal_weekly_mad_adaptive_level_quantile_v3", "algorithm_version": 3},
+                        "formula_v3": {
+                            "algorithm": "causal_weekly_mad_adaptive_level_quantile_v3",
+                            "algorithm_version": 3,
+                            "diagnostics": {
+                                "rows_input": len(rows),
+                                "minimum_calibration_samples": minimum_calibration_samples,
+                            },
+                        },
                         "matched_rows": len(cached),
                         "points": cached,
                     }
