@@ -687,13 +687,13 @@ def _summary(run: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _body(handler) -> dict[str, Any]:
+def _body(handler, *, max_bytes: int = MAX_BODY_BYTES) -> dict[str, Any]:
     try:
         length = int(handler.headers.get("Content-Length") or "0")
     except ValueError as exc:
         raise BaselineStudioError("Invalid Content-Length.") from exc
-    if length < 0 or length > MAX_BODY_BYTES:
-        raise BaselineStudioError(f"Request body must be at most {MAX_BODY_BYTES} bytes.")
+    if length < 0 or length > max_bytes:
+        raise BaselineStudioError(f"Request body must be at most {max_bytes} bytes.")
     raw = handler.rfile.read(length) if length else b"{}"
     if length and len(raw) != length:
         raise BaselineStudioError("Request body ended before Content-Length bytes were received.")
@@ -1146,6 +1146,7 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
         raise BaselineStudioError("At most 250 series may be requested per Shadow refresh.")
 
     normalized: dict[str, list[int]] = {}
+    total_requested_timestamps = 0
     for raw_series_id, raw_timestamps in requested.items():
         series_id = str(raw_series_id or "").strip()
         if not series_id or len(series_id) > 160:
@@ -1154,6 +1155,9 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
             continue
         if len(raw_timestamps) > 1000:
             raise BaselineStudioError(f"Too many timestamps requested for {series_id}.")
+        total_requested_timestamps += len(raw_timestamps)
+        if total_requested_timestamps > 50000:
+            raise BaselineStudioError("At most 50,000 timestamps may be requested per Shadow refresh.")
         values: list[int] = []
         seen: set[int] = set()
         for raw in raw_timestamps:
@@ -1324,7 +1328,7 @@ def handle_baseline_builder_get(handler, path: str, parsed, services: dict | Non
 def handle_baseline_builder_post(handler, path: str, parsed, services: dict | None = None) -> bool:
     if path == "/api/baselines/builder/shadow-curves":
         try:
-            payload = _body(handler)
+            payload = _body(handler, max_bytes=2 * 1024 * 1024)
             handler.send_json(200, _shadow_curves_payload(payload))
         except BaselineStudioError as exc:
             handler.send_json(400, {"ok": False, "error": str(exc)})
