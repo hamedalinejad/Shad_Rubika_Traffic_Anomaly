@@ -397,23 +397,55 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
   const high = max + spread * 0.08;
   const x = (index: number) => 28 + (index / Math.max(1, drawable.length - 1)) * 904;
   const y = (value: number) => 12 + ((high - value) / (high - low)) * 168;
+  const cadenceCandidates = drawable.slice(1)
+    .map((point, index) => point.timestamp_ms - drawable[index].timestamp_ms)
+    .filter((delta) => Number.isFinite(delta) && delta > 0);
+  const sortedCadences = [...cadenceCandidates].sort((a, b) => a - b);
+  const typicalCadence = sortedCadences.length
+    ? sortedCadences[Math.floor(sortedCadences.length / 2)]
+    : 120_000;
+  // Preserve genuine telemetry outages. A gap larger than 1.5× the observed
+  // cadence starts a new visual segment instead of drawing a misleading bridge.
+  const maximumContinuousGap = Math.max(120_000, typicalCadence * 1.5);
   const line = (values: Array<number | null>, offset = 0) => {
     let drawing = false;
     return values.reduce((path, value, index) => {
-      if (value === null || !Number.isFinite(value)) {
+      const previous = drawable[index - 1 + offset];
+      const current = drawable[index + offset];
+      const hasGap = previous && current &&
+        current.timestamp_ms - previous.timestamp_ms > maximumContinuousGap;
+      if (value === null || !Number.isFinite(value) || hasGap) {
         drawing = false;
-        return path;
+        if (value === null || !Number.isFinite(value)) return path;
       }
       const segment = drawing ? " L " : " M ";
       drawing = true;
-      return path + segment + x(index + offset) + " " + y(value);
+      return path + segment + x(index + offset) + " " + y(value as number);
     }, "");
   };
   const band = (lower: Array<number | null>, upper: Array<number | null>) => {
-    const upperPath = upper.map((value, index) => value === null ? null : [x(index), y(value)] as const).filter((item): item is readonly [number, number] => item !== null);
-    const lowerPath = lower.map((value, index) => value === null ? null : [x(index), y(value)] as const).filter((item): item is readonly [number, number] => item !== null).reverse();
-    if (!upperPath.length || !lowerPath.length) return "";
-    return [...upperPath, ...lowerPath].map(([px, py], index) => (index ? "L " : "M ") + px + " " + py).join(" ") + " Z";
+    const paths: string[] = [];
+    let segment: number[] = [];
+    const flush = () => {
+      if (segment.length >= 2) {
+        const upperPath = segment.map((index) => [x(index), y(upper[index] as number)] as const);
+        const lowerPath = segment.map((index) => [x(index), y(lower[index] as number)] as const).reverse();
+        paths.push([...upperPath, ...lowerPath]
+          .map(([px, py], index) => (index ? "L " : "M ") + px + " " + py)
+          .join(" ") + " Z");
+      }
+      segment = [];
+    };
+    for (let index = 0; index < lower.length; index += 1) {
+      const valid = lower[index] !== null && upper[index] !== null &&
+        Number.isFinite(lower[index]) && Number.isFinite(upper[index]);
+      const hasGap = index > 0 &&
+        drawable[index].timestamp_ms - drawable[index - 1].timestamp_ms > maximumContinuousGap;
+      if (!valid || hasGap) flush();
+      if (valid) segment.push(index);
+    }
+    flush();
+    return paths.join(" ");
   };
   const expected = drawable.map((point) => point.expected);
   const live = drawable.map((point) => liveByTime.get(point.timestamp_ms) ?? null);
@@ -492,9 +524,10 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
         <span>Longest same-side run: <b>{maxOutside80Streak} samples</b></span>
         <span>Latest READY: <b>{latestReadyDirection}</b></span>
         {latestReadyDelta !== null && <span>Observed − Expected: <b>{latestReadyDelta > 0 ? "+" : ""}{numberLabel(latestReadyDelta)}</b></span>}
-        <span>Historical READY: <b>{Number(buildMetrics.ready_slots || 0).toLocaleString("en-US")}/{Number(buildMetrics.observed_slots || 0).toLocaleString("en-US")} · {readyCoverage}</b></span>
-        <span>Build: <b>{typeof buildMetrics.total_build_seconds === "number" ? buildMetrics.total_build_seconds.toFixed(1) + "s" : "—"}</b></span>
-        <span style={{ marginLeft: "auto", color: "var(--muted)" }}>Run {series.formula_v3_run_id || "—"}</span>
+        <span>Live window READY: <b>{drawable.length.toLocaleString("en-US")}/{points.length.toLocaleString("en-US")}</b></span>
+        {typeof buildMetrics.observed_slots === "number" && <span>Artifact READY: <b>{Number(buildMetrics.ready_slots || 0).toLocaleString("en-US")}/{Number(buildMetrics.observed_slots || 0).toLocaleString("en-US")} · {readyCoverage}</b></span>}
+        {typeof buildMetrics.total_build_seconds === "number" && <span>Artifact build: <b>{buildMetrics.total_build_seconds.toFixed(1)}s</b></span>}
+        <span style={{ marginLeft: "auto", color: "var(--muted)" }}>{series.formula_v3_source === "collector_bus_recomputed" || series.formula_v3_source === "persistent_live_cache" ? "Collector Bus · live" : "Historical artifact"}</span>
       </div>
       <svg viewBox="0 0 960 198" role="img" aria-label="Live telemetry compared with Formula v3 expected values and calibrated 50 and 80 percent bands" style={{ width: "100%", height: "auto", display: "block" }}>
         <path d={band(lower80, upper80)} fill="#60a5fa" fillOpacity="0.14" />
