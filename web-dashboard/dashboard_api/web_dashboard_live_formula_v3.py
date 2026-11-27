@@ -276,6 +276,7 @@ def build_live_formula_v3_shadow(
                         "status": "shadow_ready" if cached else "shadow_warmup",
                         "reason": None,
                         "source": "persistent_live_cache",
+                        "formula_v3": {"algorithm": "causal_weekly_mad_adaptive_level_quantile_v3", "algorithm_version": 3},
                         "matched_rows": len(cached),
                         "points": cached,
                     }
