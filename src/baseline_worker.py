@@ -807,7 +807,7 @@ def _run_manual(
             raise KeyboardInterrupt("Stop requested after Baseline calculation.")
         if frame.empty:
             raise RuntimeError("The selected historical window produced an empty Baseline.")
-        preview_cfg = builder.algorithm_config.get("preview_v3")
+        preview_cfg = builder.algorithm_config.get("formula_v3")
         preview_only = (
             isinstance(preview_cfg, dict)
             and preview_cfg.get("enabled") is True
@@ -902,6 +902,7 @@ def _run_manual(
         "display_band_sigma": builder.meta.get("display_band_sigma"),
         "model_diagnostics": builder.meta.get("model_diagnostics"),
         "experimental_v3_preview": builder.meta.get("experimental_v3_preview"),
+        "formula_v3": builder.meta.get("formula_v3"),
         "rows_in_window": int(builder.meta.get("rows_in_window") or 0),
         "source_provenance": source_provenance,
     }
