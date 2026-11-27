@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, RefreshCw, Search, Waves } from "lucide-react";
-import { errorMessage, fetchBaselineCurves, fetchDcnDashboard, fetchMciWanDashboard, fetchSourceDashboard } from "./api/client";
+import { errorMessage, fetchBaselineCurves, fetchFormulaV3ShadowCurves, fetchDcnDashboard, fetchMciWanDashboard, fetchSourceDashboard } from "./api/client";
 import "./QueryAnalytics.css";
 
 type DcnPoint = {
@@ -24,6 +24,17 @@ type BaselinePoint = {
   slot_offset_ms: number;
 };
 
+type FormulaV3Point = {
+  timestamp_ms: number;
+  expected: number | null;
+  lower_50: number | null;
+  upper_50: number | null;
+  lower_80: number | null;
+  upper_80: number | null;
+  z: number | null;
+  status: string;
+};
+
 type DcnSeries = {
   series_id: string | null;
   itemid: string | null;
@@ -37,6 +48,10 @@ type DcnSeries = {
   baseline_status?: string;
   baseline_id?: string | null;
   baseline_reason?: string | null;
+  formula_v3_points?: FormulaV3Point[];
+  formula_v3_status?: string;
+  formula_v3_reason?: string | null;
+  formula_v3_run_id?: string | null;
 };
 
 type DcnPanel = {
@@ -344,6 +359,76 @@ function Chart({
   );
 }
 
+
+function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
+  const points = (series.formula_v3_points || [])
+    .filter((point) => Number.isFinite(point.timestamp_ms))
+    .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
+  const drawable = points.filter((point) => Number.isFinite(point.expected));
+  if (!drawable.length) {
+    return <div className="dcn-empty-chart" style={{ minHeight: 72 }}>
+      {series.formula_v3_reason || "No Formula v3 Shadow artifact overlaps the current live time window."}
+    </div>;
+  }
+  const liveByTime = new Map(series.points.map((point) => [point.timestamp_ms, point.value]));
+  const combined = drawable.flatMap((point) => [
+    point.expected,
+    point.lower_50, point.upper_50, point.lower_80, point.upper_80,
+    liveByTime.get(point.timestamp_ms) ?? null,
+  ]).filter((value): value is number => value !== null && Number.isFinite(value));
+  const min = Math.min(...combined);
+  const max = Math.max(...combined);
+  const spread = Math.max(max - min, Math.abs(max) * 0.02, 1);
+  const low = min - spread * 0.08;
+  const high = max + spread * 0.08;
+  const x = (index: number) => 28 + (index / Math.max(1, drawable.length - 1)) * 904;
+  const y = (value: number) => 12 + ((high - value) / (high - low)) * 168;
+  const line = (values: Array<number | null>, offset = 0) => values.reduce((path, value, index) => {
+    if (value === null || !Number.isFinite(value)) return path;
+    return path + (path ? " L " : "M ") + x(index + offset) + " " + y(value);
+  }, "");
+  const band = (lower: Array<number | null>, upper: Array<number | null>) => {
+    const upperPath = upper.map((value, index) => value === null ? null : [x(index), y(value)] as const).filter((item): item is readonly [number, number] => item !== null);
+    const lowerPath = lower.map((value, index) => value === null ? null : [x(index), y(value)] as const).filter((item): item is readonly [number, number] => item !== null).reverse();
+    if (!upperPath.length || !lowerPath.length) return "";
+    return [...upperPath, ...lowerPath].map(([px, py], index) => (index ? "L " : "M ") + px + " " + py).join(" ") + " Z";
+  };
+  const expected = drawable.map((point) => point.expected);
+  const live = drawable.map((point) => liveByTime.get(point.timestamp_ms) ?? null);
+  const lower50 = drawable.map((point) => point.lower_50);
+  const upper50 = drawable.map((point) => point.upper_50);
+  const lower80 = drawable.map((point) => point.lower_80);
+  const upper80 = drawable.map((point) => point.upper_80);
+  const latest = drawable[drawable.length - 1];
+  const absZ = latest.z === null ? null : Math.abs(latest.z);
+  const stateLabel = latest.status || "UNKNOWN";
+  return (
+    <div style={{ display: "grid", gap: 8 }}>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", fontSize: 10 }}>
+        <strong style={{ color: "var(--ink)" }}>FORMULA V3 · SHADOW ONLY</strong>
+        <span>{drawable.length.toLocaleString("en-US")} matched points</span>
+        <span>Latest Z: <b>{latest.z === null ? "—" : latest.z.toFixed(2)}</b></span>
+        <span>Model state: <b>{stateLabel}</b></span>
+        <span style={{ marginLeft: "auto", color: "var(--muted)" }}>Run {series.formula_v3_run_id || "—"}</span>
+      </div>
+      <svg viewBox="0 0 960 198" role="img" aria-label="Live telemetry compared with Formula v3 expected values and calibrated 50 and 80 percent bands" style={{ width: "100%", height: "auto", display: "block" }}>
+        <path d={band(lower80, upper80)} fill="#60a5fa" fillOpacity="0.14" />
+        <path d={band(lower50, upper50)} fill="#0d9488" fillOpacity="0.22" />
+        <path d={line(expected)} fill="none" stroke="#7c3aed" strokeWidth="2.4" strokeDasharray="7 4" />
+        <path d={line(live)} fill="none" stroke="#2563eb" strokeWidth="1.8" />
+        <line x1="28" x2="932" y1="180" y2="180" stroke="var(--line)" strokeWidth="1" />
+      </svg>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 12, fontSize: 9, color: "var(--muted)" }}>
+        <span><i style={{ display: "inline-block", width: 14, borderTop: "2px solid #2563eb", marginRight: 4 }} />Observed</span>
+        <span><i style={{ display: "inline-block", width: 14, borderTop: "2px dashed #7c3aed", marginRight: 4 }} />Expected</span>
+        <span><i style={{ display: "inline-block", width: 12, height: 8, background: "#0d9488", opacity: 0.5, marginRight: 4 }} />50% calibrated band</span>
+        <span><i style={{ display: "inline-block", width: 12, height: 8, background: "#60a5fa", opacity: 0.5, marginRight: 4 }} />80% calibrated band</span>
+        {absZ !== null && <span>Absolute deviation: {absZ.toFixed(2)}σ</span>}
+      </div>
+    </div>
+  );
+}
+
 function statusText(series: DcnSeries): string {
   if (series.status === "ready") return "data available";
   if (series.status === "no_data") return "waiting for data";
@@ -550,6 +635,16 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
                 <div className="query-chart-plot">
                   <Chart series={[series]} bands={bandVisibilityBySeries[key] || DEFAULT_BANDS} thresholds={thresholdValues} />
                 </div>
+                <section aria-label={"Formula v3 shadow analysis for " + series.label} style={{ borderTop: "1px solid var(--line)", paddingTop: 12, marginTop: 12, display: "grid", gap: 8 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <strong style={{ fontSize: 11, letterSpacing: ".06em" }}>EXPERIMENTAL MODEL · FORMULA V3</strong>
+                    <span className={"query-status " + (series.formula_v3_status === "shadow_ready" ? "query-status-ready" : "query-status-waiting")}>
+                      {series.formula_v3_status === "shadow_ready" ? "SHADOW MATCHED" : series.formula_v3_status === "shadow_no_overlap" ? "NO TIME OVERLAP" : "PREVIEW NOT AVAILABLE"}
+                    </span>
+                  </div>
+                  <FormulaV3ShadowChart series={series} />
+                  <small style={{ color: "var(--muted)", fontSize: 9 }}>Read-only comparison. Formula v3 does not change active Baseline, alerts, Core decisions or Collector behavior.</small>
+                </section>
                 {hasThresholdInput && !hasBaselineMedian && (
                   <p className="query-threshold-notice">Threshold values are saved for this query, but no active READY Baseline median points are available to draw the lines.</p>
                 )}
@@ -613,13 +708,21 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
       }
 
       let baselineItems: Record<string, any> = {};
+      let formulaV3Items: Record<string, any> = {};
       if (Object.keys(seriesTimestamps).length) {
         try {
           const baselineResult = await fetchBaselineCurves(seriesTimestamps);
           baselineItems = baselineResult?.items || {};
         } catch {
-          // A Baseline API issue must never hide or block the live dashboard.
+          // The existing active Baseline and live dashboard remain independent of Shadow.
           baselineItems = {};
+        }
+        try {
+          const shadowResult = await fetchFormulaV3ShadowCurves(seriesTimestamps);
+          formulaV3Items = shadowResult?.items || {};
+        } catch {
+          // Shadow is observational only; a preview failure must never affect live telemetry.
+          formulaV3Items = {};
         }
       }
       if (requestId !== requestSequence.current) return;
@@ -627,12 +730,17 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
         ...panel,
         series: (panel.series || []).map((series) => {
           const baseline = series.series_id ? baselineItems[series.series_id] : null;
+          const formulaV3 = series.series_id ? formulaV3Items[series.series_id] : null;
           return {
             ...series,
             baseline_points: baseline?.points || [],
             baseline_status: baseline?.status || "unavailable",
             baseline_id: baseline?.baseline_id || null,
             baseline_reason: baseline?.reason || (baseline ? null : "active Baseline data could not be loaded"),
+            formula_v3_points: formulaV3?.points || [],
+            formula_v3_status: formulaV3?.status || "shadow_unavailable",
+            formula_v3_reason: formulaV3?.reason || null,
+            formula_v3_run_id: formulaV3?.baseline_id || null,
           };
         }),
       }));
