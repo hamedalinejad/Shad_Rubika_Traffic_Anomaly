@@ -273,7 +273,7 @@ def build_live_formula_v3_shadow(
                 cached = _read_cached(cache_path, series_id, fingerprint, timestamps)
                 if cached is not None:
                     results[series_id] = {
-                        "status": "live_shadow_ready" if any(p.get("status") == "READY" for p in cached) else "live_shadow_warmup",
+                        "status": "shadow_ready" if cached else "shadow_warmup",
                         "reason": None,
                         "source": "persistent_live_cache",
                         "matched_rows": len(cached),
@@ -310,11 +310,11 @@ def build_live_formula_v3_shadow(
                     tail = list(by_timestamp.values())[-_CACHE_TAIL_ROWS:]
                     _write_cached(cache_path, series_id, fingerprint, tail)
                 results[series_id] = {
-                    "status": "live_shadow_ready" if any(p.get("status") == "READY" for p in points) else "live_shadow_warmup",
+                    "status": "shadow_ready" if points else "shadow_warmup",
                     "reason": None if points else "No requested live timestamps have a valid canonical slot.",
                     "source": "collector_bus_recomputed",
                     "matched_rows": len(points),
-                    "model_diagnostics": metadata.get("diagnostics") or {},
+                    "formula_v3": {"diagnostics": metadata.get("diagnostics") or {}, "algorithm": metadata.get("algorithm"), "algorithm_version": metadata.get("algorithm_version")},
                     "points": points,
                 }
             except Exception as exc:
