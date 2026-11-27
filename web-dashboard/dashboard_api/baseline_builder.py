@@ -1348,7 +1348,7 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
             },
             "points": points,
         }
-    return {"ok": True, "mode": "shadow_only", "items": items}
+    return {"ok": True, "mode": "live_formula_v3" if live_ready else "shadow_only", "items": items}
 
 def handle_baseline_builder_get(handler, path: str, parsed, services: dict | None = None) -> bool:
     if path == "/api/baselines/builder/info":
