@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import math
 import os
@@ -1132,6 +1133,14 @@ def _preview_payload(run_dir: Path, panel_folder: str) -> dict[str, Any]:
 
 
 
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def _resolve_formula_artifact(panel: dict[str, Any]) -> Path:
     artifact_value = str(panel.get("baseline_file") or "").strip()
     if not artifact_value:
@@ -1146,6 +1155,27 @@ def _resolve_formula_artifact(panel: dict[str, Any]) -> Path:
         raise BaselineStudioError("Formula v3 artifact is outside the permitted reports directory.") from exc
     if not artifact.is_file() or artifact.stat().st_size <= 0:
         raise BaselineStudioError("Formula v3 artifact is missing or empty.")
+    expected_sha256 = str(panel.get("baseline_artifact_sha256") or "").strip().casefold()
+    if expected_sha256 and _file_sha256(artifact).casefold() != expected_sha256:
+        raise BaselineStudioError("Formula v3 CSV failed its recorded SHA-256 integrity check.")
+    sidecar_value = str(panel.get("baseline_artifact_manifest") or "").strip()
+    if sidecar_value:
+        sidecar = Path(sidecar_value).expanduser()
+        if not sidecar.is_absolute():
+            sidecar = PROJECT_ROOT / sidecar
+        try:
+            sidecar = sidecar.resolve()
+            sidecar.relative_to((PROJECT_ROOT / "data" / "reports").resolve())
+        except (OSError, ValueError) as exc:
+            raise BaselineStudioError("Formula v3 artifact manifest is outside the permitted reports directory.") from exc
+        sidecar_data = _read_json(sidecar)
+        if (
+            str(sidecar_data.get("artifact_type") or "") != "formula_v3_candidate"
+            or str(sidecar_data.get("series_id") or "").casefold() != str(panel.get("series_id") or "").casefold()
+            or str(sidecar_data.get("panel_folder") or "").casefold() != str(panel.get("panel_folder") or "").casefold()
+            or str(sidecar_data.get("artifact_sha256") or "").casefold() != _file_sha256(artifact).casefold()
+        ):
+            raise BaselineStudioError("Formula v3 artifact manifest does not match the CSV identity or checksum.")
     return artifact
 
 
