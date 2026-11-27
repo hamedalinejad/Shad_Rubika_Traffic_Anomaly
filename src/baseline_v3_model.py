@@ -232,6 +232,7 @@ def build_formula_v3_walk_forward(
     expected_calibration_samples = int(round(calibration_days * DAY_MS / GRID_INTERVAL_MS))
     minimum_calibration_samples = int(np.ceil(expected_calibration_samples * calibration_coverage))
     with np.errstate(over="ignore", invalid="ignore"):
+        expected_raw = np.expm1(expected)
         lower50, upper50 = np.expm1(expected - m50 * sigma), np.expm1(expected + m50 * sigma)
         lower80, upper80 = np.expm1(expected - m80 * sigma), np.expm1(expected + m80 * sigma)
     finite_bands = (
@@ -262,7 +263,8 @@ def build_formula_v3_walk_forward(
         "clean_residual": clean_residual,
         "level": level,
         "level_sample_count": level_count,
-        "expected": expected,
+        "expected": expected_raw,
+        "expected_log1p": expected,
         "z": z,
         "abs_z": abs_z,
         "m50": m50,
@@ -301,6 +303,8 @@ def build_formula_v3_walk_forward(
     metadata = {
         "algorithm": "causal_weekly_mad_adaptive_level_quantile_v3",
         "algorithm_version": 3,
+        "artifact_schema_version": 2,
+        "expected_output_scale": "raw",
         "transform": "log1p",
         "history_weeks": weeks,
         "window_radius_slots": radius,
