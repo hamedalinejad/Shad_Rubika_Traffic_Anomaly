@@ -32,6 +32,15 @@ type FormulaV3Point = {
   lower_80: number | null;
   upper_80: number | null;
   z: number | null;
+  base?: number | null;
+  level?: number | null;
+  sigma?: number | null;
+  residual?: number | null;
+  clean_residual?: number | null;
+  expected_log1p?: number | null;
+  value_log1p?: number | null;
+  m50?: number | null;
+  m80?: number | null;
   benchmark_last_week?: number | null;
   actual?: number | null;
   reference_count?: number | null;
@@ -717,6 +726,12 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
         <span>{points.length.toLocaleString("en-US")} matched · {drawable.length.toLocaleString("en-US")} READY</span>
         <span>Latest Z: <b>{latest.z === null ? "—" : latest.z.toFixed(2)}</b></span>
         <span>Latest model state: <b>{stateLabel}</b></span>
+        <span>Actual: <b>{typeof latest.actual === "number" ? numberLabel(latest.actual) : liveByTime.has(latest.timestamp_ms) ? numberLabel(liveByTime.get(latest.timestamp_ms)!) : "—"}</b></span>
+        <span>Base (weekly): <b>{typeof latest.base === "number" ? latest.base.toFixed(4) : "—"}</b></span>
+        <span>Level (adaptive): <b>{typeof latest.level === "number" ? latest.level.toFixed(4) : "—"}</b></span>
+        <span>Expected: <b>{typeof latest.expected === "number" ? numberLabel(latest.expected) : "—"}</b></span>
+        <span>Sigma: <b>{typeof latest.sigma === "number" ? latest.sigma.toFixed(4) : "—"}</b></span>
+        <span>Residual: <b>{typeof latest.residual === "number" ? latest.residual.toFixed(4) : "—"}</b></span>
         <span>Weekly references: <b>{latest.reference_count ?? "—"}/42</b></span>
         <span>Level samples: <b>{latest.level_sample_count ?? "—"}</b></span>
         <span>Calibration samples: <b>{latest.calibration_sample_count ?? "—"}{typeof modelDiagnostics.minimum_calibration_samples === "number" ? " / " + modelDiagnostics.minimum_calibration_samples.toLocaleString("en-US") : ""}</b></span>
@@ -786,6 +801,14 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
         <span>Calibration samples · median {typeof modelDiagnostics.calibration_sample_count_median === "number" ? modelDiagnostics.calibration_sample_count_median.toFixed(1) : "—"}</span>
         <span>Workers · {typeof modelDiagnostics.reference_workers === "number" ? modelDiagnostics.reference_workers : "—"}</span>
         <span>Reference compute · {typeof modelDiagnostics.reference_compute_seconds === "number" ? modelDiagnostics.reference_compute_seconds.toFixed(2) + "s" : "—"}</span>
+      </div>
+      <div style={{ border: "1px solid var(--line)", borderRadius: 8, padding: "9px 11px", display: "grid", gap: 5, fontSize: 10 }}>
+        <strong>HOW FORMULA V3 BUILDS THIS POINT</strong>
+        <span>1 · Weekly Base = median of up to 42 exact historical references (six prior weeks × seven nearby 2-minute slots).</span>
+        <span>2 · Sigma = max(1.4826 × MAD of those references, 0.07). It scales the deviation in log1p space.</span>
+        <span>3 · Adaptive Level = median of clean past residuals in [t−26h, t−2h]; Expected = Base + Level.</span>
+        <span>4 · Z = (log1p(Actual) − Expected in log1p space) ÷ Sigma. Calibration bands use only prior 14-day |Z| values.</span>
+        <span>5 · READY requires at least 95% of the expected calibration samples. Missing/gapped points are not filled.</span>
       </div>
       <small style={{ color: "var(--muted)", fontSize: 9 }}>The ±3σ lines are visual reference guides only. Same-side runs and 80% band excursions are diagnostics, not automatic alerts or confirmed incidents.</small>
     </div>
