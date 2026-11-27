@@ -364,10 +364,13 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
   const points = (series.formula_v3_points || [])
     .filter((point) => Number.isFinite(point.timestamp_ms))
     .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
-  const drawable = points.filter((point) => Number.isFinite(point.expected));
+  const drawable = points.filter((point) => point.status === "READY" && Number.isFinite(point.expected));
   if (!drawable.length) {
-    return <div className="dcn-empty-chart" style={{ minHeight: 72 }}>
-      {series.formula_v3_reason || "No Formula v3 Shadow artifact overlaps the current live time window."}
+    const matched = points.length;
+    const latestStatus = matched ? points[matched - 1].status : "NO_MATCH";
+    return <div className="dcn-empty-chart" style={{ minHeight: 72, display: "grid", gap: 5 }}>
+      <strong>Formula v3 has no READY samples in this live window</strong>
+      <span>{series.formula_v3_reason || (matched ? "Matched " + matched + " samples; latest model state: " + latestStatus : "No Formula v3 Shadow artifact overlaps the current live time window.")}</span>
     </div>;
   }
   const liveByTime = new Map(series.points.map((point) => [point.timestamp_ms, point.value]));
@@ -399,16 +402,26 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
   const upper50 = drawable.map((point) => point.upper_50);
   const lower80 = drawable.map((point) => point.lower_80);
   const upper80 = drawable.map((point) => point.upper_80);
-  const latest = drawable[drawable.length - 1];
+  const latest = points[points.length - 1];
+  const latestReady = drawable[drawable.length - 1];
   const absZ = latest.z === null ? null : Math.abs(latest.z);
   const stateLabel = latest.status || "UNKNOWN";
+  const zValues = drawable.map((point) => point.z);
+  const zPath = zValues.reduce((path, value, index) => {
+    if (value === null || !Number.isFinite(value)) return path;
+    const clipped = Math.max(-8, Math.min(8, value));
+    const px = 28 + (index / Math.max(1, zValues.length - 1)) * 904;
+    const py = 12 + ((8 - clipped) / 16) * 96;
+    return path + (path ? " L " : "M ") + px + " " + py;
+  }, "");
+  const zY = (value: number) => 12 + ((8 - value) / 16) * 96;
   return (
     <div style={{ display: "grid", gap: 8 }}>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", fontSize: 10 }}>
         <strong style={{ color: "var(--ink)" }}>FORMULA V3 · SHADOW ONLY</strong>
-        <span>{drawable.length.toLocaleString("en-US")} matched points</span>
+        <span>{points.length.toLocaleString("en-US")} matched · {drawable.length.toLocaleString("en-US")} READY</span>
         <span>Latest Z: <b>{latest.z === null ? "—" : latest.z.toFixed(2)}</b></span>
-        <span>Model state: <b>{stateLabel}</b></span>
+        <span>Latest model state: <b>{stateLabel}</b></span>
         <span style={{ marginLeft: "auto", color: "var(--muted)" }}>Run {series.formula_v3_run_id || "—"}</span>
       </div>
       <svg viewBox="0 0 960 198" role="img" aria-label="Live telemetry compared with Formula v3 expected values and calibrated 50 and 80 percent bands" style={{ width: "100%", height: "auto", display: "block" }}>
@@ -423,8 +436,16 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
         <span><i style={{ display: "inline-block", width: 14, borderTop: "2px dashed #7c3aed", marginRight: 4 }} />Expected</span>
         <span><i style={{ display: "inline-block", width: 12, height: 8, background: "#0d9488", opacity: 0.5, marginRight: 4 }} />50% calibrated band</span>
         <span><i style={{ display: "inline-block", width: 12, height: 8, background: "#60a5fa", opacity: 0.5, marginRight: 4 }} />80% calibrated band</span>
-        {absZ !== null && <span>Absolute deviation: {absZ.toFixed(2)}σ</span>}
+        {absZ !== null && <span>Latest absolute deviation: {absZ.toFixed(2)}σ</span>}
       </div>
+      <div style={{ fontSize: 9, color: "var(--muted)", fontWeight: 800, letterSpacing: ".05em" }}>WALK-FORWARD Z-SCORE · DISPLAY CLIPPED TO ±8σ</div>
+      <svg viewBox="0 0 960 122" role="img" aria-label="Formula v3 walk-forward Z score with plus and minus three sigma guides" style={{ width: "100%", height: "auto", display: "block" }}>
+        <rect x="28" y={zY(3)} width="904" height={zY(-3) - zY(3)} fill="#0d9488" fillOpacity="0.07" />
+        <line x1="28" x2="932" y1={zY(3)} y2={zY(3)} stroke="#d97706" strokeDasharray="5 4" />
+        <line x1="28" x2="932" y1={zY(-3)} y2={zY(-3)} stroke="#d97706" strokeDasharray="5 4" />
+        <line x1="28" x2="932" y1={zY(0)} y2={zY(0)} stroke="var(--line)" />
+        <path d={zPath} fill="none" stroke="#7c3aed" strokeWidth="1.8" />
+      </svg>
     </div>
   );
 }
@@ -710,20 +731,12 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
       let baselineItems: Record<string, any> = {};
       let formulaV3Items: Record<string, any> = {};
       if (Object.keys(seriesTimestamps).length) {
-        try {
-          const baselineResult = await fetchBaselineCurves(seriesTimestamps);
-          baselineItems = baselineResult?.items || {};
-        } catch {
-          // The existing active Baseline and live dashboard remain independent of Shadow.
-          baselineItems = {};
-        }
-        try {
-          const shadowResult = await fetchFormulaV3ShadowCurves(seriesTimestamps);
-          formulaV3Items = shadowResult?.items || {};
-        } catch {
-          // Shadow is observational only; a preview failure must never affect live telemetry.
-          formulaV3Items = {};
-        }
+        const [baselineResult, shadowResult] = await Promise.all([
+          fetchBaselineCurves(seriesTimestamps).catch(() => null),
+          fetchFormulaV3ShadowCurves(seriesTimestamps).catch(() => null),
+        ]);
+        baselineItems = baselineResult?.items || {};
+        formulaV3Items = shadowResult?.items || {};
       }
       if (requestId !== requestSequence.current) return;
       const panelsWithBaselines = (result.panels || []).map((panel: DcnPanel) => ({
