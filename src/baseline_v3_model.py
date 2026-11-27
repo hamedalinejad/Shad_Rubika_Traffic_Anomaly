@@ -143,15 +143,27 @@ def build_formula_v3_walk_forward(
     shifted_index = utc_index + pd.Timedelta(hours=level_exclusion_hours)
     query_index = shifted_index.union(utc_index).sort_values()
     level_source = pd.Series(clean_residual, index=shifted_index).reindex(query_index)
-    level = level_source.rolling(
-        f"{level_window_hours:g}h", min_periods=1, closed="both"
-    ).median().reindex(utc_index).to_numpy(dtype=np.float64)
     level_count_source = pd.Series(
         np.isfinite(clean_residual).astype(np.int32), index=shifted_index
     ).reindex(query_index)
-    level_count = level_count_source.rolling(
-        f"{level_window_hours:g}h", min_periods=1, closed="both"
-    ).sum().reindex(utc_index).fillna(0).to_numpy(dtype=np.int32)
+    level_started = perf_counter()
+
+    def calculate_level() -> np.ndarray:
+        return level_source.rolling(
+            f"{level_window_hours:g}h", min_periods=1, closed="both"
+        ).median().reindex(utc_index).to_numpy(dtype=np.float64)
+
+    def calculate_level_count() -> np.ndarray:
+        return level_count_source.rolling(
+            f"{level_window_hours:g}h", min_periods=1, closed="both"
+        ).sum().reindex(utc_index).fillna(0).to_numpy(dtype=np.int32)
+
+    with ThreadPoolExecutor(max_workers=min(reference_workers, 2)) as executor:
+        level_future = executor.submit(calculate_level)
+        level_count_future = executor.submit(calculate_level_count)
+        level = level_future.result()
+        level_count = level_count_future.result()
+    level_compute_seconds = perf_counter() - level_started
 
     expected = base + level
     z = np.full(n, np.nan, dtype=np.float64)
@@ -162,17 +174,34 @@ def build_formula_v3_walk_forward(
     # Closed-left makes the 14-day calibration strictly past-only.
     abs_z_series = pd.Series(abs_z, index=utc_index)
     calibration_window = f"{calibration_days:g}D"
-    m50 = abs_z_series.rolling(
-        calibration_window, min_periods=1, closed="left"
-    ).quantile(0.50).to_numpy(dtype=np.float64)
-    m80 = abs_z_series.rolling(
-        calibration_window, min_periods=1, closed="left"
-    ).quantile(0.80).to_numpy(dtype=np.float64)
-    calibration_count = pd.Series(
+    calibration_count_series = pd.Series(
         np.isfinite(abs_z).astype(np.int32), index=utc_index
-    ).rolling(
-        calibration_window, min_periods=1, closed="left"
-    ).sum().fillna(0).to_numpy(dtype=np.int32)
+    )
+    calibration_started = perf_counter()
+
+    def calculate_m50() -> np.ndarray:
+        return abs_z_series.rolling(
+            calibration_window, min_periods=1, closed="left"
+        ).quantile(0.50).to_numpy(dtype=np.float64)
+
+    def calculate_m80() -> np.ndarray:
+        return abs_z_series.rolling(
+            calibration_window, min_periods=1, closed="left"
+        ).quantile(0.80).to_numpy(dtype=np.float64)
+
+    def calculate_calibration_count() -> np.ndarray:
+        return calibration_count_series.rolling(
+            calibration_window, min_periods=1, closed="left"
+        ).sum().fillna(0).to_numpy(dtype=np.int32)
+
+    with ThreadPoolExecutor(max_workers=min(reference_workers, 3)) as executor:
+        m50_future = executor.submit(calculate_m50)
+        m80_future = executor.submit(calculate_m80)
+        calibration_count_future = executor.submit(calculate_calibration_count)
+        m50 = m50_future.result()
+        m80 = m80_future.result()
+        calibration_count = calibration_count_future.result()
+    calibration_compute_seconds = perf_counter() - calibration_started
 
     expected_calibration_samples = int(round(calibration_days * DAY_MS / GRID_INTERVAL_MS))
     minimum_calibration_samples = int(np.ceil(expected_calibration_samples * calibration_coverage))
@@ -239,6 +268,8 @@ def build_formula_v3_walk_forward(
         "reference_max_samples": weeks * (2 * radius + 1),
         "reference_workers": reference_workers,
         "reference_compute_seconds": round(reference_compute_seconds, 6),
+        "level_compute_seconds": round(level_compute_seconds, 6),
+        "calibration_compute_seconds": round(calibration_compute_seconds, 6),
     }
     metadata = {
         "algorithm": "causal_weekly_mad_adaptive_level_quantile_v3",
@@ -254,6 +285,7 @@ def build_formula_v3_walk_forward(
         "calibration_quantiles": {"m50": 0.50, "m80": 0.80},
         "minimum_calibration_coverage_ratio": calibration_coverage,
         "reference_workers": reference_workers,
+        "parallel_execution": "vectorized weekly reference + concurrent Level and Calibration rolling calculations",
         "diagnostics": diagnostics,
         "activation": "offline_preview_only",
     }
