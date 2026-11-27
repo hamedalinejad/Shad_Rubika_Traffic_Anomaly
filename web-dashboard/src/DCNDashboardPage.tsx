@@ -1123,6 +1123,17 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
                     onClick={() => setBaselineSourceBySeries((state) => ({ ...state, [key]: "formula_v3_frozen_reference" }))}>Frozen V3 test</button>
                   <button type="button" className={baselineSource === "core_active" ? "is-active" : ""} aria-pressed={baselineSource === "core_active"}
                     onClick={() => setBaselineSourceBySeries((state) => ({ ...state, [key]: "core_active" }))}>Core Active</button>
+                  {!formulaV3FrozenAvailable && (
+                    <small className="query-threshold-help" style={{ flexBasis: "100%" }}>
+                      Frozen V3 test unavailable · {series.formula_v3_frozen_meta?.reason || "No matching saved Formula v3 artifact or valid READY anchor was found."}
+                      {typeof series.formula_v3_frozen_meta?.historical_context_rows === "number"
+                        ? " · Artifact rows " + Number(series.formula_v3_frozen_meta.historical_context_rows).toLocaleString("en-US")
+                        : ""}
+                      {typeof series.formula_v3_frozen_meta?.live_bus_rows === "number"
+                        ? " · Current Bus rows " + Number(series.formula_v3_frozen_meta.live_bus_rows).toLocaleString("en-US")
+                        : ""}
+                    </small>
+                  )}
                   {baselineSource === "formula_v3_candidate" && !formulaCandidateAvailable && (series.formula_v3_points || []).length > 0 && (
                     <small className="query-threshold-help" style={{ flexBasis: "100%" }}>
                       Formula v3 Live is selected, but the live window has no READY samples yet. Select Frozen V3 test to compare current telemetry against a clearly labelled, fixed historical reference.
