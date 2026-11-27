@@ -620,7 +620,6 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
   const absZ = latest.z === null ? null : Math.abs(latest.z);
   const stateLabel = latest.status || "UNKNOWN";
   const modelDiagnostics = series.formula_v3_meta?.diagnostics || {};
-  const buildMetrics = series.formula_v3_build_metrics || {};
   const readyCoverage = typeof buildMetrics.ready_coverage_ratio === "number"
     ? (buildMetrics.ready_coverage_ratio * 100).toFixed(1) + "%"
     : "—";
@@ -1055,19 +1054,21 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
                 {hasThresholdInput && !hasBaselineMedian && (
                   <p className="query-threshold-notice">Threshold values are saved for this query, but no active READY Baseline median points are available to draw the lines.</p>
                 )}
-                {series.baseline_points?.length && !hasInnerQuantiles && (
+                {displaySeries.baseline_points?.length && !hasInnerQuantiles && baselineSource === "core_active" && (
                   <p className="query-baseline-notice">
-                    P25–P75 values are not stored in this active Baseline version. Rebuild the Baseline to generate the inner range.
+                    P25–P75 values are not stored in this Core active Baseline version.
                   </p>
                 )}
                 <div className="query-baseline-legend">
                   <span><i className="query-legend-live" /> LIVE TELEMETRY</span>
-                  <span><i className="query-legend-baseline" /> BASELINE MEDIAN</span>
-                  <span><i className="query-legend-outer-band" /> ROBUST ENVELOPE · ±3σ (legacy P10–P90)</span>
-                  <span><i className="query-legend-inner-band" /> INNER BAND · P25–P75</span>
+                  <span><i className="query-legend-baseline" /> {baselineSource === "formula_v3_candidate" ? "FORMULA V3 EXPECTED" : "CORE BASELINE MEDIAN"}</span>
+                  <span><i className="query-legend-outer-band" /> {baselineSource === "formula_v3_candidate" ? "CALIBRATED 80% BAND" : "ROBUST ENVELOPE · ±3σ / P10–P90"}</span>
+                  <span><i className="query-legend-inner-band" /> {baselineSource === "formula_v3_candidate" ? "CALIBRATED 50% BAND" : "INNER BAND · P25–P75"}</span>
                   {thresholdValues.abovePercent !== null && <span><i className="query-legend-threshold-upper" /> +{percentLabel(thresholdValues.abovePercent)} ABOVE</span>}
                   {thresholdValues.belowPercent !== null && <span><i className="query-legend-threshold-lower" /> −{percentLabel(thresholdValues.belowPercent)} BELOW</span>}
-                  <small>{series.baseline_status === "active"
+                  <small>{baselineSource === "formula_v3_candidate"
+                    ? `FORMULA V3 CANDIDATE · VERSION ${series.formula_v3_run_id || "SAVED BUILD"}`
+                    : series.baseline_status === "active"
                     ? `CORE BASELINE · VERSION ${series.baseline_id || "ACTIVE"}`
                     : series.baseline_status === "active_no_ready_slots"
                       ? "CORE BASELINE · NO READY SLOTS IN THIS WINDOW"
