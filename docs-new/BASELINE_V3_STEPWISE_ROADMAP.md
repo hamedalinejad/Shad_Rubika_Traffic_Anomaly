@@ -109,7 +109,8 @@ m80_t=Q_{0.80}(|z_i|),\quad t-14d\le i<t
 
 ## 4.2 اتصال Shadow به داشبوردهای زنده
 
-- API فقط‌خواندنی `POST /api/baselines/builder/shadow-curves` آخرین Artifact تکمیل‌شده Formula v3 را برای Seriesهای درخواست‌شده پیدا می‌کند و نقاط هم‌زمان با timestampهای زنده را برمی‌گرداند.
+- API فقط‌خواندنی `POST /api/baselines/builder/shadow-curves` آخرین Artifact تکمیل‌شده Formula v3 را برای Seriesهای درخواست‌شده پیدا می‌کند. Run manifestها از `data/reports/baseline_builder/<date>/<run_id>/` و CSV هر Series از `data/reports/<baseline_folder>/` خوانده می‌شود؛ ریشه مجاز Artifact برابر کل `data/reports` است و SHA-256 آن پیش از استفاده بررسی می‌شود.
+- اگر timestamp زنده داخل Artifact باشد، نقطه READY ذخیره‌شده حفظ می‌شود؛ برای timestampهای خارج از Artifact یا نقاط ذخیره‌شده غیر READY، مدل causal V3 با Raw History همان Artifact به‌علاوه Bus ادامه پیدا می‌کند. هم‌پوشانی جزئی دیگر نباید نمونه‌های جدید Live را حذف کند.
 - مسیر Shadow به Core Baseline API یا Active Pointer وابسته نیست و هیچ داده عملیاتی را تغییر نمی‌دهد.
 - داشبوردهای DCN، MCI-WAN، Keyhan و Shad/Rubika نمودار مستقل Shadow دارند: Live/Expected، باندهای کالیبره ۵۰٪ و ۸۰٪، وضعیت READY و Z-score با راهنمای ±۳. Expected و باندها در نمودار همگی در مقیاس خام‌اند؛ Artifactهای قدیمی نیز در لایه API سازگار خوانده می‌شوند.
 - درخواست Shadow به ۱۸۰ timestamp اخیر برای هر Series محدود شده و با درخواست Baseline فعال به‌صورت موازی انجام می‌شود تا تأخیر refresh کمتر شود. API دنباله ۲۴۰ ردیف آخر هر Artifact را با cache محدود LRU نگه می‌دارد تا فایل‌های تاریخچه در هر refresh دوباره کامل خوانده نشوند.
