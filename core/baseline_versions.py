@@ -110,6 +110,32 @@ def read_active(root: Path, panel_folder: str) -> dict[str, Any] | None:
     return data
 
 
+def _is_v2_model(manifest: dict[str, Any]) -> bool:
+    """Identify the statistical model generation without conflating it with file schema.
+
+    schema_version describes the persisted Baseline contract and can be shared by
+    older builders. Model-specific validation is enabled only by explicit v2
+    builder/algorithm metadata.
+    """
+    builder_version = str(manifest.get("builder_version") or "").strip().casefold()
+    algorithm = str(manifest.get("algorithm") or "").strip().casefold()
+
+    raw_algorithm_version = manifest.get("algorithm_version")
+    version_is_v2 = False
+    if not isinstance(raw_algorithm_version, bool) and raw_algorithm_version is not None:
+        try:
+            numeric_version = float(raw_algorithm_version)
+            version_is_v2 = numeric_version >= 2 and numeric_version.is_integer()
+        except (TypeError, ValueError, OverflowError):
+            version_is_v2 = False
+
+    return (
+        builder_version.endswith("_v2")
+        or algorithm.endswith("_v2")
+        or version_is_v2
+    )
+
+
 def _validate_artifact_frame(df: Any, manifest: dict[str, Any], series_id: str) -> list[str]:
     """Validate the complete decision table before a version can be activated.
 
@@ -121,6 +147,7 @@ def _validate_artifact_frame(df: Any, manifest: dict[str, Any], series_id: str) 
     import pandas as pd
 
     errors: list[str] = []
+    is_v2_model = _is_v2_model(manifest)
     required = {"weekday_index", "slot_index", "count", "median", "status"}
     missing = sorted(required - set(df.columns))
     if missing:
@@ -231,7 +258,7 @@ def _validate_artifact_frame(df: Any, manifest: dict[str, Any], series_id: str) 
         if np.any(valid_bounds & ((lower > center) | (center > upper))):
             errors.append("artifact robust bounds must satisfy lower_bound <= median <= upper_bound")
 
-    if is_v2_model:
+    if is_v2_model and {"value_transform", "seasonality"}.issubset(df.columns):
         transforms = df["value_transform"].astype("string").str.strip().str.lower()
         seasons = df["seasonality"].astype("string").str.strip().str.lower()
         if transforms.isna().any() or not transforms.isin({"log1p", "identity"}).all():
@@ -258,6 +285,7 @@ def _validate_artifact_frame(df: Any, manifest: dict[str, Any], series_id: str) 
         errors.append(f"manifest min_samples_ready is invalid: {exc}")
         return errors
 
+    counts = numeric.get("count")
     if counts is not None and "count" in present and present["count"].all():
         # READY must be backed by enough observations and, for v2, independent cycles.
         is_ready = statuses.eq("READY").to_numpy(dtype=bool)
