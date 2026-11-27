@@ -1035,7 +1035,7 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
         "history_collection_name": selected_collection["name"],
         "history_collection_kind": selected_collection["kind"],
         "run_directory": str(run_dir),
-        "message": "Baseline build from the selected History collection has been started.",
+        "message": "Formula v3 build for the single selected History panel has been started.",
     }
 
 
