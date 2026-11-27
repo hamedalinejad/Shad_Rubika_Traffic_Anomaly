@@ -450,6 +450,7 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
         <line x1="28" x2="932" y1={zY(0)} y2={zY(0)} stroke="var(--line)" />
         <path d={zPath} fill="none" stroke="#7c3aed" strokeWidth="1.8" />
       </svg>
+      <small style={{ color: "var(--muted)", fontSize: 9 }}>The ±3σ lines are visual reference guides only; the calibrated 80% band count above is a separate empirical comparison, not an automatic alert.</small>
     </div>
   );
 }
