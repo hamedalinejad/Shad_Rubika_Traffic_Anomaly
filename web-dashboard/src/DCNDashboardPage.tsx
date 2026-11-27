@@ -567,10 +567,10 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
         <path d={zPath} fill="none" stroke="#7c3aed" strokeWidth="1.8" />
       </svg>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 10, fontSize: 9, color: "var(--muted)" }}>
-        <span>Reference samples · median {Number(modelDiagnostics.reference_count_median || 0).toFixed(1)} / max {Number(modelDiagnostics.reference_max_samples || 0)}</span>
-        <span>Level samples · median {Number(modelDiagnostics.level_sample_count_median || 0).toFixed(1)}</span>
-        <span>Calibration samples · median {Number(modelDiagnostics.calibration_sample_count_median || 0).toFixed(1)}</span>
-        <span>Workers · {Number(modelDiagnostics.reference_workers || 0)}</span>
+        <span>Reference samples · median {typeof modelDiagnostics.reference_count_median === "number" ? modelDiagnostics.reference_count_median.toFixed(1) : "—"} / max {typeof modelDiagnostics.reference_max_samples === "number" ? modelDiagnostics.reference_max_samples : "—"}</span>
+        <span>Level samples · median {typeof modelDiagnostics.level_sample_count_median === "number" ? modelDiagnostics.level_sample_count_median.toFixed(1) : "—"}</span>
+        <span>Calibration samples · median {typeof modelDiagnostics.calibration_sample_count_median === "number" ? modelDiagnostics.calibration_sample_count_median.toFixed(1) : "—"}</span>
+        <span>Workers · {typeof modelDiagnostics.reference_workers === "number" ? modelDiagnostics.reference_workers : "—"}</span>
         <span>Reference compute · {typeof modelDiagnostics.reference_compute_seconds === "number" ? modelDiagnostics.reference_compute_seconds.toFixed(2) + "s" : "—"}</span>
       </div>
       <small style={{ color: "var(--muted)", fontSize: 9 }}>The ±3σ lines are visual reference guides only. Same-side runs and 80% band excursions are diagnostics, not automatic alerts or confirmed incidents.</small>
