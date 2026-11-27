@@ -1,4 +1,4 @@
-"""Robust weighted seasonal Baseline model (v2).
+"""Robust weighted seasonal Baseline model (v3).
 
 The builder is intentionally a statistical reference generator only. Stateful
 drift correction and online detectors belong to the Core runtime, not here.
@@ -213,11 +213,11 @@ def build_weighted_seasonal_baseline(
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Build 7×720 robust seasonal references from immutable prepared history."""
     if frame is None or frame.empty:
-        raise RuntimeError("No valid historical observations are available for Baseline v2.")
+        raise RuntimeError("No valid historical observations are available for Baseline v3.")
     required = {"baseline_slot_timestamp_ms", "weekday_index", "slot_index", "value"}
     missing = sorted(required - set(frame.columns))
     if missing:
-        raise ValueError(f"Baseline v2 input is missing columns: {missing}")
+        raise ValueError(f"Baseline v3 input is missing columns: {missing}")
     min_samples_ready = _positive_integer(min_samples_ready, "min_samples_ready")
 
     algorithm = config if isinstance(config, dict) else {}
@@ -233,8 +233,6 @@ def build_weighted_seasonal_baseline(
     radius = int(round(radius_minutes / interval_minutes))
     if not np.isclose(radius * interval_minutes, radius_minutes):
         raise ValueError("window_radius_minutes must align to the 2-minute Baseline grid")
-    if not np.isclose(radius * interval_minutes, radius_minutes):
-        raise ValueError("window_radius_minutes must align to the 2-minute Baseline grid")
     lam = float(algorithm.get("recency_lambda", 0.25))
     if not np.isfinite(lam) or lam < 0:
         raise ValueError("recency_lambda must be finite and non-negative")
@@ -244,6 +242,12 @@ def build_weighted_seasonal_baseline(
     band_sigma = float(algorithm.get("display_band_sigma", 3.0))
     if not np.isfinite(band_sigma) or band_sigma <= 0:
         raise ValueError("display_band_sigma must be finite and positive")
+    minimum_acf = float(algorithm.get("minimum_acf", 0.15))
+    weekly_acf_lift = float(algorithm.get("weekly_acf_lift", 0.03))
+    if not np.isfinite(minimum_acf) or not 0.0 <= minimum_acf <= 1.0:
+        raise ValueError("minimum_acf must be finite and between 0 and 1")
+    if not np.isfinite(weekly_acf_lift) or not 0.0 <= weekly_acf_lift <= 2.0:
+        raise ValueError("weekly_acf_lift must be finite and between 0 and 2")
 
     ordered = frame.sort_values("baseline_slot_timestamp_ms").reset_index(drop=True)
     raw_timestamp_values = pd.to_numeric(
@@ -257,6 +261,13 @@ def build_weighted_seasonal_baseline(
         raise ValueError("Baseline v3 requires positive integer millisecond grid timestamps")
     if np.any(np.abs(raw_timestamp_values) > 2**53):
         raise ValueError("Baseline v3 timestamps exceed the exact float64 integer range")
+    if "series_id" in ordered.columns:
+        series_ids = {
+            str(value).strip()
+            for value in ordered["series_id"].dropna().unique().tolist()
+        }
+        if len(series_ids) > 1:
+            raise ValueError("Baseline v3 accepts exactly one series_id per build")
     timestamps = raw_timestamp_values.astype(np.int64)
     if np.any((timestamps - 60_000) % GRID_INTERVAL_MS != 0):
         raise ValueError("Baseline v3 timestamps must align to the Iran 2-minute :01/:03 grid")
