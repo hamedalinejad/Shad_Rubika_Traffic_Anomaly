@@ -830,7 +830,38 @@ def _run_manual(
         artifact = builder.save()
         builder.print_report()
 
+    # Publish an immutable integrity manifest beside the CSV. This candidate
+    # store is intentionally separate from Core active.json / Parquet.
+    artifact_sha256 = _sha256_file(artifact)
+    artifact_manifest_path = artifact.with_name(artifact.name + ".manifest.json")
+    candidate_version_id = (
+        str(manifest.get("run_id") or "run") + "-" + str(panel.get("panel_folder") or folder)
+    )
     preview_result = builder.meta.get("experimental_v3_preview") or {}
+    artifact_manifest = {
+        "schema_version": 1,
+        "artifact_type": "formula_v3_candidate",
+        "candidate_version_id": candidate_version_id,
+        "run_id": str(manifest.get("run_id") or ""),
+        "series_id": str(panel.get("series_id") or ""),
+        "panel_folder": str(panel.get("panel_folder") or ""),
+        "panel_title": str(panel.get("panel_title") or ""),
+        "artifact_file": str(artifact.relative_to(ROOT)),
+        "artifact_sha256": artifact_sha256,
+        "artifact_size_bytes": int(artifact.stat().st_size),
+        "algorithm": builder.meta.get("algorithm"),
+        "algorithm_version": builder.meta.get("algorithm_version"),
+        "artifact_schema_version": (builder.meta.get("formula_v3") or {}).get("artifact_schema_version"),
+        "created_at_utc": _utc_now(),
+        "window_start": builder.meta.get("window_start"),
+        "window_end": builder.meta.get("window_end"),
+        "ready_slots": int(ready),
+        "observed_slots": int(preview_result.get("rows") or len(frame)),
+        "formula_v3": builder.meta.get("formula_v3") or {},
+        "report_files": builder.meta.get("files") or {},
+    }
+    _write_json_atomic(artifact_manifest_path, artifact_manifest)
+
     preview_diagnostics = preview_result.get("diagnostics") or {}
     preview_expected_slots = int(preview_diagnostics.get("slots_expected") or 0)
     expected_history_samples = int(
@@ -843,7 +874,11 @@ def _run_manual(
         "query_file": panel["query_file"],
         "status": "COMPLETED",
         "baseline_file": str(artifact.relative_to(ROOT)),
-        "baseline_version": builder.meta.get("baseline_version"),
+        "baseline_version": candidate_version_id,
+        "baseline_artifact_sha256": artifact_sha256,
+        "baseline_artifact_size_bytes": int(artifact.stat().st_size),
+        "baseline_artifact_manifest": str(artifact_manifest_path.relative_to(ROOT)),
+        "baseline_report_file": str((builder.meta.get("files") or {}).get("report") or ""),
         "baseline_rows": (
             int(preview_result.get("rows") or 0)
             if preview_only else int(builder.meta.get("total_slots") or len(frame))
