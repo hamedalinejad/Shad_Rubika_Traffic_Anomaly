@@ -765,15 +765,9 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
         raise BaselineStudioError(
             f"window_days must be between {minimum_window} and {MAX_WINDOW_DAYS}."
         )
-    try:
-        raw_min_samples = payload.get("min_samples_ready", info["settings"]["min_samples_ready"])
-        if isinstance(raw_min_samples, bool):
-            raise ValueError
-        min_samples_ready = int(raw_min_samples)
-        if str(min_samples_ready) != str(raw_min_samples).strip() or min_samples_ready < 1:
-            raise ValueError
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise BaselineStudioError("min_samples_ready must be a positive whole number.") from exc
+    # Formula v3 readiness is controlled by its 14-day calibration coverage.
+    # Keep the worker's legacy argument at 1 only for interface compatibility.
+    min_samples_ready = 1
     # Formula v3 uses a six-week causal reference plus a 14-day calibration
     # warm-up; the legacy per-weekday minimum-sample rule does not apply.
 
