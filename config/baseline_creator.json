@@ -1,5 +1,5 @@
 {
-  "baseline_window_days": 120,
+  "baseline_window_days": 84,
   "max_fill_missing_points": 2,
   "max_parallel_panels": 1,
   "description": "Formula-v3 Baseline Studio accepts exactly one selected History panel per run. Parallel calculation is controlled by config/baseline.json -> algorithm.formula_v3.reference_workers. History data is read from immutable History runs; Baseline never queries Grafana.",
