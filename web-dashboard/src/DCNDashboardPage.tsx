@@ -543,7 +543,7 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
   const historicalModelPoints = (series.formula_v3_historical_points || [])
     .filter((point) => Number.isFinite(point.timestamp_ms))
     .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
-  const useHistoricalArtifact = !liveDrawable.length && historicalModelPoints.some(
+  const useHistoricalArtifact = historicalModelPoints.some(
     (point) => point.status === "READY" && Number.isFinite(point.expected),
   );
   const points = useHistoricalArtifact ? historicalModelPoints : liveModelPoints;
