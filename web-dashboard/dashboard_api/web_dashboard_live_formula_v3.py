@@ -299,7 +299,6 @@ def build_live_formula_v3_shadow(
                             "algorithm": "causal_weekly_mad_adaptive_level_quantile_v3",
                             "algorithm_version": 3,
                             "diagnostics": {
-                                "rows_input": len(rows),
                                 "minimum_calibration_samples": minimum_calibration_samples,
                             },
                         },
