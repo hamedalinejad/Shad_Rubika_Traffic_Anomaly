@@ -766,6 +766,13 @@ export function BaselineStudioPage() {
             <Metric label="REFERENCE ROWS" value={previewData.formula_v3?.diagnostics?.rows_with_reference?.toLocaleString?.() ?? "—"} />
             <Metric label="LEVEL ROWS" value={previewData.formula_v3?.diagnostics?.rows_with_level?.toLocaleString?.() ?? "—"} />
             <Metric label="REFERENCE WORKERS" value={previewData.formula_v3?.reference_workers ?? 5} />
+            <Metric label="REFERENCE CALC" value={typeof previewData.formula_v3?.diagnostics?.reference_compute_seconds === "number" ? previewData.formula_v3.diagnostics.reference_compute_seconds.toFixed(2) + "s" : "—"} />
+            <Metric label="LEVEL + CALIBRATION" value={
+              typeof previewData.formula_v3?.diagnostics?.level_compute_seconds === "number"
+                && typeof previewData.formula_v3?.diagnostics?.calibration_compute_seconds === "number"
+                ? (previewData.formula_v3.diagnostics.level_compute_seconds + previewData.formula_v3.diagnostics.calibration_compute_seconds).toFixed(2) + "s"
+                : "—"
+            } />
           </div>
           <FormulaPreviewChart rows={previewData.rows || []} />
           <p className="baseline-muted">{previewData.artifact}</p>
