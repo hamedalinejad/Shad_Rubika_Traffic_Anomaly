@@ -1,9 +1,9 @@
 {
-  "version": "2.0",
-  "description": "Robust weighted seasonal Baseline v2 for SHAD + RUBIKA; legacy artifacts remain readable.",
+  "version": "3.0",
+  "description": "Causal formula-based Baseline v3. Legacy statistical builders are not used by this branch's Baseline Studio path.",
   "window": {
-    "default_days": 60,
-    "min_days": 7,
+    "default_days": 84,
+    "min_days": 60,
     "allow_full_history": true,
     "minimum_coverage_ratio": 0.95
   },
@@ -95,25 +95,15 @@
     "percentile_method": "linear"
   },
   "algorithm": {
-    "seasonality": "auto",
-    "weekly_cycles": 6,
-    "daily_cycles": 14,
-    "window_radius_minutes": 30,
-    "recency_lambda": 0.25,
-    "minimum_acf": 0.15,
-    "weekly_acf_lift": 0.03,
-    "transform": "auto",
-    "sigma_floor": 0.02,
-    "display_band_sigma": 3,
-    "preview_v3": {
+    "formula_v3": {
       "enabled": true,
-      "history_cycles": 8,
-      "minimum_cycles": 6,
-      "window_radius_slots": 1,
-      "recency_half_life_days": 28,
-      "transform": "auto",
+      "history_weeks": 6,
+      "window_radius_slots": 3,
       "sigma_floor": 0.07,
-      "display_band_sigma": 3,
+      "level_window_hours": 24,
+      "level_exclusion_hours": 2,
+      "calibration_days": 14,
+      "minimum_calibration_coverage_ratio": 0.95,
       "preview_only": true
     }
   }
