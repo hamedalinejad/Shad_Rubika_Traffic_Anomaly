@@ -790,7 +790,11 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     <strong style={{ fontSize: 11, letterSpacing: ".06em" }}>EXPERIMENTAL MODEL · FORMULA V3</strong>
                     <span className={"query-status " + (series.formula_v3_status === "shadow_ready" ? "query-status-ready" : "query-status-waiting")}>
-                      {series.formula_v3_source === "collector_bus_recomputed" || series.formula_v3_source === "persistent_live_cache" ? "LIVE COMPUTED" : series.formula_v3_status === "shadow_ready" ? "ARTIFACT MATCHED" : series.formula_v3_status === "shadow_no_overlap" ? "NO TIME OVERLAP" : "PREVIEW NOT AVAILABLE"}
+                      {series.formula_v3_source === "collector_bus_recomputed" || series.formula_v3_source === "persistent_live_cache"
+                        ? series.formula_v3_status === "shadow_ready" ? "LIVE READY" : "LIVE WARMUP"
+                        : series.formula_v3_status === "shadow_ready" ? "ARTIFACT READY"
+                          : series.formula_v3_status === "shadow_warmup" ? "ARTIFACT WARMUP"
+                            : series.formula_v3_status === "shadow_no_overlap" ? "NO TIME OVERLAP" : "PREVIEW NOT AVAILABLE"}
                     </span>
                   </div>
                   <FormulaV3ShadowChart series={series} />
@@ -811,7 +815,13 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
                   <span><i className="query-legend-inner-band" /> INNER BAND · P25–P75</span>
                   {thresholdValues.abovePercent !== null && <span><i className="query-legend-threshold-upper" /> +{percentLabel(thresholdValues.abovePercent)} ABOVE</span>}
                   {thresholdValues.belowPercent !== null && <span><i className="query-legend-threshold-lower" /> −{percentLabel(thresholdValues.belowPercent)} BELOW</span>}
-                  <small>{series.baseline_status === "active" || series.baseline_status === "active_no_ready_slots" ? `VERSION · ${series.baseline_id || "ACTIVE"}` : "BASELINE · NOT AVAILABLE"}</small>
+                  <small>{series.baseline_status === "active"
+                    ? `CORE BASELINE · VERSION ${series.baseline_id || "ACTIVE"}`
+                    : series.baseline_status === "active_no_ready_slots"
+                      ? "CORE BASELINE · NO READY SLOTS IN THIS WINDOW"
+                      : series.baseline_status === "unavailable"
+                        ? "CORE BASELINE · NOT ACTIVATED"
+                        : "CORE BASELINE · " + String(series.baseline_status || "UNKNOWN").replace(/_/g, " ").toUpperCase()}</small>
                 </div>
                 <div className="query-chart-foot">
                   <span>{series.series_id ? `SERIES · ${series.series_id}` : series.itemid ? `ITEM · ${series.itemid}` : "UNMAPPED SOURCE QUERY"}</span>
