@@ -1,0 +1,326 @@
+"""Restart-safe, causal Formula v3 live Shadow evaluator.
+
+The evaluator is intentionally isolated from Core's active Baseline and from
+Collector writes. It reads a bounded history window from the configured Bus,
+recomputes the canonical Formula v3 walk-forward model, and persists only a
+small derived tail in its own SQLite cache. A cache miss or process restart is
+safe: the Bus remains the source of truth and the tail is rebuilt from it.
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+import sqlite3
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from src.baseline_v3_model import build_formula_v3_walk_forward
+
+_GRID_MS = 120_000
+_GRID_PHASE_MS = 60_000
+_HISTORY_MS = 56 * 86_400_000
+_CACHE_TAIL_ROWS = 5_000
+_IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_LOCK = threading.RLock()
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    value = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(value, dict):
+        raise ValueError(f"Expected a JSON object in {path}")
+    return value
+
+
+def _finite(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _slot(timestamp_ms: int) -> int:
+    offset = (int(timestamp_ms) - _GRID_PHASE_MS) % _GRID_MS
+    signed = offset if offset <= _GRID_MS // 2 else offset - _GRID_MS
+    return int(timestamp_ms) - signed
+
+
+def _safe_point(row: Any) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key in (
+        "timestamp_ms", "expected", "lower_50", "upper_50", "lower_80",
+        "upper_80", "z", "base", "level", "sigma", "reference_count",
+        "level_sample_count", "calibration_sample_count", "status",
+    ):
+        value = row[key]
+        if key == "status":
+            result[key] = str(value)
+        elif value is None or not math.isfinite(float(value)):
+            result[key] = None
+        elif key in {"timestamp_ms", "reference_count", "level_sample_count", "calibration_sample_count"}:
+            result[key] = int(value)
+        else:
+            result[key] = float(value)
+    return result
+
+
+def _cache_connection(path: Path) -> sqlite3.Connection:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path), timeout=15.0)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=FULL")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS formula_v3_live_cache (
+            series_id TEXT PRIMARY KEY,
+            fingerprint TEXT NOT NULL,
+            points_json TEXT NOT NULL,
+            updated_at_utc TEXT NOT NULL
+        )
+    """)
+    return conn
+
+
+def _bus_rows(
+    conn: sqlite3.Connection,
+    table: str,
+    series_id: str,
+    lower_ms: int,
+    upper_ms: int,
+) -> tuple[list[dict[str, Any]], str]:
+    columns = {str(row[1]) for row in conn.execute(f'PRAGMA table_info("{table}")')}
+    if "series_id" not in columns:
+        raise ValueError(f"Bus table {table} has no series_id column")
+    if "source_timestamp_ms" in columns and "timestamp_ms" in columns:
+        ts_expr = "COALESCE(source_timestamp_ms, timestamp_ms)"
+    elif "source_timestamp_ms" in columns:
+        ts_expr = "source_timestamp_ms"
+    elif "timestamp_ms" in columns:
+        ts_expr = "timestamp_ms"
+    else:
+        raise ValueError(f"Bus table {table} has no supported timestamp column")
+    value_expr = "value_raw" if "value_raw" in columns else "value"
+    if value_expr not in columns:
+        raise ValueError(f"Bus table {table} has no value column")
+    id_expr = "id" if "id" in columns else "rowid"
+    grid_expr = "grid_status" if "grid_status" in columns else "'unknown'"
+    query = f'''
+        SELECT {id_expr} AS row_id, {ts_expr} AS source_ts,
+               "{value_expr}" AS raw_value, {grid_expr} AS grid_status
+        FROM "{table}"
+        WHERE series_id = ? AND {ts_expr} >= ? AND {ts_expr} <= ?
+        ORDER BY {ts_expr} ASC, {id_expr} ASC
+    '''
+    rows = conn.execute(query, (series_id, lower_ms, upper_ms)).fetchall()
+    max_id = max((int(row["row_id"]) for row in rows if row["row_id"] is not None), default=0) if isinstance(rows, list) else 0
+    count = len(rows)
+    max_ts = max((int(row["source_ts"]) for row in rows if row["source_ts"] is not None), default=0)
+    fingerprint = f"{max_id}:{count}:{max_ts}:{lower_ms}:{upper_ms}"
+    return [dict(row) for row in rows], fingerprint
+
+
+def _normalise_observations(rows: list[dict[str, Any]]) -> pd.DataFrame:
+    by_slot: dict[int, list[float]] = {}
+    for row in rows:
+        status = str(row.get("grid_status") or "unknown").strip().casefold()
+        if status in {"interpolated", "conflict"}:
+            continue
+        try:
+            timestamp = int(row["source_ts"])
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if timestamp <= 0:
+            continue
+        value = _finite(row.get("raw_value"))
+        if value is None or value <= -1:
+            continue
+        slot = _slot(timestamp)
+        if slot % _GRID_MS != _GRID_PHASE_MS:
+            continue
+        by_slot.setdefault(slot, []).append(value)
+
+    # A slot with disagreeing source observations is ambiguous. Exclude it
+    # rather than choosing an arbitrary winner or silently averaging it.
+    observations: list[tuple[int, float]] = []
+    for timestamp, values in sorted(by_slot.items()):
+        if not values:
+            continue
+        if max(values) - min(values) > max(1e-12, abs(float(np.median(values))) * 1e-9):
+            continue
+        observations.append((timestamp, float(np.median(values))))
+    return pd.DataFrame(
+        {
+            "series_id": [""] * len(observations),
+            "baseline_slot_timestamp_ms": [item[0] for item in observations],
+            "value": [item[1] for item in observations],
+        }
+    )
+
+
+def _read_cached(
+    cache_path: Path,
+    series_id: str,
+    fingerprint: str,
+    requested: list[int],
+) -> list[dict[str, Any]] | None:
+    if not cache_path.is_file():
+        return None
+    with sqlite3.connect(str(cache_path), timeout=5.0) as conn:
+        row = conn.execute(
+            "SELECT fingerprint, points_json FROM formula_v3_live_cache WHERE series_id = ?",
+            (series_id,),
+        ).fetchone()
+    if not row or row[0] != fingerprint:
+        return None
+    try:
+        cached = json.loads(row[1])
+    except (TypeError, json.JSONDecodeError):
+        return None
+    by_timestamp = {int(point["timestamp_ms"]): point for point in cached}
+    if not all(timestamp in by_timestamp for timestamp in requested):
+        return None
+    return [by_timestamp[timestamp] for timestamp in requested]
+
+
+def _write_cached(
+    cache_path: Path,
+    series_id: str,
+    fingerprint: str,
+    points: list[dict[str, Any]],
+) -> None:
+    payload = json.dumps(points[-_CACHE_TAIL_ROWS:], ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    with _cache_connection(cache_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO formula_v3_live_cache(series_id, fingerprint, points_json, updated_at_utc)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(series_id) DO UPDATE SET
+                fingerprint=excluded.fingerprint,
+                points_json=excluded.points_json,
+                updated_at_utc=excluded.updated_at_utc
+            """,
+            (series_id, fingerprint, payload, now),
+        )
+
+
+def build_live_formula_v3_shadow(
+    requested: dict[str, list[int]],
+    project_root: Path,
+) -> dict[str, dict[str, Any]]:
+    """Calculate live Formula v3 points for every requested Series.
+
+    The query is bounded to the 56 days required by six weekly references and
+    the 14-day calibration window. No interpolation, zero-fill, or future
+    observations are introduced. A separate cache survives API process restarts.
+    """
+    collector_cfg = _read_json(project_root / "config" / "collector.json")
+    baseline_cfg = _read_json(project_root / "config" / "baseline.json")
+    bus_cfg = collector_cfg.get("bus") or {}
+    bus_path = Path(str(bus_cfg.get("sqlite_path") or "data/bus/points.sqlite")).expanduser()
+    if not bus_path.is_absolute():
+        bus_path = project_root / bus_path
+    table_default = str(bus_cfg.get("table") or "points")
+    registry = {
+        str(item.get("series_id") or "").strip(): item
+        for item in collector_cfg.get("series") or []
+        if isinstance(item, dict) and str(item.get("series_id") or "").strip()
+    }
+    formula_cfg = ((baseline_cfg.get("algorithm") or {}).get("formula_v3") or {})
+    if not isinstance(formula_cfg, dict) or formula_cfg.get("enabled") is not True:
+        return {
+            sid: {"status": "live_disabled", "reason": "Formula v3 is disabled in baseline.json.", "points": []}
+            for sid in requested
+        }
+    if not bus_path.is_file():
+        return {
+            sid: {"status": "bus_unavailable", "reason": f"Collector Bus database not found: {bus_path}", "points": []}
+            for sid in requested
+        }
+
+    cache_path = project_root / "data" / "baseline" / "formula_v3_live_cache.sqlite"
+    results: dict[str, dict[str, Any]] = {}
+    with _LOCK, sqlite3.connect(bus_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=15.0) as bus:
+        bus.row_factory = sqlite3.Row
+        bus.execute("PRAGMA query_only=ON")
+        for series_id, raw_timestamps in requested.items():
+            item = registry.get(series_id)
+            if not item:
+                results[series_id] = {"status": "series_unregistered", "reason": "Series is absent from Collector Registry.", "points": []}
+                continue
+            if item.get("enabled") is not True:
+                results[series_id] = {"status": "series_disabled", "reason": "Series is disabled in Collector Registry.", "points": []}
+                continue
+            table = str(item.get("bus_table") or table_default).strip()
+            if not _IDENTIFIER.fullmatch(table):
+                results[series_id] = {"status": "invalid_bus_table", "reason": "Invalid Bus table identifier in Collector Registry.", "points": []}
+                continue
+            timestamps = sorted({int(value) for value in raw_timestamps if int(value) > 0})
+            if not timestamps:
+                results[series_id] = {"status": "no_requested_timestamps", "reason": None, "points": []}
+                continue
+            upper_ms = max(timestamps) + _GRID_MS // 2
+            lower_ms = upper_ms - _HISTORY_MS
+            try:
+                rows, fingerprint = _bus_rows(bus, table, series_id, lower_ms, upper_ms)
+                cached = _read_cached(cache_path, series_id, fingerprint, timestamps)
+                if cached is not None:
+                    results[series_id] = {
+                        "status": "live_shadow_ready" if any(p.get("status") == "READY" for p in cached) else "live_shadow_warmup",
+                        "reason": None,
+                        "source": "persistent_live_cache",
+                        "matched_rows": len(cached),
+                        "points": cached,
+                    }
+                    continue
+                frame = _normalise_observations(rows)
+                if frame.empty:
+                    results[series_id] = {"status": "no_usable_observations", "reason": "No valid, non-conflicting observations exist in the 56-day causal window.", "points": []}
+                    continue
+                frame["series_id"] = series_id
+                frame = frame.sort_values("baseline_slot_timestamp_ms").reset_index(drop=True)
+                model, metadata = build_formula_v3_walk_forward(frame, config=formula_cfg)
+                by_timestamp = {
+                    int(row["timestamp_ms"]): _safe_point(row)
+                    for _, row in model.iterrows()
+                }
+                # The UI's timestamps are the source timestamps. Match them to
+                # their canonical two-minute slot, preserving exact source time
+                # in the response so the live line can be joined without drift.
+                points: list[dict[str, Any]] = []
+                for timestamp in timestamps:
+                    slot = _slot(timestamp)
+                    point = by_timestamp.get(slot)
+                    if point is None:
+                        continue
+                    point = dict(point)
+                    point["timestamp_ms"] = timestamp
+                    point["baseline_slot_timestamp_ms"] = slot
+                    points.append(point)
+                if points:
+                    # Persist the most recent derived tail, not the full raw
+                    # history. The Bus remains authoritative for rebuilds.
+                    tail = list(by_timestamp.values())[-_CACHE_TAIL_ROWS:]
+                    _write_cached(cache_path, series_id, fingerprint, tail)
+                results[series_id] = {
+                    "status": "live_shadow_ready" if any(p.get("status") == "READY" for p in points) else "live_shadow_warmup",
+                    "reason": None if points else "No requested live timestamps have a valid canonical slot.",
+                    "source": "collector_bus_recomputed",
+                    "matched_rows": len(points),
+                    "model_diagnostics": metadata.get("diagnostics") or {},
+                    "points": points,
+                }
+            except Exception as exc:
+                results[series_id] = {
+                    "status": "live_shadow_error",
+                    "reason": f"{type(exc).__name__}: {exc}",
+                    "points": [],
+                }
+    return results

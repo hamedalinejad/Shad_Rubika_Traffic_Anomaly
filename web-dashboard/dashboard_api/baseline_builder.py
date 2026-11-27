@@ -43,6 +43,7 @@ def _utc_now() -> str:
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 from process_utils import is_process_alive
+from web_dashboard_live_formula_v3 import build_live_formula_v3_shadow
 
 
 class BaselineStudioError(RuntimeError):
@@ -1236,7 +1237,26 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
     if not normalized:
         return {"ok": True, "mode": "shadow_only", "items": {}}
 
-    unresolved = set(normalized)
+    # Prefer a causal calculation over the immutable historical artifact. The
+    # live evaluator reads only Collector Bus observations up to each requested
+    # timestamp and keeps its derived tail in a separate, restart-safe cache.
+    try:
+        live_items = build_live_formula_v3_shadow(normalized, PROJECT_ROOT)
+    except Exception as exc:
+        live_items = {
+            series_id: {
+                "status": "live_engine_error",
+                "reason": f"{type(exc).__name__}: {exc}",
+                "points": [],
+            }
+            for series_id in normalized
+        }
+
+    live_ready = {
+        series_id for series_id, item in live_items.items()
+        if isinstance(item, dict) and item.get("points")
+    }
+    unresolved = set(normalized) - live_ready
     selected: dict[str, tuple[Path, dict[str, Any], str, str, dict[int, dict[str, Any]]]] = {}
     artifact_candidates: set[str] = set()
     artifact_errors: dict[str, str] = {}
@@ -1286,8 +1306,10 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
             )
             unresolved.remove(series_id)
 
-    items: dict[str, Any] = {}
+    items: dict[str, Any] = dict(live_items)
     for series_id, timestamps in normalized.items():
+        if series_id in live_ready:
+            continue
         match = selected.get(series_id)
         if match is None:
             if series_id in artifact_errors:
