@@ -67,6 +67,7 @@ type DcnSeries = {
     total_build_seconds?: number | null;
     window_start?: string | null;
     window_end?: string | null;
+    artifact_ready_outside_live_window?: boolean;
   } | null;
 };
 
@@ -529,12 +530,14 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
     .filter((point) => Number.isFinite(point.timestamp_ms))
     .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
   const drawable = points.filter((point) => point.status === "READY" && Number.isFinite(point.expected));
+  const buildMetrics = series.formula_v3_build_metrics || {};
   if (!drawable.length) {
     const matched = points.length;
     const latestStatus = matched ? points[matched - 1].status : "NO_MATCH";
     return <div className="dcn-empty-chart" style={{ minHeight: 72, display: "grid", gap: 5 }}>
-      <strong>Formula v3 has no READY samples in this live window</strong>
+      <strong>{buildMetrics.artifact_ready_outside_live_window ? "Saved Formula v3 build is READY; current live window is not" : "Formula v3 has no READY samples in this live window"}</strong>
       <span>{series.formula_v3_reason || (matched ? "Matched " + matched + " samples; latest model state: " + latestStatus : "No Formula v3 Shadow artifact overlaps the current live time window.")}</span>
+      {typeof buildMetrics.ready_slots === "number" && <span>Saved artifact READY rows: {Number(buildMetrics.ready_slots).toLocaleString("en-US")} / {Number(buildMetrics.observed_slots || 0).toLocaleString("en-US")} · Build window: {buildMetrics.window_start || "—"} to {buildMetrics.window_end || "—"}</span>}
     </div>;
   }
   const liveByTime = new Map(series.points.map((point) => [point.timestamp_ms, point.value]));
