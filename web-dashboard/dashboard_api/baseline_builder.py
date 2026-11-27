@@ -1241,10 +1241,10 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
     for run_dir in _iter_runs(_reports_root()):
         if not unresolved:
             break
-        run = _read_run(run_dir)
-        if not run:
+        try:
+            manifest = _read_json(run_dir / "manifest.json")
+        except BaselineStudioError:
             continue
-        manifest = run.get("manifest") or {}
         if str(manifest.get("status") or "").upper() not in {"COMPLETED", "COMPLETED_WITH_ERRORS", "STOPPED"}:
             continue
         for panel in manifest.get("panels") or []:
@@ -1260,7 +1260,7 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
                 artifact = _resolve_formula_artifact(panel)
             except BaselineStudioError:
                 continue
-            selected[series_id] = (artifact, panel, run.get("date") or "", run.get("run_id") or "")
+            selected[series_id] = (artifact, panel, run_dir.parent.name, run_dir.name)
             unresolved.remove(series_id)
 
     items: dict[str, Any] = {}
