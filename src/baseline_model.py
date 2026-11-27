@@ -458,6 +458,9 @@ def build_weekly_profile_preview_v3(
     values_by_ts = {
         int(ts): float(value) for ts, value in zip(timestamps.tolist(), transformed.tolist())
     }
+    raw_values_by_ts = {
+        int(ts): float(value) for ts, value in zip(timestamps.tolist(), values_raw.tolist())
+    }
     offsets = range(-radius, radius + 1)
     records: list[dict[str, Any]] = []
     cycle_counts: list[int] = []
