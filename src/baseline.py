@@ -150,7 +150,7 @@ def _group_stats(
 
 
 class BaselineBuilder:
-    """Build rolling baseline from prepared historical traffic data."""
+    """Build the formula-v3 offline walk-forward artifact for one Series."""
 
     def __init__(
         self,
@@ -586,6 +586,12 @@ class BaselineBuilder:
         self._check_stop()
         if self.df is None or self.df.empty:
             raise RuntimeError("No data after window filter.")
+
+        if self.source_interval_seconds != 120:
+            raise ValueError(
+                "Formula v3 currently supports only 120-second Series cadence; "
+                f"{self.series_id} is configured for {self.source_interval_seconds} seconds."
+            )
 
         started = time.perf_counter()
         formula_cfg = self.algorithm_config.get("formula_v3")
