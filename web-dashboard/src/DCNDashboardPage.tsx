@@ -642,7 +642,7 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
                   <small title={series.baseline_reason || undefined}>
                     {String(series.baseline_status || "").startsWith("active")
                       ? `${series.baseline_legacy ? "LEGACY" : "VERSION"} · ${series.baseline_id || "ACTIVE"} · ${series.baseline_status === "active_no_requested_timestamps" ? "WAITING FOR LIVE DATA" : series.baseline_status === "active_no_ready_slots" ? "NO READY SLOTS IN VIEW" : "READY"}`
-                      : `BASELINE · NOT AVAILABLE${series.baseline_reason ? " · " + series.baseline_reason.slice(0, 150) : ""`}
+                      : `BASELINE · NOT AVAILABLE${series.baseline_reason ? " · " + series.baseline_reason.slice(0, 150) : ""}`}
                   </small>
                 </div>
                 {series.baseline_quality && (
