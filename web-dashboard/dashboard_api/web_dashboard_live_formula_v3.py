@@ -8,6 +8,7 @@ safe: the Bus remains the source of truth and the tail is rebuilt from it.
 """
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 import math
@@ -29,9 +30,10 @@ _DAY_MS = 86_400_000
 _WEEK_MS = 7 * _DAY_MS
 _HISTORY_MS = 60 * _DAY_MS
 _CACHE_TAIL_ROWS = 5_000
-_CACHE_MODEL_REVISION = 4
+_CACHE_MODEL_REVISION = 5
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _LOCK = threading.RLock()
+_ARTIFACT_CACHE: dict[str, tuple[int, int, str, list[dict[str, Any]]]] = {}
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -137,6 +139,99 @@ def _bus_rows(
         content_digest.update(b"\\n")
     fingerprint = f"{max_id}:{count}:{max_ts}:{lower_ms}:{upper_ms}:{content_digest.hexdigest()}"
     return [dict(row) for row in rows], fingerprint
+
+
+def _historical_artifact_rows(
+    project_root: Path,
+    series_id: str,
+    before_ms: int,
+) -> tuple[list[dict[str, Any]], str, str | None]:
+    """Load validated raw observations from the newest completed Formula v3 artifact.
+
+    The artifact's value_raw column is the historical context; its Expected
+    values are never shifted or reused as predictions for current timestamps.
+    """
+    reports_root = (project_root / "data" / "reports" / "baseline_builder").resolve()
+    if not reports_root.is_dir():
+        return [], "no_saved_artifact", None
+    candidates: list[Path] = []
+    try:
+        for day_dir in reports_root.iterdir():
+            if not day_dir.is_dir() or not re.fullmatch(r"\\d{4}-\\d{2}-\\d{2}", day_dir.name):
+                continue
+            for run_dir in day_dir.iterdir():
+                if run_dir.is_dir() and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_dir.name):
+                    candidates.append(run_dir)
+    except OSError:
+        return [], "artifact_catalog_unavailable", None
+    candidates.sort(key=lambda item: (item.parent.name, item.name), reverse=True)
+
+    for run_dir in candidates:
+        try:
+            manifest = _read_json(run_dir / "manifest.json")
+        except (OSError, ValueError, json.JSONDecodeError):
+            continue
+        if str(manifest.get("status") or "").upper() not in {"COMPLETED", "COMPLETED_WITH_ERRORS", "STOPPED"}:
+            continue
+        for panel in manifest.get("panels") or []:
+            if (
+                not isinstance(panel, dict)
+                or str(panel.get("status") or "").upper() != "COMPLETED"
+                or str(panel.get("series_id") or "").strip() != series_id
+            ):
+                continue
+            artifact_value = str(panel.get("baseline_file") or "").strip()
+            if not artifact_value:
+                continue
+            artifact = Path(artifact_value).expanduser()
+            if not artifact.is_absolute():
+                artifact = project_root / artifact
+            try:
+                artifact = artifact.resolve()
+                artifact.relative_to(reports_root)
+                stat = artifact.stat()
+                if not artifact.is_file() or stat.st_size <= 0:
+                    continue
+            except (OSError, ValueError):
+                continue
+            expected_hash = str(panel.get("baseline_artifact_sha256") or "").strip().casefold()
+            cache_key = str(artifact)
+            cached = _ARTIFACT_CACHE.get(cache_key)
+            if cached and cached[0] == stat.st_mtime_ns and cached[1] == stat.st_size:
+                artifact_hash, cached_rows = cached[2], cached[3]
+            else:
+                digest = hashlib.sha256()
+                with artifact.open("rb") as binary:
+                    for chunk in iter(lambda: binary.read(1024 * 1024), b""):
+                        digest.update(chunk)
+                artifact_hash = digest.hexdigest()
+                if expected_hash and artifact_hash.casefold() != expected_hash:
+                    continue
+                rows: list[dict[str, Any]] = []
+                with artifact.open("r", encoding="utf-8-sig", newline="") as handle:
+                    reader = csv.DictReader(handle)
+                    if not reader.fieldnames or not {"timestamp_ms", "value_raw"}.issubset(set(reader.fieldnames)):
+                        continue
+                    for row in reader:
+                        try:
+                            timestamp = int(float(row.get("timestamp_ms") or ""))
+                            value = float(row.get("value_raw") or "")
+                        except (TypeError, ValueError, OverflowError):
+                            continue
+                        if timestamp <= 0 or timestamp >= before_ms or not math.isfinite(value) or value <= -1:
+                            continue
+                        rows.append({
+                            "source_ts": timestamp,
+                            "raw_value": value,
+                            "grid_status": "unknown",
+                        })
+                cached_rows = rows
+                _ARTIFACT_CACHE[cache_key] = (stat.st_mtime_ns, stat.st_size, artifact_hash, cached_rows)
+            eligible = [row for row in cached_rows if int(row["source_ts"]) < before_ms]
+            if eligible:
+                return eligible, f"saved_formula_v3_artifact:{artifact_hash}", str(artifact.relative_to(project_root))
+            return [], f"saved_formula_v3_artifact_empty:{artifact_hash}", str(artifact.relative_to(project_root))
+    return [], "no_matching_saved_artifact", None
 
 
 def _normalise_observations(rows: list[dict[str, Any]]) -> pd.DataFrame:
@@ -294,7 +389,14 @@ def build_live_formula_v3_shadow(
             upper_ms = max(timestamps) + _GRID_MS // 2
             lower_ms = min(timestamps) - _HISTORY_MS
             try:
-                rows, fingerprint = _bus_rows(bus, table, series_id, lower_ms, upper_ms)
+                bus_rows, bus_fingerprint = _bus_rows(bus, table, series_id, lower_ms, upper_ms)
+                artifact_rows, artifact_fingerprint, artifact_path = _historical_artifact_rows(
+                    project_root, series_id, min(timestamps)
+                )
+                # Artifact rows are inserted first; current Bus rows win when
+                # both sources contain the same canonical slot.
+                rows = artifact_rows + bus_rows
+                fingerprint = f"{bus_fingerprint}:artifact:{artifact_fingerprint}"
                 config_signature = hashlib.sha256(
                     json.dumps(formula_cfg, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
                 ).hexdigest()
@@ -326,7 +428,7 @@ def build_live_formula_v3_shadow(
                     continue
                 frame = _normalise_observations(rows)
                 if frame.empty:
-                    results[series_id] = {"status": "no_usable_observations", "reason": "No valid, non-conflicting observations exist in the 60-day causal window.", "points": []}
+                    results[series_id] = {"status": "no_usable_observations", "reason": "No valid observations exist in the saved artifact plus live Bus context.", "points": []}
                     continue
                 frame["series_id"] = series_id
                 frame = frame.sort_values("baseline_slot_timestamp_ms").reset_index(drop=True)
@@ -377,9 +479,22 @@ def build_live_formula_v3_shadow(
                         else "Matched live timestamps exist, but Formula v3 has no READY samples yet."
                         if points else "No requested live timestamps have a valid canonical slot."
                     ),
-                    "source": "collector_bus_recomputed",
+                    "source": "saved_artifact_warm_started" if artifact_rows else "collector_bus_recomputed",
+                    "historical_context_source": artifact_fingerprint,
+                    "historical_context_artifact": artifact_path,
+                    "historical_context_rows": len(artifact_rows),
+                    "live_bus_rows": len(bus_rows),
                     "matched_rows": len(points),
-                    "formula_v3": {"diagnostics": metadata.get("diagnostics") or {}, "algorithm": metadata.get("algorithm"), "algorithm_version": metadata.get("algorithm_version")},
+                    "formula_v3": {
+                        "diagnostics": {
+                            **(metadata.get("diagnostics") or {}),
+                            "historical_context_rows": len(artifact_rows),
+                            "live_bus_rows": len(bus_rows),
+                            "history_source": "saved_formula_v3_artifact_raw_values" if artifact_rows else "collector_bus_only",
+                        },
+                        "algorithm": metadata.get("algorithm"),
+                        "algorithm_version": metadata.get("algorithm_version"),
+                    },
                     "points": points,
                 }
             except Exception as exc:
