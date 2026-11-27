@@ -565,7 +565,7 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
                   <span><i className="query-legend-inner-band" /> INNER BAND · P25–P75</span>
                   {thresholdValues.abovePercent !== null && <span><i className="query-legend-threshold-upper" /> +{percentLabel(thresholdValues.abovePercent)} ABOVE</span>}
                   {thresholdValues.belowPercent !== null && <span><i className="query-legend-threshold-lower" /> −{percentLabel(thresholdValues.belowPercent)} BELOW</span>}
-                  <small>{series.baseline_status === "active" || series.baseline_status === "active_no_ready_slots" ? `VERSION · ${series.baseline_id || "ACTIVE"}` : "BASELINE · NOT AVAILABLE"}</small>
+                  <small title={series.baseline_reason || undefined}>{series.baseline_status === "active" || series.baseline_status === "active_no_ready_slots" ? `VERSION · ${series.baseline_id || "ACTIVE"}` : `BASELINE · NOT AVAILABLE${series.baseline_reason ? " · " + series.baseline_reason.slice(0, 150) : ""}`}</small>
                 </div>
                 <div className="query-chart-foot">
                   <span>{series.series_id ? `SERIES · ${series.series_id}` : series.itemid ? `ITEM · ${series.itemid}` : "UNMAPPED SOURCE QUERY"}</span>
@@ -613,12 +613,17 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
       }
 
       let baselineItems: Record<string, any> = {};
+      let baselineApiError: string | null = null;
       if (Object.keys(seriesTimestamps).length) {
         try {
           const baselineResult = await fetchBaselineCurves(seriesTimestamps);
           baselineItems = baselineResult?.items || {};
-        } catch {
-          // A Baseline API issue must never hide or block the live dashboard.
+          if (baselineResult?.status === "error" || baselineResult?.status === "unavailable") {
+            baselineApiError = String(baselineResult.error || baselineResult.reason || "Baseline API returned an unavailable status.");
+          }
+        } catch (reason) {
+          // Preserve live telemetry, but surface why the Baseline overlay could not load.
+          baselineApiError = errorMessage(reason);
           baselineItems = {};
         }
       }
@@ -632,7 +637,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
             baseline_points: baseline?.points || [],
             baseline_status: baseline?.status || "unavailable",
             baseline_id: baseline?.baseline_id || null,
-            baseline_reason: baseline?.reason || (baseline ? null : "active Baseline data could not be loaded"),
+            baseline_reason: baseline?.reason || baselineApiError || (baseline ? null : "active Baseline data could not be loaded"),
           };
         }),
       }));
