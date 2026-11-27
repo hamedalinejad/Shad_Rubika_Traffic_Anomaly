@@ -227,6 +227,8 @@ def _historical_artifact_rows(
                         })
                 cached_rows = rows
                 _ARTIFACT_CACHE[cache_key] = (stat.st_mtime_ns, stat.st_size, artifact_hash, cached_rows)
+            if expected_hash and artifact_hash.casefold() != expected_hash:
+                continue
             eligible = [row for row in cached_rows if int(row["source_ts"]) < before_ms]
             if eligible:
                 return eligible, f"saved_formula_v3_artifact:{artifact_hash}", str(artifact.relative_to(project_root))
