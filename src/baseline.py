@@ -620,7 +620,7 @@ class BaselineBuilder:
                 temporary_path,
                 index=False,
                 encoding="utf-8",
-                lineterminator="\\n",
+                lineterminator="\n",
             )
             self._check_stop()
             os.replace(temporary_path, artifact_path)
@@ -709,7 +709,7 @@ class BaselineBuilder:
         temporary = report_path.with_name(report_path.name + ".tmp")
         try:
             temporary.write_text(
-                json.dumps(self.meta, ensure_ascii=False, indent=2, allow_nan=False) + "\\n",
+                json.dumps(self.meta, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
                 encoding="utf-8",
             )
             os.replace(temporary, report_path)
