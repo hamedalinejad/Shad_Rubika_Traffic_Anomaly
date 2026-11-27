@@ -906,6 +906,39 @@ class BaselineBuilder:
         b = self.baseline
         m = self.meta
 
+        if isinstance(m.get("formula_v3"), dict):
+            formula = m["formula_v3"]
+            diagnostics = formula.get("diagnostics") or {}
+            print()
+            print(title("  FORMULA V3 WALK-FORWARD REPORT"))
+            self._line()
+            print(f"  Series              : {self.series_id}")
+            print(f"  Algorithm           : {formula.get('algorithm')}")
+            print("  Mode                : OFFLINE PREVIEW — active Baseline unchanged")
+            print(f"  Transform           : {formula.get('transform')}")
+            print(f"  Weekly reference    : {formula.get('history_weeks')} weeks × "
+                  f"{2 * int(formula.get('window_radius_slots') or 0) + 1} slots "
+                  f"(max {formula.get('reference_max_samples')} samples)")
+            print(f"  Scale floor         : {formula.get('sigma_formula')}")
+            print(f"  Adaptive Level     : {formula.get('level_window')} · mask {formula.get('level_mask')}")
+            print(f"  Calibration        : {formula.get('calibration_window')} · "
+                  f"m50/m80={formula.get('calibration_quantiles')}")
+            self._line()
+            print(f"  Input rows          : {diagnostics.get('rows_input', 0):,}")
+            print(f"  Reference available : {diagnostics.get('rows_with_reference', 0):,}")
+            print(f"  Level available     : {diagnostics.get('rows_with_level', 0):,}")
+            print(f"  READY               : {diagnostics.get('rows_ready', 0):,}")
+            print(f"  Calibration warmup  : {diagnostics.get('rows_calibration_warmup', 0):,}")
+            print(f"  Insufficient ref    : {diagnostics.get('rows_insufficient_reference', 0):,}")
+            print(f"  Min calibration n   : {diagnostics.get('minimum_calibration_samples', 0):,}")
+            print(f"  Future samples used : {diagnostics.get('future_samples_used', 0)}")
+            self._line()
+            print(f"  Artifact            : {formula.get('artifact_csv', '')}")
+            print(f"  Compute time        : {m.get('compute_seconds')} s")
+            print("  Active Baseline     : NOT CHANGED")
+            print()
+            return
+
         print()
         print(title("  BASELINE REPORT"))
         self._line()
