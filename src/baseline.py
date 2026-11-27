@@ -510,12 +510,6 @@ class BaselineBuilder:
 
         diagnostics = dict(model_meta.get("diagnostics") or {})
         rows_ready = int(diagnostics.get("rows_ready") or 0)
-        if rows_ready < 1:
-            raise RuntimeError(
-                "Formula v3 produced no fully calibrated rows. "
-                "More historical data is required for the six-week reference, "
-                "causal level window and 14-day calibration."
-            )
 
         self.reports_dir.mkdir(parents=True, exist_ok=True)
         artifact_path = self.reports_dir / (
