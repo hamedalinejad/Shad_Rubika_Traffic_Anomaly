@@ -162,6 +162,49 @@ function RunStatus({ status }: { status: unknown }) {
   return <span className={"baseline-status " + statusClass(status)}>{prettyStatus(status)}</span>;
 }
 
+function FormulaPreviewChart({ rows }: { rows: Array<Record<string, any>> }) {
+  const values = rows.flatMap((row) =>
+    [row.value_raw, row.lower_80, row.upper_80, row.expected]
+      .filter((value) => typeof value === "number" && Number.isFinite(value)) as number[],
+  );
+  if (!rows.length || !values.length) return <p className="baseline-muted">No finite values are available for this chart.</p>;
+  let min = Math.min(...values);
+  let max = Math.max(...values);
+  if (min === max) { min -= 1; max += 1; }
+  const x = (index: number) => rows.length < 2 ? 500 : (index / (rows.length - 1)) * 1000;
+  const y = (value: number | null) =>
+    typeof value !== "number" || !Number.isFinite(value)
+      ? null
+      : 292 - ((value - min) / (max - min)) * 264;
+  const path = (key: string) => rows.map((row, index) => {
+    const yy = y(row[key]);
+    return yy === null ? "" : (index === 0 || y(rows[index - 1]?.[key]) === null ? "M" : "L") + x(index).toFixed(1) + "," + yy.toFixed(1);
+  }).filter(Boolean).join(" ");
+  return (
+    <div>
+      <div className="baseline-chart-legend">
+        <span><i className="baseline-chart-key observed" /> Observed</span>
+        <span><i className="baseline-chart-key expected" /> Expected</span>
+        <span><i className="baseline-chart-key band" /> 80% calibrated band</span>
+        <span><i className="baseline-chart-key band50" /> 50% calibrated band</span>
+      </div>
+      <svg viewBox="0 0 1000 320" role="img" aria-label="Formula v3 observed traffic, expected value and calibrated bands" style={{ width: "100%", height: "auto", display: "block" }}>
+        {[0, 1, 2, 3].map((step) => {
+          const yy = 28 + step * 88;
+          return <line key={step} x1="0" x2="1000" y1={yy} y2={yy} stroke="currentColor" opacity="0.12" strokeDasharray="4 6" />;
+        })}
+        <path d={path("upper_80")} fill="none" stroke="#94a3b8" strokeWidth="1.5" strokeDasharray="5 5" />
+        <path d={path("lower_80")} fill="none" stroke="#94a3b8" strokeWidth="1.5" strokeDasharray="5 5" />
+        <path d={path("upper_50")} fill="none" stroke="#0ea5e9" strokeWidth="1.3" strokeDasharray="3 5" />
+        <path d={path("lower_50")} fill="none" stroke="#0ea5e9" strokeWidth="1.3" strokeDasharray="3 5" />
+        <path d={path("expected")} fill="none" stroke="#0f766e" strokeWidth="2.5" />
+        <path d={path("value_raw")} fill="none" stroke="#2563eb" strokeWidth="2" />
+      </svg>
+      <div className="baseline-chart-axis"><span>Older samples</span><span>Newest sample</span></div>
+    </div>
+  );
+}
+
 export function BaselineStudioPage() {
   const [info, setInfo] = useState<BaselineInfo | null>(null);
   const [selectedHistoryCollectionId, setSelectedHistoryCollectionId] = useState("");
@@ -279,7 +322,7 @@ export function BaselineStudioPage() {
       setError("Baseline window must be a whole number between " + minWindow + " and " + maxWindow + " days.");
       return;
     }
-    const minSamples = Number(minSamplesReady || info?.settings.min_samples_ready || 3);
+    const minSamples = Number(minSamplesReady || 1);
     if (!Number.isInteger(minSamples) || minSamples < 1) {
       setError("Minimum READY samples must be a positive whole number.");
       return;
@@ -314,6 +357,28 @@ export function BaselineStudioPage() {
       setBusy(false);
     }
   }
+  async function loadPreview(panel: any) {
+    if (!shownRun?.date || !shownRun?.run_id || !panel?.panel_folder) {
+      setPreviewError("The run identifier or panel folder is unavailable.");
+      return;
+    }
+    setPreviewBusy(true);
+    setPreviewError("");
+    setPreviewData(null);
+    try {
+      const result = await fetchBaselineBuilderPreview(
+        shownRun.date,
+        shownRun.run_id,
+        panel.panel_folder,
+      );
+      setPreviewData(result);
+    } catch (reason) {
+      setPreviewError(reason instanceof Error ? reason.message : "Unable to load Formula v3 chart data.");
+    } finally {
+      setPreviewBusy(false);
+    }
+  }
+
   async function stopBuild() {
     if (!window.confirm("Request a stop at the next safe processing checkpoint? The current panel may stop before its Baseline is published.")) return;
     setBusy(true);
@@ -399,7 +464,7 @@ export function BaselineStudioPage() {
           <Metric label="ENABLED REGISTRY PANELS" value={info?.counts.enabled_panels ?? "—"} />
           <Metric label="AVAILABLE HISTORY COLLECTIONS" value={info?.history_collections?.length ?? "—"} hint="Includes original downloads and merged collections" />
           <Metric label="ACTIVE BASELINES" value={info?.counts.active_baselines ?? "—"} />
-          <Metric label="BASELINE PARALLELISM" value={info?.settings.max_parallel_panels ?? 4} hint="Independent panel builds at a time" />
+          <Metric label="BASELINE PARALLELISM" value={info?.settings.reference_workers ?? 5} hint="Parallel weekly-reference workers for this one panel" />
           <Metric label="COVERAGE WARNING TARGET" value={((info?.settings.minimum_window_coverage_ratio ?? 0.95) * 100).toFixed(0) + "%"} hint="Below-target coverage is reported as a warning; per-slot READY still follows the sample threshold." />
         </div>
         <div className="baseline-policy">
@@ -618,7 +683,7 @@ export function BaselineStudioPage() {
                 <th>Window</th>
                 <th>READY slots</th>
                 <th>Week coverage</th>
-                <th>Published artifact</th>
+                <th>Formula v3 artifact / chart</th>
                 <th>Result / error</th>
               </tr>
             </thead>
@@ -659,7 +724,17 @@ export function BaselineStudioPage() {
                         : ""}
                     </small>
                   </td>
-                  <td>{item.baseline_file || item.baseline_version || "—"}</td>
+                  <td>
+                    {item.baseline_file || "—"}
+                    <br />
+                    <button
+                      type="button"
+                      onClick={() => void loadPreview(item)}
+                      disabled={!item.baseline_file || !shownRun?.date || previewBusy}
+                    >
+                      {previewBusy ? "Loading…" : "View curve"}
+                    </button>
+                  </td>
                   <td>{item.error || item.reason || (item.status === "COMPLETED" ? "Published" : "—")}</td>
                 </tr>
               ))}
@@ -673,6 +748,28 @@ export function BaselineStudioPage() {
         {shownRun?.log_tail && <pre className="baseline-log">{shownRun.log_tail}</pre>}
       </section>
 
+      {previewError && <section className="phase-d-panel"><p role="alert" style={{ color: "#b45309" }}>{previewError}</p></section>}
+      {previewData && (
+        <section className="phase-d-panel">
+          <div className="baseline-heading-row">
+            <div>
+              <h2>Formula v3 · {previewData.series_id}</h2>
+              <p className="baseline-muted">
+                {previewData.panel_title} · {previewData.returned_rows?.toLocaleString()} newest points from {previewData.available_rows?.toLocaleString()} rows
+              </p>
+            </div>
+            <RunStatus status="completed" />
+          </div>
+          <div className="baseline-metrics baseline-metrics-run">
+            <Metric label="READY" value={previewData.formula_v3?.diagnostics?.rows_ready?.toLocaleString?.() ?? "—"} />
+            <Metric label="REFERENCE ROWS" value={previewData.formula_v3?.diagnostics?.rows_with_reference?.toLocaleString?.() ?? "—"} />
+            <Metric label="LEVEL ROWS" value={previewData.formula_v3?.diagnostics?.rows_with_level?.toLocaleString?.() ?? "—"} />
+            <Metric label="REFERENCE WORKERS" value={previewData.formula_v3?.reference_workers ?? 5} />
+          </div>
+          <FormulaPreviewChart rows={previewData.rows || []} />
+          <p className="baseline-muted">{previewData.artifact}</p>
+        </section>
+      )}
       <section className="phase-d-panel">
         <div className="baseline-heading-row">
           <div>
