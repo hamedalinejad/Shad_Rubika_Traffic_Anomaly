@@ -52,6 +52,16 @@ type DcnSeries = {
   formula_v3_status?: string;
   formula_v3_reason?: string | null;
   formula_v3_run_id?: string | null;
+  formula_v3_meta?: Record<string, any> | null;
+  formula_v3_build_metrics?: {
+    ready_slots?: number;
+    observed_slots?: number;
+    ready_coverage_ratio?: number | null;
+    compute_seconds?: number | null;
+    total_build_seconds?: number | null;
+    window_start?: string | null;
+    window_end?: string | null;
+  } | null;
 };
 
 type DcnPanel = {
@@ -405,6 +415,11 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
   const latest = points[points.length - 1];
   const absZ = latest.z === null ? null : Math.abs(latest.z);
   const stateLabel = latest.status || "UNKNOWN";
+  const modelDiagnostics = series.formula_v3_meta?.diagnostics || {};
+  const buildMetrics = series.formula_v3_build_metrics || {};
+  const readyCoverage = typeof buildMetrics.ready_coverage_ratio === "number"
+    ? (buildMetrics.ready_coverage_ratio * 100).toFixed(1) + "%"
+    : "—";
   const outside80Count = drawable.filter((point) => {
     const observed = liveByTime.get(point.timestamp_ms);
     return observed !== undefined && ((point.upper_80 !== null && observed > point.upper_80) || (point.lower_80 !== null && observed < point.lower_80));
@@ -426,6 +441,8 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
         <span>Latest Z: <b>{latest.z === null ? "—" : latest.z.toFixed(2)}</b></span>
         <span>Latest model state: <b>{stateLabel}</b></span>
         <span>Outside calibrated 80% band: <b>{outside80Count}</b></span>
+        <span>Historical READY: <b>{Number(buildMetrics.ready_slots || 0).toLocaleString("en-US")}/{Number(buildMetrics.observed_slots || 0).toLocaleString("en-US")} · {readyCoverage}</b></span>
+        <span>Build: <b>{typeof buildMetrics.total_build_seconds === "number" ? buildMetrics.total_build_seconds.toFixed(1) + "s" : "—"}</b></span>
         <span style={{ marginLeft: "auto", color: "var(--muted)" }}>Run {series.formula_v3_run_id || "—"}</span>
       </div>
       <svg viewBox="0 0 960 198" role="img" aria-label="Live telemetry compared with Formula v3 expected values and calibrated 50 and 80 percent bands" style={{ width: "100%", height: "auto", display: "block" }}>
@@ -450,6 +467,13 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
         <line x1="28" x2="932" y1={zY(0)} y2={zY(0)} stroke="var(--line)" />
         <path d={zPath} fill="none" stroke="#7c3aed" strokeWidth="1.8" />
       </svg>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 10, fontSize: 9, color: "var(--muted)" }}>
+        <span>Reference samples · median {Number(modelDiagnostics.reference_count_median || 0).toFixed(1)} / max {Number(modelDiagnostics.reference_max_samples || 0)}</span>
+        <span>Level samples · median {Number(modelDiagnostics.level_sample_count_median || 0).toFixed(1)}</span>
+        <span>Calibration samples · median {Number(modelDiagnostics.calibration_sample_count_median || 0).toFixed(1)}</span>
+        <span>Workers · {Number(modelDiagnostics.reference_workers || 0)}</span>
+        <span>Reference compute · {typeof modelDiagnostics.reference_compute_seconds === "number" ? modelDiagnostics.reference_compute_seconds.toFixed(2) + "s" : "—"}</span>
+      </div>
       <small style={{ color: "var(--muted)", fontSize: 9 }}>The ±3σ lines are visual reference guides only; the calibrated 80% band count above is a separate empirical comparison, not an automatic alert.</small>
     </div>
   );
@@ -764,6 +788,8 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
             formula_v3_status: formulaV3?.status || "shadow_unavailable",
             formula_v3_reason: formulaV3?.reason || null,
             formula_v3_run_id: formulaV3?.baseline_id || null,
+            formula_v3_meta: formulaV3?.formula_v3 || null,
+            formula_v3_build_metrics: formulaV3?.build_metrics || null,
           };
         }),
       }));
