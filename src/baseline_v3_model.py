@@ -70,8 +70,8 @@ def build_formula_v3_walk_forward(
         raise ValueError("Formula v3 requires unique, strictly increasing timestamps.")
     if np.any((timestamps % GRID_INTERVAL_MS) != 60_000):
         raise ValueError("Formula v3 requires the project's two-minute odd-minute :00 timestamp grid.")
-    if np.any(y_raw < 0):
-        raise ValueError("Formula v3 ln(1+y) is undefined for negative metric values.")
+    if np.any(y_raw <= -1):
+        raise ValueError("Formula v3 ln(1+y) requires every value to be greater than -1.")
 
     x = np.log1p(y_raw)
     values_by_ts = {int(ts): float(value) for ts, value in zip(timestamps, x)}
@@ -150,7 +150,6 @@ def build_formula_v3_walk_forward(
     minimum_calibration_samples = int(np.ceil(expected_calibration_samples * calibration_coverage))
     lower50, upper50 = np.expm1(expected - m50 * sigma), np.expm1(expected + m50 * sigma)
     lower80, upper80 = np.expm1(expected - m80 * sigma), np.expm1(expected + m80 * sigma)
-    lower50, lower80 = np.maximum(0.0, lower50), np.maximum(0.0, lower80)
 
     status = np.full(n, "INSUFFICIENT_REFERENCE", dtype=object)
     has_reference = np.isfinite(base) & np.isfinite(sigma)
