@@ -19,7 +19,7 @@ type BaselinePoint = {
   inner_high_value?: number | null;
   sigma?: number | null;
   cycle_count?: number | null;
-  band_type?: "robust_3sigma" | "legacy_p10_p90";
+  band_type?: "robust_3sigma" | "legacy_p10_p90" | "none";
   slot_timestamp_ms: number;
   slot_offset_ms: number;
 };
@@ -37,6 +37,26 @@ type DcnSeries = {
   baseline_status?: string;
   baseline_id?: string | null;
   baseline_reason?: string | null;
+  baseline_quality?: {
+    algorithm?: string | null;
+    algorithm_version?: number | null;
+    selected_period?: string | null;
+    weekday_policy?: string | null;
+    value_transform?: string | null;
+    source_interval_seconds?: number | null;
+    window_requested_days?: number | null;
+    window_effective_days?: number | null;
+    window_effective_sample_coverage_ratio?: number | null;
+    window_coverage_warning?: boolean;
+    ready_slots?: number | null;
+    total_slots?: number | null;
+    ready_ratio?: number | null;
+    cycle_count_median?: number | null;
+    minimum_independent_cycles?: number | null;
+    source_slot_coverage_ratio?: number | null;
+    baseline_slot_coverage_ratio?: number | null;
+  } | null;
+  baseline_legacy?: boolean;
 };
 
 type DcnPanel = {
@@ -254,11 +274,35 @@ function Chart({
     }).join(" ");
   };
 
-  const linePath = (points: Array<{ timestamp_ms: number; value: number }>) =>
-    [...points].sort((a, b) => a.timestamp_ms - b.timestamp_ms)
-      .map((point, pointIndex) =>
-        (pointIndex === 0 ? "M" : "L") + xAt(point.timestamp_ms).toFixed(2) + "," + yAt(point.value).toFixed(2)
-      ).join(" ");
+  const linePath = (points: Array<{ timestamp_ms: number; value: number }>) => {
+    const ordered = [...points].sort((a, b) => a.timestamp_ms - b.timestamp_ms);
+    const intervals = ordered.slice(1)
+      .map((point, index) => point.timestamp_ms - ordered[index].timestamp_ms)
+      .filter((interval) => Number.isFinite(interval) && interval > 0)
+      .sort((a, b) => a - b);
+    const typicalInterval = intervals.length
+      ? intervals[Math.floor((intervals.length - 1) / 2)]
+      : null;
+    const maxContinuousGap = typicalInterval !== null ? typicalInterval * 2.5 : null;
+    const segments: Array<Array<{ timestamp_ms: number; value: number }>> = [];
+    let current: Array<{ timestamp_ms: number; value: number }> = [];
+    for (const point of ordered) {
+      const previous = current[current.length - 1];
+      if (
+        previous &&
+        maxContinuousGap !== null &&
+        point.timestamp_ms - previous.timestamp_ms > maxContinuousGap
+      ) {
+        if (current.length) segments.push(current);
+        current = [];
+      }
+      current.push(point);
+    }
+    if (current.length) segments.push(current);
+    return segments.map((segment) => segment.map((point, index) =>
+      (index === 0 ? "M" : "L") + xAt(point.timestamp_ms).toFixed(2) + "," + yAt(point.value).toFixed(2)
+    ).join(" ")).join(" ");
+  };
 
   return (
     <svg className="dcn-chart" viewBox="0 0 960 238" role="img" aria-label="Live telemetry with active Baseline median overlay">
@@ -285,7 +329,7 @@ function Chart({
         const innerPath = bands.inner ? bandPath(points, "inner_low_value", "inner_high_value") : "";
         return (
           <g key={key + "-baseline-" + index}>
-            {outerPath && <path d={outerPath} fill="#60a5fa" fillOpacity="0.15" stroke="none"><title>{points.some((point) => point.band_type === "robust_3sigma") ? "Robust weighted-MAD envelope · ±3σ (visual only)" : "Legacy Baseline range · P10–P90 (central 80%)"}</title></path>}
+            {outerPath && <path d={outerPath} fill="#60a5fa" fillOpacity="0.15" stroke="none"><title>{points.some((point) => point.band_type === "robust_3sigma") ? "Robust weighted-MAD envelope · ±3σ (visual only; not a 99.7% coverage guarantee)" : "Legacy Baseline range · P10–P90 (central 80%)"}</title></path>}
             {innerPath && <path d={innerPath} fill="#0d9488" fillOpacity="0.22" stroke="none"><title>Inner Baseline range · P25–P75 (central 50%)</title></path>}
             {bands.median && <path d={linePath(points)} fill="none" stroke="#c026d3" strokeWidth="2.5" strokeDasharray="7 4" strokeLinecap="round" strokeLinejoin="round" opacity="0.96">
               <title>Active Baseline median · {item.baseline_id || "active version"} · {points.length} READY slots</title>
@@ -386,7 +430,7 @@ function PanelCard({ panel, search }: { panel: DcnPanel; search: string }) {
             );
           })}
         </div>
-      ) : <Chart series={visible} bands={{ outer: false, inner: false, median: false }} />}
+      ) : <Chart series={visible} bands={{ outer: false, inner: false, median: true }} />}
       <div className="dcn-legend">
         {visible.map((item, index) => (
           <div className="dcn-legend-item" key={(item.series_id || "unregistered") + "-" + item.itemid + "-" + index} title={item.reason || item.series_id || ""}>
@@ -443,7 +487,13 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
   const [bandVisibilityBySeries, setBandVisibilityBySeries] = useState<Record<string, BandVisibility>>({});
   const [thresholdInputBySeries, setThresholdInputBySeries] = useState<Record<string, ThresholdInput>>({});
   const activeBaselineCount = new Set(queryCards
-    .filter(({ series }) => series.series_id && String(series.baseline_status || "").startsWith("active"))
+    .filter(({ series }) => series.series_id && series.baseline_status === "active")
+    .map(({ series }) => series.series_id)).size;
+  const baselineNoReadyCount = new Set(queryCards
+    .filter(({ series }) => series.series_id && series.baseline_status === "active_no_ready_slots")
+    .map(({ series }) => series.series_id)).size;
+  const baselineUnavailableCount = new Set(queryCards
+    .filter(({ series }) => series.series_id && (!series.baseline_status || series.baseline_status === "unavailable"))
     .map(({ series }) => series.series_id)).size;
 
   return (
@@ -460,7 +510,9 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
         <div><i className="query-dot query-dot-ready" /><strong>{ready}</strong><span>With data</span></div>
         <div><i className="query-dot query-dot-empty" /><strong>{withNoData}</strong><span>Waiting for data</span></div>
         <div><i className="query-dot query-dot-muted" /><strong>{unavailable}</strong><span>Disabled / Needs attention</span></div>
-        <div><i className="query-dot query-dot-baseline" /><strong>{activeBaselineCount}</strong><span>Series with active Baseline</span></div>
+        <div><i className="query-dot query-dot-baseline" /><strong>{activeBaselineCount}</strong><span>Active Baselines</span></div>
+        <div><i className="query-dot query-dot-empty" /><strong>{baselineNoReadyCount}</strong><span>Active · no READY slots in view</span></div>
+        <div><i className="query-dot query-dot-muted" /><strong>{baselineUnavailableCount}</strong><span>Unavailable</span></div>
         <small>Last {pointLimit} points per series · Auto-refresh every 30 seconds</small>
       </div>
       {queryCards.length ? (
@@ -475,6 +527,9 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
             const status = series.status === "ready" ? "ready" : series.status === "no_data" ? "waiting" : "attention";
             const hasInnerQuantiles = (series.baseline_points || []).some(
               (point) => Number.isFinite(point.inner_low_value) && Number.isFinite(point.inner_high_value),
+            );
+            const hasRobustEnvelope = (series.baseline_points || []).some(
+              (point) => point.band_type === "robust_3sigma",
             );
             const thresholdInput = thresholdInputBySeries[key] || EMPTY_THRESHOLD_INPUT;
             const thresholdValues: BaselineThresholds = {
@@ -510,7 +565,11 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
                   <span className="query-band-controls-label">Baseline</span>
                   {(["outer", "inner", "median"] as const).map((layer) => {
                     const current = bandVisibilityBySeries[key] || DEFAULT_BANDS;
-                    const labels = { outer: "P10–P90", inner: "P25–P75", median: "Median" };
+                    const labels = {
+                      outer: hasRobustEnvelope ? "Robust ±3σ" : "P10–P90",
+                      inner: "P25–P75",
+                      median: "Median",
+                    };
                     const swatches = { outer: "query-band-outer", inner: "query-band-inner", median: "query-band-median" };
                     return (
                       <button key={layer} type="button" className={current[layer] ? "is-active" : ""} aria-pressed={current[layer]}
@@ -545,13 +604,13 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
                       <small>%</small>
                     </div>
                   </label>
-                  <small className="query-threshold-help">Enter a percentage; leave a field empty to hide its line. Both limits follow the active Baseline median at every timestamp.</small>
+                  <small className="query-threshold-help">Explore-only visual limits relative to the Baseline median. They do not change the thresholds used by Core alert rules.</small>
                 </div>
                 <div className="query-chart-plot">
                   <Chart series={[series]} bands={bandVisibilityBySeries[key] || DEFAULT_BANDS} thresholds={thresholdValues} />
                 </div>
                 {hasThresholdInput && !hasBaselineMedian && (
-                  <p className="query-threshold-notice">Threshold values are saved for this query, but no active READY Baseline median points are available to draw the lines.</p>
+                  <p className="query-threshold-notice">Entered visual limits cannot be drawn because no active READY Baseline median points are available in this window.</p>
                 )}
                 {series.baseline_points?.length && !hasInnerQuantiles && (
                   <p className="query-baseline-notice">
@@ -561,12 +620,40 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
                 <div className="query-baseline-legend">
                   <span><i className="query-legend-live" /> LIVE TELEMETRY</span>
                   <span><i className="query-legend-baseline" /> BASELINE MEDIAN</span>
-                  <span><i className="query-legend-outer-band" /> ROBUST ENVELOPE · ±3σ (legacy P10–P90)</span>
+                  <span><i className="query-legend-outer-band" /> {hasRobustEnvelope ? "ROBUST ENVELOPE · ±3σ · VISUAL ONLY" : "LEGACY ENVELOPE · P10–P90 · CENTRAL 80%"}</span>
                   <span><i className="query-legend-inner-band" /> INNER BAND · P25–P75</span>
                   {thresholdValues.abovePercent !== null && <span><i className="query-legend-threshold-upper" /> +{percentLabel(thresholdValues.abovePercent)} ABOVE</span>}
                   {thresholdValues.belowPercent !== null && <span><i className="query-legend-threshold-lower" /> −{percentLabel(thresholdValues.belowPercent)} BELOW</span>}
                   <small title={series.baseline_reason || undefined}>{series.baseline_status === "active" || series.baseline_status === "active_no_ready_slots" ? `VERSION · ${series.baseline_id || "ACTIVE"}` : `BASELINE · NOT AVAILABLE${series.baseline_reason ? " · " + series.baseline_reason.slice(0, 150) : ""}`}</small>
                 </div>
+                {series.baseline_quality && (
+                  <div className={"query-baseline-quality" + (series.baseline_quality.window_coverage_warning ? " is-warning" : "")}>
+                    <strong>{String(series.baseline_quality.selected_period || "seasonal").toUpperCase()} MODEL</strong>
+                    <span>
+                      {typeof series.baseline_quality.window_effective_days === "number"
+                        ? "HISTORY " + series.baseline_quality.window_effective_days.toFixed(1) + "d"
+                        : "HISTORY —"}
+                    </span>
+                    <span>
+                      {typeof series.baseline_quality.window_effective_sample_coverage_ratio === "number"
+                        ? "SOURCE COVERAGE " + (series.baseline_quality.window_effective_sample_coverage_ratio * 100).toFixed(1) + "%"
+                        : ""}
+                    </span>
+                    <span>
+                      {typeof series.baseline_quality.cycle_count_median === "number"
+                        ? "CYCLES " + series.baseline_quality.cycle_count_median.toFixed(1)
+                        : ""}
+                    </span>
+                    <span>
+                      {typeof series.baseline_quality.ready_ratio === "number"
+                        ? "READY " + (series.baseline_quality.ready_ratio * 100).toFixed(1) + "%"
+                        : ""}
+                    </span>
+                    {series.baseline_quality.window_coverage_warning && (
+                      <strong className="query-baseline-quality-warning">HISTORY / SAMPLE COVERAGE BELOW TARGET</strong>
+                    )}
+                  </div>
+                )}
                 <div className="query-chart-foot">
                   <span>{series.series_id ? `SERIES · ${series.series_id}` : series.itemid ? `ITEM · ${series.itemid}` : "UNMAPPED SOURCE QUERY"}</span>
                   <span>{latest ? `LATEST · ${timeLabel(latest.timestamp_ms)} IRAN` : series.reason || statusText(series)}</span>
@@ -638,6 +725,8 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
             baseline_status: baseline?.status || "unavailable",
             baseline_id: baseline?.baseline_id || null,
             baseline_reason: baseline?.reason || baselineApiError || (baseline ? null : "active Baseline data could not be loaded"),
+            baseline_quality: baseline?.quality || null,
+            baseline_legacy: Boolean(baseline?.legacy),
           };
         }),
       }));
