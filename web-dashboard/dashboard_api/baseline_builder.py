@@ -1411,6 +1411,7 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
                     }
                 else:
                     items[series_id] = {
+                        **(live_item if isinstance(live_item, dict) else {}),
                         "status": "shadow_no_overlap",
                         "reason": "The newest saved Formula v3 build is available as a historical artifact, but its timestamps do not overlap current live telemetry.",
                         "source": "historical_artifact",
@@ -1421,7 +1422,14 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
                         "historical_artifact_source": "historical_artifact",
                         "historical_artifact_id": f"{stale_date}/{stale_run_id}",
                         "historical_build_metrics": historical_metrics,
-                        "points": [],
+                        "frozen_reference_points": (live_item or {}).get("frozen_reference_points") or [],
+                        "frozen_reference_meta": (live_item or {}).get("frozen_reference_meta") or {
+                            "mode": "frozen_historical_v3_test_only",
+                            "status": "unavailable",
+                            "reason": "No frozen V3 diagnostics were returned by the live evaluator.",
+                            "not_operational_ready": True,
+                        },
+                        "points": (live_item or {}).get("points") or [],
                     }
                 continue
             # No saved artifact exists: fall back to the causal live model and
@@ -1439,7 +1447,19 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
             else:
                 status = "shadow_unavailable"
                 reason = "No completed Formula v3 preview artifact exists for this Series."
-            items[series_id] = {"status": status, "reason": reason, "points": []}
+            items[series_id] = {
+                **(live_item if isinstance(live_item, dict) else {}),
+                "status": status,
+                "reason": reason,
+                "frozen_reference_points": (live_item or {}).get("frozen_reference_points") or [],
+                "frozen_reference_meta": (live_item or {}).get("frozen_reference_meta") or {
+                    "mode": "frozen_historical_v3_test_only",
+                    "status": "unavailable",
+                    "reason": reason,
+                    "not_operational_ready": True,
+                },
+                "points": (live_item or {}).get("points") or [],
+            }
             continue
         artifact, panel, run_date, run_id, rows_by_timestamp = match
         points = [rows_by_timestamp[timestamp] for timestamp in timestamps if timestamp in rows_by_timestamp]
