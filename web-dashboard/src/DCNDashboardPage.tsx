@@ -398,7 +398,11 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
   const spread = Math.max(max - min, Math.abs(max) * 0.02, 1);
   const low = min - spread * 0.08;
   const high = max + spread * 0.08;
-  const x = (index: number) => 28 + (index / Math.max(1, drawable.length - 1)) * 904;
+  const firstTimestamp = drawable[0].timestamp_ms;
+  const lastTimestamp = drawable[drawable.length - 1].timestamp_ms;
+  const timeSpan = Math.max(1, lastTimestamp - firstTimestamp);
+  // Use elapsed time, not array position, so outages retain their true visual width.
+  const xAt = (timestamp: number) => 28 + ((timestamp - firstTimestamp) / timeSpan) * 904;
   const y = (value: number) => 12 + ((high - value) / (high - low)) * 168;
   const cadenceCandidates = drawable.slice(1)
     .map((point, index) => point.timestamp_ms - drawable[index].timestamp_ms)
@@ -426,7 +430,7 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
       }
       const segment = drawing ? " L " : " M ";
       drawing = true;
-      return path + segment + x(index + offset) + " " + y(value as number);
+      return path + segment + xAt(current.timestamp_ms) + " " + y(value as number);
     }, "");
   };
   const band = (lower: Array<number | null>, upper: Array<number | null>) => {
@@ -434,8 +438,8 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
     let segment: number[] = [];
     const flush = () => {
       if (segment.length >= 2) {
-        const upperPath = segment.map((index) => [x(index), y(upper[index] as number)] as const);
-        const lowerPath = segment.map((index) => [x(index), y(lower[index] as number)] as const).reverse();
+        const upperPath = segment.map((index) => [xAt(drawable[index].timestamp_ms), y(upper[index] as number)] as const);
+        const lowerPath = segment.map((index) => [xAt(drawable[index].timestamp_ms), y(lower[index] as number)] as const).reverse();
         paths.push([...upperPath, ...lowerPath]
           .map(([px, py], index) => (index ? "L " : "M ") + px + " " + py)
           .join(" ") + " Z");
@@ -512,7 +516,7 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
         return path;
       }
       const clipped = Math.max(-8, Math.min(8, value));
-      const px = 28 + (index / Math.max(1, zValues.length - 1)) * 904;
+      const px = xAt(drawable[index].timestamp_ms);
       const py = 12 + ((8 - clipped) / 16) * 96;
       const segment = drawing ? " L " : " M ";
       drawing = true;
