@@ -404,3 +404,188 @@ def build_weighted_seasonal_baseline(
         "diagnostics": diagnostics,
     }
     return result, metadata
+
+def build_weekly_profile_preview_v3(
+    frame: pd.DataFrame,
+    *,
+    config: dict[str, Any],
+    min_samples_ready: int,
+    check_stop: Callable[[], None] | None = None,
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Build an isolated weekly-profile candidate; never publishes or activates it."""
+    if frame is None or frame.empty:
+        raise RuntimeError("Baseline v3 preview requires prepared historical observations.")
+    required = {"baseline_slot_timestamp_ms", "value"}
+    missing = sorted(required - set(frame.columns))
+    if missing:
+        raise ValueError(f"Baseline v3 preview input is missing columns: {missing}")
+    if isinstance(min_samples_ready, bool) or int(min_samples_ready) < 1:
+        raise ValueError("min_samples_ready must be a positive integer")
+
+    cfg = config if isinstance(config, dict) else {}
+    cycles = int(cfg.get("history_cycles", 8))
+    radius = int(cfg.get("window_radius_slots", 1))
+    half_life_days = float(cfg.get("recency_half_life_days", 28.0))
+    sigma_floor = float(cfg.get("sigma_floor", 0.07))
+    band_sigma = float(cfg.get("display_band_sigma", 3.0))
+    minimum_cycles = int(cfg.get("minimum_cycles", 6))
+    if cycles < 1 or radius < 0 or minimum_cycles < 1 or minimum_cycles > cycles:
+        raise ValueError("Invalid Baseline v3 preview cycle/window configuration.")
+    if not np.isfinite(half_life_days) or half_life_days <= 0:
+        raise ValueError("preview_v3.recency_half_life_days must be finite and positive.")
+    if not np.isfinite(sigma_floor) or sigma_floor <= 0:
+        raise ValueError("preview_v3.sigma_floor must be finite and positive.")
+    if not np.isfinite(band_sigma) or band_sigma <= 0:
+        raise ValueError("preview_v3.display_band_sigma must be finite and positive.")
+
+    ordered = frame.sort_values("baseline_slot_timestamp_ms").reset_index(drop=True)
+    timestamps_raw = ordered["baseline_slot_timestamp_ms"].to_numpy(dtype=np.float64)
+    values_raw = ordered["value"].to_numpy(dtype=np.float64)
+    valid = np.isfinite(timestamps_raw) & np.isfinite(values_raw)
+    timestamps_raw, values_raw = timestamps_raw[valid], values_raw[valid]
+    if not len(values_raw):
+        raise RuntimeError("Baseline v3 preview has no finite observations.")
+    if np.any(timestamps_raw != np.floor(timestamps_raw)):
+        raise ValueError("Baseline v3 preview requires integral millisecond timestamps.")
+    timestamps = timestamps_raw.astype(np.int64)
+    if np.any(np.diff(timestamps) <= 0):
+        raise ValueError("Baseline v3 preview requires unique, increasing timestamps.")
+
+    transform = _resolve_transform(values_raw, str(cfg.get("transform", "auto")))
+    transformed = _forward(values_raw, transform)
+    latest_ms = int(timestamps[-1])
+    period_ms = WEEK_SLOTS * GRID_INTERVAL_MS
+    values_by_ts = {
+        int(ts): float(value) for ts, value in zip(timestamps.tolist(), transformed.tolist())
+    }
+    offsets = range(-radius, radius + 1)
+    records: list[dict[str, Any]] = []
+    cycle_counts: list[int] = []
+    sample_counts: list[int] = []
+    ready_slots = 0
+
+    for weekday_index in range(7):
+        if check_stop:
+            check_stop()
+        for slot_index in range(DAY_SLOTS):
+            target_ms = _next_target_timestamp_ms(
+                weekday_index, slot_index, latest_ms, period_ms
+            )
+            samples: list[float] = []
+            weights: list[float] = []
+            valid_cycles = 0
+            for cycle in range(1, cycles + 1):
+                anchor_ms = target_ms - cycle * period_ms
+                anchor_local = pd.Timestamp(anchor_ms, unit="ms", tz="UTC").tz_convert(IRAN)
+                found_this_cycle = False
+                for offset in offsets:
+                    candidate_ms = int(anchor_ms + int(offset) * GRID_INTERVAL_MS)
+                    # Strictly causal: no sample later than the latest input.
+                    if candidate_ms > latest_ms:
+                        continue
+                    candidate_local = pd.Timestamp(
+                        candidate_ms, unit="ms", tz="UTC"
+                    ).tz_convert(IRAN)
+                    # Local pooling must not borrow from an adjacent weekday.
+                    if candidate_local.date() != anchor_local.date():
+                        continue
+                    value = values_by_ts.get(candidate_ms)
+                    if value is None:
+                        continue
+                    age_days = max(0.0, (latest_ms - candidate_ms) / 86_400_000.0)
+                    weight = 2.0 ** (-age_days / half_life_days)
+                    if not np.isfinite(weight) or weight <= 0:
+                        continue
+                    samples.append(value)
+                    weights.append(weight)
+                    found_this_cycle = True
+                valid_cycles += int(found_this_cycle)
+
+            if not samples:
+                continue
+            sample_array = np.asarray(samples, dtype=np.float64)
+            weight_array = np.asarray(weights, dtype=np.float64)
+            center = _weighted_median(sample_array, weight_array)
+            if not np.isfinite(center):
+                continue
+            deviations = np.abs(sample_array - center)
+            mad = _weighted_median(deviations, weight_array)
+            robust_sigma = 1.4826 * mad if np.isfinite(mad) else 0.0
+            sigma = max(float(robust_sigma), sigma_floor)
+            lower_t = center - band_sigma * sigma
+            upper_t = center + band_sigma * sigma
+            raw_center = _inverse(center, transform)
+            lower = _inverse(lower_t, transform)
+            upper = _inverse(upper_t, transform)
+            if transform == "log1p":
+                lower = max(0.0, lower)
+            quantiles = {
+                name: _inverse(_weighted_quantile(sample_array, weight_array, q), transform)
+                for name, q in (
+                    ("p10", 0.10), ("p25", 0.25), ("p75", 0.75), ("p90", 0.90)
+                )
+            }
+            ready = (
+                valid_cycles >= minimum_cycles
+                and valid_cycles >= int(min_samples_ready)
+                and len(samples) >= int(min_samples_ready)
+            )
+            ready_slots += int(ready)
+            cycle_counts.append(valid_cycles)
+            sample_counts.append(len(samples))
+            records.append({
+                "series_id": str(ordered["series_id"].iloc[0]) if "series_id" in ordered.columns else "",
+                "weekday_index": int(weekday_index),
+                "slot_index": int(slot_index),
+                "count": int(len(samples)),
+                "cycle_count": int(valid_cycles),
+                "period_samples": int(WEEK_SLOTS),
+                "median": float(raw_center),
+                "mad": float(mad) if np.isfinite(mad) else 0.0,
+                "robust_sigma": float(robust_sigma),
+                "sigma_noise": 0.0,
+                "sigma": float(sigma),
+                "lower_bound": float(lower),
+                "upper_bound": float(upper),
+                **{name: float(value) for name, value in quantiles.items()},
+                "value_transform": transform,
+                "seasonality": "weekly",
+                "status": "READY" if ready else "INSUFFICIENT",
+            })
+
+    if not records:
+        raise RuntimeError("Baseline v3 preview produced no historical profile slots.")
+    result = pd.DataFrame.from_records(records).sort_values(
+        ["series_id", "weekday_index", "slot_index"]
+    ).reset_index(drop=True)
+    metadata = {
+        "algorithm": "weekly_weighted_median_mad_preview_v3",
+        "algorithm_version": 3,
+        "selected_period": "weekly",
+        "period_samples": int(WEEK_SLOTS),
+        "history_cycles_requested": cycles,
+        "minimum_independent_cycles": minimum_cycles,
+        "window_radius_slots": radius,
+        "window_radius_minutes": float(radius * GRID_INTERVAL_MS / 60_000),
+        "recency_half_life_days": half_life_days,
+        "sigma_floor": sigma_floor,
+        "display_band_sigma": band_sigma,
+        "value_transform": transform,
+        "scale_domain": "transformed" if transform == "log1p" else "raw",
+        "diagnostics": {
+            "slots_with_reference": int(len(records)),
+            "ready_slots": int(ready_slots),
+            "insufficient_slots": int(len(records) - ready_slots),
+            "cycle_count_min": int(min(cycle_counts)) if cycle_counts else 0,
+            "cycle_count_median": float(np.median(cycle_counts)) if cycle_counts else 0.0,
+            "cycle_count_max": int(max(cycle_counts)) if cycle_counts else 0,
+            "sample_count_min": int(min(sample_counts)) if sample_counts else 0,
+            "sample_count_median": float(np.median(sample_counts)) if sample_counts else 0.0,
+            "sample_count_max": int(max(sample_counts)) if sample_counts else 0,
+            "latest_input_timestamp_ms": latest_ms,
+            "future_samples_used": 0,
+        },
+        "activation": "preview_only",
+    }
+    return result, metadata
+
