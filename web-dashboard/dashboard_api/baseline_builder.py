@@ -1101,7 +1101,7 @@ def _preview_payload(run_dir: Path, panel_folder: str) -> dict[str, Any]:
                         value = float(raw) if raw not in (None, "") else None
                     except (TypeError, ValueError, OverflowError):
                         value = None
-                    if key == "expected" and value is not None and expected_is_log1p:
+                    if key == "expected" and value is not None and math.isfinite(value) and expected_is_log1p:
                         try:
                             value = math.expm1(value)
                         except OverflowError:
@@ -1176,7 +1176,7 @@ def _read_shadow_artifact_tail(artifact: Path, *, expected_is_log1p: bool) -> di
                     number = float(row.get(key)) if row.get(key) not in (None, "") else None
                 except (TypeError, ValueError, OverflowError):
                     number = None
-                if key == "expected" and number is not None and expected_is_log1p:
+                if key == "expected" and number is not None and math.isfinite(number) and expected_is_log1p:
                     try:
                         number = math.expm1(number)
                     except OverflowError:
