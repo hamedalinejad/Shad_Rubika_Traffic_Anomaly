@@ -891,6 +891,7 @@ class BaselineBuilder:
             "period_samples", "period_days", "history_cycles_requested", "minimum_independent_cycles",
             "window_radius_minutes", "window_radius_slots", "recency_lambda", "sigma_floor",
             "display_band_sigma", "value_transform", "scale_domain", "seasonality_diagnostics",
+            "experimental_v3_preview",
         )}}
         if source_provenance:
             manifest["source_provenance"] = source_provenance
