@@ -102,6 +102,7 @@ raw_collector/
 - Level: median residualهای پاک در بازه `[t-26h, t-2h]` با شرط `abs(r/sigma) < 3`
 - Expected و Z: `Expected = Base + Level` و `z = (x-Expected)/sigma`
 - Calibration: کوانتایل‌های ۵۰٪ و ۸۰٪ از `abs(z)` در ۱۴ روز گذشته، بدون استفاده از نقطه جاری
+- Expected در محاسبات داخلی در فضای `log1p` است؛ ستون `expected` در Artifact با `expm1` به مقیاس خام بازگردانده می‌شود تا با Observed و باندهای ۵۰/۸۰٪ هم‌مقیاس باشد. ستون `expected_log1p` مقدار داخلی را برای ممیزی نگه می‌دارد.
 
 Baseline Studio از Prepared History موجود استفاده می‌کند و CSV مستقل Walk-Forward و JSON گزارش می‌سازد. خروجی فعلاً فقط Offline Preview است؛ Active Baseline، Active Pointer و تصمیم‌های Core تغییر نمی‌کنند. برای READY شدن کالیبراسیون، حداقل ۹۵٪ نمونه‌های مورد انتظار ۱۴ روزه لازم است.
 
@@ -113,7 +114,7 @@ Baseline Studio از Prepared History موجود استفاده می‌کند و
 - پنل‌های انتخاب‌شده با سقف هم‌زمانی `config/baseline_creator.json → max_parallel_panels` اجرا می‌شوند؛ مقدار فعلی ۴ است. محاسبات داخلی هر پنل از `config/baseline.json → algorithm.formula_v3.reference_workers` استفاده می‌کنند؛ مقدار فعلی ۵ است.
 - cadence فعلی Formula v3 همچنان ۱۲۰ ثانیه است؛ پنل‌های با cadence متفاوت در UI غیرفعال و در API رد می‌شوند.
 - پس از تکمیل Run، **View curve** نمودار تا ۶۰۰ نقطه آخر را از CSV واقعی باز می‌کند: Observed، Expected، باندهای ۵۰٪ و ۸۰٪ و Z-score.
-- داشبوردهای DCN، MCI-WAN، Keyhan و Shad/Rubika علاوه بر Baseline فعال فعلی، خروجی Formula v3 را در لایه مستقل **Shadow** نمایش می‌دهند: Observed در برابر Expected، باندهای کالیبره ۵۰/۸۰٪، Z-score و تعداد نقاط خارج از باند ۸۰٪.
+- داشبوردهای DCN، MCI-WAN، Keyhan و Shad/Rubika علاوه بر Baseline فعال فعلی، خروجی Formula v3 را در لایه مستقل **Shadow** نمایش می‌دهند: Observed در برابر Expected، باندهای کالیبره ۵۰/۸۰٪، Z-score و تعداد نقاط خارج از باند ۸۰٪. Expected در خروجی و نمودار در مقیاس خام است؛ Artifactهای قدیمی نیز هنگام خواندن به‌صورت سازگار تبدیل می‌شوند.
 - Shadow از آخرین Artifact تکمیل‌شده هر Series استفاده می‌کند و timestampهای زنده را دقیقاً با timestampهای Artifact تطبیق می‌دهد؛ در هر refresh حداکثر ۱۸۰ نقطه اخیر هر Series درخواست می‌شود.
 - Shadow فقط خواندنی است؛ Active Baseline، Active Pointer، Ruleها، هشدارها، Core و Collector را تغییر نمی‌دهد.
 - این بهینه‌سازی برای افزایش توان پردازش طراحی شده است؛ ضریب سرعت واقعی هنوز benchmark نشده و ۵ برابر بودن ادعا نمی‌شود.
