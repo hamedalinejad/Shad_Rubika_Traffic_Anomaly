@@ -5,6 +5,8 @@ or evaluate live points.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from time import perf_counter
 from typing import Any, Callable
 
 import numpy as np
@@ -74,34 +76,60 @@ def build_formula_v3_walk_forward(
         raise ValueError("Formula v3 ln(1+y) requires every value to be greater than -1.")
 
     x = np.log1p(y_raw)
-    values_by_ts = {int(ts): float(value) for ts, value in zip(timestamps, x)}
-    offsets_ms = tuple(j * GRID_INTERVAL_MS for j in range(-radius, radius + 1))
     n = len(timestamps)
     base = np.full(n, np.nan, dtype=np.float64)
     sigma = np.full(n, np.nan, dtype=np.float64)
     reference_count = np.zeros(n, dtype=np.int16)
 
-    # Six prior weekly recurrences, each with seven local samples: max 42.
-    for pos, target_ms in enumerate(timestamps):
-        if check_stop and pos % 2048 == 0:
+    # Build each weekly recurrence as a vectorized block. Six independent
+    # recurrence blocks are computed concurrently; each uses binary search
+    # against the immutable sorted timestamp array instead of Python dict
+    # lookups for every timestamp × 42 reference candidates.
+    reference_started = perf_counter()
+
+    def build_week_block(week: int) -> np.ndarray:
+        if check_stop:
             check_stop()
-        reference: list[float] = []
-        for week in range(1, weeks + 1):
-            anchor = int(target_ms) - week * WEEK_MS
-            for offset in offsets_ms:
-                candidate = anchor + offset
-                if candidate >= int(target_ms):
-                    continue
-                value = values_by_ts.get(candidate)
-                if value is not None and np.isfinite(value):
-                    reference.append(value)
-        if reference:
-            center = _median(reference)
-            mad = _median(np.abs(np.asarray(reference, dtype=np.float64) - center))
-            if np.isfinite(center) and np.isfinite(mad):
-                base[pos] = center
-                sigma[pos] = max(1.4826 * mad, sigma_floor)
-                reference_count[pos] = len(reference)
+        offsets = np.arange(-radius, radius + 1, dtype=np.int64) * GRID_INTERVAL_MS
+        candidates = timestamps[:, None] - week * WEEK_MS + offsets[None, :]
+        positions = np.searchsorted(timestamps, candidates)
+        in_range = positions < n
+        safe_positions = np.minimum(positions, n - 1)
+        exact = in_range & (timestamps[safe_positions] == candidates)
+        block = np.full(candidates.shape, np.nan, dtype=np.float64)
+        block[exact] = x[safe_positions[exact]]
+        return block
+
+    requested_workers = cfg.get("reference_workers", 5)
+    if isinstance(requested_workers, bool):
+        raise ValueError("Formula v3 reference_workers must be an integer from 1 to 6.")
+    try:
+        reference_workers = int(requested_workers)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("Formula v3 reference_workers must be an integer from 1 to 6.") from exc
+    if str(reference_workers) != str(requested_workers).strip() or not 1 <= reference_workers <= 6:
+        raise ValueError("Formula v3 reference_workers must be an integer from 1 to 6.")
+
+    if reference_workers == 1:
+        weekly_blocks = [build_week_block(week) for week in range(1, weeks + 1)]
+    else:
+        with ThreadPoolExecutor(
+            max_workers=min(reference_workers, weeks),
+            thread_name_prefix="formula-v3-reference",
+        ) as executor:
+            weekly_blocks = list(executor.map(build_week_block, range(1, weeks + 1)))
+
+    reference_matrix = np.concatenate(weekly_blocks, axis=1)
+    has_reference = np.isfinite(reference_matrix).any(axis=1)
+    if np.any(has_reference):
+        available = reference_matrix[has_reference]
+        centers = np.nanmedian(available, axis=1)
+        deviations = np.abs(available - centers[:, None])
+        mads = np.nanmedian(deviations, axis=1)
+        base[has_reference] = centers
+        sigma[has_reference] = np.maximum(1.4826 * mads, sigma_floor)
+        reference_count[has_reference] = np.isfinite(available).sum(axis=1).astype(np.int16)
+    reference_compute_seconds = perf_counter() - reference_started
 
     residual = x - base
     valid_residual = np.isfinite(residual) & np.isfinite(sigma) & (sigma > 0)
@@ -209,6 +237,8 @@ def build_formula_v3_walk_forward(
         "latest_input_timestamp_ms": int(timestamps[-1]),
         "future_samples_used": 0,
         "reference_max_samples": weeks * (2 * radius + 1),
+        "reference_workers": reference_workers,
+        "reference_compute_seconds": round(reference_compute_seconds, 6),
     }
     metadata = {
         "algorithm": "causal_weekly_mad_adaptive_level_quantile_v3",
@@ -223,6 +253,7 @@ def build_formula_v3_walk_forward(
         "calibration_window": f"[t-{calibration_days:g}d, t)",
         "calibration_quantiles": {"m50": 0.50, "m80": 0.80},
         "minimum_calibration_coverage_ratio": calibration_coverage,
+        "reference_workers": reference_workers,
         "diagnostics": diagnostics,
         "activation": "offline_preview_only",
     }
