@@ -728,118 +728,41 @@ class BaselineBuilder:
 
     # ------------------------------------------------------------------
     def print_report(self) -> None:
-        b = self.baseline
-        m = self.meta
-
-        if isinstance(m.get("formula_v3"), dict):
-            formula = m["formula_v3"]
-            diagnostics = formula.get("diagnostics") or {}
-            print()
-            print(title("  FORMULA V3 WALK-FORWARD REPORT"))
-            self._line()
-            print(f"  Series              : {self.series_id}")
-            print(f"  Algorithm           : {formula.get('algorithm')}")
-            print("  Mode                : OFFLINE PREVIEW — active Baseline unchanged")
-            print(f"  Transform           : {formula.get('transform')}")
-            print(f"  Weekly reference    : {formula.get('history_weeks')} weeks × "
-                  f"{2 * int(formula.get('window_radius_slots') or 0) + 1} slots "
-                  f"(max {formula.get('reference_max_samples')} samples)")
-            print(f"  Scale floor         : {formula.get('sigma_formula')}")
-            print(f"  Adaptive Level     : {formula.get('level_window')} · mask {formula.get('level_mask')}")
-            print(f"  Calibration        : {formula.get('calibration_window')} · "
-                  f"m50/m80={formula.get('calibration_quantiles')}")
-            self._line()
-            print(f"  Input rows          : {diagnostics.get('rows_input', 0):,}")
-            print(f"  Reference available : {diagnostics.get('rows_with_reference', 0):,}")
-            print(f"  Level available     : {diagnostics.get('rows_with_level', 0):,}")
-            print(f"  READY               : {diagnostics.get('rows_ready', 0):,}")
-            print(f"  Calibration warmup  : {diagnostics.get('rows_calibration_warmup', 0):,}")
-            print(f"  Insufficient ref    : {diagnostics.get('rows_insufficient_reference', 0):,}")
-            print(f"  Min calibration n   : {diagnostics.get('minimum_calibration_samples', 0):,}")
-            print(f"  Future samples used : {diagnostics.get('future_samples_used', 0)}")
-            self._line()
-            print(f"  Artifact            : {formula.get('artifact_csv', '')}")
-            print(f"  Compute time        : {m.get('compute_seconds')} s")
-            print("  Active Baseline     : NOT CHANGED")
-            print()
-            return
-
+        """Print the formula-v3 offline artifact summary."""
+        formula = self.meta.get("formula_v3")
+        if not isinstance(formula, dict):
+            raise RuntimeError("Formula-v3 report metadata is unavailable.")
+        diagnostics = formula.get("diagnostics") or {}
         print()
-        print(title("  BASELINE REPORT"))
+        print(title("  FORMULA V3 WALK-FORWARD REPORT"))
         self._line()
-        print(f"  Series        : {self.series_id}")
-        print(f"  Group key     : series + weekday_index + slot_index")
-        print(f"  Algorithm     : {m.get('algorithm', 'legacy')}")
-        if m.get("publication_mode") == "preview_only":
-            print("  Publication   : V3 PREVIEW ONLY — active Baseline unchanged")
-        preview = m.get("experimental_v3_preview") or {}
-        if preview.get("artifact_csv"):
-            print(f"  V3 Preview    : {preview.get('artifact_csv')}  "
-                  f"(READY={preview.get('diagnostics', {}).get('ready_slots', 0):,})")
-        print(f"  Seasonality   : {m.get('selected_period', '—')} (ACF={m.get('seasonality_diagnostics', {}).get('acf_daily')} daily / {m.get('seasonality_diagnostics', {}).get('acf_weekly')} weekly)")
-        print(f"  Transform     : {m.get('value_transform', '—')}")
-        print(f"  Window / band: ±{m.get('window_radius_minutes', 0)} min · ±{m.get('display_band_sigma', 3)} robust sigma")
-        print(f"  Window        : {m.get('window_days')} days  ('all' = full historical range)")
-        print(f"  Range         : {m.get('window_start')}  →  {m.get('window_end')}")
-        print(f"  Rows in window: {m.get('rows_in_window', 0):,}")
-        if m.get("rows_excluded_interpolated"):
-            print(f"  Excluded interpolated: {m.get('rows_excluded_interpolated', 0):,}")
-        if m.get("point_source_counts_raw"):
-            print(f"  Source mix (pre-filter): {m.get('point_source_counts_raw')}")
-        years = m.get("window_years") or []
-        months = m.get("window_months") or []
-        print(f"  Years in window : {years}")
-        print(f"  Months in window: {months}")
+        print(f"  Series              : {self.series_id}")
+        print(f"  Algorithm           : {formula.get('algorithm')}")
+        print("  Mode                : OFFLINE PREVIEW — active Baseline unchanged")
+        print(f"  Transform           : {formula.get('transform')}")
+        print(f"  Weekly reference    : {formula.get('history_weeks')} weeks × "
+              f"{2 * int(formula.get('window_radius_slots') or 0) + 1} slots "
+              f"(max {formula.get('reference_max_samples')} samples)")
+        print(f"  Scale floor         : {formula.get('sigma_formula')}")
+        print(f"  Adaptive Level      : {formula.get('level_window')} · mask {formula.get('level_mask')}")
+        print(f"  Calibration         : {formula.get('calibration_window')} · "
+              f"m50/m80={formula.get('calibration_quantiles')}")
         self._line()
-        print(f"  Slots total   : {m.get('total_slots', 0):,}  "
-              f"(full week = {m.get('expected_full_week_slots', 5040):,})")
-        print(f"  READY         : {ok(str(m.get('ready_slots', 0)))}")
-        print(f"  INSUFFICIENT  : {warn(str(m.get('insufficient_slots', 0)))}")
-        print(f"  READY ratio   : {m.get('ready_ratio', 0):.1%}")
-        print(f"  Min samples   : {m.get('min_samples')}")
-        print(
-            f"  Count range   : {m.get('count_min')} … {m.get('count_max')}  "
-            f"(median {m.get('count_median')})"
-        )
+        print(f"  Input rows          : {diagnostics.get('rows_input', 0):,}")
+        print(f"  Reference available : {diagnostics.get('rows_with_reference', 0):,}")
+        print(f"  Level available     : {diagnostics.get('rows_with_level', 0):,}")
+        print(f"  READY               : {diagnostics.get('rows_ready', 0):,}")
+        print(f"  Calibration warmup  : {diagnostics.get('rows_calibration_warmup', 0):,}")
+        print(f"  Insufficient ref    : {diagnostics.get('rows_insufficient_reference', 0):,}")
+        print(f"  Min calibration n   : {diagnostics.get('minimum_calibration_samples', 0):,}")
+        print(f"  Future samples used : {diagnostics.get('future_samples_used', 0)}")
         self._line()
-
-        mom = m.get("median_of_medians")
-        if mom is not None:
-            print(f"  Median of medians : {_fmt_num(mom)}")
-        vmin, vmax = m.get("value_min"), m.get("value_max")
-        if vmin is not None and vmax is not None:
-            print(f"  Raw value range   : {_fmt_num(vmin)} … {_fmt_num(vmax)}")
-        print(f"  Compute time      : {m.get('compute_seconds')} s")
-        self._line()
-        print(title("  Production Baseline usage"))
-        print(dim("  Active Core rule: baseline.median_deviation (median + READY status)"))
-        print(dim("  Visual robust envelope: lower_bound / upper_bound (weighted MAD based)"))
-        print(dim("  Diagnostic quantiles: weighted P10/P25/P75/P90; not alarm thresholds"))
-        self._line()
-
-        if b is not None and not b.empty:
-            ready = b[b["status"] == "READY"].head(5)
-            if len(ready):
-                print(title("  Sample READY slots"))
-                for _, r in ready.iterrows():
-                    print(
-                        f"    wd={int(r['weekday_index'])} "
-                        f"slot={int(r['slot_index']):03d}  "
-                        f"n={int(r['count']):2d}  "
-                        f"med={_fmt_num(r['median'])}  "
-                        f"mad={_fmt_num(r['mad'])}  "
-                        f"p10={_fmt_num(r['p10'])}  "
-                        f"p90={_fmt_num(r['p90'])}"
-                    )
-                self._line()
-
-        print(ok(f"  Version : {m.get('baseline_version')}"))
-        files = m.get("files") or {}
-        print(dim(f"  Output  : {files.get('parquet', '')}"))
-        print(dim(f"           {files.get('csv', '')}"))
-        print(dim(f"           {files.get('report', '')}"))
+        print(f"  Artifact            : {formula.get('artifact_csv', '')}")
+        print(f"  Compute time        : {self.meta.get('compute_seconds')} s")
+        print("  Active Baseline     : NOT CHANGED")
         print()
 
+    # ------------------------------------------------------------------
     # ------------------------------------------------------------------
     def run(
         self,
