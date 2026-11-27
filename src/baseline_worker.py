@@ -471,6 +471,7 @@ def _run_manual(
     min_samples_ready: int = 3,
     creator_lock_held: bool = False,
 ) -> dict[str, Any]:
+    panel_started = time.perf_counter()
     if isinstance(total_panels, bool) or not isinstance(total_panels, int) or total_panels < 1:
         raise ValueError("total_panels must be a positive integer.")
     if stop_file.is_file():
@@ -847,6 +848,8 @@ def _run_manual(
             int(preview_result.get("rows") or 0)
             if preview_only else int(builder.meta.get("total_slots") or len(frame))
         ),
+        "baseline_compute_seconds": builder.meta.get("compute_seconds"),
+        "baseline_total_seconds": round(time.perf_counter() - panel_started, 3),
         "baseline_ready_slots": ready,
         "baseline_insufficient_slots": (
             int(preview_diagnostics.get("insufficient_slots") or 0)
