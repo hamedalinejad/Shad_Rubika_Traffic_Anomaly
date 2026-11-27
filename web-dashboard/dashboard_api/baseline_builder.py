@@ -1443,6 +1443,7 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
             continue
         artifact, panel, run_date, run_id, rows_by_timestamp = match
         points = [rows_by_timestamp[timestamp] for timestamp in timestamps if timestamp in rows_by_timestamp]
+        live_item = live_items.get(series_id) if isinstance(live_items.get(series_id), dict) else {}
         has_ready_point = any(
             isinstance(point, dict) and str(point.get("status") or "").upper() == "READY"
             for point in points
@@ -1492,6 +1493,13 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
                 "window_start": panel.get("baseline_window_start"),
                 "window_end": panel.get("baseline_window_end"),
             } if needs_historical_context else None,
+            "frozen_reference_points": live_item.get("frozen_reference_points") or [],
+            "frozen_reference_meta": live_item.get("frozen_reference_meta") or {
+                "mode": "frozen_historical_v3_test_only",
+                "status": "unavailable",
+                "reason": "The live shadow evaluator did not return a frozen historical reference.",
+                "not_operational_ready": True,
+            },
             "build_metrics": {
                 "ready_slots": int(panel.get("baseline_ready_slots") or 0),
                 "observed_slots": int(panel.get("baseline_observed_slots") or 0),
