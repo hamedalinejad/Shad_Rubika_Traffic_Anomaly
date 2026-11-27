@@ -549,6 +549,7 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
   const buildMetrics = useHistoricalArtifact
     ? series.formula_v3_historical_build_metrics || series.formula_v3_build_metrics || {}
     : series.formula_v3_build_metrics || {};
+  const liveDiagnostics = series.formula_v3_meta?.diagnostics || {};
   if (!drawable.length) {
     const matched = points.length;
     const latestStatus = matched ? points[matched - 1].status : "NO_MATCH";
@@ -559,6 +560,15 @@ function FormulaV3ShadowChart({ series }: { series: DcnSeries }) {
       <span>{useHistoricalArtifact
         ? "Latest saved artifact tail · " + matched + " rows · READY in full build " + Number(buildMetrics.ready_slots || 0).toLocaleString("en-US") + " / " + Number(buildMetrics.observed_slots || 0).toLocaleString("en-US")
         : series.formula_v3_reason || (matched ? "Matched " + matched + " samples; latest model state: " + latestStatus : "No Formula v3 Shadow artifact overlaps the current live time window.")}</span>
+      {!useHistoricalArtifact && Object.keys(liveDiagnostics).length > 0 && (
+        <span>
+          Live diagnostics · READY {Number(liveDiagnostics.rows_ready || 0).toLocaleString("en-US")} / {Number(liveDiagnostics.rows_input || 0).toLocaleString("en-US")}
+          · reference {Number(liveDiagnostics.rows_with_reference || 0).toLocaleString("en-US")}
+          · level {Number(liveDiagnostics.rows_with_level || 0).toLocaleString("en-US")}
+          · calibration warmup {Number(liveDiagnostics.rows_calibration_warmup || 0).toLocaleString("en-US")}
+          · required calibration {Number(liveDiagnostics.minimum_calibration_samples || 0).toLocaleString("en-US")}
+        </span>
+      )}
       {typeof buildMetrics.ready_slots === "number" && <span>Saved artifact READY rows: {Number(buildMetrics.ready_slots).toLocaleString("en-US")} / {Number(buildMetrics.observed_slots || 0).toLocaleString("en-US")} · Build window: {buildMetrics.window_start || "—"} to {buildMetrics.window_end || "—"}</span>}
     </div>;
   }
