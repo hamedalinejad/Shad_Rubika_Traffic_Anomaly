@@ -20,6 +20,19 @@ WEEK_SLOTS = 7 * DAY_SLOTS
 PY_WEEKDAY_BY_PROJECT = (5, 6, 0, 1, 2, 3, 4)
 
 
+def _positive_integer(value: Any, name: str) -> int:
+    """Parse a positive integral setting without bool coercion or truncation."""
+    if isinstance(value, (bool, np.bool_)):
+        raise ValueError(f"{name} must be a positive integer")
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{name} must be a positive integer") from exc
+    if not np.isfinite(numeric) or not numeric.is_integer() or numeric < 1:
+        raise ValueError(f"{name} must be a positive integer")
+    return int(numeric)
+
+
 def _weighted_median(values: np.ndarray, weights: np.ndarray) -> float:
     values = np.asarray(values, dtype=np.float64)
     weights = np.asarray(weights, dtype=np.float64)
@@ -160,6 +173,37 @@ def _next_target_timestamp_ms(
     return candidate_ms
 
 
+def _next_daily_target_timestamp_ms(
+    slot_index: int,
+    latest_timestamp_ms: int,
+) -> int:
+    """Return the next occurrence of a time-of-day, independent of weekday.
+
+    A daily seasonal model represents the shared intraday curve across all
+    weekdays. Weekday-specific curves are only selected by the weekly model.
+    """
+    latest_local = pd.Timestamp(
+        latest_timestamp_ms, unit="ms", tz="UTC"
+    ).tz_convert(IRAN)
+    minute_of_day = int(slot_index) * 2 + 1
+    target_time = time(
+        hour=minute_of_day // 60,
+        minute=minute_of_day % 60,
+    )
+    target_date = latest_local.date()
+    candidate = pd.Timestamp(
+        datetime.combine(target_date, target_time, tzinfo=IRAN)
+    ).tz_convert("UTC")
+    candidate_ms = int(candidate.value // 1_000_000)
+    if candidate_ms <= int(latest_timestamp_ms):
+        target_date += timedelta(days=1)
+        candidate = pd.Timestamp(
+            datetime.combine(target_date, target_time, tzinfo=IRAN)
+        ).tz_convert("UTC")
+        candidate_ms = int(candidate.value // 1_000_000)
+    return candidate_ms
+
+
 def build_weighted_seasonal_baseline(
     frame: pd.DataFrame,
     *,
@@ -174,17 +218,21 @@ def build_weighted_seasonal_baseline(
     missing = sorted(required - set(frame.columns))
     if missing:
         raise ValueError(f"Baseline v2 input is missing columns: {missing}")
-    if isinstance(min_samples_ready, bool) or int(min_samples_ready) < 1:
-        raise ValueError("min_samples_ready must be a positive integer")
+    min_samples_ready = _positive_integer(min_samples_ready, "min_samples_ready")
 
     algorithm = config if isinstance(config, dict) else {}
-    weekly_cycles = int(algorithm.get("weekly_cycles", 6))
-    daily_cycles = int(algorithm.get("daily_cycles", 14))
-    radius_minutes = float(algorithm.get("window_radius_minutes", 30))
+    weekly_cycles = _positive_integer(algorithm.get("weekly_cycles", 6), "weekly_cycles")
+    daily_cycles = _positive_integer(algorithm.get("daily_cycles", 14), "daily_cycles")
+    try:
+        radius_minutes = float(algorithm.get("window_radius_minutes", 30))
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("window_radius_minutes must be finite and non-negative") from exc
     interval_minutes = GRID_INTERVAL_MS / 60_000
+    if not np.isfinite(radius_minutes) or radius_minutes < 0:
+        raise ValueError("window_radius_minutes must be finite and non-negative")
     radius = int(round(radius_minutes / interval_minutes))
-    if weekly_cycles < 1 or daily_cycles < 1 or radius < 0:
-        raise ValueError("Invalid Baseline v2 cycle/window configuration")
+    if not np.isclose(radius * interval_minutes, radius_minutes):
+        raise ValueError("window_radius_minutes must align to the 2-minute Baseline grid")
     if not np.isclose(radius * interval_minutes, radius_minutes):
         raise ValueError("window_radius_minutes must align to the 2-minute Baseline grid")
     lam = float(algorithm.get("recency_lambda", 0.25))
@@ -198,14 +246,60 @@ def build_weighted_seasonal_baseline(
         raise ValueError("display_band_sigma must be finite and positive")
 
     ordered = frame.sort_values("baseline_slot_timestamp_ms").reset_index(drop=True)
-    timestamps = ordered["baseline_slot_timestamp_ms"].to_numpy(dtype=np.int64)
-    raw_values = ordered["value"].to_numpy(dtype=np.float64)
+    raw_timestamp_values = pd.to_numeric(
+        ordered["baseline_slot_timestamp_ms"], errors="coerce"
+    ).to_numpy(dtype=np.float64, na_value=np.nan)
+    if (
+        np.any(~np.isfinite(raw_timestamp_values))
+        or np.any(raw_timestamp_values <= 0)
+        or np.any(raw_timestamp_values != np.floor(raw_timestamp_values))
+    ):
+        raise ValueError("Baseline v3 requires positive integer millisecond grid timestamps")
+    if np.any(np.abs(raw_timestamp_values) > 2**53):
+        raise ValueError("Baseline v3 timestamps exceed the exact float64 integer range")
+    timestamps = raw_timestamp_values.astype(np.int64)
+    if np.any((timestamps - 60_000) % GRID_INTERVAL_MS != 0):
+        raise ValueError("Baseline v3 timestamps must align to the Iran 2-minute :01/:03 grid")
+
+    raw_series = ordered["value"]
+    if raw_series.map(
+        lambda value: isinstance(value, (bool, np.bool_))
+    ).any():
+        raise ValueError("Baseline v3 values must not contain booleans")
+    raw_values = pd.to_numeric(raw_series, errors="coerce").to_numpy(
+        dtype=np.float64, na_value=np.nan
+    )
     valid = np.isfinite(raw_values)
     timestamps, raw_values = timestamps[valid], raw_values[valid]
     if not len(raw_values):
-        raise RuntimeError("Baseline v2 has no finite observations after filtering")
+        raise RuntimeError("Baseline v3 has no finite observations after filtering")
     if np.any(np.diff(timestamps) <= 0):
-        raise ValueError("Baseline v2 requires unique, strictly increasing grid timestamps")
+        raise ValueError("Baseline v3 requires unique, strictly increasing grid timestamps")
+
+    # Guard the grouping contract at the model boundary too. The builder
+    # currently recomputes these fields from raw timestamps; this check prevents
+    # future callers from silently publishing stale weekday/slot assignments.
+    local = pd.to_datetime(timestamps, unit="ms", utc=True).tz_convert(IRAN)
+    expected_weekdays = ((local.dayofweek.to_numpy(dtype=np.int64) + 2) % 7)
+    expected_slots = (
+        (local.hour.to_numpy(dtype=np.int64) * 60
+         + local.minute.to_numpy(dtype=np.int64) - 1) // 2
+    )
+    provided_weekdays = pd.to_numeric(
+        ordered.loc[valid, "weekday_index"], errors="coerce"
+    ).to_numpy(dtype=np.float64, na_value=np.nan)
+    provided_slots = pd.to_numeric(
+        ordered.loc[valid, "slot_index"], errors="coerce"
+    ).to_numpy(dtype=np.float64, na_value=np.nan)
+    if (
+        np.any(~np.isfinite(provided_weekdays))
+        or np.any(~np.isfinite(provided_slots))
+        or np.any(provided_weekdays != expected_weekdays)
+        or np.any(provided_slots != expected_slots)
+    ):
+        raise ValueError(
+            "Baseline v3 weekday_index/slot_index do not match the Iran grid timestamps"
+        )
 
     seasonality, acf_meta = _select_seasonality(timestamps, raw_values, algorithm)
     transform = _resolve_transform(raw_values, str(algorithm.get("transform", "auto")))
@@ -241,9 +335,17 @@ def build_weighted_seasonal_baseline(
         if check_stop:
             check_stop()
         for slot_index in range(DAY_SLOTS):
-            target_ms = _next_target_timestamp_ms(
-                weekday_index, slot_index, int(timestamps[-1]), period_ms
-            )
+            if seasonality == "daily":
+                # A daily curve is shared across weekdays; do not shift the
+                # reference window by one calendar day for each output weekday.
+                target_ms = _next_daily_target_timestamp_ms(
+                    slot_index, int(timestamps[-1])
+                )
+            else:
+                # A weekly curve compares the same weekday/time across weeks.
+                target_ms = _next_target_timestamp_ms(
+                    weekday_index, slot_index, int(timestamps[-1]), period_ms
+                )
             sample_values: list[float] = []
             raw_samples: list[float] = []
             sample_weights: list[float] = []
@@ -386,8 +488,13 @@ def build_weighted_seasonal_baseline(
     diagnostics.pop("cycle_counts", None)
     diagnostics["reference_samples"] = int(diagnostics["reference_samples"])
     metadata = {
-        "algorithm": "weighted_seasonal_median_mad_v2",
-        "algorithm_version": 2,
+        "algorithm": "weighted_seasonal_median_mad_v3",
+        "algorithm_version": 3,
+        "weekday_policy": (
+            "shared_intraday_curve_repeated_across_weekdays"
+            if seasonality == "daily"
+            else "weekday_specific_weekly_recurrence"
+        ),
         "seasonality": acf_meta,
         "selected_period": seasonality,
         "period_samples": int(period_samples),
