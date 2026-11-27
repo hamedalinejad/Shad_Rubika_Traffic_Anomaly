@@ -635,10 +635,10 @@ function PanelCard({ panel, search }: { panel: DcnPanel; search: string }) {
   );
 }
 
-type QueryAnalyticsProps = { panels: DcnPanel[]; search: string; pointLimit: string };
+type QueryAnalyticsProps = { panels: DcnPanel[]; search: string };
 
 /** One independent live chart per unique collected series; repeated panel references are deduplicated. */
-function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
+function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
   const uniqueCards = new Map<string, { key: string; panel: DcnPanel; series: DcnSeries; panelTitles: string[] }>();
   for (const panel of panels) {
     panel.series.forEach((series, index) => {
@@ -992,7 +992,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
       ) : (
         <div className="dcn-empty-chart">The source dashboard contains no panels to display.</div>
       )}
-      <QueryAnalytics panels={filteredPanels} search={search} pointLimit={limit} />
+      <QueryAnalytics panels={filteredPanels} search={search} />
     </div>
   );
 }
