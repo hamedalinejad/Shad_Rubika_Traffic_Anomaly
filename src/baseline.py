@@ -782,13 +782,48 @@ class BaselineBuilder:
 
     # ------------------------------------------------------------------
     def save(self) -> Path:
-        """Publish a versioned baseline under panel folder and activate it.
-
-        Layout: data/baseline/{panel}/versions/{baseline_id}/baseline.parquet
-                + manifest.json, then atomic active.json pointer.
-        """
+        """Publish v2 normally, or write a non-active v3 preview when configured."""
         if self.baseline is None or self.baseline.empty:
             raise RuntimeError("No baseline to save.")
+
+        preview_cfg = self.algorithm_config.get("preview_v3")
+        if (
+            isinstance(preview_cfg, dict)
+            and preview_cfg.get("enabled") is True
+            and preview_cfg.get("preview_only") is True
+        ):
+            preview = self.meta.get("experimental_v3_preview")
+            if not isinstance(preview, dict) or not preview.get("artifact_csv"):
+                raise RuntimeError(
+                    "Baseline v3 preview-only mode is enabled, but no preview artifact exists."
+                )
+            preview_path = self.reports_dir / Path(str(preview["artifact_csv"])).name
+            if not preview_path.is_file() or preview_path.stat().st_size <= 0:
+                raise RuntimeError(
+                    f"Baseline v3 preview artifact is missing or empty: {preview_path}"
+                )
+            self.meta["publication_mode"] = "preview_only"
+            self.meta["active_baseline_changed"] = False
+            self.meta["files"] = {"preview_csv": short_path(preview_path)}
+            report_path = self.reports_dir / (
+                "baseline_v3_preview_report_" + uuid.uuid4().hex[:10] + ".json"
+            )
+            self.reports_dir.mkdir(parents=True, exist_ok=True)
+            temporary = report_path.with_name(report_path.name + ".tmp")
+            try:
+                temporary.write_text(
+                    json.dumps(self.meta, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
+                    encoding="utf-8",
+                )
+                os.replace(temporary, report_path)
+            finally:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            self.meta["files"]["report"] = short_path(report_path)
+            return preview_path
+
         if int(self.meta.get("ready_slots") or 0) < 1:
             raise RuntimeError("Baseline has no READY slots; refusing to publish an unusable reference.")
 
