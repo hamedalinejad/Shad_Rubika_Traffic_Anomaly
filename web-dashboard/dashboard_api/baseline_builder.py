@@ -1393,6 +1393,8 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
                 historical_metrics = {
                     "ready_slots": int(stale_panel.get("baseline_ready_slots") or historical_ready),
                     "observed_slots": int(stale_panel.get("baseline_observed_slots") or stale_panel.get("baseline_rows") or len(historical_points)),
+                    "ready_coverage_ratio": stale_panel.get("baseline_ready_coverage_ratio"),
+                    "total_build_seconds": stale_panel.get("baseline_total_seconds"),
                     "window_start": stale_panel.get("baseline_window_start"),
                     "window_end": stale_panel.get("baseline_window_end"),
                 }
