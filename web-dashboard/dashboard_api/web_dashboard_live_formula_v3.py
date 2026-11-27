@@ -151,12 +151,18 @@ def _historical_artifact_rows(
     The artifact's value_raw column is the historical context; its Expected
     values are never shifted or reused as predictions for current timestamps.
     """
-    reports_root = (project_root / "data" / "reports" / "baseline_builder").resolve()
-    if not reports_root.is_dir():
-        return [], "no_saved_artifact", None
+    # Baseline Studio run manifests live under data/reports/baseline_builder,
+    # but the immutable per-Series CSV artifacts are written beside them under
+    # data/reports/<baseline_folder>/. Keep the catalogue root and the allowed
+    # artifact root separate; treating the catalogue folder as the artifact
+    # root rejects every real Studio CSV produced by BaselineWorker.
+    reports_root = (project_root / "data" / "reports").resolve()
+    run_catalog_root = (reports_root / "baseline_builder").resolve()
+    if not run_catalog_root.is_dir():
+        return [], "no_saved_artifact_catalog", None
     candidates: list[Path] = []
     try:
-        for day_dir in reports_root.iterdir():
+        for day_dir in run_catalog_root.iterdir():
             if not day_dir.is_dir() or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day_dir.name):
                 continue
             for run_dir in day_dir.iterdir():
@@ -183,11 +189,16 @@ def _historical_artifact_rows(
             artifact_value = str(panel.get("baseline_file") or "").strip()
             if not artifact_value:
                 continue
-            artifact = Path(artifact_value).expanduser()
+            # BaselineWorker persists relative paths using the host OS
+            # separator (backslashes on the Windows server). Normalise them so
+            # the same reports can be inspected/tested cross-platform.
+            artifact = Path(artifact_value.replace("\\\\", "/")).expanduser()
             if not artifact.is_absolute():
                 artifact = project_root / artifact
             try:
                 artifact = artifact.resolve()
+                # Allow Series artifacts anywhere under data/reports, while
+                # continuing to reject paths outside the immutable reports tree.
                 artifact.relative_to(reports_root)
                 stat = artifact.stat()
                 if not artifact.is_file() or stat.st_size <= 0:
