@@ -1,6 +1,6 @@
 {
   "version": "2.0",
-  "description": "Robust weighted seasonal Baseline v2 for SHAD + RUBIKA; legacy artifacts remain readable.",
+  "description": "Robust weighted seasonal Baseline v3 for all registered series; legacy v1/v2 artifacts remain readable.",
   "window": {
     "default_days": 60,
     "min_days": 7,
