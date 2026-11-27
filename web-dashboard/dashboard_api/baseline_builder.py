@@ -1283,7 +1283,18 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
             for point in (item.get("points") or [])
         )
     }
-    unresolved = set(normalized) - live_ready
+    # Prefer the latest completed Studio artifact when it overlaps the live
+    # window. Otherwise the dashboard can silently show a separately
+    # recomputed live model instead of the exact candidate the user built.
+    registry_config = _read_json(COLLECTOR_CONFIG_PATH)
+    registered_folders = {
+        str(row.get("series_id") or "").strip(): str(
+            row.get("baseline_folder") or ""
+        ).replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+        for row in (registry_config.get("series") or [])
+        if isinstance(row, dict) and row.get("series_id") and row.get("baseline_folder")
+    }
+    unresolved = set(normalized)
     selected: dict[str, tuple[Path, dict[str, Any], str, str, dict[int, dict[str, Any]]]] = {}
     artifact_candidates: set[str] = set()
     artifact_errors: dict[str, str] = {}
@@ -1304,6 +1315,11 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
                 continue
             folder = str(panel.get("panel_folder") or "").strip()
             if not _FOLDER_RE.fullmatch(folder):
+                continue
+            # Enforce exact Series -> Registry folder ownership before reading
+            # an artifact. This blocks stale or cross-panel CSV selection.
+            expected_folder = registered_folders.get(series_id)
+            if not expected_folder or folder.casefold() != expected_folder.casefold():
                 continue
             try:
                 artifact = _resolve_formula_artifact(panel)
@@ -1333,16 +1349,15 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
             )
             unresolved.remove(series_id)
 
-    items: dict[str, Any] = dict(live_items)
+    items: dict[str, Any] = {}
     for series_id, timestamps in normalized.items():
-        if series_id in live_ready:
-            continue
         match = selected.get(series_id)
         if match is None:
-            # Keep an explicit live warm-up/error result. Replacing it with a
-            # generic artifact-unavailable response would hide the real cause.
-            live_item = items.get(series_id)
+            # No matching saved build: fall back to the causal live model and
+            # preserve its warm-up/error diagnostics.
+            live_item = live_items.get(series_id)
             if isinstance(live_item, dict) and live_item.get("points"):
+                items[series_id] = live_item
                 continue
             if series_id in artifact_errors:
                 status = "shadow_error"
@@ -1386,6 +1401,9 @@ def _shadow_curves_payload(payload: dict[str, Any]) -> dict[str, Any]:
                 "ready_slots": int(panel.get("baseline_ready_slots") or 0),
                 "observed_slots": int(panel.get("baseline_observed_slots") or 0),
                 "ready_coverage_ratio": panel.get("baseline_ready_coverage_ratio"),
+                "artifact_ready_outside_live_window": bool(
+                    int(panel.get("baseline_ready_slots") or 0) > 0 and not has_ready_point
+                ),
                 "compute_seconds": panel.get("baseline_compute_seconds"),
                 "total_build_seconds": panel.get("baseline_total_seconds"),
                 "window_start": panel.get("baseline_window_start"),
