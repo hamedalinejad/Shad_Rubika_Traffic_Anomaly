@@ -84,14 +84,19 @@ def build_formula_v3_walk_forward(
     # Build each weekly recurrence as a vectorized block. Six independent
     # recurrence blocks are computed concurrently; each uses binary search
     # against the immutable sorted timestamp array instead of Python dict
-    # lookups for every timestamp × 42 reference candidates.
+    # lookups for every timestamp × 42 reference candidates. Chunking bounds
+    # peak memory and gives Stop requests a bounded checkpoint.
     reference_started = perf_counter()
+    reference_chunk_rows = int(cfg.get("reference_chunk_rows", 50_000))
+    if not 1_000 <= reference_chunk_rows <= 250_000:
+        raise ValueError("Formula v3 reference_chunk_rows must be between 1000 and 250000.")
 
-    def build_week_block(week: int) -> np.ndarray:
+    def build_week_block(week: int, start: int, end: int) -> np.ndarray:
         if check_stop:
             check_stop()
+        target_timestamps = timestamps[start:end]
         offsets = np.arange(-radius, radius + 1, dtype=np.int64) * GRID_INTERVAL_MS
-        candidates = timestamps[:, None] - week * WEEK_MS + offsets[None, :]
+        candidates = target_timestamps[:, None] - week * WEEK_MS + offsets[None, :]
         positions = np.searchsorted(timestamps, candidates)
         in_range = positions < n
         safe_positions = np.minimum(positions, n - 1)
@@ -110,25 +115,46 @@ def build_formula_v3_walk_forward(
     if str(reference_workers) != str(requested_workers).strip() or not 1 <= reference_workers <= 6:
         raise ValueError("Formula v3 reference_workers must be an integer from 1 to 6.")
 
+    def assign_reference_chunk(start: int, end: int, executor=None) -> None:
+        if check_stop:
+            check_stop()
+        if executor is None:
+            weekly_blocks = [
+                build_week_block(week, start, end)
+                for week in range(1, weeks + 1)
+            ]
+        else:
+            weekly_blocks = list(executor.map(
+                lambda week: build_week_block(week, start, end),
+                range(1, weeks + 1),
+            ))
+        reference_matrix = np.concatenate(weekly_blocks, axis=1)
+        chunk_has_reference = np.isfinite(reference_matrix).any(axis=1)
+        if not np.any(chunk_has_reference):
+            return
+        available = reference_matrix[chunk_has_reference]
+        centers = np.nanmedian(available, axis=1)
+        deviations = np.abs(available - centers[:, None])
+        mads = np.nanmedian(deviations, axis=1)
+        base_chunk = base[start:end]
+        sigma_chunk = sigma[start:end]
+        count_chunk = reference_count[start:end]
+        base_chunk[chunk_has_reference] = centers
+        sigma_chunk[chunk_has_reference] = np.maximum(1.4826 * mads, sigma_floor)
+        count_chunk[chunk_has_reference] = np.isfinite(available).sum(axis=1).astype(np.int16)
+
     if reference_workers == 1:
-        weekly_blocks = [build_week_block(week) for week in range(1, weeks + 1)]
+        for chunk_start in range(0, n, reference_chunk_rows):
+            chunk_end = min(n, chunk_start + reference_chunk_rows)
+            assign_reference_chunk(chunk_start, chunk_end)
     else:
         with ThreadPoolExecutor(
             max_workers=min(reference_workers, weeks),
             thread_name_prefix="formula-v3-reference",
         ) as executor:
-            weekly_blocks = list(executor.map(build_week_block, range(1, weeks + 1)))
-
-    reference_matrix = np.concatenate(weekly_blocks, axis=1)
-    has_reference = np.isfinite(reference_matrix).any(axis=1)
-    if np.any(has_reference):
-        available = reference_matrix[has_reference]
-        centers = np.nanmedian(available, axis=1)
-        deviations = np.abs(available - centers[:, None])
-        mads = np.nanmedian(deviations, axis=1)
-        base[has_reference] = centers
-        sigma[has_reference] = np.maximum(1.4826 * mads, sigma_floor)
-        reference_count[has_reference] = np.isfinite(available).sum(axis=1).astype(np.int16)
+            for chunk_start in range(0, n, reference_chunk_rows):
+                chunk_end = min(n, chunk_start + reference_chunk_rows)
+                assign_reference_chunk(chunk_start, chunk_end, executor)
     reference_compute_seconds = perf_counter() - reference_started
 
     residual = x - base
@@ -267,6 +293,7 @@ def build_formula_v3_walk_forward(
         "future_samples_used": 0,
         "reference_max_samples": weeks * (2 * radius + 1),
         "reference_workers": reference_workers,
+        "reference_chunk_rows": reference_chunk_rows,
         "reference_compute_seconds": round(reference_compute_seconds, 6),
         "level_compute_seconds": round(level_compute_seconds, 6),
         "calibration_compute_seconds": round(calibration_compute_seconds, 6),
@@ -285,6 +312,7 @@ def build_formula_v3_walk_forward(
         "calibration_quantiles": {"m50": 0.50, "m80": 0.80},
         "minimum_calibration_coverage_ratio": calibration_coverage,
         "reference_workers": reference_workers,
+        "reference_chunk_rows": reference_chunk_rows,
         "parallel_execution": "vectorized weekly reference + concurrent Level and Calibration rolling calculations",
         "diagnostics": diagnostics,
         "activation": "offline_preview_only",
