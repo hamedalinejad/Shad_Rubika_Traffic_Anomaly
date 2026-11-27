@@ -122,7 +122,8 @@ U80_t=\exp(Expected_t+m80_t\sigma_t)-1
 - `INSUFFICIENT_REFERENCE`: مرجع شش هفته‌ای موجود نیست.
 - `INSUFFICIENT_LEVEL`: مرجع موجود است ولی Level قابل محاسبه نیست.
 - `CALIBRATION_WARMUP`: z وجود دارد ولی کالیبراسیون کامل ۱۴ روزه نیست.
-- `READY`: مرجع، Level و حداقل پوشش کالیبراسیون همگی برقرارند.
+- `INVALID_BAND_RANGE`: کالیبراسیون موجود است اما تبدیل باندها به مقیاس خام finite نیست.
+- `READY`: مرجع، Level، حداقل پوشش کالیبراسیون و finite بودن تمام باندها برقرارند.
 
 این وضعیت‌ها وضعیت Artifact آفلاین هستند و statusهای Evaluation در Core را تغییر نمی‌دهند.
 
