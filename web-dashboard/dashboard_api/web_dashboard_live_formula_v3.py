@@ -267,7 +267,7 @@ def build_live_formula_v3_shadow(
                 results[series_id] = {"status": "no_requested_timestamps", "reason": None, "points": []}
                 continue
             upper_ms = max(timestamps) + _GRID_MS // 2
-            lower_ms = upper_ms - _HISTORY_MS
+            lower_ms = min(timestamps) - _HISTORY_MS
             try:
                 rows, fingerprint = _bus_rows(bus, table, series_id, lower_ms, upper_ms)
                 cached = _read_cached(cache_path, series_id, fingerprint, timestamps)
