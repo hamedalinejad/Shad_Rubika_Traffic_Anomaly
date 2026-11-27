@@ -52,6 +52,7 @@ type DcnSeries = {
   baseline_status?: string;
   baseline_id?: string | null;
   baseline_reason?: string | null;
+  baseline_display_source?: "core_active" | "formula_v3_candidate";
   formula_v3_points?: FormulaV3Point[];
   formula_v3_status?: string;
   formula_v3_source?: string | null;
@@ -128,6 +129,13 @@ function parseThresholdPercent(value: string): number | null {
 
 function percentLabel(value: number): string {
   return Number(value.toFixed(2)).toLocaleString("en-US", { maximumFractionDigits: 2 }) + "%";
+}
+
+function itemLabelForChart(series: DcnSeries[]): string {
+  const candidate = series.some((item) => item.baseline_display_source === "formula_v3_candidate");
+  return candidate
+    ? "Live telemetry with Formula v3 Expected candidate overlay"
+    : "Live telemetry with Core active Baseline overlay";
 }
 
 function Chart({
@@ -291,7 +299,7 @@ function Chart({
       ).join(" ");
 
   return (
-    <svg className="dcn-chart" viewBox="0 0 960 238" role="img" aria-label="Live telemetry with active Baseline median overlay">
+    <svg className="dcn-chart" viewBox="0 0 960 238" role="img" aria-label={itemLabelForChart(drawable)}>
       {yTicks.map((value, index) => {
         const y = yAt(value);
         return (
@@ -318,7 +326,7 @@ function Chart({
             {outerPath && <path d={outerPath} fill="#60a5fa" fillOpacity="0.15" stroke="none"><title>{points.some((point) => point.band_type === "robust_3sigma") ? "Robust weighted-MAD envelope · ±3σ (visual only)" : "Legacy Baseline range · P10–P90 (central 80%)"}</title></path>}
             {innerPath && <path d={innerPath} fill="#0d9488" fillOpacity="0.22" stroke="none"><title>Inner Baseline range · P25–P75 (central 50%)</title></path>}
             {bands.median && <path d={linePath(points)} fill="none" stroke="#c026d3" strokeWidth="2.5" strokeDasharray="7 4" strokeLinecap="round" strokeLinejoin="round" opacity="0.96">
-              <title>Active Baseline median · {item.baseline_id || "active version"} · {points.length} READY slots</title>
+              <title>{item.baseline_display_source === "formula_v3_candidate" ? "Formula v3 Expected candidate" : "Core Active Baseline median"} · {item.baseline_id || "selected version"} · {points.length} plotted slots</title>
             </path>}
           </g>
         );
@@ -842,6 +850,7 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
   const withNoData = queryCards.filter(({ series }) => series.status === "no_data").length;
   const unavailable = queryCards.length - ready - withNoData;
   const [bandVisibilityBySeries, setBandVisibilityBySeries] = useState<Record<string, BandVisibility>>({});
+  const [baselineSourceBySeries, setBaselineSourceBySeries] = useState<Record<string, "core_active" | "formula_v3_candidate">>({});
   const [thresholdInputBySeries, setThresholdInputBySeries] = useState<Record<string, ThresholdInput>>({});
   const activeBaselineCount = new Set(queryCards
     .filter(({ series }) => series.series_id && String(series.baseline_status || "").startsWith("active"))
@@ -924,7 +933,25 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
             const first = ordered.length ? ordered[0] : null;
             const delta = latest && first ? latest.value - first.value : null;
             const status = series.status === "ready" ? "ready" : series.status === "no_data" ? "waiting" : "attention";
-            const hasInnerQuantiles = (series.baseline_points || []).some(
+            const formulaCandidatePoints = (series.formula_v3_points || [])
+              .filter((point) => point.status === "READY" && Number.isFinite(point.timestamp_ms) && Number.isFinite(point.expected))
+              .map((point): BaselinePoint => ({
+                timestamp_ms: point.timestamp_ms,
+                slot_timestamp_ms: point.timestamp_ms,
+                slot_offset_ms: 0,
+                value: Number(point.expected),
+                low_value: point.lower_80,
+                high_value: point.upper_80,
+                inner_low_value: point.lower_50,
+                inner_high_value: point.upper_50,
+                band_type: "robust_3sigma",
+              }));
+            const formulaCandidateAvailable = formulaCandidatePoints.length > 0;
+            const baselineSource = baselineSourceBySeries[key] || (formulaCandidateAvailable ? "formula_v3_candidate" : "core_active");
+            const displaySeries: DcnSeries = baselineSource === "formula_v3_candidate"
+              ? { ...series, baseline_points: formulaCandidatePoints, baseline_display_source: "formula_v3_candidate", baseline_id: series.formula_v3_run_id || "Formula v3 candidate" }
+              : { ...series, baseline_display_source: "core_active" };
+            const hasInnerQuantiles = (displaySeries.baseline_points || []).some(
               (point) => Number.isFinite(point.inner_low_value) && Number.isFinite(point.inner_high_value),
             );
             const thresholdInput = thresholdInputBySeries[key] || EMPTY_THRESHOLD_INPUT;
@@ -933,7 +960,7 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
               belowPercent: parseThresholdPercent(thresholdInput.below),
             };
             const hasThresholdInput = thresholdValues.abovePercent !== null || thresholdValues.belowPercent !== null;
-            const hasBaselineMedian = (series.baseline_points || []).some(
+            const hasBaselineMedian = (displaySeries.baseline_points || []).some(
               (point) => Number.isFinite(point.timestamp_ms) && Number.isFinite(point.value),
             );
             const updateThresholdInput = (field: keyof ThresholdInput, value: string) => {
@@ -957,11 +984,18 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
                   <div><span>COLLECTED POINTS</span><strong>{ordered.length.toLocaleString("en-US")}</strong></div>
                   <div><span>CHANGE IN WINDOW</span><strong className={delta === null ? "" : delta > 0 ? "query-positive" : delta < 0 ? "query-negative" : ""}>{delta === null ? "—" : (delta > 0 ? "+" : "") + numberLabel(delta)}</strong></div>
                 </div>
-                <div className="query-band-controls query-band-controls-card" role="group" aria-label={"Baseline visibility controls for " + series.label}>
-                  <span className="query-band-controls-label">Baseline</span>
+                <div className="query-band-controls query-band-controls-card" role="group" aria-label={"Baseline source and visibility controls for " + series.label}>
+                  <span className="query-band-controls-label">Source</span>
+                  <button type="button" className={baselineSource === "formula_v3_candidate" ? "is-active" : ""} aria-pressed={baselineSource === "formula_v3_candidate"} disabled={!formulaCandidateAvailable}
+                    onClick={() => setBaselineSourceBySeries((state) => ({ ...state, [key]: "formula_v3_candidate" }))}>Formula v3 Candidate</button>
+                  <button type="button" className={baselineSource === "core_active" ? "is-active" : ""} aria-pressed={baselineSource === "core_active"}
+                    onClick={() => setBaselineSourceBySeries((state) => ({ ...state, [key]: "core_active" }))}>Core Active</button>
+                  <span className="query-band-controls-label">Layers</span>
                   {(["outer", "inner", "median"] as const).map((layer) => {
                     const current = bandVisibilityBySeries[key] || DEFAULT_BANDS;
-                    const labels = { outer: "P10–P90", inner: "P25–P75", median: "Median" };
+                    const labels = baselineSource === "formula_v3_candidate"
+                      ? { outer: "80% band", inner: "50% band", median: "Expected" }
+                      : { outer: "P10–P90", inner: "P25–P75", median: "Median" };
                     const swatches = { outer: "query-band-outer", inner: "query-band-inner", median: "query-band-median" };
                     return (
                       <button key={layer} type="button" className={current[layer] ? "is-active" : ""} aria-pressed={current[layer]}
@@ -996,10 +1030,10 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
                       <small>%</small>
                     </div>
                   </label>
-                  <small className="query-threshold-help">Enter a percentage; leave a field empty to hide its line. Both limits follow the active Baseline median at every timestamp.</small>
+                  <small className="query-threshold-help">Enter a percentage; leave a field empty to hide its line. Limits follow the selected Baseline source at each timestamp.</small>
                 </div>
                 <div className="query-chart-plot">
-                  <Chart series={[series]} bands={bandVisibilityBySeries[key] || DEFAULT_BANDS} thresholds={thresholdValues} />
+                  <Chart series={[displaySeries]} bands={bandVisibilityBySeries[key] || DEFAULT_BANDS} thresholds={thresholdValues} />
                 </div>
                 <section aria-label={"Formula v3 shadow analysis for " + series.label} style={{ borderTop: "1px solid var(--line)", paddingTop: 12, marginTop: 12, display: "grid", gap: 8 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
