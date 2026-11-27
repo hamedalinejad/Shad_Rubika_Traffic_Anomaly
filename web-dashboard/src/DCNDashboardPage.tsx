@@ -40,6 +40,17 @@ type FormulaV3Point = {
   status: string;
 };
 
+type FormulaV3BuildMetrics = {
+  ready_slots?: number;
+  observed_slots?: number;
+  ready_coverage_ratio?: number | null;
+  compute_seconds?: number | null;
+  total_build_seconds?: number | null;
+  window_start?: string | null;
+  window_end?: string | null;
+  artifact_ready_outside_live_window?: boolean;
+};
+
 type DcnSeries = {
   series_id: string | null;
   itemid: string | null;
@@ -58,27 +69,13 @@ type DcnSeries = {
   formula_v3_historical_points?: FormulaV3Point[];
   formula_v3_historical_source?: string | null;
   formula_v3_historical_run_id?: string | null;
-  formula_v3_historical_build_metrics?: {
-    ready_slots?: number;
-    observed_slots?: number;
-    window_start?: string | null;
-    window_end?: string | null;
-  } | null;
+  formula_v3_historical_build_metrics?: FormulaV3BuildMetrics | null;
   formula_v3_status?: string;
   formula_v3_source?: string | null;
   formula_v3_reason?: string | null;
   formula_v3_run_id?: string | null;
   formula_v3_meta?: Record<string, any> | null;
-  formula_v3_build_metrics?: {
-    ready_slots?: number;
-    observed_slots?: number;
-    ready_coverage_ratio?: number | null;
-    compute_seconds?: number | null;
-    total_build_seconds?: number | null;
-    window_start?: string | null;
-    window_end?: string | null;
-    artifact_ready_outside_live_window?: boolean;
-  } | null;
+  formula_v3_build_metrics?: FormulaV3BuildMetrics | null;
 };
 
 type DcnPanel = {
