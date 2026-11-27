@@ -148,8 +148,13 @@ def build_formula_v3_walk_forward(
 
     expected_calibration_samples = int(round(calibration_days * DAY_MS / GRID_INTERVAL_MS))
     minimum_calibration_samples = int(np.ceil(expected_calibration_samples * calibration_coverage))
-    lower50, upper50 = np.expm1(expected - m50 * sigma), np.expm1(expected + m50 * sigma)
-    lower80, upper80 = np.expm1(expected - m80 * sigma), np.expm1(expected + m80 * sigma)
+    with np.errstate(over="ignore", invalid="ignore"):
+        lower50, upper50 = np.expm1(expected - m50 * sigma), np.expm1(expected + m50 * sigma)
+        lower80, upper80 = np.expm1(expected - m80 * sigma), np.expm1(expected + m80 * sigma)
+    finite_bands = (
+        np.isfinite(lower50) & np.isfinite(upper50)
+        & np.isfinite(lower80) & np.isfinite(upper80)
+    )
 
     status = np.full(n, "INSUFFICIENT_REFERENCE", dtype=object)
     has_reference = np.isfinite(base) & np.isfinite(sigma)
@@ -159,7 +164,8 @@ def build_formula_v3_walk_forward(
     calibrated = has_level & np.isfinite(m50) & np.isfinite(m80) & (
         calibration_count >= minimum_calibration_samples
     )
-    status[calibrated] = "READY"
+    status[calibrated & ~finite_bands] = "INVALID_BAND_RANGE"
+    status[calibrated & finite_bands] = "READY"
 
     result = pd.DataFrame({
         "series_id": str(ordered["series_id"].iloc[0]) if "series_id" in ordered.columns else "",
@@ -191,6 +197,7 @@ def build_formula_v3_walk_forward(
         "rows_with_level": int(has_level.sum()),
         "rows_ready": int(calibrated.sum()),
         "rows_calibration_warmup": int((status == "CALIBRATION_WARMUP").sum()),
+        "rows_invalid_band_range": int((status == "INVALID_BAND_RANGE").sum()),
         "rows_insufficient_reference": int((status == "INSUFFICIENT_REFERENCE").sum()),
         "rows_insufficient_level": int((status == "INSUFFICIENT_LEVEL").sum()),
         "reference_count_min": int(reference_count[reference_count > 0].min()) if np.any(reference_count > 0) else 0,
