@@ -1,11 +1,9 @@
 """
-Build versioned per-series Baseline artifacts from prepared historical data.
+Build causal formula-v3 walk-forward artifacts from prepared historical data.
 
-Grouping key: series_id + Saturday-based weekday_index + two-minute slot_index.
-Raw historical inputs remain immutable. Only valid, non-interpolated observations
-contribute to slot statistics. The Core product Rule currently consumes median,
-count and READY/INSUFFICIENT status; other stored statistics are descriptive
-metadata and must not be presented as active detectors.
+This branch does not call the legacy weighted-seasonal Baseline models and does
+not publish an active Baseline. It writes an isolated timestamp-level artifact
+for review; Core and active Baseline pointers remain unchanged.
 """
 
 from __future__ import annotations
@@ -677,7 +675,7 @@ class BaselineBuilder:
 
     # ------------------------------------------------------------------
     def save(self) -> Path:
-        """Publish v2 normally, or write a non-active v3 preview when configured."""
+        """Write the formula-v3 report only; active Baseline publication is disabled."""
         if self.baseline is None or self.baseline.empty:
             raise RuntimeError("No baseline to save.")
 
@@ -1037,7 +1035,7 @@ class BaselineBuilder:
     ) -> Path:
         total_steps = 5
         print()
-        print(title("  BUILD BASELINE (production)"))
+        print(title("  BUILD FORMULA V3 WALK-FORWARD (offline preview)"))
         print(dim("  Config: config/baseline.json | single table | weekday + slot"))
         print()
 
@@ -1076,7 +1074,7 @@ class BaselineBuilder:
             f"({self.meta['rows_in_window']:,} rows)"
         ))
 
-        self._step(3, total_steps, "Computing group statistics...")
+        self._step(3, total_steps, "Computing causal formula-v3 walk-forward statistics...")
         self.compute_baseline()
         print(dim(
             f"         slots={self.meta['total_slots']:,}  "
