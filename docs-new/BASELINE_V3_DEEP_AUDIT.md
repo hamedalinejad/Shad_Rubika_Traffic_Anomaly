@@ -1,7 +1,7 @@
 # ممیزی عمیق Formula V3 — وضعیت کد، مغایرت‌ها و کارهای باقی‌مانده
 
-> شاخه بررسی‌شده: \`new-baseline-3\`  
-> سند مرجع: \`docs-new/BASELINE_V3_STEPWISE_ROADMAP.md\`  
+> شاخه بررسی‌شده: `new-baseline-3`  
+> سند مرجع: `docs-new/BASELINE_V3_STEPWISE_ROADMAP.md`  
 > تاریخ ممیزی: 2026-11-28  
 > نوع بررسی: Static Code Audit و تطبیق قراردادها؛ بدون اجرای تست، Build یا تغییر محیط عملیاتی.
 
@@ -9,13 +9,13 @@
 
 ## 1. خلاصه مدیریتی
 
-هسته محاسباتی Formula V3 در شاخه وجود دارد و مسیر محاسبه Baseline قدیمی در \`BaselineBuilder.compute_baseline()\` فراخوانی نمی‌شود. محاسبات Base، Sigma، Residual، Level، Expected، Z و کوانتایل‌های کالیبراسیون در \`src/baseline_v3_model.py\` پیاده‌سازی شده‌اند. Artifact آفلاین مستقل تولید می‌شود و مسیر Shadow نیز از طریق API و داشبورد، بدون انتشار Active Baseline در Core، خروجی را نمایش می‌دهد.
+هسته محاسباتی Formula V3 در شاخه وجود دارد و مسیر محاسبه Baseline قدیمی در `BaselineBuilder.compute_baseline()` فراخوانی نمی‌شود. محاسبات Base، Sigma، Residual، Level، Expected، Z و کوانتایل‌های کالیبراسیون در `src/baseline_v3_model.py` پیاده‌سازی شده‌اند. Artifact آفلاین مستقل تولید می‌شود و مسیر Shadow نیز از طریق API و داشبورد، بدون انتشار Active Baseline در Core، خروجی را نمایش می‌دهد.
 
 با این حال، **وجود کد معادل پذیرش الگوریتم یا آمادگی عملیاتی نیست**. در وضعیت فعلی چند مانع مهم وجود دارد:
 
 1. مسیر Live Shadow cadence سری را کنترل نمی‌کند و سه Series پنج‌دقیقه‌ای Registry را با Grid دو‌دقیقه‌ای وارد محاسبه می‌کند.
 2. READY فقط وجود حداقل یک مرجع و یک نمونه Level را کافی می‌داند؛ حداقل تعداد مرجع فصلی و حداقل تعداد نمونه Level تعریف یا اعمال نشده است.
-3. رفتار داده نامعتبر بین Offline و Live یکسان نیست؛ Live مقادیر \`y <= -1\` را بی‌صدا حذف می‌کند، در حالی که موتور اصلی آن‌ها را خطای ورودی می‌داند.
+3. رفتار داده نامعتبر بین Offline و Live یکسان نیست؛ Live مقادیر `y <= -1` را بی‌صدا حذف می‌کند، در حالی که موتور اصلی آن‌ها را خطای ورودی می‌داند.
 4. مسیر Shadow در هر refresh هزینه خواندن/هش‌کردن تاریخچه را دارد؛ Cache فعلی از خواندن کامل داده جلوگیری نمی‌کند و در ورود نمونه جدید، fingerprint به‌علت تغییر بازه درخواست عوض می‌شود.
 5. اعتبارسنجی SHA-256 در مسیر Artifact اجباری نیست؛ نبود Hash باعث رد Artifact نمی‌شود.
 6. پارامترهای اصلی فرمول به‌جز تعداد هفته و شعاع مرجع، دقیقاً به قرارداد Roadmap قفل نشده‌اند.
@@ -30,22 +30,22 @@
 
 فایل‌ها و مسیرهای اصلی بررسی‌شده:
 
-- \`docs-new/BASELINE_V3_STEPWISE_ROADMAP.md\`
-- \`PROJECT_RULES.md\`
-- \`config/baseline.json\`
-- \`config/baseline_creator.json\`
-- \`config/collector.json\`
-- \`src/baseline_v3_model.py\`
-- \`src/baseline.py\`
-- \`src/baseline_worker.py\`
-- \`src/prepare_historical.py\`
-- \`web-dashboard/dashboard_api/web_dashboard_live_formula_v3.py\`
-- \`web-dashboard/dashboard_api/baseline_builder.py\`
-- \`web-dashboard/server.py\`
-- \`web-dashboard/src/api/client.ts\`
-- \`web-dashboard/src/DCNDashboardPage.tsx\`
-- \`web-dashboard/src/BaselineStudioPage.tsx\`
-- \`tests/test_formula_v3_live_shadow.py\`
+- `docs-new/BASELINE_V3_STEPWISE_ROADMAP.md`
+- `PROJECT_RULES.md`
+- `config/baseline.json`
+- `config/baseline_creator.json`
+- `config/collector.json`
+- `src/baseline_v3_model.py`
+- `src/baseline.py`
+- `src/baseline_worker.py`
+- `src/prepare_historical.py`
+- `web-dashboard/dashboard_api/web_dashboard_live_formula_v3.py`
+- `web-dashboard/dashboard_api/baseline_builder.py`
+- `web-dashboard/server.py`
+- `web-dashboard/src/api/client.ts`
+- `web-dashboard/src/DCNDashboardPage.tsx`
+- `web-dashboard/src/BaselineStudioPage.tsx`
+- `tests/test_formula_v3_live_shadow.py`
 
 ### محدودیت شواهد
 
@@ -68,7 +68,7 @@
 
 ### 3.1 فرمول و تنظیمات فعلی
 
-تنظیمات فعلی \`config/baseline.json\`:
+تنظیمات فعلی `config/baseline.json`:
 
 | پارامتر | مقدار فعلی |
 |---|---:|
@@ -89,33 +89,33 @@
 | Reference chunk rows | 50,000 |
 | Preview only | true |
 
-فرمول اصلی در فضای \`log1p\` محاسبه می‌شود و ستون‌های Expected و باندها در Artifact به مقیاس خام برمی‌گردند.
+فرمول اصلی در فضای `log1p` محاسبه می‌شود و ستون‌های Expected و باندها در Artifact به مقیاس خام برمی‌گردند.
 
 ### 3.2 مسیر Offline
 
 مسیر اصلی:
 
-\`BaselineWorker → BaselineBuilder.load_historical() → apply_window() → compute_baseline() → build_formula_v3_walk_forward() → save()\`
+`BaselineWorker → BaselineBuilder.load_historical() → apply_window() → compute_baseline() → build_formula_v3_walk_forward() → save()`
 
 نکات تأییدشده:
 
-- \`compute_baseline()\` موتور \`build_formula_v3_walk_forward\` را فراخوانی می‌کند.
+- `compute_baseline()` موتور `build_formula_v3_walk_forward` را فراخوانی می‌کند.
 - در این مسیر، محاسبه Baseline با الگوریتم قدیمی انجام نمی‌شود.
 - Artifact و گزارش مستقل تولید می‌شوند.
 - مسیر بررسی‌شده Active Baseline یا Active Pointer را منتشر نمی‌کند.
-- \`preview_only=true\` است و فعال‌سازی عملیاتی انجام نمی‌شود.
+- `preview_only=true` است و فعال‌سازی عملیاتی انجام نمی‌شود.
 
 ### 3.3 مسیر Live Shadow
 
 مسیر اصلی:
 
-\`DCNDashboardPage → fetchFormulaV3ShadowCurves() → POST /api/baselines/builder/shadow-curves → _shadow_curves_payload() → build_live_formula_v3_shadow()\`
+`DCNDashboardPage → fetchFormulaV3ShadowCurves() → POST /api/baselines/builder/shadow-curves → _shadow_curves_payload() → build_live_formula_v3_shadow()`
 
 نکات تأییدشده:
 
 - خروجی Rolling Live و Frozen Test از Active Baseline جداست.
-- UI برای نمودار Rolling فقط نقاط \`READY\` را به‌عنوان Expected و باند رسم می‌کند.
-- Frozen Test با وضعیت \`FROZEN_TEST\` جدا شده و در UI به‌صراحت Test Only معرفی می‌شود.
+- UI برای نمودار Rolling فقط نقاط `READY` را به‌عنوان Expected و باند رسم می‌کند.
+- Frozen Test با وضعیت `FROZEN_TEST` جدا شده و در UI به‌صراحت Test Only معرفی می‌شود.
 - محاسبه شاخص‌های اعتبارسنجی به تطبیق timestamp واقعی و مدل متکی است.
 - مسیر Shadow یک Cache مشتق‌شده مستقل می‌نویسد؛ بنابراین «Read-only» به معنی عدم تغییر Core/Collector/Active Pointer است، نه عدم نوشتن هیچ فایلی.
 
@@ -132,16 +132,16 @@
 
 **شدت: P1**
 
-در مسیر Baseline Studio، انتخاب History با شرط \`source_interval_seconds == 120\` کنترل می‌شود و Series پنج‌دقیقه‌ای رد می‌شود. اما در \`build_live_formula_v3_shadow()\`، پس از خواندن Registry، کنترل متناظر برای cadence دیده نمی‌شود. تابع \`_normalise_observations()\` همه Timestampها را به Slot دو‌دقیقه‌ای نگاشت می‌کند.
+در مسیر Baseline Studio، انتخاب History با شرط `source_interval_seconds == 120` کنترل می‌شود و Series پنج‌دقیقه‌ای رد می‌شود. اما در `build_live_formula_v3_shadow()`، پس از خواندن Registry، کنترل متناظر برای cadence دیده نمی‌شود. تابع `_normalise_observations()` همه Timestampها را به Slot دو‌دقیقه‌ای نگاشت می‌کند.
 
 Registry فعلی:
 
 - 162 Series فعال؛
 - 159 Series با cadence برابر 120 ثانیه؛
 - 3 Series با cadence برابر 300 ثانیه:
-  - \`MCI_BDC_EDGE_SESSIONS_INT\`
-  - \`MCI_BDC_EDGE_SESSIONS_WAN\`
-  - \`MCI_BDC_EDGE_SESSIONS_GSM\`
+  - `MCI_BDC_EDGE_SESSIONS_INT`
+  - `MCI_BDC_EDGE_SESSIONS_WAN`
+  - `MCI_BDC_EDGE_SESSIONS_GSM`
 
 این سه Series در مسیر Offline به‌درستی برای Formula V3 رد می‌شوند، اما مسیر Live Shadow همان کنترل را ندارد.
 
@@ -150,7 +150,7 @@ Registry فعلی:
 **اصلاح لازم:**
 
 1. cadence از Registry در Live Shadow خوانده شود.
-2. هر cadence غیر از 120 ثانیه پیش از خواندن/محاسبه داده با وضعیت صریح \`unsupported_cadence\` رد شود.
+2. هر cadence غیر از 120 ثانیه پیش از خواندن/محاسبه داده با وضعیت صریح `unsupported_cadence` رد شود.
 3. این کنترل در API و موتور Live هر دو برقرار باشد؛ صرفاً به UI متکی نباشد.
 4. در پاسخ API مقدار cadence و دلیل ردشدن ثبت شود.
 5. تا زمان طراحی Formula cadence-aware، این سه Series از محاسبات V3 خارج بمانند.
@@ -159,18 +159,18 @@ Registry فعلی:
 
 **شدت: P1**
 
-در \`src/baseline_v3_model.py\`:
+در `src/baseline_v3_model.py`:
 
-- \`reference_count\` محاسبه و ذخیره می‌شود.
-- \`level_sample_count\` محاسبه و ذخیره می‌شود.
-- اما وضعیت \`READY\` فقط بررسی می‌کند که Base/Sigma و Level مقدار finite داشته باشند و تعداد نمونه Calibration به حداقل برسد.
+- `reference_count` محاسبه و ذخیره می‌شود.
+- `level_sample_count` محاسبه و ذخیره می‌شود.
+- اما وضعیت `READY` فقط بررسی می‌کند که Base/Sigma و Level مقدار finite داشته باشند و تعداد نمونه Calibration به حداقل برسد.
 
 به بیان دقیق‌تر:
 
 - وجود حتی یک Reference برای finite شدن Base/Sigma کافی است.
 - وجود حتی یک Residual پاک در پنجره Level می‌تواند Level finite تولید کند.
-- \`rolling(..., min_periods=1)\` این رفتار را ممکن می‌کند.
-- در شرط نهایی READY، حداقل \`reference_count\` یا \`level_sample_count\` بررسی نمی‌شود.
+- `rolling(..., min_periods=1)` این رفتار را ممکن می‌کند.
+- در شرط نهایی READY، حداقل `reference_count` یا `level_sample_count` بررسی نمی‌شود.
 
 در نتیجه ممکن است یک نقطه با Reference بسیار کم یا Level متکی به تعداد بسیار اندک نمونه، پس از تکمیل Calibration، READY شود.
 
@@ -181,7 +181,7 @@ Registry فعلی:
 1. حداقل تعداد Reference تعریف شود.
 2. علاوه بر تعداد کل، پوشش هفته‌ای Reference مشخص شود؛ برای مثال مشخص شود آیا یک هفته با هفت نمونه می‌تواند جایگزین شش هفته شود یا خیر.
 3. حداقل تعداد نمونه Level در پنجره 24 ساعته تعریف شود.
-4. وضعیت‌های جداگانه مانند \`INSUFFICIENT_REFERENCE\` و \`INSUFFICIENT_LEVEL\` با دلیل و count حفظ شوند.
+4. وضعیت‌های جداگانه مانند `INSUFFICIENT_REFERENCE` و `INSUFFICIENT_LEVEL` با دلیل و count حفظ شوند.
 5. معیارهای جدید در Metadata و گزارش Artifact ثبت شوند.
 
 عدد آستانه نباید بدون بررسی داده واقعی حدس زده شود؛ ابتدا باید توزیع Reference و Level در Seriesهای نماینده گزارش شود و سپس مقدار مصوب شود.
@@ -190,11 +190,11 @@ Registry فعلی:
 
 **شدت: P1**
 
-قرارداد فرمول می‌گوید دامنه معتبر Log1p برابر \`y > -1\` است.
+قرارداد فرمول می‌گوید دامنه معتبر Log1p برابر `y > -1` است.
 
-در موتور اصلی \`build_formula_v3_walk_forward()\`، وجود مقدار \`y <= -1\` باعث رد ورودی می‌شود.
+در موتور اصلی `build_formula_v3_walk_forward()`، وجود مقدار `y <= -1` باعث رد ورودی می‌شود.
 
-اما در \`_normalise_observations()\` مسیر Live، مقادیر \`value <= -1\` بی‌صدا حذف می‌شوند و محاسبه با بقیه داده ادامه می‌یابد. شمارش و دلیل حذف این مقادیر نیز در Diagnostics خروجی ثبت نمی‌شود.
+اما در `_normalise_observations()` مسیر Live، مقادیر `value <= -1` بی‌صدا حذف می‌شوند و محاسبه با بقیه داده ادامه می‌یابد. شمارش و دلیل حذف این مقادیر نیز در Diagnostics خروجی ثبت نمی‌شود.
 
 نتیجه: یک Series می‌تواند در Offline به علت مقدار نامعتبر رد شود، اما در Live با حذف پنهانی همان ردیف‌ها ادامه یابد.
 
@@ -205,7 +205,7 @@ Registry فعلی:
 - اگر حذف ردیف نامعتبر مجاز است، تعداد، درصد، بازه زمانی و علت حذف باید در Diagnostics ثبت و آستانه مجاز آن تعریف شود.
 - سیاست مقادیر منفی برای هر Series در قرارداد per-series مشخص شود.
 
-**ابهام مستنداتی مرتبط:** بخش فرمول می‌گوید \`-1 < y < 0\` از نظر Log1p معتبر است، اما معیار توقف Roadmap عبارت «Series دارای مقدار منفی» را به کار می‌برد. برای داده‌های ترافیک، احتمالاً سیاست دامنه باید نامنفی باشد؛ ولی این تصمیم باید صریح و per-series باشد، نه اینکه از دامنه ریاضی Log1p استنباط شود.
+**ابهام مستنداتی مرتبط:** بخش فرمول می‌گوید `-1 < y < 0` از نظر Log1p معتبر است، اما معیار توقف Roadmap عبارت «Series دارای مقدار منفی» را به کار می‌برد. برای داده‌های ترافیک، احتمالاً سیاست دامنه باید نامنفی باشد؛ ولی این تصمیم باید صریح و per-series باشد، نه اینکه از دامنه ریاضی Log1p استنباط شود.
 
 ### F-04 — Cache فعلی مانع خواندن کامل تاریخچه در هر Refresh نمی‌شود
 
@@ -221,11 +221,11 @@ Registry فعلی:
 
 بنابراین حتی در Cache Hit نیز برای تشخیص یکسان بودن داده، خواندن و پردازش تاریخچه و ساخت digest لازم است.
 
-علاوه بر آن، fingerprint شامل \`lower_ms\` و \`upper_ms\` است. UI با ورود نمونه جدید، پنجره 180 نقطه‌ای را جلو می‌برد؛ در نتیجه محدوده درخواست عوض می‌شود و Cache در اولین نمونه جدید invalidate می‌شود. با cadence دو دقیقه‌ای، محاسبه سنگین ممکن است با هر نمونه جدید دوباره انجام شود.
+علاوه بر آن، fingerprint شامل `lower_ms` و `upper_ms` است. UI با ورود نمونه جدید، پنجره 180 نقطه‌ای را جلو می‌برد؛ در نتیجه محدوده درخواست عوض می‌شود و Cache در اولین نمونه جدید invalidate می‌شود. با cadence دو دقیقه‌ای، محاسبه سنگین ممکن است با هر نمونه جدید دوباره انجام شود.
 
-مشکل دیگر این است که \`_shadow_curves_payload()\` ابتدا \`build_live_formula_v3_shadow()\` را اجرا می‌کند و بعد Artifact ذخیره‌شده را جست‌وجو می‌کند. بنابراین حتی وقتی Artifact ذخیره‌شده تمام timestampهای درخواستی را پوشش می‌دهد، محاسبه کامل Live پیش از انتخاب Artifact انجام شده است.
+مشکل دیگر این است که `_shadow_curves_payload()` ابتدا `build_live_formula_v3_shadow()` را اجرا می‌کند و بعد Artifact ذخیره‌شده را جست‌وجو می‌کند. بنابراین حتی وقتی Artifact ذخیره‌شده تمام timestampهای درخواستی را پوشش می‌دهد، محاسبه کامل Live پیش از انتخاب Artifact انجام شده است.
 
-همچنین \`_resolve_formula_artifact()\` در صورت وجود SHA، فایل CSV را برای محاسبه Hash کامل می‌خواند؛ Cache ردیف‌های آخر، این خواندن را حذف نمی‌کند.
+همچنین `_resolve_formula_artifact()` در صورت وجود SHA، فایل CSV را برای محاسبه Hash کامل می‌خواند؛ Cache ردیف‌های آخر، این خواندن را حذف نمی‌کند.
 
 **اصلاح لازم:**
 
@@ -241,7 +241,7 @@ Registry فعلی:
 
 **شدت: P1**
 
-در \`DCNDashboardPage.tsx\`، refresh هر 30 ثانیه اجرا می‌شود. \`requestSequence\` فقط مانع اعمال پاسخ قدیمی روی UI می‌شود؛ درخواست قبلی را Abort نمی‌کند.
+در `DCNDashboardPage.tsx`، refresh هر 30 ثانیه اجرا می‌شود. `requestSequence` فقط مانع اعمال پاسخ قدیمی روی UI می‌شود؛ درخواست قبلی را Abort نمی‌کند.
 
 در Live engine نیز Lock سراسری، محاسبات Shadow را در سطح فرآیند سریالی می‌کند.
 
@@ -264,9 +264,9 @@ Registry فعلی:
 
 **شدت: P1**
 
-در \`_resolve_formula_artifact()\`، اگر \`baseline_artifact_sha256\` موجود باشد، Hash فایل بررسی می‌شود؛ اما اگر فیلد خالی باشد، فایل صرفاً با وجود، اندازه و مسیر معتبر پذیرفته می‌شود.
+در `_resolve_formula_artifact()`، اگر `baseline_artifact_sha256` موجود باشد، Hash فایل بررسی می‌شود؛ اما اگر فیلد خالی باشد، فایل صرفاً با وجود، اندازه و مسیر معتبر پذیرفته می‌شود.
 
-در \`_historical_artifact_rows()\` نیز نبود Hash الزاماً باعث رد Artifact نمی‌شود.
+در `_historical_artifact_rows()` نیز نبود Hash الزاماً باعث رد Artifact نمی‌شود.
 
 Worker فعلی Hash تولید می‌کند، بنابراین این مشکل لزوماً در Artifactهای جدید سالم رخ نمی‌دهد؛ اما مسیر مصرف Artifact fail-open است و Manifest ناقص را می‌پذیرد.
 
@@ -281,13 +281,13 @@ Worker فعلی Hash تولید می‌کند، بنابراین این مشکل
 
 **شدت: P2**
 
-در مدل، \`history_weeks=6\` و \`window_radius_slots=3\` دقیقاً enforce می‌شوند؛ اما مقادیر زیر صرفاً از نظر مثبت بودن یا بازه عددی اعتبارسنجی می‌شوند:
+در مدل، `history_weeks=6` و `window_radius_slots=3` دقیقاً enforce می‌شوند؛ اما مقادیر زیر صرفاً از نظر مثبت بودن یا بازه عددی اعتبارسنجی می‌شوند:
 
-- \`sigma_floor\`
-- \`level_window_hours\`
-- \`level_exclusion_hours\`
-- \`calibration_days\`
-- \`minimum_calibration_coverage_ratio\`
+- `sigma_floor`
+- `level_window_hours`
+- `level_exclusion_hours`
+- `calibration_days`
+- `minimum_calibration_coverage_ratio`
 
 مقادیر فعلی Config با Roadmap سازگارند: 0.07، 24 ساعت، 2 ساعت، 14 روز و 0.95. اما تغییر تصادفی یا تنظیم نادرست Config می‌تواند فرمول اجرایی را از قرارداد مرجع خارج کند، بدون اینکه خطای صریح نسخه فرمول رخ دهد.
 
@@ -302,7 +302,7 @@ Worker فعلی Hash تولید می‌کند، بنابراین این مشکل
 
 **شدت: P2**
 
-در \`_shadow_curves_payload()\` مقدار timestamp با \`int(raw)\` تبدیل می‌شود. این کار ورودی اعشاری مانند \`123456.9\` را به \`123456\` تبدیل می‌کند.
+در `_shadow_curves_payload()` مقدار timestamp با `int(raw)` تبدیل می‌شود. این کار ورودی اعشاری مانند `123456.9` را به `123456` تبدیل می‌کند.
 
 Timestamp باید عدد صحیح میلی‌ثانیه باشد؛ تبدیل اعشاری با truncation می‌تواند نقطه را به Slot دیگری منتقل کند.
 
@@ -317,11 +317,11 @@ Timestamp باید عدد صحیح میلی‌ثانیه باشد؛ تبدیل �
 
 **شدت: P2**
 
-در \`BaselineBuilder.load_historical()\`، اگر ستون \`point_source\` وجود نداشته باشد، مقدار \`unknown\` به ردیف‌ها داده می‌شود و این ردیف‌ها در محاسبه باقی می‌مانند.
+در `BaselineBuilder.load_historical()`، اگر ستون `point_source` وجود نداشته باشد، مقدار `unknown` به ردیف‌ها داده می‌شود و این ردیف‌ها در محاسبه باقی می‌مانند.
 
-همچنین وضعیت‌های \`unknown\` و \`repaired\` نگه داشته می‌شوند؛ فقط \`interpolated\` و \`conflict\` حذف می‌شوند.
+همچنین وضعیت‌های `unknown` و `repaired` نگه داشته می‌شوند؛ فقط `interpolated` و `conflict` حذف می‌شوند.
 
-در مسیر جدید Raw History، این موضوع تا حد زیادی کنترل شده است: داده‌های observed و conflict مشخص می‌شوند و ردیف‌های interpolation با برچسب \`interpolated\` از ورودی Formula V3 حذف می‌شوند. \`fix_time_anomalies()\` نیز Timestamp خام را تغییر نمی‌دهد و فقط Slot مشتق‌شده می‌سازد.
+در مسیر جدید Raw History، این موضوع تا حد زیادی کنترل شده است: داده‌های observed و conflict مشخص می‌شوند و ردیف‌های interpolation با برچسب `interpolated` از ورودی Formula V3 حذف می‌شوند. `fix_time_anomalies()` نیز Timestamp خام را تغییر نمی‌دهد و فقط Slot مشتق‌شده می‌سازد.
 
 اما برای فایل‌های قدیمی فاقد provenance، مشخص نیست یک ردیف unknown واقعاً observed است یا قبلاً interpolate/repaired شده است.
 
@@ -335,9 +335,9 @@ Timestamp باید عدد صحیح میلی‌ثانیه باشد؛ تبدیل �
 
 **شدت: P2**
 
-در Live engine و API، وضعیت \`shadow_ready\` با وجود حداقل یک نقطه READY در نقاط درخواست‌شده تعیین می‌شود.
+در Live engine و API، وضعیت `shadow_ready` با وجود حداقل یک نقطه READY در نقاط درخواست‌شده تعیین می‌شود.
 
-در نتیجه یک Series با 1 نقطه READY از 180 نقطه می‌تواند در سطح Series \`shadow_ready\` گزارش شود.
+در نتیجه یک Series با 1 نقطه READY از 180 نقطه می‌تواند در سطح Series `shadow_ready` گزارش شود.
 
 خود نمودار فقط نقاط READY را رسم می‌کند و Validation Metrics نیز نقاط READY را فیلتر می‌کند؛ بنابراین نمودار به‌طور کامل نقاط warm-up را به‌عنوان Expected رسم نمی‌کند. مشکل در معنای وضعیت کلی و شاخص‌های مدیریتی است.
 
@@ -373,11 +373,11 @@ Timestamp باید عدد صحیح میلی‌ثانیه باشد؛ تبدیل �
 
 **شدت: P1 — انطباق پروژه**
 
-فایل \`tests/test_formula_v3_live_shadow.py\` در شاخه وجود دارد؛ در حالی که \`PROJECT_RULES.md\` ایجاد یا اجرای Test Suite، Mock، Fixture و Harness را ممنوع کرده و حذف زیرساخت تست موجود را نیز مطالبه می‌کند.
+فایل `tests/test_formula_v3_live_shadow.py` در شاخه وجود دارد؛ در حالی که `PROJECT_RULES.md` ایجاد یا اجرای Test Suite، Mock، Fixture و Harness را ممنوع کرده و حذف زیرساخت تست موجود را نیز مطالبه می‌کند.
 
-علاوه بر آن، تست \`test_conflicting_and_interpolated_observations_are_not_filled\` دو Timestamp متفاوت \`180001\` و \`180002\` را که به یک Slot نگاشت می‌شوند، به‌عنوان Conflict تلقی می‌کند و انتظار حذف هر دو را دارد.
+علاوه بر آن، تست `test_conflicting_and_interpolated_observations_are_not_filled` دو Timestamp متفاوت `180001` و `180002` را که به یک Slot نگاشت می‌شوند، به‌عنوان Conflict تلقی می‌کند و انتظار حذف هر دو را دارد.
 
-اما سیاست پیاده‌سازی‌شده در \`_normalise_observations()\` و قرارداد Historical پروژه، بعد از حذف ردیف‌های واقعاً conflict/interpolated، آخرین مشاهده معتبر در هر Slot را نگه می‌دارد. دو Timestamp متفاوت که فقط به یک Slot نگاشت می‌شوند، الزاماً conflict در Timestamp خام نیستند.
+اما سیاست پیاده‌سازی‌شده در `_normalise_observations()` و قرارداد Historical پروژه، بعد از حذف ردیف‌های واقعاً conflict/interpolated، آخرین مشاهده معتبر در هر Slot را نگه می‌دارد. دو Timestamp متفاوت که فقط به یک Slot نگاشت می‌شوند، الزاماً conflict در Timestamp خام نیستند.
 
 پس انتظار این تست با سیاست فعلی «latest valid observation per slot» سازگار نیست.
 
@@ -421,18 +421,18 @@ Live engine یک SQLite Cache مستقل برای خروجی مشتق‌شده �
 
 موارد زیر در کد بررسی‌شده با قرارداد فعلی سازگارند و نباید به‌عنوان نقص گزارش شوند:
 
-1. **جداسازی محاسبات قدیمی:** \`compute_baseline()\` مستقیماً موتور Formula V3 را فراخوانی می‌کند.
+1. **جداسازی محاسبات قدیمی:** `compute_baseline()` مستقیماً موتور Formula V3 را فراخوانی می‌کند.
 2. **عدم انتشار Active Baseline:** مسیر بررسی‌شده Artifact و گزارش مستقل تولید می‌کند؛ Core Active Pointer را تغییر نمی‌دهد.
-3. **حفظ Timestamp خام:** \`fix_time_anomalies()\` فقط Slot مشتق‌شده را می‌سازد و مقدار \`timestamp_ms\` خام را تغییر نمی‌دهد.
+3. **حفظ Timestamp خام:** `fix_time_anomalies()` فقط Slot مشتق‌شده را می‌سازد و مقدار `timestamp_ms` خام را تغییر نمی‌دهد.
 4. **فاز Grid:** نگاشت نزدیک‌ترین Slot با فاز 60,000 ms و قاعده Tie به Slot قبلی در مسیر Historical و Live یکسان است.
-5. **حذف Interpolation از ورودی مدل:** ردیف‌های ساخته‌شده با Linear Fill دارای \`point_source=interpolated\` هستند و \`BaselineBuilder.load_historical()\` آن‌ها را حذف می‌کند.
-6. **حذف Conflict:** ردیف‌های دارای \`point_source=conflict\` از محاسبات Historical حذف می‌شوند.
+5. **حذف Interpolation از ورودی مدل:** ردیف‌های ساخته‌شده با Linear Fill دارای `point_source=interpolated` هستند و `BaselineBuilder.load_historical()` آن‌ها را حذف می‌کند.
+6. **حذف Conflict:** ردیف‌های دارای `point_source=conflict` از محاسبات Historical حذف می‌شوند.
 7. **Causality هفتگی:** Referenceها از هفته‌های قبلی گرفته می‌شوند و برای timestamp جاری از داده آینده استفاده نمی‌شود.
-8. **پنجره Level:** با تنظیم فعلی، بازه \`[t-26h, t-2h]\` و mask با sigma همان نقطه ساخته می‌شود.
-9. **Calibration بدون نمونه جاری:** پنجره \`[t-14d, t)\` با \`closed='left'\` اجرا می‌شود.
+8. **پنجره Level:** با تنظیم فعلی، بازه `[t-26h, t-2h]` و mask با sigma همان نقطه ساخته می‌شود.
+9. **Calibration بدون نمونه جاری:** پنجره `[t-14d, t)` با `closed='left'` اجرا می‌شود.
 10. **حداقل Calibration:** 9,576 نمونه برای Grid دو‌دقیقه‌ای به‌درستی محاسبه می‌شود.
-11. **مقیاس خروجی:** Expected و باندها در مقیاس خام خروجی می‌گیرند و \`expected_log1p\` برای ممیزی نگه داشته می‌شود.
-12. **تفکیک Frozen Test:** وضعیت \`FROZEN_TEST\` با READY عملیاتی یکی نیست و UI آن را Test Only معرفی می‌کند.
+11. **مقیاس خروجی:** Expected و باندها در مقیاس خام خروجی می‌گیرند و `expected_log1p` برای ممیزی نگه داشته می‌شود.
+12. **تفکیک Frozen Test:** وضعیت `FROZEN_TEST` با READY عملیاتی یکی نیست و UI آن را Test Only معرفی می‌کند.
 13. **نمایش فقط READY:** نمودار Rolling V3 نقاط غیر READY را به‌عنوان Expected و باند رسم نمی‌کند.
 14. **محدودیت API:** تعداد Series و timestampها محدود شده و مسیر Artifact به ریشه مجاز Reports محدود است.
 15. **اعتبارسنجی Registry در Baseline Studio:** انتخاب تاریخچه برای Formula V3 cadence غیر 120 ثانیه را رد می‌کند.
@@ -461,7 +461,7 @@ Live engine یک SQLite Cache مستقل برای خروجی مشتق‌شده �
 - [ ] تعیین حداقل Reference قابل قبول و پوشش مورد انتظار هفته‌ها
 - [ ] تعیین حداقل Level sample count
 - [ ] تعیین سیاست رسمی داده منفی برای هر Series
-- [ ] یکسان‌سازی رفتار \`y <= -1\` در Offline و Live
+- [ ] یکسان‌سازی رفتار `y <= -1` در Offline و Live
 - [ ] قفل‌کردن پارامترهای ثابت V3 یا تعریف پروفایل نسخه‌دار
 - [ ] تعریف سیاست Calibration gap و پوشش روزانه
 - [ ] تثبیت قرارداد چند مشاهده در یک Slot
@@ -510,8 +510,8 @@ Live engine یک SQLite Cache مستقل برای خروجی مشتق‌شده �
 
 - تعداد ورودی خام و تعداد بعد از حذف؛
 - تعداد واقعی Reference در هر timestamp؛
-- توزیع \`reference_count\`؛
-- توزیع \`level_sample_count\`؛
+- توزیع `reference_count`؛
+- توزیع `level_sample_count`؛
 - تعداد و درصد READY؛
 - مدت Warm-up؛
 - توزیع Z-score؛
@@ -534,7 +534,7 @@ Live engine یک SQLite Cache مستقل برای خروجی مشتق‌شده �
 - [ ] آزمایش درخواست هم‌زمان و Restart سرویس
 - [ ] بررسی رفتار در صورت قفل فایل یا نبود دسترسی نوشتن Cache
 
-**نکته:** تنظیم فعلی Worker آفلاین \`max_parallel_panels=4\` و \`reference_workers=5\` است. این ترکیب می‌تواند تا حدود 20 worker مرجع هم‌زمان ایجاد کند؛ عملکرد آن باید اندازه‌گیری شود و ضریب سرعت ادعایی نباید بدون Benchmark پذیرفته شود.
+**نکته:** تنظیم فعلی Worker آفلاین `max_parallel_panels=4` و `reference_workers=5` است. این ترکیب می‌تواند تا حدود 20 worker مرجع هم‌زمان ایجاد کند؛ عملکرد آن باید اندازه‌گیری شود و ضریب سرعت ادعایی نباید بدون Benchmark پذیرفته شود.
 
 ### فاز F — Build و پذیرش UI/Server
 
