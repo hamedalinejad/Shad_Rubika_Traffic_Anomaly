@@ -1512,3 +1512,45 @@ body { background: radial-gradient(ellipse 70% 48% at 90% -12%,rgba(51,130,224,.
 .v4-next p{margin:0;color:#7e92a3;font-size:9px;line-height:1.6}
 .v4-next-label{padding:7px 9px;border:1px solid #e5ebef;border-radius:7px;background:#fff;color:#8999a6;font:700 8px var(--font-mono);white-space:nowrap}
 @media(max-width:760px){.v4-graph-grid,.v4-principle-grid{grid-template-columns:1fr}.v4-hero{padding:18px}.v4-section{padding:15px}.v4-section-heading{align-items:flex-start;flex-direction:column}.v4-next{align-items:flex-start;flex-direction:column}}
+
+
+/* Initial-only Formula V4 builder */
+.v4-loading{padding:20px;color:#7890a2;font-size:11px}
+.v4-build-controls{display:grid;grid-template-columns:minmax(180px,.7fr) minmax(220px,1.2fr) auto;gap:12px;align-items:end}
+.v4-build-controls label{display:flex;flex-direction:column;gap:7px;color:#607d92;font-size:9px;font-weight:700}
+.v4-build-controls input{width:100%;padding:10px;border:1px solid #dce7ef;border-radius:8px;background:#fbfdff;color:#355873;font:11px var(--font-mono)}
+.v4-build-info{display:flex;flex-direction:column;gap:7px;padding:10px 12px;border:1px solid #e5edf3;border-radius:9px;background:#fbfdff}
+.v4-build-info strong{color:#45657e;font-size:9px}
+.v4-build-info span{color:#8195a5;font-size:9px;line-height:1.6}
+.v4-build-button,.v4-refresh-button{display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:11px 14px;border:1px solid #167fa8;border-radius:8px;background:linear-gradient(120deg,#238bb5,#147d9e);color:#fff;font-size:9px;font-weight:800;letter-spacing:.04em;cursor:pointer;white-space:nowrap}
+.v4-build-button:disabled,.v4-refresh-button:disabled{opacity:.5;cursor:not-allowed}
+.v4-refresh-button{padding:8px 10px;border-color:#dce8ef;background:#fff;color:#668398;font-size:8px}
+.v4-spin{animation:v4spin 1s linear infinite}
+@keyframes v4spin{to{transform:rotate(360deg)}}
+.v4-build-error{display:flex;align-items:flex-start;gap:8px;margin-top:12px;padding:11px 12px;border:1px solid #f2d1ca;border-radius:9px;background:#fff8f6;color:#a34d3f;font-size:9px;line-height:1.7}
+.v4-build-stage-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.v4-build-stage-grid>div{padding:13px;border:1px solid #e6edf3;border-radius:10px;background:#fbfdff}
+.v4-build-stage-grid svg{width:17px;height:17px;margin-bottom:8px;color:#2088ac}
+.v4-build-stage-grid strong{display:block;color:#385a75;font-size:10px}
+.v4-build-stage-grid p{margin:6px 0 0;color:#8195a6;font-size:9px;line-height:1.75}
+.v4-results{display:flex;flex-direction:column;gap:11px}
+.v4-result{padding:14px;border:1px solid #dce9f0;border-radius:11px;background:#fbfdff}
+.v4-result-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.v4-result-head>div{display:flex;flex-direction:column;gap:5px}
+.v4-result-head strong{color:#365873;font-size:11px}
+.v4-result-head small{color:#8296a6;font:8px var(--font-mono)}
+.v4-result-ready,.v4-result-degraded{padding:6px 8px;border-radius:6px;background:#eef8f3;color:#287454;font:700 8px var(--font-mono)}
+.v4-result-degraded{background:#fff5e9;color:#a56b25}
+.v4-result-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:13px}
+.v4-result-metrics>div{display:flex;flex-direction:column;gap:5px;padding:10px;border:1px solid #e7eef3;border-radius:8px;background:#fff}
+.v4-result-metrics small{color:#7d93a4;font-size:8px}
+.v4-result-metrics strong{color:#315873;font-size:15px;font-variant-numeric:tabular-nums}
+.v4-result-note,.v4-run-group>p{margin:10px 0 0;color:#7c91a2;font-size:9px;line-height:1.6}
+.v4-reason{display:flex;align-items:flex-start;gap:6px;margin:7px 0 0;color:#9a6a35;font-size:9px;line-height:1.6}
+.v4-reason svg{flex:0 0 13px;margin-top:1px}
+.v4-run-group{padding:12px 0;border-top:1px solid #edf1f5}
+.v4-run-group>strong{color:#3b5c75;font-size:10px}
+.v4-run-row{display:flex;justify-content:space-between;gap:10px;padding:8px 10px;margin-top:6px;border:1px solid #e8eef3;border-radius:7px;background:#fcfdff}
+.v4-run-row span{color:#5b7b91;font:8px var(--font-mono)}
+.v4-run-row small{color:#8296a6;font-size:8px}
+@media(max-width:760px){.v4-build-controls{grid-template-columns:1fr}.v4-build-button{width:100%}.v4-build-stage-grid{grid-template-columns:1fr}.v4-result-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
