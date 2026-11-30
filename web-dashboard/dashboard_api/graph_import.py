@@ -1,0 +1,118 @@
+"""CSV gap-history import into isolated Formula V4 graph hot/cold SQLite stores."""
+from __future__ import annotations
+import csv, io, json, sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import parse_qs
+
+ROOT = Path(__file__).resolve().parents[2]
+REGISTRY = ROOT / "collector_v4" / "registry.json"
+MAX_CSV_BYTES = 40 * 1024 * 1024
+MAX_ROWS = 2_000_000
+
+class ImportApiError(ValueError): pass
+
+def _graphs():
+    cfg=json.loads(REGISTRY.read_text(encoding="utf-8"))
+    return cfg, {str(g["graph_id"]):g for g in cfg.get("graphs",[])}
+
+def _timestamp(value):
+    text=str(value or "").strip()
+    if not text: raise ValueError("empty timestamp")
+    try:
+        n=float(text)
+        # Accept Unix seconds, milliseconds, or microseconds (normalize to ms).
+        if abs(n)>=1e14: n/=1000
+        elif abs(n)<1e11: n*=1000
+        ts=int(n)
+        if ts<0 or ts>4102444800000: raise ValueError("timestamp out of range")
+        return ts
+    except ValueError as numeric_error:
+        try:
+            normalized=text.replace("Z","+00:00")
+            dt=datetime.fromisoformat(normalized)
+            if dt.tzinfo is None: dt=dt.replace(tzinfo=timezone.utc)
+            ts=int(dt.astimezone(timezone.utc).timestamp()*1000)
+            if ts<0 or ts>4102444800000: raise ValueError("timestamp out of range")
+            return ts
+        except Exception as exc:
+            raise ValueError(f"invalid timestamp: {text}") from exc
+
+def _read_csv(csv_text):
+    if not isinstance(csv_text,str) or len(csv_text.encode("utf-8"))>MAX_CSV_BYTES:
+        raise ImportApiError(f"CSV must be text and no larger than {MAX_CSV_BYTES//1024//1024} MB.")
+    try: reader=csv.DictReader(io.StringIO(csv_text))
+    except Exception as exc: raise ImportApiError(f"Cannot read CSV: {exc}") from exc
+    headers=[str(x or "").strip().casefold() for x in (reader.fieldnames or [])]
+    if not headers: raise ImportApiError("CSV has no header row.")
+    ts_candidates={"timestamp","time","datetime","date","clock","timestamp_ms","time_ms","unix_timestamp"}
+    val_candidates={"value","metric","traffic","sessions","count","y"}
+    ts_idx=next((i for i,h in enumerate(headers) if h in ts_candidates),None)
+    val_idx=next((i for i,h in enumerate(headers) if h in val_candidates),None)
+    if ts_idx is None or val_idx is None: raise ImportApiError("CSV must contain timestamp/time and value columns.")
+    ts_header=reader.fieldnames[ts_idx]; val_header=reader.fieldnames[val_idx]
+    points={}; invalid=0; rows=0
+    for row in reader:
+        rows+=1
+        if rows>MAX_ROWS: raise ImportApiError(f"CSV exceeds the {MAX_ROWS:,}-row limit.")
+        try:
+            ts=_timestamp(row.get(ts_header)); val=float(str(row.get(val_header,"")).strip())
+            if not (val==val and abs(val)!=float("inf")): raise ValueError("non-finite value")
+            points[ts]=val
+        except (ValueError,TypeError): invalid+=1
+    if not points: raise ImportApiError("No valid timestamp/value records found.")
+    return sorted(points.items()),rows,invalid
+
+def _import(graph,cfg,points):
+    from collector_v4.storage import GraphStore, utc_now
+    store=GraphStore(graph,hot_days=int(cfg.get("hot_days",100)))
+    cutoff=int(datetime.now(timezone.utc).timestamp()*1000)-store.hot_days*86400000
+    hot=store.hot_path; cold=store.cold_path
+    # Existing timestamp in either store is authoritative; import fills gaps only.
+    inserted_hot=inserted_cold=duplicates=conflicts=0; now=utc_now()
+    with sqlite3.connect(hot,timeout=30) as h, sqlite3.connect(cold,timeout=30) as c:
+        h.execute("PRAGMA busy_timeout=30000"); c.execute("PRAGMA busy_timeout=30000")
+        h.execute("BEGIN IMMEDIATE"); c.execute("BEGIN IMMEDIATE")
+        for ts,val in points:
+            existing_h=h.execute("SELECT value FROM raw_points WHERE timestamp_ms=?",(ts,)).fetchone()
+            existing_c=c.execute("SELECT value FROM raw_points WHERE timestamp_ms=?",(ts,)).fetchone()
+            existing=existing_h or existing_c
+            if existing is not None:
+                duplicates+=1
+                if float(existing[0])!=float(val): conflicts+=1
+                continue
+            target=c if ts<cutoff else h
+            target.execute("INSERT OR IGNORE INTO raw_points(timestamp_ms,value,collected_at_utc,source_lag_seconds,grid_status,query_hash) VALUES(?,?,?,?,?,?)",(int(ts),float(val),now,None,"imported","csv-import"))
+            if target is h: inserted_hot+=1
+            else: inserted_cold+=1
+        h.commit(); c.commit()
+    meta=json.loads(store.metadata_path.read_text(encoding="utf-8"))
+    history=meta.setdefault("csv_imports",[])
+    history.append({"imported_at_utc":now,"source":"uploaded CSV","rows_read":len(points),"inserted_hot":inserted_hot,"inserted_cold":inserted_cold,"existing_timestamps_skipped":duplicates,"value_conflicts_skipped":conflicts,"first_timestamp_ms":points[0][0],"last_timestamp_ms":points[-1][0]})
+    meta["last_collection_status"]="csv_import"
+    store._write_metadata(meta); store.refresh_metadata()
+    return {"inserted_hot":inserted_hot,"inserted_cold":inserted_cold,"skipped_existing":duplicates,"conflicting_existing":conflicts,"first_timestamp_ms":points[0][0],"last_timestamp_ms":points[-1][0],"coverage":json.loads(store.metadata_path.read_text(encoding="utf-8")).get("coverage")}
+
+def handle_graph_import_get(handler,path,parsed):
+    if path!="/api/graph-import/info": return False
+    try:
+        _cfg,graphs=_graphs()
+        handler.send_json(200,{"ok":True,"graphs":[{"graph_id":g["graph_id"],"display_name":g["display_name"],"series_id":g["series_id"],"hot_days":100} for g in graphs.values()]})
+    except Exception as exc: handler.send_json(500,{"ok":False,"error":str(exc)})
+    return True
+
+def handle_graph_import_post(handler,path,parsed):
+    if path!="/api/graph-import/csv": return False
+    try:
+        length=int(handler.headers.get("Content-Length","0"))
+        if length<=0 or length>MAX_CSV_BYTES+1024*1024: raise ImportApiError("Upload is empty or exceeds the upload size limit.")
+        payload=json.loads(handler.rfile.read(length).decode("utf-8"))
+        _cfg,graphs=_graphs(); graph=graphs.get(str(payload.get("graph_id") or ""))
+        if graph is None: raise ImportApiError("Select a valid graph.")
+        points,rows,invalid=_read_csv(payload.get("csv_text"))
+        result=_import(graph,_cfg,points)
+        handler.send_json(200,{"ok":True,"graph_id":graph["graph_id"],"rows_read":rows,"valid_unique_points":len(points),"invalid_rows":invalid,**result})
+    except ImportApiError as exc: handler.send_json(400,{"ok":False,"error":str(exc)})
+    except (json.JSONDecodeError,UnicodeDecodeError) as exc: handler.send_json(400,{"ok":False,"error":"Upload must be valid UTF-8 CSV text."})
+    except Exception as exc: handler.send_json(500,{"ok":False,"error":f"{type(exc).__name__}: {exc}"})
+    return True
