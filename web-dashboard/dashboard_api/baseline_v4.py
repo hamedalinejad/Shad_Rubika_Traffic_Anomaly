@@ -1,0 +1,283 @@
+"""Initial Formula V4 baseline builder. This module only builds versioned baseline artifacts."""
+from __future__ import annotations
+
+import json
+import math
+import sqlite3
+import statistics
+import time
+import uuid
+from collections import defaultdict
+from datetime import datetime, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+ROOT = Path(__file__).resolve().parents[2]
+REGISTRY = ROOT / "collector_v4" / "registry.json"
+OUTPUT = ROOT / "data" / "baseline_v4"
+TZ = ZoneInfo("Asia/Tehran")
+SLOT_MS = 120_000
+PHASE_MS = 60_000
+HISTORY_DAYS = 42
+MIN_SLOT_DAYS = 8
+
+
+class BaselineV4BuildError(RuntimeError):
+    pass
+
+
+def _read_registry():
+    data = json.loads(REGISTRY.read_text(encoding="utf-8"))
+    return {g["graph_id"]: g for g in data.get("graphs", [])}
+
+
+def _read_points(graph_id: str):
+    graph = _read_registry().get(graph_id)
+    if not graph:
+        raise BaselineV4BuildError("Unknown V4 graph.")
+    base = ROOT / "data" / "graphs" / graph_id
+    rows = {}
+    dbs = [
+        base / "cold" / f"{graph_id}_cold.sqlite",
+        base / "hot" / f"{graph_id}_hot.sqlite",
+    ]
+    for path in dbs:
+        if not path.is_file():
+            continue
+        try:
+            with sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=20) as conn:
+                for ts, value, collected, lag, grid in conn.execute(
+                    "SELECT timestamp_ms,value,collected_at_utc,source_lag_seconds,grid_status "
+                    "FROM raw_points ORDER BY timestamp_ms"
+                ):
+                    ts = int(ts)
+                    row = (float(value), collected, lag, str(grid or "unknown"))
+                    if ts in rows and rows[ts][0] != row[0]:
+                        rows.pop(ts, None)
+                        continue
+                    rows.setdefault(ts, row)
+        except sqlite3.Error as exc:
+            raise BaselineV4BuildError(f"Cannot read {path.name}: {exc}") from exc
+    points = [(ts, *rows[ts]) for ts in sorted(rows)]
+    return graph, points
+
+
+def _slot_key(ts_ms: int) -> int:
+    local = datetime.fromtimestamp(ts_ms / 1000, timezone.utc).astimezone(TZ)
+    return local.hour * 30 + local.minute // 2
+
+
+def _median(values):
+    return float(statistics.median(values)) if values else None
+
+
+def _mad(values):
+    if not values:
+        return None
+    center = statistics.median(values)
+    return float(statistics.median(abs(x - center) for x in values))
+
+
+def build_one(graph_id: str, *, min_points: int = 1000):
+    started = time.perf_counter()
+    graph, points = _read_points(graph_id)
+    if len(points) < min_points:
+        raise BaselineV4BuildError(
+            f"Insufficient raw data: {len(points)} points; minimum is {min_points}."
+        )
+    timestamps = [p[0] for p in points]
+    first_ts, last_ts = timestamps[0], timestamps[-1]
+    span_days = (last_ts - first_ts) / 86_400_000
+    cutoff = last_ts - HISTORY_DAYS * 86_400_000
+    history = [p for p in points if p[0] >= cutoff]
+    valid = [p for p in history if math.isfinite(p[1]) and p[1] >= 0 and p[4] not in {"invalid", "off_grid", "conflict"}]
+    if not valid:
+        raise BaselineV4BuildError("No valid on-grid raw observations were found.")
+
+    # Semantics are deliberately unknown until verified from source metadata.
+    # Therefore the initial artifact preserves raw scale and does not apply log1p.
+    slot_values = defaultdict(list)
+    for ts, value, _collected, _lag, grid in valid:
+        if (ts - PHASE_MS) % SLOT_MS == 0 and grid not in {"off_grid", "invalid"}:
+            slot_values[_slot_key(ts)].append(value)
+
+    slot_profile = {}
+    supported = []
+    for slot, values in sorted(slot_values.items()):
+        if len(values) < MIN_SLOT_DAYS:
+            continue
+        center = _median(values)
+        spread = 1.4826 * (_mad(values) or 0.0)
+        slot_profile[str(slot)] = {
+            "seasonal_base_raw": center,
+            "mad_raw": _mad(values),
+            "sigma_mad_raw": spread,
+            "sample_count": len(values),
+            "support_days_estimate": round(len(values) / max(1, 720), 2),
+        }
+        supported.append(len(values))
+
+    total_slots = 720
+    coverage = len(slot_profile) / total_slots
+    valid_ratio = len(valid) / max(1, len(history))
+    gaps = max(0, len(history) - len(valid))
+    lags = [float(p[3]) for p in valid if p[3] is not None and math.isfinite(float(p[3]))]
+    values = [p[1] for p in valid]
+    # Robust initial level estimates are descriptive state seeds, not live updates.
+    global_center = _median(values)
+    global_mad = _mad(values)
+    median_interval = _median([
+        (valid[i][0] - valid[i - 1][0]) / 1000
+        for i in range(1, len(valid))
+        if valid[i][0] > valid[i - 1][0]
+    ])
+    readiness_reasons = []
+    if span_days < 28:
+        readiness_reasons.append("Less than 28 days of source history; full calibration cannot be established.")
+    if coverage < 0.80:
+        readiness_reasons.append("Seasonal slot coverage is below 80%.")
+    if len(slot_profile) == 0:
+        readiness_reasons.append("No seasonal slots meet the minimum sample support.")
+    if median_interval is None or abs(median_interval - 120) > 15:
+        readiness_reasons.append("Observed cadence differs from the assumed 120-second grid; confirm series metadata.")
+    status = "READY_FOR_REPLAY_CALIBRATION" if not readiness_reasons else "DEGRADED"
+    artifact_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "_" + uuid.uuid4().hex[:8]
+    artifact = {
+        "schema_version": 1,
+        "formula": "formula-v4-initial",
+        "formula_version": "2.0",
+        "artifact_id": artifact_id,
+        "created_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "graph_id": graph_id,
+        "series_id": graph["series_id"],
+        "display_name": graph["display_name"],
+        "source": {
+            "storage": "collector_v4_hot_cold_sqlite",
+            "first_timestamp_ms": first_ts,
+            "last_timestamp_ms": last_ts,
+            "history_days_available": round(span_days, 3),
+            "history_days_used": round((last_ts - max(first_ts, cutoff)) / 86_400_000, 3),
+            "raw_point_count": len(points),
+            "valid_point_count": len(valid),
+            "invalid_or_excluded_count": gaps,
+            "valid_ratio": round(valid_ratio, 6),
+            "median_interval_seconds": median_interval,
+            "phase_ms": PHASE_MS,
+            "slot_ms": SLOT_MS,
+            "median_source_lag_seconds": _median(lags),
+        },
+        "semantics": {"type": "unknown", "transform": "none", "reason": "No verified Gauge/Counter metadata in V4 registry."},
+        "seasonal": {
+            "timezone": "Asia/Tehran",
+            "method": "same_clock_time_slot_median",
+            "history_days": HISTORY_DAYS,
+            "neighbor_slots": 0,
+            "weekday_weighting": False,
+            "calendar_weighting": False,
+            "slot_count": len(slot_profile),
+            "slot_coverage": round(coverage, 6),
+            "min_samples_per_slot": MIN_SLOT_DAYS,
+            "slots": slot_profile,
+        },
+        "initial_state": {
+            "near_tau_minutes": 6,
+            "near_clip_sigma": 2.5,
+            "middle_tau_minutes": 24,
+            "middle_status": "experimental",
+            "near_residual_seed_raw": 0.0,
+            "middle_residual_seed_raw": 0.0,
+            "reference_method": "weighted_median_window_26h_to_2h_before_target",
+            "reference_alternatives": ["8h", "EWMA_tau_3_to_6h"],
+            "global_level_median_raw": global_center,
+            "global_mad_raw": global_mad,
+        },
+        "calibration": {
+            "target_days": 28,
+            "status": "PENDING_CAUSAL_REPLAY",
+            "note": "Initial construction does not calibrate on in-sample residuals. Run causal replay before READY calibration.",
+            "bias": None, "sigma_mad": None, "effective_sample_size": None,
+        },
+        "quality": {
+            "status": status,
+            "reasons": readiness_reasons,
+            "slot_coverage": round(coverage, 6),
+            "valid_ratio": round(valid_ratio, 6),
+            "supported_slots": len(supported),
+            "median_slot_samples": _median(supported),
+        },
+        "diagnostics": {
+            "compute_seconds": round(time.perf_counter() - started, 4),
+            "raw_value_min": min(values),
+            "raw_value_max": max(values),
+            "raw_value_median": global_center,
+            "raw_value_mad": global_mad,
+        },
+    }
+    out_dir = OUTPUT / graph_id / "versions" / artifact_id
+    out_dir.mkdir(parents=True, exist_ok=False)
+    tmp = out_dir / "artifact.json.tmp"
+    tmp.write_text(json.dumps(artifact, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+    tmp.replace(out_dir / "artifact.json")
+    pointer = OUTPUT / graph_id / "latest.json"
+    pointer_tmp = pointer.with_suffix(".json.tmp")
+    pointer_tmp.write_text(json.dumps({"artifact_id": artifact_id, "status": status}, indent=2), encoding="utf-8")
+    pointer_tmp.replace(pointer)
+    return {
+        "graph_id": graph_id, "artifact_id": artifact_id, "status": status,
+        "quality": artifact["quality"], "source": artifact["source"],
+        "seasonal": {k: v for k, v in artifact["seasonal"].items() if k != "slots"},
+        "calibration": artifact["calibration"], "diagnostics": artifact["diagnostics"],
+    }
+
+
+def handle_get(handler, path, parsed):
+    if path == "/api/baseline-v4/info":
+        registry = _read_registry()
+        handler.send_json(200, {"graphs": [
+            {"graph_id": k, "display_name": v["display_name"], "series_id": v["series_id"]}
+            for k, v in registry.items()
+        ], "formula_version": "2.0", "history_days": HISTORY_DAYS, "minimum_slot_support_days": MIN_SLOT_DAYS})
+        return True
+    if path == "/api/baseline-v4/runs":
+        graph_id = (parse_qs(parsed.query).get("graph_id") or [""])[0]
+        folder = OUTPUT / graph_id / "versions"
+        runs = []
+        if graph_id in _read_registry() and folder.is_dir():
+            for item in sorted(folder.iterdir(), reverse=True):
+                f = item / "artifact.json"
+                if f.is_file():
+                    try:
+                        data = json.loads(f.read_text(encoding="utf-8"))
+                        runs.append({"artifact_id": item.name, "created_at_utc": data.get("created_at_utc"), "status": data.get("quality", {}).get("status"), "quality": data.get("quality"), "source": data.get("source")})
+                    except (OSError, ValueError):
+                        continue
+        handler.send_json(200, {"runs": runs[:30]})
+        return True
+    return False
+
+
+def handle_post(handler, path, parsed):
+    if path != "/api/baseline-v4/build":
+        return False
+    try:
+        length = int(handler.headers.get("Content-Length", "0"))
+        if length <= 0 or length > 16_384:
+            raise BaselineV4BuildError("Invalid request size.")
+        body = json.loads(handler.rfile.read(length).decode("utf-8"))
+        graph_ids = body.get("graph_ids")
+        if not isinstance(graph_ids, list) or not graph_ids:
+            raise BaselineV4BuildError("Select at least one graph.")
+        min_points = int(body.get("min_points", 1000))
+        if min_points < 100 or min_points > 10_000_000:
+            raise BaselineV4BuildError("min_points is outside the allowed range.")
+        results, errors = [], []
+        for graph_id in dict.fromkeys(str(x) for x in graph_ids):
+            try:
+                results.append(build_one(graph_id, min_points=min_points))
+            except Exception as exc:
+                errors.append({"graph_id": graph_id, "error": str(exc)})
+        status = 200 if results else 422
+        handler.send_json(status, {"ok": bool(results) and not errors, "results": results, "errors": errors})
+    except (BaselineV4BuildError, ValueError, json.JSONDecodeError, OSError) as exc:
+        handler.send_json(400, {"ok": False, "error": str(exc)})
+    return True
