@@ -23,11 +23,12 @@ import {
 } from "./PhaseDPages";
 import { HistoryCollectorPage } from "./HistoryCollectorPage";
 import { BaselineStudioPage } from "./BaselineStudioPage";
+import { GraphHistoryImportPage } from "./GraphHistoryImportPage";
 import { CollectorConfigPage, LiveCollectorPage } from "./LiveCollectorPage";
 import { DCNDashboardPage, MciWanDashboardPage } from "./DCNDashboardPage";
 import "./App.css";
 
-type NavId = "series" | "live-collector" | "dcn-dashboard" | "mci-wan-dashboard" | "keyhan-dashboard" | "shad-rubika-dashboard" | "collector-config" | "baseline" | "rules" | "evaluations" | "system-status" | "history-collector" | "baseline-studio";
+type NavId = "series" | "live-collector" | "dcn-dashboard" | "mci-wan-dashboard" | "keyhan-dashboard" | "shad-rubika-dashboard" | "collector-config" | "baseline" | "rules" | "evaluations" | "system-status" | "history-collector" | "baseline-studio" | "graph-history-import";
 
 const NAV: { id: NavId; label: string; description: string; icon: typeof Activity }[] = [
   { id: "series", label: "Traffic series", description: "Live measurements and raw telemetry", icon: Activity },
@@ -43,6 +44,7 @@ const NAV: { id: NavId; label: string; description: string; icon: typeof Activit
   { id: "system-status", label: "System health", description: "Collector and series diagnostics", icon: Server },
   { id: "history-collector", label: "History collector", description: "Historical downloads, progress and run reports", icon: History },
   { id: "baseline-studio", label: "Baseline Studio", description: "Manual and automated Baseline creation", icon: Layers },
+  { id: "graph-history-import", label: "Import History Data", description: "Fill missing graph history from CSV into V4 Hot/Cold storage", icon: Database },
 ];
 
 const HERO_COPY: Record<NavId, { kicker: string; headline: string; accent: string; description: string; tags: string[]; mode: "wide" | "compact" | "immersive" }> = {
@@ -59,6 +61,7 @@ const HERO_COPY: Record<NavId, { kicker: string; headline: string; accent: strin
   "system-status": { kicker: "SYSTEM INTELLIGENCE · HEALTH", headline: "Know the system.", accent: "Before it goes silent.", description: "Inspect collector processes, storage dependencies and operational readiness.", tags: ["PROCESS HEALTH", "STORAGE HEALTH", "EARLY WARNING"], mode: "compact" },
   "history-collector": { kicker: "HISTORICAL INTELLIGENCE · DATA ACQUISITION", headline: "Recover the past.", accent: "Build the evidence.", description: "Select registered signals, define a historical window and preserve every collection with provenance.", tags: ["CUSTOM SERIES DOWNLOAD", "IMMUTABLE RUNS", "MANIFEST TRACKING"], mode: "wide" },
   "baseline-studio": { kicker: "BASELINE STUDIO · MODEL GENERATION", headline: "Learn the normal.", accent: "Version every baseline.", description: "Build validated baselines from a selected immutable history version or prepared history data.", tags: ["VERSION-SELECTED", "VALIDATION FIRST", "PROVENANCE LINKED"], mode: "immersive" },
+  "graph-history-import": { kicker: "FORMULA V4 · HISTORY REPAIR", headline: "Fill the gaps.", accent: "Keep the raw truth.", description: "Import graph CSV data without overwriting existing timestamps and route it to Hot or Cold storage.", tags: ["GAP-FILL ONLY", "HOT / COLD ROUTING", "METADATA REFRESH"], mode: "wide" },
 };
 
 export default function App() {
@@ -259,6 +262,7 @@ export default function App() {
             {nav === "system-status" && <SystemStatusPage />}
             {nav === "history-collector" && <HistoryCollectorPage />}
             {nav === "baseline-studio" && <BaselineStudioPage />}
+            {nav === "graph-history-import" && <GraphHistoryImportPage />}
           </div>
 
           <footer className="page-footer">
