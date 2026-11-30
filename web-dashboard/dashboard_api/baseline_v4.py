@@ -97,7 +97,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     span_days = (last_ts - first_ts) / 86_400_000
     cutoff = last_ts - HISTORY_DAYS * 86_400_000
     history = [p for p in points if p[0] >= cutoff]
-    valid = [p for p in history if math.isfinite(p[1]) and p[1] >= 0 and p[4] not in {"invalid", "off_grid", "conflict"}]
+    valid = [p for p in history if math.isfinite(p[1]) and p[1] >= 0 and p[4] not in {"invalid", "off_grid", "conflict"} and (p[0] - PHASE_MS) % SLOT_MS == 0]
     if not valid:
         raise BaselineV4BuildError("No valid on-grid raw observations were found.")
 
@@ -203,7 +203,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "timezone": "Asia/Tehran",
             "method": "same_clock_time_slot_median",
             "history_days": HISTORY_DAYS,
-            "neighbor_slots": 0,
+            "neighbor_slots": 3,
             "weekday_weighting": False,
             "calendar_weighting": False,
             "slot_count": len(slot_profile),
