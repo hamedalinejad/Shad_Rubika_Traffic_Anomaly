@@ -151,6 +151,12 @@ def build_one(graph_id: str, *, min_points: int = 1000):
         supported.append(len(exact_values))
     total_slots = 720
     coverage = len(slot_profile) / total_slots
+    seasonal_residuals = [
+        p[1] - slot_profile[str(_slot_key(p[0]))]["seasonal_base_raw"]
+        for p in valid
+        if str(_slot_key(p[0])) in slot_profile
+    ]
+    residual_seed = _median(seasonal_residuals) or 0.0
     valid_ratio = len(valid) / max(1, len(history))
     gaps = max(0, len(history) - len(valid))
     lags = [float(p[3]) for p in valid if p[3] is not None and math.isfinite(float(p[3]))]
@@ -216,8 +222,8 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "near_clip_sigma": 2.5,
             "middle_tau_minutes": 24,
             "middle_status": "experimental",
-            "near_residual_seed_raw": 0.0,
-            "middle_residual_seed_raw": 0.0,
+            "near_residual_seed_raw": residual_seed,
+            "middle_residual_seed_raw": residual_seed,
             "reference_method": "weighted_median_window_26h_to_2h_before_target",
             "reference_alternatives": ["8h", "EWMA_tau_3_to_6h"],
             "global_level_median_raw": global_center,
