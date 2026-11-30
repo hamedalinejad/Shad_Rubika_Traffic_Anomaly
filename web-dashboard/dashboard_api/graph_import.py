@@ -82,7 +82,10 @@ def _import(graph,cfg,points):
             existing=existing_h or existing_c
             if existing is not None:
                 duplicates+=1
-                if float(existing[0])!=float(val): conflicts+=1
+                if float(existing[0])!=float(val):
+                    conflicts+=1
+                    conflict_db=h if existing_h else c
+                    conflict_db.execute("INSERT OR IGNORE INTO conflicts(timestamp_ms,old_value,new_value,observed_at_utc) VALUES(?,?,?,?)",(int(ts),float(existing[0]),float(val),now))
                 continue
             target=c if ts<cutoff else h
             target.execute("INSERT OR IGNORE INTO raw_points(timestamp_ms,value,collected_at_utc,source_lag_seconds,grid_status,query_hash) VALUES(?,?,?,?,?,?)",(int(ts),float(val),now,None,"imported","csv-import"))
