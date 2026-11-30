@@ -46,9 +46,12 @@ def _read_csv(csv_text):
     headers=[str(x or "").strip().casefold() for x in (reader.fieldnames or [])]
     if not headers: raise ImportApiError("CSV has no header row.")
     ts_candidates={"timestamp","time","datetime","date","clock","timestamp_ms","time_ms","unix_timestamp"}
-    val_candidates={"value","metric","traffic","sessions","count","y"}
+    val_candidates={"value","metric","traffic","sessions","count","y","shad-traffic","shad-sessions","shad_traffic","shad_sessions","rubika-traffic","rubika-sessions"}
     ts_idx=next((i for i,h in enumerate(headers) if h in ts_candidates),None)
     val_idx=next((i for i,h in enumerate(headers) if h in val_candidates),None)
+    if val_idx is None and ts_idx is not None:
+        remaining=[i for i in range(len(headers)) if i!=ts_idx]
+        if len(remaining)==1: val_idx=remaining[0]
     if ts_idx is None or val_idx is None: raise ImportApiError("CSV must contain timestamp/time and value columns.")
     ts_header=reader.fieldnames[ts_idx]; val_header=reader.fieldnames[val_idx]
     points={}; invalid=0; rows=0
