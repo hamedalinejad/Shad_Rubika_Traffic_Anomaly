@@ -12,7 +12,10 @@ if exist "bin\python\python.exe" set "PY=bin\python\python.exe"
 if exist "bin\Python\python.exe" set "PY=bin\Python\python.exe"
 if not defined PY set "PY=python"
 
-echo [1/3] Collector loop...
+echo [1/4] Formula V4 Shad/Rubika collector loop...
+start "Formula V4 Shad/Rubika Collector" cmd.exe /d /k ""%~dp0scripts\run_collector_v4_loop.bat""
+
+echo [2/4] Legacy collector loop (other dashboards and current Bus/Core pipeline)...
 start "Collector Loop" cmd.exe /d /k ""%~dp0scripts\run_collector_loop.bat""
 
 echo.
@@ -36,14 +39,14 @@ if defined BUS_READY (
 )
 
 if exist "%~dp0scripts\run_core.bat" (
-  echo [2/3] Core loop...
+  echo [3/4] Core loop...
   start "Core Loop" cmd.exe /d /k ""%~dp0scripts\run_core.bat""
 ) else (
   echo [2/3] scripts\run_core.bat not found
 )
 
 if exist "%~dp0run_dashboard.bat" (
-  echo [3/3] Dashboard...
+  echo [4/4] Dashboard...
   start "Dashboard" cmd.exe /d /k ""%~dp0run_dashboard.bat""
 ) else (
   echo [3/3] run_dashboard.bat not found
