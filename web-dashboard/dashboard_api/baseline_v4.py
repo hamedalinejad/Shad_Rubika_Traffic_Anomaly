@@ -61,10 +61,10 @@ def _read_points(graph_id: str):
                         conflicted.add(ts)
                     else:
                         rows.setdefault(ts, row)
-    for ts in conflicted:
-        rows.pop(ts, None)
         except sqlite3.Error as exc:
             raise BaselineV4BuildError(f"Cannot read {path.name}: {exc}") from exc
+    for ts in conflicted:
+        rows.pop(ts, None)
     points = [(ts, *rows[ts]) for ts in sorted(rows)]
     return graph, points
 
