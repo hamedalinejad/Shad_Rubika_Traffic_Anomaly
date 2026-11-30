@@ -1,53 +1,72 @@
-import { useMemo, useState } from "react";
-import { Activity, Layers3, GitCompareArrows, Gauge, ShieldCheck, FlaskConical, Target, Clock3, Database, ChevronRight } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Database, Layers3, ShieldCheck, Clock3, Gauge, Play, CheckCircle2, AlertTriangle, RefreshCw } from "lucide-react";
+import { fetchBaselineV4Info, fetchBaselineV4Runs, postBaselineV4Build } from "./api/client";
 
-type GraphKey = "shad_rubika_traffic" | "shad_rubika_sessions";
-const GRAPHS: {id:GraphKey;name:string;series:string;detail:string}[] = [
- {id:"shad_rubika_traffic",name:"Shad / Rubika Traffic",series:"SHAD_RUBIKA_TRAFFIC",detail:"Traffic volume and ramp behavior"},
- {id:"shad_rubika_sessions",name:"Shad / Rubika Sessions",series:"SHAD_RUBIKA_SESSIONS",detail:"Concurrent session behavior"}
-];
-const STAGES = [
- {n:"01",title:"Raw data & slot alignment",tag:"FOUNDATION",desc:"Read exact raw timestamps from each graph's independent Hot/Cold stores. Align observations to the established two-minute collection grid and expose missing slots without fabricating values.",icon:Database},
- {n:"02",title:"Near / Middle / Reference",tag:"CORE FORMULA",desc:"Build three complementary views: fast local behavior, a middle horizon for ramps, and stable historical references. Keep each component independently inspectable.",icon:Layers3},
- {n:"03",title:"Slot-based seasonal base",tag:"HISTORICAL COMPARISON",desc:"Compare a slot with matching clock-time slots from historical weeks. Weekday and calendar identity are secondary context, never the dominant grouping key.",icon:Clock3},
- {n:"04",title:"Robust spread & confidence",tag:"ROBUST STATISTICS",desc:"Use median and MAD-based spread, effective sample size, shrinkage and coverage-aware confidence. Sparse history must widen uncertainty rather than create false certainty.",icon:Gauge},
- {n:"05",title:"Calibration & event budget",tag:"CALIBRATION",desc:"Calibrate expected deviations from a rolling historical evidence window, then constrain how many unusual points can be treated as normal drift.",icon:ShieldCheck},
- {n:"06",title:"Forecast challengers & D5",tag:"EXPERIMENTAL",desc:"Evaluate D5 as an experimental challenger and compare forecasts against persistence and reversion baselines before allowing any candidate to influence the reference.",icon:GitCompareArrows},
- {n:"07",title:"Injection lab & acceptance",tag:"VALIDATION",desc:"Inject controlled spikes, drops, ramps, level shifts, missing intervals and noisy segments. Publish numeric pass/fail criteria and retain the frozen V3 reference for comparison.",icon:FlaskConical}
-];
+type Graph = { graph_id:string; display_name:string; series_id:string };
+type BuildResult = {
+ graph_id:string; artifact_id:string; status:string;
+ quality:any; source:any; seasonal:any; calibration:any; diagnostics:any;
+};
+const fmt=(v:any,d=2)=>v===null||v===undefined||!Number.isFinite(Number(v))?"—":Number(v).toLocaleString(undefined,{maximumFractionDigits:d});
 export function BaselineV4Page(){
- const [selected,setSelected]=useState<GraphKey[]>(["shad_rubika_traffic","shad_rubika_sessions"]);
- const [expanded,setExpanded]=useState("01");
- const selectedGraphs=useMemo(()=>GRAPHS.filter(g=>selected.includes(g.id)),[selected]);
- function toggle(id:GraphKey){setSelected(old=>old.includes(id)?old.filter(x=>x!==id):[...old,id]);}
+ const [graphs,setGraphs]=useState<Graph[]>([]);
+ const [selected,setSelected]=useState<string[]>(["shad_rubika_traffic","shad_rubika_sessions"]);
+ const [loading,setLoading]=useState(false);
+ const [initializing,setInitializing]=useState(true);
+ const [error,setError]=useState("");
+ const [results,setResults]=useState<BuildResult[]>([]);
+ const [buildErrors,setBuildErrors]=useState<any[]>([]);
+ const [runs,setRuns]=useState<Record<string,any[]>>({});
+ const [minPoints,setMinPoints]=useState(1000);
+ useEffect(()=>{let alive=true;fetchBaselineV4Info().then(x=>{if(alive){setGraphs(x.graphs||[]);setInitializing(false);}}).catch(e=>{if(alive){setError(e.message||"Could not load V4 registry.");setInitializing(false);}});return()=>{alive=false;};},[]);
+ const selectedGraphs=useMemo(()=>graphs.filter(g=>selected.includes(g.graph_id)),[graphs,selected]);
+ async function refreshRuns(ids:string[]){const pairs=await Promise.all(ids.map(async id=>[id,(await fetchBaselineV4Runs(id)).runs||[]] as const));setRuns(old=>({...old,...Object.fromEntries(pairs)}));}
+ async function build(){if(!selected.length||loading)return;setLoading(true);setError("");setResults([]);setBuildErrors([]);try{const r=await postBaselineV4Build(selected,minPoints);setResults(r.results||[]);setBuildErrors(r.errors||[]);await refreshRuns(selected);}catch(e:any){setError(e.message||"Baseline build failed.");}finally{setLoading(false);}}
+ function toggle(id:string){setSelected(old=>old.includes(id)?old.filter(x=>x!==id):[...old,id]);}
  return <div className="baseline-v4-page">
   <section className="v4-hero">
-   <div className="v4-hero-top"><span className="v4-eyebrow">FORMULA ENGINE · V4 WORKSPACE</span><span className="v4-status"><i/> DESIGN & IMPLEMENTATION</span></div>
-   <h2>Build a baseline that follows the signal.</h2>
-   <p>Develop and validate the V4 formula against live raw graph data. Start with Shad/Rubika Traffic and Sessions; keep the engine reusable for the wider graph registry.</p>
-   <div className="v4-hero-pills"><span>RAW-FIRST</span><span>SLOT-ALIGNED</span><span>ROBUST & CONFIDENCE-AWARE</span><span>LIVE + HISTORICAL</span></div>
+   <div className="v4-hero-top"><span className="v4-eyebrow">FORMULA ENGINE · INITIAL BASELINE BUILDER</span><span className="v4-status"><i/> BUILD ONLY · NO LIVE PROCESSING</span></div>
+   <h2>Build the initial V4 baseline.</h2>
+   <p>Read immutable raw observations from each selected graph’s independent Hot / Cold SQLite stores, calculate the initial slot-based seasonal reference and state seeds, then save a versioned artifact with quality diagnostics.</p>
+   <div className="v4-hero-pills"><span>RAW DATA ONLY</span><span>42-DAY SEASONAL REFERENCE</span><span>CAUSAL DESIGN</span><span>VERSIONED ARTIFACT</span></div>
   </section>
   <section className="v4-section">
-   <div className="v4-section-heading"><div><span className="v4-kicker">01 · INPUT SCOPE</span><h3>Choose graphs to work on</h3><p>Multiple graphs can be selected together; each retains its own data and formula diagnostics.</p></div><span className="v4-count">{selected.length} / {GRAPHS.length} selected</span></div>
-   <div className="v4-graph-grid">{GRAPHS.map(g=><button key={g.id} type="button" className={"v4-graph-choice "+(selected.includes(g.id)?"selected":"")} onClick={()=>toggle(g.id)}><span className="v4-check">{selected.includes(g.id)?"✓":""}</span><span className="v4-graph-copy"><strong>{g.name}</strong><small>{g.detail}</small><code>{g.series}</code></span><Activity size={20}/></button>)}</div>
-   <div className="v4-input-note"><Database size={16}/><span>Input source: Formula V4 raw Hot / Cold databases · original timestamps and values · 120-second collection grid</span></div>
+   <div className="v4-section-heading"><div><span className="v4-kicker">01 · SOURCE SELECTION</span><h3>Select graph datasets</h3><p>Each graph is built independently. Selecting multiple graphs runs isolated builds and reports partial failures without blocking successful graphs.</p></div><span className="v4-count">{selected.length} / {graphs.length} selected</span></div>
+   {initializing?<div className="v4-loading">Loading V4 graph registry…</div>:<div className="v4-graph-grid">{graphs.map(g=><button key={g.graph_id} type="button" className={"v4-graph-choice "+(selected.includes(g.graph_id)?"selected":"")} onClick={()=>toggle(g.graph_id)}><span className="v4-check">{selected.includes(g.graph_id)?"✓":""}</span><span className="v4-graph-copy"><strong>{g.display_name}</strong><small>{g.series_id}</small><code>{g.graph_id}</code></span><Database size={19}/></button>)}</div>}
+   <div className="v4-input-note"><Database size={16}/><span>Reads V4 raw_points from Hot and Cold stores. Original source timestamps and raw values remain unchanged; conflicting timestamps are excluded from the build.</span></div>
   </section>
   <section className="v4-section">
-   <div className="v4-section-heading"><div><span className="v4-kicker">02 · FORMULA ROADMAP</span><h3>V4 implementation plan</h3><p>Build in layers, expose intermediate calculations, and validate each stage before moving forward.</p></div></div>
-   <div className="v4-stage-list">{STAGES.map(s=>{const Icon=s.icon;const open=expanded===s.n;return <div className={"v4-stage "+(open?"open":"")} key={s.n}><button type="button" className="v4-stage-trigger" onClick={()=>setExpanded(open?"":s.n)}><span className="v4-stage-number">{s.n}</span><span className="v4-stage-main"><small>{s.tag}</small><strong>{s.title}</strong></span><ChevronRight className="v4-stage-chevron" size={18}/></button>{open&&<div className="v4-stage-detail"><p>{s.desc}</p></div>}</div>})}</div>
+   <div className="v4-section-heading"><div><span className="v4-kicker">02 · BUILD PARAMETERS</span><h3>Initial construction settings</h3><p>Formula V4 v2.0 · Asia/Tehran · exact 120-second grid with 60-second phase. No weekday/calendar grouping.</p></div></div>
+   <div className="v4-build-controls">
+    <label>Minimum raw points per graph<input type="number" min={100} max={10000000} step={100} value={minPoints} onChange={e=>setMinPoints(Math.max(100,Math.min(10000000,Number(e.target.value)||100)))}/></label>
+    <div className="v4-build-info"><strong>Seasonal window</strong><span>Previous 42 days · same clock-time slot · minimum 8 observations per slot</span></div>
+    <button className="v4-build-button" type="button" onClick={()=>void build()} disabled={loading||!selected.length||initializing}>{loading?<RefreshCw size={16} className="v4-spin"/>:<Play size={16}/>} {loading?"BUILDING INITIAL BASELINE…":"BUILD INITIAL BASELINE"}</button>
+   </div>
+   {error&&<div className="v4-build-error"><AlertTriangle size={16}/>{error}</div>}
   </section>
-  <section className="v4-section v4-principles">
-   <div className="v4-section-heading"><div><span className="v4-kicker">03 · NON-NEGOTIABLE DESIGN RULES</span><h3>What V4 must get right</h3></div></div>
-   <div className="v4-principle-grid">
-    <div><Clock3/><strong>Same-time slot comparison</strong><p>Historical observations from matching clock-time slots are the primary reference. Weekday/calendar weighting stays secondary and switchable.</p></div>
-    <div><Target/><strong>Explain every value</strong><p>Show the live point, Near, Middle, Reference, spread, confidence, sample support and final expected range—not just a baseline line.</p></div>
-    <div><ShieldCheck/><strong>Never hide weak evidence</strong><p>Missing slots, low effective sample size, stale history and low coverage must be visible and reduce readiness.</p></div>
-    <div><GitCompareArrows/><strong>Challenge before promotion</strong><p>Compare candidates with the frozen V3 reference and simple forecast challengers using the same test windows.</p></div>
+  <section className="v4-section">
+   <div className="v4-section-heading"><div><span className="v4-kicker">03 · FORMULA CONSTRUCTION</span><h3>What this build calculates</h3><p>This page stops after producing the initial baseline artifact. It does not render telemetry or run live calculations.</p></div></div>
+   <div className="v4-build-stage-grid">
+    <div><Database/><strong>Raw data audit</strong><p>Read Hot/Cold rows, preserve timestamps, inspect coverage, cadence, phase, quality and source lag.</p></div>
+    <div><Clock3/><strong>Seasonal slot profile</strong><p>Build a robust median and MAD for each matching two-minute clock-time slot across the previous six weeks.</p></div>
+    <div><Layers3/><strong>Initial state seeds</strong><p>Record Near (τ 6m), experimental Middle (τ 24m), and the Reference window definition without using future observations.</p></div>
+    <div><ShieldCheck/><strong>Calibration readiness</strong><p>Keep calibration pending until causal replay supplies matured errors. Insufficient history or slot coverage is explicitly degraded.</p></div>
    </div>
   </section>
-  <section className="v4-next">
-   <div><span className="v4-kicker">CURRENT WORKING SET</span><strong>{selectedGraphs.length?selectedGraphs.map(g=>g.name).join(" · "):"No graph selected"}</strong><p>{selectedGraphs.length?"The V4 workspace scope is selected. Formula execution and live overlay are the next implementation steps.":"Select at least one graph to define the initial implementation scope."}</p></div>
-   <span className="v4-next-label">FORMULA V4 · NOT YET RUNNING</span>
+  {(results.length>0||buildErrors.length>0)&&<section className="v4-section">
+   <div className="v4-section-heading"><div><span className="v4-kicker">04 · BUILD REPORT</span><h3>Initial baseline artifacts</h3><p>Saved artifacts are versioned and do not replace the active baseline or modify the source data.</p></div></div>
+   <div className="v4-results">{results.map(r=><article className="v4-result" key={r.artifact_id}>
+    <div className="v4-result-head"><div><strong>{graphs.find(g=>g.graph_id===r.graph_id)?.display_name||r.graph_id}</strong><small>{r.artifact_id}</small></div><span className={r.status==="READY_FOR_REPLAY_CALIBRATION"?"v4-result-ready":"v4-result-degraded"}>{r.status}</span></div>
+    <div className="v4-result-metrics"><div><small>Raw points</small><strong>{fmt(r.source.raw_point_count,0)}</strong></div><div><small>History days</small><strong>{fmt(r.source.history_days_available)}</strong></div><div><small>Valid ratio</small><strong>{fmt(r.source.valid_ratio*100)}%</strong></div><div><small>Slot coverage</small><strong>{fmt(r.seasonal.slot_coverage*100)}%</strong></div><div><small>Supported slots</small><strong>{fmt(r.seasonal.slot_count,0)} / 720</strong></div><div><small>Median cadence</small><strong>{fmt(r.source.median_interval_seconds)}s</strong></div></div>
+    <p className="v4-result-note">Calibration: {r.calibration.status}. Compute time: {fmt(r.diagnostics.compute_seconds,3)}s.</p>
+    {(r.quality.reasons||[]).map((x:string)=><p className="v4-reason" key={x}><AlertTriangle size={13}/>{x}</p>)}
+   </article>)}
+   {buildErrors.map((x:any)=><div className="v4-build-error" key={x.graph_id}><AlertTriangle size={15}/><strong>{x.graph_id}:</strong> {x.error}</div>)}</div>
+  </section>}
+  <section className="v4-section">
+   <div className="v4-section-heading"><div><span className="v4-kicker">05 · SAVED VERSIONS</span><h3>Previous initial builds</h3><p>Inspect the latest artifact history for each selected graph.</p></div><button type="button" className="v4-refresh-button" onClick={()=>void refreshRuns(selected)} disabled={!selected.length}><RefreshCw size={14}/> Refresh</button></div>
+   {selectedGraphs.map(g=><div className="v4-run-group" key={g.graph_id}><strong>{g.display_name}</strong>{(runs[g.graph_id]||[]).length===0?<p>No saved build loaded. Select Refresh to inspect existing versions.</p>:(runs[g.graph_id]||[]).slice(0,5).map((r:any)=><div className="v4-run-row" key={r.artifact_id}><span>{r.artifact_id}</span><small>{r.status}</small></div>)}</div>)}
   </section>
+  <section className="v4-next"><div><span className="v4-kicker">OUTPUT CONTRACT</span><strong>Versioned initial baseline artifact + quality report</strong><p>No graph rendering · no Live collector connection · no Alarm or Detector · no active baseline replacement.</p></div><span className="v4-next-label">INITIAL BUILD ONLY</span></section>
  </div>;
 }
