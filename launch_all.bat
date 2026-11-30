@@ -42,14 +42,14 @@ if exist "%~dp0scripts\run_core.bat" (
   echo [3/4] Core loop...
   start "Core Loop" cmd.exe /d /k ""%~dp0scripts\run_core.bat""
 ) else (
-  echo [2/3] scripts\run_core.bat not found
+  echo [3/4] scripts\run_core.bat not found
 )
 
 if exist "%~dp0run_dashboard.bat" (
   echo [4/4] Dashboard...
   start "Dashboard" cmd.exe /d /k ""%~dp0run_dashboard.bat""
 ) else (
-  echo [3/3] run_dashboard.bat not found
+  echo [4/4] run_dashboard.bat not found
 )
 
 echo.
