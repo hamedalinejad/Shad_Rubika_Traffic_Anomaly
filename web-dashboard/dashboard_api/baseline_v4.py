@@ -105,25 +105,50 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     # Therefore the initial artifact preserves raw scale and does not apply log1p.
     slot_values = defaultdict(list)
     for ts, value, _collected, _lag, grid in valid:
-        if (ts - PHASE_MS) % SLOT_MS == 0 and grid not in {"off_grid", "invalid"}:
+        # Preserve source timestamps; only exact grid/phase samples enter the seasonal pool.
+        if (ts - PHASE_MS) % SLOT_MS == 0 and grid not in {"off_grid", "invalid", "conflict"}:
             slot_values[_slot_key(ts)].append(value)
 
     slot_profile = {}
     supported = []
-    for slot, values in sorted(slot_values.items()):
-        if len(values) < MIN_SLOT_DAYS:
+    # Same clock-time slot plus/minus three neighboring slots; center has the highest weight.
+    neighbor_weights = {0: 4.0, 1: 3.0, 2: 2.0, 3: 1.0}
+    for slot in range(720):
+        exact_values = slot_values.get(slot, [])
+        if len(exact_values) < MIN_SLOT_DAYS:
             continue
-        center = _median(values)
-        spread = 1.4826 * (_mad(values) or 0.0)
+        weighted = []
+        for offset, weight in neighbor_weights.items():
+            neighbors = {(slot + offset) % 720} if offset == 0 else {(slot - offset) % 720, (slot + offset) % 720}
+            for neighbor in neighbors:
+                weighted.extend((value, weight) for value in slot_values.get(neighbor, []))
+        ordered = sorted(weighted)
+        total_weight = sum(weight for _, weight in ordered)
+        midpoint = total_weight / 2.0
+        running = 0.0
+        center = None
+        for value, weight in ordered:
+            running += weight
+            if running >= midpoint:
+                center = float(value)
+                break
+        deviations = sorted((abs(value - center), weight) for value, weight in weighted)
+        running = 0.0
+        mad_value = 0.0
+        for deviation, weight in deviations:
+            running += weight
+            if running >= midpoint:
+                mad_value = float(deviation)
+                break
         slot_profile[str(slot)] = {
             "seasonal_base_raw": center,
-            "mad_raw": _mad(values),
-            "sigma_mad_raw": spread,
-            "sample_count": len(values),
-            "support_days_estimate": round(len(values) / max(1, 720), 2),
+            "mad_raw": mad_value,
+            "sigma_mad_raw": 1.4826 * mad_value,
+            "sample_count": len(exact_values),
+            "neighbor_sample_count": len(weighted),
+            "support_days_estimate": len(exact_values),
         }
-        supported.append(len(values))
-
+        supported.append(len(exact_values))
     total_slots = 720
     coverage = len(slot_profile) / total_slots
     valid_ratio = len(valid) / max(1, len(history))
