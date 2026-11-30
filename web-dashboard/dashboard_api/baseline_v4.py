@@ -37,6 +37,7 @@ def _read_points(graph_id: str):
         raise BaselineV4BuildError("Unknown V4 graph.")
     base = ROOT / "data" / "graphs" / graph_id
     rows = {}
+    conflicted = set()
     dbs = [
         base / "cold" / f"{graph_id}_cold.sqlite",
         base / "hot" / f"{graph_id}_hot.sqlite",
@@ -46,6 +47,10 @@ def _read_points(graph_id: str):
             continue
         try:
             with sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=20) as conn:
+                try:
+                    conflicted.update(int(x[0]) for x in conn.execute("SELECT DISTINCT timestamp_ms FROM conflicts"))
+                except sqlite3.Error:
+                    pass
                 for ts, value, collected, lag, grid in conn.execute(
                     "SELECT timestamp_ms,value,collected_at_utc,source_lag_seconds,grid_status "
                     "FROM raw_points ORDER BY timestamp_ms"
@@ -53,9 +58,11 @@ def _read_points(graph_id: str):
                     ts = int(ts)
                     row = (float(value), collected, lag, str(grid or "unknown"))
                     if ts in rows and rows[ts][0] != row[0]:
-                        rows.pop(ts, None)
-                        continue
-                    rows.setdefault(ts, row)
+                        conflicted.add(ts)
+                    else:
+                        rows.setdefault(ts, row)
+    for ts in conflicted:
+        rows.pop(ts, None)
         except sqlite3.Error as exc:
             raise BaselineV4BuildError(f"Cannot read {path.name}: {exc}") from exc
     points = [(ts, *rows[ts]) for ts in sorted(rows)]
