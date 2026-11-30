@@ -66,7 +66,7 @@ def _read_csv(csv_text):
     if not points: raise ImportApiError("No valid timestamp/value records found.")
     return sorted(points.items()),rows,invalid
 
-def _import(graph,cfg,points):
+def _import(graph,cfg,points,rows_read,invalid_rows):
     from collector_v4.storage import GraphStore, utc_now
     store=GraphStore(graph,hot_days=int(cfg.get("hot_days",100)))
     cutoff=int(datetime.now(timezone.utc).timestamp()*1000)-store.hot_days*86400000
@@ -94,7 +94,7 @@ def _import(graph,cfg,points):
         h.commit(); c.commit()
     meta=json.loads(store.metadata_path.read_text(encoding="utf-8"))
     history=meta.setdefault("csv_imports",[])
-    history.append({"imported_at_utc":now,"source":"uploaded CSV","rows_read":len(points),"inserted_hot":inserted_hot,"inserted_cold":inserted_cold,"existing_timestamps_skipped":duplicates,"value_conflicts_skipped":conflicts,"first_timestamp_ms":points[0][0],"last_timestamp_ms":points[-1][0]})
+    history.append({"imported_at_utc":now,"source":"uploaded CSV","rows_read":rows_read,"valid_unique_points":len(points),"invalid_rows":invalid_rows,"inserted_hot":inserted_hot,"inserted_cold":inserted_cold,"existing_timestamps_skipped":duplicates,"value_conflicts_skipped":conflicts,"first_timestamp_ms":points[0][0],"last_timestamp_ms":points[-1][0]})
     meta["last_collection_status"]="csv_import"
     store._write_metadata(meta); store.refresh_metadata()
     return {"inserted_hot":inserted_hot,"inserted_cold":inserted_cold,"skipped_existing":duplicates,"conflicting_existing":conflicts,"first_timestamp_ms":points[0][0],"last_timestamp_ms":points[-1][0],"coverage":json.loads(store.metadata_path.read_text(encoding="utf-8")).get("coverage")}
@@ -116,7 +116,7 @@ def handle_graph_import_post(handler,path,parsed):
         _cfg,graphs=_graphs(); graph=graphs.get(str(payload.get("graph_id") or ""))
         if graph is None: raise ImportApiError("Select a valid graph.")
         points,rows,invalid=_read_csv(payload.get("csv_text"))
-        result=_import(graph,_cfg,points)
+        result=_import(graph,_cfg,points,rows,invalid)
         handler.send_json(200,{"ok":True,"graph_id":graph["graph_id"],"rows_read":rows,"valid_unique_points":len(points),"invalid_rows":invalid,**result})
     except ImportApiError as exc: handler.send_json(400,{"ok":False,"error":str(exc)})
     except (json.JSONDecodeError,UnicodeDecodeError) as exc: handler.send_json(400,{"ok":False,"error":"Upload must be valid UTF-8 CSV text."})
