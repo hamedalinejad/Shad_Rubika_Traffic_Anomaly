@@ -280,6 +280,9 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         from dashboard_api.baseline_builder import handle_baseline_builder_post
         if handle_baseline_builder_post(self, path, parsed, globals()):
             return
+        from dashboard_api.baseline_v4 import handle_post as handle_baseline_v4_post
+        if handle_baseline_v4_post(self, path, parsed):
+            return
         from dashboard_api.graph_import import handle_graph_import_post
         if handle_graph_import_post(self, path, parsed):
             return
@@ -305,6 +308,9 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         if handle_history_management_get(self, path, parsed):
             return
         if handle_baseline_builder_get(self, path, parsed, services):
+            return
+        from dashboard_api.baseline_v4 import handle_get as handle_baseline_v4_get
+        if handle_baseline_v4_get(self, path, parsed):
             return
         from dashboard_api.graph_import import handle_graph_import_get
         if handle_graph_import_get(self, path, parsed):
