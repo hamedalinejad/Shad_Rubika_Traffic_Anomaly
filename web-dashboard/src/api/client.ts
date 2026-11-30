@@ -288,3 +288,14 @@ export async function postShutdown(): Promise<any> {
 
 export async function fetchGraphImportInfo(): Promise<any> { return fetchJson("/api/graph-import/info"); }
 export async function postGraphCsvImport(graphId: string, csvText: string): Promise<any> { return postJson("/api/graph-import/csv", { graph_id: graphId, csv_text: csvText }); }
+
+
+export async function fetchBaselineV4Info(): Promise<any> {
+  return fetchJson("/api/baseline-v4/info");
+}
+export async function fetchBaselineV4Runs(graphId: string): Promise<any> {
+  return fetchJson("/api/baseline-v4/runs?graph_id=" + encodeURIComponent(graphId));
+}
+export async function postBaselineV4Build(graphIds: string[], minPoints = 1000): Promise<any> {
+  return postJson("/api/baseline-v4/build", { graph_ids: graphIds, min_points: minPoints });
+}
