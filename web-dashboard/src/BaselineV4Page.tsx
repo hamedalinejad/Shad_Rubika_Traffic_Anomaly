@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Database, Layers3, ShieldCheck, Clock3, Gauge, Play, CheckCircle2, AlertTriangle, RefreshCw } from "lucide-react";
+import { Database, Layers3, ShieldCheck, Clock3, Play, AlertTriangle, RefreshCw } from "lucide-react";
 import { fetchBaselineV4Info, fetchBaselineV4Runs, postBaselineV4Build } from "./api/client";
 
 type Graph = { graph_id:string; display_name:string; series_id:string };
