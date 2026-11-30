@@ -285,3 +285,6 @@ export async function fetchCollectorStatus(): Promise<any> {
 export async function postShutdown(): Promise<any> {
   return postJson("/api/system/shutdown", {});
 }
+
+export async function fetchGraphImportInfo(): Promise<any> { return fetchJson("/api/graph-import/info"); }
+export async function postGraphCsvImport(graphId: string, csvText: string): Promise<any> { return postJson("/api/graph-import/csv", { graph_id: graphId, csv_text: csvText }); }
