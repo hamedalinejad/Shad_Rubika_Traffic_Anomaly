@@ -306,6 +306,9 @@ class DashboardHandler(SimpleHTTPRequestHandler):
             return
         if handle_baseline_builder_get(self, path, parsed, services):
             return
+        from dashboard_api.graph_import import handle_graph_import_get
+        if handle_graph_import_get(self, path, parsed):
+            return
         if path.startswith("/api/"):
             self.send_json(404, {
                 "error": f"Unknown API endpoint: {path}",
