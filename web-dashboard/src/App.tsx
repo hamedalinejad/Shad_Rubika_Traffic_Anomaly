@@ -46,7 +46,7 @@ const NAV: { id: NavId; label: string; description: string; icon: typeof Activit
   { id: "history-collector", label: "History collector", description: "Historical downloads, progress and run reports", icon: History },
   { id: "baseline-studio", label: "Baseline Studio", description: "Manual and automated Baseline creation", icon: Layers },
   { id: "graph-history-import", label: "Import History Data", description: "Fill missing graph history from CSV into V4 Hot/Cold storage", icon: Database },
-  { id: "baseline-v4", label: "Build Baseline V4", description: "Formula V4 workspace, graph scope, calculations and validation roadmap", icon: BrainCircuit },
+  { id: "baseline-v4", label: "Build Baseline V4", description: "Initial Formula V4 baseline construction and versioned artifacts", icon: BrainCircuit },
 ];
 
 const HERO_COPY: Record<NavId, { kicker: string; headline: string; accent: string; description: string; tags: string[]; mode: "wide" | "compact" | "immersive" }> = {
@@ -64,7 +64,7 @@ const HERO_COPY: Record<NavId, { kicker: string; headline: string; accent: strin
   "history-collector": { kicker: "HISTORICAL INTELLIGENCE · DATA ACQUISITION", headline: "Recover the past.", accent: "Build the evidence.", description: "Select registered signals, define a historical window and preserve every collection with provenance.", tags: ["CUSTOM SERIES DOWNLOAD", "IMMUTABLE RUNS", "MANIFEST TRACKING"], mode: "wide" },
   "baseline-studio": { kicker: "BASELINE STUDIO · MODEL GENERATION", headline: "Learn the normal.", accent: "Version every baseline.", description: "Build validated baselines from a selected immutable history version or prepared history data.", tags: ["VERSION-SELECTED", "VALIDATION FIRST", "PROVENANCE LINKED"], mode: "immersive" },
   "graph-history-import": { kicker: "FORMULA V4 · HISTORY REPAIR", headline: "Fill the gaps.", accent: "Keep the raw truth.", description: "Import graph CSV data without overwriting existing timestamps and route it to Hot or Cold storage.", tags: ["GAP-FILL ONLY", "HOT / COLD ROUTING", "METADATA REFRESH"], mode: "wide" },
-  "baseline-v4": { kicker: "FORMULA ENGINE · V4 WORKSPACE", headline: "Build a baseline.", accent: "That follows the signal.", description: "Develop the slot-aligned, robust Formula V4 engine using live raw data and historical evidence.", tags: ["SLOT-ALIGNED", "ROBUST STATISTICS", "LIVE VALIDATION"], mode: "immersive" },
+  "baseline-v4": { kicker: "FORMULA ENGINE · V4 WORKSPACE", headline: "Build a baseline.", accent: "That follows the signal.", description: "Build the initial slot-aligned Formula V4 baseline from stored raw history and save a versioned artifact.", tags: ["RAW HISTORY", "SLOT-ALIGNED", "VERSIONED ARTIFACT"], mode: "immersive" },
 };
 
 export default function App() {
