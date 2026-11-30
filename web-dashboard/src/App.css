@@ -1416,3 +1416,46 @@ body { background: radial-gradient(ellipse 70% 48% at 90% -12%,rgba(51,130,224,.
 .live-intelligence-insight>span:last-child{display:flex;flex-direction:column;gap:4px;font-size:10px;line-height:1.65}
 .live-intelligence-insight strong{color:#087f9e;font:800 8px var(--font-mono);letter-spacing:.12em}
 @media(max-width:760px){.live-intelligence-insight{margin-top:12px}}
+
+
+/* Formula V4 CSV gap-fill import workspace */
+.graph-import-page{display:flex;flex-direction:column;gap:16px}
+.graph-import-intro{display:flex;gap:15px;align-items:flex-start;padding:22px;border:1px solid #dce8f2;border-radius:17px;background:linear-gradient(120deg,#fff,#f3f9ff);box-shadow:0 8px 26px rgba(20,65,100,.045)}
+.graph-import-icon{display:grid;place-items:center;width:48px;height:48px;flex:0 0 48px;border:1px solid #c9e1f1;border-radius:14px;background:#eaf6ff;color:#1782b9}
+.graph-import-kicker{color:#0b86a4;font:800 9px var(--font-mono);letter-spacing:.13em}
+.graph-import-intro h2{margin:7px 0;color:#1a3c5a;font-size:20px;letter-spacing:-.035em}
+.graph-import-intro p{margin:0;max-width:760px;color:#71879b;font-size:11px;line-height:1.8}
+.graph-import-grid{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr);gap:14px}
+.graph-import-card{padding:20px;border:1px solid #dce8f2;border-radius:15px;background:#fff;box-shadow:0 8px 24px rgba(22,57,87,.04)}
+.graph-import-card h3{margin:0 0 17px;color:#284b68;font-size:14px}
+.graph-import-card>label:not(.graph-import-file){display:flex;flex-direction:column;gap:7px;color:#6e8498;font-size:10px;font-weight:700}
+.graph-import-card select{width:100%;min-height:42px;padding:9px 11px;color:#244862;border:1px solid #d6e3ee;border-radius:9px;background:#fbfdff;font-size:11px}
+.graph-import-series{display:flex;justify-content:space-between;gap:8px;margin-top:10px;padding:10px;border:1px solid #e6eff6;border-radius:9px;background:#f8fbfe;color:#8196a8;font-size:9px}
+.graph-import-series code{color:#3275a0;font:700 9px var(--font-mono)}
+.graph-import-file{position:relative;display:flex;align-items:center;gap:12px;margin-top:14px;padding:14px;border:1px dashed #9ec5e3;border-radius:11px;background:#f5faff;color:#2383b5;cursor:pointer}
+.graph-import-file>span{display:flex;flex-direction:column;gap:5px;min-width:0}
+.graph-import-file strong{overflow:hidden;color:#355a77;font-size:10px;text-overflow:ellipsis;white-space:nowrap}
+.graph-import-file small{color:#8196a8;font-size:9px}
+.graph-import-file input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.graph-import-format{margin-top:13px;padding:12px;border:1px solid #e7eef5;border-radius:10px;background:#fbfdff;color:#7a91a5;font-size:9px;line-height:1.7}
+.graph-import-format strong{color:#486a86}
+.graph-import-format p{margin:5px 0;color:#52728d;font-family:var(--font-mono);font-size:9px}
+.graph-import-format small{display:block;margin-top:7px}
+.graph-import-submit{width:100%;min-height:42px;margin-top:14px;padding:10px;color:#fff;border:1px solid #167eae;border-radius:10px;background:linear-gradient(120deg,#257cc0,#118da0);font-size:10px;font-weight:800;cursor:pointer;box-shadow:0 6px 14px rgba(22,126,174,.14)}
+.graph-import-submit:disabled{opacity:.48;cursor:not-allowed;box-shadow:none}
+.graph-import-rules{display:flex;flex-direction:column;gap:13px}
+.graph-import-rules h3{margin-bottom:3px}
+.graph-import-rules>div{display:flex;align-items:flex-start;gap:11px;padding:12px;border:1px solid #edf2f7;border-radius:10px;background:#fbfdff}
+.graph-import-rules svg{width:18px;height:18px;flex:0 0 18px;color:#1886ad}
+.graph-import-rules strong{color:#355976;font-size:10px}
+.graph-import-rules p{margin:5px 0 0;color:#8095a8;font-size:9px;line-height:1.65}
+.graph-import-error{padding:12px 14px;color:#9b332a;border:1px solid #fecaca;border-radius:10px;background:#fff7f6;font-size:10px;line-height:1.7}
+.graph-import-results{padding:18px;border:1px solid #bfe5d5;border-radius:15px;background:linear-gradient(145deg,#f4fff9,#fff);box-shadow:0 8px 24px rgba(22,90,64,.045)}
+.graph-import-results-head{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;color:#16744f;font-size:12px}
+.graph-import-results-head span{color:#698c7d;font-size:9px}
+.graph-import-result-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;margin-top:15px}
+.graph-import-result-metrics>div{display:flex;flex-direction:column;gap:6px;padding:11px;border:1px solid #e2f2e9;border-radius:9px;background:#fff}
+.graph-import-result-metrics small{color:#759283;font-size:8px}
+.graph-import-result-metrics strong{color:#176c4a;font-size:17px;font-variant-numeric:tabular-nums}
+.graph-import-range{margin:12px 0 0;color:#708b7c;font-size:9px;line-height:1.7}
+@media(max-width:760px){.graph-import-grid{grid-template-columns:1fr}.graph-import-intro{padding:16px}.graph-import-result-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
