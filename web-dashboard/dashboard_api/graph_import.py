@@ -92,6 +92,8 @@ def _import(graph,cfg,points,rows_read,invalid_rows):
             if target is h: inserted_hot+=1
             else: inserted_cold+=1
         h.commit(); c.commit()
+    with sqlite3.connect(hot,timeout=30) as run_db:
+        run_db.execute("INSERT INTO collection_runs(started_at_utc,finished_at_utc,mode,requested_from_ms,requested_to_ms,points_received,points_inserted,status,error) VALUES(?,?,?,?,?,?,?,?,?)",(now,now,"csv_import",points[0][0],points[-1][0],len(points),inserted_hot+inserted_cold,"success",None))
     meta=json.loads(store.metadata_path.read_text(encoding="utf-8"))
     history=meta.setdefault("csv_imports",[])
     history.append({"imported_at_utc":now,"source":"uploaded CSV","rows_read":rows_read,"valid_unique_points":len(points),"invalid_rows":invalid_rows,"inserted_hot":inserted_hot,"inserted_cold":inserted_cold,"existing_timestamps_skipped":duplicates,"value_conflicts_skipped":conflicts,"first_timestamp_ms":points[0][0],"last_timestamp_ms":points[-1][0]})
