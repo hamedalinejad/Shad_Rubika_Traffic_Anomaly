@@ -170,7 +170,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
         # proof that the canonical source observation is invalid. V4 preserves
         # raw timestamps and deduplicates by timestamp; these labels must not
         # discard valid source values.
-        "invalid", "conflict", "stale", "collector_error", "interpolated",
+        "invalid", "conflict", "stale", "future_timestamp", "collector_error", "interpolated",
     }
     valid = [
         p for p in history
