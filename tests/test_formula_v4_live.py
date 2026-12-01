@@ -95,6 +95,45 @@ class FormulaV4LiveTests(unittest.TestCase):
         self.assertTrue(diagnostics["initial_artifact_applied_to_live_points"])
         self.assertEqual(diagnostics["initial_artifact_slot_count"], 720)
 
+    def test_artifact_activation_preserves_causal_replay_calibration(self):
+        graph = {"graph_id": "test", "series_id": "TEST"}
+        raw = synthetic_raw(42)
+        cutoff = raw[-1][0]
+        live_timestamp = cutoff + GRID_MS
+        raw.append((live_timestamp, raw[-1][1], "2026-12-01T00:00:00Z", 300.0, "valid"))
+        profile = {
+            str(slot): {
+                "seasonal_base_raw": 100.0,
+                "sample_count": 42,
+                "neighbor_sample_count": 294,
+            }
+            for slot in range(720)
+        }
+        artifact = {
+            "formula_version": "2.0",
+            "source": {"last_timestamp_ms": cutoff},
+            "seasonal": {"slots": profile, "slot_coverage": 1.0},
+            "quality": {"status": "READY_FOR_REPLAY_CALIBRATION"},
+            "semantics": {"transform": "none"},
+            "initial_state": {
+                "near_tau_minutes": 6,
+                "middle_tau_minutes": 24,
+                "near_clip_sigma": 2.5,
+                "middle_clip_sigma": 2.5,
+                "near_residual_seed_raw": 0.0,
+                "middle_residual_seed_raw": 0.0,
+            },
+        }
+
+        points, diagnostics = _replay(graph, "test-artifact", artifact, raw, {})
+        live_points = [point for point in points if point["timestamp_ms"] == live_timestamp]
+        self.assertEqual(len(live_points), 1)
+        point = live_points[0]
+        self.assertTrue(diagnostics["initial_artifact_applied_to_live_points"])
+        self.assertGreater(point["near_calibration_count"], 1000)
+        self.assertGreaterEqual(point["near_calibration_days"], 27.0)
+        self.assertEqual(point["near_calibration_status"], "CALIBRATED_REVIEW")
+
     def test_current_target_never_changes_its_own_expected_values(self):
         graph = {"graph_id": "test", "series_id": "TEST"}
         artifact = {
