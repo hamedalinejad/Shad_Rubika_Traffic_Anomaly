@@ -1,6 +1,13 @@
 """Initial, incremental and recovery collection for Formula V4 graph stores."""
 from __future__ import annotations
-import hashlib, json, re, sys, time
+
+import hashlib
+import json
+import math
+import re
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -15,6 +22,7 @@ from collector_v4.storage import GraphStore, ROOT
 
 CONFIG = Path(__file__).with_name("registry.json")
 
+
 def load_registry():
     cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
     seen = set()
@@ -25,8 +33,10 @@ def load_registry():
         seen.add(graph_id)
     return cfg
 
+
 def _client(cfg):
     return GrafanaClient.from_endpoint({**cfg, "_endpoint_name": cfg.get("endpoint", "main")})
+
 
 def _body(graph, start_ms, end_ms, max_points):
     template = json.loads((ROOT / graph["query_file"]).read_text(encoding="utf-8"))
@@ -56,7 +66,11 @@ def _fetch_chunk(client, graph, start_ms, end_ms, max_points, retries):
         try:
             payload = client.query(_body(graph, start_ms, end_ms, max_points))
             try:
-                points = extract_points(payload, ["time", "clock*1000", "Time"], [graph["value_alias"], "value", "Value"])
+                points = extract_points(
+                    payload,
+                    ["time", "clock*1000", "Time"],
+                    [graph["value_alias"], "value", "Value"],
+                )
             except EmptyResultError:
                 points = []
             return points, attempt
@@ -64,35 +78,109 @@ def _fetch_chunk(client, graph, start_ms, end_ms, max_points, retries):
             last_error = exc
             if attempt < retries:
                 time.sleep(min(8.0, 0.75 * (2 ** attempt)))
-    raise RuntimeError(f"chunk {start_ms}..{end_ms} failed after {retries + 1} attempts: {last_error}") from last_error
+    raise RuntimeError(
+        f"chunk {start_ms}..{end_ms} failed after {retries + 1} attempts: {last_error}"
+    ) from last_error
 
 
-def _fetch(client, graph, start_ms, end_ms, cfg, store, query_hash):
-    from concurrent.futures import ThreadPoolExecutor, as_completed
+def _chunk_ranges(start_ms: int, end_ms: int, chunk_days: int):
+    chunk_ms = max(1, int(chunk_days)) * 86400000
+    return [
+        (cursor, min(end_ms, cursor + chunk_ms))
+        for cursor in range(max(0, int(start_ms)), int(end_ms), chunk_ms)
+    ]
+
+
+def _max_points_for_range(cfg, graph, store, ranges):
+    durations = [max(1, end - start) for start, end in ranges]
+    max_duration_seconds = max(durations, default=86400000) / 1000.0
+    cadence = None
+    try:
+        meta = json.loads(store.metadata_path.read_text(encoding="utf-8"))
+        cadence = (meta.get("coverage") or {}).get("inferred_cadence_seconds")
+    except (OSError, ValueError, TypeError):
+        pass
+    if cadence is None:
+        cadence = graph.get("expected_cadence_seconds", cfg.get("expected_cadence_seconds", 10))
+    try:
+        cadence = float(cadence)
+    except (TypeError, ValueError):
+        cadence = 10.0
+    if not math.isfinite(cadence) or cadence <= 0:
+        cadence = 10.0
+    estimated = int(math.ceil(max_duration_seconds / cadence * 1.25))
+    hard_cap = max(2000, int(cfg.get("max_data_points_per_chunk", 1_000_000)))
+    return min(hard_cap, max(2000, estimated))
+
+
+def _fetch(client, graph, ranges, cfg, store, query_hash):
+    ranges = list(dict.fromkeys((int(start), int(end)) for start, end in ranges if end > start))
+    if not ranges:
+        return {
+            "received": 0, "inserted": 0, "already_present": 0,
+            "duplicates_in_batch": 0, "conflicts": 0, "invalid": 0,
+            "failed_chunks": 0, "retried_chunks": 0, "retries_total": 0,
+        }
+
     chunk_days = max(1, int(cfg.get("chunk_days", 5)))
-    chunk_ms = chunk_days * 86400000
-    workers = max(1, min(8, int(cfg.get("initial_fetch_workers", 4))))
+    workers = max(1, min(8, int(cfg.get("initial_fetch_workers", 4)), len(ranges)))
     retries = max(0, min(5, int(cfg.get("chunk_retries", 3))))
-    ranges = [(cursor, min(end_ms, cursor + chunk_ms)) for cursor in range(start_ms, end_ms, chunk_ms)]
-    expected_cadence = max(1, int(cfg.get("expected_cadence_seconds", 120)))
-    max_points = max(2000, int(chunk_ms / 1000 / min(expected_cadence, 10) * 1.5))
-    totals = {"received": 0, "inserted": 0, "conflicts": 0, "failed_chunks": 0, "retried_chunks": 0}
-    print(f"{graph['graph_id']}: fetching {len(ranges)} chunks with {workers} workers ({chunk_days} days/request)")
+    max_points = _max_points_for_range(cfg, graph, store, ranges)
+    totals = {
+        "received": 0,
+        "inserted": 0,
+        "already_present": 0,
+        "duplicates_in_batch": 0,
+        "conflicts": 0,
+        "invalid": 0,
+        "failed_chunks": 0,
+        "retried_chunks": 0,
+        "retries_total": 0,
+    }
+
+    print(
+        f"{graph['graph_id']}: fetching {len(ranges)} chunks with {workers} workers "
+        f"(maxDataPoints={max_points:,}; chunk target={chunk_days} days)"
+    )
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="v4-fetch") as pool:
-        futures = {pool.submit(_fetch_chunk, client, graph, start, stop, max_points, retries): (start, stop) for start, stop in ranges}
+        futures = {
+            pool.submit(_fetch_chunk, client, graph, start, end, max_points, retries): (start, end)
+            for start, end in ranges
+        }
         for future in as_completed(futures):
-            start, stop = futures[future]
+            start, end = futures[future]
+            label = datetime.fromtimestamp(start / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M")
             try:
                 points, attempts = future.result()
-                inserted, conflicts = store.insert_points(points, query_hash)
-                totals["received"] += len(points)
-                totals["inserted"] += inserted
-                totals["conflicts"] += conflicts
+                stats = store.insert_points(points, query_hash)
+                store.record_chunk(
+                    start, end, "success", attempts=attempts + 1, stats=stats
+                )
+                for key in ("received", "inserted", "already_present", "duplicates_in_batch", "conflicts", "invalid"):
+                    totals[key] += stats[key]
                 totals["retried_chunks"] += int(attempts > 0)
-                print(f"{graph['graph_id']}: {datetime.fromtimestamp(start/1000,timezone.utc):%Y-%m-%d} received={len(points)} inserted={inserted} retries={attempts} conflicts={conflicts}")
+                totals["retries_total"] += attempts
+                print(
+                    f"{graph['graph_id']}: {label} received={stats['received']} "
+                    f"inserted={stats['inserted']} existing={stats['already_present']} "
+                    f"batch_duplicates={stats['duplicates_in_batch']} "
+                    f"conflicts={stats['conflicts']} invalid={stats['invalid']} "
+                    f"retries={attempts}"
+                )
             except Exception as exc:
                 totals["failed_chunks"] += 1
-                print(f"ERROR {graph['graph_id']} chunk {start}..{stop}: {type(exc).__name__}: {exc}")
+                totals["retried_chunks"] += 1
+                totals["retries_total"] += retries
+                detail = f"{type(exc).__name__}: {exc}"
+                try:
+                    store.record_chunk(
+                        start, end, "failed", attempts=retries + 1, error=detail
+                    )
+                except Exception as ledger_exc:
+                    detail += f" | recovery-ledger error: {type(ledger_exc).__name__}: {ledger_exc}"
+                print(
+                    f"ERROR {graph['graph_id']} chunk={label} range={start}..{end}: {detail}"
+                )
     return totals
 
 
@@ -107,47 +195,106 @@ def collect_graph(cfg, graph):
         client = _client(cfg)
         last = store.latest_timestamp()
         mode = "initial" if last is None else "incremental"
-        start_ms = max(0, now_ms - int(cfg.get("initial_history_days", 100)) * 86400000) if last is None else max(0, last - 2 * 86400000)
+
+        if last is None:
+            start_ms = max(0, now_ms - int(cfg.get("initial_history_days", 100)) * 86400000)
+        else:
+            # Small overlap catches delayed writes and boundary jitter without
+            # downloading two days of already stored observations every cycle.
+            overlap_seconds = max(60, int(
+                graph.get("incremental_overlap_seconds", cfg.get("incremental_overlap_seconds", 900))
+            ))
+            start_ms = max(0, last - overlap_seconds * 1000)
+
+        current_ranges = _chunk_ranges(
+            start_ms, now_ms, int(cfg.get("chunk_days", 5))
+        )
+        recovery_limit = max(1, min(100, int(cfg.get("max_recovery_chunks_per_cycle", 2))))
+        recovery_ranges = store.pending_chunks(limit=recovery_limit)
+        ranges = list(dict.fromkeys(recovery_ranges + current_ranges))
         query_hash = hashlib.sha256((ROOT / graph["query_file"]).read_bytes()).hexdigest()
-        summary = _fetch(client, graph, start_ms, now_ms, cfg, store, query_hash)
-        store.refresh_metadata()
+
+        summary = _fetch(client, graph, ranges, cfg, store, query_hash)
+        cold_moved = store.move_expired(now_ms, refresh=False)
+        coverage = store.refresh_metadata()
+        pending_after = len(store.pending_chunks(limit=100))
+
         quality = {
-            "chunks_total": len(range(start_ms, now_ms, max(1, int(cfg.get("chunk_days", 5))) * 86400000)),
+            "chunks_total": len(ranges),
             "chunks_failed": summary["failed_chunks"],
             "chunks_retried": summary["retried_chunks"],
+            "retries_total": summary["retries_total"],
+            "recovery_chunks_attempted": len(recovery_ranges),
+            "recovery_chunks_pending": pending_after,
             "points_received": summary["received"],
             "points_inserted": summary["inserted"],
-            "conflicting_values": summary["conflicts"],
-            "coverage_ratio": (json.loads(store.metadata_path.read_text(encoding="utf-8")).get("coverage") or {}).get("coverage_ratio"),
-            "coverage_basis": "unique timestamps / expected timestamps from median observed cadence; no fixed phase",
+            "points_already_present": summary["already_present"],
+            "duplicate_observations_in_batch": summary["duplicates_in_batch"],
+            "conflicting_timestamps": summary["conflicts"],
+            "invalid_points": summary["invalid"],
+            "coverage_ratio": coverage.get("coverage_ratio"),
+            "coverage_percent": coverage.get("coverage_percent"),
+            "inferred_cadence_seconds": coverage.get("inferred_cadence_seconds"),
+            "coverage_basis": coverage.get("coverage_basis"),
         }
-        incomplete = summary["failed_chunks"] > 0 or summary["conflicts"] > 0 or summary["received"] == 0
-        status = ("partial_history" if incomplete else "success") if mode == "initial" else ("partial" if incomplete else "success")
-        store.record_run(mode, start_ms, now_ms, summary["received"], summary["inserted"], status, started=started, quality=quality)
-        cold_moved = store.move_expired(now_ms)
-        print(f"{graph['graph_id']}: mode={mode} received={summary['received']} inserted={summary['inserted']} retries={summary['retried_chunks']} failed={summary['failed_chunks']} conflicts={summary['conflicts']} cold_moved={cold_moved} status={status} coverage={(quality['coverage_ratio'] or 0):.2%} latest={store.latest_timestamp()}")
-        return summary["failed_chunks"] == 0
+        incomplete = (
+            summary["failed_chunks"] > 0
+            or pending_after > 0
+            or summary["conflicts"] > 0
+            or summary["invalid"] > 0
+            or summary["received"] == 0
+        )
+        status = (
+            ("partial_history" if incomplete else "success")
+            if mode == "initial"
+            else ("partial" if incomplete else "success")
+        )
+        store.record_run(
+            mode, start_ms, now_ms, summary["received"], summary["inserted"],
+            status, started=started, quality=quality,
+        )
+        coverage_text = (
+            f"{quality['coverage_percent']:.2f}%"
+            if quality["coverage_percent"] is not None else "n/a"
+        )
+        print(
+            f"{graph['graph_id']}: mode={mode} chunks={len(ranges)} "
+            f"received={summary['received']} inserted={summary['inserted']} "
+            f"existing={summary['already_present']} "
+            f"batch_duplicates={summary['duplicates_in_batch']} "
+            f"retries={summary['retried_chunks']} retry_attempts={summary['retries_total']} "
+            f"failed={summary['failed_chunks']} pending_recovery={pending_after} "
+            f"conflicts={summary['conflicts']} invalid={summary['invalid']} "
+            f"cold_moved={cold_moved} status={status} coverage={coverage_text} "
+            f"cadence={quality['inferred_cadence_seconds']}s latest={store.latest_timestamp()}"
+        )
+        return not incomplete
     except Exception as exc:
         if store is not None:
             try:
-                store.record_run(mode, start_ms, now_ms, 0, 0, "error", str(exc), started=started)
+                store.record_run(
+                    mode, start_ms, now_ms, 0, 0, "error", str(exc), started=started
+                )
             except Exception as record_exc:
                 print(f"ERROR {graph['graph_id']}: unable to record failed run: {record_exc}")
         print(f"ERROR {graph['graph_id']}: {type(exc).__name__}: {exc}")
         return False
 
+
 def run_once(graph_ids=None):
     cfg = load_registry()
     wanted = set(graph_ids or [])
-    graphs = [g for g in cfg["graphs"] if not wanted or g["graph_id"] in wanted]
-    unknown = wanted - {g["graph_id"] for g in cfg["graphs"]}
+    graphs = [graph for graph in cfg["graphs"] if not wanted or graph["graph_id"] in wanted]
+    unknown = wanted - {graph["graph_id"] for graph in cfg["graphs"]}
     if unknown:
         raise ValueError("Unknown graph ids: " + ", ".join(sorted(unknown)))
     outcomes = [collect_graph(cfg, graph) for graph in graphs]
     return all(outcomes)
 
+
 def main():
     import argparse
+
     parser = argparse.ArgumentParser(description="Formula V4 isolated graph collector")
     parser.add_argument("--graph", action="append", help="Graph ID; repeat to select multiple")
     parser.add_argument("--loop", action="store_true", help="Run repeatedly at configured cadence")
@@ -158,6 +305,7 @@ def main():
     while True:
         run_once(args.graph)
         time.sleep(int(cfg.get("collection_interval_seconds", 120)))
+
 
 if __name__ == "__main__":
     raise SystemExit(main())
