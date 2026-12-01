@@ -45,24 +45,49 @@ def _read_points(graph_id: str):
     if not graph:
         raise BaselineV4BuildError("Unknown V4 graph.")
     base = ROOT / "data" / "graphs" / graph_id
-    rows = {}
-    conflicted = set()
     dbs = [
         base / "cold" / f"{graph_id}_cold.sqlite",
         base / "hot" / f"{graph_id}_hot.sqlite",
     ]
+    latest_values, first_values, store_counts = [], [], []
+    for path in dbs:
+        if not path.is_file():
+            continue
+        try:
+            with sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=20) as conn:
+                row = conn.execute("SELECT MIN(timestamp_ms),MAX(timestamp_ms),COUNT(*) FROM raw_points").fetchone()
+                if row and row[1] is not None:
+                    first_values.append(int(row[0]))
+                    latest_values.append(int(row[1]))
+                    store_counts.append(int(row[2] or 0))
+        except sqlite3.Error as exc:
+            raise BaselineV4BuildError(f"Cannot inspect {path.name}: {exc}") from exc
+    if not latest_values:
+        raise BaselineV4BuildError("No raw points are available in the V4 graph stores.")
+
+    store_first_ts = min(first_values)
+    store_last_ts = max(latest_values)
+    # Seasonal and seed construction only use the latest 42-day window.
+    # Read a one-day margin for local-day boundaries, not the lifetime Cold DB.
+    read_cutoff = store_last_ts - (HISTORY_DAYS + 1) * 86_400_000
+    rows = {}
+    conflicted = set()
     for path in dbs:
         if not path.is_file():
             continue
         try:
             with sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=20) as conn:
                 try:
-                    conflicted.update(int(x[0]) for x in conn.execute("SELECT DISTINCT timestamp_ms FROM conflicts"))
+                    conflicted.update(int(x[0]) for x in conn.execute(
+                        "SELECT DISTINCT timestamp_ms FROM conflicts WHERE timestamp_ms >= ?",
+                        (read_cutoff,),
+                    ))
                 except sqlite3.Error:
                     pass
                 for ts, value, collected, lag, grid, query_hash in conn.execute(
                     "SELECT timestamp_ms,value,collected_at_utc,source_lag_seconds,grid_status,query_hash "
-                    "FROM raw_points ORDER BY timestamp_ms"
+                    "FROM raw_points WHERE timestamp_ms >= ? ORDER BY timestamp_ms",
+                    (read_cutoff,),
                 ):
                     ts = int(ts)
                     row = (float(value), collected, lag, str(grid or "unknown"), str(query_hash or ""))
@@ -76,12 +101,12 @@ def _read_points(graph_id: str):
     for ts in conflicted:
         rows.pop(ts, None)
     points = [(ts, *rows[ts]) for ts in sorted(rows)]
-    # Preserve an auditable explanation for every observation excluded by the
-    # artifact builder. A low valid ratio must never appear without its cause.
-    graph["_conflicted_timestamps"] = conflicted
+    graph["_store_first_timestamp_ms"] = store_first_ts
+    graph["_store_last_timestamp_ms"] = store_last_ts
     graph["_read_quality"] = {
         "conflicted_timestamps_excluded": conflict_count_total,
         "rows_remaining_after_conflict_exclusion": len(points),
+        "all_store_raw_point_count": sum(store_counts),
         "query_hashes": sorted({row[5] for row in points if row[5]}),
         "grid_status_counts_all_non_conflicted_rows": {
             status: sum(1 for row in points if row[4] == status)
@@ -132,7 +157,8 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             f"Insufficient raw data: {len(points)} points; minimum is {min_points}."
         )
     timestamps = [p[0] for p in points]
-    first_ts, last_ts = timestamps[0], timestamps[-1]
+    first_ts = int(graph.get("_store_first_timestamp_ms") or timestamps[0])
+    last_ts = int(graph.get("_store_last_timestamp_ms") or timestamps[-1])
     span_days = (last_ts - first_ts) / 86_400_000
     cutoff = last_ts - HISTORY_DAYS * 86_400_000
     history = [p for p in points if p[0] >= cutoff]
@@ -319,7 +345,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "last_timestamp_ms": last_ts,
             "history_days_available": round(span_days, 3),
             "history_days_used": round(history_span_days, 3),
-            "raw_point_count": len(points),
+            "raw_point_count": int(read_quality.get("all_store_raw_point_count") or len(points)),
             "valid_point_count": len(valid),
             "invalid_or_excluded_count": gaps,
             "valid_ratio": round(valid_ratio, 6),
