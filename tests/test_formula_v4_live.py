@@ -215,6 +215,21 @@ class FormulaV4LiveTests(unittest.TestCase):
         else:
             self.assertLessEqual(abs(diagnostics["last_middle_state_raw"] + 2.0), 2.5 * middle_scale + 1e-9)
 
+    def test_replay_retains_legacy_off_grid_order_and_duplicate_labels(self):
+        graph = {"graph_id": "test", "series_id": "TEST"}
+        raw = synthetic_raw(9)
+        raw[0] = (*raw[0][:4], "off_grid")
+        raw[1] = (*raw[1][:4], "out_of_order")
+        raw[2] = (*raw[2][:4], "duplicate")
+        points, diagnostics = _replay(graph, "no-artifact-slots", {
+            "formula_version": "2.0",
+            "source": {"last_timestamp_ms": raw[-1][0]},
+            "seasonal": {"slots": {}},
+            "initial_state": {},
+        }, raw, {})
+        self.assertTrue(points)
+        self.assertEqual(diagnostics["valid_source_points"], len(raw))
+
     def test_degraded_empty_slot_artifact_does_not_claim_seasonal_profile_applied(self):
         graph = {"graph_id": "test", "series_id": "TEST"}
         raw = synthetic_raw(9)
