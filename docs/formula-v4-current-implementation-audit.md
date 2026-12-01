@@ -104,3 +104,29 @@ Collector در حال حاضر رکورد تازه را با `grid_status="accep
 - بنابراین موفقیت Build و Unit Test به معنی تأیید نهایی رندر در Production نیست. پس از استقرار Bundle و Backend جدید، باید دو نمودار Traffic و Sessions در محیط واقعی کنترل شوند.
 
 **نتیجه:** مرحله بعد باید تثبیت نمایش Live دو Series، صحت هم‌ترازی بازه زمانی، کیفیت داده و Parity باشد. افزودن Detector/Forecast پیش از تأیید این مرحله، نتیجه را قابل اتکا نمی‌کند.
+
+## 8. پیگیری ممیزی تکمیلی — 2026-12-01
+
+این بخش تغییرات اعمال‌شده پس از دریافت بازبینی تکمیلی را ثبت می‌کند؛ مواردی که هنوز نیازمند اجرای CI یا داده واقعی سرور هستند، عمداً «تأییدشده» معرفی نشده‌اند.
+
+### اصلاح‌شده در شاخه baseline-v4
+
+- **Builder/Replay slot aggregation:** Replay اکنون تمام Observationهای هر Slot در هر روز محلی را نگه می‌دارد و Median روزانه را در زمان نهایی‌سازی روز محاسبه می‌کند؛ رفتار با Initial Builder یکسان شده و به آخرین نمونه Slot وابسته نیست.
+- **قانون مقدار منفی:** Live Replay مانند Builder مقدار منفی را وارد مدل نمی‌کند. Raw Store همچنان مرجع داده خام است و داده حذف یا بازنویسی نمی‌شود.
+- **Calibration cadence-neutral:** Bias، MAD/Sigma و Quantileهای تجربی از یک Median به‌ازای هر سطل دو‌دقیقه‌ای محاسبه می‌شوند. تعداد نمونه Calibration اکنون تعداد سطل‌های مستقل‌شده است و raw_count جداگانه برای شفافیت نگهداری می‌شود.
+- **Data freshness جدا از آمادگی آماری:** خروجی Replay اکنون model_readiness را از data_health جدا می‌کند؛ FRESH، DELAYED، STALE و CLOCK_SKEW اضافه شده‌اند. Age منفی clamp نمی‌شود و سن آخرین Observation معتبر از سن آخرین رکورد ذخیره‌شده جداست. آستانه‌های فعلی موقت و قابل تنظیم در مرحله Validation هستند.
+- **Artifact lineage:** Artifact اکنون Query Hashهای موجود در Raw، Registry Hash، نسخه Builder و Snapshot Hash ورودی را ثبت می‌کند.
+- **اتصال مستقل داشبورد:** درخواست V4 برای Traffic و Sessions حتی در غیاب نقاط Collector قدیمی ارسال می‌شود؛ در این حالت پنجره پیش‌فرض شش‌ساعته برای بازیابی Overlay استفاده می‌شود.
+- **Empty Chunk و Recovery:** پاسخ موفق بدون Observation دیگر به‌تنهایی Run را ناقص نمی‌کند. وضعیت Initial که به‌دلیل شکست Chunkها partial_history شده، پس از موفقیت Recovery و صفر شدن صف Pending به success ارتقا می‌یابد.
+- **Single Instance:** برای هر Graph قفل OS-level افزوده شده است تا اجرای موازی Collector روی یک Graph رد شود.
+- **Ledger و Metadata:** Index وضعیت/زمان برای Recovery اضافه شده، Ledgerهای قدیمی Run و Chunk موفق پس از Retention پاک می‌شوند و Chunkهای Pending حفظ می‌شوند. تخمین Cadence به 10,001 Timestamp اخیر محدود شده و دیگر کل تاریخچه Cold را در هر چرخه مرتب نمی‌کند.
+
+### موارد باز برای ادامه کار
+
+1. طبقه‌بندی عملیاتی کامل Timestamp در Collector شامل On-grid/Off-grid، Stale و Future هنوز کامل نشده است. تا زمان تعریف tolerance متناسب با cadence واقعی، برچسب accepted نباید به‌عنوان تأیید کامل کیفیت زمانی تفسیر شود.
+2. خواندن Builder هنوز باید از نظر محدودکردن SQL به آخرین پنجره موردنیاز 42روزه و عدم بارگذاری غیرضروری کل Cold بررسی و تکمیل شود. Snapshot Hash فعلی روی ردیف‌های خوانده‌شده Builder محاسبه می‌شود.
+3. مرزهای آستانه Freshness و طبقه‌بندی داده باید با Source Lag و رفتار واقعی هر دو Metric روی سرور اعتبارسنجی شوند.
+4. Parity عددی Builder/Replay با Cadenceهای 10s، 15s و 120s باید با Fixtureهای چندنمونه‌ای و Replay واقعی به‌صورت مستقل تست شود.
+5. اجرای موفق CI و مشاهده‌ی خروجی واقعی سرور برای تأیید رندر و تطابق پنجره زمانی هنوز الزامی است.
+
+هیچ تغییری به main، Baseline عملیاتی، Core یا Alarm وارد نشده است.
