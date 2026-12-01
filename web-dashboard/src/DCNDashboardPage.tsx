@@ -277,7 +277,7 @@ function Chart({
     return (
       <div className="dcn-empty-chart">
         <div>
-          <strong>No live samples or READY Baseline slots in this window</strong>
+          <strong>No live samples, enabled Formula V4 lines or available Baseline bands in this window</strong>
           <div>{reasons[0] || "The source is registered, but neither live samples nor a usable active Baseline slot is available."}</div>
         </div>
       </div>
@@ -348,7 +348,7 @@ function Chart({
       <div className="dcn-empty-chart">
         <div>
           <strong>No visible values are available to plot</strong>
-          <div>Enable a Baseline layer or wait for finite live samples.</div>
+          <div>Enable an available V4 / Baseline layer or wait for finite live samples.</div>
         </div>
       </div>
     );
@@ -459,38 +459,6 @@ function Chart({
           </g>
         );
       })}
-      {v4Visible && drawable.map((item, index) => {
-        const v4Points = item.v4_points || [];
-        if (!v4Points.length) return null;
-        const key = item.series_id || item.itemid || item.label;
-        return (
-          <g key={key + "-formula-v4-" + index}>
-            {visibleV4Lines.map((line) => {
-              const points = v4Points
-                .filter((point) => Number.isFinite(point[line.key]))
-                .map((point) => ({ timestamp_ms: point.timestamp_ms, value: Number(point[line.key]), source: point }));
-              if (!points.length) return null;
-              const segments = splitTimedSegments(points);
-              return (
-                <g key={line.key}>
-                  {segments.filter((segment) => segment.length > 1).map((segment, segmentIndex) => (
-                    <path key={line.key + "-segment-" + segmentIndex} d={linePath(segment)} fill="none" stroke={line.color} strokeWidth="2.2" strokeDasharray={line.dash} strokeLinecap="round" strokeLinejoin="round">
-                      <title>Formula V4 · {line.label} · {segment.length} contiguous causal points · artifact {item.v4_artifact_id || "not identified"}</title>
-                    </path>
-                  ))}
-                  {points.map((point) => {
-                    const source = point.source;
-                    const pointZ = line.layer === "middle" ? source.middle_z : line.layer === "reference" ? source.reference_z : source.near_z;
-                    return <circle key={line.key + "-" + point.timestamp_ms} cx={xAt(point.timestamp_ms)} cy={yAt(point.value)} r="2.5" fill={line.color} fillOpacity="0.62" stroke="#fff" strokeWidth="0.6">
-                      <title>{line.label} · {numberLabel(point.value)} · Source {timeLabel(source.source_timestamp_ms || point.timestamp_ms)} IRAN · Received {source.receive_timestamp_utc || "—"} · Lag {source.source_lag_seconds == null ? "—" : Number(source.source_lag_seconds).toFixed(1) + "s"} · Transform {source.transform || "none"} · Seasonal {source.seasonal_source || "CAUSAL_REPLAY"} · Actual {source.actual_raw == null ? "—" : numberLabel(source.actual_raw)} · Error {source[line.layer === "middle" ? "middle_error" : line.layer === "reference" ? "reference_error" : "near_error"] == null ? "—" : numberLabel(Number(source[line.layer === "middle" ? "middle_error" : line.layer === "reference" ? "reference_error" : "near_error"]))} · Bias {source[line.layer === "middle" ? "middle_bias" : line.layer === "reference" ? "reference_bias" : "near_bias"] == null ? "—" : numberLabel(Number(source[line.layer === "middle" ? "middle_bias" : line.layer === "reference" ? "reference_bias" : "near_bias"]))} · Sigma {source[line.layer === "middle" ? "middle_sigma" : line.layer === "reference" ? "reference_sigma" : "near_sigma"] == null ? "—" : numberLabel(Number(source[line.layer === "middle" ? "middle_sigma" : line.layer === "reference" ? "reference_sigma" : "near_sigma"]))} · Z {pointZ == null ? "—" : Number(pointZ).toFixed(3)} · ESS {source[line.layer === "middle" ? "middle_effective_sample_size" : line.layer === "reference" ? "reference_effective_sample_size" : "near_effective_sample_size"] == null ? "—" : numberLabel(Number(source[line.layer === "middle" ? "middle_effective_sample_size" : line.layer === "reference" ? "reference_effective_sample_size" : "near_effective_sample_size"]))} · Calibration {source[line.layer === "middle" ? "middle_calibration_status" : line.layer === "reference" ? "reference_calibration_status" : "near_calibration_status"] || "WARMUP"} · Quality {source.quality || "unknown"} · {source.status || "WARMUP"}</title>
-                    </circle>;
-                  })}
-                </g>
-              );
-            })}
-          </g>
-        );
-      })}
       {v4BandVisible && drawable.map((item, index) => {
         const v4Points = item.v4_points || [];
         if (!v4Points.length) return null;
@@ -536,6 +504,38 @@ function Chart({
                   {inner && <path d={inner} fill={config.color} fillOpacity="0.19" stroke="none"><title>{config.label} inner descriptive range · 25th–75th percentiles of matured causal errors</title></path>}
                   {criticalLower.length > 1 && <path d={segmentedLinePath(criticalLower)} fill="none" stroke={config.color} strokeWidth="1.1" strokeDasharray="2 4" opacity="0.82"><title>{config.label} critical lower empirical bound · 1st percentile</title></path>}
                   {criticalUpper.length > 1 && <path d={segmentedLinePath(criticalUpper)} fill="none" stroke={config.color} strokeWidth="1.1" strokeDasharray="2 4" opacity="0.82"><title>{config.label} critical upper empirical bound · 99th percentile</title></path>}
+                </g>
+              );
+            })}
+          </g>
+        );
+      })}
+      {v4Visible && drawable.map((item, index) => {
+        const v4Points = item.v4_points || [];
+        if (!v4Points.length) return null;
+        const key = item.series_id || item.itemid || item.label;
+        return (
+          <g key={key + "-formula-v4-" + index}>
+            {visibleV4Lines.map((line) => {
+              const points = v4Points
+                .filter((point) => Number.isFinite(point[line.key]))
+                .map((point) => ({ timestamp_ms: point.timestamp_ms, value: Number(point[line.key]), source: point }));
+              if (!points.length) return null;
+              const segments = splitTimedSegments(points);
+              return (
+                <g key={line.key}>
+                  {segments.filter((segment) => segment.length > 1).map((segment, segmentIndex) => (
+                    <path key={line.key + "-segment-" + segmentIndex} d={linePath(segment)} fill="none" stroke={line.color} strokeWidth="2.2" strokeDasharray={line.dash} strokeLinecap="round" strokeLinejoin="round">
+                      <title>Formula V4 · {line.label} · {segment.length} contiguous causal points · artifact {item.v4_artifact_id || "not identified"}</title>
+                    </path>
+                  ))}
+                  {points.map((point) => {
+                    const source = point.source;
+                    const pointZ = line.layer === "middle" ? source.middle_z : line.layer === "reference" ? source.reference_z : source.near_z;
+                    return <circle key={line.key + "-" + point.timestamp_ms} cx={xAt(point.timestamp_ms)} cy={yAt(point.value)} r="2.5" fill={line.color} fillOpacity="0.62" stroke="#fff" strokeWidth="0.6">
+                      <title>{line.label} · {numberLabel(point.value)} · Source {timeLabel(source.source_timestamp_ms || point.timestamp_ms)} IRAN · Received {source.receive_timestamp_utc || "—"} · Lag {source.source_lag_seconds == null ? "—" : Number(source.source_lag_seconds).toFixed(1) + "s"} · Transform {source.transform || "none"} · Seasonal {source.seasonal_source || "CAUSAL_REPLAY"} · Actual {source.actual_raw == null ? "—" : numberLabel(source.actual_raw)} · Error {source[line.layer === "middle" ? "middle_error" : line.layer === "reference" ? "reference_error" : "near_error"] == null ? "—" : numberLabel(Number(source[line.layer === "middle" ? "middle_error" : line.layer === "reference" ? "reference_error" : "near_error"]))} · Bias {source[line.layer === "middle" ? "middle_bias" : line.layer === "reference" ? "reference_bias" : "near_bias"] == null ? "—" : numberLabel(Number(source[line.layer === "middle" ? "middle_bias" : line.layer === "reference" ? "reference_bias" : "near_bias"]))} · Sigma {source[line.layer === "middle" ? "middle_sigma" : line.layer === "reference" ? "reference_sigma" : "near_sigma"] == null ? "—" : numberLabel(Number(source[line.layer === "middle" ? "middle_sigma" : line.layer === "reference" ? "reference_sigma" : "near_sigma"]))} · Z {pointZ == null ? "—" : Number(pointZ).toFixed(3)} · ESS {source[line.layer === "middle" ? "middle_effective_sample_size" : line.layer === "reference" ? "reference_effective_sample_size" : "near_effective_sample_size"] == null ? "—" : numberLabel(Number(source[line.layer === "middle" ? "middle_effective_sample_size" : line.layer === "reference" ? "reference_effective_sample_size" : "near_effective_sample_size"]))} · Calibration {source[line.layer === "middle" ? "middle_calibration_status" : line.layer === "reference" ? "reference_calibration_status" : "near_calibration_status"] || "WARMUP"} · Quality {source.quality || "unknown"} · {source.status || "WARMUP"}</title>
+                    </circle>;
+                  })}
                 </g>
               );
             })}
