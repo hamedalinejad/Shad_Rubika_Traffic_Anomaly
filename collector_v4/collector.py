@@ -222,6 +222,7 @@ def collect_graph(cfg, graph):
         summary = _fetch(client, graph, ranges, cfg, store, query_hash)
         cold_moved = store.move_expired(now_ms, refresh=False)
         coverage = store.refresh_metadata()
+        ledger_cleanup = store.prune_ledgers(int(cfg.get("ledger_retention_days", 30)))
         pending_after = len(store.pending_chunks(limit=100))
 
         quality = {
@@ -241,13 +242,13 @@ def collect_graph(cfg, graph):
             "coverage_percent": coverage.get("coverage_percent"),
             "inferred_cadence_seconds": coverage.get("inferred_cadence_seconds"),
             "coverage_basis": coverage.get("coverage_basis"),
+            "ledger_cleanup": ledger_cleanup,
         }
         incomplete = (
             summary["failed_chunks"] > 0
             or pending_after > 0
             or summary["conflicts"] > 0
             or summary["invalid"] > 0
-            or summary["received"] == 0
         )
         status = (
             ("partial_history" if incomplete else "success")
