@@ -152,7 +152,9 @@ class FormulaV4LiveTests(unittest.TestCase):
             for index in range(720)
         ]
         stats = _calibration_stats(errors)
-        self.assertEqual(stats["count"], 720)
+        self.assertEqual(stats["count"], 60)
+        self.assertEqual(stats["raw_count"], 720)
+        self.assertEqual(stats["bucket_count"], 60)
         self.assertEqual(stats["coverage"], 1.0)
         self.assertGreater(stats["ess"], 1.0)
         self.assertLessEqual(stats["ess"], 120.0)
