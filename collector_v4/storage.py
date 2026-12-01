@@ -1,71 +1,327 @@
-"""Per-graph SQLite storage: 100-day hot window plus unlimited cold history."""
+"""Per-graph SQLite storage with bounded metadata work and durable chunk recovery."""
 from __future__ import annotations
-import json, sqlite3
+
+import json
+import math
+import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
+
 ROOT = Path(__file__).resolve().parents[1]
+
+
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
 class GraphStore:
     def __init__(self, graph: dict, root: Path | None = None, hot_days: int = 100):
-        self.graph=graph; self.root=Path(root or ROOT/"data"/"graphs")/graph["graph_id"]
-        self.hot_path=self.root/"hot"/f"{graph['graph_id']}_hot.sqlite"; self.cold_path=self.root/"cold"/f"{graph['graph_id']}_cold.sqlite"; self.metadata_path=self.root/"metadata.json"; self.hot_days=int(hot_days)
-        self.root.mkdir(parents=True,exist_ok=True); self._init(self.hot_path); self._init(self.cold_path); self._init_metadata()
+        self.graph = graph
+        self.root = Path(root or ROOT / "data" / "graphs") / graph["graph_id"]
+        self.hot_path = self.root / "hot" / f"{graph['graph_id']}_hot.sqlite"
+        self.cold_path = self.root / "cold" / f"{graph['graph_id']}_cold.sqlite"
+        self.metadata_path = self.root / "metadata.json"
+        self.hot_days = int(hot_days)
+        self.root.mkdir(parents=True, exist_ok=True)
+        self._init(self.hot_path)
+        self._init(self.cold_path)
+        self._init_metadata()
+
     @staticmethod
     def _connect(path: Path):
-        path.parent.mkdir(parents=True,exist_ok=True); conn=sqlite3.connect(path,timeout=30); conn.execute("PRAGMA journal_mode=WAL"); conn.execute("PRAGMA synchronous=FULL"); conn.execute("PRAGMA busy_timeout=30000"); return conn
-    def _init(self,path):
-        with self._connect(path) as c:
-            c.execute("""CREATE TABLE IF NOT EXISTS raw_points(timestamp_ms INTEGER PRIMARY KEY,value REAL NOT NULL,collected_at_utc TEXT NOT NULL,source_lag_seconds REAL,grid_status TEXT NOT NULL DEFAULT 'unknown',query_hash TEXT NOT NULL DEFAULT '')""")
-            c.execute("CREATE INDEX IF NOT EXISTS idx_points_ts ON raw_points(timestamp_ms)")
-            c.execute("""CREATE TABLE IF NOT EXISTS conflicts(timestamp_ms INTEGER NOT NULL,old_value REAL NOT NULL,new_value REAL NOT NULL,observed_at_utc TEXT NOT NULL,PRIMARY KEY(timestamp_ms,observed_at_utc))""")
-            c.execute("""CREATE TABLE IF NOT EXISTS collection_runs(run_id INTEGER PRIMARY KEY AUTOINCREMENT,started_at_utc TEXT NOT NULL,finished_at_utc TEXT,mode TEXT NOT NULL,requested_from_ms INTEGER,requested_to_ms INTEGER,points_received INTEGER DEFAULT 0,points_inserted INTEGER DEFAULT 0,status TEXT NOT NULL,error TEXT)""")
-    def _init_metadata(self):
-        if not self.metadata_path.exists(): self._write_metadata({"schema_version":1,"graph_id":self.graph["graph_id"],"display_name":self.graph["display_name"],"series_id":self.graph["series_id"],"query_file":self.graph["query_file"],"itemid":self.graph["itemid"],"initial_collection":{"requested_days":None,"requested_from_ms":None,"requested_to_ms":None,"actual_from_ms":None,"actual_to_ms":None,"status":"not_started"},"coverage":{"first_timestamp_ms":None,"last_timestamp_ms":None,"total_points":0,"hot_points":0,"cold_points":0,"coverage_days":0},"last_successful_collection_utc":None,"last_collection_status":"not_started"})
-    def _write_metadata(self,data):
-        data["updated_at_utc"]=utc_now(); tmp=self.metadata_path.with_suffix(".json.tmp"); tmp.write_text(json.dumps(data,ensure_ascii=False,indent=2),encoding="utf-8"); tmp.replace(self.metadata_path)
-    def _extreme(self,func):
-        vals=[]
-        for p in (self.hot_path,self.cold_path):
-            with self._connect(p) as c:
-                x=c.execute(f"SELECT {func}(timestamp_ms) FROM raw_points").fetchone()[0]
-                if x is not None: vals.append(int(x))
-        return (max(vals) if func=="MAX" else min(vals)) if vals else None
-    def latest_timestamp(self): return self._extreme("MAX")
-    def first_timestamp(self): return self._extreme("MIN")
-    def insert_points(self, points, query_hash, grid_ms=120_000, phase_ms=60_000):
-        added = conflicts = 0
+        path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(path, timeout=30)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA busy_timeout=30000")
+        return conn
+
+    def _init(self, path: Path) -> None:
+        with self._connect(path) as conn:
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS raw_points(
+                    timestamp_ms INTEGER PRIMARY KEY,
+                    value REAL NOT NULL,
+                    collected_at_utc TEXT NOT NULL,
+                    source_lag_seconds REAL,
+                    grid_status TEXT NOT NULL DEFAULT 'unknown',
+                    query_hash TEXT NOT NULL DEFAULT ''
+                )"""
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_points_ts ON raw_points(timestamp_ms)")
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS conflicts(
+                    timestamp_ms INTEGER NOT NULL,
+                    old_value REAL NOT NULL,
+                    new_value REAL NOT NULL,
+                    observed_at_utc TEXT NOT NULL,
+                    PRIMARY KEY(timestamp_ms, observed_at_utc)
+                )"""
+            )
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS collection_runs(
+                    run_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    started_at_utc TEXT NOT NULL,
+                    finished_at_utc TEXT,
+                    mode TEXT NOT NULL,
+                    requested_from_ms INTEGER,
+                    requested_to_ms INTEGER,
+                    points_received INTEGER DEFAULT 0,
+                    points_inserted INTEGER DEFAULT 0,
+                    status TEXT NOT NULL,
+                    error TEXT
+                )"""
+            )
+            # Persist failed historical ranges so a later successful tail fetch
+            # cannot hide a hole left by an earlier failed chunk.
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS collection_chunks(
+                    start_ms INTEGER NOT NULL,
+                    end_ms INTEGER NOT NULL,
+                    status TEXT NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    points_received INTEGER NOT NULL DEFAULT 0,
+                    points_inserted INTEGER NOT NULL DEFAULT 0,
+                    points_existing INTEGER NOT NULL DEFAULT 0,
+                    conflicts INTEGER NOT NULL DEFAULT 0,
+                    invalid_points INTEGER NOT NULL DEFAULT 0,
+                    last_error TEXT,
+                    updated_at_utc TEXT NOT NULL,
+                    PRIMARY KEY(start_ms, end_ms)
+                )"""
+            )
+
+    def _init_metadata(self) -> None:
+        if not self.metadata_path.exists():
+            self._write_metadata({
+                "schema_version": 1,
+                "graph_id": self.graph["graph_id"],
+                "display_name": self.graph["display_name"],
+                "series_id": self.graph["series_id"],
+                "query_file": self.graph["query_file"],
+                "itemid": self.graph["itemid"],
+                "initial_collection": {
+                    "requested_days": None,
+                    "requested_from_ms": None,
+                    "requested_to_ms": None,
+                    "actual_from_ms": None,
+                    "actual_to_ms": None,
+                    "status": "not_started",
+                },
+                "coverage": {
+                    "first_timestamp_ms": None,
+                    "last_timestamp_ms": None,
+                    "total_points": 0,
+                    "hot_points": 0,
+                    "cold_points": 0,
+                    "coverage_days": 0,
+                    "coverage_ratio": 0.0,
+                    "coverage_percent": 0.0,
+                },
+                "last_successful_collection_utc": None,
+                "last_collection_status": "not_started",
+            })
+
+    def _write_metadata(self, data: dict) -> None:
+        data["updated_at_utc"] = utc_now()
+        tmp = self.metadata_path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(self.metadata_path)
+
+    def _extreme(self, func: str):
+        values = []
+        for path in (self.hot_path, self.cold_path):
+            with self._connect(path) as conn:
+                value = conn.execute(f"SELECT {func}(timestamp_ms) FROM raw_points").fetchone()[0]
+                if value is not None:
+                    values.append(int(value))
+        if not values:
+            return None
+        return max(values) if func == "MAX" else min(values)
+
+    def latest_timestamp(self):
+        return self._extreme("MAX")
+
+    def first_timestamp(self):
+        return self._extreme("MIN")
+
+    def insert_points(self, points, query_hash: str) -> dict:
+        """Insert a batch with bounded SQL round-trips and explicit duplicate accounting.
+
+        The original source timestamps are preserved exactly. Repeated observations
+        with the same timestamp/value are counted as already present; differing
+        values are recorded as conflicts and remain excluded from baseline building.
+        """
+        grouped: dict[int, list[float]] = {}
+        received = 0
+        invalid = 0
+        for item in points:
+            received += 1
+            try:
+                raw_ts, raw_value = item
+                timestamp_ms = int(raw_ts)
+                value = float(raw_value)
+            except (TypeError, ValueError, OverflowError):
+                invalid += 1
+                continue
+            if timestamp_ms <= 0 or not math.isfinite(value):
+                invalid += 1
+                continue
+            grouped.setdefault(timestamp_ms, []).append(value)
+
+        if not grouped:
+            return {
+                "received": received,
+                "inserted": 0,
+                "already_present": 0,
+                "duplicates_in_batch": 0,
+                "conflicts": 0,
+                "invalid": invalid,
+            }
+
+        timestamps = list(grouped)
+        existing: dict[int, float] = {}
+        stored_conflicts: set[int] = set()
         now = utc_now()
         received_ms = datetime.now(timezone.utc).timestamp() * 1000
+        to_insert = []
+        conflict_rows = []
+        already_present = 0
+        duplicates_in_batch = 0
+        conflict_count = 0
+
         with self._connect(self.hot_path) as hot, self._connect(self.cold_path) as cold:
             hot.execute("BEGIN IMMEDIATE")
-            for ts, val in points:
-                ts = int(ts)
-                val = float(val)
-                old = hot.execute("SELECT value FROM raw_points WHERE timestamp_ms=?", (ts,)).fetchone()
-                if old is None:
-                    old = cold.execute("SELECT value FROM raw_points WHERE timestamp_ms=?", (ts,)).fetchone()
-                if old is None:
-                    grid_status = "on_grid"  # Raw source timestamps are authoritative; cadence is inferred, never phase-gated.
-                    hot.execute(
-                        "INSERT INTO raw_points VALUES(?,?,?,?,?,?)",
-                        (ts, val, now, (received_ms - ts) / 1000.0, grid_status, query_hash),
-                    )
-                    added += 1
-                elif float(old[0]) != val:
-                    hot.execute(
-                        "INSERT OR IGNORE INTO conflicts VALUES(?,?,?,?)",
-                        (ts, float(old[0]), val, now),
-                    )
-                    conflicts += 1
-            hot.commit()
-        return added, conflicts
 
-    def record_run(self, mode, start, end, received, inserted, status, error=None, started=None, quality=None):
+            # SQLite builds commonly retain the conservative 999 bind-variable
+            # limit. Query in batches rather than issuing two SELECTs per point.
+            for offset in range(0, len(timestamps), 400):
+                batch = timestamps[offset:offset + 400]
+                placeholders = ",".join("?" for _ in batch)
+                params = tuple(batch)
+                for row in hot.execute(
+                    f"SELECT timestamp_ms,value FROM raw_points WHERE timestamp_ms IN ({placeholders})",
+                    params,
+                ):
+                    existing[int(row[0])] = float(row[1])
+                for row in cold.execute(
+                    f"SELECT timestamp_ms,value FROM raw_points WHERE timestamp_ms IN ({placeholders})",
+                    params,
+                ):
+                    ts, value = int(row[0]), float(row[1])
+                    if ts in existing and existing[ts] != value:
+                        stored_conflicts.add(ts)
+                    else:
+                        existing.setdefault(ts, value)
+
+            for timestamp_ms, values in grouped.items():
+                original = existing.get(timestamp_ms)
+                distinct_values = set(values)
+                if original is not None:
+                    matching = sum(1 for value in values if value == original)
+                    already_present += matching
+                    mismatch_values = [value for value in values if value != original]
+                    if mismatch_values or timestamp_ms in stored_conflicts:
+                        conflict_count += 1
+                        new_value = mismatch_values[0] if mismatch_values else next(iter(distinct_values))
+                        conflict_rows.append((timestamp_ms, original, new_value, now))
+                    continue
+
+                # Keep the first source observation as the canonical raw row.
+                # Any second value for this timestamp is separately quarantined.
+                first_value = values[0]
+                to_insert.append((
+                    timestamp_ms,
+                    first_value,
+                    now,
+                    (received_ms - timestamp_ms) / 1000.0,
+                    "on_grid",
+                    query_hash,
+                ))
+                duplicates_in_batch += max(0, len(values) - 1)
+                if len(distinct_values) > 1:
+                    conflict_count += 1
+                    other_value = next(value for value in values if value != first_value)
+                    conflict_rows.append((timestamp_ms, first_value, other_value, now))
+
+            if to_insert:
+                hot.executemany(
+                    "INSERT OR IGNORE INTO raw_points VALUES(?,?,?,?,?,?)",
+                    to_insert,
+                )
+            if conflict_rows:
+                hot.executemany(
+                    "INSERT OR IGNORE INTO conflicts VALUES(?,?,?,?)",
+                    conflict_rows,
+                )
+            hot.commit()
+
+        return {
+            "received": received,
+            "inserted": len(to_insert),
+            "already_present": already_present,
+            "duplicates_in_batch": duplicates_in_batch,
+            "conflicts": conflict_count,
+            "invalid": invalid,
+        }
+
+    def record_chunk(
+        self,
+        start_ms: int,
+        end_ms: int,
+        status: str,
+        *,
+        attempts: int = 1,
+        stats: dict | None = None,
+        error: str | None = None,
+    ) -> None:
+        stats = stats or {}
+        with self._connect(self.hot_path) as conn:
+            conn.execute(
+                """INSERT INTO collection_chunks(
+                    start_ms,end_ms,status,attempts,points_received,points_inserted,
+                    points_existing,conflicts,invalid_points,last_error,updated_at_utc
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(start_ms,end_ms) DO UPDATE SET
+                    status=excluded.status,
+                    attempts=collection_chunks.attempts+excluded.attempts,
+                    points_received=excluded.points_received,
+                    points_inserted=excluded.points_inserted,
+                    points_existing=excluded.points_existing,
+                    conflicts=excluded.conflicts,
+                    invalid_points=excluded.invalid_points,
+                    last_error=excluded.last_error,
+                    updated_at_utc=excluded.updated_at_utc""",
+                (
+                    int(start_ms), int(end_ms), str(status), max(1, int(attempts)),
+                    int(stats.get("received", 0)), int(stats.get("inserted", 0)),
+                    int(stats.get("already_present", 0)), int(stats.get("conflicts", 0)),
+                    int(stats.get("invalid", 0)), str(error)[:1000] if error else None, utc_now(),
+                ),
+            )
+
+    def pending_chunks(self, limit: int = 2) -> list[tuple[int, int]]:
+        limit = max(1, min(100, int(limit)))
+        with self._connect(self.hot_path) as conn:
+            rows = conn.execute(
+                """SELECT start_ms,end_ms FROM collection_chunks
+                   WHERE status != 'success'
+                   ORDER BY start_ms ASC LIMIT ?""",
+                (limit,),
+            ).fetchall()
+        return [(int(start), int(end)) for start, end in rows]
+
+    def record_run(
+        self, mode, start, end, received, inserted, status,
+        error=None, started=None, quality=None,
+    ):
         started = started or utc_now()
         with self._connect(self.hot_path) as conn:
             conn.execute(
-                "INSERT INTO collection_runs(started_at_utc,finished_at_utc,mode,requested_from_ms,requested_to_ms,points_received,points_inserted,status,error) VALUES(?,?,?,?,?,?,?,?,?)",
+                """INSERT INTO collection_runs(
+                    started_at_utc,finished_at_utc,mode,requested_from_ms,requested_to_ms,
+                    points_received,points_inserted,status,error
+                ) VALUES(?,?,?,?,?,?,?,?,?)""",
                 (started, utc_now(), mode, start, end, received, inserted, status, error),
             )
         meta = json.loads(self.metadata_path.read_text(encoding="utf-8"))
@@ -84,47 +340,98 @@ class GraphStore:
             meta["last_collection_quality"] = quality
         if status in ("success", "partial_history", "partial"):
             meta["last_successful_collection_utc"] = utc_now()
-        self._write_metadata(meta)
-        self.refresh_metadata()
-    def refresh_metadata(self):
-        counts = []
-        bounds = []
-        timestamps = []
-        for path in (self.hot_path, self.cold_path):
-            with self._connect(path) as conn:
-                counts.append(conn.execute("SELECT COUNT(*) FROM raw_points").fetchone()[0])
-                bounds.append(conn.execute("SELECT MIN(timestamp_ms),MAX(timestamp_ms) FROM raw_points").fetchone())
-                timestamps.extend(int(row[0]) for row in conn.execute("SELECT timestamp_ms FROM raw_points ORDER BY timestamp_ms"))
-        firsts = [row[0] for row in bounds if row[0] is not None]
-        lasts = [row[1] for row in bounds if row[1] is not None]
-        first = min(firsts) if firsts else None
-        last = max(lasts) if lasts else None
-        ordered = sorted(set(timestamps))
-        deltas = [b-a for a,b in zip(ordered, ordered[1:]) if b>a]
-        cadence_ms = sorted(deltas)[len(deltas)//2] if deltas else None
-        expected = int(round((last-first)/cadence_ms))+1 if first is not None and last is not None and cadence_ms else len(ordered)
-        coverage_ratio = min(1.0, len(ordered)/expected) if expected else 0.0
-        meta = json.loads(self.metadata_path.read_text(encoding="utf-8"))
-        meta["coverage"] = {
-            "first_timestamp_ms": first, "last_timestamp_ms": last,
-            "total_points": sum(counts), "hot_points": counts[0], "cold_points": counts[1],
-            "coverage_days": round((last-first)/86400000, 3) if first is not None and last is not None else 0,
-            "inferred_cadence_seconds": cadence_ms/1000 if cadence_ms else None,
-            "expected_points_estimate": expected,
-            "coverage_ratio": round(coverage_ratio, 6),
-            "coverage_percent": round(coverage_ratio*100, 2),
-            "coverage_basis": "unique timestamps / expected timestamps from median observed cadence; no fixed phase",
-        }
+        # Metadata coverage is refreshed once by the collector after the batch,
+        # not once here and again after each maintenance operation.
         self._write_metadata(meta)
 
-    def move_expired(self,now_ms=None):
-        now_ms=now_ms or int(datetime.now(timezone.utc).timestamp()*1000); cutoff=now_ms-self.hot_days*86400000
-        with self._connect(self.hot_path) as h,self._connect(self.cold_path) as c:
-            rows=h.execute("SELECT * FROM raw_points WHERE timestamp_ms<? ORDER BY timestamp_ms",(cutoff,)).fetchall()
-            if not rows:return 0
-            c.execute("BEGIN IMMEDIATE"); c.executemany("INSERT OR IGNORE INTO raw_points VALUES(?,?,?,?,?,?)",rows)
+    def refresh_metadata(self):
+        """Refresh coverage with SQL-side ordering; do not materialize all timestamps in Python."""
+        with self._connect(self.hot_path) as conn:
+            conn.execute("ATTACH DATABASE ? AS cold_db", (str(self.cold_path),))
+            hot_points = int(conn.execute("SELECT COUNT(*) FROM raw_points").fetchone()[0])
+            cold_points = int(conn.execute("SELECT COUNT(*) FROM cold_db.raw_points").fetchone()[0])
+            total, first, last = conn.execute(
+                """SELECT COUNT(*),MIN(timestamp_ms),MAX(timestamp_ms) FROM (
+                       SELECT timestamp_ms FROM raw_points
+                       UNION
+                       SELECT timestamp_ms FROM cold_db.raw_points
+                   )"""
+            ).fetchone()
+            total = int(total or 0)
+            first = int(first) if first is not None else None
+            last = int(last) if last is not None else None
+
+            cadence_ms = None
+            delta_count = max(0, total - 1)
+            if delta_count:
+                offset = (delta_count - 1) // 2
+                limit = 1 if delta_count % 2 else 2
+                rows = conn.execute(
+                    """SELECT delta_ms FROM (
+                           SELECT timestamp_ms - LAG(timestamp_ms) OVER (ORDER BY timestamp_ms) AS delta_ms
+                           FROM (
+                               SELECT timestamp_ms FROM raw_points
+                               UNION
+                               SELECT timestamp_ms FROM cold_db.raw_points
+                           )
+                       )
+                       WHERE delta_ms > 0
+                       ORDER BY delta_ms
+                       LIMIT ? OFFSET ?""",
+                    (limit, offset),
+                ).fetchall()
+                if rows:
+                    cadence_ms = sum(float(row[0]) for row in rows) / len(rows)
+
+        expected = (
+            int(round((last - first) / cadence_ms)) + 1
+            if first is not None and last is not None and cadence_ms and cadence_ms > 0
+            else total
+        )
+        coverage_ratio = min(1.0, total / expected) if expected > 0 else 0.0
+        meta = json.loads(self.metadata_path.read_text(encoding="utf-8"))
+        meta["coverage"] = {
+            "first_timestamp_ms": first,
+            "last_timestamp_ms": last,
+            "total_points": total,
+            "hot_points": hot_points,
+            "cold_points": cold_points,
+            "coverage_days": round((last - first) / 86400000, 3) if first is not None and last is not None else 0,
+            "inferred_cadence_seconds": cadence_ms / 1000.0 if cadence_ms else None,
+            "expected_points_estimate": expected,
+            "coverage_ratio": round(coverage_ratio, 6),
+            "coverage_percent": round(coverage_ratio * 100, 2),
+            "coverage_basis": "unique timestamps / expected timestamps from SQL median observed interval; estimate only, no fixed phase",
+        }
+        self._write_metadata(meta)
+        return meta["coverage"]
+
+    def move_expired(self, now_ms=None, *, refresh: bool = True):
+        now_ms = now_ms or int(datetime.now(timezone.utc).timestamp() * 1000)
+        cutoff = now_ms - self.hot_days * 86400000
+        with self._connect(self.hot_path) as hot, self._connect(self.cold_path) as cold:
+            rows = hot.execute(
+                "SELECT * FROM raw_points WHERE timestamp_ms<? ORDER BY timestamp_ms",
+                (cutoff,),
+            ).fetchall()
+            if not rows:
+                return 0
+            cold.execute("BEGIN IMMEDIATE")
+            cold.executemany("INSERT OR IGNORE INTO raw_points VALUES(?,?,?,?,?,?)", rows)
             for row in rows:
-                v=c.execute("SELECT value FROM raw_points WHERE timestamp_ms=?",(row[0],)).fetchone()
-                if v is None or float(v[0])!=float(row[1]): c.rollback(); raise RuntimeError("Cold-store verification failed; Hot rows retained")
-            c.commit(); h.execute("BEGIN IMMEDIATE"); h.executemany("DELETE FROM raw_points WHERE timestamp_ms=?",((r[0],) for r in rows)); h.commit()
-        self.refresh_metadata(); return len(rows)
+                value = cold.execute(
+                    "SELECT value FROM raw_points WHERE timestamp_ms=?", (row[0],)
+                ).fetchone()
+                if value is None or float(value[0]) != float(row[1]):
+                    cold.rollback()
+                    raise RuntimeError("Cold-store verification failed; Hot rows retained")
+            cold.commit()
+            hot.execute("BEGIN IMMEDIATE")
+            hot.executemany(
+                "DELETE FROM raw_points WHERE timestamp_ms=?",
+                ((row[0],) for row in rows),
+            )
+            hot.commit()
+        if refresh:
+            self.refresh_metadata()
+        return len(rows)
