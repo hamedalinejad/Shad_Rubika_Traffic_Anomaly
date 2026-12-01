@@ -37,7 +37,7 @@ export function GraphHistoryImportPage(){
     <h3>Import source</h3>
     <label>Graph<select value={graphId} onChange={e=>{setGraphId(e.target.value);setResult(null);}} disabled={busy||loading}>{graphs.map(g=><option key={g.graph_id} value={g.graph_id}>{g.display_name}</option>)}</select></label>
     {selected&&<div className="graph-import-series"><span>Series ID</span><code>{selected.series_id}</code></div>}
-    <label className="graph-import-file"><FileUp size={19}/><span><strong>{file?.name||"Choose CSV file"}</strong><small>{file?`${(file.size/1024/1024).toFixed(2)} MB`:"CSV columns: Timestamp and Value"}</small><input type="file" accept=".csv,text/csv" onChange={e=>{setFile(e.target.files?.[0]||null);setResult(null);}} disabled={busy}/></label>
+    <label className="graph-import-file"><FileUp size={19}/><span><strong>{file?.name||"Choose CSV file"}</strong><small>{file?`${(file.size/1024/1024).toFixed(2)} MB`:"CSV columns: Timestamp and Value"}</small><input type="file" accept=".csv,text/csv" onChange={e=>{setFile(e.target.files?.[0]||null);setResult(null);}} disabled={busy}/></span></label>
     <div className="graph-import-format"><strong>Accepted column names</strong><p>Timestamp / Time / Datetime / Date / Timestamp_ms</p><p>Value / Traffic / Sessions / Count</p><small>Epoch seconds, milliseconds, microseconds or ISO datetime. Invalid rows are skipped.</small></div>
     <button className="graph-import-submit" onClick={()=>void submit()} disabled={busy||loading||!graphId||!file}>{busy?"Importing CSV…":"Import missing data"}</button>
    </section>
