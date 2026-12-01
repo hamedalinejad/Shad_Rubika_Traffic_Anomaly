@@ -648,7 +648,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                     "calibration_status": "CALIBRATED_REVIEW" if enough else "WARMUP",
                     "calibration_reason": reasons,
                 }
-            ref_count = len(ref_items)
+            ref_count = len(reference_median.active)
             calibration_review = all(point_stats[name]["calibration_status"] == "CALIBRATED_REVIEW" for name in ("near", "middle", "reference")) and reference_expected is not None
             last_status = "CALIBRATED_REVIEW" if calibration_review else "WARMUP"
             record = {
