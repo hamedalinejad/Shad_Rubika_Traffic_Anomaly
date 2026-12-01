@@ -125,7 +125,7 @@ def collect_graph(cfg, graph):
         status = ("partial_history" if incomplete else "success") if mode == "initial" else ("partial" if incomplete else "success")
         store.record_run(mode, start_ms, now_ms, summary["received"], summary["inserted"], status, started=started, quality=quality)
         cold_moved = store.move_expired(now_ms)
-        print(f"{graph['graph_id']}: mode={mode} received={summary['received']} inserted={summary['inserted']} retries={summary['retried_chunks']} failed={summary['failed_chunks']} conflicts={summary['conflicts']} cold_moved={cold_moved} status={status} coverage=not-yet-calculated")
+        print(f"{graph['graph_id']}: mode={mode} received={summary['received']} inserted={summary['inserted']} retries={summary['retried_chunks']} failed={summary['failed_chunks']} conflicts={summary['conflicts']} cold_moved={cold_moved} status={status} coverage={(quality['coverage_ratio'] or 0):.2%} latest={store.latest_timestamp()}")
         return summary["failed_chunks"] == 0
     except Exception as exc:
         if store is not None:
