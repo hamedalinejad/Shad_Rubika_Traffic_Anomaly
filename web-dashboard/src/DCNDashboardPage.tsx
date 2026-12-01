@@ -639,7 +639,13 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
                   <span className="query-band-controls-label">Baseline</span>
                   {(["outer", "inner", "median"] as const).map((layer) => {
                     const current = bandVisibilityBySeries[key] || DEFAULT_BANDS;
-                    const labels = { outer: "P10–P90", inner: "P25–P75", median: "Median" };
+                    const hasLegacyBaseline = (series.baseline_points || []).length > 0;
+                    const hasV4SeasonalProfile = (series.v4_points || []).some((point) => Number.isFinite(point.seasonal_base));
+                    const labels = hasLegacyBaseline
+                      ? { outer: "P10–P90", inner: "P25–P75", median: "Median" }
+                      : hasV4SeasonalProfile
+                        ? { outer: "V4 outer · MAD", inner: "V4 inner · MAD", median: "Seasonal" }
+                        : { outer: "P10–P90", inner: "P25–P75", median: "Median" };
                     const swatches = { outer: "query-band-outer", inner: "query-band-inner", median: "query-band-median" };
                     return (
                       <button key={layer} type="button" className={current[layer] ? "is-active" : ""} aria-pressed={current[layer]}
@@ -706,16 +712,30 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
                 )}
                 <div className="query-baseline-legend">
                   <span><i className="query-legend-live" /> LIVE TELEMETRY</span>
-                  <span><i className="query-legend-baseline" /> BASELINE MEDIAN</span>
-                  <span><i className="query-legend-outer-band" /> OUTER BAND · P10–P90</span>
-                  <span><i className="query-legend-inner-band" /> INNER BAND · P25–P75</span>
+                  {(series.baseline_points || []).length > 0 ? (
+                    <>
+                      <span><i className="query-legend-baseline" /> BASELINE MEDIAN</span>
+                      <span><i className="query-legend-outer-band" /> OUTER BAND · P10–P90</span>
+                      <span><i className="query-legend-inner-band" /> INNER BAND · P25–P75</span>
+                    </>
+                  ) : (series.v4_points || []).some((point) => Number.isFinite(point.seasonal_base)) ? (
+                    <>
+                      <span><i className="v4-legend-seasonal" /> V4 SEASONAL CENTER</span>
+                      <span><i className="query-legend-outer-band" /> SEASONAL SPREAD · MAD OUTER APPROX.</span>
+                      <span><i className="query-legend-inner-band" /> SEASONAL SPREAD · MAD INNER APPROX.</span>
+                    </>
+                  ) : null}
                   {thresholdValues.abovePercent !== null && <span><i className="query-legend-threshold-upper" /> +{percentLabel(thresholdValues.abovePercent)} ABOVE</span>}
                   {thresholdValues.belowPercent !== null && <span><i className="query-legend-threshold-lower" /> −{percentLabel(thresholdValues.belowPercent)} BELOW</span>}
                   {v4Layers.seasonal && <span><i className="v4-legend-seasonal" /> V4 SEASONAL BASE</span>}
                   {v4Layers.near && <span><i className="v4-legend-near" /> V4 NEAR</span>}
                   {v4Layers.middle && <span><i className="v4-legend-middle" /> V4 MIDDLE</span>}
                   {v4Layers.reference && <span><i className="v4-legend-reference" /> V4 REFERENCE</span>}
-                  <small>{series.baseline_status === "active" || series.baseline_status === "active_no_ready_slots" ? `VERSION · ${series.baseline_id || "ACTIVE"}` : "BASELINE · NOT AVAILABLE"}</small>
+                  <small>{(series.baseline_points || []).length > 0
+                    ? "BASELINE VERSION · " + (series.baseline_id || "ACTIVE")
+                    : (series.v4_points || []).some((point) => Number.isFinite(point.seasonal_base))
+                      ? "V4 ARTIFACT · " + (series.v4_artifact_id || "APPLIED") + " · SEASONAL SPREAD IS PROVISIONAL"
+                      : "NO BASELINE PROFILE AVAILABLE"}</small>
                 </div>
                 <div className="query-chart-foot">
                   <span>{series.series_id ? `SERIES · ${series.series_id}` : series.itemid ? `ITEM · ${series.itemid}` : "UNMAPPED SOURCE QUERY"}</span>
