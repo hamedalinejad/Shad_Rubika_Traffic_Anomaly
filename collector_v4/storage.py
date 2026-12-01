@@ -87,11 +87,36 @@ class GraphStore:
         self._write_metadata(meta)
         self.refresh_metadata()
     def refresh_metadata(self):
-        counts=[]; bounds=[]
-        for p in (self.hot_path,self.cold_path):
-            with self._connect(p) as c: counts.append(c.execute("SELECT COUNT(*) FROM raw_points").fetchone()[0]); bounds.append(c.execute("SELECT MIN(timestamp_ms),MAX(timestamp_ms) FROM raw_points").fetchone())
-        firsts=[b[0] for b in bounds if b[0] is not None]; lasts=[b[1] for b in bounds if b[1] is not None]; first=min(firsts) if firsts else None; last=max(lasts) if lasts else None
-        meta=json.loads(self.metadata_path.read_text(encoding="utf-8")); meta["coverage"]={"first_timestamp_ms":first,"last_timestamp_ms":last,"total_points":sum(counts),"hot_points":counts[0],"cold_points":counts[1],"coverage_days":round((last-first)/86400000,3) if first is not None and last is not None else 0,"coverage_ratio":None,"coverage_basis":"observed timestamp span; cadence-aware ratio is calculated by the builder"}; self._write_metadata(meta)
+        counts = []
+        bounds = []
+        timestamps = []
+        for path in (self.hot_path, self.cold_path):
+            with self._connect(path) as conn:
+                counts.append(conn.execute("SELECT COUNT(*) FROM raw_points").fetchone()[0])
+                bounds.append(conn.execute("SELECT MIN(timestamp_ms),MAX(timestamp_ms) FROM raw_points").fetchone())
+                timestamps.extend(int(row[0]) for row in conn.execute("SELECT timestamp_ms FROM raw_points ORDER BY timestamp_ms"))
+        firsts = [row[0] for row in bounds if row[0] is not None]
+        lasts = [row[1] for row in bounds if row[1] is not None]
+        first = min(firsts) if firsts else None
+        last = max(lasts) if lasts else None
+        ordered = sorted(set(timestamps))
+        deltas = [b-a for a,b in zip(ordered, ordered[1:]) if b>a]
+        cadence_ms = sorted(deltas)[len(deltas)//2] if deltas else None
+        expected = int(round((last-first)/cadence_ms))+1 if first is not None and last is not None and cadence_ms else len(ordered)
+        coverage_ratio = min(1.0, len(ordered)/expected) if expected else 0.0
+        meta = json.loads(self.metadata_path.read_text(encoding="utf-8"))
+        meta["coverage"] = {
+            "first_timestamp_ms": first, "last_timestamp_ms": last,
+            "total_points": sum(counts), "hot_points": counts[0], "cold_points": counts[1],
+            "coverage_days": round((last-first)/86400000, 3) if first is not None and last is not None else 0,
+            "inferred_cadence_seconds": cadence_ms/1000 if cadence_ms else None,
+            "expected_points_estimate": expected,
+            "coverage_ratio": round(coverage_ratio, 6),
+            "coverage_percent": round(coverage_ratio*100, 2),
+            "coverage_basis": "unique timestamps / expected timestamps from median observed cadence; no fixed phase",
+        }
+        self._write_metadata(meta)
+
     def move_expired(self,now_ms=None):
         now_ms=now_ms or int(datetime.now(timezone.utc).timestamp()*1000); cutoff=now_ms-self.hot_days*86400000
         with self._connect(self.hot_path) as h,self._connect(self.cold_path) as c:
