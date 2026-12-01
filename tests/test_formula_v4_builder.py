@@ -109,6 +109,25 @@ class FormulaV4BuilderTests(unittest.TestCase):
         self.assertEqual(artifact["source"]["valid_point_count"], 7200 - 4)
         self.assertTrue(any("Less than 28 days" in reason for reason in artifact["quality"]["reasons"]))
 
+    def test_conflicts_are_counted_in_valid_ratio_and_quality_breakdown(self):
+        conflict_ts = int(datetime(2026, 1, 1, 0, 1, tzinfo=timezone.utc).timestamp() * 1000)
+        with sqlite3.connect(self.base / "hot" / f"{self.graph_id}_hot.sqlite") as conn:
+            conn.execute(
+                "INSERT INTO conflicts VALUES(?,?,?,?)",
+                (conflict_ts, 100.0, 101.0, "2026-01-10T00:00:01Z"),
+            )
+        result = baseline_v4.build_one(self.graph_id, min_points=100)
+        artifact_path = (
+            self.output / self.graph_id / "versions" /
+            result["artifact_id"] / "artifact.json"
+        )
+        artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+        quality = artifact["source"]["quality_breakdown"]
+        self.assertEqual(quality["history_conflicted_timestamps_excluded"], 1)
+        self.assertEqual(quality["history_raw_points"], 7200)
+        self.assertEqual(quality["history_valid_points"], 7195)
+        self.assertAlmostEqual(artifact["source"]["valid_ratio"], 7195 / 7200, places=6)
+
     def test_seed_uses_prior_day_references_and_remains_finite(self):
         result = baseline_v4.build_one(self.graph_id, min_points=100)
         artifact_path = (
