@@ -28,5 +28,8 @@
       "itemid": "771818",
       "value_alias": "Shad-Sessions"
     }
-  ]
+  ],
+  "grid_interval_ms": 120000,
+  "grid_phase_ms": 60000,
+  "minimum_initial_coverage": 0.98
 }
