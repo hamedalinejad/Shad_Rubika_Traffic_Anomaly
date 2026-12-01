@@ -731,11 +731,19 @@ def _select_requested_window(model_points, requested_timestamps, margin_ms=15 * 
     a bounded window lets the SVG overlay render both timelines without snapping
     or interpolating either source.
     """
-    timestamps = [int(value) for value in requested_timestamps if int(value) > 0]
+    timestamps = set()
+    for value in requested_timestamps:
+        try:
+            timestamp_ms = int(value)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if timestamp_ms > 0:
+            timestamps.add(timestamp_ms)
     if not timestamps:
         return [], 0
-    start_ms = min(timestamps) - max(0, int(margin_ms))
-    end_ms = max(timestamps) + max(0, int(margin_ms))
+    margin = max(0, int(margin_ms))
+    start_ms = min(timestamps) - margin
+    end_ms = max(timestamps) + margin
     selected = [
         point for point in model_points
         if start_ms <= int(point.get("source_timestamp_ms", point.get("timestamp_ms", 0))) <= end_ms
