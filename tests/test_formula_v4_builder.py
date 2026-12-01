@@ -109,6 +109,10 @@ class FormulaV4BuilderTests(unittest.TestCase):
         self.assertEqual(artifact["source"]["raw_point_count"], 7200)
         self.assertEqual(artifact["source"]["valid_point_count"], 7200 - 1)
         self.assertEqual(artifact["source"]["quality_breakdown"]["history_quality_excluded_points"], 1)
+        self.assertEqual(artifact["source"]["query_hashes"], ["test"])
+        self.assertEqual(len(artifact["source"]["registry_hash"]), 64)
+        self.assertEqual(len(artifact["source"]["snapshot_hash"]), 64)
+        self.assertEqual(artifact["source"]["builder_engine_version"], "formula-v4-builder-slot-median-v2")
         self.assertTrue(any("Less than 28 days" in reason for reason in artifact["quality"]["reasons"]))
 
     def test_conflicts_are_counted_in_valid_ratio_and_quality_breakdown(self):
