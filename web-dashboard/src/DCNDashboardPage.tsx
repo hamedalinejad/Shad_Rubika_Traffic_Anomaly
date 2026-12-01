@@ -30,6 +30,11 @@ type V4Point = {
   seasonal_source?: string;
   actual_raw?: number | null;
   seasonal_base?: number | null;
+  seasonal_sigma_mad?: number | null;
+  seasonal_outer_low?: number | null;
+  seasonal_outer_high?: number | null;
+  seasonal_inner_low?: number | null;
+  seasonal_inner_high?: number | null;
   near_expected?: number | null;
   middle_expected?: number | null;
   reference_expected?: number | null;
@@ -250,6 +255,11 @@ function Chart({
       ...(v4Visible ? (item.v4_points || []).flatMap((point) =>
         visibleV4Lines.flatMap((line) => Number.isFinite(point[line.key]) ? [Number(point[line.key])] : [])
       ) : []),
+      ...(baselineVisible && !(item.baseline_points || []).length ? (item.v4_points || []).flatMap((point) => [
+        ...(bands.median && Number.isFinite(point.seasonal_base) ? [Number(point.seasonal_base)] : []),
+        ...(bands.outer ? [point.seasonal_outer_low, point.seasonal_outer_high].filter(Number.isFinite).map(Number) : []),
+        ...(bands.inner ? [point.seasonal_inner_low, point.seasonal_inner_high].filter(Number.isFinite).map(Number) : []),
+      ]) : []),
     ]),
     ...thresholdSeries.flatMap((line) => [
       ...line.above.map((point) => point.value),
@@ -279,9 +289,10 @@ function Chart({
   const pad = span > 0 ? span * 0.08 : Math.max(Math.abs(rawMax) * 0.08, 1);
   const minValue = rawMin - pad;
   const maxValue = rawMax + pad;
-  const left = 62;
+  const widestYAxisLabel = Math.max(...yTicks.map((value) => numberLabel(value).length));
+  const left = Math.max(76, Math.min(126, 16 + widestYAxisLabel * 7.1));
   const top = 14;
-  const width = 870;
+  const width = 932 - left;
   const height = 184;
   const xAt = (timestamp: number) =>
     left + (maxTime === minTime ? width : ((timestamp - minTime) / (maxTime - minTime)) * width);
@@ -349,17 +360,22 @@ function Chart({
         </text>
       ))}
       {drawable.map((item, index) => {
-        const points = item.baseline_points || [];
+        const hasLegacyPoints = (item.baseline_points || []).length > 0;
+        const points: BaselinePoint[] = hasLegacyPoints ? (item.baseline_points || []) : (item.v4_points || [])
+          .filter((point) => Number.isFinite(point.seasonal_base))
+          .map((point) => ({ timestamp_ms: point.timestamp_ms, value: Number(point.seasonal_base), low_value: point.seasonal_outer_low, high_value: point.seasonal_outer_high, inner_low_value: point.seasonal_inner_low, inner_high_value: point.seasonal_inner_high, slot_timestamp_ms: point.timestamp_ms, slot_offset_ms: 0 }));
         if (!points.length) return null;
         const key = item.series_id || item.itemid || item.label;
         const outerPath = bands.outer ? bandPath(points, "low_value", "high_value") : "";
         const innerPath = bands.inner ? bandPath(points, "inner_low_value", "inner_high_value") : "";
+        const centerLabel = hasLegacyPoints ? "Active Baseline median" : "V4 Seasonal center";
+        const spreadLabel = hasLegacyPoints ? "Baseline quantile band" : "MAD-derived seasonal spread (normal approximation)";
         return (
           <g key={key + "-baseline-" + index}>
-            {outerPath && <path d={outerPath} fill="#60a5fa" fillOpacity="0.15" stroke="none"><title>Outer Baseline range · P10–P90 (central 80%)</title></path>}
-            {innerPath && <path d={innerPath} fill="#0d9488" fillOpacity="0.22" stroke="none"><title>Inner Baseline range · P25–P75 (central 50%)</title></path>}
-            {bands.median && <path d={linePath(points)} fill="none" stroke="#c026d3" strokeWidth="2.5" strokeDasharray="7 4" strokeLinecap="round" strokeLinejoin="round" opacity="0.96">
-              <title>Active Baseline median · {item.baseline_id || "active version"} · {points.length} READY slots</title>
+            {outerPath && <path d={outerPath} fill="#60a5fa" fillOpacity="0.18" stroke="none"><title>{spreadLabel} · outer P10–P90 approximation</title></path>}
+            {innerPath && <path d={innerPath} fill="#0d9488" fillOpacity="0.24" stroke="none"><title>{spreadLabel} · inner P25–P75 approximation</title></path>}
+            {bands.median && <path d={linePath(points)} fill="none" stroke={hasLegacyPoints ? "#c026d3" : "#0f766e"} strokeWidth="2.7" strokeDasharray={hasLegacyPoints ? "7 4" : "none"} strokeLinecap="round" strokeLinejoin="round" opacity="0.98">
+              <title>{centerLabel} · {hasLegacyPoints ? (item.baseline_id || "active version") : (item.v4_artifact_id || "artifact profile")} · {points.length} points</title>
             </path>}
           </g>
         );
