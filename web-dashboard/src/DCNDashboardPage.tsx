@@ -422,7 +422,7 @@ function Chart({
     splitTimedSegments(points).filter((segment) => segment.length > 1).map(linePath).join(" ");
 
   return (
-    <svg className="dcn-chart" viewBox="0 0 960 320" role="img" aria-label="Live telemetry with active Baseline median overlay">
+    <svg className="dcn-chart" viewBox="0 0 960 320" role="img" aria-label="Live raw telemetry with Formula V4 expected lines, seasonal spread and calibrated uncertainty bands">
       {yTicks.map((value, index) => {
         const y = yAt(value);
         return (
@@ -566,8 +566,8 @@ function Chart({
         );
       })}
       {thresholdsEnabled && thresholdSeries.map((line, index) => {
-        const abovePath = line.above.length ? linePath(line.above) : "";
-        const belowPath = line.below.length ? linePath(line.below) : "";
+        const abovePath = line.above.length ? segmentedLinePath(line.above) : "";
+        const belowPath = line.below.length ? segmentedLinePath(line.below) : "";
         const lastAbove = line.above[line.above.length - 1];
         const lastBelow = line.below[line.below.length - 1];
         const key = String(line.key || index);
@@ -856,6 +856,13 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
                     <span>Reference · σ {latestV4?.reference_sigma == null ? "—" : numberLabel(latestV4.reference_sigma)} · ESS {latestV4?.reference_effective_sample_size == null ? "—" : numberLabel(latestV4.reference_effective_sample_size)} · Z {latestV4?.reference_z == null ? "—" : Number(latestV4.reference_z).toFixed(3)}</span>
                     <span>Calibration coverage · N {latestV4?.near_calibration_coverage == null ? "—" : fmtV4(latestV4.near_calibration_coverage * 100) + "%"} · M {latestV4?.middle_calibration_coverage == null ? "—" : fmtV4(latestV4.middle_calibration_coverage * 100) + "%"} · R {latestV4?.reference_calibration_coverage == null ? "—" : fmtV4(latestV4.reference_calibration_coverage * 100) + "%"}</span>
                     <span>Path status · N {latestV4?.near_calibration_status || "—"} · M {latestV4?.middle_calibration_status || "—"} · R {latestV4?.reference_calibration_status || "—"}</span>
+                    {(["near", "middle", "reference"] as const).map((path) => {
+                      const reasons = latestV4?.[path + "_calibration_reason" as keyof V4Point];
+                      return Array.isArray(reasons) && reasons.length > 0
+                        ? <small key={path}>{path.toUpperCase()} WARMUP · {reasons.join(" · ").replace(/_/g, " ")}</small>
+                        : null;
+                    })}
+                    <span>Latest source age · {latestV4?.source_lag_seconds == null ? "—" : numberLabel(latestV4.source_lag_seconds) + "s"}</span>
                     <span>Sigma floor · {series.v4_diagnostics?.sigma_floor_applied ? "APPLIED" : "NOT APPLIED · awaiting metric validation"}</span>
                     <span>Artifact profile · {series.v4_diagnostics?.initial_artifact_applied_to_live_points ? "APPLIED" : "NOT APPLIED"}</span>
                     <span>Seasonal slots · {fmtV4(series.v4_diagnostics?.initial_artifact_slot_count)} / 720</span>
@@ -893,6 +900,9 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
                   {v4Layers.near && <span><i className="v4-legend-near" /> V4 NEAR</span>}
                   {v4Layers.middle && <span><i className="v4-legend-middle" /> V4 MIDDLE</span>}
                   {v4Layers.reference && <span><i className="v4-legend-reference" /> V4 REFERENCE</span>}
+                  {v4BandState.near && v4BandAvailability.near && <span><i className="v4-band-legend-near" /> NEAR · 5–95% WARNING / 25–75% INNER</span>}
+                  {v4BandState.middle && v4BandAvailability.middle && <span><i className="v4-band-legend-middle" /> MIDDLE · 5–95% WARNING / 25–75% INNER</span>}
+                  {v4BandState.reference && v4BandAvailability.reference && <span><i className="v4-band-legend-reference" /> REFERENCE · 5–95% WARNING / 25–75% INNER</span>}
                   <small>{(series.baseline_points || []).length > 0
                     ? "BASELINE VERSION · " + (series.baseline_id || "ACTIVE")
                     : (series.v4_points || []).some((point) => Number.isFinite(point.seasonal_base))
