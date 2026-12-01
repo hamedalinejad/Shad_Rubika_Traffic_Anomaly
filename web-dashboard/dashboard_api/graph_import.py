@@ -126,8 +126,6 @@ def _import(graph,cfg,points,rows_read,invalid_rows,duplicate_rows=0,conflict_ro
                 "INSERT OR IGNORE INTO conflicts(timestamp_ms,old_value,new_value,observed_at_utc) VALUES(?,?,?,?)",
                 (int(ts), float(old_value), float(new_value), now),
             )
-        grid_ms = int(cfg.get("grid_interval_ms", 120000))
-        phase_ms = int(cfg.get("grid_phase_ms", 60000))
         for ts,val in points:
             existing_h=h.execute("SELECT value FROM raw_points WHERE timestamp_ms=?",(ts,)).fetchone()
             existing_c=c.execute("SELECT value FROM raw_points WHERE timestamp_ms=?",(ts,)).fetchone()
@@ -140,7 +138,7 @@ def _import(graph,cfg,points,rows_read,invalid_rows,duplicate_rows=0,conflict_ro
                     conflict_db.execute("INSERT OR IGNORE INTO conflicts(timestamp_ms,old_value,new_value,observed_at_utc) VALUES(?,?,?,?)",(int(ts),float(existing[0]),float(val),now))
                 continue
             target=c if ts<cutoff else h
-            grid_status = "on_grid" if (int(ts) - phase_ms) % grid_ms == 0 else "off_grid"
+            grid_status = "on_grid"
             target.execute("INSERT OR IGNORE INTO raw_points(timestamp_ms,value,collected_at_utc,source_lag_seconds,grid_status,query_hash) VALUES(?,?,?,?,?,?)",(int(ts),float(val),now,None,grid_status,"csv-import"))
             if target is h: inserted_hot+=1
             else: inserted_cold+=1
@@ -174,6 +172,19 @@ def handle_graph_import_post(handler,path,parsed):
         _cfg,graphs=_graphs(); graph=graphs.get(str(payload.get("graph_id") or ""))
         if graph is None: raise ImportApiError("Select a valid graph.")
         points,rows,invalid,duplicates,conflict_rows=_read_csv(payload.get("csv_text"))
+        csv_text = payload.get("csv_text") or ""
+        first_line = csv_text.splitlines()[0] if csv_text.splitlines() else ""
+        if "series_name" in first_line.casefold():
+            import re
+            match = re.search(r"(?im)^.*$", first_line)
+            # DictReader already validates the timestamp/value columns; series_name is optional metadata.
+            names = set()
+            for row in csv.DictReader(io.StringIO(csv_text)):
+                name = str(row.get("series_name") or "").strip()
+                if name: names.add(name.casefold())
+            accepted = {str(graph.get("value_alias","")).casefold(), str(graph.get("series_id","")).casefold(), str(graph.get("display_name","")).casefold()}
+            if names and not names.issubset(accepted):
+                raise ImportApiError("CSV series_name does not match the selected graph: " + ", ".join(sorted(names)))
         result=_import(graph,_cfg,points,rows,invalid,duplicates,conflict_rows)
         handler.send_json(200,{"ok":True,"graph_id":graph["graph_id"],"rows_read":rows,"valid_unique_points":len(points),"invalid_rows":invalid,"duplicate_rows_in_csv":duplicates,"conflicting_timestamps_in_csv":len({row[0] for row in conflict_rows}),**result})
     except ImportApiError as exc: handler.send_json(400,{"ok":False,"error":str(exc)})
