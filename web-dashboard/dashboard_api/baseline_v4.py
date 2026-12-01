@@ -77,6 +77,7 @@ def _read_points(graph_id: str):
     points = [(ts, *rows[ts]) for ts in sorted(rows)]
     # Preserve an auditable explanation for every observation excluded by the
     # artifact builder. A low valid ratio must never appear without its cause.
+    graph["_conflicted_timestamps"] = conflicted
     graph["_read_quality"] = {
         "conflicted_timestamps_excluded": conflict_count_total,
         "rows_remaining_after_conflict_exclusion": len(points),
@@ -251,14 +252,16 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     residual_seed = _median(seasonal_residuals)
     residual_seed_mad = _mad(seasonal_residuals)
     residual_seed_sigma = 1.4826 * residual_seed_mad if residual_seed_mad is not None and residual_seed_mad > 0 else None
-    valid_ratio = len(valid) / max(1, len(history))
-    gaps = max(0, len(history) - len(valid))
+    conflicted_timestamps = graph.get("_conflicted_timestamps") or set()
+    history_conflict_count = sum(1 for ts in conflicted_timestamps if cutoff <= int(ts) <= last_ts)
+    history_raw_count = len(history) + history_conflict_count
+    valid_ratio = len(valid) / max(1, history_raw_count)
+    gaps = max(0, history_raw_count - len(valid))
     quality_counts = {
         status: sum(1 for point in history if point[4] == status)
         for status in sorted({point[4] for point in history})
     }
     read_quality = dict(graph.get("_read_quality") or {})
-    history_conflict_count = min(len(history), int(read_quality.get("conflicted_timestamps_excluded") or 0))
     history_non_finite_count = sum(1 for point in history if not math.isfinite(point[1]))
     history_negative_count = sum(1 for point in history if math.isfinite(point[1]) and point[1] < 0)
     history_quality_excluded_count = sum(
@@ -314,7 +317,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "slot_ms": SLOT_MS,
             "median_source_lag_seconds": _median(lags),
             "quality_breakdown": {
-                "history_raw_points": len(history),
+                "history_raw_points": history_raw_count,
                 "history_valid_points": len(valid),
                 "history_conflicted_timestamps_excluded": history_conflict_count,
                 "history_quality_excluded_points": history_quality_excluded_count,
