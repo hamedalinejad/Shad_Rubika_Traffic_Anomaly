@@ -197,10 +197,17 @@ def _collect_graph_with_store(cfg, graph, store):
     try:
         client = _client(cfg)
         last = store.latest_timestamp()
-        mode = "initial" if last is None else "incremental"
+        metadata = json.loads(store.metadata_path.read_text(encoding="utf-8"))
+        initial_status = (metadata.get("initial_collection") or {}).get("status")
+        initial_completed_empty = last is None and initial_status == "success"
+        mode = "incremental" if last is not None or initial_completed_empty else "initial"
 
-        if last is None:
+        if last is None and mode == "initial":
             start_ms = max(0, now_ms - int(cfg.get("initial_history_days", 100)) * 86400000)
+        elif last is None:
+            # A fully successful but empty initial history must not cause the
+            # Collector to re-request 100 days on every two-minute cycle.
+            start_ms = max(0, now_ms - max(60, int(cfg.get("incremental_overlap_seconds", 900))) * 1000)
         else:
             # Small overlap catches delayed writes and boundary jitter without
             # downloading two days of already stored observations every cycle.
