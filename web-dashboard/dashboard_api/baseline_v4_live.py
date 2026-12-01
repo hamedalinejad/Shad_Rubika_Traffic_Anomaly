@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 REGISTRY_PATH = ROOT / "collector_v4" / "registry.json"
 ARTIFACT_ROOT = ROOT / "data" / "baseline_v4"
 CACHE_MAX_POINTS = 2000
-REPLAY_ENGINE_VERSION = "2026-12-01-slot-median-cadence-neutral-health-v4-raw-exact"
+REPLAY_ENGINE_VERSION = "2026-12-01-slot-median-cadence-neutral-health-v5-raw-only-before-baseline"
 DAY_MS = 86_400_000
 GRID_MS = 120_000
 SEASONAL_DAYS = 42
@@ -743,10 +743,33 @@ def _cache_path(graph_id):
     return ARTIFACT_ROOT / graph_id / "live_replay_cache.json"
 
 
+def _raw_only_points(raw):
+    """Expose independent source telemetry even before the initial model exists."""
+    points = []
+    for timestamp_ms, value, collected_at, source_lag, quality, raw_exact in raw:
+        points.append({
+            "timestamp_ms": int(timestamp_ms),
+            "source_timestamp_ms": int(timestamp_ms),
+            "receive_timestamp_utc": collected_at,
+            "source_lag_seconds": source_lag,
+            "transform": "none",
+            "seasonal_source": "not_available_before_initial_baseline",
+            "actual_raw": float(value),
+            "actual_raw_exact": str(raw_exact),
+            "seasonal_base": None,
+            "seasonal_sigma_mad": None,
+            "near_expected": None,
+            "middle_expected": None,
+            "reference_expected": None,
+            "quality": str(quality or "unknown"),
+            "status": "RAW_ONLY",
+        })
+    return points
+
+
 def _get_model_unlocked(graph: dict):
-    artifact_id, artifact = _artifact_for(graph)
-    if not artifact_id:
-        return None, {"status": "BASELINE_NOT_BUILT", "reason": "Build the initial Formula V4 baseline first."}, None
+    # Raw telemetry is an independent display layer. Read it before resolving
+    # the model artifact so a missing initial baseline cannot blank the chart.
     raw, source_meta, signature = _read_raw(graph)
     if not raw:
         latest_stored = source_meta.get("latest_timestamp_ms")
@@ -757,10 +780,11 @@ def _get_model_unlocked(graph: dict):
             "database_latest_age_seconds": stored_age,
             "reason": "No valid V4 observations are available; inspect stored timestamp quality and source clock.",
             **source_meta,
-        }, artifact_id
+        }, None
+    artifact_id, artifact = _artifact_for(graph)
     cache_path = _cache_path(graph["graph_id"])
     fingerprint = json.dumps({
-        "artifact_id": artifact_id,
+        "artifact_id": artifact_id or "RAW_ONLY",
         "engine_version": REPLAY_ENGINE_VERSION,
         "signature": signature,
         "latest": source_meta.get("latest_timestamp_ms"),
@@ -773,7 +797,18 @@ def _get_model_unlocked(graph: dict):
                 return cached.get("points", []), cached.get("diagnostics", {}), artifact_id
         except (OSError, ValueError, TypeError):
             pass
-    points, diagnostics = _replay(graph, artifact_id, artifact, raw, source_meta)
+    if artifact_id:
+        points, diagnostics = _replay(graph, artifact_id, artifact, raw, source_meta)
+    else:
+        points = _raw_only_points(raw)
+        diagnostics = {
+            "status": "BASELINE_NOT_BUILT",
+            "model_readiness": "BASELINE_NOT_BUILT",
+            "raw_only": True,
+            "raw_points_available": len(points),
+            "reason": "Raw V4 telemetry is available and displayed. Build the initial Formula V4 baseline to enable Seasonal, Near, Middle and Reference lines.",
+            **source_meta,
+        }
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     temp = cache_path.with_suffix(".json.tmp")
     temp.write_text(json.dumps({

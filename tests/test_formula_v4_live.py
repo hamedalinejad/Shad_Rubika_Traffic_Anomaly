@@ -6,6 +6,7 @@ import json
 import math
 import sys
 import time
+import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,6 +19,7 @@ from dashboard_api.baseline_v4_live import (  # noqa: E402
     GRID_MS,
     TZ,
     _calibration_stats,
+    _get_model,
     _replay,
     _select_requested_window,
     _slot,
@@ -40,6 +42,32 @@ def synthetic_raw(days: int):
 
 
 class FormulaV4LiveTests(unittest.TestCase):
+    def test_actual_raw_points_remain_available_before_baseline_is_built(self):
+        timestamp_ms = 1_780_000_000_000
+        raw = [(timestamp_ms, 123.456789, "2026-12-01T10:00:00Z", 120.0, "valid", "123.4567890123456789")]
+        source_meta = {
+            "raw_count": 1,
+            "valid_count": 1,
+            "latest_timestamp_ms": timestamp_ms,
+            "latest_valid_timestamp_ms": timestamp_ms,
+        }
+        graph = {"graph_id": "raw-only-test", "series_id": "TEST"}
+        with tempfile.TemporaryDirectory() as temporary, \
+             patch("dashboard_api.baseline_v4_live._read_raw", return_value=(raw, source_meta, "db-signature")), \
+             patch("dashboard_api.baseline_v4_live._artifact_for", return_value=(None, None)), \
+             patch("dashboard_api.baseline_v4_live._cache_path", return_value=Path(temporary) / "cache.json"):
+            points, diagnostics, artifact_id = _get_model(graph)
+
+        self.assertIsNone(artifact_id)
+        self.assertEqual(diagnostics["status"], "BASELINE_NOT_BUILT")
+        self.assertTrue(diagnostics["raw_only"])
+        self.assertEqual(len(points), 1)
+        self.assertEqual(points[0]["timestamp_ms"], timestamp_ms)
+        self.assertEqual(points[0]["actual_raw"], 123.456789)
+        self.assertEqual(points[0]["actual_raw_exact"], "123.4567890123456789")
+        self.assertIsNone(points[0]["seasonal_base"])
+        self.assertEqual(points[0]["status"], "RAW_ONLY")
+
     def test_live_overlay_uses_time_window_without_snapping_timestamps(self):
         requested = [1_000_000, 2_000_000, 3_000_000]
         model = [

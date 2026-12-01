@@ -1,6 +1,7 @@
 """Regression tests for the versioned Baseline publication contract."""
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from datetime import datetime, timezone
