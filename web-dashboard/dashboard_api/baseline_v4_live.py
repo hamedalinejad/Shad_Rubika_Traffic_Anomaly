@@ -477,6 +477,11 @@ def handle_post(handler, path, parsed):
         for series_id, raw_timestamps in requested.items():
             graph = registry.get(str(series_id))
             if not graph:
+                response[str(series_id)] = {
+                    "status": "NOT_IN_V4_REGISTRY",
+                    "reason": "This live signal is not registered in the Formula V4 graph registry.",
+                    "points": [],
+                }
                 continue
             if not isinstance(raw_timestamps, list):
                 response[series_id] = {"status": "INVALID_REQUEST", "points": [], "reason": "Timestamp list is invalid."}
