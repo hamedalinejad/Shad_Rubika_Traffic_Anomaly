@@ -75,7 +75,7 @@ def _fetch(client, graph, start_ms, end_ms, cfg, store, query_hash):
     retries = max(0, min(5, int(cfg.get("chunk_retries", 3))))
     ranges = [(cursor, min(end_ms, cursor + chunk_ms)) for cursor in range(start_ms, end_ms, chunk_ms)]
     expected_cadence = max(1, int(cfg.get("expected_cadence_seconds", 120)))
-    max_points = max(2000, int(chunk_ms / 1000 / expected_cadence * 2))
+    max_points = max(2000, int(chunk_ms / 1000 / min(expected_cadence, 10) * 1.5))
     totals = {"received": 0, "inserted": 0, "conflicts": 0, "failed_chunks": 0, "retried_chunks": 0}
     print(f"{graph['graph_id']}: fetching {len(ranges)} chunks with {workers} workers ({chunk_days} days/request)")
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="v4-fetch") as pool:
@@ -118,8 +118,8 @@ def collect_graph(cfg, graph):
             "points_received": summary["received"],
             "points_inserted": summary["inserted"],
             "conflicting_values": summary["conflicts"],
-            "coverage_ratio": None,
-            "coverage_basis": "timestamp span and inferred cadence; no fixed grid phase",
+            "coverage_ratio": (json.loads(store.metadata_path.read_text(encoding="utf-8")).get("coverage") or {}).get("coverage_ratio"),
+            "coverage_basis": "unique timestamps / expected timestamps from median observed cadence; no fixed phase",
         }
         incomplete = summary["failed_chunks"] > 0 or summary["conflicts"] > 0 or summary["received"] == 0
         status = ("partial_history" if incomplete else "success") if mode == "initial" else ("partial" if incomplete else "success")
