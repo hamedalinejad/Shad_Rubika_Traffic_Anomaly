@@ -2,7 +2,7 @@ name: Production Build Validation
 
 on:
   push:
-    branches: [main]
+    branches: [main, baseline-v4]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -101,7 +101,7 @@ jobs:
           PY
       - name: Validate Baseline publication and active-pointer contract
         env:
-          PYTHONPATH: .
+          PYTHONPATH: .:web-dashboard
         run: python -m unittest discover -s tests -p "test_*.py" -v
 
       - name: Validate Collector-owned DCN dashboard assets
