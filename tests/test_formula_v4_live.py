@@ -11,7 +11,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "web-dashboard"))
 
 from dashboard_api.baseline_v4_live import (  # noqa: E402
     GRID_MS,
-    GRID_PHASE_MS,
     TZ,
     _calibration_stats,
     _replay,
@@ -22,8 +21,7 @@ from dashboard_api.baseline_v4_live import (  # noqa: E402
 
 def synthetic_raw(days: int):
     rows = []
-    start = GRID_PHASE_MS + 1_700_000_000_000
-    start += (GRID_PHASE_MS - start) % GRID_MS
+    start = 1_700_000_001_137  # Deliberately off any fixed-second or phase boundary.
     for index in range(days * 720):
         timestamp = start + index * GRID_MS
         day_index, slot = divmod(index, 720)
@@ -36,8 +34,7 @@ def synthetic_raw(days: int):
 
 class FormulaV4LiveTests(unittest.TestCase):
     def test_same_clock_time_slot_ignores_weekday_identity(self):
-        first = GRID_PHASE_MS + 1_700_000_000_000
-        first += (GRID_PHASE_MS - first) % GRID_MS
+        first = 1_700_000_001_137  # Same instant next week must map to the same clock slot.
         next_week = first + 7 * 86_400_000
         self.assertEqual(_slot(first), _slot(next_week))
         local = datetime.fromtimestamp(first / 1000, timezone.utc).astimezone(TZ)
