@@ -14,6 +14,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from urllib.parse import parse_qs
 
+from .baseline_v4_common import median_per_key
+
 ROOT = Path(__file__).resolve().parents[2]
 REGISTRY = ROOT / "collector_v4" / "registry.json"
 OUTPUT = ROOT / "data" / "baseline_v4"
@@ -190,7 +192,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
         local_day = datetime.fromtimestamp(ts / 1000, timezone.utc).astimezone(TZ).date().isoformat()
         slot_day_values[_slot_key(ts)][local_day].append(value)
     slot_day_medians = {
-        slot: {day: _median(values) for day, values in days.items()}
+        slot: median_per_key(days)
         for slot, days in slot_day_values.items()
     }
 
