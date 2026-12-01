@@ -674,7 +674,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
     delayed_limit = max(600.0, 6.0 * float(GRID_MS) / 1000.0)
     if freshness_age is None:
         data_health = "STALE"
-    elif freshness_age < 0:
+    elif freshness_age < 0 or (latest_stored_age is not None and latest_stored_age < 0):
         data_health = "CLOCK_SKEW"
     elif freshness_age > delayed_limit:
         data_health = "STALE"
