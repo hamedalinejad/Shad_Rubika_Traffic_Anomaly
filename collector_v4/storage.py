@@ -25,6 +25,9 @@ class GraphStore:
         self.metadata_path = self.root / "metadata.json"
         self.hot_days = int(hot_days)
         self.root.mkdir(parents=True, exist_ok=True)
+        self.initialize()
+
+    def initialize(self) -> None:
         self._init(self.hot_path)
         self._init(self.cold_path)
         self._init_metadata()
