@@ -531,6 +531,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         "formula_version": artifact.get("formula_version", "unknown"),
         "processed_raw_points": len(raw),
         "valid_source_points": valid_count,
+        "valid_on_grid_points": valid_count,  # backward-compatible diagnostic alias; no fixed grid gate
         "seasonal_ready_points": seasonal_ready_count,
         "reference_ready_points": reference_ready_count,
         "output_points": len(output),
