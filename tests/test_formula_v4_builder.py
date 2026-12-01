@@ -51,7 +51,8 @@ class FormulaV4BuilderTests(unittest.TestCase):
                     ts = start + (day * 720 + slot) * 120_000
                     rows.append((ts, 100.0 + slot / 10.0, "2026-01-10T00:00:00Z", 300.0, "unknown", "test"))
             conn.executemany("INSERT INTO raw_points VALUES(?,?,?,?,?,?)", rows)
-            # These must remain in the raw store but never seed a seasonal artifact.
+            # Only genuinely invalid/stale samples are excluded. Legacy
+            # off-grid/order/duplicate labels must not erase canonical values.
             for excluded_index, quality in enumerate(("stale", "off_grid", "duplicate", "out_of_order")):
                 conn.execute(
                     "UPDATE raw_points SET grid_status=? WHERE timestamp_ms=?",
@@ -106,7 +107,8 @@ class FormulaV4BuilderTests(unittest.TestCase):
         ))
         self.assertEqual(artifact["quality"]["status"], "DEGRADED")
         self.assertEqual(artifact["source"]["raw_point_count"], 7200)
-        self.assertEqual(artifact["source"]["valid_point_count"], 7200 - 4)
+        self.assertEqual(artifact["source"]["valid_point_count"], 7200 - 1)
+        self.assertEqual(artifact["source"]["quality_breakdown"]["history_quality_excluded_points"], 1)
         self.assertTrue(any("Less than 28 days" in reason for reason in artifact["quality"]["reasons"]))
 
     def test_conflicts_are_counted_in_valid_ratio_and_quality_breakdown(self):
@@ -125,8 +127,8 @@ class FormulaV4BuilderTests(unittest.TestCase):
         quality = artifact["source"]["quality_breakdown"]
         self.assertEqual(quality["history_conflicted_timestamps_excluded"], 1)
         self.assertEqual(quality["history_raw_points"], 7200)
-        self.assertEqual(quality["history_valid_points"], 7195)
-        self.assertAlmostEqual(artifact["source"]["valid_ratio"], 7195 / 7200, places=6)
+        self.assertEqual(quality["history_valid_points"], 7198)
+        self.assertAlmostEqual(artifact["source"]["valid_ratio"], 7198 / 7200, places=6)
 
     def test_seed_uses_prior_day_references_and_remains_finite(self):
         result = baseline_v4.build_one(self.graph_id, min_points=100)
