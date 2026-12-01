@@ -368,13 +368,23 @@ function Chart({
                 .map((point) => ({ timestamp_ms: point.timestamp_ms, value: Number(point[line.key]), source: point }));
               if (!points.length) return null;
               const latest = points[points.length - 1];
-              const path = points.length > 1 ? linePath(points) : "";
               const detail = latest.source;
+              const segments: typeof points[] = [];
+              for (const point of points) {
+                const current = segments[segments.length - 1];
+                if (!current || point.timestamp_ms - current[current.length - 1].timestamp_ms > 180_000) {
+                  segments.push([point]);
+                } else {
+                  current.push(point);
+                }
+              }
               return (
                 <g key={line.key}>
-                  {path && <path d={path} fill="none" stroke={line.color} strokeWidth="2.2" strokeDasharray={line.dash} strokeLinecap="round" strokeLinejoin="round">
-                    <title>Formula V4 · {line.label} · {points.length} causal points · artifact {item.v4_artifact_id || "not identified"}</title>
-                  </path>}
+                  {segments.filter((segment) => segment.length > 1).map((segment, segmentIndex) => (
+                    <path key={line.key + "-segment-" + segmentIndex} d={linePath(segment)} fill="none" stroke={line.color} strokeWidth="2.2" strokeDasharray={line.dash} strokeLinecap="round" strokeLinejoin="round">
+                      <title>Formula V4 · {line.label} · {segment.length} contiguous causal points · artifact {item.v4_artifact_id || "not identified"}</title>
+                    </path>
+                  ))}
                   {points.map((point) => {
                     const source = point.source;
                     const pointZ = line.layer === "middle" ? source.middle_z : line.layer === "reference" ? source.reference_z : source.near_z;
