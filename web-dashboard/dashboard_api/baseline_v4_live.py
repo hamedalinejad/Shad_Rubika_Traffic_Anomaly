@@ -17,7 +17,7 @@ from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 ROOT = Path(__file__).resolve().parents[2]
 REGISTRY_PATH = ROOT / "collector_v4" / "registry.json"
@@ -40,7 +40,13 @@ INVALID_QUALITY = {
     "off_grid", "invalid", "conflict", "stale", "duplicate",
     "out_of_order", "collector_error", "interpolated",
 }
-TZ = ZoneInfo("Asia/Tehran")
+try:
+    TZ = ZoneInfo("Asia/Tehran")
+except ZoneInfoNotFoundError:
+    # The supported Windows portable-Python runtime may not ship an IANA
+    # timezone database. Iran has used UTC+03:30 without DST since 2023,
+    # which covers the V4 100-day source window.
+    TZ = timezone(timedelta(hours=3, minutes=30))
 _MODEL_LOCKS: dict[str, threading.Lock] = {}
 _MODEL_LOCKS_GUARD = threading.Lock()
 
