@@ -374,6 +374,19 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         else:
             base, slot_count, seasonal_reference_count = seasonal_for(slot, local_day)
             seasonal_source = "CAUSAL_REPLAY"
+        # Artifact MAD gives a provisional seasonal spread envelope during WARMUP.
+        # This is not a calibrated forecast-error or operational alert band.
+        seasonal_mad = None
+        if isinstance(artifact_profile, dict):
+            try:
+                candidate_mad = float(artifact_profile.get("mad_raw"))
+                if math.isfinite(candidate_mad) and candidate_mad >= 0:
+                    seasonal_mad = candidate_mad
+            except (TypeError, ValueError, OverflowError):
+                pass
+        seasonal_sigma_mad = 1.4826 * seasonal_mad if seasonal_mad is not None else None
+        seasonal_outer_delta = 1.2815515655 * seasonal_sigma_mad if seasonal_sigma_mad is not None else None
+        seasonal_inner_delta = 0.6744897502 * seasonal_sigma_mad if seasonal_sigma_mad is not None else None
         residual = None if base is None else value - base
         if residual is not None:
             seasonal_ready_count += 1
@@ -445,6 +458,11 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                 "seasonal_source": seasonal_source,
                 "actual_raw": value,
                 "seasonal_base": base,
+                "seasonal_sigma_mad": seasonal_sigma_mad,
+                "seasonal_outer_low": base - seasonal_outer_delta if base is not None and seasonal_outer_delta is not None else None,
+                "seasonal_outer_high": base + seasonal_outer_delta if base is not None and seasonal_outer_delta is not None else None,
+                "seasonal_inner_low": base - seasonal_inner_delta if base is not None and seasonal_inner_delta is not None else None,
+                "seasonal_inner_high": base + seasonal_inner_delta if base is not None and seasonal_inner_delta is not None else None,
                 "near_expected": near_expected,
                 "middle_expected": middle_expected,
                 "reference_expected": reference_expected,
