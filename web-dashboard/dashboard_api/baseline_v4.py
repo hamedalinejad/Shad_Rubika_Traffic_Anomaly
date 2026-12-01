@@ -1,6 +1,7 @@
 """Initial Formula V4 baseline builder. This module only builds versioned baseline artifacts."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import sqlite3
@@ -59,12 +60,12 @@ def _read_points(graph_id: str):
                     conflicted.update(int(x[0]) for x in conn.execute("SELECT DISTINCT timestamp_ms FROM conflicts"))
                 except sqlite3.Error:
                     pass
-                for ts, value, collected, lag, grid in conn.execute(
-                    "SELECT timestamp_ms,value,collected_at_utc,source_lag_seconds,grid_status "
+                for ts, value, collected, lag, grid, query_hash in conn.execute(
+                    "SELECT timestamp_ms,value,collected_at_utc,source_lag_seconds,grid_status,query_hash "
                     "FROM raw_points ORDER BY timestamp_ms"
                 ):
                     ts = int(ts)
-                    row = (float(value), collected, lag, str(grid or "unknown"))
+                    row = (float(value), collected, lag, str(grid or "unknown"), str(query_hash or ""))
                     if ts in rows and rows[ts][0] != row[0]:
                         conflicted.add(ts)
                     else:
@@ -81,6 +82,7 @@ def _read_points(graph_id: str):
     graph["_read_quality"] = {
         "conflicted_timestamps_excluded": conflict_count_total,
         "rows_remaining_after_conflict_exclusion": len(points),
+        "query_hashes": sorted({row[5] for row in points if row[5]}),
         "grid_status_counts_all_non_conflicted_rows": {
             status: sum(1 for row in points if row[4] == status)
             for status in sorted({row[4] for row in points})
@@ -156,7 +158,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     # Estimate and remove each day's level before learning the shared intraday
     # shape, so persistent daily level changes are left to Near/Middle/Reference.
     slot_day_values = defaultdict(lambda: defaultdict(list))
-    for ts, value, _collected, _lag, grid in valid:
+    for ts, value, _collected, _lag, grid, _query_hash in valid:
         if grid in {"invalid", "conflict"}:
             continue
         local_day = datetime.fromtimestamp(ts / 1000, timezone.utc).astimezone(TZ).date().isoformat()
@@ -234,7 +236,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
 
     # Initialize Near/Middle from recent observations against prior local days.
     seasonal_residuals = []
-    for ts, value, _collected, _lag, _grid in valid[-30:]:
+    for ts, value, _collected, _lag, _grid, _query_hash in valid[-30:]:
         local_day = datetime.fromtimestamp(ts / 1000, timezone.utc).astimezone(TZ).date().isoformat()
         prior_level = _median([level for day, level in daily_levels.items() if day < local_day])
         if prior_level is None:
@@ -307,6 +309,12 @@ def build_one(graph_id: str, *, min_points: int = 1000):
         "display_name": graph["display_name"],
         "source": {
             "storage": "collector_v4_hot_cold_sqlite",
+            "query_hashes": (graph.get("_read_quality") or {}).get("query_hashes", []),
+            "registry_hash": hashlib.sha256(REGISTRY.read_bytes()).hexdigest(),
+            "builder_engine_version": "formula-v4-builder-slot-median-v2",
+            "snapshot_hash": hashlib.sha256("".join(
+                f"{p[0]}|{p[1]:.17g}|{p[5]}\n" for p in points
+            ).encode("utf-8")).hexdigest(),
             "first_timestamp_ms": first_ts,
             "last_timestamp_ms": last_ts,
             "history_days_available": round(span_days, 3),
