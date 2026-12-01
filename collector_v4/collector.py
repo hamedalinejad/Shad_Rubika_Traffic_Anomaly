@@ -142,6 +142,11 @@ def _fetch(client, graph, ranges, cfg, store, query_hash):
         f"{graph['graph_id']}: fetching {len(ranges)} chunks with {workers} workers "
         f"(maxDataPoints={max_points:,}; chunk target={chunk_days} days)"
     )
+    # Mark work before dispatch. If the process is killed mid-request, these
+    # ranges remain recoverable on the next collector cycle.
+    for start, end in ranges:
+        store.record_chunk(start, end, "in_progress", attempts=0)
+
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="v4-fetch") as pool:
         futures = {
             pool.submit(_fetch_chunk, client, graph, start, end, max_points, retries): (start, end)
@@ -169,7 +174,7 @@ def _fetch(client, graph, ranges, cfg, store, query_hash):
                 )
             except Exception as exc:
                 totals["failed_chunks"] += 1
-                totals["retried_chunks"] += 1
+                totals["retried_chunks"] += int(retries > 0)
                 totals["retries_total"] += retries
                 detail = f"{type(exc).__name__}: {exc}"
                 try:
