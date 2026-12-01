@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -68,6 +69,21 @@ class FormulaV4CollectorTests(unittest.TestCase):
             ).fetchone()[0]
         self.assertEqual(original[0], 10.0)
         self.assertEqual(conflicts, 1)
+
+    def test_ingestion_classifies_fresh_stale_future_and_historical_backfill(self):
+        now_ms = int(time.time() * 1000)
+        self.store.insert_points([
+            (now_ms - 10_000, 1.0),
+            (now_ms - 3_600_000, 2.0),
+            (now_ms + 600_000, 3.0),
+        ], "query-hash")
+        self.store.insert_points([(1_700_000_000_123, 4.0)], "query-hash", historical_backfill=True)
+        with sqlite3.connect(self.store.hot_path) as conn:
+            statuses = dict(conn.execute("SELECT value,grid_status FROM raw_points"))
+        self.assertEqual(statuses[1.0], "accepted")
+        self.assertEqual(statuses[2.0], "stale")
+        self.assertEqual(statuses[3.0], "future_timestamp")
+        self.assertEqual(statuses[4.0], "historical_backfill")
 
     def test_arbitrary_source_timestamps_are_preserved_without_phase_filtering(self):
         points = [(1_700_000_001_123, 1.0), (1_700_000_011_127, 2.0), (1_700_000_026_141, 3.0)]
