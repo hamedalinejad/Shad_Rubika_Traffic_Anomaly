@@ -205,6 +205,14 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
     if not raw:
         return [], {"status": "NO_DATA", **source_meta}
     params = artifact.get("initial_state") or {}
+    artifact_source = artifact.get("source") or {}
+    artifact_seasonal = artifact.get("seasonal") or {}
+    artifact_slots = artifact_seasonal.get("slots") if isinstance(artifact_seasonal.get("slots"), dict) else {}
+    artifact_cutoff_ms = artifact_source.get("last_timestamp_ms")
+    try:
+        artifact_cutoff_ms = int(artifact_cutoff_ms) if artifact_cutoff_ms is not None else None
+    except (TypeError, ValueError, OverflowError):
+        artifact_cutoff_ms = None
     near_tau = max(1.0, float(params.get("near_tau_minutes") or 6.0)) * 60.0
     middle_tau = max(1.0, float(params.get("middle_tau_minutes") or 24.0)) * 60.0
     near_clip_sigma = max(0.1, float(params.get("near_clip_sigma") or 2.5))
@@ -221,6 +229,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
     }
     last_stats_at = 0
     last_state_update_ts = None
+    artifact_applied = False
     output = []
     valid_count = 0
     seasonal_ready_count = 0
@@ -253,12 +262,53 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                 weighted.extend((value, weight) for _, value in seasonal_windows[neighbor])
         return _weighted_median(weighted), exact_count, len(weighted)
 
+    def activate_initial_artifact(first_live_timestamp_ms: int):
+        nonlocal artifact_applied, last_stats_at, last_state_update_ts
+        # The builder's frozen slot profile is valid for targets strictly newer
+        # than its source cutoff. Historical targets stay causal-replayed so
+        # their Expected values never include themselves or later observations.
+        near_seed = params.get("near_residual_seed_raw")
+        middle_seed = params.get("middle_residual_seed_raw")
+        if near_seed is not None and math.isfinite(float(near_seed)):
+            state["near"] = float(near_seed)
+        if middle_seed is not None and math.isfinite(float(middle_seed)):
+            state["middle"] = float(middle_seed)
+        seed_residuals.clear()
+        residual_history.clear()
+        reference_start = first_live_timestamp_ms - REFERENCE_WINDOW_MS
+        reference_end = first_live_timestamp_ms - REFERENCE_OLDER_MS
+        for prior_ts, prior_value, _received, _lag, prior_quality in raw:
+            if prior_ts < reference_start or prior_ts > reference_end:
+                continue
+            if (prior_ts - GRID_PHASE_MS) % GRID_MS != 0 or prior_quality.casefold() in INVALID_QUALITY:
+                continue
+            prior_slot = _slot(prior_ts)
+            prior_profile = artifact_slots.get(str(prior_slot))
+            if not isinstance(prior_profile, dict):
+                continue
+            prior_base = prior_profile.get("seasonal_base_raw")
+            try:
+                prior_base = float(prior_base)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if math.isfinite(prior_base):
+                residual_history.append((prior_ts, prior_value - prior_base))
+        for path_name in ("near", "middle", "reference"):
+            pending[path_name].clear()
+            mature[path_name].clear()
+            stats[path_name] = {"bias": None, "sigma": None, "count": 0, "ess": None, "span_ms": 0}
+        last_stats_at = first_live_timestamp_ms
+        last_state_update_ts = artifact_cutoff_ms
+        artifact_applied = True
+
     for timestamp_ms, value, collected_at, source_lag, quality in raw:
         # Non-finite, off-grid, duplicate/conflict and collector-fault samples
         # are not model observations. They remain present in the raw store.
         on_grid = (timestamp_ms - GRID_PHASE_MS) % GRID_MS == 0
         if not on_grid or quality.casefold() in INVALID_QUALITY:
             continue
+        if artifact_cutoff_ms is not None and timestamp_ms > artifact_cutoff_ms and not artifact_applied:
+            activate_initial_artifact(timestamp_ms)
         advance_calibration(timestamp_ms)
         slot = _slot(timestamp_ms)
         slot_cutoff = timestamp_ms - SEASONAL_DAYS * DAY_MS
@@ -267,7 +317,22 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
             window = seasonal_windows[relevant_slot]
             while window and window[0][0] < slot_cutoff:
                 window.popleft()
-        base, slot_count, seasonal_reference_count = seasonal_for(slot, timestamp_ms)
+        artifact_profile = artifact_slots.get(str(slot)) if artifact_applied else None
+        if isinstance(artifact_profile, dict):
+            try:
+                base = float(artifact_profile.get("seasonal_base_raw"))
+            except (TypeError, ValueError, OverflowError):
+                base = None
+            if base is not None and math.isfinite(base):
+                slot_count = int(artifact_profile.get("sample_count") or 0)
+                seasonal_reference_count = int(artifact_profile.get("neighbor_sample_count") or slot_count)
+                seasonal_source = "INITIAL_ARTIFACT"
+            else:
+                base, slot_count, seasonal_reference_count = seasonal_for(slot, timestamp_ms)
+                seasonal_source = "CAUSAL_REPLAY_FALLBACK"
+        else:
+            base, slot_count, seasonal_reference_count = seasonal_for(slot, timestamp_ms)
+            seasonal_source = "CAUSAL_REPLAY"
         residual = None if base is None else value - base
         if residual is not None:
             seasonal_ready_count += 1
@@ -333,6 +398,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                 "receive_timestamp_utc": collected_at,
                 "source_lag_seconds": source_lag,
                 "transform": (artifact.get("semantics") or {}).get("transform", "none"),
+                "seasonal_source": seasonal_source,
                 "actual_raw": value,
                 "seasonal_base": base,
                 "near_expected": near_expected,
@@ -408,12 +474,17 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         "output_points": len(output),
         "seasonal_history_days": SEASONAL_DAYS,
         "calibration_target_days": CALIBRATION_DAYS,
+        "initial_artifact_cutoff_timestamp_ms": artifact_cutoff_ms,
+        "initial_artifact_slot_count": len(artifact_slots),
+        "initial_artifact_slot_coverage": artifact_seasonal.get("slot_coverage"),
+        "initial_artifact_quality_status": (artifact.get("quality") or {}).get("status"),
+        "initial_artifact_applied_to_live_points": artifact_applied,
         "last_near_state_raw": state["near"],
         "last_middle_state_raw": state["middle"],
         "near_tau_minutes": near_tau / 60.0,
         "middle_tau_minutes": middle_tau / 60.0,
         "compute_seconds": round(compute_seconds, 4),
-        "note": "Causal replay; every target is evaluated before its raw value updates model state. CALIBRATED_REVIEW is not operational READY: the minimum ESS and empirical band/event-budget policy still require approval.",
+        "note": "Historical targets are causal-replayed. Targets newer than the initial artifact cutoff use the frozen artifact Seasonal slot profile and Near/Middle seeds; updates occur only after each target is scored. CALIBRATED_REVIEW is not operational READY: minimum ESS and empirical band/event-budget policy still require approval.",
         **source_meta,
     }
     return output, diagnostics
