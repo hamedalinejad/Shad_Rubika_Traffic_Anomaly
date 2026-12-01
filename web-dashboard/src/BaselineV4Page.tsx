@@ -14,6 +14,7 @@ export function BaselineV4Page(){
  const [loading,setLoading]=useState(false);
  const [initializing,setInitializing]=useState(true);
  const [error,setError]=useState("");
+ const [errorDetails,setErrorDetails]=useState<any[]>([]);
  const [results,setResults]=useState<BuildResult[]>([]);
  const [buildErrors,setBuildErrors]=useState<any[]>([]);
  const [runs,setRuns]=useState<Record<string,any[]>>({});
@@ -21,7 +22,7 @@ export function BaselineV4Page(){
  useEffect(()=>{let alive=true;fetchBaselineV4Info().then(x=>{if(alive){setGraphs(x.graphs||[]);setInitializing(false);}}).catch(e=>{if(alive){setError(e.message||"Could not load V4 registry.");setInitializing(false);}});return()=>{alive=false;};},[]);
  const selectedGraphs=useMemo(()=>graphs.filter(g=>selected.includes(g.graph_id)),[graphs,selected]);
  async function refreshRuns(ids:string[]){const pairs=await Promise.all(ids.map(async id=>[id,(await fetchBaselineV4Runs(id)).runs||[]] as const));setRuns(old=>({...old,...Object.fromEntries(pairs)}));}
- async function build(){if(!selected.length||loading)return;setLoading(true);setError("");setResults([]);setBuildErrors([]);try{const r=await postBaselineV4Build(selected,minPoints);setResults(r.results||[]);setBuildErrors(r.errors||[]);await refreshRuns(selected);}catch(e:any){setError(e.message||"Baseline build failed.");}finally{setLoading(false);}}
+ async function build(){if(!selected.length||loading)return;setLoading(true);setError("");setResults([]);setBuildErrors([]);setErrorDetails([]);try{const r=await postBaselineV4Build(selected,minPoints);setResults(r.results||[]);setBuildErrors(r.errors||[]);setErrorDetails(r.errors||[]);await refreshRuns(selected);}catch(e:any){setError(e.message||"Baseline build failed.");setErrorDetails((e as any).payload?.errors||[]);}finally{setLoading(false);}}
  function toggle(id:string){setSelected(old=>old.includes(id)?old.filter(x=>x!==id):[...old,id]);}
  return <div className="baseline-v4-page">
   <section className="v4-hero">
@@ -36,13 +37,13 @@ export function BaselineV4Page(){
    <div className="v4-input-note"><Database size={16}/><span>Reads V4 raw_points from Hot and Cold stores. Original source timestamps and raw values remain unchanged; conflicting timestamps are excluded from the build.</span></div>
   </section>
   <section className="v4-section">
-   <div className="v4-section-heading"><div><span className="v4-kicker">02 · BUILD PARAMETERS</span><h3>Initial construction settings</h3><p>Formula V4 v2.0 · Asia/Tehran · exact 120-second grid with 60-second phase. No weekday/calendar grouping.</p></div></div>
+   <div className="v4-section-heading"><div><span className="v4-kicker">02 · BUILD PARAMETERS</span><h3>Initial construction settings</h3><p>Formula V4 · Asia/Tehran · source timestamps preserved; cadence inferred from observations. No fixed-second alignment or weekday grouping.</p></div></div>
    <div className="v4-build-controls">
     <label>Minimum raw points per graph<input type="number" min={100} max={10000000} step={100} value={minPoints} onChange={e=>setMinPoints(Math.max(100,Math.min(10000000,Number(e.target.value)||100)))}/></label>
     <div className="v4-build-info"><strong>Seasonal window</strong><span>Previous 42 days · same clock-time slot · minimum 8 observations per slot</span></div>
     <button className="v4-build-button" type="button" onClick={()=>void build()} disabled={loading||!selected.length||initializing}>{loading?<RefreshCw size={16} className="v4-spin"/>:<Play size={16}/>} {loading?"BUILDING INITIAL BASELINE…":"BUILD INITIAL BASELINE"}</button>
    </div>
-   {error&&<div className="v4-build-error"><AlertTriangle size={16}/>{error}</div>}
+   {error&&<div className="v4-build-error"><AlertTriangle size={16}/>{error}</div>}{errorDetails.map((x:any)=><div className="v4-build-error" key={x.graph_id}><AlertTriangle size={15}/><strong>{x.graph_id}:</strong> {x.error}</div>)}
   </section>
   <section className="v4-section">
    <div className="v4-section-heading"><div><span className="v4-kicker">03 · FORMULA CONSTRUCTION</span><h3>What this build calculates</h3><p>This page stops after producing the initial baseline artifact. It does not render telemetry or run live calculations.</p></div></div>
