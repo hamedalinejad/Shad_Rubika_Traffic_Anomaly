@@ -6,8 +6,11 @@ import json
 import math
 import sqlite3
 import statistics
+import threading
 import time
 import uuid
+import re
+from typing import Any
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -446,7 +449,225 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     }
 
 
+_BUILD_JOBS_LOCK = threading.RLock()
+_BUILD_JOBS: dict[str, dict[str, Any]] = {}
+_ACTIVE_BUILD_JOB_ID: str | None = None
+_ACTIVE_BUILD_STATUSES = frozenset({"queued", "running"})
+_TERMINAL_BUILD_STATUSES = frozenset({"succeeded", "completed_with_errors", "failed", "interrupted"})
+
+
+def _build_jobs_dir() -> Path:
+    return OUTPUT / "_build_jobs"
+
+
+def _build_job_path(job_id: str) -> Path:
+    if not re.fullmatch(r"[0-9a-f]{32}", str(job_id or "")):
+        raise BaselineV4BuildError("Invalid Formula V4 build job ID.")
+    return _build_jobs_dir() / (job_id + ".json")
+
+
+def _write_build_job(job: dict[str, Any]) -> None:
+    path = _build_job_path(str(job["job_id"]))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(
+        json.dumps(job, ensure_ascii=False, indent=2, allow_nan=False),
+        encoding="utf-8",
+    )
+    temporary.replace(path)
+
+
+def _update_build_job(job_id: str, **updates) -> dict[str, Any]:
+    with _BUILD_JOBS_LOCK:
+        current = _BUILD_JOBS.get(job_id)
+        if current is None:
+            raise BaselineV4BuildError("Formula V4 build job disappeared.")
+        current = dict(current)
+        current.update(updates)
+        current["updated_at_utc"] = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        _BUILD_JOBS[job_id] = current
+        _write_build_job(current)
+        return dict(current)
+
+
+def _run_build_job(job_id: str) -> None:
+    global _ACTIVE_BUILD_JOB_ID
+    try:
+        with _BUILD_JOBS_LOCK:
+            job = dict(_BUILD_JOBS[job_id])
+        graph_ids = list(job["graph_ids"])
+        min_points = int(job["min_points"])
+        for index, graph_id in enumerate(graph_ids, start=1):
+            _update_build_job(
+                job_id,
+                status="running",
+                stage="building_graph",
+                current_graph_id=graph_id,
+                completed_graphs=index - 1,
+            )
+            try:
+                result = build_one(graph_id, min_points=min_points)
+                with _BUILD_JOBS_LOCK:
+                    current = dict(_BUILD_JOBS[job_id])
+                    results = list(current.get("results") or [])
+                    results.append(result)
+                _update_build_job(
+                    job_id,
+                    results=results,
+                    completed_graphs=index,
+                    current_graph_id=None,
+                )
+            except Exception as exc:
+                with _BUILD_JOBS_LOCK:
+                    current = dict(_BUILD_JOBS[job_id])
+                    errors = list(current.get("errors") or [])
+                    errors.append({
+                        "graph_id": graph_id,
+                        "error_type": type(exc).__name__,
+                        "error": str(exc),
+                    })
+                _update_build_job(
+                    job_id,
+                    errors=errors,
+                    completed_graphs=index,
+                    current_graph_id=None,
+                )
+        with _BUILD_JOBS_LOCK:
+            completed = dict(_BUILD_JOBS[job_id])
+        result_count = len(completed.get("results") or [])
+        error_count = len(completed.get("errors") or [])
+        final_status = (
+            "succeeded" if error_count == 0
+            else "completed_with_errors" if result_count
+            else "failed"
+        )
+        _update_build_job(
+            job_id,
+            status=final_status,
+            stage="complete" if final_status == "succeeded" else final_status,
+            current_graph_id=None,
+            finished_at_utc=datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        )
+    except Exception as exc:
+        try:
+            _update_build_job(
+                job_id,
+                status="failed",
+                stage="worker_error",
+                current_graph_id=None,
+                fatal_error=f"{type(exc).__name__}: {exc}",
+                finished_at_utc=datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+            )
+        except Exception:
+            pass
+    finally:
+        with _BUILD_JOBS_LOCK:
+            if _ACTIVE_BUILD_JOB_ID == job_id:
+                _ACTIVE_BUILD_JOB_ID = None
+
+
+def _read_build_job(job_id: str) -> dict[str, Any] | None:
+    path = _build_job_path(job_id)
+    with _BUILD_JOBS_LOCK:
+        job = _BUILD_JOBS.get(job_id)
+    if job is None:
+        if not path.is_file():
+            return None
+        try:
+            job = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(job, dict) or job.get("job_id") != job_id:
+            return None
+        with _BUILD_JOBS_LOCK:
+            _BUILD_JOBS[job_id] = job
+    with _BUILD_JOBS_LOCK:
+        still_running_here = _ACTIVE_BUILD_JOB_ID == job_id
+    if job.get("status") in _ACTIVE_BUILD_STATUSES and not still_running_here:
+        job = _update_build_job(
+            job_id,
+            status="interrupted",
+            stage="interrupted",
+            current_graph_id=None,
+            fatal_error="Dashboard process restarted before this build job completed. Start a new build to continue.",
+            finished_at_utc=datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        )
+    return dict(job)
+
+
+def _latest_build_job() -> dict[str, Any] | None:
+    with _BUILD_JOBS_LOCK:
+        active_id = _ACTIVE_BUILD_JOB_ID
+        active_job = dict(_BUILD_JOBS[active_id]) if active_id and active_id in _BUILD_JOBS else None
+    if active_job is not None:
+        return active_job
+    folder = _build_jobs_dir()
+    if not folder.is_dir():
+        return None
+    files = sorted(folder.glob("[0-9a-f]" + "*" + ".json"), key=lambda item: item.stat().st_mtime_ns, reverse=True)
+    for path in files:
+        if re.fullmatch(r"[0-9a-f]{32}\\.json", path.name):
+            job = _read_build_job(path.stem)
+            if job is not None:
+                return job
+    return None
+
+
+def _start_build_job(graph_ids: list[str], min_points: int) -> dict[str, Any]:
+    global _ACTIVE_BUILD_JOB_ID
+    job_id = uuid.uuid4().hex
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    job = {
+        "job_id": job_id,
+        "status": "queued",
+        "stage": "queued",
+        "graph_ids": list(graph_ids),
+        "min_points": int(min_points),
+        "total_graphs": len(graph_ids),
+        "completed_graphs": 0,
+        "current_graph_id": None,
+        "results": [],
+        "errors": [],
+        "started_at_utc": now,
+        "updated_at_utc": now,
+        "finished_at_utc": None,
+    }
+    with _BUILD_JOBS_LOCK:
+        if _ACTIVE_BUILD_JOB_ID:
+            active = _BUILD_JOBS.get(_ACTIVE_BUILD_JOB_ID) or {}
+            if active.get("status") in _ACTIVE_BUILD_STATUSES:
+                raise BaselineV4BuildError(
+                    f"Formula V4 build job { _ACTIVE_BUILD_JOB_ID } is already running."
+                )
+        _BUILD_JOBS[job_id] = job
+        _ACTIVE_BUILD_JOB_ID = job_id
+        _write_build_job(job)
+        worker = threading.Thread(
+            target=_run_build_job,
+            args=(job_id,),
+            name=f"formula-v4-build-{job_id[:8]}",
+            daemon=True,
+        )
+        try:
+            worker.start()
+        except Exception:
+            _ACTIVE_BUILD_JOB_ID = None
+            raise
+    return dict(job)
+
+
 def handle_get(handler, path, parsed):
+    if path == "/api/baseline-v4/build-jobs/latest":
+        handler.send_json(200, {"job": _latest_build_job()})
+        return True
+    job_prefix = "/api/baseline-v4/build-jobs/"
+    if path.startswith(job_prefix):
+        job = _read_build_job(path[len(job_prefix):])
+        if job is None:
+            handler.send_json(404, {"ok": False, "error": "Formula V4 build job not found."})
+        else:
+            handler.send_json(200, {"job": job})
+        return True
     if path == "/api/baseline-v4/info":
         registry = _read_registry()
         handler.send_json(200, {"graphs": [
@@ -479,21 +700,36 @@ def handle_post(handler, path, parsed):
         length = int(handler.headers.get("Content-Length", "0"))
         if length <= 0 or length > 16_384:
             raise BaselineV4BuildError("Invalid request size.")
-        body = json.loads(handler.rfile.read(length).decode("utf-8"))
-        graph_ids = body.get("graph_ids")
-        if not isinstance(graph_ids, list) or not graph_ids:
+        raw = handler.rfile.read(length)
+        if len(raw) != length:
+            raise BaselineV4BuildError("Incomplete request body.")
+        body = json.loads(raw.decode("utf-8"))
+        if not isinstance(body, dict):
+            raise BaselineV4BuildError("Request body must be a JSON object.")
+        raw_graph_ids = body.get("graph_ids")
+        if not isinstance(raw_graph_ids, list) or not raw_graph_ids:
             raise BaselineV4BuildError("Select at least one graph.")
-        min_points = int(body.get("min_points", 1000))
+        registry = _read_registry()
+        graph_ids = list(dict.fromkeys(str(value).strip() for value in raw_graph_ids if str(value).strip()))
+        if not graph_ids:
+            raise BaselineV4BuildError("Select at least one valid graph.")
+        if len(graph_ids) > len(registry):
+            raise BaselineV4BuildError("The request contains more graphs than the V4 registry.")
+        unknown = [graph_id for graph_id in graph_ids if graph_id not in registry]
+        if unknown:
+            raise BaselineV4BuildError("Unknown V4 graph ID(s): " + ", ".join(unknown))
+        raw_min_points = body.get("min_points", 1000)
+        if isinstance(raw_min_points, bool):
+            raise BaselineV4BuildError("min_points must be an integer.")
+        min_points = int(raw_min_points)
         if min_points < 100 or min_points > 10_000_000:
             raise BaselineV4BuildError("min_points is outside the allowed range.")
-        results, errors = [], []
-        for graph_id in dict.fromkeys(str(x) for x in graph_ids):
-            try:
-                results.append(build_one(graph_id, min_points=min_points))
-            except Exception as exc:
-                errors.append({"graph_id": graph_id, "error": str(exc)})
-        status = 200 if results else 422
-        handler.send_json(status, {"ok": bool(results) and not errors, "results": results, "errors": errors, "error": "; ".join("{}: {}".format(x.get("graph_id"), x.get("error")) for x in errors) if errors else None})
-    except (BaselineV4BuildError, ValueError, json.JSONDecodeError, OSError) as exc:
+        job = _start_build_job(graph_ids, min_points)
+        handler.send_json(202, {
+            "ok": True,
+            "job": job,
+            "message": "Formula V4 build accepted. Poll the build-job endpoint for progress and results.",
+        })
+    except (BaselineV4BuildError, ValueError, UnicodeDecodeError, json.JSONDecodeError, OSError) as exc:
         handler.send_json(400, {"ok": False, "error": str(exc)})
     return True

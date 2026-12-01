@@ -5,6 +5,8 @@ import json
 import sqlite3
 import tempfile
 import unittest
+import time
+from io import BytesIO
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlparse
@@ -71,6 +73,48 @@ class FormulaV4BuilderTests(unittest.TestCase):
         for item in reversed(self.patches):
             item.stop()
         self.temp.cleanup()
+
+    def test_build_endpoint_queues_background_job_and_exposes_completion(self):
+        baseline_v4._BUILD_JOBS.clear()
+        baseline_v4._ACTIVE_BUILD_JOB_ID = None
+
+        class Handler:
+            def __init__(self, body=b""):
+                self.headers = {"Content-Length": str(len(body))}
+                self.rfile = BytesIO(body)
+                self.status = None
+                self.payload = None
+
+            def send_json(self, status, payload):
+                self.status = status
+                self.payload = payload
+
+        body = json.dumps({"graph_ids": [self.graph_id], "min_points": 100}).encode("utf-8")
+        handler = Handler(body)
+        handled = baseline_v4.handle_post(
+            handler, "/api/baseline-v4/build", urlparse("/api/baseline-v4/build")
+        )
+        self.assertTrue(handled)
+        self.assertEqual(handler.status, 202)
+        job_id = handler.payload["job"]["job_id"]
+        self.assertEqual(handler.payload["job"]["status"], "queued")
+
+        deadline = time.monotonic() + 3.0
+        job = None
+        while time.monotonic() < deadline:
+            status_handler = Handler()
+            baseline_v4.handle_get(
+                status_handler,
+                "/api/baseline-v4/build-jobs/" + job_id,
+                urlparse("/api/baseline-v4/build-jobs/" + job_id),
+            )
+            job = status_handler.payload["job"]
+            if job["status"] in baseline_v4._TERMINAL_BUILD_STATUSES:
+                break
+            time.sleep(0.01)
+        self.assertIsNotNone(job)
+        self.assertEqual(job["status"], "succeeded", job)
+        self.assertEqual(job["results"][0]["graph_id"], self.graph_id)
 
     def test_runs_endpoint_parses_graph_id_query(self):
         class Handler:

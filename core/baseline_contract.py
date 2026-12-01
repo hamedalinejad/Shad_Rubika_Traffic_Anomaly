@@ -7,7 +7,8 @@ from datetime import datetime, timezone
 from typing import Any
 
 DEFAULT_MIN_SAMPLES_READY = 3
-BASELINE_SCHEMA_VERSION = 1
+BASELINE_SCHEMA_VERSION = 2
+SUPPORTED_BASELINE_SCHEMA_VERSIONS = frozenset({1, 2})
 GRID_CONTRACT_VERSION = "2min_phase_iran_v1"
 
 

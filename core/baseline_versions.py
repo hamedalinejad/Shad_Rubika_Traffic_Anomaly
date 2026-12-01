@@ -25,6 +25,7 @@ from typing import Any
 
 from core.baseline_contract import (
     BASELINE_SCHEMA_VERSION,
+    SUPPORTED_BASELINE_SCHEMA_VERSIONS,
     GRID_CONTRACT_VERSION,
     build_manifest_identity,
     build_manifest_quality,
@@ -361,11 +362,12 @@ def validate_version(
     if schema_version is not None and (
         isinstance(schema_version, bool)
         or not isinstance(schema_version, int)
-        or schema_version != BASELINE_SCHEMA_VERSION
+        or schema_version not in SUPPORTED_BASELINE_SCHEMA_VERSIONS
     ):
+        supported = ", ".join(str(value) for value in sorted(SUPPORTED_BASELINE_SCHEMA_VERSIONS))
         errors.append(
             f"unsupported manifest.schema_version={schema_version!r}; "
-            f"expected {BASELINE_SCHEMA_VERSION}"
+            f"supported versions are [{supported}]"
         )
 
     grid_contract = str(manifest.get("grid_contract_version") or "").strip()

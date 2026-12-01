@@ -109,6 +109,30 @@ class BaselinePublicationContractTests(unittest.TestCase):
             expected_local,
         )
 
+    def test_schema_v2_manifest_is_accepted_as_current(self) -> None:
+        result = self.publish(self.frame(), "schema_v2_current", activate_after=True)
+        self.assertTrue(result["published"], result)
+        manifest = json.loads(
+            (self.root / "test-panel" / "versions" / "schema_v2_current" / "manifest.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(manifest["schema_version"], 2)
+        report = validate_version(
+            self.root, "test-panel", "schema_v2_current", expected_series_id="TEST_SERIES"
+        )
+        self.assertTrue(report["ok"], report.get("errors"))
+
+    def test_schema_v1_manifest_remains_backward_compatible(self) -> None:
+        result = self.publish(self.frame(), "schema_v1_legacy")
+        self.assertTrue(result["published"], result)
+        manifest_path = self.root / "test-panel" / "versions" / "schema_v1_legacy" / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["schema_version"] = 1
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        report = validate_version(
+            self.root, "test-panel", "schema_v1_legacy", expected_series_id="TEST_SERIES"
+        )
+        self.assertTrue(report["ok"], report.get("errors"))
+
     def test_core_loads_and_hot_reloads_the_active_baseline(self) -> None:
         first = self.publish(self.frame(), "core_v001", activate_after=True)
         self.assertTrue(first["published"], first)
