@@ -123,12 +123,27 @@ class BaselinePublicationContractTests(unittest.TestCase):
         self.assertTrue(report["ok"], report.get("errors"))
 
     def test_schema_v1_manifest_remains_backward_compatible(self) -> None:
-        result = self.publish(self.frame(), "schema_v1_legacy")
-        self.assertTrue(result["published"], result)
-        manifest_path = self.root / "test-panel" / "versions" / "schema_v1_legacy" / "manifest.json"
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        frame = self.frame()
+        manifest = {
+            **build_manifest_identity(
+                baseline_id="schema_v1_legacy",
+                series_id="TEST_SERIES",
+                min_samples_ready=3,
+                pipeline_mode="test",
+            ),
+            **build_manifest_quality(ready_slots=1, total_slots=1, rows_in_window=3),
+        }
         manifest["schema_version"] = 1
-        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        result = publish_version_from_dataframe(
+            root=self.root,
+            panel_folder="test-panel",
+            baseline_id="schema_v1_legacy",
+            frame=frame,
+            manifest=manifest,
+            expected_series_id="TEST_SERIES",
+            export_current_mirror=False,
+        )
+        self.assertTrue(result["published"], result)
         report = validate_version(
             self.root, "test-panel", "schema_v1_legacy", expected_series_id="TEST_SERIES"
         )

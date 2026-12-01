@@ -140,10 +140,19 @@ def _read_raw(graph: dict):
                     ))
                 except sqlite3.Error:
                     pass
-                for ts, value, value_raw, collected, lag, quality in conn.execute(
-                    "SELECT timestamp_ms,value,value_raw,collected_at_utc,source_lag_seconds,grid_status "
-                    "FROM raw_points WHERE timestamp_ms >= ? ORDER BY timestamp_ms", (cutoff,)
-                ):
+                columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(raw_points)")}
+                if not columns:
+                    raise FormulaV4LiveError(f"raw_points table is missing from {path.name}.")
+                # Databases created before raw exact-value storage have no
+                # value_raw column. Continue rendering their REAL values while
+                # the collector performs its additive schema migration.
+                raw_value_expression = "value_raw" if "value_raw" in columns else "NULL"
+                query = (
+                    "SELECT timestamp_ms,value," + raw_value_expression +
+                    ",collected_at_utc,source_lag_seconds,grid_status "
+                    "FROM raw_points WHERE timestamp_ms >= ? ORDER BY timestamp_ms"
+                )
+                for ts, value, value_raw, collected, lag, quality in conn.execute(query, (cutoff,)):
                     ts = int(ts)
                     try:
                         value = float(value)
@@ -902,10 +911,16 @@ def handle_post(handler, path, parsed):
                     continue
                 window_points, exact_matches = _select_requested_window(model_points, timestamps)
                 status = diagnostics.get("status", "WARMUP")
-                reason = None if window_points else (
-                    "No V4 observations overlap the requested dashboard time window "
-                    "(including the 15-minute collector-alignment margin)."
+                reason = (
+                    diagnostics.get("reason")
+                    if window_points and status == "BASELINE_NOT_BUILT"
+                    else None
                 )
+                if not window_points:
+                    reason = (
+                        "No V4 observations overlap the requested dashboard time window "
+                        "(including the 15-minute collector-alignment margin)."
+                    )
                 available_timestamps = [
                     int(point.get("source_timestamp_ms", point.get("timestamp_ms", 0)))
                     for point in model_points
