@@ -207,7 +207,8 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
     params = artifact.get("initial_state") or {}
     near_tau = max(1.0, float(params.get("near_tau_minutes") or 6.0)) * 60.0
     middle_tau = max(1.0, float(params.get("middle_tau_minutes") or 24.0)) * 60.0
-    clip_sigma = max(0.1, float(params.get("near_clip_sigma") or 2.5))
+    near_clip_sigma = max(0.1, float(params.get("near_clip_sigma") or 2.5))
+    middle_clip_sigma = max(0.1, float(params.get("middle_clip_sigma") or 2.5))
     seasonal_windows = [deque() for _ in range(720)]
     residual_history = deque()
     seed_residuals = []
@@ -377,9 +378,9 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
             near_sigma = stats["near"]["sigma"]
             middle_sigma = stats["middle"]["sigma"]
             if near_sigma is not None and near_sigma > 0:
-                innovation_near = max(-clip_sigma * near_sigma, min(clip_sigma * near_sigma, innovation_near))
+                innovation_near = max(-near_clip_sigma * near_sigma, min(near_clip_sigma * near_sigma, innovation_near))
             if middle_sigma is not None and middle_sigma > 0:
-                innovation_middle = max(-clip_sigma * middle_sigma, min(clip_sigma * middle_sigma, innovation_middle))
+                innovation_middle = max(-middle_clip_sigma * middle_sigma, min(middle_clip_sigma * middle_sigma, innovation_middle))
             state["near"] += alpha_near * innovation_near
             state["middle"] += alpha_middle * innovation_middle
             last_state_update_ts = timestamp_ms
