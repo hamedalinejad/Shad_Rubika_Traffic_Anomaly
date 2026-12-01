@@ -533,7 +533,6 @@ function Chart({
                   ))}
                   {points.map((point) => {
                     const source = point.source;
-                    const pointZ = line.layer === "middle" ? source.middle_z : line.layer === "reference" ? source.reference_z : source.near_z;
                     const pathName = line.layer === "middle" ? "middle" : line.layer === "reference" ? "reference" : "near";
                     const errorValue = source[pathName + "_error" as keyof V4Point];
                     const biasValue = source[pathName + "_bias" as keyof V4Point];
