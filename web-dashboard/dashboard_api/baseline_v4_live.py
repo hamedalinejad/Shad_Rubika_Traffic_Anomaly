@@ -104,19 +104,25 @@ def _db_signature(paths):
 def _read_raw(graph: dict):
     paths = _db_paths(graph["graph_id"])
     latest_values = []
+    latest_stored_values = []
     for path in paths:
         if not path.is_file():
             continue
         try:
             with sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=20) as conn:
-                row = conn.execute("SELECT MAX(timestamp_ms) FROM raw_points").fetchone()
+                row = conn.execute(
+                    "SELECT MAX(timestamp_ms),MAX(CASE WHEN grid_status!='future_timestamp' THEN timestamp_ms END) FROM raw_points"
+                ).fetchone()
                 if row and row[0] is not None:
-                    latest_values.append(int(row[0]))
+                    latest_stored_values.append(int(row[0]))
+                if row and row[1] is not None:
+                    latest_values.append(int(row[1]))
         except sqlite3.Error as exc:
             raise FormulaV4LiveError(f"Cannot inspect {path.name}: {exc}") from exc
     if not latest_values:
-        return [], {"raw_count": 0, "valid_count": 0, "latest_timestamp_ms": None}, _db_signature(paths)
+        return [], {"raw_count": 0, "valid_count": 0, "latest_timestamp_ms": max(latest_stored_values) if latest_stored_values else None}, _db_signature(paths)
     latest_ts = max(latest_values)
+    latest_stored_ts = max(latest_stored_values) if latest_stored_values else latest_ts
     # 44 days leaves enough room to evaluate the requested tail causally while
     # retaining the full 42-day Seasonal window and the 26-hour Reference lag.
     cutoff = latest_ts - (SEASONAL_DAYS + 2) * DAY_MS
@@ -161,7 +167,8 @@ def _read_raw(graph: dict):
         "raw_count": len(rows) + len(conflicts),
         "valid_count": len(raw),
         "conflict_count": len(conflicts),
-        "latest_timestamp_ms": latest_ts,
+        "latest_timestamp_ms": latest_stored_ts,
+        "latest_valid_timestamp_ms": latest_ts,
         "read_from_timestamp_ms": cutoff,
         "hot_cold_signature": _db_signature(paths),
     }, _db_signature(paths)
