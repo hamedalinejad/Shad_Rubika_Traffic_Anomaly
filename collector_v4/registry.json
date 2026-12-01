@@ -9,7 +9,7 @@
   "verify_tls": false,
   "initial_history_days": 100,
   "hot_days": 100,
-  "chunk_days": 1,
+  "chunk_days": 5,
   "collection_interval_seconds": 120,
   "graphs": [
     {
@@ -31,5 +31,8 @@
   ],
   "grid_interval_ms": 120000,
   "grid_phase_ms": 60000,
-  "minimum_initial_coverage": 0.98
+  "minimum_initial_coverage": 0.98,
+  "initial_fetch_workers": 4,
+  "chunk_retries": 3,
+  "expected_cadence_seconds": 120
 }
