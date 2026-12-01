@@ -154,6 +154,23 @@ class FormulaV4CollectorTests(unittest.TestCase):
         })
         self.assertEqual(self.store.pending_chunks(limit=10), [(3000, 4000)])
 
+    def test_store_counters_follow_insert_and_hot_to_cold_migration(self):
+        now_ms = int(time.time() * 1000)
+        old_ts = now_ms - 200 * 86400000
+        recent_ts = now_ms - 50 * 86400000
+        self.store.insert_points([(old_ts, 1.0), (recent_ts, 2.0)], "query-hash", historical_backfill=True)
+        with sqlite3.connect(self.store.hot_path) as conn:
+            before = conn.execute("SELECT total_points,eligible_points FROM store_stats WHERE id=1").fetchone()
+        self.assertEqual(before, (2, 2))
+        moved = self.store.move_expired(now_ms, refresh=False)
+        self.assertEqual(moved, 1)
+        with sqlite3.connect(self.store.hot_path) as hot, sqlite3.connect(self.store.cold_path) as cold:
+            hot_stats = hot.execute("SELECT total_points,eligible_points FROM store_stats WHERE id=1").fetchone()
+            cold_stats = cold.execute("SELECT total_points,eligible_points FROM store_stats WHERE id=1").fetchone()
+        self.assertEqual(hot_stats, (1, 1))
+        self.assertEqual(cold_stats, (1, 1))
+        self.assertEqual(self.store.refresh_metadata()["total_points"], 2)
+
     def test_future_timestamp_does_not_advance_collector_cursor_or_coverage(self):
         now_ms = int(time.time() * 1000)
         self.store.insert_points([
