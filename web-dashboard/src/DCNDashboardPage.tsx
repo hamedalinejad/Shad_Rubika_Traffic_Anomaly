@@ -636,7 +636,13 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
                   <div><span>CHANGE IN WINDOW</span><strong className={delta === null ? "" : delta > 0 ? "query-positive" : delta < 0 ? "query-negative" : ""}>{delta === null ? "—" : (delta > 0 ? "+" : "") + numberLabel(delta)}</strong></div>
                 </div>
                 <div className="query-band-controls query-band-controls-card" role="group" aria-label={"Baseline visibility controls for " + series.label}>
-                  <span className="query-band-controls-label">Baseline</span>
+                  <span className="query-band-controls-label">
+                    {(series.baseline_points || []).length > 0
+                      ? "Baseline"
+                      : (series.v4_points || []).some((point) => Number.isFinite(point.seasonal_base))
+                        ? "V4 Seasonal spread"
+                        : "Baseline"}
+                  </span>
                   {(["outer", "inner", "median"] as const).map((layer) => {
                     const current = bandVisibilityBySeries[key] || DEFAULT_BANDS;
                     const hasLegacyBaseline = (series.baseline_points || []).length > 0;
