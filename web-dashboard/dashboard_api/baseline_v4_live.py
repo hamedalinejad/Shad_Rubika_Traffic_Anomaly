@@ -17,6 +17,8 @@ from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs
+
+from .baseline_v4_common import median_per_key
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -334,7 +336,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
             raw_values_by_slot = day_slot_values.pop(day)
             # Match Initial Builder: one median per local day/slot, regardless
             # of whether source cadence is 10s, 15s or 120s.
-            values_by_slot = {slot: _median(values) for slot, values in raw_values_by_slot.items() if values}
+            values_by_slot = median_per_key(raw_values_by_slot)
             day_values = list(values_by_slot.values())
             if len(day_values) < MIN_DAY_SLOT_COVERAGE:
                 continue
