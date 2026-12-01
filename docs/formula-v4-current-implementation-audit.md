@@ -1,0 +1,106 @@
+# Formula V4 — ممیزی وضعیت پیاده‌سازی و داشبورد وب
+
+**تاریخ ممیزی:** 2026-12-01  
+**شاخه بررسی‌شده:** `baseline-v4`  
+**اسناد مبنا:** `docs/formula-v4.md` و `docs/formula-v4-implementation-plan.md`  
+**دامنه:** بررسی کد واقعی Builder، Live Replay/API، Collector و نمودارهای وب. این سند وضعیت را از روی کد تفکیک می‌کند؛ صرف وجود نام یک قابلیت در UI به معنی پیاده‌سازی محاسبات آن نیست.
+
+## 1. جمع‌بندی اجرایی
+
+نسخه فعلی یک مسیر اولیه قابل استفاده برای ساخت Seasonal Artifact و نمایش Live خطوط Seasonal، Near، Middle و Reference دارد. همچنین خروجی محاسباتی Bias، Sigma، Z، ESS و باندهای تجربی هر مسیر به Live Replay اضافه شده است. باندهای تجربی فقط بعد از بلوغ خطاهای علّی و عبور از دروازه‌های Calibration منتشر می‌شوند؛ در Warmup فقط Seasonal MAD spread موقت قابل نمایش است.
+
+مهم‌ترین نقص اتصال داشبورد که در این ممیزی اصلاح شد، وابستگی API به تطابق دقیق Timestamp بین Collector قدیمی داشبورد و Collector مستقل V4 بود. اکنون V4 نقطه‌های خودش را با Timestamp اصلی و در محدوده زمانی درخواستی داشبورد برمی‌گرداند؛ هیچ Timestampی Snap یا Interpolate نمی‌شود.
+
+**وضعیت نسخه:** Live Visualization و محاسبات پایه در مرحله Review؛ هنوز Formula V4 عملیاتی/READY نهایی نیست و معیارهای پذیرش کامل سند اصلی اجرا نشده‌اند.
+
+## 2. ممیزی نمایش وب
+
+| الزام | وضعیت | توضیح |
+|---|---|---|
+| Actual خام | پیاده‌سازی‌شده | خط و نقطه‌های Actual؛ Tooltip شامل مقدار، زمان منبع/دریافت و تأخیر است. |
+| Seasonal Base | پیاده‌سازی‌شده | از Artifact ثابت پس از cutoff یا Replay علّی پیش از آن می‌آید. |
+| Near Expected | پیاده‌سازی‌شده | خط مستقل و به‌صورت پیش‌فرض قابل مشاهده است. |
+| Middle Expected | پیاده‌سازی‌شده | خط مستقل؛ نمایش با Toggle و مدل هنوز Experimental است. |
+| Reference Expected | پیاده‌سازی‌شده | خط مستقل؛ نمایش با Toggle. |
+| Seasonal MAD spread | پیاده‌سازی‌شده، موقت | در صورت موجود بودن MAD Artifact؛ این باند خطای پیش‌بینی یا Warning عملیاتی نیست. |
+| Near/Middle/Reference empirical bands | پیاده‌سازی‌شده در سطح Review | Inner=25–75%، Warning=5–95% و Critical=1–99% از خطاهای علّی بالغ‌شده همان مسیر؛ هر مسیر مستقل است. |
+| Toggle باندها | پیاده‌سازی‌شده | کنترل کلی در نوار V4 و کنترل مستقل هر کارت Query. |
+| نمایش در نمودارهای پنل و Query-level | پیاده‌سازی‌شده | هر دو سطح نمودار از لایه‌های V4 پشتیبانی می‌کنند. |
+| شکاف داده | اصلاح‌شده در رسم | خطوط و باندها در فاصله‌های بزرگ به هم وصل نمی‌شوند؛ آستانه شکاف از cadence مشاهده‌شده در نقاط همان سری تخمین زده می‌شود. |
+| Timestampهای مستقل دو Collector | اصلاح‌شده | API از پنجره زمانی با حاشیه 15 دقیقه استفاده می‌کند و مقدار Timestamp هر Collector را حفظ می‌کند. |
+| Tooltip خطوط | پیاده‌سازی‌شده | Seasonal Tooltip آمار Seasonal را نشان می‌دهد؛ Near/Middle/Reference Tooltip خطای همان مسیر، Bias، Sigma، Z، ESS و وضعیت Calibration را نشان می‌دهد. |
+| Tooltip باندها | جزئی | عنوان لایه نوع Quantile را مشخص می‌کند؛ Tooltip نقطه‌ای برای هر حد باند هنوز وجود ندارد. |
+| رنگ/Legend لایه‌ها | پیاده‌سازی‌شده | مرکز Seasonal، خطوط Expected و باندهای Warning/Inner/Critical راهنمای مستقل دارند. |
+| Z مستقل هر مسیر | عدد در Tooltip/Diagnostics | نمودار تشخیصی مجزای Z هنوز ساخته نشده است. |
+| Residual و درصد انحراف | پیاده‌سازی‌نشده | نمودار تشخیصی مستقل ندارد. |
+| فاصله مسیرها و نسبت Sigmaها | پیاده‌سازی‌نشده | در پنل Diagnostics هنوز نمودار/مقادیر کامل ندارد. |
+| Walk-Forward Z قدیمی | پیاده‌سازی‌نشده در این Overlay | باید از مسیر نسخه قبلی مستقل بازیابی و با همان Timestamp مقایسه شود؛ نباید با Zهای V4 یکی شود. |
+| Forecast و باند آن | پیاده‌سازی‌نشده | در سند اصلی تعریف شده، اما در برنامه نسخه اول عمداً به مرحله بعد موکول شده است. |
+| Markerهای Detector و Reason | پیاده‌سازی‌نشده | D1–D5 و Event grouping هنوز وجود ندارند. |
+
+## 3. ممیزی محاسبات و API
+
+| الزام | وضعیت | توضیح |
+|---|---|---|
+| Slot هم‌ساعت، بدون گروه‌بندی غالب روز هفته | پیاده‌سازی‌شده | کلید Seasonal بر اساس ساعت محلی و بازه دو‌دقیقه‌ای است؛ تقویم/روز هفته وزن اصلی ندارد. |
+| حفظ Raw Timestamp و Raw Value | پیاده‌سازی‌شده | محاسبه و رسم، Timestamp منبع را Snap نمی‌کنند. |
+| Seasonal شش‌هفته‌ای | پیاده‌سازی‌شده | Artifact اولیه بر اساس 42 روز و Median/MAD مقاوم ساخته می‌شود. |
+| Near با τ≈6m | پیاده‌سازی‌شده | Update علّی بعد از امتیازدهی Target انجام می‌شود. |
+| Middle با τ≈24m | پیاده‌سازی‌شده | مستقل و Experimental؛ هنوز آزمایش چند τ و تصمیم نهایی ندارد. |
+| Reference-24h | پیاده‌سازی‌شده | پنجره وزنی 26h تا 2h قبل از Target. |
+| Reference-8h و EWMA | پیاده‌سازی‌نشده | در Artifact به‌عنوان گزینه ثبت می‌شوند، اما محاسبه و مقایسه موازی ندارند. |
+| Calibration علّی با خطاهای بالغ‌شده | پیاده‌سازی‌شده | Target حداقل 2 ساعت قبل از ورود به Calibration بالغ می‌شود؛ خطا فقط پس از تولید Expected وارد صف می‌شود. |
+| پنجره 28 روز | پیاده‌سازی‌شده | شرط بازه زمانی، تعداد نمونه، ESS، پوشش سطل‌های 2 دقیقه‌ای و Sigma مثبت بررسی می‌شود. |
+| ESS مستقل از نرخ 10/15/120 ثانیه | پیاده‌سازی‌شده با تخمین | ابتدا Median خطا در هر سطل 2 دقیقه‌ای ساخته می‌شود؛ سپس ESS تقریبی بر پایه خودهمبستگی lag-1 محاسبه می‌شود. این تخمین جایگزین Validation آماری کامل نیست. |
+| Empirical bands نامتقارن | پیاده‌سازی‌شده در سطح Review | Quantileهای تجربی هر مسیر از خطاهای علّی بالغ‌شده محاسبه می‌شوند؛ Bounds به Expected همان مسیر اضافه می‌شوند. |
+| READY نهایی | پیاده‌سازی‌نشده | `CALIBRATED_REVIEW` فقط نشان‌دهنده عبور از حداقل‌های فعلی Calibration است، نه مجوز عملیاتی. |
+| Sigma Floor و Floor Hit Ratio | پیاده‌سازی‌نشده | عمداً Floor عددی عمومی یا ساختگی اعمال نمی‌شود؛ باید برای هر Metric با Validation تعیین شود. |
+| Shrinkage و منبع وزن | پیاده‌سازی‌نشده | ESS و Coverage گزارش می‌شوند، اما Shrinkage هنوز نداریم. |
+| Outlier comparison | پیاده‌سازی‌نشده | مسیر مقاوم جایگزین و اثر حذف/نگهداری Outlier گزارش نمی‌شود؛ Raw Data حذف نمی‌شود. |
+| Semantics و Transform | محدود/ایمن | تا زمان اثبات نوع Metric، `unknown` و `none` حفظ می‌شود؛ log1p یا counter-rate حدسی فعال نیست. |
+| Age و کیفیت دریافت | جزئی | Source lag ذخیره و در Tooltip نشان داده می‌شود؛ طبقه‌بندی کامل Stale/Off-grid و گزارش Data Quality هنوز کامل نیست. |
+| Replay/Live parity | جزئی | آزمون Causality و رفتار Replay وجود دارد؛ آزمون برابری عددی یک ورودی از دو مسیر واقعی API هنوز کامل نیست. |
+| Cache invalidation | پیاده‌سازی‌شده | Fingerprint شامل نسخه موتور و امضای DB است؛ تغییر منطق نمایش/محاسبه Cache قدیمی را نامعتبر می‌کند. |
+
+### نکته مهم درباره کیفیت داده
+
+Collector در حال حاضر رکورد تازه را با `grid_status="accepted"` می‌نویسد و Timestamp را بدون اعمال فاز ثابت حفظ می‌کند. Conflictها در جدول جداگانه ثبت و از محاسبه کنار گذاشته می‌شوند. فیلترهای Builder برای `stale`، `off_grid`، `duplicate` و `out_of_order` فقط وقتی اثر دارند که این کیفیت‌ها واقعاً توسط یک مرحله تشخیص داده و در رکورد ثبت شده باشند؛ Collector فعلی همه این وضعیت‌ها را به‌صورت کامل برچسب‌گذاری نمی‌کند. بنابراین نباید ادعا کرد طبقه‌بندی کامل کیفیت/Off-grid/Stale تمام شده است.
+
+## 4. قابلیت‌های سند اصلی که هنوز باقی مانده‌اند
+
+این موارد در سند Formula V4 تعریف شده‌اند اما در برنامه نسخه اول عمداً بعد از تثبیت Live Lines و Bands قرار گرفته‌اند:
+
+1. نمودارهای مستقل Walk-Forward Z، Z هر مسیر، Residual، درصد انحراف، فاصله مسیرها، Sigma و نسبت Sigmaها.
+2. کامل‌کردن Diagnostics شامل Sigma Floor، Floor Hit Count/Ratio، Shrinkage، Band Coverage، Tail Count، Band Width، Outlier comparison و Event Budget.
+3. پیاده‌سازی و مقایسه Reference-8h و Reference-EWMA در کنار Reference-24h.
+4. Forecast افق 1 تا 10 گام با Lead واقعی و مقایسه اجباری با Persistence و Reversion.
+5. Detectorهای D1 تا D4 و D5 آزمایشی، Event grouping و Reason Code؛ بدون اتصال به Alarm/Core.
+6. Injection Lab برای Step/Drop/Ramp/Oscillation و گزارش Recall، Delay و False Events/Day.
+7. گزارش پذیرش عددی Step/Ramp/False Event/Band Calibration/Forecast.
+8. Replay/Live parity کامل و بازیابی یکسان پس از Restart.
+
+## 5. عدم تطابق مستندات Storage
+
+`docs/formula-v4-implementation-plan.md` هنوز Cold Storage را Parquet و Hot را SQLite توصیف می‌کند. اما Collector V4 فعلی و تصمیم اجرایی بعدی پروژه از فایل SQLite مستقل Hot و Cold برای هر Graph استفاده می‌کند؛ `collector_v4/README.md` همین پیاده‌سازی را توضیح می‌دهد. این دو سند باید در یک مرحله به‌روزرسانی شوند تا برنامه اجرا معماری منسوخ را به‌عنوان وضعیت فعلی نشان ندهد. در این ممیزی Storage موجود تغییر داده نشده است.
+
+## 6. معیار تکمیل مرحله Live Visualization
+
+پیش از رفتن به Detector/Forecast، موارد زیر باید با داده واقعی دو Metric روی سرور تأیید شوند:
+
+- هر دو Series به‌طور هم‌زمان Actual، Seasonal، Near، Middle و Reference را با Timestamp خام خودشان نمایش دهند.
+- Warmup، نبود داده و خطای API به‌صورت روشن و مستقل نمایش داده شوند.
+- Seasonal MAD spread از empirical path bands کاملاً متمایز باشد.
+- پس از تکمیل Calibration، باندهای Near/Middle/Reference با تعداد نمونه، ESS، Coverage و Quantileهای خودشان ظاهر شوند.
+- خطوط و باندها از Gap عبور نکنند.
+- Tooltip هر نقطه به Raw و خروجی همان مسیر قابل ردیابی باشد.
+- API بعد از Restart از Raw Hot/Cold و Artifact قابل بازسازی باشد و به Cache قدیمی وابسته نباشد.
+- هیچ تغییری به Baseline/Alarm عملیاتی فعلی وارد نشود.
+
+## 7. اعتبارسنجی انجام‌شده و محدودیت ممیزی
+
+- آزمون‌های Python مربوط به Builder و Live Replay در CI اجرا می‌شوند.
+- Build تولیدی Frontend در CI اجرا می‌شود.
+- این ممیزی از کد Repository و خروجی CI انجام شده است؛ مرورگر روی سرور کاربر، داده زنده سرور و ظاهر واقعی پس از Deploy در این مرحله قابل مشاهده/تأیید نبوده‌اند.
+- بنابراین موفقیت Build و Unit Test به معنی تأیید نهایی رندر در Production نیست. پس از استقرار Bundle و Backend جدید، باید دو نمودار Traffic و Sessions در محیط واقعی کنترل شوند.
+
+**نتیجه:** مرحله بعد باید تثبیت نمایش Live دو Series، صحت هم‌ترازی بازه زمانی، کیفیت داده و Parity باشد. افزودن Detector/Forecast پیش از تأیید این مرحله، نتیجه را قابل اتکا نمی‌کند.
