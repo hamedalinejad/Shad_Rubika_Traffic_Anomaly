@@ -27,6 +27,7 @@ type V4Point = {
   receive_timestamp_utc?: string | null;
   source_lag_seconds?: number | null;
   transform?: string;
+  seasonal_source?: string;
   actual_raw?: number | null;
   seasonal_base?: number | null;
   near_expected?: number | null;
@@ -378,7 +379,7 @@ function Chart({
                     const source = point.source;
                     const pointZ = line.layer === "middle" ? source.middle_z : line.layer === "reference" ? source.reference_z : source.near_z;
                     return <circle key={line.key + "-" + point.timestamp_ms} cx={xAt(point.timestamp_ms)} cy={yAt(point.value)} r="2.5" fill={line.color} fillOpacity="0.62" stroke="#fff" strokeWidth="0.6">
-                      <title>{line.label} · {numberLabel(point.value)} · Source {timeLabel(source.source_timestamp_ms || point.timestamp_ms)} IRAN · Received {source.receive_timestamp_utc || "—"} · Lag {source.source_lag_seconds == null ? "—" : Number(source.source_lag_seconds).toFixed(1) + "s"} · Transform {source.transform || "none"} · Actual {source.actual_raw == null ? "—" : numberLabel(source.actual_raw)} · Error {source[line.layer === "middle" ? "middle_error" : line.layer === "reference" ? "reference_error" : "near_error"] == null ? "—" : numberLabel(Number(source[line.layer === "middle" ? "middle_error" : line.layer === "reference" ? "reference_error" : "near_error"]))} · Bias {source[line.layer === "middle" ? "middle_bias" : line.layer === "reference" ? "reference_bias" : "near_bias"] == null ? "—" : numberLabel(Number(source[line.layer === "middle" ? "middle_bias" : line.layer === "reference" ? "reference_bias" : "near_bias"]))} · Sigma {source[line.layer === "middle" ? "middle_sigma" : line.layer === "reference" ? "reference_sigma" : "near_sigma"] == null ? "—" : numberLabel(Number(source[line.layer === "middle" ? "middle_sigma" : line.layer === "reference" ? "reference_sigma" : "near_sigma"]))} · Z {pointZ == null ? "—" : Number(pointZ).toFixed(3)} · Calibration {source[line.layer === "middle" ? "middle_calibration_status" : line.layer === "reference" ? "reference_calibration_status" : "near_calibration_status"] || "WARMUP"} · Quality {source.quality || "unknown"} · {source.status || "WARMUP"}</title>
+                      <title>{line.label} · {numberLabel(point.value)} · Source {timeLabel(source.source_timestamp_ms || point.timestamp_ms)} IRAN · Received {source.receive_timestamp_utc || "—"} · Lag {source.source_lag_seconds == null ? "—" : Number(source.source_lag_seconds).toFixed(1) + "s"} · Transform {source.transform || "none"} · Seasonal {source.seasonal_source || "CAUSAL_REPLAY"} · Actual {source.actual_raw == null ? "—" : numberLabel(source.actual_raw)} · Error {source[line.layer === "middle" ? "middle_error" : line.layer === "reference" ? "reference_error" : "near_error"] == null ? "—" : numberLabel(Number(source[line.layer === "middle" ? "middle_error" : line.layer === "reference" ? "reference_error" : "near_error"]))} · Bias {source[line.layer === "middle" ? "middle_bias" : line.layer === "reference" ? "reference_bias" : "near_bias"] == null ? "—" : numberLabel(Number(source[line.layer === "middle" ? "middle_bias" : line.layer === "reference" ? "reference_bias" : "near_bias"]))} · Sigma {source[line.layer === "middle" ? "middle_sigma" : line.layer === "reference" ? "reference_sigma" : "near_sigma"] == null ? "—" : numberLabel(Number(source[line.layer === "middle" ? "middle_sigma" : line.layer === "reference" ? "reference_sigma" : "near_sigma"]))} · Z {pointZ == null ? "—" : Number(pointZ).toFixed(3)} · Calibration {source[line.layer === "middle" ? "middle_calibration_status" : line.layer === "reference" ? "reference_calibration_status" : "near_calibration_status"] || "WARMUP"} · Quality {source.quality || "unknown"} · {source.status || "WARMUP"}</title>
                     </circle>;
                   })}
                 </g>
@@ -653,6 +654,9 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
                     <span>Replay · {fmtV4(series.v4_diagnostics?.compute_seconds)}s</span>
                     <span>Calibration · {latestV4?.near_calibration_status || "—"}</span>
                     <span>Near Z · {latestV4?.near_z == null ? "—" : Number(latestV4.near_z).toFixed(3)}</span>
+                    <span>Artifact profile · {series.v4_diagnostics?.initial_artifact_applied_to_live_points ? "APPLIED" : "NOT APPLIED"}</span>
+                    <span>Seasonal slots · {fmtV4(series.v4_diagnostics?.initial_artifact_slot_count)} / 720</span>
+                    <span>Artifact coverage · {series.v4_diagnostics?.initial_artifact_slot_coverage == null ? "—" : fmtV4(Number(series.v4_diagnostics.initial_artifact_slot_coverage) * 100) + "%"}</span>
                     {series.v4_reason && <small>{series.v4_reason}</small>}
                     {series.v4_diagnostics?.note && <small>{series.v4_diagnostics.note}</small>}
                   </div>
