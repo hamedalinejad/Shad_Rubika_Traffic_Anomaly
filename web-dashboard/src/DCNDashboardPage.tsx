@@ -989,6 +989,8 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
   const [sourceNotice, setSourceNotice] = useState("");
   const [v4BandLayers, setV4BandLayers] = useState<V4BandVisibility>(V4_DEFAULT_BANDS);
   const requestSequence = useRef(0);
+  // Share a single expensive V4 replay request across overlapping 30s refreshes.
+  const v4LiveRequestRef = useRef<Promise<any> | null>(null);
 
   const refresh = useCallback(async () => {
     const requestId = ++requestSequence.current;
@@ -1132,14 +1134,26 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
             ),
           ]);
           const now = Date.now();
-          const fallbackWindow = [now - 44 * 24 * 60 * 60 * 1000, now];
+          // Match V4 to the actual visible live-series time range. The previous
+          // 44-day pair of endpoints was interpreted as two timestamp targets,
+          // selecting only points near each endpoint and stretching the chart.
           v4SeriesTimestamps = Object.fromEntries(
-            [...registeredSeries].map((seriesId) => [seriesId, fallbackWindow])
+            [...registeredSeries].map((seriesId) => [
+              seriesId,
+              seriesTimestamps[seriesId]?.length ? seriesTimestamps[seriesId] : [now],
+            ])
           );
         }
 
         const v4Request = dashboardType === "shad-rubika" && Object.keys(v4SeriesTimestamps).length
-          ? fetchBaselineV4Live(v4SeriesTimestamps).catch((reason) => ({
+          ? (v4LiveRequestRef.current || (() => {
+              const pending = fetchBaselineV4Live(v4SeriesTimestamps);
+              const shared = pending.finally(() => {
+                if (v4LiveRequestRef.current === shared) v4LiveRequestRef.current = null;
+              });
+              v4LiveRequestRef.current = shared;
+              return shared;
+            })()).catch((reason) => ({
               items: Object.fromEntries(Object.keys(v4SeriesTimestamps).map((sid) => [
                 sid,
                 { status: "API_UNAVAILABLE", reason: errorMessage(reason), points: [] },
@@ -1190,8 +1204,12 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
           ready_series_count: dashboardType === "shad-rubika" ? v4ReadySeriesCount : result.ready_series_count,
           panels: panelsWithBaselines,
         } as DcnPayload);
-      })().catch(() => {
-        // Analytical overlays are optional. Their failure cannot blank RAW data.
+      })().catch((reason) => {
+        // Analytical overlays are optional, but do not hide their failure reason.
+        if (requestId === requestSequence.current) {
+          setSourceNotice((previous) => [previous, "Formula V4/Baseline overlay failed: " + errorMessage(reason)]
+            .filter(Boolean).join(" · "));
+        }
       });
     } catch (reason) {
       if (requestId === requestSequence.current) setError(errorMessage(reason));
