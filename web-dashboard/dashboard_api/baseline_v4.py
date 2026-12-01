@@ -228,6 +228,8 @@ def build_one(graph_id: str, *, min_points: int = 1000):
         if prior_shape is not None:
             seasonal_residuals.append(value - (prior_level + prior_shape))
     residual_seed = _median(seasonal_residuals)
+    residual_seed_mad = _mad(seasonal_residuals)
+    residual_seed_sigma = 1.4826 * residual_seed_mad if residual_seed_mad is not None and residual_seed_mad > 0 else None
     valid_ratio = len(valid) / max(1, len(history))
     gaps = max(0, len(history) - len(valid))
     lags = [float(p[3]) for p in valid if p[3] is not None and math.isfinite(float(p[3]))]
@@ -304,6 +306,8 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "middle_status": "experimental",
             "near_residual_seed_raw": residual_seed,
             "middle_residual_seed_raw": residual_seed,
+            "near_sigma_seed_raw": residual_seed_sigma,
+            "middle_sigma_seed_raw": residual_seed_sigma,
             "reference_method": "weighted_median_window_26h_to_2h_before_target",
             "reference_alternatives": ["8h", "EWMA_tau_3_to_6h"],
             "global_level_median_raw": global_center,
