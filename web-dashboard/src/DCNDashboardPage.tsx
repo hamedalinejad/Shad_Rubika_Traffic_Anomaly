@@ -367,7 +367,6 @@ function Chart({
                 .filter((point) => Number.isFinite(point[line.key]))
                 .map((point) => ({ timestamp_ms: point.timestamp_ms, value: Number(point[line.key]), source: point }));
               if (!points.length) return null;
-              const latest = points[points.length - 1];
               const segments: typeof points[] = [];
               for (const point of points) {
                 const current = segments[segments.length - 1];
