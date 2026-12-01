@@ -444,7 +444,10 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
     def advance_calibration(timestamp_ms: int):
         nonlocal last_stats_at
         maturity_cutoff = timestamp_ms - REFERENCE_OLDER_MS
-        calibration_cutoff = timestamp_ms - CALIBRATION_DAYS * DAY_MS
+        # Include the 2-hour maturity delay outside the nominal 28-day window.
+        # Otherwise the newest calibration error is always ~2h old and the
+        # measured span can never reach a full 28 days, making READY impossible.
+        calibration_cutoff = timestamp_ms - CALIBRATION_DAYS * DAY_MS - REFERENCE_OLDER_MS
         for path_name in ("near", "middle", "reference"):
             while pending[path_name] and pending[path_name][0][0] <= maturity_cutoff:
                 mature[path_name].append(pending[path_name].popleft())
