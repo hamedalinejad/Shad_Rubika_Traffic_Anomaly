@@ -235,7 +235,7 @@ class GraphStore:
                     first_value,
                     now,
                     (received_ms - timestamp_ms) / 1000.0,
-                    "on_grid",
+                    "accepted",
                     query_hash,
                 ))
                 duplicates_in_batch += max(0, len(values) - 1)
