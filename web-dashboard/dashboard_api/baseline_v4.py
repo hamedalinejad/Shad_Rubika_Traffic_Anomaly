@@ -156,7 +156,9 @@ def build_one(graph_id: str, *, min_points: int = 1000):
         for p in valid
         if str(_slot_key(p[0])) in slot_profile
     ]
-    residual_seed = _median(seasonal_residuals) or 0.0
+    # Seed Near/Middle from the most recent causal evidence, not the long-run
+    # average level, so the initial state reflects the signal at build time.
+    residual_seed = _median(seasonal_residuals[-30:]) or 0.0
     valid_ratio = len(valid) / max(1, len(history))
     gaps = max(0, len(history) - len(valid))
     lags = [float(p[3]) for p in valid if p[3] is not None and math.isfinite(float(p[3]))]
