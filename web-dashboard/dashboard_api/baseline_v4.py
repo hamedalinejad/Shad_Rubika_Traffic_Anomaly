@@ -85,6 +85,21 @@ def _mad(values):
     return float(statistics.median(abs(x - center) for x in values))
 
 
+def _weighted_median(weighted):
+    if not weighted:
+        return None
+    ordered = sorted((float(value), float(weight)) for value, weight in weighted if weight > 0)
+    if not ordered:
+        return None
+    midpoint = sum(weight for _, weight in ordered) / 2.0
+    running = 0.0
+    for value, weight in ordered:
+        running += weight
+        if running >= midpoint:
+            return value
+    return ordered[-1][0]
+
+
 def build_one(graph_id: str, *, min_points: int = 1000):
     started = time.perf_counter()
     graph, points = _read_points(graph_id)
@@ -103,26 +118,37 @@ def build_one(graph_id: str, *, min_points: int = 1000):
 
     # Semantics are deliberately unknown until verified from source metadata.
     # Therefore the initial artifact preserves raw scale and does not apply log1p.
-    slot_values = defaultdict(list)
+    # First collapse each clock-time slot to one robust value per local date.
+    # This prevents a partially collected/high-density day from outweighing
+    # another day and makes MIN_SLOT_DAYS mean distinct supported days.
+    slot_day_values = defaultdict(lambda: defaultdict(list))
     for ts, value, _collected, _lag, grid in valid:
-        # Preserve source timestamps; only exact grid/phase samples enter the seasonal pool.
-        if (ts - PHASE_MS) % SLOT_MS == 0 and grid not in {"off_grid", "invalid", "conflict"}:
-            slot_values[_slot_key(ts)].append(value)
+        if (ts - PHASE_MS) % SLOT_MS != 0 or grid in {"off_grid", "invalid", "conflict"}:
+            continue
+        local_day = datetime.fromtimestamp(ts / 1000, timezone.utc).astimezone(TZ).date().isoformat()
+        slot_day_values[_slot_key(ts)][local_day].append(value)
+    slot_day_medians = {
+        slot: {day: _median(values) for day, values in days.items()}
+        for slot, days in slot_day_values.items()
+    }
 
     slot_profile = {}
     supported = []
-    # Same clock-time slot plus/minus three neighboring slots; center has the highest weight.
+    # Same clock-time slot plus/minus three neighboring slots; each day
+    # contributes at most one observation to a given neighboring slot.
     neighbor_weights = {0: 4.0, 1: 3.0, 2: 2.0, 3: 1.0}
     for slot in range(720):
-        exact_values = slot_values.get(slot, [])
-        if len(exact_values) < MIN_SLOT_DAYS:
+        exact_days = slot_day_medians.get(slot, {})
+        if len(exact_days) < MIN_SLOT_DAYS:
             continue
         weighted = []
         for offset, weight in neighbor_weights.items():
             neighbors = {(slot + offset) % 720} if offset == 0 else {(slot - offset) % 720, (slot + offset) % 720}
             for neighbor in neighbors:
-                weighted.extend((value, weight) for value in slot_values.get(neighbor, []))
-        ordered = sorted(weighted)
+                weighted.extend((value, weight) for value in slot_day_medians.get(neighbor, {}).values())
+        if not weighted:
+            continue
+        ordered = sorted((float(value), float(weight)) for value, weight in weighted)
         total_weight = sum(weight for _, weight in ordered)
         midpoint = total_weight / 2.0
         running = 0.0
@@ -130,9 +156,9 @@ def build_one(graph_id: str, *, min_points: int = 1000):
         for value, weight in ordered:
             running += weight
             if running >= midpoint:
-                center = float(value)
+                center = value
                 break
-        deviations = sorted((abs(value - center), weight) for value, weight in weighted)
+        deviations = sorted((abs(value - center), weight) for value, weight in ordered)
         running = 0.0
         mad_value = 0.0
         for deviation, weight in deviations:
@@ -144,21 +170,34 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "seasonal_base_raw": center,
             "mad_raw": mad_value,
             "sigma_mad_raw": 1.4826 * mad_value,
-            "sample_count": len(exact_values),
+            "sample_count": len(exact_days),
             "neighbor_sample_count": len(weighted),
-            "support_days_estimate": len(exact_values),
+            "support_days_estimate": len(exact_days),
         }
-        supported.append(len(exact_values))
+        supported.append(len(exact_days))
     total_slots = 720
     coverage = len(slot_profile) / total_slots
-    seasonal_residuals = [
-        p[1] - slot_profile[str(_slot_key(p[0]))]["seasonal_base_raw"]
-        for p in valid
-        if str(_slot_key(p[0])) in slot_profile
-    ]
-    # Seed Near/Middle from the most recent causal evidence, not the long-run
-    # average level, so the initial state reflects the signal at build time.
-    residual_seed = _median(seasonal_residuals[-30:]) or 0.0
+    # Build the initial state from recent observations against prior-day
+    # slot references only. Excluding the target's local date avoids using
+    # same-day/future samples to seed the live state.
+    seasonal_residuals = []
+    for ts, value, _collected, _lag, _grid in valid[-30:]:
+        local_day = datetime.fromtimestamp(ts / 1000, timezone.utc).astimezone(TZ).date().isoformat()
+        slot = _slot_key(ts)
+        weighted_prior_days = []
+        for offset, weight in neighbor_weights.items():
+            neighbors = {(slot + offset) % 720} if offset == 0 else {(slot - offset) % 720, (slot + offset) % 720}
+            for neighbor in neighbors:
+                prior_values = slot_day_medians.get(neighbor, {})
+                weighted_prior_days.extend(
+                    (prior_value, weight)
+                    for day, prior_value in prior_values.items()
+                    if day < local_day
+                )
+        prior_base = _weighted_median(weighted_prior_days)
+        if prior_base is not None:
+            seasonal_residuals.append(value - prior_base)
+    residual_seed = _median(seasonal_residuals)
     valid_ratio = len(valid) / max(1, len(history))
     gaps = max(0, len(history) - len(valid))
     lags = [float(p[3]) for p in valid if p[3] is not None and math.isfinite(float(p[3]))]
