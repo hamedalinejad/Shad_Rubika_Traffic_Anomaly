@@ -31,5 +31,8 @@
   ],
   "initial_fetch_workers": 4,
   "chunk_retries": 3,
-  "expected_cadence_seconds": 120
+  "incremental_overlap_seconds": 900,
+  "max_recovery_chunks_per_cycle": 2,
+  "fallback_cadence_seconds": 10,
+  "max_data_points_per_chunk": 1000000
 }
