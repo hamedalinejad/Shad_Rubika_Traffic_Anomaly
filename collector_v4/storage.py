@@ -33,26 +33,59 @@ class GraphStore:
         return (max(vals) if func=="MAX" else min(vals)) if vals else None
     def latest_timestamp(self): return self._extreme("MAX")
     def first_timestamp(self): return self._extreme("MIN")
-    def insert_points(self,points,query_hash):
-        added=conflicts=0; now=utc_now()
-        with self._connect(self.hot_path) as c:
-            c.execute("BEGIN IMMEDIATE")
-            for ts,val in points:
-                old=c.execute("SELECT value FROM raw_points WHERE timestamp_ms=?",(ts,)).fetchone()
+    def insert_points(self, points, query_hash, grid_ms=120_000, phase_ms=60_000):
+        added = conflicts = 0
+        now = utc_now()
+        received_ms = datetime.now(timezone.utc).timestamp() * 1000
+        with self._connect(self.hot_path) as hot, self._connect(self.cold_path) as cold:
+            hot.execute("BEGIN IMMEDIATE")
+            for ts, val in points:
+                ts = int(ts)
+                val = float(val)
+                old = hot.execute("SELECT value FROM raw_points WHERE timestamp_ms=?", (ts,)).fetchone()
                 if old is None:
-                    c.execute("INSERT INTO raw_points VALUES(?,?,?,?,?,?)",(int(ts),float(val),now,(datetime.now(timezone.utc).timestamp()*1000-int(ts))/1000,"unknown",query_hash)); added+=1
-                elif float(old[0])!=float(val):
-                    c.execute("INSERT OR IGNORE INTO conflicts VALUES(?,?,?,?)",(int(ts),float(old[0]),float(val),now)); conflicts+=1
-            c.commit()
-        return added,conflicts
-    def record_run(self,mode,start,end,received,inserted,status,error=None,started=None):
-        started=started or utc_now()
-        with self._connect(self.hot_path) as c: c.execute("INSERT INTO collection_runs(started_at_utc,finished_at_utc,mode,requested_from_ms,requested_to_ms,points_received,points_inserted,status,error) VALUES(?,?,?,?,?,?,?,?,?)",(started,utc_now(),mode,start,end,received,inserted,status,error))
-        meta=json.loads(self.metadata_path.read_text(encoding="utf-8"))
-        if mode=="initial": meta["initial_collection"]={"requested_days":self.hot_days,"requested_from_ms":start,"requested_to_ms":end,"actual_from_ms":self.first_timestamp(),"actual_to_ms":self.latest_timestamp(),"status":status}
-        meta["last_collection_status"]=status
-        if status in ("success","partial_history"): meta["last_successful_collection_utc"]=utc_now()
-        self._write_metadata(meta); self.refresh_metadata()
+                    old = cold.execute("SELECT value FROM raw_points WHERE timestamp_ms=?", (ts,)).fetchone()
+                if old is None:
+                    grid_status = "on_grid" if (ts - int(phase_ms)) % int(grid_ms) == 0 else "off_grid"
+                    hot.execute(
+                        "INSERT INTO raw_points VALUES(?,?,?,?,?,?)",
+                        (ts, val, now, (received_ms - ts) / 1000.0, grid_status, query_hash),
+                    )
+                    added += 1
+                elif float(old[0]) != val:
+                    hot.execute(
+                        "INSERT OR IGNORE INTO conflicts VALUES(?,?,?,?)",
+                        (ts, float(old[0]), val, now),
+                    )
+                    conflicts += 1
+            hot.commit()
+        return added, conflicts
+
+    def record_run(self, mode, start, end, received, inserted, status, error=None, started=None, quality=None):
+        started = started or utc_now()
+        with self._connect(self.hot_path) as conn:
+            conn.execute(
+                "INSERT INTO collection_runs(started_at_utc,finished_at_utc,mode,requested_from_ms,requested_to_ms,points_received,points_inserted,status,error) VALUES(?,?,?,?,?,?,?,?,?)",
+                (started, utc_now(), mode, start, end, received, inserted, status, error),
+            )
+        meta = json.loads(self.metadata_path.read_text(encoding="utf-8"))
+        if mode == "initial":
+            meta["initial_collection"] = {
+                "requested_days": self.hot_days,
+                "requested_from_ms": start,
+                "requested_to_ms": end,
+                "actual_from_ms": self.first_timestamp(),
+                "actual_to_ms": self.latest_timestamp(),
+                "status": status,
+                "quality": quality or {},
+            }
+        meta["last_collection_status"] = status
+        if quality is not None:
+            meta["last_collection_quality"] = quality
+        if status in ("success", "partial_history", "partial"):
+            meta["last_successful_collection_utc"] = utc_now()
+        self._write_metadata(meta)
+        self.refresh_metadata()
     def refresh_metadata(self):
         counts=[]; bounds=[]
         for p in (self.hot_path,self.cold_path):
