@@ -17,7 +17,7 @@ def utc_now() -> str:
 
 
 class GraphStore:
-    def __init__(self, graph: dict, root: Path | None = None, hot_days: int = 100):
+    def __init__(self, graph: dict, root: Path | None = None, hot_days: int = 100, *, initialize: bool = True):
         self.graph = graph
         self.root = Path(root or ROOT / "data" / "graphs") / graph["graph_id"]
         self.hot_path = self.root / "hot" / f"{graph['graph_id']}_hot.sqlite"
@@ -25,7 +25,8 @@ class GraphStore:
         self.metadata_path = self.root / "metadata.json"
         self.hot_days = int(hot_days)
         self.root.mkdir(parents=True, exist_ok=True)
-        self.initialize()
+        if initialize:
+            self.initialize()
 
     def initialize(self) -> None:
         self._init(self.hot_path)
