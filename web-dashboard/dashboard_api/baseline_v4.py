@@ -11,6 +11,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from urllib.parse import parse_qs
 
 ROOT = Path(__file__).resolve().parents[2]
 REGISTRY = ROOT / "collector_v4" / "registry.json"
