@@ -989,6 +989,20 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
   const [sourceNotice, setSourceNotice] = useState("");
   const [v4BandLayers, setV4BandLayers] = useState<V4BandVisibility>(V4_DEFAULT_BANDS);
   const requestSequence = useRef(0);
+  const v4RegistryCacheRef = useRef<any>(null);
+  const v4RegistryRequestRef = useRef<Promise<any> | null>(null);
+  const loadV4Registry = useCallback(() => {
+    if (v4RegistryCacheRef.current) return Promise.resolve(v4RegistryCacheRef.current);
+    if (v4RegistryRequestRef.current) return v4RegistryRequestRef.current;
+    const request = fetchBaselineV4Info().then((info) => {
+      v4RegistryCacheRef.current = info;
+      return info;
+    }).finally(() => {
+      if (v4RegistryRequestRef.current === request) v4RegistryRequestRef.current = null;
+    });
+    v4RegistryRequestRef.current = request;
+    return request;
+  }, []);
   // Share a single expensive V4 replay request across overlapping 30s refreshes.
   const v4LiveRequestRef = useRef<Promise<any> | null>(null);
 
@@ -1018,7 +1032,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
           (!Array.isArray(result.panels) || result.panels.length === 0)
         ) {
           sourceFailure = "The legacy Shad/Rubika source returned no panels.";
-          const info = await fetchBaselineV4Info();
+          const info = await loadV4Registry();
           v4Graphs = Array.isArray(info.graphs) ? info.graphs : [];
           if (!v4Graphs.length) {
             throw new Error(sourceFailure + " Formula V4 registry is also empty.");
@@ -1216,7 +1230,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
     } finally {
       if (requestId === requestSequence.current) setLoading(false);
     }
-  }, [limit, dashboardType]);
+  }, [limit, dashboardType, loadV4Registry]);
 
   useEffect(() => {
     void refresh();
