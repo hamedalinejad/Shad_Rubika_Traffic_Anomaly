@@ -388,7 +388,11 @@ class FormulaV4LiveTests(unittest.TestCase):
         if point["near_sigma"] is None:
             self.assertIsNone(point["near_z"])
         else:
-            self.assertIn(point["near_calibration_status"], {"CALIBRATED_REVIEW", "WARMUP"})
+            self.assertEqual(point["near_calibration_status"], "CALIBRATED_REVIEW")
+            self.assertIsNotNone(point["near_warning_lower"])
+            self.assertIsNotNone(point["near_warning_upper"])
+            self.assertIsNotNone(point["near_critical_lower"])
+            self.assertIsNotNone(point["near_critical_upper"])
 
     def test_current_target_never_changes_its_own_expected_values(self):
         graph = {"graph_id": "test", "series_id": "TEST"}
