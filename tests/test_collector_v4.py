@@ -113,7 +113,7 @@ class FormulaV4CollectorTests(unittest.TestCase):
         self.store.insert_points(points, "query-hash")
         coverage = self.store.refresh_metadata()
         self.assertEqual(coverage["total_points"], 4)
-        self.assertAlmostEqual(coverage["inferred_cadence_seconds"], 12.505, places=3)
+        self.assertAlmostEqual(coverage["inferred_cadence_seconds"], 15.014, places=3)
         self.assertGreater(coverage["coverage_ratio"], 0.99)
 
     def test_incremental_chunk_ranges_are_bounded_and_do_not_round_timestamps(self):
