@@ -72,7 +72,7 @@ class FormulaV4BuilderTests(unittest.TestCase):
         )
         artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
         self.assertEqual(artifact["seasonal"]["slot_count"], 720)
-        self.assertEqual(artifact["seasonal"]["min_samples_per_slot"], 8)
+        self.assertEqual(artifact["seasonal"]["min_distinct_days_per_slot"], 8)
         self.assertTrue(all(
             slot["sample_count"] == 8
             for slot in artifact["seasonal"]["slots"].values()
