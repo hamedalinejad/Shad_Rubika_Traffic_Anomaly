@@ -1,8 +1,14 @@
 """Initial, incremental and recovery collection for Formula V4 graph stores."""
 from __future__ import annotations
-import hashlib, json, re, time
+import hashlib, json, re, sys, time
 from datetime import datetime, timezone
 from pathlib import Path
+
+# Make direct execution independent of the caller's current working directory.
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
 from collector.grafana_client import GrafanaClient
 from collector.extract import extract_points, EmptyResultError
 from collector_v4.storage import GraphStore, ROOT
