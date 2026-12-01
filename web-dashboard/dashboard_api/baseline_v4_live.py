@@ -270,6 +270,11 @@ class _SlidingReferenceMedian:
         oldest_allowed = timestamp_ms - self.window_ms
         while self.history and self.history[0][0] < oldest_allowed:
             self._remove_active(self.history.popleft())
+        # A long source outage can move pending samples beyond the whole
+        # reference window before the next observation arrives. Drop those
+        # before maturity processing so expired values never re-enter active.
+        while self.pending and self.pending[0][0] < oldest_allowed:
+            self.pending.popleft()
         maturity_cutoff = timestamp_ms - self.older_ms
         while self.pending and self.pending[0][0] <= maturity_cutoff:
             timestamp, value, weight = self.pending.popleft()

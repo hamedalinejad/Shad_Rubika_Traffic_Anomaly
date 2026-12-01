@@ -72,6 +72,15 @@ class FormulaV4LiveTests(unittest.TestCase):
             history.append((timestamp_ms, value))
             engine.add(timestamp_ms, value)
 
+        # A multi-hour outage must not promote old pending points back into
+        # the reference window when the data stream resumes.
+        gap_start = base_ts + 40 * 60 * 60 * 1000
+        for index in range(10):
+            timestamp_ms = gap_start + index * 10 * 60 * 1000
+            engine.median_at(timestamp_ms)
+            engine.add(timestamp_ms, float(index))
+        self.assertIsNone(engine.median_at(gap_start + 30 * 60 * 60 * 1000))
+
     def test_actual_raw_points_remain_available_before_baseline_is_built(self):
         timestamp_ms = 1_780_000_000_000
         raw = [(timestamp_ms, 123.456789, "2026-12-01T10:00:00Z", 120.0, "valid", "123.4567890123456789")]
