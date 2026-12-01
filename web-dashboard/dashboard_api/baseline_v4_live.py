@@ -260,7 +260,9 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         advance_calibration(timestamp_ms)
         slot = _slot(timestamp_ms)
         slot_cutoff = timestamp_ms - SEASONAL_DAYS * DAY_MS
-        for window in seasonal_windows:
+        relevant_slots = {slot, (slot - 1) % 720, (slot + 1) % 720, (slot - 2) % 720, (slot + 2) % 720, (slot - 3) % 720, (slot + 3) % 720}
+        for relevant_slot in relevant_slots:
+            window = seasonal_windows[relevant_slot]
             while window and window[0][0] < slot_cutoff:
                 window.popleft()
         base, slot_count, seasonal_reference_count = seasonal_for(slot, timestamp_ms)
