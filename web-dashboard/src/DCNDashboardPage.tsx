@@ -904,7 +904,8 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
                     <span>V4 points · {series.v4_matched_points ?? v4Points.length} in chart window · {series.v4_exact_timestamp_matches ?? 0} exact timestamp pairs</span>
                     <span>Alignment · {series.v4_time_alignment === "independent_source_timestamps" ? "independent collector timestamps · no snapping" : "legacy exact match"}</span>
                     <span>V4 raw range · {series.v4_diagnostics?.raw_window_first_timestamp_ms ? timeLabel(Number(series.v4_diagnostics.raw_window_first_timestamp_ms)) + " → " + timeLabel(Number(series.v4_diagnostics.raw_window_last_timestamp_ms)) + " IRAN" : "unavailable"}</span>
-                    <span>V4 latest data age · {series.v4_diagnostics?.model_latest_age_seconds == null ? "—" : numberLabel(Number(series.v4_diagnostics.model_latest_age_seconds)) + "s"}</span>
+                    <span>V4 latest valid point age · {series.v4_diagnostics?.model_latest_age_seconds == null ? "—" : numberLabel(Number(series.v4_diagnostics.model_latest_age_seconds)) + "s"}</span>
+                    <span>V4 latest stored point age · {series.v4_diagnostics?.database_latest_age_seconds == null ? "—" : numberLabel(Number(series.v4_diagnostics.database_latest_age_seconds)) + "s"}</span>
                     <span>Requested chart range · {series.v4_requested_window_start_ms ? timeLabel(Number(series.v4_requested_window_start_ms)) + " → " + timeLabel(Number(series.v4_requested_window_end_ms)) + " IRAN" : "—"}</span>
                     <span>V4 model range · {series.v4_available_window_start_ms ? timeLabel(Number(series.v4_available_window_start_ms)) + " → " + timeLabel(Number(series.v4_available_window_end_ms)) + " IRAN" : "—"}</span>
                     <span>Artifact profile · {series.v4_diagnostics?.initial_artifact_applied_to_live_points ? "APPLIED" : "NOT APPLIED"}</span>
