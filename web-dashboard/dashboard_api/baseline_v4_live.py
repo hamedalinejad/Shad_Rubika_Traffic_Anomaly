@@ -363,7 +363,6 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                 "middle_calibration_status": point_stats["middle"]["calibration_status"],
                 "reference_calibration_status": point_stats["reference"]["calibration_status"],
                 "quality": quality,
-                "source_lag_seconds": source_lag,
                 "status": last_status,
             }
             output.append(record)
