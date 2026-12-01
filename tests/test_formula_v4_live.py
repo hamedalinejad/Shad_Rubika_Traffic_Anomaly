@@ -60,6 +60,7 @@ class FormulaV4LiveTests(unittest.TestCase):
         profile = {
             str(slot): {
                 "seasonal_base_raw": 1000.0,
+                "mad_raw": 2.0,
                 "sample_count": 42,
                 "neighbor_sample_count": 294,
             }
@@ -88,6 +89,11 @@ class FormulaV4LiveTests(unittest.TestCase):
         self.assertEqual(point["seasonal_source"], "INITIAL_ARTIFACT")
         self.assertEqual(point["seasonal_base"], 1000.0)
         self.assertEqual(point["near_expected"], 1007.5)
+        self.assertAlmostEqual(point["seasonal_sigma_mad"], 2.9652)
+        self.assertLess(point["seasonal_outer_low"], point["seasonal_base"])
+        self.assertGreater(point["seasonal_outer_high"], point["seasonal_base"])
+        self.assertLess(point["seasonal_inner_low"], point["seasonal_base"])
+        self.assertGreater(point["seasonal_inner_high"], point["seasonal_base"])
         self.assertEqual(point["middle_expected"], 998.0)
         self.assertTrue(diagnostics["initial_artifact_applied_to_live_points"])
         self.assertEqual(diagnostics["initial_artifact_slot_count"], 720)
