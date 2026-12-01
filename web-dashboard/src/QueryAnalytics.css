@@ -148,3 +148,9 @@
 .v4-live-toolbar .v4-toggle-swatch.v4-swatch-near{background:#9333ea;}
 .v4-live-toolbar .v4-toggle-swatch.v4-swatch-middle{background:#d97706;}
 .v4-live-toolbar .v4-toggle-swatch.v4-swatch-reference{background:#334155;}
+
+.query-baseline-legend .v4-band-legend-near,.query-baseline-legend .v4-band-legend-middle,.query-baseline-legend .v4-band-legend-reference{width:18px;height:0;border:0;border-top:1.5px dashed currentColor;background:transparent;}
+.query-baseline-legend .v4-band-legend-near,.query-baseline-legend .v4-band-critical-near{color:#9333ea;}
+.query-baseline-legend .v4-band-legend-middle,.query-baseline-legend .v4-band-critical-middle{color:#d97706;}
+.query-baseline-legend .v4-band-legend-reference,.query-baseline-legend .v4-band-critical-reference{color:#334155;}
+.query-baseline-legend .v4-band-critical-near,.query-baseline-legend .v4-band-critical-middle,.query-baseline-legend .v4-band-critical-reference{width:18px;height:0;border:0;border-top:2px dotted currentColor;background:transparent;}
