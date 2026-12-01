@@ -191,9 +191,11 @@ def _validate_artifact_frame(df: Any, manifest: dict[str, Any], series_id: str) 
                 errors.append(f"artifact {field} must be non-negative")
 
     ordered_fields = ("min", "p10", "p25", "median", "p75", "p90", "max")
-    for left, right in zip(ordered_fields, ordered_fields[1:]):
-        if left not in numeric or right not in numeric:
-            continue
+    available_ordered_fields = [field for field in ordered_fields if field in numeric]
+    # Compare every adjacent pair that is actually present. Skipping a missing
+    # optional quantile must not disable validation between the next available
+    # lower and upper statistics (for example p10 <= median <= p90).
+    for left, right in zip(available_ordered_fields, available_ordered_fields[1:]):
         comparable = present[left] & present[right]
         violating = comparable & (numeric[left] > numeric[right])
         if np.any(violating):
