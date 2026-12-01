@@ -186,7 +186,7 @@ class GraphStore:
         values = []
         for path in (self.hot_path, self.cold_path):
             with self._connect(path) as conn:
-                value = conn.execute(f"SELECT {func}(timestamp_ms) FROM raw_points").fetchone()[0]
+                value = conn.execute(f"SELECT {func}(timestamp_ms) FROM raw_points WHERE grid_status!='future_timestamp'").fetchone()[0]
                 if value is not None:
                     values.append(int(value))
         if not values:
@@ -424,9 +424,9 @@ class GraphStore:
             cold_points = int(conn.execute("SELECT COUNT(*) FROM cold_db.raw_points").fetchone()[0])
             total, first, last = conn.execute(
                 """SELECT COUNT(*),MIN(timestamp_ms),MAX(timestamp_ms) FROM (
-                       SELECT timestamp_ms FROM raw_points
+                       SELECT timestamp_ms FROM raw_points WHERE grid_status!='future_timestamp'
                        UNION
-                       SELECT timestamp_ms FROM cold_db.raw_points
+                       SELECT timestamp_ms FROM cold_db.raw_points WHERE grid_status!='future_timestamp'
                    )"""
             ).fetchone()
             total = int(total or 0)
