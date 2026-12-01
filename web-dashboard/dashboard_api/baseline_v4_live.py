@@ -648,6 +648,11 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         "formula_version": artifact.get("formula_version", "unknown"),
         "processed_raw_points": len(raw),
         "valid_source_points": valid_count,
+        "raw_window_first_timestamp_ms": int(raw[0][0]) if raw else None,
+        "raw_window_last_timestamp_ms": int(raw[-1][0]) if raw else None,
+        "model_output_first_timestamp_ms": int(output[0]["source_timestamp_ms"]) if output else None,
+        "model_output_last_timestamp_ms": int(output[-1]["source_timestamp_ms"]) if output else None,
+        "model_latest_age_seconds": max(0.0, time.time() - (int(raw[-1][0]) / 1000.0)) if raw else None,
         "valid_on_grid_points": valid_count,  # backward-compatible diagnostic alias; no fixed grid gate
         "seasonal_ready_points": seasonal_ready_count,
         "reference_ready_points": reference_ready_count,
@@ -801,6 +806,22 @@ def handle_post(handler, path, parsed):
                     "No V4 observations overlap the requested dashboard time window "
                     "(including the 15-minute collector-alignment margin)."
                 )
+                available_timestamps = [
+                    int(point.get("source_timestamp_ms", point.get("timestamp_ms", 0)))
+                    for point in model_points
+                    if int(point.get("source_timestamp_ms", point.get("timestamp_ms", 0))) > 0
+                ]
+                requested_start = min(timestamps) if timestamps else None
+                requested_end = max(timestamps) if timestamps else None
+                available_start = min(available_timestamps) if available_timestamps else None
+                available_end = max(available_timestamps) if available_timestamps else None
+                if not window_points and available_end is not None and requested_start is not None:
+                    reason = (
+                        "No overlap: dashboard requests "
+                        f"{requested_start}..{requested_end} ms, but V4 model contains "
+                        f"{available_start}..{available_end} ms. "
+                        "Compare source clock, collector freshness and deployed database."
+                    )
                 response[series_id] = {
                     "status": status if window_points else "NO_MATCHING_TIME_WINDOW",
                     "reason": reason,
@@ -808,6 +829,10 @@ def handle_post(handler, path, parsed):
                     "matched_points": len(window_points),
                     "exact_timestamp_matches": exact_matches,
                     "time_alignment": "independent_source_timestamps",
+                    "requested_window_start_ms": requested_start,
+                    "requested_window_end_ms": requested_end,
+                    "available_window_start_ms": available_start,
+                    "available_window_end_ms": available_end,
                     "diagnostics": diagnostics,
                     "points": window_points,
                 }
