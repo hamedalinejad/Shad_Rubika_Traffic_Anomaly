@@ -673,13 +673,11 @@ function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS, v4Bands = V4_DE
             point[path + "_warning_upper" as keyof V4Point] !== undefined
           ));
           return v4Bands[path] && available
-            ? (
-              <React.Fragment key={"v4-band-" + path}>
-                <div className="dcn-legend-item"><i className={"dcn-legend-dot v4-panel-band-dot-" + path} /><span>V4 {path.toUpperCase()} · 5–95% WARNING</span></div>
-                <div className="dcn-legend-item"><i className={"dcn-legend-dot v4-panel-inner-dot-" + path} /><span>V4 {path.toUpperCase()} · 25–75% INNER</span></div>
-                <div className="dcn-legend-item"><i className={"dcn-legend-dot v4-panel-critical-dot-" + path} /><span>V4 {path.toUpperCase()} · 1–99% CRITICAL</span></div>
-              </React.Fragment>
-            )
+            ? [
+                <div className="dcn-legend-item" key={"v4-warning-" + path}><i className={"dcn-legend-dot v4-panel-band-dot-" + path} /><span>V4 {path.toUpperCase()} · 5–95% WARNING</span></div>,
+                <div className="dcn-legend-item" key={"v4-inner-" + path}><i className={"dcn-legend-dot v4-panel-inner-dot-" + path} /><span>V4 {path.toUpperCase()} · 25–75% INNER</span></div>,
+                <div className="dcn-legend-item" key={"v4-critical-" + path}><i className={"dcn-legend-dot v4-panel-critical-dot-" + path} /><span>V4 {path.toUpperCase()} · 1–99% CRITICAL</span></div>,
+              ]
             : null;
         })}
       </div>
