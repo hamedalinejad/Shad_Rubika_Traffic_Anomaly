@@ -119,12 +119,12 @@ Collector اکنون Observationهای incremental تازه را با `grid_stat
 - **اتصال مستقل داشبورد:** درخواست V4 برای Traffic و Sessions حتی در غیاب نقاط Collector قدیمی ارسال می‌شود؛ در این حالت پنجره پیش‌فرض شش‌ساعته برای بازیابی Overlay استفاده می‌شود.
 - **Empty Chunk و Recovery:** پاسخ موفق بدون Observation دیگر به‌تنهایی Run را ناقص نمی‌کند. وضعیت Initial که به‌دلیل شکست Chunkها partial_history شده، پس از موفقیت Recovery و صفر شدن صف Pending به success ارتقا می‌یابد.
 - **Single Instance:** برای هر Graph قفل OS-level افزوده شده است تا اجرای موازی Collector روی یک Graph رد شود.
-- **Ledger و Metadata:** Index وضعیت/زمان برای Recovery اضافه شده، Ledgerهای قدیمی Run و Chunk موفق پس از Retention پاک می‌شوند و Chunkهای Pending حفظ می‌شوند. تخمین Cadence به 10,001 Timestamp اخیر محدود شده و دیگر کل تاریخچه Cold را در هر چرخه مرتب نمی‌کند.
+- **Ledger و Metadata:** Index وضعیت/زمان برای Recovery اضافه شده، Ledgerهای قدیمی Run و Chunk موفق پس از Retention پاک می‌شوند و Chunkهای Pending حفظ می‌شوند. شمارنده و حدود Timestamp هر Hot/Cold با Triggerهای SQLite به‌روزرسانی می‌شوند؛ Refresh دیگر برای شمارش کل تاریخچه Cold، جدول خام را اسکن نمی‌کند. تخمین Cadence نیز با Merge حداکثر 10,001 Timestamp اخیر از هر Store انجام می‌شود.
 
 ### موارد باز برای ادامه کار
 
 1. طبقه‌بندی عملیاتی کامل Timestamp در Collector شامل On-grid/Off-grid، Stale و Future هنوز کامل نشده است. تا زمان تعریف tolerance متناسب با cadence واقعی، برچسب accepted نباید به‌عنوان تأیید کامل کیفیت زمانی تفسیر شود.
-2. خواندن Builder هنوز باید از نظر محدودکردن SQL به آخرین پنجره موردنیاز 42روزه و عدم بارگذاری غیرضروری کل Cold بررسی و تکمیل شود. Snapshot Hash فعلی روی ردیف‌های خوانده‌شده Builder محاسبه می‌شود.
+2. خواندن Builder به پنجره 43روزه محدود شده است (42 روز Seasonal به‌اضافه یک روز حاشیه محلی) و دیگر کل Cold را وارد حافظه نمی‌کند. Snapshot Hash روی تمام ردیف‌های همین پنجره خوانده‌شده محاسبه می‌شود؛ کارایی آن باید با حجم واقعی Cold در سرور نیز کنترل شود.
 3. مرزهای آستانه Freshness و طبقه‌بندی داده باید با Source Lag و رفتار واقعی هر دو Metric روی سرور اعتبارسنجی شوند.
 4. Parity عددی Builder/Replay با Cadenceهای 10s، 15s و 120s باید با Fixtureهای چندنمونه‌ای و Replay واقعی به‌صورت مستقل تست شود.
 5. اجرای موفق CI و مشاهده‌ی خروجی واقعی سرور برای تأیید رندر و تطابق پنجره زمانی هنوز الزامی است.
