@@ -91,6 +91,41 @@ class FormulaV4CollectorTests(unittest.TestCase):
         self.assertEqual(stats["conflicts"], 1)
         self.assertEqual(stats["invalid"], 1)
 
+    def test_empty_successful_chunk_is_not_added_to_recovery_queue(self):
+        cfg = {"chunk_days": 5, "initial_fetch_workers": 1, "chunk_retries": 0, "fallback_cadence_seconds": 10}
+        with patch.object(collector, "_fetch_chunk", return_value=([], 0)):
+            summary = collector._fetch(
+                object(), GRAPH, [(1000, 2000)], cfg, self.store, "query-hash"
+            )
+        self.assertEqual(summary["failed_chunks"], 0)
+        self.assertEqual(summary["received"], 0)
+        self.assertEqual(self.store.pending_chunks(limit=10), [])
+
+    def test_initial_partial_status_closes_after_incremental_recovery(self):
+        self.store.record_run("initial", 1000, 5000, 0, 0, "partial_history")
+        self.store.record_chunk(1000, 2000, "failed", attempts=1, error="timeout")
+        self.store.record_chunk(1000, 2000, "success", attempts=1)
+        self.store.record_run("incremental", 4000, 6000, 0, 0, "success")
+        metadata = json.loads(self.store.metadata_path.read_text(encoding="utf-8"))
+        self.assertEqual(metadata["initial_collection"]["status"], "success")
+        self.assertIn("recovered_at_utc", metadata["initial_collection"])
+
+    def test_single_instance_lock_rejects_a_second_lock_for_same_graph(self):
+        with self.store.single_instance_lock():
+            with self.assertRaises(RuntimeError):
+                with self.store.single_instance_lock():
+                    pass
+
+    def test_ledger_retention_preserves_pending_chunks(self):
+        self.store.record_chunk(1000, 2000, "failed", attempts=1, error="retry")
+        self.store.record_chunk(3000, 4000, "success", attempts=1)
+        with sqlite3.connect(self.store.hot_path) as conn:
+            conn.execute("UPDATE collection_runs SET finished_at_utc='2000-01-01T00:00:00Z'")
+            conn.execute("UPDATE collection_chunks SET updated_at_utc='2000-01-01T00:00:00Z' WHERE status='success'")
+        result = self.store.prune_ledgers(30)
+        self.assertGreaterEqual(result["successful_chunks_deleted"], 1)
+        self.assertEqual(self.store.pending_chunks(limit=10), [(1000, 2000)])
+
     def test_failed_chunk_is_durable_and_removed_from_recovery_after_success(self):
         self.store.record_chunk(1000, 2000, "failed", attempts=4, error="timeout")
         self.store.record_chunk(3000, 4000, "failed", attempts=4, error="gateway")
