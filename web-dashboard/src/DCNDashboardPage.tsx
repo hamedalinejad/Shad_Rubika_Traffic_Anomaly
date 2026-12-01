@@ -31,6 +31,8 @@ type V4Point = {
   actual_raw?: number | null;
   seasonal_base?: number | null;
   seasonal_sigma_mad?: number | null;
+  seasonal_slot_count?: number;
+  seasonal_neighbor_count?: number;
   seasonal_outer_low?: number | null;
   seasonal_outer_high?: number | null;
   seasonal_inner_low?: number | null;
@@ -924,6 +926,9 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
                   {v4BandState.near && v4BandAvailability.near && <span><i className="v4-band-legend-near" /> NEAR · 5–95% WARNING / 25–75% INNER</span>}
                   {v4BandState.middle && v4BandAvailability.middle && <span><i className="v4-band-legend-middle" /> MIDDLE · 5–95% WARNING / 25–75% INNER</span>}
                   {v4BandState.reference && v4BandAvailability.reference && <span><i className="v4-band-legend-reference" /> REFERENCE · 5–95% WARNING / 25–75% INNER</span>}
+                  {v4BandState.near && v4BandAvailability.near && <span><i className="v4-band-critical-near" /> NEAR · 1–99% CRITICAL LIMITS</span>}
+                  {v4BandState.middle && v4BandAvailability.middle && <span><i className="v4-band-critical-middle" /> MIDDLE · 1–99% CRITICAL LIMITS</span>}
+                  {v4BandState.reference && v4BandAvailability.reference && <span><i className="v4-band-critical-reference" /> REFERENCE · 1–99% CRITICAL LIMITS</span>}
                   <small>{(series.baseline_points || []).length > 0
                     ? "BASELINE VERSION · " + (series.baseline_id || "ACTIVE")
                     : (series.v4_points || []).some((point) => Number.isFinite(point.seasonal_base))
