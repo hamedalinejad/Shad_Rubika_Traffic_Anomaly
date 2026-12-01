@@ -286,9 +286,10 @@ def _collect_graph_with_store(cfg, graph, store):
 
 
 def collect_graph(cfg, graph):
-    store = GraphStore(graph, hot_days=int(cfg.get("hot_days", 100)))
+    store = GraphStore(graph, hot_days=int(cfg.get("hot_days", 100)), initialize=False)
     try:
         with store.single_instance_lock():
+            store.initialize()
             return _collect_graph_with_store(cfg, graph, store)
     except RuntimeError as exc:
         print(f"SKIP {graph['graph_id']}: {exc}")
