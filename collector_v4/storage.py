@@ -32,7 +32,7 @@ class GraphStore:
         path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(path, timeout=30)
         conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA synchronous=FULL")
         conn.execute("PRAGMA busy_timeout=30000")
         return conn
 
@@ -293,7 +293,7 @@ class GraphStore:
                     last_error=excluded.last_error,
                     updated_at_utc=excluded.updated_at_utc""",
                 (
-                    int(start_ms), int(end_ms), str(status), max(1, int(attempts)),
+                    int(start_ms), int(end_ms), str(status), max(0, int(attempts)),
                     int(stats.get("received", 0)), int(stats.get("inserted", 0)),
                     int(stats.get("already_present", 0)), int(stats.get("conflicts", 0)),
                     int(stats.get("invalid", 0)), str(error)[:1000] if error else None, utc_now(),
