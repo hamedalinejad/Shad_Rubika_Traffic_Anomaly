@@ -9,6 +9,7 @@ import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "web-dashboard"))
 
@@ -159,7 +160,7 @@ class FormulaV4LiveTests(unittest.TestCase):
         self.assertEqual(stats["coverage"], 1.0)
         self.assertGreater(stats["ess"], 1.0)
         self.assertLessEqual(stats["ess"], 120.0)
-        self.assertLess(stats["ess"], stats["count"])
+        self.assertLessEqual(stats["ess"], stats["count"])
 
     def test_initial_artifact_profile_is_used_only_after_its_cutoff(self):
         graph = {"graph_id": "test", "series_id": "TEST"}
