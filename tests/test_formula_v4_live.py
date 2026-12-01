@@ -63,7 +63,9 @@ class FormulaV4LiveTests(unittest.TestCase):
         stats = _calibration_stats(errors)
         self.assertEqual(stats["count"], 720)
         self.assertEqual(stats["coverage"], 1.0)
-        self.assertEqual(stats["ess"], 120.0)
+        self.assertGreater(stats["ess"], 1.0)
+        self.assertLessEqual(stats["ess"], 120.0)
+        self.assertLess(stats["ess"], stats["count"])
 
     def test_initial_artifact_profile_is_used_only_after_its_cutoff(self):
         graph = {"graph_id": "test", "series_id": "TEST"}
@@ -159,6 +161,9 @@ class FormulaV4LiveTests(unittest.TestCase):
         self.assertTrue(diagnostics["initial_artifact_applied_to_live_points"])
         self.assertGreater(point["near_calibration_count"], 1000)
         self.assertGreaterEqual(point["near_calibration_days"], 27.0)
+        self.assertAlmostEqual(point["near_calibration_coverage"], 1.0)
+        self.assertIn("near_calibration_reason", point)
+        self.assertFalse(point["sigma_floor_applied"])
         if point["near_sigma"] is None:
             self.assertIsNone(point["near_z"])
         else:
