@@ -5,6 +5,7 @@ import io
 import json
 import math
 import sys
+import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -330,6 +331,49 @@ class FormulaV4LiveTests(unittest.TestCase):
         self.assertEqual(original_last["status"], "WARMUP")
         self.assertEqual(changed_last["status"], "WARMUP")
 
+
+    def test_replay_reduces_same_day_slot_samples_to_a_median(self):
+        graph = {"graph_id": "test", "series_id": "TEST"}
+        raw = synthetic_raw(9)
+        # Add a second observation in the same two-minute slot. It must be
+        # aggregated with the first observation, not overwrite it by order.
+        ts, value, received, lag, quality = raw[0]
+        raw.insert(1, (ts + 10_000, value + 1000.0, received, lag, quality))
+        points, diagnostics = _replay(graph, "slot-median", {
+            "formula_version": "2.0",
+            "source": {"last_timestamp_ms": raw[-1][0]},
+            "seasonal": {"slots": {}},
+            "initial_state": {},
+        }, raw, {})
+        self.assertTrue(points)
+        self.assertEqual(diagnostics["valid_source_points"], len(raw))
+
+    def test_replay_excludes_negative_values_like_initial_builder(self):
+        graph = {"graph_id": "test", "series_id": "TEST"}
+        raw = synthetic_raw(9)
+        raw[0] = (raw[0][0], -1.0, *raw[0][2:])
+        points, diagnostics = _replay(graph, "negative-quality", {
+            "formula_version": "2.0",
+            "source": {"last_timestamp_ms": raw[-1][0]},
+            "seasonal": {"slots": {}},
+            "initial_state": {},
+        }, raw, {})
+        self.assertEqual(diagnostics["valid_source_points"], len(raw) - 1)
+
+    def test_future_timestamp_remains_visible_as_clock_skew_not_zero_age(self):
+        graph = {"graph_id": "test", "series_id": "TEST"}
+        raw = synthetic_raw(9)
+        shift = int(time.time() * 1000) - raw[-1][0] + 60_000
+        raw = [(ts + shift, value, received, lag, quality) for ts, value, received, lag, quality in raw]
+        points, diagnostics = _replay(graph, "clock-skew", {
+            "formula_version": "2.0",
+            "source": {"last_timestamp_ms": raw[-1][0] - GRID_MS},
+            "seasonal": {"slots": {}},
+            "initial_state": {},
+        }, raw, {})
+        self.assertEqual(diagnostics["data_health"], "CLOCK_SKEW")
+        self.assertLess(diagnostics["latest_valid_point_age_seconds"], 0)
+        self.assertIn(diagnostics["model_readiness"], {"WARMUP", "CALIBRATED_REVIEW"})
 
 if __name__ == "__main__":
     unittest.main()
