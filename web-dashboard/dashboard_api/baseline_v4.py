@@ -136,8 +136,11 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     history = [p for p in points if p[0] >= cutoff]
     history_span_days = (history[-1][0] - history[0][0]) / 86_400_000 if len(history) > 1 else 0.0
     excluded_quality = {
-        "off_grid", "invalid", "conflict", "stale", "duplicate",
-        "out_of_order", "collector_error", "interpolated",
+        # off_grid/out_of_order/duplicate were legacy ingestion labels, not
+        # proof that the canonical source observation is invalid. V4 preserves
+        # raw timestamps and deduplicates by timestamp; these labels must not
+        # discard valid source values.
+        "invalid", "conflict", "stale", "collector_error", "interpolated",
     }
     valid = [
         p for p in history
