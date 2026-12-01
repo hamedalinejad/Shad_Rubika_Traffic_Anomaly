@@ -552,6 +552,12 @@ class GraphStore:
                 "DELETE FROM raw_points WHERE timestamp_ms=?",
                 ((row[0],) for row in rows),
             )
+            hot.execute(
+                """UPDATE store_stats SET
+                     first_timestamp_ms=(SELECT MIN(timestamp_ms) FROM raw_points WHERE grid_status!='future_timestamp'),
+                     last_timestamp_ms=(SELECT MAX(timestamp_ms) FROM raw_points WHERE grid_status!='future_timestamp')
+                   WHERE id=1"""
+            )
             hot.commit()
         if refresh:
             self.refresh_metadata()
