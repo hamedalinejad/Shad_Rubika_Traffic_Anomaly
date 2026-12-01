@@ -606,7 +606,7 @@ def _latest_build_job() -> dict[str, Any] | None:
         return None
     files = sorted(folder.glob("[0-9a-f]" + "*" + ".json"), key=lambda item: item.stat().st_mtime_ns, reverse=True)
     for path in files:
-        if re.fullmatch(r"[0-9a-f]{32}\\.json", path.name):
+        if re.fullmatch(r"[0-9a-f]{32}\.json", path.name):
             job = _read_build_job(path.stem)
             if job is not None:
                 return job
