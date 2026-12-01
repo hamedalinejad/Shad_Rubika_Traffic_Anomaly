@@ -192,24 +192,76 @@ def _median(values):
     return float(statistics.median(values)) if values else None
 
 
+MIN_CALIBRATION_SAMPLES = 30
+MIN_CALIBRATION_ESS = 30.0
+MIN_CALIBRATION_COVERAGE = 0.80
+CALIBRATION_BAND_QUANTILES = {
+    "inner": (0.25, 0.75),
+    "warning": (0.05, 0.95),
+    "critical": (0.01, 0.99),
+}
+
+
 def _calibration_stats(errors):
-    values = np.asarray([float(value) for _, value in errors], dtype=np.float64)
-    if values.size < 30:
-        return {"bias": None, "sigma": None, "count": int(values.size), "ess": None, "span_ms": 0}
+    """Robust causal error statistics plus cadence-neutral two-minute support.
+
+    Raw errors determine bias, MAD and empirical quantiles. ESS is calculated
+    on one median error per two-minute clock bucket so 10s/15s collectors do
+    not appear to have hundreds of independent samples per two-minute slot.
+    """
+    rows = [(int(ts), float(value)) for ts, value in errors if math.isfinite(float(value))]
+    if not rows:
+        return {
+            "bias": None, "sigma": None, "count": 0, "ess": 0.0,
+            "span_ms": 0, "coverage": 0.0,
+            "error_q01": None, "error_q05": None, "error_q25": None,
+            "error_q75": None, "error_q95": None, "error_q99": None,
+        }
+
+    timestamps = [row[0] for row in rows]
+    values = np.asarray([row[1] for row in rows], dtype=np.float64)
     bias = float(np.median(values))
     mad = float(np.median(np.abs(values - bias)))
     sigma = 1.4826 * mad if mad > 0 else None
-    ess = float(values.size)
-    if values.size >= 3:
-        centered = values - float(np.mean(values))
-        variance = float(np.dot(centered, centered) / values.size)
-        if variance > 0:
-            covariance = float(np.dot(centered[1:], centered[:-1]) / (values.size - 1))
-            rho = max(0.0, min(0.99, covariance / variance))
-            ess = max(1.0, min(float(values.size), values.size * (1.0 - rho) / (1.0 + rho)))
-    span = int(errors[-1][0]) - int(errors[0][0]) if len(errors) > 1 else 0
-    return {"bias": bias, "sigma": sigma, "count": int(values.size), "ess": ess, "span_ms": max(0, span)}
 
+    bins = defaultdict(list)
+    for timestamp_ms, value in rows:
+        bins[timestamp_ms // GRID_MS].append(value)
+    bucket_values = np.asarray(
+        [float(np.median(bins[key])) for key in sorted(bins)],
+        dtype=np.float64,
+    )
+    bucket_count = int(bucket_values.size)
+    first_bin = min(bins)
+    last_bin = max(bins)
+    expected_bins = max(1, last_bin - first_bin + 1)
+    coverage = min(1.0, bucket_count / expected_bins)
+
+    ess = float(bucket_count)
+    if bucket_count >= 3:
+        centered = bucket_values - float(np.mean(bucket_values))
+        variance = float(np.dot(centered, centered) / bucket_count)
+        if variance > 0:
+            covariance = float(np.dot(centered[1:], centered[:-1]) / (bucket_count - 1))
+            rho = max(0.0, min(0.99, covariance / variance))
+            ess = max(1.0, min(float(bucket_count), bucket_count * (1.0 - rho) / (1.0 + rho)))
+
+    quantiles = np.quantile(values, [0.01, 0.05, 0.25, 0.75, 0.95, 0.99])
+    span = max(timestamps) - min(timestamps)
+    return {
+        "bias": bias,
+        "sigma": sigma,
+        "count": int(values.size),
+        "ess": float(ess),
+        "span_ms": max(0, int(span)),
+        "coverage": float(coverage),
+        "error_q01": float(quantiles[0]),
+        "error_q05": float(quantiles[1]),
+        "error_q25": float(quantiles[2]),
+        "error_q75": float(quantiles[3]),
+        "error_q95": float(quantiles[4]),
+        "error_q99": float(quantiles[5]),
+    }
 
 def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
     started = time.perf_counter()
@@ -436,16 +488,34 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
             point_stats = {}
             for name in ("near", "middle", "reference"):
                 current = stats[name]
-                enough = current["count"] >= 30 and current["sigma"] is not None and current["sigma"] > 0
+                has_samples = current["count"] >= MIN_CALIBRATION_SAMPLES
+                has_sigma = current["sigma"] is not None and current["sigma"] > 0
+                has_ess = current["ess"] >= MIN_CALIBRATION_ESS
+                has_coverage = current["coverage"] >= MIN_CALIBRATION_COVERAGE
+                has_history = current["span_ms"] >= CALIBRATION_DAYS * DAY_MS
+                enough = has_samples and has_sigma and has_ess and has_coverage and has_history
                 error = errors[name]
+                reasons = []
+                if not has_history:
+                    reasons.append("INSUFFICIENT_28_DAY_HISTORY")
+                if not has_samples:
+                    reasons.append("INSUFFICIENT_RAW_SAMPLES")
+                if not has_ess:
+                    reasons.append("INSUFFICIENT_EFFECTIVE_SAMPLE_SIZE")
+                if not has_coverage:
+                    reasons.append("LOW_TWO_MINUTE_COVERAGE")
+                if not has_sigma:
+                    reasons.append("ZERO_OR_UNAVAILABLE_MAD_SIGMA")
                 point_stats[name] = {
                     "bias": current["bias"] if enough else None,
                     "sigma": current["sigma"] if enough else None,
                     "z": ((error - current["bias"]) / current["sigma"]) if enough and error is not None else None,
                     "calibration_count": current["count"],
-                    "effective_sample_size": current["ess"] if enough else None,
+                    "effective_sample_size": current["ess"],
+                    "calibration_coverage": current["coverage"],
                     "calibration_days": round(current["span_ms"] / DAY_MS, 3),
-                    "calibration_status": "CALIBRATED_REVIEW" if current["span_ms"] >= CALIBRATION_DAYS * DAY_MS and enough else "WARMUP",
+                    "calibration_status": "CALIBRATED_REVIEW" if enough else "WARMUP",
+                    "calibration_reason": reasons,
                 }
             ref_count = len(ref_items)
             calibration_review = all(point_stats[name]["calibration_status"] == "CALIBRATED_REVIEW" for name in ("near", "middle", "reference")) and reference_expected is not None
@@ -488,15 +558,39 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                 "near_effective_sample_size": point_stats["near"]["effective_sample_size"],
                 "middle_effective_sample_size": point_stats["middle"]["effective_sample_size"],
                 "reference_effective_sample_size": point_stats["reference"]["effective_sample_size"],
+                "near_calibration_coverage": point_stats["near"]["calibration_coverage"],
+                "middle_calibration_coverage": point_stats["middle"]["calibration_coverage"],
+                "reference_calibration_coverage": point_stats["reference"]["calibration_coverage"],
+                "near_calibration_reason": point_stats["near"]["calibration_reason"],
+                "middle_calibration_reason": point_stats["middle"]["calibration_reason"],
+                "reference_calibration_reason": point_stats["reference"]["calibration_reason"],
                 "near_calibration_days": point_stats["near"]["calibration_days"],
                 "middle_calibration_days": point_stats["middle"]["calibration_days"],
                 "reference_calibration_days": point_stats["reference"]["calibration_days"],
                 "near_calibration_status": point_stats["near"]["calibration_status"],
                 "middle_calibration_status": point_stats["middle"]["calibration_status"],
                 "reference_calibration_status": point_stats["reference"]["calibration_status"],
+                "sigma_floor_applied": False,
                 "quality": quality,
                 "status": last_status,
             }
+            for path_name in ("near", "middle", "reference"):
+                expected_value = expected_map[path_name]
+                current = stats[path_name]
+                calibrated = point_stats[path_name]["calibration_status"] == "CALIBRATED_REVIEW"
+                for band_name, (lower_quantile, upper_quantile) in CALIBRATION_BAND_QUANTILES.items():
+                    lower_key = "error_q" + str(int(lower_quantile * 100)).zfill(2)
+                    upper_key = "error_q" + str(int(upper_quantile * 100)).zfill(2)
+                    lower_error = current.get(lower_key)
+                    upper_error = current.get(upper_key)
+                    record[f"{path_name}_{band_name}_lower"] = (
+                        expected_value + lower_error
+                        if calibrated and expected_value is not None and lower_error is not None else None
+                    )
+                    record[f"{path_name}_{band_name}_upper"] = (
+                        expected_value + upper_error
+                        if calibrated and expected_value is not None and upper_error is not None else None
+                    )
             output.append(record)
             for name, error in errors.items():
                 if error is not None and math.isfinite(error):
@@ -555,6 +649,11 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         "output_points": len(output),
         "seasonal_history_days": SEASONAL_DAYS,
         "calibration_target_days": CALIBRATION_DAYS,
+        "minimum_calibration_samples": MIN_CALIBRATION_SAMPLES,
+        "minimum_calibration_ess": MIN_CALIBRATION_ESS,
+        "minimum_calibration_coverage": MIN_CALIBRATION_COVERAGE,
+        "calibration_band_quantiles": CALIBRATION_BAND_QUANTILES,
+        "sigma_floor_applied": False,
         "initial_artifact_cutoff_timestamp_ms": artifact_cutoff_ms,
         "initial_artifact_slot_count": len(artifact_slots),
         "initial_artifact_slot_coverage": artifact_seasonal.get("slot_coverage"),
@@ -567,7 +666,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         "near_tau_minutes": near_tau / 60.0,
         "middle_tau_minutes": middle_tau / 60.0,
         "compute_seconds": round(compute_seconds, 4),
-        "note": "Historical targets are causal-replayed. Targets newer than the initial artifact cutoff use the frozen artifact Seasonal slot profile and Near/Middle seeds; updates occur only after each target is scored. CALIBRATED_REVIEW is not operational READY: minimum ESS and empirical band/event-budget policy still require approval.",
+        "note": "Historical targets are causal-replayed. Targets newer than the initial artifact cutoff use the frozen artifact Seasonal slot profile and Near/Middle seeds; updates occur only after each target is scored. Empirical path bands use matured prior errors and remain CALIBRATED_REVIEW only; they are not operational alerts. ESS is estimated from two-minute bucket medians so faster source cadences do not inflate independent support. No Sigma Floor is applied until a metric-specific floor is validated.",
         **source_meta,
     }
     return output, diagnostics
