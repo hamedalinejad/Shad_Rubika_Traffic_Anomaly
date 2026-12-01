@@ -12,8 +12,8 @@ python -m collector_v4.collector
 python -m collector_v4.collector --loop
 python -m collector_v4.collector --graph shad_rubika_traffic
 ```
-Uses existing Grafana credential resolution (`GRAFANA_USER` / `GRAFANA_PASSWORD` or config secrets). Initial collection requests 100 days, in daily chunks. Subsequent collection overlaps two days to recover gaps; timestamp uniqueness prevents duplicates. Conflicting values are logged to the graph-local conflicts table rather than overwriting original points.
+Uses existing Grafana credential resolution (`GRAFANA_USER` / `GRAFANA_PASSWORD` or config secrets). Initial collection requests 100 days in five-day chunks, with four bounded concurrent requests and up to three retries per failed chunk. Each completed chunk is committed immediately, so one failed range does not discard successful ranges. Subsequent collection overlaps two days to recover gaps; timestamp uniqueness prevents duplicates. Conflicting values are logged to the graph-local conflicts table rather than overwriting original points.
 
 Metadata records requested and actual initial-history bounds, coverage counts, Hot/Cold counts and collector status. Empty chunks are valid; datasource/query failures fail the run.
 
-Before production: validate SQL query behavior and Grafana field extraction against the live datasource. The collector is intentionally sequential for the two initial graph targets to keep query load bounded.
+Before production: validate SQL query behavior and Grafana field extraction against the live datasource. The collector processes graph targets independently and bounds per-graph request concurrency. Chunk-level progress reports received, inserted, retried and failed counts. Source timestamps are preserved exactly; cadence and coverage are inferred from observed timestamp deltas, with no fixed timestamp phase or exact-second requirement.
