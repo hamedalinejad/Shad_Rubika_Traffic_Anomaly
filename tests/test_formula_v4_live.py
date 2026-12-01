@@ -379,7 +379,9 @@ class FormulaV4LiveTests(unittest.TestCase):
         point = live_points[0]
         self.assertTrue(diagnostics["initial_artifact_applied_to_live_points"])
         self.assertGreater(point["near_calibration_count"], 1000)
-        self.assertGreaterEqual(point["near_calibration_days"], 27.0)
+        # The 28-day calibration window is extended by the 2-hour maturity
+        # delay, so all 28 days are mature and usable at the latest target.
+        self.assertGreaterEqual(point["near_calibration_days"], 28.0)
         self.assertAlmostEqual(point["near_calibration_coverage"], 1.0)
         self.assertIn("near_calibration_reason", point)
         self.assertFalse(point["sigma_floor_applied"])
