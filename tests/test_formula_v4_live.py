@@ -14,6 +14,7 @@ from dashboard_api.baseline_v4_live import (  # noqa: E402
     TZ,
     _calibration_stats,
     _replay,
+    _select_requested_window,
     _slot,
     _weighted_median,
 )
@@ -33,6 +34,20 @@ def synthetic_raw(days: int):
 
 
 class FormulaV4LiveTests(unittest.TestCase):
+    def test_live_overlay_uses_time_window_without_snapping_timestamps(self):
+        requested = [1_000_000, 2_000_000, 3_000_000]
+        model = [
+            {"timestamp_ms": 500_000, "source_timestamp_ms": 500_000, "value": 1.0},
+            {"timestamp_ms": 1_010_000, "source_timestamp_ms": 1_010_000, "value": 2.0},
+            {"timestamp_ms": 2_015_000, "source_timestamp_ms": 2_015_000, "value": 3.0},
+            {"timestamp_ms": 3_020_000, "source_timestamp_ms": 3_020_000, "value": 4.0},
+            {"timestamp_ms": 4_000_000, "source_timestamp_ms": 4_000_000, "value": 5.0},
+        ]
+        selected, exact = _select_requested_window(model, requested, margin_ms=30_000)
+        self.assertEqual([row["timestamp_ms"] for row in selected], [1_010_000, 2_015_000, 3_020_000])
+        self.assertEqual(exact, 0)
+        self.assertNotEqual(selected[0]["timestamp_ms"], requested[0])
+
     def test_same_clock_time_slot_ignores_weekday_identity(self):
         first = 1_700_000_001_137  # Same instant next week must map to the same clock slot.
         next_week = first + 7 * 86_400_000
