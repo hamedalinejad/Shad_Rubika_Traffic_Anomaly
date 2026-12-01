@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 REGISTRY_PATH = ROOT / "collector_v4" / "registry.json"
 ARTIFACT_ROOT = ROOT / "data" / "baseline_v4"
 CACHE_MAX_POINTS = 2000
+REPLAY_ENGINE_VERSION = "2026-12-01-mad-envelope-v1"
 DAY_MS = 86_400_000
 GRID_MS = 120_000
 SEASONAL_DAYS = 42
@@ -586,6 +587,7 @@ def _get_model_unlocked(graph: dict):
     cache_path = _cache_path(graph["graph_id"])
     fingerprint = json.dumps({
         "artifact_id": artifact_id,
+        "engine_version": REPLAY_ENGINE_VERSION,
         "signature": signature,
         "latest": source_meta.get("latest_timestamp_ms"),
         "raw_count": source_meta.get("raw_count"),
