@@ -121,7 +121,15 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     cutoff = last_ts - HISTORY_DAYS * 86_400_000
     history = [p for p in points if p[0] >= cutoff]
     history_span_days = (history[-1][0] - history[0][0]) / 86_400_000 if len(history) > 1 else 0.0
-    valid = [p for p in history if math.isfinite(p[1]) and p[1] >= 0 and p[4] not in {"invalid", "conflict"}]
+    excluded_quality = {
+        "off_grid", "invalid", "conflict", "stale", "duplicate",
+        "out_of_order", "collector_error", "interpolated",
+    }
+    valid = [
+        p for p in history
+        if math.isfinite(p[1]) and p[1] >= 0
+        and str(p[4] or "unknown").casefold() not in excluded_quality
+    ]
     if not valid:
         raise BaselineV4BuildError("No valid raw source observations were found.")
 
