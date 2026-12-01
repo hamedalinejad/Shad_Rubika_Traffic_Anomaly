@@ -20,6 +20,8 @@ SLOT_MS = 120_000
 PHASE_MS = 60_000
 HISTORY_DAYS = 42
 MIN_SLOT_DAYS = 8
+MIN_DAY_SLOT_COVERAGE = 360
+MIN_DAILY_LEVEL_DAYS = 28
 
 
 class BaselineV4BuildError(RuntimeError):
@@ -112,15 +114,16 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     span_days = (last_ts - first_ts) / 86_400_000
     cutoff = last_ts - HISTORY_DAYS * 86_400_000
     history = [p for p in points if p[0] >= cutoff]
+    history_span_days = (history[-1][0] - history[0][0]) / 86_400_000 if len(history) > 1 else 0.0
     valid = [p for p in history if math.isfinite(p[1]) and p[1] >= 0 and p[4] not in {"invalid", "off_grid", "conflict"} and (p[0] - PHASE_MS) % SLOT_MS == 0]
     if not valid:
         raise BaselineV4BuildError("No valid on-grid raw observations were found.")
 
     # Semantics are deliberately unknown until verified from source metadata.
     # Therefore the initial artifact preserves raw scale and does not apply log1p.
-    # First collapse each clock-time slot to one robust value per local date.
-    # This prevents a partially collected/high-density day from outweighing
-    # another day and makes MIN_SLOT_DAYS mean distinct supported days.
+    # Collapse each clock-time slot to one robust value per local date.
+    # Estimate and remove each day's level before learning the shared intraday
+    # shape, so persistent daily level changes are left to Near/Middle/Reference.
     slot_day_values = defaultdict(lambda: defaultdict(list))
     for ts, value, _collected, _lag, grid in valid:
         if (ts - PHASE_MS) % SLOT_MS != 0 or grid in {"off_grid", "invalid", "conflict"}:
@@ -132,33 +135,51 @@ def build_one(graph_id: str, *, min_points: int = 1000):
         for slot, days in slot_day_values.items()
     }
 
+    daily_values = defaultdict(list)
+    for days in slot_day_medians.values():
+        for day, value in days.items():
+            daily_values[day].append(value)
+    daily_levels = {
+        day: _median(values)
+        for day, values in daily_values.items()
+        if len(values) >= MIN_DAY_SLOT_COVERAGE
+    }
+    global_level = _median(list(daily_levels.values()))
+
+    slot_day_offsets = {
+        slot: {
+            day: value - daily_levels[day]
+            for day, value in days.items()
+            if day in daily_levels
+        }
+        for slot, days in slot_day_medians.items()
+    }
+
     slot_profile = {}
     supported = []
-    # Same clock-time slot plus/minus three neighboring slots; each day
-    # contributes at most one observation to a given neighboring slot.
     neighbor_weights = {0: 4.0, 1: 3.0, 2: 2.0, 3: 1.0}
     for slot in range(720):
-        exact_days = slot_day_medians.get(slot, {})
-        if len(exact_days) < MIN_SLOT_DAYS:
+        exact_days = slot_day_offsets.get(slot, {})
+        if len(exact_days) < MIN_SLOT_DAYS or global_level is None:
             continue
         weighted = []
         for offset, weight in neighbor_weights.items():
             neighbors = {(slot + offset) % 720} if offset == 0 else {(slot - offset) % 720, (slot + offset) % 720}
             for neighbor in neighbors:
-                weighted.extend((value, weight) for value in slot_day_medians.get(neighbor, {}).values())
+                weighted.extend((value, weight) for value in slot_day_offsets.get(neighbor, {}).values())
         if not weighted:
             continue
         ordered = sorted((float(value), float(weight)) for value, weight in weighted)
         total_weight = sum(weight for _, weight in ordered)
         midpoint = total_weight / 2.0
         running = 0.0
-        center = None
+        center_offset = None
         for value, weight in ordered:
             running += weight
             if running >= midpoint:
-                center = value
+                center_offset = value
                 break
-        deviations = sorted((abs(value - center), weight) for value, weight in ordered)
+        deviations = sorted((abs(value - center_offset), weight) for value, weight in ordered)
         running = 0.0
         mad_value = 0.0
         for deviation, weight in deviations:
@@ -167,7 +188,9 @@ def build_one(graph_id: str, *, min_points: int = 1000):
                 mad_value = float(deviation)
                 break
         slot_profile[str(slot)] = {
-            "seasonal_base_raw": center,
+            "seasonal_base_raw": float(global_level + center_offset),
+            "seasonal_shape_offset_raw": float(center_offset),
+            "daily_level_anchor_raw": float(global_level),
             "mad_raw": mad_value,
             "sigma_mad_raw": 1.4826 * mad_value,
             "sample_count": len(exact_days),
@@ -177,26 +200,27 @@ def build_one(graph_id: str, *, min_points: int = 1000):
         supported.append(len(exact_days))
     total_slots = 720
     coverage = len(slot_profile) / total_slots
-    # Build the initial state from recent observations against prior-day
-    # slot references only. Excluding the target's local date avoids using
-    # same-day/future samples to seed the live state.
+
+    # Initialize Near/Middle from recent observations against prior local days.
     seasonal_residuals = []
     for ts, value, _collected, _lag, _grid in valid[-30:]:
         local_day = datetime.fromtimestamp(ts / 1000, timezone.utc).astimezone(TZ).date().isoformat()
+        prior_level = _median([level for day, level in daily_levels.items() if day < local_day])
+        if prior_level is None:
+            continue
         slot = _slot_key(ts)
-        weighted_prior_days = []
+        weighted_prior_offsets = []
         for offset, weight in neighbor_weights.items():
             neighbors = {(slot + offset) % 720} if offset == 0 else {(slot - offset) % 720, (slot + offset) % 720}
             for neighbor in neighbors:
-                prior_values = slot_day_medians.get(neighbor, {})
-                weighted_prior_days.extend(
+                weighted_prior_offsets.extend(
                     (prior_value, weight)
-                    for day, prior_value in prior_values.items()
+                    for day, prior_value in slot_day_offsets.get(neighbor, {}).items()
                     if day < local_day
                 )
-        prior_base = _weighted_median(weighted_prior_days)
-        if prior_base is not None:
-            seasonal_residuals.append(value - prior_base)
+        prior_shape = _weighted_median(weighted_prior_offsets)
+        if prior_shape is not None:
+            seasonal_residuals.append(value - (prior_level + prior_shape))
     residual_seed = _median(seasonal_residuals)
     valid_ratio = len(valid) / max(1, len(history))
     gaps = max(0, len(history) - len(valid))
@@ -211,8 +235,12 @@ def build_one(graph_id: str, *, min_points: int = 1000):
         if valid[i][0] > valid[i - 1][0]
     ])
     readiness_reasons = []
-    if span_days < 28:
-        readiness_reasons.append("Less than 28 days of source history; full calibration cannot be established.")
+    if history_span_days < 28:
+        readiness_reasons.append("Less than 28 days of usable-window source history; full calibration cannot be established.")
+    if len(daily_levels) < MIN_DAILY_LEVEL_DAYS:
+        readiness_reasons.append("Fewer than 28 adequately covered local days are available for daily-level separation.")
+    if valid_ratio < 0.80:
+        readiness_reasons.append("Valid on-grid observations are below 80% of the available raw history window.")
     if coverage < 0.80:
         readiness_reasons.append("Seasonal slot coverage is below 80%.")
     if len(slot_profile) == 0:
@@ -235,7 +263,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "first_timestamp_ms": first_ts,
             "last_timestamp_ms": last_ts,
             "history_days_available": round(span_days, 3),
-            "history_days_used": round((last_ts - max(first_ts, cutoff)) / 86_400_000, 3),
+            "history_days_used": round(history_span_days, 3),
             "raw_point_count": len(points),
             "valid_point_count": len(valid),
             "invalid_or_excluded_count": gaps,
@@ -248,14 +276,18 @@ def build_one(graph_id: str, *, min_points: int = 1000):
         "semantics": {"type": "unknown", "transform": "none", "reason": "No verified Gauge/Counter metadata in V4 registry."},
         "seasonal": {
             "timezone": "Asia/Tehran",
-            "method": "same_clock_time_slot_median",
+            "method": "daily_level_removed_same_clock_time_slot_median",
             "history_days": HISTORY_DAYS,
+            "daily_level_method": "median_of_daily_slot_medians",
+            "daily_level_minimum_slots": MIN_DAY_SLOT_COVERAGE,
+            "daily_level_days_used": len(daily_levels),
+            "daily_level_anchor_raw": global_level,
             "neighbor_slots": 3,
             "weekday_weighting": False,
             "calendar_weighting": False,
             "slot_count": len(slot_profile),
             "slot_coverage": round(coverage, 6),
-            "min_samples_per_slot": MIN_SLOT_DAYS,
+            "min_distinct_days_per_slot": MIN_SLOT_DAYS,
             "slots": slot_profile,
         },
         "initial_state": {
@@ -269,6 +301,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "reference_method": "weighted_median_window_26h_to_2h_before_target",
             "reference_alternatives": ["8h", "EWMA_tau_3_to_6h"],
             "global_level_median_raw": global_center,
+            "daily_level_anchor_raw": global_level,
             "global_mad_raw": global_mad,
         },
         "calibration": {
