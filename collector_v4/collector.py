@@ -101,7 +101,7 @@ def _max_points_for_range(cfg, graph, store, ranges):
     except (OSError, ValueError, TypeError):
         pass
     if cadence is None:
-        cadence = graph.get("expected_cadence_seconds", cfg.get("expected_cadence_seconds", 10))
+        cadence = graph.get("fallback_cadence_seconds", cfg.get("fallback_cadence_seconds", 10))
     try:
         cadence = float(cadence)
     except (TypeError, ValueError):
