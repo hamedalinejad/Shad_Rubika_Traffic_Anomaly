@@ -54,7 +54,7 @@ class FormulaV4CollectorTests(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as temp:
             store = GraphStore(graph, root=Path(temp), hot_days=100)
-            on_grid = 1_700_000_040_000
+            on_grid = 1_700_000_100_000
             off_grid = on_grid + 60_000
             inserted, conflicts = store.insert_points(
                 [(on_grid, 10.0), (on_grid, 10.0), (on_grid, 11.0), (off_grid, 12.0)],
