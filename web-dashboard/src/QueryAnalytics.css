@@ -108,3 +108,25 @@
 }
 
 .query-baseline-notice{margin:4px 0 8px;padding:7px 9px;border-left:3px solid #d99b35;border-radius:5px;background:var(--surface-soft);color:var(--muted);font-size:9px;line-height:1.5;}
+
+
+/* Formula V4 overlays on the Shad/Rubika live dashboard */
+.v4-live-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px;padding:10px 12px;border:1px solid #dce8f0;border-radius:10px;background:#f8fbfd}
+.v4-live-toolbar>div{display:flex;flex:1;min-width:190px;flex-direction:column;gap:4px}
+.v4-live-toolbar>div strong{color:#345d78;font:800 9px var(--font-mono);letter-spacing:.08em}
+.v4-live-toolbar>div small{color:#8296a7;font-size:8px}
+.v4-live-toolbar>button{display:inline-flex;align-items:center;gap:6px;padding:7px 9px;border:1px solid #e0e8ef;border-radius:7px;background:#fff;color:#71879a;font-size:8px;font-weight:800;cursor:pointer}
+.v4-live-toolbar>button.active{border-color:#9fcbdc;background:#eef8fc;color:#315d77}
+.v4-toggle-swatch{display:inline-block;width:15px;height:3px;border-radius:3px;background:#94a3b8}
+.v4-swatch-seasonal,.v4-legend-seasonal{background:#0f766e}
+.v4-swatch-near,.v4-legend-near{background:#9333ea}
+.v4-swatch-middle,.v4-legend-middle{background:#d97706}
+.v4-swatch-reference,.v4-legend-reference{background:#334155}
+.v4-live-diagnostics{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:9px 0;padding:8px 10px;border:1px solid #e5edf3;border-radius:8px;background:#fbfdff;color:#73899b;font-size:8px}
+.v4-live-diagnostics>span{white-space:nowrap}
+.v4-live-diagnostics>small{flex-basis:100%;color:#9a7541;line-height:1.55}
+.v4-live-status{display:inline-flex;align-items:center;gap:5px;font:800 8px var(--font-mono);letter-spacing:.04em}
+.v4-live-status i{width:6px;height:6px;border-radius:50%;background:#c58c3e}
+.v4-live-status-ready i{background:#229b69}
+.v4-live-status-baseline_not_built i,.v4-live-status-formula_error i,.v4-live-status-no_data i{background:#c25b4b}
+.v4-legend-seasonal,.v4-legend-near,.v4-legend-middle,.v4-legend-reference{display:inline-block;width:15px;height:3px;margin-right:4px;border-radius:2px;vertical-align:middle}
