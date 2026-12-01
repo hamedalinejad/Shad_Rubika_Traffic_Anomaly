@@ -289,6 +289,7 @@ function Chart({
   const pad = span > 0 ? span * 0.08 : Math.max(Math.abs(rawMax) * 0.08, 1);
   const minValue = rawMin - pad;
   const maxValue = rawMax + pad;
+  const yTicks = Array.from({ length: 5 }, (_, index) => minValue + ((maxValue - minValue) * index) / 4);
   const widestYAxisLabel = Math.max(...yTicks.map((value) => numberLabel(value).length));
   const left = Math.max(76, Math.min(126, 16 + widestYAxisLabel * 7.1));
   const top = 20;
@@ -297,7 +298,6 @@ function Chart({
   const xAt = (timestamp: number) =>
     left + (maxTime === minTime ? width : ((timestamp - minTime) / (maxTime - minTime)) * width);
   const yAt = (value: number) => top + height - ((value - minValue) / (maxValue - minValue)) * height;
-  const yTicks = Array.from({ length: 5 }, (_, index) => minValue + ((maxValue - minValue) * index) / 4);
   const xTicks = [minTime, minTime + (maxTime - minTime) / 2, maxTime];
 
   const bandPath = (points: BaselinePoint[], lowKey: "low_value" | "inner_low_value", highKey: "high_value" | "inner_high_value") => {
