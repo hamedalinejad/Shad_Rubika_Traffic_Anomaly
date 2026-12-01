@@ -1014,14 +1014,24 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
         }
       }
       let v4Items: Record<string, any> = {};
-      if (dashboardType === "shad-rubika" && Object.keys(seriesTimestamps).length) {
+      if (dashboardType === "shad-rubika") {
+        // Formula V4 owns independent graph stores. Do not make its API call
+        // conditional on legacy Collector Bus data being present.
+        const v4SeriesTimestamps: Record<string, number[]> = { ...seriesTimestamps };
+        const now = Date.now();
+        const fallbackWindow = [now - 6 * 60 * 60 * 1000, now];
+        for (const seriesId of ["SHAD_RUBIKA_TRAFFIC", "SHAD_RUBIKA_SESSIONS"]) {
+          if (!v4SeriesTimestamps[seriesId]?.length) {
+            v4SeriesTimestamps[seriesId] = fallbackWindow;
+          }
+        }
         try {
-          const v4Result = await fetchBaselineV4Live(seriesTimestamps);
+          const v4Result = await fetchBaselineV4Live(v4SeriesTimestamps);
           v4Items = v4Result?.items || {};
         } catch (reason) {
           // Formula V4 is an experimental overlay; a V4 API failure must not block live telemetry.
           const message = errorMessage(reason);
-          v4Items = Object.fromEntries(Object.keys(seriesTimestamps).map((sid) => [
+          v4Items = Object.fromEntries(Object.keys(v4SeriesTimestamps).map((sid) => [
             sid,
             { status: "API_UNAVAILABLE", reason: message, points: [] },
           ]));
