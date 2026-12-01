@@ -8,14 +8,20 @@ import statistics
 import time
 import uuid
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 ROOT = Path(__file__).resolve().parents[2]
 REGISTRY = ROOT / "collector_v4" / "registry.json"
 OUTPUT = ROOT / "data" / "baseline_v4"
-TZ = ZoneInfo("Asia/Tehran")
+try:
+    TZ = ZoneInfo("Asia/Tehran")
+except ZoneInfoNotFoundError:
+    # The supported Windows portable-Python runtime may not ship an IANA
+    # timezone database. Iran has used UTC+03:30 without DST since 2023,
+    # which covers the V4 100-day source window.
+    TZ = timezone(timedelta(hours=3, minutes=30))
 SLOT_MS = 120_000
 PHASE_MS = 60_000
 HISTORY_DAYS = 42
