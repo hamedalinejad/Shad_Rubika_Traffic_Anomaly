@@ -50,6 +50,14 @@ def _find_project_root() -> Path:
 
 ROOT = _find_project_root()
 
+# Baseline artifacts are immutable and selected only through active.json. Keep
+# one validated in-memory index for dashboard refreshes instead of reopening
+# and parsing every Parquet file on every 30-second request.
+_BASELINE_CURVE_CACHE_LOCK = threading.RLock()
+_BASELINE_CURVE_CACHE_KEY: tuple | None = None
+_BASELINE_CURVE_CACHE_STORE: Any = None
+_BASELINE_CURVE_CACHE_SIGNATURE: tuple | None = None
+
 def _source_dashboard_path(filename: str) -> Path:
     """Resolve source exports from the repository or the packaged dashboard build."""
     candidates = (
@@ -206,6 +214,40 @@ def _resolve_config_path(raw: Any, default: str) -> Path:
 def _baseline_root() -> Path:
     cfg = _load_json(ROOT / "config" / "core.json")
     return _resolve_config_path((cfg.get("baseline") or {}).get("root"), "data/baseline")
+
+
+def _dashboard_baseline_store(panel_map: dict[str, str]):
+    """Return a cached BaselineStore and reload only when active pointers change."""
+    global _BASELINE_CURVE_CACHE_KEY, _BASELINE_CURVE_CACHE_STORE
+    global _BASELINE_CURVE_CACHE_SIGNATURE
+
+    from core.baseline_store import BaselineStore
+
+    root = _baseline_root()
+    cache_key = (
+        os.path.normcase(str(root.resolve())),
+        tuple(sorted((str(series_id), str(folder)) for series_id, folder in panel_map.items())),
+    )
+    with _BASELINE_CURVE_CACHE_LOCK:
+        store = _BASELINE_CURVE_CACHE_STORE
+        if store is None or cache_key != _BASELINE_CURVE_CACHE_KEY:
+            store = BaselineStore(root=str(root), panel_map=panel_map)
+            store.load()
+            _BASELINE_CURVE_CACHE_KEY = cache_key
+            _BASELINE_CURVE_CACHE_STORE = store
+            _BASELINE_CURVE_CACHE_SIGNATURE = store.active_signature()
+            return store
+
+        current_signature = store.active_signature()
+        if current_signature != _BASELINE_CURVE_CACHE_SIGNATURE:
+            # BaselineStore builds a replacement index off to the side and
+            # retains last-known-good rows for a series with a bad replacement.
+            # Do not let a dashboard refresh mutate any published artifact.
+            _changed, new_signature = store.reload_if_active_changed(
+                previous=_BASELINE_CURVE_CACHE_SIGNATURE
+            )
+            _BASELINE_CURVE_CACHE_SIGNATURE = new_signature
+        return store
 
 
 def _resolve_bus_path() -> Path:
@@ -1241,11 +1283,9 @@ def api_baseline_curves(payload: dict[str, Any]) -> dict[str, Any]:
     if not panel_map:
         return {"items": {}, "count": 0}
 
-    from core.baseline_store import BaselineStore
     from core.features import features_from_nearest_grid_timestamp_ms
 
-    store = BaselineStore(root=str(_baseline_root()), panel_map=panel_map)
-    store.load()
+    store = _dashboard_baseline_store(panel_map)
     items: dict[str, Any] = {}
     for sid, timestamps in normalized_timestamps.items():
         pointer = store.active_pointer_for_series(sid)
