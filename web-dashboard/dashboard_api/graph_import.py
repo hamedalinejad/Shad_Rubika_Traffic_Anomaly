@@ -138,7 +138,7 @@ def _import(graph,cfg,points,rows_read,invalid_rows,duplicate_rows=0,conflict_ro
                     conflict_db.execute("INSERT OR IGNORE INTO conflicts(timestamp_ms,old_value,new_value,observed_at_utc) VALUES(?,?,?,?)",(int(ts),float(existing[0]),float(val),now))
                 continue
             target=c if ts<cutoff else h
-            grid_status = "on_grid"
+            grid_status = "accepted"
             target.execute("INSERT OR IGNORE INTO raw_points(timestamp_ms,value,collected_at_utc,source_lag_seconds,grid_status,query_hash) VALUES(?,?,?,?,?,?)",(int(ts),float(val),now,None,grid_status,"csv-import"))
             if target is h: inserted_hot+=1
             else: inserted_cold+=1
