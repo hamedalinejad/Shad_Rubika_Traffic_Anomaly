@@ -447,7 +447,9 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         # Include the 2-hour maturity delay outside the nominal 28-day window.
         # Otherwise the newest calibration error is always ~2h old and the
         # measured span can never reach a full 28 days, making READY impossible.
-        calibration_cutoff = timestamp_ms - CALIBRATION_DAYS * DAY_MS - REFERENCE_OLDER_MS
+        # One source-cadence bucket handles the inclusive/exclusive grid edge
+        # when the oldest retained mature error lands exactly on the cutoff.
+        calibration_cutoff = timestamp_ms - CALIBRATION_DAYS * DAY_MS - REFERENCE_OLDER_MS - GRID_MS
         for path_name in ("near", "middle", "reference"):
             while pending[path_name] and pending[path_name][0][0] <= maturity_cutoff:
                 mature[path_name].append(pending[path_name].popleft())
@@ -652,7 +654,9 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                 has_sigma = current["sigma"] is not None and current["sigma"] > 0
                 has_ess = current["ess"] >= MIN_CALIBRATION_ESS
                 has_coverage = current["coverage"] >= MIN_CALIBRATION_COVERAGE
-                has_history = current["span_ms"] >= CALIBRATION_DAYS * DAY_MS
+                # Permit one 2-minute source bucket of boundary tolerance;
+                # maturity delay is already covered by the extended window.
+                has_history = current["span_ms"] >= CALIBRATION_DAYS * DAY_MS - GRID_MS
                 enough = has_samples and has_sigma and has_ess and has_coverage and has_history
                 error = errors[name]
                 reasons = []
