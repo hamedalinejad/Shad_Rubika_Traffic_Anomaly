@@ -140,3 +140,11 @@
 .v4-live-diagnostics{line-height:1.55;}
 .v4-live-diagnostics>span{font-variant-numeric:tabular-nums;}
 .v4-live-status-calibrated_review i{background:#4f86c6;}
+
+.v4-panel-band-dot-near,.v4-panel-band-dot-middle,.v4-panel-band-dot-reference{width:12px;height:7px;flex-basis:12px;border-radius:2px;border:1px solid transparent;}
+.v4-panel-band-dot-near{background:#9333ea30;border-color:#9333ea88;}
+.v4-panel-band-dot-middle{background:#d9770630;border-color:#d9770688;}
+.v4-panel-band-dot-reference{background:#33415530;border-color:#33415588;}
+.v4-live-toolbar .v4-toggle-swatch.v4-swatch-near{background:#9333ea;}
+.v4-live-toolbar .v4-toggle-swatch.v4-swatch-middle{background:#d97706;}
+.v4-live-toolbar .v4-toggle-swatch.v4-swatch-reference{background:#334155;}
