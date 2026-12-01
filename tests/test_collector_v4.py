@@ -1,4 +1,4 @@
-"""Offline contracts for the isolated Formula V4 collector."""
+"""Offline contracts for Formula V4 ingestion, recovery and timestamp preservation."""
 from __future__ import annotations
 
 import json
@@ -12,77 +12,155 @@ from collector_v4 import collector
 from collector_v4.storage import GraphStore
 
 
+GRAPH = {
+    "graph_id": "test_graph",
+    "display_name": "Test",
+    "series_id": "TEST",
+    "query_file": "unused.json",
+    "itemid": "1",
+}
+
+
 class FormulaV4CollectorTests(unittest.TestCase):
-    def test_fetch_preserves_duplicate_timestamps_for_conflict_detection(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            query_path = root / "query.json"
-            query_path.write_text(json.dumps({
-                "from": "now-15m",
-                "to": "now",
-                "queries": [{
-                    "rawSql": "SELECT clock*1000 FROM zabbix.history_uint WHERE itemid = '1'",
-                    "datasource": {"type": "mysql", "uid": "test"},
-                }],
-            }), encoding="utf-8")
-            graph = {
-                "graph_id": "test_graph",
-                "query_file": "query.json",
-                "itemid": "1",
-                "value_alias": "test-value",
-            }
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.store = GraphStore(GRAPH, root=Path(self.temp.name), hot_days=100)
 
-            class FakeClient:
-                def query(self, _body):
-                    return {"results": {"A": {"frames": []}}}
+    def tearDown(self):
+        self.temp.cleanup()
 
-            with patch.object(collector, "ROOT", root), patch.object(
-                collector, "extract_points",
-                side_effect=[[(1000, 1.0), (1000, 2.0)], [(2000, 3.0)]],
-            ):
-                points = collector._fetch(FakeClient(), graph, 0, 172800000, 1)
+    def test_batch_insert_distinguishes_new_existing_and_conflicting_points(self):
+        first = self.store.insert_points(
+            [(1_700_000_001_123, 10.0), (1_700_000_003_456, 20.0)],
+            "query-a",
+        )
+        self.assertEqual(first["inserted"], 2)
+        self.assertEqual(first["already_present"], 0)
+        self.assertEqual(first["conflicts"], 0)
 
-            self.assertEqual(points, [(1000, 1.0), (1000, 2.0), (2000, 3.0)])
+        replay = self.store.insert_points(
+            [
+                (1_700_000_001_123, 10.0),
+                (1_700_000_003_456, 20.0),
+                (1_700_000_005_789, 30.0),
+            ],
+            "query-a",
+        )
+        self.assertEqual(replay["received"], 3)
+        self.assertEqual(replay["inserted"], 1)
+        self.assertEqual(replay["already_present"], 2)
+        self.assertEqual(replay["conflicts"], 0)
 
-    def test_storage_marks_off_grid_and_checks_cold_duplicates(self):
-        graph = {
-            "graph_id": "test_graph",
-            "display_name": "Test",
-            "series_id": "TEST",
-            "query_file": "unused.json",
-            "itemid": "1",
+        conflict = self.store.insert_points(
+            [(1_700_000_001_123, 11.0)], "query-b"
+        )
+        self.assertEqual(conflict["inserted"], 0)
+        self.assertEqual(conflict["conflicts"], 1)
+
+        with sqlite3.connect(self.store.hot_path) as conn:
+            original = conn.execute(
+                "SELECT value FROM raw_points WHERE timestamp_ms=?",
+                (1_700_000_001_123,),
+            ).fetchone()
+            conflicts = conn.execute(
+                "SELECT COUNT(*) FROM conflicts WHERE timestamp_ms=?",
+                (1_700_000_001_123,),
+            ).fetchone()[0]
+        self.assertEqual(original[0], 10.0)
+        self.assertEqual(conflicts, 1)
+
+    def test_arbitrary_source_timestamps_are_preserved_without_phase_filtering(self):
+        points = [(1_700_000_001_123, 1.0), (1_700_000_011_127, 2.0), (1_700_000_026_141, 3.0)]
+        stats = self.store.insert_points(points, "query-hash")
+        self.assertEqual(stats["inserted"], 3)
+        with sqlite3.connect(self.store.hot_path) as conn:
+            stored = [row[0] for row in conn.execute(
+                "SELECT timestamp_ms FROM raw_points ORDER BY timestamp_ms"
+            )]
+        self.assertEqual(stored, [point[0] for point in points])
+
+    def test_same_batch_duplicate_and_non_finite_values_are_reported(self):
+        stats = self.store.insert_points(
+            [(1_700_000_001_000, 5.0), (1_700_000_001_000, 5.0),
+             (1_700_000_001_000, 6.0), (1_700_000_002_000, float("nan"))],
+            "query-hash",
+        )
+        self.assertEqual(stats["received"], 4)
+        self.assertEqual(stats["inserted"], 1)
+        self.assertEqual(stats["duplicates_in_batch"], 2)
+        self.assertEqual(stats["conflicts"], 1)
+        self.assertEqual(stats["invalid"], 1)
+
+    def test_failed_chunk_is_durable_and_removed_from_recovery_after_success(self):
+        self.store.record_chunk(1000, 2000, "failed", attempts=4, error="timeout")
+        self.store.record_chunk(3000, 4000, "failed", attempts=4, error="gateway")
+        self.assertEqual(
+            self.store.pending_chunks(limit=10),
+            [(1000, 2000), (3000, 4000)],
+        )
+        self.store.record_chunk(1000, 2000, "success", attempts=1, stats={
+            "received": 2, "inserted": 2,
+        })
+        self.assertEqual(self.store.pending_chunks(limit=10), [(3000, 4000)])
+
+    def test_metadata_infers_actual_cadence_without_materializing_timestamp_grid(self):
+        points = [
+            (1_700_000_000_123, 1.0),
+            (1_700_000_010_127, 2.0),
+            (1_700_000_025_141, 3.0),
+            (1_700_000_040_155, 4.0),
+        ]
+        self.store.insert_points(points, "query-hash")
+        coverage = self.store.refresh_metadata()
+        self.assertEqual(coverage["total_points"], 4)
+        self.assertAlmostEqual(coverage["inferred_cadence_seconds"], 12.505, places=3)
+        self.assertGreater(coverage["coverage_ratio"], 0.99)
+
+    def test_incremental_chunk_ranges_are_bounded_and_do_not_round_timestamps(self):
+        ranges = collector._chunk_ranges(1001, 1001 + 11 * 86400000, 5)
+        self.assertEqual(len(ranges), 3)
+        self.assertEqual(ranges[0], (1001, 1001 + 5 * 86400000))
+        self.assertEqual(ranges[-1][1], 1001 + 11 * 86400000)
+
+    def test_max_data_points_uses_inferred_cadence_as_a_hint(self):
+        self.store.insert_points(
+            [(1_700_000_000_000, 1.0), (1_700_000_015_000, 2.0)],
+            "query-hash",
+        )
+        self.store.refresh_metadata()
+        cfg = {"fallback_cadence_seconds": 10, "max_data_points_per_chunk": 1000000}
+        ranges = [(0, 5 * 86400000)]
+        maximum = collector._max_points_for_range(cfg, GRAPH, self.store, ranges)
+        self.assertEqual(maximum, 36000)
+
+    def test_fetch_reports_already_present_points_separately_from_new_inserts(self):
+        self.store.insert_points(
+            [(1_700_000_001_000, 1.0), (1_700_000_002_000, 2.0)],
+            "query-hash",
+        )
+        cfg = {
+            "chunk_days": 5,
+            "initial_fetch_workers": 2,
+            "chunk_retries": 1,
+            "fallback_cadence_seconds": 10,
         }
-        with tempfile.TemporaryDirectory() as temp:
-            store = GraphStore(graph, root=Path(temp), hot_days=100)
-            on_grid = 1_700_000_100_000
-            off_grid = on_grid + 60_000
-            inserted, conflicts = store.insert_points(
-                [(on_grid, 10.0), (on_grid, 10.0), (on_grid, 11.0), (off_grid, 12.0)],
-                "query-hash",
-                120_000,
-                60_000,
+        with patch.object(
+            collector, "_fetch_chunk",
+            return_value=(
+                [(1_700_000_001_000, 1.0), (1_700_000_002_000, 2.0),
+                 (1_700_000_003_000, 3.0)],
+                0,
+            ),
+        ):
+            summary = collector._fetch(
+                object(), GRAPH, [(1_700_000_000_000, 1_700_000_010_000)],
+                cfg, self.store, "query-hash",
             )
-            self.assertEqual(inserted, 2)
-            self.assertEqual(conflicts, 1)
-
-            with sqlite3.connect(store.hot_path) as conn:
-                statuses = dict(conn.execute(
-                    "SELECT timestamp_ms, grid_status FROM raw_points"
-                ))
-                self.assertEqual(statuses[on_grid], "on_grid")
-                self.assertEqual(statuses[off_grid], "off_grid")
-
-            store.move_expired(now_ms=on_grid + 200 * 86_400_000)
-            inserted_again, conflicts_again = store.insert_points(
-                [(on_grid, 99.0)], "new-query-hash", 120_000, 60_000
-            )
-            self.assertEqual(inserted_again, 0)
-            self.assertEqual(conflicts_again, 1)
-            with sqlite3.connect(store.cold_path) as conn:
-                stored = conn.execute(
-                    "SELECT value FROM raw_points WHERE timestamp_ms=?", (on_grid,)
-                ).fetchone()
-            self.assertEqual(stored[0], 10.0)
+        self.assertEqual(summary["received"], 3)
+        self.assertEqual(summary["inserted"], 1)
+        self.assertEqual(summary["already_present"], 2)
+        self.assertEqual(summary["conflicts"], 0)
+        self.assertEqual(self.store.pending_chunks(limit=10), [])
 
 
 if __name__ == "__main__":
