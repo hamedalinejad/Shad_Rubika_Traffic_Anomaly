@@ -469,29 +469,29 @@ class GraphStore:
         """Refresh coverage with SQL-side ordering; do not materialize all timestamps in Python."""
         with self._connect(self.hot_path) as conn:
             conn.execute("ATTACH DATABASE ? AS cold_db", (str(self.cold_path),))
-            hot_points = int(conn.execute("SELECT COUNT(*) FROM raw_points").fetchone()[0])
-            cold_points = int(conn.execute("SELECT COUNT(*) FROM cold_db.raw_points").fetchone()[0])
-            total, first, last = conn.execute(
-                """SELECT COUNT(*),MIN(timestamp_ms),MAX(timestamp_ms) FROM (
-                       SELECT timestamp_ms FROM raw_points WHERE grid_status!='future_timestamp'
-                       UNION
-                       SELECT timestamp_ms FROM cold_db.raw_points WHERE grid_status!='future_timestamp'
-                   )"""
+            hot_stats = conn.execute(
+                "SELECT total_points,eligible_points,first_timestamp_ms,last_timestamp_ms FROM store_stats WHERE id=1"
             ).fetchone()
-            total = int(total or 0)
-            first = int(first) if first is not None else None
-            last = int(last) if last is not None else None
+            cold_stats = conn.execute(
+                "SELECT total_points,eligible_points,first_timestamp_ms,last_timestamp_ms FROM cold_db.store_stats WHERE id=1"
+            ).fetchone()
+            hot_points = int(hot_stats[0]) if hot_stats else 0
+            cold_points = int(cold_stats[0]) if cold_stats else 0
+            total = (int(hot_stats[1]) if hot_stats else 0) + (int(cold_stats[1]) if cold_stats else 0)
+            first_values = [int(x) for x in (hot_stats[2] if hot_stats else None, cold_stats[2] if cold_stats else None) if x is not None]
+            last_values = [int(x) for x in (hot_stats[3] if hot_stats else None, cold_stats[3] if cold_stats else None) if x is not None]
+            first = min(first_values) if first_values else None
+            last = max(last_values) if last_values else None
 
-            # Estimate cadence from a bounded tail sample. Do not sort the
-            # lifetime Cold database on every two-minute collector cycle.
-            recent = [int(row[0]) for row in conn.execute(
-                """SELECT timestamp_ms FROM (
-                       SELECT timestamp_ms FROM raw_points WHERE grid_status!='future_timestamp'
-                       UNION
-                       SELECT timestamp_ms FROM cold_db.raw_points WHERE grid_status!='future_timestamp'
-                   ) ORDER BY timestamp_ms DESC LIMIT 10001"""
+            # Read at most 10,001 indexed timestamps from each store, then merge
+            # the bounded tails in Python. Never UNION/sort lifetime Cold data.
+            hot_recent = [int(row[0]) for row in conn.execute(
+                "SELECT timestamp_ms FROM raw_points WHERE grid_status!='future_timestamp' ORDER BY timestamp_ms DESC LIMIT 10001"
             ).fetchall()]
-            recent.sort()
+            cold_recent = [int(row[0]) for row in conn.execute(
+                "SELECT timestamp_ms FROM cold_db.raw_points WHERE grid_status!='future_timestamp' ORDER BY timestamp_ms DESC LIMIT 10001"
+            ).fetchall()]
+            recent = sorted(set(hot_recent + cold_recent))[-10001:]
             deltas = [right - left for left, right in zip(recent, recent[1:]) if right > left]
             cadence_ms = float(sorted(deltas)[len(deltas) // 2]) if deltas else None
 
