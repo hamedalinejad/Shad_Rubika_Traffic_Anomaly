@@ -50,6 +50,20 @@ class FormulaV4LiveTests(unittest.TestCase):
         self.assertTrue(math.isfinite(stats["sigma"]))
         self.assertGreaterEqual(stats["ess"], 1)
         self.assertLessEqual(stats["ess"], 100)
+        self.assertAlmostEqual(stats["coverage"], 1.0)
+        self.assertLess(stats["error_q05"], stats["error_q95"])
+
+    def test_calibration_support_is_normalized_to_two_minute_buckets(self):
+        # A 10-second collector cadence must not count six correlated readings
+        # as six independent two-minute calibration samples.
+        errors = [
+            (index * 10_000, float(math.sin(index * 0.73) + 0.1 * math.cos(index * 1.91)))
+            for index in range(720)
+        ]
+        stats = _calibration_stats(errors)
+        self.assertEqual(stats["count"], 720)
+        self.assertEqual(stats["coverage"], 1.0)
+        self.assertEqual(stats["ess"], 120.0)
 
     def test_initial_artifact_profile_is_used_only_after_its_cutoff(self):
         graph = {"graph_id": "test", "series_id": "TEST"}
