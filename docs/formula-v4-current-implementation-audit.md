@@ -156,3 +156,62 @@ Collector اکنون Observationهای incremental تازه را با `grid_stat
 4. Grid audit در Build Report شمارش برچسب‌ها را نشان می‌دهد؛ شمارش زیاد off_grid با 100% valid ratio لزوماً تناقض نیست چون off_grid فعلاً quality-excluded نیست، اما UI باید تفاوت Validity و Timestamp-grid conformity را شفاف کند.
 5. API response/status و diagnostics باید برای هر Series قابل مشاهده بماند حتی وقتی points خالی است؛ خطای API، NO_MATCHING_TIME_WINDOW، RAW_ONLY، WARMUP و calibration pending نباید با یک عنوان generic مخلوط شوند.
 
+
+
+## 10. Hardening Review — baseline-v4-hardening
+
+### اصلاحات کد در این Branch
+
+- **Degraded initial artifact gate:** Live Replay دیگر Seasonal slot profile یا Near/Middle seeds را از artifact با وضعیت DEGRADED/ناقص فعال نمی‌کند. در این حالت causal replay پیوسته ادامه می‌یابد؛ diagnostics دلیل رد artifact را ثبت می‌کنند.
+- **Quantile-specific ESS:** Inner، Warning و Critical برای هر مسیر مستقل gate دارند. حداقل ESS فعلی در Review برابر 30، 100 و 1,000 است. کمبود ESS برای یک tail دیگر Warning یا Critical را با وضعیت Calibration عمومی اشتباه نمی‌گیرد.
+- **UI readiness per band:** availability و Legend برای Inner/Warning/Critical مستقل شده‌اند؛ Critical در صورت نبود حمایت نمونه‌ای نمایش داده/اعلام READY نمی‌شود. Diagnostics بین Warmup مدل و کمبود حمایت Band تفکیک می‌شوند.
+- **Tests updated:** آزمون Artifact degraded با slot map ناقص و شرط readiness هر quantile به‌روزرسانی شده است.
+
+### مواردی که هنوز تأیید نشده‌اند
+
+- این Branch در محیط فعلی قابل اجرای محلی نیست (دسترسی شبکه برای clone و اجرای repository فراهم نبود). بنابراین Unit Tests، TypeScript build و GitHub Actions هنوز باید اجرا و تأیید شوند.
+- ESS فعلی فقط بر مبنای lag-1 autocorrelation تخمین زده می‌شود؛ برای tailهای کم‌احتمال، Validation مستقل و بررسی پوشش واقعی لازم است. آستانه‌ها review gates هستند و هنوز از Injection Lab بهینه نشده‌اند.
+- برای «باند باریک اما معتبر»، پذیرش نهایی بر اساس Coverage و Width در holdout و Event Budget خواهد بود؛ باریک‌کردن عددی یا shrinkage بدون evidence مجاز نیست.
+
+
+### Causal calibration eligibility correction
+
+- **Full causal calibration context:** Live Replay now reads about 70.1 days (42-day seasonal training + 28-day independent holdout + 2-hour maturity/edge margin). The causal replay Seasonal fallback requires at least 28 adequately covered completed days before those targets can contribute calibration errors. This prevents the newest 28-day calibration window from being built primarily on early replay targets with a short seasonal history.
+- The cache engine version was bumped to invalidate artifacts generated with the old 44-day replay window and calibration eligibility logic.
+- This improves the causal calibration data contract, but the ESS estimator and 30/100/1,000 quantile support gates still need actual coverage/width validation on the two real metrics.
+
+
+### Provisional seasonal line versus Calibration eligibility
+
+- The causal replay now preserves a provisional Seasonal/Expected line once 8 adequately covered completed days and 8 same-slot samples are available, so early history is still inspectable.
+- The same provisional points are marked `seasonal_calibration_eligible=false` and their errors are not added to the 28-day calibration pool. Calibration eligibility requires 28 adequately covered completed days. The dashboard displays this separately from model Warmup.
+- Replay diagnostics expose both total Seasonal-ready points and Calibration-eligible Seasonal points. This prevents line availability from being confused with band-calibration support.
+
+
+### Cadence-neutral state initialization and Reference support
+
+- Initial Builder Near/Middle seeds now use the last 30 two-minute bucket medians (~60 minutes) instead of the last 30 raw points.
+- Live Replay seeds Near/Middle from 30 completed two-minute residual medians, so seed duration is no longer 5 minutes at 10-second cadence versus 60 minutes at 120-second cadence.
+- Reference state now receives one residual median per two-minute bucket. Its minimum support of 8 samples therefore represents the same 16-minute minimum across source cadences; artifact-activation Reference seed history is also bucket-medianized.
+- Engine versions were bumped to invalidate previous Builder and Live Replay artifacts/caches. A cadence-neutral test compares 10-second and 120-second synthetic streams, but it has not run in this environment.
+
+
+### Active READY artifact pointer
+
+- `latest.json` continues to identify the newest saved build (including DEGRADED versions), while `active.json` is updated only by a READY build. Live Replay prefers `active.json`; a degraded build cannot displace a prior usable artifact.
+- For legacy installations without `active.json`, the live selector searches versioned artifacts for the newest READY profile before falling back to a degraded latest artifact. Invalid pointer/artifact JSON is skipped safely.
+- Unit tests cover active-pointer preservation and selector migration fallback; CI is still in progress.
+
+
+### Independent holdout calibration contract
+
+- The initial builder now requires a full 42-day Seasonal training window plus 28 days of independent holdout and a 2-hour/edge maturity margin (about 70.1 days total raw history) before a READY artifact is published.
+- Seasonal slots and Near/Middle seeds are constructed from training data only. The artifact cutoff is the final training timestamp; validation observations are excluded from the seasonal profile and seed snapshots.
+- Live Replay applies the frozen READY artifact to the post-cutoff holdout, then clears pre-cutoff causal calibration errors. Only matured holdout errors can calibrate empirical bands. This removes the previous profile mismatch/in-sample contamination risk.
+- Build reports expose training/holdout counts, spans, valid ratios, and separate snapshot hashes. DEGRADED short-history builds still produce diagnostic profiles but never activate.
+
+
+### Multi-lag ESS review
+
+- ESS now uses FFT autocorrelation and Geyer initial-positive-sequence pairs up to 48 hours on the two-minute calibration buckets; lag count is emitted in point diagnostics and displayed in the dashboard.
+- The new unit test uses block-correlated errors to distinguish multi-lag support from the previous lag-1 AR approximation. This does not substitute for holdout Coverage/Width validation.

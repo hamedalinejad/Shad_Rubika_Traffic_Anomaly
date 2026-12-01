@@ -39,7 +39,7 @@ export function BaselineV4Page(){
    <div className="v4-hero-top"><span className="v4-eyebrow">FORMULA ENGINE · INITIAL BASELINE BUILDER</span><span className="v4-status"><i/> BUILD ONLY · NO LIVE PROCESSING</span></div>
    <h2>Build the initial V4 baseline.</h2>
    <p>Read immutable raw observations from each selected graph’s independent Hot / Cold SQLite stores, calculate the initial slot-based seasonal reference and state seeds, then save a versioned artifact with quality diagnostics.</p>
-   <div className="v4-hero-pills"><span>RAW DATA ONLY</span><span>42-DAY SEASONAL REFERENCE</span><span>CAUSAL DESIGN</span><span>VERSIONED ARTIFACT</span></div>
+   <div className="v4-hero-pills"><span>RAW DATA ONLY</span><span>42-DAY TRAINING · 28-DAY HOLDOUT</span><span>CAUSAL DESIGN</span><span>VERSIONED ARTIFACT</span></div>
   </section>
   <section className="v4-section">
    <div className="v4-section-heading"><div><span className="v4-kicker">01 · SOURCE SELECTION</span><h3>Select graph datasets</h3><p>Each graph is built independently. Selecting multiple graphs runs isolated builds and reports partial failures without blocking successful graphs.</p></div><span className="v4-count">{selected.length} / {graphs.length} selected</span></div>
@@ -62,18 +62,20 @@ export function BaselineV4Page(){
     <div><Database/><strong>Raw data audit</strong><p>Read Hot/Cold rows, preserve timestamps, inspect coverage, cadence, phase, quality and source lag.</p></div>
     <div><Clock3/><strong>Seasonal slot profile</strong><p>Build a robust median and MAD for each matching two-minute clock-time slot across the previous six weeks.</p></div>
     <div><Layers3/><strong>Initial state seeds</strong><p>Record Near (τ 6m), experimental Middle (τ 24m), and the Reference window definition without using future observations.</p></div>
-    <div><ShieldCheck/><strong>Calibration readiness</strong><p>Keep calibration pending until causal replay supplies matured errors. Insufficient history or slot coverage is explicitly degraded.</p></div>
+    <div><ShieldCheck/><strong>Calibration readiness</strong><p>A READY build needs 42 training days plus an independent 28-day holdout and maturity margin. Live Replay calibrates only on matured post-cutoff holdout errors; insufficient history or coverage is explicitly degraded.</p></div>
    </div>
   </section>
   {(results.length>0||buildErrors.length>0)&&<section className="v4-section">
-   <div className="v4-section-heading"><div><span className="v4-kicker">04 · BUILD REPORT</span><h3>Initial baseline artifacts</h3><p>Saved artifacts are versioned and do not replace the active baseline or modify the source data.</p></div></div>
+   <div className="v4-section-heading"><div><span className="v4-kicker">04 · BUILD REPORT</span><h3>Initial baseline artifacts</h3><p>Saved artifacts are versioned and do not replace the legacy active Baseline or modify source data. Only a READY V4 build updates the live-overlay profile; DEGRADED versions stay saved without displacing the previous READY profile.</p></div></div>
    <div className="v4-results">{results.map(r=><article className="v4-result" key={r.artifact_id}>
     <div className="v4-result-head"><div><strong>{graphs.find(g=>g.graph_id===r.graph_id)?.display_name||r.graph_id}</strong><small>{r.artifact_id}</small></div><span className={r.status==="READY_FOR_REPLAY_CALIBRATION"?"v4-result-ready":"v4-result-degraded"}>{r.status}</span></div>
     <div className="v4-result-metrics"><div><small>Raw points</small><strong>{fmt(r.source.raw_point_count,0)}</strong></div><div><small>History days</small><strong>{fmt(r.source.history_days_available)}</strong></div><div><small>Valid ratio · 42d build window</small><strong>{fmt(r.source.valid_ratio*100)}%</strong></div><div><small>Slot coverage</small><strong>{fmt(r.seasonal.slot_coverage*100)}%</strong></div><div><small>Supported slots</small><strong>{fmt(r.seasonal.slot_count,0)} / 720</strong></div><div><small>Median cadence</small><strong>{fmt(r.source.median_interval_seconds)}s</strong></div></div>
-    <p className="v4-result-note">Initial artifact calibration: {r.calibration.status} · This build is seasonal-only. Live Replay performs separate causal calibration from matured prediction errors. Compute time: {fmt(r.diagnostics.compute_seconds,3)}s.</p>
+    <p className="v4-result-note">Initial artifact calibration: {r.calibration.status} · Seasonal-only build. {r.status==="READY_FOR_REPLAY_CALIBRATION"?"This READY version becomes the live-overlay profile.":"DEGRADED: saved only; the previous READY live profile is retained."} Live Replay calibrates only from matured errors in the independent post-cutoff holdout. Compute time: {fmt(r.diagnostics.compute_seconds,3)}s.</p>
     {r.source.quality_breakdown&&<div className="v4-result-note">
       <strong>Quality audit:</strong> {fmt(r.source.quality_breakdown.history_valid_points,0)} valid / {fmt(r.source.quality_breakdown.history_raw_points,0)} raw history rows · {fmt(r.source.quality_breakdown.history_conflicted_timestamps_excluded,0)} conflicts excluded · {fmt(r.source.quality_breakdown.history_quality_excluded_points,0)} quality-filtered
-      <small>Grid status: {Object.entries(r.source.quality_breakdown.history_grid_status_counts||{}).map(([k,v])=>k+"="+fmt(v,0)).join(" · ")||"none"}</small>
+      <small>Training · {fmt(r.source.seasonal_training_days_used,2)} days · {fmt(r.source.seasonal_training_valid_points,0)} valid / {fmt(r.source.seasonal_training_raw_points,0)} raw</small>
+       <small>Holdout · {fmt(r.source.validation_days_used,2)} days · {fmt(r.source.validation_valid_points,0)} valid / {fmt(r.source.validation_raw_points,0)} raw</small>
+       <small>Grid status: {Object.entries(r.source.quality_breakdown.history_grid_status_counts||{}).map(([k,v])=>k+"="+fmt(v,0)).join(" · ")||"none"}</small>
       <small>Grid labels are reported separately from numeric validity; legacy off-grid/out-of-order/duplicate labels are preserved and are not automatically excluded. A 100% valid ratio is not a claim of timestamp-phase conformity.</small>
       <small>Non-finite: {fmt(r.source.quality_breakdown.history_non_finite_values,0)} · Negative: {fmt(r.source.quality_breakdown.history_negative_values,0)}</small>
     </div>}
@@ -83,8 +85,8 @@ export function BaselineV4Page(){
   </section>}
   <section className="v4-section">
    <div className="v4-section-heading"><div><span className="v4-kicker">05 · SAVED VERSIONS</span><h3>Previous initial builds</h3><p>Inspect the latest artifact history for each selected graph.</p></div><button type="button" className="v4-refresh-button" onClick={()=>void refreshRuns(selected)} disabled={!selected.length}><RefreshCw size={14}/> Refresh</button></div>
-   {selectedGraphs.map(g=><div className="v4-run-group" key={g.graph_id}><strong>{g.display_name}</strong>{(runs[g.graph_id]||[]).length===0?<p>{runsErrors[g.graph_id]?('Could not load saved builds: '+runsErrors[g.graph_id]):'No saved build versions found for this graph.'}</p>:(runs[g.graph_id]||[]).slice(0,5).map((r:any)=><div className="v4-run-row" key={r.artifact_id}><span>{r.artifact_id}</span><small>{r.status}</small></div>)}</div>)}
+   {selectedGraphs.map(g=><div className="v4-run-group" key={g.graph_id}><strong>{g.display_name}</strong>{(runs[g.graph_id]||[]).length===0?<p>{runsErrors[g.graph_id]?('Could not load saved builds: '+runsErrors[g.graph_id]):'No saved build versions found for this graph.'}</p>:(runs[g.graph_id]||[]).slice(0,5).map((r:any)=><div className="v4-run-row" key={r.artifact_id}><span>{r.artifact_id}</span><small>{r.active?"ACTIVE LIVE PROFILE · ":""}{r.status}</small></div>)}</div>)}
   </section>
-  <section className="v4-next"><div><span className="v4-kicker">OUTPUT CONTRACT</span><strong>Versioned initial baseline artifact + quality report</strong><p>Builder does not replace the legacy active Baseline or connect to Alarm/Detector. The latest saved V4 artifact is consumed by the separate experimental V4 Live Replay/overlay.</p></div><span className="v4-next-label">INITIAL BUILD ONLY</span></section>
+  <section className="v4-next"><div><span className="v4-kicker">OUTPUT CONTRACT</span><strong>Versioned initial baseline artifact + quality report</strong><p>Builder does not replace the legacy active Baseline or connect to Alarm/Detector. The separate experimental V4 Live Replay/overlay consumes the active READY V4 profile. DEGRADED saved versions do not replace it.</p></div><span className="v4-next-label">INITIAL BUILD ONLY</span></section>
  </div>;
 }

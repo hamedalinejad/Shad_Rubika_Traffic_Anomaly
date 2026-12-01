@@ -30,7 +30,13 @@ except ZoneInfoNotFoundError:
     # which covers the V4 100-day source window.
     TZ = timezone(timedelta(hours=3, minutes=30))
 SLOT_MS = 120_000
-HISTORY_DAYS = 42
+DAY_MS = 86_400_000
+HISTORY_DAYS = 70
+SEASONAL_TRAINING_DAYS = 42
+CALIBRATION_VALIDATION_DAYS = 28
+VALIDATION_MATURITY_MARGIN_MS = 2 * 60 * 60 * 1000 + 2 * SLOT_MS
+HISTORY_REQUIRED_MS = HISTORY_DAYS * DAY_MS + VALIDATION_MATURITY_MARGIN_MS
+WINDOW_EDGE_TOLERANCE_MS = SLOT_MS
 MIN_SLOT_DAYS = 8
 MIN_DAY_SLOT_COVERAGE = 360
 MIN_DAILY_LEVEL_DAYS = 28
@@ -73,9 +79,9 @@ def _read_points(graph_id: str):
 
     store_first_ts = min(first_values)
     store_last_ts = max(latest_values)
-    # Seasonal and seed construction only use the latest 42-day window.
-    # Read a one-day margin for local-day boundaries, not the lifetime Cold DB.
-    read_cutoff = store_last_ts - (HISTORY_DAYS + 1) * 86_400_000
+    # Read the 42-day seasonal training window and a 28-day independent
+    # validation window, plus one local-day margin for boundary completion.
+    read_cutoff = store_last_ts - (HISTORY_DAYS + 1) * DAY_MS - VALIDATION_MATURITY_MARGIN_MS
     rows = {}
     conflicted = set()
     for path in dbs:
@@ -167,7 +173,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     first_ts = int(graph.get("_store_first_timestamp_ms") or timestamps[0])
     last_ts = int(graph.get("_store_last_timestamp_ms") or timestamps[-1])
     span_days = (last_ts - first_ts) / 86_400_000
-    cutoff = last_ts - HISTORY_DAYS * 86_400_000
+    cutoff = last_ts - HISTORY_DAYS * DAY_MS - VALIDATION_MATURITY_MARGIN_MS
     history = [p for p in points if p[0] >= cutoff]
     history_span_days = (history[-1][0] - history[0][0]) / 86_400_000 if len(history) > 1 else 0.0
     excluded_quality = {
@@ -185,13 +191,59 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     if not valid:
         raise BaselineV4BuildError("No valid raw source observations were found.")
 
+    # Use a strict 42-day training / 28-day holdout split when enough history
+    # exists. Degraded short-history builds still produce a diagnostic seasonal
+    # profile from the available trailing 42 days, but no holdout is claimed.
+    full_split_available = history_span_days >= (HISTORY_REQUIRED_MS - WINDOW_EDGE_TOLERANCE_MS) / DAY_MS
+    validation_start_ms = last_ts - CALIBRATION_VALIDATION_DAYS * DAY_MS - VALIDATION_MATURITY_MARGIN_MS
+    training_end_ms = validation_start_ms if full_split_available else last_ts
+    training_start_ms = max(cutoff, training_end_ms - SEASONAL_TRAINING_DAYS * DAY_MS)
+    training_history = [
+        point for point in history
+        if training_start_ms <= point[0] <= training_end_ms
+    ]
+    validation_history = [
+        point for point in history
+        if full_split_available and point[0] > training_end_ms
+    ]
+    training_valid = [
+        point for point in training_history
+        if math.isfinite(point[1]) and point[1] >= 0
+        and str(point[4] or "unknown").casefold() not in excluded_quality
+    ]
+    validation_valid = [
+        point for point in validation_history
+        if math.isfinite(point[1]) and point[1] >= 0
+        and str(point[4] or "unknown").casefold() not in excluded_quality
+    ]
+    training_span_days = (
+        (training_history[-1][0] - training_history[0][0]) / 86_400_000
+        if len(training_history) > 1 else 0.0
+    )
+    validation_span_days = (
+        (validation_history[-1][0] - validation_history[0][0]) / 86_400_000
+        if len(validation_history) > 1 else 0.0
+    )
+    training_conflict_count = sum(
+        1 for ts in (graph.get("_conflicted_timestamps") or set())
+        if training_start_ms <= int(ts) <= training_end_ms
+    )
+    validation_conflict_count = sum(
+        1 for ts in (graph.get("_conflicted_timestamps") or set())
+        if full_split_available and training_end_ms < int(ts) <= last_ts
+    )
+    training_raw_count = len(training_history) + training_conflict_count
+    validation_raw_count = len(validation_history) + validation_conflict_count
+    training_valid_ratio = len(training_valid) / max(1, training_raw_count)
+    validation_valid_ratio = len(validation_valid) / max(1, validation_raw_count)
+
     # Semantics are deliberately unknown until verified from source metadata.
     # Therefore the initial artifact preserves raw scale and does not apply log1p.
     # Collapse each clock-time slot to one robust value per local date.
     # Estimate and remove each day's level before learning the shared intraday
     # shape, so persistent daily level changes are left to Near/Middle/Reference.
     slot_day_values = defaultdict(lambda: defaultdict(list))
-    for ts, value, _collected, _lag, grid, _query_hash in valid:
+    for ts, value, _collected, _lag, grid, _query_hash in training_valid:
         if grid in {"invalid", "conflict"}:
             continue
         local_day = datetime.fromtimestamp(ts / 1000, timezone.utc).astimezone(TZ).date().isoformat()
@@ -267,9 +319,19 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     total_slots = 720
     coverage = len(slot_profile) / total_slots
 
-    # Initialize Near/Middle from recent observations against prior local days.
+    # Initialize Near/Middle from the same recent ~60-minute support at
+    # every source cadence. Collapse raw observations to two-minute bucket
+    # medians before choosing the last 30 seed samples.
+    seed_bucket_values = defaultdict(list)
+    for point in training_valid:
+        seed_bucket_values[point[0] // SLOT_MS].append(point)
     seasonal_residuals = []
-    for ts, value, _collected, _lag, _grid, _query_hash in valid[-30:]:
+    for bucket_id in sorted(seed_bucket_values)[-30:]:
+        bucket_points = seed_bucket_values[bucket_id]
+        ts = max(point[0] for point in bucket_points)
+        value = _median([point[1] for point in bucket_points])
+        if value is None:
+            continue
         local_day = datetime.fromtimestamp(ts / 1000, timezone.utc).astimezone(TZ).date().isoformat()
         prior_level = _median([level for day, level in daily_levels.items() if day < local_day])
         if prior_level is None:
@@ -308,21 +370,30 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     )
     lags = [float(p[3]) for p in valid if p[3] is not None and math.isfinite(float(p[3]))]
     values = [p[1] for p in valid]
-    # Robust initial level estimates are descriptive state seeds, not live updates.
-    global_center = _median(values)
-    global_mad = _mad(values)
+    training_values = [p[1] for p in training_valid]
+    # Robust initial level estimates use training only, never the holdout.
+    global_center = _median(training_values)
+    global_mad = _mad(training_values)
     median_interval = _median([
         (valid[i][0] - valid[i - 1][0]) / 1000
         for i in range(1, len(valid))
         if valid[i][0] > valid[i - 1][0]
     ])
     readiness_reasons = []
-    if history_span_days < 28:
-        readiness_reasons.append("Less than 28 days of usable-window source history; full calibration cannot be established.")
+    if history_span_days < (HISTORY_REQUIRED_MS - WINDOW_EDGE_TOLERANCE_MS) / DAY_MS:
+        readiness_reasons.append("Less than 70 days plus the 2-hour calibration maturity margin are available for the 42-day training / 28-day holdout contract.")
+    if training_span_days < (SEASONAL_TRAINING_DAYS * DAY_MS - WINDOW_EDGE_TOLERANCE_MS) / DAY_MS:
+        readiness_reasons.append("Seasonal training history is shorter than 42 days.")
+    if validation_span_days < (CALIBRATION_VALIDATION_DAYS * DAY_MS + VALIDATION_MATURITY_MARGIN_MS - WINDOW_EDGE_TOLERANCE_MS) / DAY_MS:
+        readiness_reasons.append("Independent calibration holdout is shorter than 28 days.")
     if len(daily_levels) < MIN_DAILY_LEVEL_DAYS:
-        readiness_reasons.append("Fewer than 28 adequately covered local days are available for daily-level separation.")
+        readiness_reasons.append("Fewer than 28 adequately covered local training days are available for daily-level separation.")
     if valid_ratio < 0.80:
         readiness_reasons.append("Valid source observations are below 80% of the available raw history window.")
+    if training_valid_ratio < 0.80:
+        readiness_reasons.append("Seasonal training observations are below 80% valid coverage.")
+    if validation_valid_ratio < 0.80:
+        readiness_reasons.append("Calibration holdout observations are below 80% valid coverage.")
     if coverage < 0.80:
         readiness_reasons.append("Seasonal slot coverage is below 80%.")
     if len(slot_profile) == 0:
@@ -344,22 +415,41 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "storage": "collector_v4_hot_cold_sqlite",
             "query_hashes": (graph.get("_read_quality") or {}).get("query_hashes", []),
             "registry_hash": hashlib.sha256(REGISTRY.read_bytes()).hexdigest(),
-            "builder_engine_version": "formula-v4-builder-slot-median-v2",
+            "builder_engine_version": "formula-v4-builder-cadence-neutral-seed-train42-holdout28-v4",
             "snapshot_hash": hashlib.sha256("".join(
                 f"{p[0]}|{p[1]:.17g}|{p[5]}\n" for p in points
             ).encode("utf-8")).hexdigest(),
+            "seasonal_training_snapshot_hash": hashlib.sha256("".join(
+                f"{p[0]}|{p[1]:.17g}|{p[5]}\n" for p in training_history
+            ).encode("utf-8")).hexdigest(),
+            "validation_snapshot_hash": hashlib.sha256("".join(
+                f"{p[0]}|{p[1]:.17g}|{p[5]}\n" for p in validation_history
+            ).encode("utf-8")).hexdigest(),
             "first_timestamp_ms": first_ts,
             "last_timestamp_ms": last_ts,
+            "artifact_cutoff_timestamp_ms": training_end_ms,
+            "seasonal_training_start_ms": training_start_ms,
+            "seasonal_training_end_ms": training_end_ms,
+            "validation_window_start_ms": training_end_ms,
+            "validation_window_end_ms": last_ts,
             "history_window_start_ms": cutoff,
             "history_window_end_ms": last_ts,
             "read_window_start_ms": int(timestamps[0]),
             "read_window_end_ms": int(timestamps[-1]),
             "history_days_available": round(span_days, 3),
             "history_days_used": round(history_span_days, 3),
+            "seasonal_training_days_used": round(training_span_days, 3),
+            "validation_days_used": round(validation_span_days, 3),
             "raw_point_count": int(read_quality.get("all_store_raw_point_count") or len(points)),
             "valid_point_count": len(valid),
             "invalid_or_excluded_count": gaps,
             "valid_ratio": round(valid_ratio, 6),
+            "seasonal_training_raw_points": training_raw_count,
+            "seasonal_training_valid_points": len(training_valid),
+            "seasonal_training_valid_ratio": round(training_valid_ratio, 6),
+            "validation_raw_points": validation_raw_count,
+            "validation_valid_points": len(validation_valid),
+            "validation_valid_ratio": round(validation_valid_ratio, 6),
             "median_interval_seconds": median_interval,
             "timestamp_alignment": "none",
             "slot_ms": SLOT_MS,
@@ -367,6 +457,10 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "quality_breakdown": {
                 "history_raw_points": history_raw_count,
                 "history_valid_points": len(valid),
+                "seasonal_training_raw_points": training_raw_count,
+                "seasonal_training_valid_points": len(training_valid),
+                "validation_raw_points": validation_raw_count,
+                "validation_valid_points": len(validation_valid),
                 "history_conflicted_timestamps_excluded": history_conflict_count,
                 "history_quality_excluded_points": history_quality_excluded_count,
                 "history_non_finite_values": history_non_finite_count,
@@ -381,7 +475,9 @@ def build_one(graph_id: str, *, min_points: int = 1000):
         "seasonal": {
             "timezone": "Asia/Tehran",
             "method": "daily_level_removed_same_clock_time_slot_median",
-            "history_days": HISTORY_DAYS,
+            "history_days": SEASONAL_TRAINING_DAYS,
+            "validation_days": CALIBRATION_VALIDATION_DAYS,
+            "seasonal_training_days_used": round(training_span_days, 3),
             "daily_level_method": "median_of_daily_slot_medians",
             "daily_level_minimum_slots": MIN_DAY_SLOT_COVERAGE,
             "daily_level_days_used": len(daily_levels),
@@ -441,6 +537,17 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     pointer_tmp = pointer.with_suffix(".json.tmp")
     pointer_tmp.write_text(json.dumps({"artifact_id": artifact_id, "status": status}, indent=2), encoding="utf-8")
     pointer_tmp.replace(pointer)
+    # The newest build and the live-active profile are different concepts.
+    # A degraded artifact is retained and remains visible in Runs, but it must
+    # never replace a previously READY profile used by Live Replay.
+    if status == "READY_FOR_REPLAY_CALIBRATION":
+        active_pointer = OUTPUT / graph_id / "active.json"
+        active_tmp = active_pointer.with_suffix(".json.tmp")
+        active_tmp.write_text(
+            json.dumps({"artifact_id": artifact_id, "status": status}, indent=2),
+            encoding="utf-8",
+        )
+        active_tmp.replace(active_pointer)
     return {
         "graph_id": graph_id, "artifact_id": artifact_id, "status": status,
         "quality": artifact["quality"], "source": artifact["source"],
@@ -697,22 +804,29 @@ def handle_get(handler, path, parsed):
         handler.send_json(200, {"graphs": [
             {"graph_id": k, "display_name": v["display_name"], "series_id": v["series_id"]}
             for k, v in registry.items()
-        ], "formula_version": "2.0", "history_days": HISTORY_DAYS, "minimum_slot_support_days": MIN_SLOT_DAYS})
+        ], "formula_version": "2.0", "history_days": HISTORY_DAYS, "seasonal_training_days": SEASONAL_TRAINING_DAYS, "validation_days": CALIBRATION_VALIDATION_DAYS, "validation_maturity_margin_ms": VALIDATION_MATURITY_MARGIN_MS, "minimum_slot_support_days": MIN_SLOT_DAYS})
         return True
     if path == "/api/baseline-v4/runs":
         graph_id = (parse_qs(parsed.query).get("graph_id") or [""])[0]
         folder = OUTPUT / graph_id / "versions"
         runs = []
+        active_artifact_id = None
+        active_path = OUTPUT / graph_id / "active.json"
+        if active_path.is_file():
+            try:
+                active_artifact_id = str(json.loads(active_path.read_text(encoding="utf-8")).get("artifact_id") or "")
+            except (OSError, ValueError):
+                active_artifact_id = None
         if graph_id in _read_registry() and folder.is_dir():
             for item in sorted(folder.iterdir(), reverse=True):
                 f = item / "artifact.json"
                 if f.is_file():
                     try:
                         data = json.loads(f.read_text(encoding="utf-8"))
-                        runs.append({"artifact_id": item.name, "created_at_utc": data.get("created_at_utc"), "status": data.get("quality", {}).get("status"), "quality": data.get("quality"), "source": data.get("source")})
+                        runs.append({"artifact_id": item.name, "active": item.name == active_artifact_id, "created_at_utc": data.get("created_at_utc"), "status": data.get("quality", {}).get("status"), "quality": data.get("quality"), "source": data.get("source")})
                     except (OSError, ValueError):
                         continue
-        handler.send_json(200, {"runs": runs[:30]})
+        handler.send_json(200, {"runs": runs[:30], "active_artifact_id": active_artifact_id})
         return True
     return False
 

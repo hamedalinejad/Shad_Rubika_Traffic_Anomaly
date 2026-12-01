@@ -2,7 +2,7 @@ name: Production Build Validation
 
 on:
   push:
-    branches: [main, baseline-v4]
+    branches: [main, baseline-v4, baseline-v4-hardening]
   pull_request:
     branches: [main]
   workflow_dispatch:

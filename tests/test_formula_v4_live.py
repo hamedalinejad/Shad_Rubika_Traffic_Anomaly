@@ -19,6 +19,8 @@ from dashboard_api.baseline_v4_live import (  # noqa: E402
     GRID_MS,
     TZ,
     _calibration_stats,
+    _artifact_for,
+    CALIBRATION_BAND_MIN_ESS,
     _get_model,
     _replay,
     _select_requested_window,
@@ -96,6 +98,53 @@ class FormulaV4LiveTests(unittest.TestCase):
             engine.median_at(timestamp_ms)
             engine.add(timestamp_ms, float(index))
         self.assertIsNone(engine.median_at(gap_start + 30 * 60 * 60 * 1000))
+
+    def test_live_artifact_selector_prefers_active_ready_version_over_degraded_latest(self):
+        graph = {"graph_id": "selector-test", "series_id": "TEST"}
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / graph["graph_id"]
+            versions = root / "versions"
+            for artifact_id, status in (
+                ("ready-version", "READY_FOR_REPLAY_CALIBRATION"),
+                ("degraded-version", "DEGRADED"),
+            ):
+                version = versions / artifact_id
+                version.mkdir(parents=True)
+                (version / "artifact.json").write_text(json.dumps({
+                    "graph_id": graph["graph_id"],
+                    "series_id": graph["series_id"],
+                    "quality": {"status": status},
+                    "seasonal": {"slots": {}},
+                }), encoding="utf-8")
+            (root / "active.json").write_text(json.dumps({"artifact_id": "ready-version"}), encoding="utf-8")
+            (root / "latest.json").write_text(json.dumps({"artifact_id": "degraded-version"}), encoding="utf-8")
+            with patch("dashboard_api.baseline_v4_live.ARTIFACT_ROOT", Path(temporary)):
+                artifact_id, artifact = _artifact_for(graph)
+        self.assertEqual(artifact_id, "ready-version")
+        self.assertEqual(artifact["quality"]["status"], "READY_FOR_REPLAY_CALIBRATION")
+
+    def test_live_artifact_selector_migrates_to_prior_ready_version_without_active_pointer(self):
+        graph = {"graph_id": "selector-migration-test", "series_id": "TEST"}
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / graph["graph_id"]
+            versions = root / "versions"
+            for artifact_id, status in (
+                ("ready-version", "READY_FOR_REPLAY_CALIBRATION"),
+                ("degraded-version", "DEGRADED"),
+            ):
+                version = versions / artifact_id
+                version.mkdir(parents=True)
+                (version / "artifact.json").write_text(json.dumps({
+                    "graph_id": graph["graph_id"],
+                    "series_id": graph["series_id"],
+                    "quality": {"status": status},
+                    "seasonal": {"slots": {}},
+                }), encoding="utf-8")
+            (root / "latest.json").write_text(json.dumps({"artifact_id": "degraded-version"}), encoding="utf-8")
+            with patch("dashboard_api.baseline_v4_live.ARTIFACT_ROOT", Path(temporary)):
+                artifact_id, artifact = _artifact_for(graph)
+        self.assertEqual(artifact_id, "ready-version")
+        self.assertEqual(artifact["quality"]["status"], "READY_FOR_REPLAY_CALIBRATION")
 
     def test_actual_raw_points_remain_available_before_baseline_is_built(self):
         timestamp_ms = 1_780_000_000_000
@@ -230,6 +279,21 @@ class FormulaV4LiveTests(unittest.TestCase):
         self.assertAlmostEqual(stats["coverage"], 1.0)
         self.assertLess(stats["error_q05"], stats["error_q95"])
 
+    def test_ess_uses_multilag_positive_sequence_for_block_correlated_errors(self):
+        block_values = [
+            math.sin(block * 2.17) + 0.1 * math.cos(block * 1.91)
+            for block in range(100)
+        ]
+        errors = [
+            (index * GRID_MS, block_values[index // 12])
+            for index in range(100 * 12)
+        ]
+        stats = _calibration_stats(errors)
+        self.assertEqual(stats["count"], 100 * 12)
+        self.assertGreater(stats["ess"], 50.0)
+        self.assertLess(stats["ess"], 200.0)
+        self.assertGreaterEqual(stats["ess_lags_used"], 4)
+
     def test_calibration_support_is_normalized_to_two_minute_buckets(self):
         # A 10-second collector cadence must not count six correlated readings
         # as six independent two-minute calibration samples.
@@ -303,6 +367,29 @@ class FormulaV4LiveTests(unittest.TestCase):
         else:
             self.assertLessEqual(abs(diagnostics["last_middle_state_raw"] + 2.0), 2.5 * middle_scale + 1e-9)
 
+    def test_seed_and_reference_support_are_cadence_neutral(self):
+        raw_120s = synthetic_raw(9)
+        raw_10s = []
+        for timestamp, value, received, lag, quality in raw_120s:
+            for offset in range(12):
+                raw_10s.append((timestamp + offset * 10_000, value, received, lag, quality))
+        artifact = {
+            "formula_version": "2.0",
+            "source": {"last_timestamp_ms": raw_120s[-1][0]},
+            "seasonal": {"slots": {}},
+            "initial_state": {},
+        }
+        graph = {"graph_id": "cadence-neutral-test", "series_id": "TEST"}
+        points_120s, diagnostics_120s = _replay(graph, "cadence-120s", artifact, raw_120s, {})
+        points_10s, diagnostics_10s = _replay(graph, "cadence-10s", artifact, raw_10s, {})
+        self.assertTrue(points_120s)
+        self.assertTrue(points_10s)
+        self.assertAlmostEqual(diagnostics_120s["last_near_state_raw"], diagnostics_10s["last_near_state_raw"], places=10)
+        self.assertAlmostEqual(diagnostics_120s["last_middle_state_raw"], diagnostics_10s["last_middle_state_raw"], places=10)
+        self.assertIsNotNone(points_120s[-1]["reference_expected"])
+        self.assertIsNotNone(points_10s[-1]["reference_expected"])
+        self.assertAlmostEqual(points_120s[-1]["reference_expected"], points_10s[-1]["reference_expected"], places=10)
+
     def test_replay_retains_legacy_off_grid_order_and_duplicate_labels(self):
         graph = {"graph_id": "test", "series_id": "TEST"}
         raw = synthetic_raw(9)
@@ -317,6 +404,9 @@ class FormulaV4LiveTests(unittest.TestCase):
         }, raw, {})
         self.assertTrue(points)
         self.assertEqual(diagnostics["valid_source_points"], len(raw))
+        # Short seasonal warmup is visible, but its errors are excluded from
+        # empirical band calibration until 28 adequately covered days exist.
+        self.assertFalse(points[-1]["seasonal_calibration_eligible"])
 
     def test_degraded_empty_slot_artifact_does_not_claim_seasonal_profile_applied(self):
         graph = {"graph_id": "test", "series_id": "TEST"}
@@ -325,7 +415,7 @@ class FormulaV4LiveTests(unittest.TestCase):
         artifact = {
             "formula_version": "2.0",
             "source": {"last_timestamp_ms": cutoff},
-            "seasonal": {"slots": {}, "slot_coverage": 0.0},
+            "seasonal": {"slots": {"0": {"seasonal_base_raw": 100.0}}, "slot_coverage": 0.01},
             "quality": {"status": "DEGRADED"},
             "semantics": {"transform": "none"},
             "initial_state": {
@@ -339,15 +429,19 @@ class FormulaV4LiveTests(unittest.TestCase):
         }
         points, diagnostics = _replay(graph, "degraded-artifact", artifact, raw, {})
         self.assertTrue(points)
-        self.assertTrue(diagnostics["initial_artifact_state_activated"])
+        self.assertFalse(diagnostics["initial_artifact_state_activated"])
+        self.assertTrue(diagnostics["initial_artifact_activation_attempted"])
+        self.assertEqual(diagnostics["initial_artifact_activation_reason"], "ARTIFACT_DEGRADED_OR_INCOMPLETE")
         self.assertFalse(diagnostics["initial_artifact_applied_to_live_points"])
-        self.assertEqual(diagnostics["initial_artifact_usable_slot_count"], 0)
+        self.assertEqual(diagnostics["initial_artifact_usable_slot_count"], 1)
+        self.assertNotEqual(diagnostics["last_near_state_raw"], 3.0)
 
-    def test_artifact_activation_preserves_causal_replay_calibration(self):
+    def test_artifact_activation_calibrates_only_on_independent_holdout(self):
         graph = {"graph_id": "test", "series_id": "TEST"}
-        raw = synthetic_raw(42)
-        cutoff = raw[-1][0]
-        live_timestamp = cutoff + GRID_MS
+        # 42-day training profile followed by a 29-day holdout/maturity margin.
+        raw = synthetic_raw(71)
+        cutoff = raw[42 * 720 - 1][0]
+        live_timestamp = raw[-1][0] + GRID_MS
         raw.append((live_timestamp, raw[-1][1], "2026-12-01T00:00:00Z", 300.0, "valid"))
         profile = {
             str(slot): {
@@ -389,10 +483,13 @@ class FormulaV4LiveTests(unittest.TestCase):
             self.assertIsNone(point["near_z"])
         else:
             self.assertEqual(point["near_calibration_status"], "CALIBRATED_REVIEW")
-            self.assertIsNotNone(point["near_warning_lower"])
-            self.assertIsNotNone(point["near_warning_upper"])
-            self.assertIsNotNone(point["near_critical_lower"])
-            self.assertIsNotNone(point["near_critical_upper"])
+            self.assertEqual(point["near_band_ready"]["inner"], point["near_effective_sample_size"] >= CALIBRATION_BAND_MIN_ESS["inner"])
+            self.assertEqual(point["near_band_ready"]["warning"], point["near_effective_sample_size"] >= CALIBRATION_BAND_MIN_ESS["warning"])
+            self.assertEqual(point["near_band_ready"]["critical"], point["near_effective_sample_size"] >= CALIBRATION_BAND_MIN_ESS["critical"])
+            self.assertEqual(point["near_warning_lower"] is not None, point["near_band_ready"]["warning"])
+            self.assertEqual(point["near_warning_upper"] is not None, point["near_band_ready"]["warning"])
+            self.assertEqual(point["near_critical_lower"] is not None, point["near_band_ready"]["critical"])
+            self.assertEqual(point["near_critical_upper"] is not None, point["near_band_ready"]["critical"])
 
     def test_current_target_never_changes_its_own_expected_values(self):
         graph = {"graph_id": "test", "series_id": "TEST"}

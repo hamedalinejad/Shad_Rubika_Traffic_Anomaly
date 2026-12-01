@@ -115,6 +115,10 @@ Warmup اولیه با Median مقاوم Residual معتبر انجام شود. 
 
 Near برای هشدار آماری Freeze نشود؛ Freeze باعث می‌شود خطای طبیعی یا رفتار واقعی به‌طور مصنوعی در حافظه بماند و False Alarm بالا برود. Gap/Stale/Invalid/Reset در Update وارد نشود. F_before و F_after قابل inspect باشند.
 
+### Cadence-neutral State Initialization
+
+Near/Middle initial seeds باید از 30 median در سطل‌های دو‌دقیقه‌ای (حدود یک ساعت) ساخته شوند، نه از 30 Raw sample؛ در غیر این صورت seed در cadence ده‌ثانیه‌ای پس از 5 دقیقه و در cadence دو‌دقیقه‌ای پس از یک ساعت آماده می‌شود. Reference نیز باید یک residual median به‌ازای هر سطل دو‌دقیقه‌ای دریافت کند تا حداقل 8 نمونه‌ی Reference مستقل از نرخ دریافت خام باشد. Raw observations حفظ می‌شوند و این aggregation فقط در State/Reference محاسباتی اعمال می‌شود.
+
 ## 6) Middle — حافظه‌ی میانی برای Ramp و Drift
 
 هدف Middle پوشش نقطه‌ی کور بین Near سریع و Reference کند است؛ به‌خصوص تغییر تدریجی که Near جذب می‌کند و Reference به‌علت پهن بودن باند آن را نمی‌بیند.
@@ -169,6 +173,10 @@ Z_path[t] = (error_path[t] - bias_path) / sigma_path
 - Sigma Floor، مقدار Floor، Hit Count و Floor Hit Ratio نمایش داده شود.
 - Z در نبود Sigma/نمونه‌ی معتبر null باشد؛ هرگز صفر، Infinity یا مقدار ساختگی نباشد.
 
+### Seasonal eligibility for Calibration
+
+برای اینکه Calibration 28 روزه با Seasonal warmup کوتاه آلوده نشود، Live Replay باید حداقل 42 روز Seasonal training به‌علاوه 28 روز independent holdout و maturity margin دو‌ساعته+edge را در اختیار داشته باشد (حدود 70.1 روز Raw). خطای Target فقط وقتی وارد Calibration شود که causal Seasonal profile آن Target از حداقل 28 روز محلیِ کامل‌شده (حداقل 360 Slot در روز) و حداقل 8 نمونه‌ی مستقل همان Slot عبور کرده باشد. Seasonal provisional برای نمایش می‌تواند بعد از 8 روز کامل و 8 نمونه‌ی همان Slot ظاهر شود، اما خطاهای آن تا رسیدن به شرط 28 روز وارد Calibration نمی‌شوند. این شرط از آماده‌بودن Seasonal برای نمایش جداست.
+
 ### Robustness و Outlier
 - داده‌ی خام تاریخی خودکار حذف نشود.
 - Calibration اصلی با Robust MAD انجام شود.
@@ -193,6 +201,15 @@ Bandها برای هر مسیر مستقل باشند و از خطاهای causa
 - Floor Hit Ratio
 
 Quantileها و حدود نهایی صرفاً با یک عدد ثابت عمومی تعیین نشوند؛ در Calibration/Validation و با Event Budget ارزیابی شوند. Bands به‌تنهایی معادل Detector یا Alarm عملیاتی نیستند.
+
+### کفایت آماری باندها (Review Gate)
+
+در پیاده‌سازی Review، باندهای empirical هر مسیر به‌صورت مستقل از یکدیگر مجاز می‌شوند؛ عبور از gate عمومی Calibration به‌تنهایی مجوز انتشار همه‌ی tailها نیست:
+- Inner (25–75%): حداقل ESS = 30
+- Warning (5–95%): حداقل ESS = 100
+- Critical (1–99%): حداقل ESS = 1,000
+
+ESS از خطاهای causal بلوک‌شده در سطل‌های دو‌دقیقه‌ای تخمین زده می‌شود. این کف‌ها فقط حداقل حمایت نمونه‌ای برای نمایش Review هستند، نه Threshold عملیاتی یا تضمین Coverage. در صورت کمبود ESS، همان سطح Band باید Null/Gap باشد و UI وضعیت «Band support pending» را جدا از Warmup مدل نشان دهد. این اعداد باید در Injection Lab و Validation مستقل بازبینی شوند؛ برای باریک‌تر کردن Band هیچ Shrinkage یا clipping ساختگی اعمال نشود.
 
 ## 10) Walk-Forward Z — قابلیت قبلی
 
@@ -376,3 +393,8 @@ V4 زمانی موفق است که:
 - هیچ خروجی آزمایشی بدون تصمیم مستقل وارد Core/Alarm نشود.
 
 **اصل نهایی: Slotمحور، چندمقیاسی، علّی، مقاوم، قابل مشاهده و قابل سنجش. هدف کوچک‌ترین تغییر قابل کشف تحت بودجه‌ی هشدار مشخص است، نه صرفاً باریک‌ترین Band یا پیچیده‌ترین فرمول.**
+
+
+### Effective Sample Size (ESS)
+
+ESS از ACF چند-لگ روی medianهای دو‌دقیقه‌ای محاسبه می‌شود، با Geyer initial-positive sequence و سقف 48 ساعت lag؛ تخمین AR(1) فقط از lag-1 دیگر استفاده نمی‌شود. تعداد lagهای استفاده‌شده برای هر مسیر در Diagnostics نمایش داده می‌شود. این ESS تخمینی است و به‌تنهایی Coverage را تضمین نمی‌کند؛ Band gates همچنان باید در Holdout با Coverage/Width و Event Budget validate شوند.

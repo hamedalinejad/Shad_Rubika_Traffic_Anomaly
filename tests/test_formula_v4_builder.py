@@ -134,7 +134,7 @@ class FormulaV4BuilderTests(unittest.TestCase):
         )
         self.assertTrue(handled)
         self.assertEqual(handler.status, 200)
-        self.assertEqual(handler.payload, {"runs": []})
+        self.assertEqual(handler.payload, {"runs": [], "active_artifact_id": None})
 
     def test_minimum_slot_support_counts_distinct_local_days(self):
         result = baseline_v4.build_one(self.graph_id, min_points=100)
@@ -156,8 +156,52 @@ class FormulaV4BuilderTests(unittest.TestCase):
         self.assertEqual(artifact["source"]["query_hashes"], ["test"])
         self.assertEqual(len(artifact["source"]["registry_hash"]), 64)
         self.assertEqual(len(artifact["source"]["snapshot_hash"]), 64)
-        self.assertEqual(artifact["source"]["builder_engine_version"], "formula-v4-builder-slot-median-v2")
-        self.assertTrue(any("Less than 28 days" in reason for reason in artifact["quality"]["reasons"]))
+        self.assertEqual(artifact["source"]["builder_engine_version"], "formula-v4-builder-cadence-neutral-seed-train42-holdout28-v4")
+        self.assertTrue(any("Less than 70 days plus" in reason for reason in artifact["quality"]["reasons"]))
+
+    def test_ready_artifact_uses_42_day_training_and_independent_28_day_holdout(self):
+        start = int(datetime(2026, 1, 1, 0, 1, tzinfo=timezone.utc).timestamp() * 1000)
+        rows = []
+        for day in range(72):
+            for slot in range(720):
+                ts = start + (day * 720 + slot) * 120_000
+                rows.append((ts, 100.0 + slot / 10.0, "2026-03-12T00:00:00Z", 300.0, "unknown", "test"))
+        with sqlite3.connect(self.base / "hot" / f"{self.graph_id}_hot.sqlite") as conn:
+            conn.execute("DELETE FROM raw_points")
+            conn.executemany("INSERT INTO raw_points VALUES(?,?,?,?,?,?)", rows)
+
+        result = baseline_v4.build_one(self.graph_id, min_points=1000)
+        artifact_path = self.output / self.graph_id / "versions" / result["artifact_id"] / "artifact.json"
+        artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+        source = artifact["source"]
+        seasonal = artifact["seasonal"]
+        self.assertEqual(result["status"], "READY_FOR_REPLAY_CALIBRATION")
+        self.assertAlmostEqual(source["seasonal_training_days_used"], 42.0, delta=0.02)
+        self.assertAlmostEqual(source["validation_days_used"], 28.08, delta=0.1)
+        self.assertGreaterEqual(source["seasonal_training_valid_points"], 42 * 720)
+        self.assertLessEqual(source["seasonal_training_valid_points"], 42 * 720 + 1)
+        self.assertGreaterEqual(source["validation_valid_points"], 28 * 720)
+        self.assertLessEqual(source["validation_valid_points"], 28 * 720 + 64)
+        self.assertEqual(seasonal["history_days"], 42)
+        self.assertEqual(seasonal["validation_days"], 28)
+        self.assertEqual(source["artifact_cutoff_timestamp_ms"], source["validation_window_start_ms"])
+        active = json.loads((self.output / self.graph_id / "active.json").read_text(encoding="utf-8"))
+        self.assertEqual(active["artifact_id"], result["artifact_id"])
+
+    def test_degraded_build_preserves_previous_active_pointer(self):
+        graph_root = self.output / self.graph_id
+        graph_root.mkdir(parents=True, exist_ok=True)
+        active_pointer = graph_root / "active.json"
+        previous_active = {"artifact_id": "previous-ready-artifact", "status": "READY_FOR_REPLAY_CALIBRATION"}
+        active_pointer.write_text(json.dumps(previous_active), encoding="utf-8")
+
+        result = baseline_v4.build_one(self.graph_id, min_points=100)
+        latest = json.loads((graph_root / "latest.json").read_text(encoding="utf-8"))
+        active = json.loads(active_pointer.read_text(encoding="utf-8"))
+
+        self.assertEqual(result["status"], "DEGRADED")
+        self.assertEqual(latest["artifact_id"], result["artifact_id"])
+        self.assertEqual(active, previous_active)
 
     def test_conflicts_are_counted_in_valid_ratio_and_quality_breakdown(self):
         conflict_ts = int(datetime(2026, 1, 1, 0, 1, tzinfo=timezone.utc).timestamp() * 1000) + 10 * 120_000

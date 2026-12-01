@@ -27,11 +27,12 @@ ROOT = Path(__file__).resolve().parents[2]
 REGISTRY_PATH = ROOT / "collector_v4" / "registry.json"
 ARTIFACT_ROOT = ROOT / "data" / "baseline_v4"
 CACHE_MAX_POINTS = 2000
-REPLAY_ENGINE_VERSION = "2026-12-01-slot-median-cadence-neutral-health-v6-sliding-reference-window"
+REPLAY_ENGINE_VERSION = "2026-12-01-v10-independent-holdout-multilag-ess-cadence-neutral-bands"
 DAY_MS = 86_400_000
 GRID_MS = 120_000
 SEASONAL_DAYS = 42
 CALIBRATION_DAYS = 28
+MIN_CAUSAL_SEASONAL_LEVEL_DAYS = 28
 REFERENCE_OLDER_MS = 2 * 60 * 60 * 1000
 REFERENCE_WINDOW_MS = 26 * 60 * 60 * 1000
 REFERENCE_HALF_LIFE_MS = 12 * 60 * 60 * 1000
@@ -67,20 +68,58 @@ def _registry():
 
 def _artifact_for(graph: dict):
     root = ARTIFACT_ROOT / graph["graph_id"]
+    active_path = root / "active.json"
     latest_path = root / "latest.json"
-    if not latest_path.is_file():
-        return None, None
-    latest = json.loads(latest_path.read_text(encoding="utf-8"))
-    artifact_id = str(latest.get("artifact_id") or "")
-    if not artifact_id or Path(artifact_id).name != artifact_id:
-        return None, None
-    artifact_path = root / "versions" / artifact_id / "artifact.json"
-    if not artifact_path.is_file():
-        return None, None
-    artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
-    if artifact.get("graph_id") != graph.get("graph_id") or artifact.get("series_id") != graph.get("series_id"):
-        raise FormulaV4LiveError("The saved V4 artifact does not match the selected graph.")
-    return artifact_id, artifact
+    versions_root = root / "versions"
+
+    def read_artifact(artifact_id: str):
+        if not artifact_id or Path(artifact_id).name != artifact_id:
+            return None, None
+        artifact_path = versions_root / artifact_id / "artifact.json"
+        if not artifact_path.is_file():
+            return None, None
+        try:
+            artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None, None
+        if artifact.get("graph_id") != graph.get("graph_id") or artifact.get("series_id") != graph.get("series_id"):
+            raise FormulaV4LiveError("The saved V4 artifact does not match the selected graph.")
+        return artifact_id, artifact
+
+    def read_pointer(path: Path):
+        if not path.is_file():
+            return None, None
+        try:
+            pointer = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None, None
+        return read_artifact(str(pointer.get("artifact_id") or ""))
+
+    # Prefer the explicitly active READY artifact. The latest build may be
+    # DEGRADED; it must not silently replace an older usable live profile.
+    active_id, active_artifact = read_pointer(active_path)
+    if active_artifact is not None:
+        if (active_artifact.get("quality") or {}).get("status") == "READY_FOR_REPLAY_CALIBRATION":
+            return active_id, active_artifact
+        raise FormulaV4LiveError("The active Formula V4 artifact is not READY; refusing to apply it.")
+
+    latest_id, latest_artifact = read_pointer(latest_path)
+    if latest_artifact is not None and (latest_artifact.get("quality") or {}).get("status") == "READY_FOR_REPLAY_CALIBRATION":
+        return latest_id, latest_artifact
+
+    # Migration fallback for installations created before active.json existed:
+    # find the newest READY version, rather than letting a degraded latest run
+    # disable the previously usable profile.
+    if versions_root.is_dir():
+        for candidate in sorted(versions_root.iterdir(), reverse=True):
+            if not candidate.is_dir():
+                continue
+            artifact_id, artifact = read_artifact(candidate.name)
+            if artifact is not None and (artifact.get("quality") or {}).get("status") == "READY_FOR_REPLAY_CALIBRATION":
+                return artifact_id, artifact
+    # Keep a degraded latest artifact visible in diagnostics when no READY
+    # version exists; the replay readiness gate will refuse its profile.
+    return latest_id, latest_artifact
 
 
 def _db_paths(graph_id: str):
@@ -125,9 +164,10 @@ def _read_raw(graph: dict):
         return [], {"raw_count": 0, "valid_count": 0, "latest_timestamp_ms": max(latest_stored_values) if latest_stored_values else None}, _db_signature(paths)
     latest_ts = max(latest_values)
     latest_stored_ts = max(latest_stored_values) if latest_stored_values else latest_ts
-    # 44 days leaves enough room to evaluate the requested tail causally while
-    # retaining the full 42-day Seasonal window and the 26-hour Reference lag.
-    cutoff = latest_ts - (SEASONAL_DAYS + 2) * DAY_MS
+    # Keep the 42-day seasonal lookback plus a full 28-day calibration window
+    # and the maturity delay. This lets the entire calibration window use a
+    # causal Seasonal profile with at least 28 adequately covered prior days.
+    cutoff = latest_ts - (SEASONAL_DAYS + CALIBRATION_DAYS + 2) * DAY_MS
     rows = {}
     conflicts = set()
     for path in paths:
@@ -304,6 +344,14 @@ CALIBRATION_BAND_QUANTILES = {
     "warning": (0.05, 0.95),
     "critical": (0.01, 0.99),
 }
+# Quantile tails need meaningful independent support. These minimum ESS gates
+# prevent the 1st/99th percentile from being presented as calibrated limits
+# when it is effectively based on only one or two independent observations.
+CALIBRATION_BAND_MIN_ESS = {
+    "inner": 30.0,
+    "warning": 100.0,
+    "critical": 1000.0,
+}
 
 
 def _calibration_stats(errors):
@@ -328,7 +376,7 @@ def _calibration_stats(errors):
     values_raw = structured["value"][finite]
     if values_raw.size == 0:
         return {
-            "bias": None, "sigma": None, "count": 0, "raw_count": 0, "bucket_count": 0, "ess": 0.0,
+            "bias": None, "sigma": None, "count": 0, "raw_count": 0, "bucket_count": 0, "ess": 0.0, "ess_lags_used": 0,
             "span_ms": 0, "coverage": 0.0,
             "error_q01": None, "error_q05": None, "error_q25": None,
             "error_q75": None, "error_q95": None, "error_q99": None,
@@ -364,14 +412,35 @@ def _calibration_stats(errors):
     expected_bins = max(1, last_bin - first_bin + 1)
     coverage = min(1.0, bucket_count / expected_bins)
 
+    # Multi-lag Geyer initial-positive-sequence ESS. The old AR(1) lag-1
+    # approximation can miss periodic/longer-range dependence in traffic errors.
     ess = float(bucket_count)
+    ess_lags_used = 0
     if bucket_count >= 3:
         centered = bucket_values - float(np.mean(bucket_values))
         variance = float(np.dot(centered, centered) / bucket_count)
         if variance > 0:
-            covariance = float(np.dot(centered[1:], centered[:-1]) / (bucket_count - 1))
-            rho = max(0.0, min(0.99, covariance / variance))
-            ess = max(1.0, min(float(bucket_count), bucket_count * (1.0 - rho) / (1.0 + rho)))
+            max_lag = min(bucket_count // 2, 1440)  # up to 48 hours on the 2-minute grid
+            paired_max_lag = max_lag if max_lag % 2 == 0 else max_lag - 1
+            if paired_max_lag >= 2:
+                fft_size = 1 << (2 * bucket_count - 1).bit_length()
+                spectrum = np.fft.rfft(centered, n=fft_size)
+                autocovariance = np.fft.irfft(
+                    spectrum * np.conjugate(spectrum), n=fft_size
+                )[:paired_max_lag + 1]
+                if autocovariance[0] > 0:
+                    rho = autocovariance / autocovariance[0]
+                    positive_pair_sum = 0.0
+                    for lag in range(1, paired_max_lag, 2):
+                        pair_sum = float(rho[lag] + rho[lag + 1])
+                        if not math.isfinite(pair_sum) or pair_sum <= 0:
+                            break
+                        positive_pair_sum += pair_sum
+                        ess_lags_used = lag + 1
+                    ess = max(
+                        1.0,
+                        min(float(bucket_count), bucket_count / (1.0 + 2.0 * positive_pair_sum)),
+                    )
 
     quantiles = np.quantile(bucket_values, [0.01, 0.05, 0.25, 0.75, 0.95, 0.99])
     span = (last_bin - first_bin) * GRID_MS
@@ -382,6 +451,7 @@ def _calibration_stats(errors):
         "raw_count": int(values_raw.size),
         "bucket_count": bucket_count,
         "ess": float(ess),
+        "ess_lags_used": int(ess_lags_used),
         "span_ms": max(0, int(span)),
         "coverage": float(coverage),
         "error_q01": float(quantiles[0]),
@@ -400,7 +470,9 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
     artifact_source = artifact.get("source") or {}
     artifact_seasonal = artifact.get("seasonal") or {}
     artifact_slots = artifact_seasonal.get("slots") if isinstance(artifact_seasonal.get("slots"), dict) else {}
-    artifact_cutoff_ms = artifact_source.get("last_timestamp_ms")
+    artifact_cutoff_ms = artifact_source.get(
+        "artifact_cutoff_timestamp_ms", artifact_source.get("last_timestamp_ms")
+    )
     try:
         artifact_cutoff_ms = int(artifact_cutoff_ms) if artifact_cutoff_ms is not None else None
     except (TypeError, ValueError, OverflowError):
@@ -419,12 +491,17 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         half_life_ms=REFERENCE_HALF_LIFE_MS,
     )
     seed_residuals = []
+    seed_bucket_id = None
+    seed_bucket_values = []
+    reference_bucket_id = None
+    reference_bucket_values = []
+    reference_bucket_last_ts = None
     state = {"near": None, "middle": None}
     pending = {"near": deque(), "middle": deque(), "reference": deque()}
     mature = {"near": deque(), "middle": deque(), "reference": deque()}
     stats = {
         name: {
-            "bias": None, "sigma": None, "count": 0, "ess": 0.0,
+            "bias": None, "sigma": None, "count": 0, "ess": 0.0, "ess_lags_used": 0,
             "span_ms": 0, "coverage": 0.0,
             "error_q01": None, "error_q05": None, "error_q25": None,
             "error_q75": None, "error_q95": None, "error_q99": None,
@@ -435,9 +512,12 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
     last_state_update_ts = None
     artifact_activated = False
     artifact_applied = False
+    artifact_activation_attempted = False
+    artifact_activation_reason = "NOT_REACHED_ARTIFACT_CUTOFF"
     output = []
     valid_count = 0
     seasonal_ready_count = 0
+    seasonal_calibration_eligible_count = 0
     reference_ready_count = 0
     last_status = "WARMUP"
 
@@ -459,6 +539,33 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
             for path_name in ("near", "middle", "reference"):
                 stats[path_name] = _calibration_stats(mature[path_name])
             last_stats_at = timestamp_ms
+
+    def flush_seed_bucket():
+        nonlocal seed_bucket_id, seed_bucket_values
+        if state["near"] is None and seed_bucket_values:
+            bucket_seed = _median(seed_bucket_values)
+            if bucket_seed is not None:
+                seed_residuals.append(bucket_seed)
+                if len(seed_residuals) >= SEED_RESIDUAL_SAMPLES:
+                    seed = _median(seed_residuals[-SEED_RESIDUAL_SAMPLES:])
+                    state["near"] = seed
+                    state["middle"] = seed
+                    seed_residuals.clear()
+        seed_bucket_id = None
+        seed_bucket_values = []
+
+    def flush_reference_bucket(*, already_mature=False):
+        nonlocal reference_bucket_id, reference_bucket_values, reference_bucket_last_ts
+        if reference_bucket_values and reference_bucket_last_ts is not None:
+            bucket_residual = _median(reference_bucket_values)
+            if bucket_residual is not None:
+                bucket_timestamp_ms = reference_bucket_id * GRID_MS + GRID_MS - 1
+                reference_median.add(
+                    bucket_timestamp_ms, bucket_residual, already_mature=already_mature
+                )
+        reference_bucket_id = None
+        reference_bucket_values = []
+        reference_bucket_last_ts = None
 
     def finalize_completed_days(current_day: str):
         current_date = datetime.fromisoformat(current_day).date()
@@ -490,12 +597,17 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
             day for day in completed_day_levels
             if oldest_day <= day < current_day
         ]
+        # Render a provisional causal seasonal line once eight complete days
+        # support the slot. Calibration eligibility is stricter and requires
+        # 28 complete daily levels; provisional errors must never enter bands.
+        if len(eligible_days) < MIN_SLOT_SAMPLES:
+            return None, 0, 0, False
         exact_count = sum(slot in completed_day_offsets.get(day, {}) for day in eligible_days)
         if exact_count < MIN_SLOT_SAMPLES:
-            return None, exact_count, 0
+            return None, exact_count, 0, False
         daily_level = _median([completed_day_levels[day] for day in eligible_days])
         if daily_level is None:
-            return None, exact_count, 0
+            return None, exact_count, 0, False
         weighted = []
         slot_weights = {0: 4.0, 1: 3.0, 2: 2.0, 3: 1.0}
         for offset, weight in slot_weights.items():
@@ -507,11 +619,36 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                         weighted.append((day_offsets[neighbor], weight))
         shape_offset = _weighted_median(weighted)
         if shape_offset is None:
-            return None, exact_count, len(weighted)
-        return daily_level + shape_offset, exact_count, len(weighted)
+            return None, exact_count, len(weighted), False
+        calibration_eligible = len(eligible_days) >= MIN_CAUSAL_SEASONAL_LEVEL_DAYS
+        return daily_level + shape_offset, exact_count, len(weighted), calibration_eligible
 
     def activate_initial_artifact(first_live_timestamp_ms: int):
         nonlocal artifact_activated, artifact_applied, last_state_update_ts
+        nonlocal artifact_activation_attempted, artifact_activation_reason
+        nonlocal seed_bucket_id, reference_bucket_id, reference_bucket_last_ts
+        nonlocal last_stats_at
+        if artifact_activation_attempted:
+            return
+        artifact_activation_attempted = True
+        # A degraded/partial artifact is never allowed to replace the causal
+        # replay state or seed the live model. Keep replay continuous instead.
+        quality = artifact.get("quality") or {}
+        slot_coverage = artifact_seasonal.get("slot_coverage")
+        try:
+            coverage_value = float(slot_coverage)
+        except (TypeError, ValueError, OverflowError):
+            coverage_value = 0.0
+        artifact_ready = (
+            quality.get("status") == "READY_FOR_REPLAY_CALIBRATION"
+            and len(artifact_slots) >= 576
+            and math.isfinite(coverage_value)
+            and coverage_value >= 0.80
+        )
+        if not artifact_ready:
+            artifact_activation_reason = "ARTIFACT_DEGRADED_OR_INCOMPLETE"
+            return
+        artifact_activation_reason = "READY_ARTIFACT_ACTIVATED"
         # The builder's frozen slot profile is valid for targets strictly newer
         # than its source cutoff. Historical targets stay causal-replayed so
         # their Expected values never include themselves or later observations.
@@ -522,9 +659,28 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         if middle_seed is not None and math.isfinite(float(middle_seed)):
             state["middle"] = float(middle_seed)
         seed_residuals.clear()
+        seed_bucket_id = None
+        seed_bucket_values.clear()
+        # Calibration must be trained only on the independent holdout after
+        # the frozen READY seasonal profile becomes active. Pre-cutoff causal
+        # replay errors are not interchangeable with this artifact profile.
+        for path_name in ("near", "middle", "reference"):
+            pending[path_name].clear()
+            mature[path_name].clear()
+            stats[path_name] = {
+                "bias": None, "sigma": None, "count": 0, "ess": 0.0, "ess_lags_used": 0,
+                "span_ms": 0, "coverage": 0.0,
+                "error_q01": None, "error_q05": None, "error_q25": None,
+                "error_q75": None, "error_q95": None, "error_q99": None,
+            }
+        last_stats_at = first_live_timestamp_ms - CALIBRATION_REFRESH_SAMPLES * GRID_MS
         reference_median.clear()
+        reference_bucket_id = None
+        reference_bucket_values.clear()
+        reference_bucket_last_ts = None
         reference_start = first_live_timestamp_ms - REFERENCE_WINDOW_MS
         reference_end = first_live_timestamp_ms - REFERENCE_OLDER_MS
+        reference_seed_buckets = defaultdict(list)
         for prior_row in raw:
             if len(prior_row) == 5:
                 prior_ts, prior_value, _received, _lag, prior_quality = prior_row
@@ -548,16 +704,18 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
             except (TypeError, ValueError, OverflowError):
                 continue
             if math.isfinite(prior_base):
-                reference_median.add(prior_ts, prior_value - prior_base, already_mature=True)
-        # Keep the causal, matured replay errors as the initial calibration
-        # history. Clearing them here would force every newly built artifact
-        # to wait another 28 days despite already having sufficient history.
+                reference_seed_buckets[prior_ts // GRID_MS].append((prior_ts, prior_value - prior_base))
+        for bucket_id in sorted(reference_seed_buckets):
+            bucket_rows = reference_seed_buckets[bucket_id]
+            bucket_ts = bucket_id * GRID_MS + GRID_MS - 1
+            bucket_residual = _median([row[1] for row in bucket_rows])
+            if bucket_residual is not None:
+                reference_median.add(bucket_ts, bucket_residual, already_mature=True)
+        # Preserve causal matured errors, but only switch to the frozen artifact
+        # when its readiness contract is satisfied.
         last_state_update_ts = artifact_cutoff_ms
         artifact_activated = True
-        # The state seeds may be loaded from a degraded artifact, but an empty
-        # seasonal slot map is not a usable baseline profile and must not be
-        # reported as applied to live points.
-        artifact_applied = bool(artifact_slots)
+        artifact_applied = True
 
     for raw_row in raw:
         # Accept the original five-field replay tuple used by legacy callers
@@ -576,12 +734,19 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         # are not model observations. They remain present in the raw store.
         if quality.casefold() in INVALID_QUALITY or not math.isfinite(value) or value < 0:
             continue
-        if artifact_cutoff_ms is not None and timestamp_ms > artifact_cutoff_ms and not artifact_activated:
+        if artifact_cutoff_ms is not None and timestamp_ms > artifact_cutoff_ms and not artifact_activation_attempted:
             activate_initial_artifact(timestamp_ms)
         advance_calibration(timestamp_ms)
         slot = _slot(timestamp_ms)
         local_day = datetime.fromtimestamp(timestamp_ms / 1000, timezone.utc).astimezone(TZ).date().isoformat()
         finalize_completed_days(local_day)
+        current_bucket_id = timestamp_ms // GRID_MS
+        if reference_bucket_id is not None and current_bucket_id != reference_bucket_id:
+            flush_reference_bucket()
+        if reference_bucket_id is None:
+            reference_bucket_id = current_bucket_id
+        if seed_bucket_id is not None and current_bucket_id != seed_bucket_id:
+            flush_seed_bucket()
         artifact_profile = artifact_slots.get(str(slot)) if artifact_applied else None
         if isinstance(artifact_profile, dict):
             try:
@@ -592,11 +757,12 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                 slot_count = int(artifact_profile.get("sample_count") or 0)
                 seasonal_reference_count = int(artifact_profile.get("neighbor_sample_count") or slot_count)
                 seasonal_source = "INITIAL_ARTIFACT"
+                seasonal_calibration_eligible = True
             else:
-                base, slot_count, seasonal_reference_count = seasonal_for(slot, local_day)
+                base, slot_count, seasonal_reference_count, seasonal_calibration_eligible = seasonal_for(slot, local_day)
                 seasonal_source = "CAUSAL_REPLAY_FALLBACK"
         else:
-            base, slot_count, seasonal_reference_count = seasonal_for(slot, local_day)
+            base, slot_count, seasonal_reference_count, seasonal_calibration_eligible = seasonal_for(slot, local_day)
             seasonal_source = "CAUSAL_REPLAY"
         # Artifact MAD gives a provisional seasonal spread envelope during WARMUP.
         # This is not a calibrated forecast-error or operational alert band.
@@ -614,6 +780,8 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         residual = None if base is None else value - base
         if residual is not None:
             seasonal_ready_count += 1
+            if seasonal_calibration_eligible:
+                seasonal_calibration_eligible_count += 1
         # Advance the causal reference window in O(log N) updates. The
         # exponential weights remain mathematically identical to a full sort.
         ref_offset = reference_median.median_at(timestamp_ms)
@@ -621,13 +789,13 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
             reference_ready_count += 1
 
         if residual is not None and state["near"] is None:
-            seed_residuals.append(residual)
-            if len(seed_residuals) >= SEED_RESIDUAL_SAMPLES:
-                seed = _median(seed_residuals[:SEED_RESIDUAL_SAMPLES])
-                state["near"] = seed
-                state["middle"] = seed
-            # The target used to complete the seed is not scored against itself.
-            reference_median.add(timestamp_ms, residual)
+            if seed_bucket_id is None:
+                seed_bucket_id = current_bucket_id
+            seed_bucket_values.append(residual)
+            reference_bucket_values.append(residual)
+            reference_bucket_last_ts = timestamp_ms
+            # Seed from 30 independent two-minute medians (about one hour),
+            # not 30 source observations whose duration depends on cadence.
             day_slot_values.setdefault(local_day, {}).setdefault(slot, []).append(value)
             valid_count += 1
             continue
@@ -670,16 +838,25 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                     reasons.append("LOW_TWO_MINUTE_COVERAGE")
                 if not has_sigma:
                     reasons.append("ZERO_OR_UNAVAILABLE_MAD_SIGMA")
+                band_ready = {
+                    band_name: bool(enough and current["ess"] >= minimum_ess)
+                    for band_name, minimum_ess in CALIBRATION_BAND_MIN_ESS.items()
+                }
+                for band_name, minimum_ess in CALIBRATION_BAND_MIN_ESS.items():
+                    if enough and not band_ready[band_name]:
+                        reasons.append(f"INSUFFICIENT_ESS_FOR_{band_name.upper()}_BAND")
                 point_stats[name] = {
                     "bias": current["bias"] if enough else None,
                     "sigma": current["sigma"] if enough else None,
                     "z": ((error - current["bias"]) / current["sigma"]) if enough and error is not None else None,
                     "calibration_count": current["count"],
                     "effective_sample_size": current["ess"],
+                    "calibration_ess_lags_used": current["ess_lags_used"],
                     "calibration_coverage": current["coverage"],
                     "calibration_days": round(current["span_ms"] / DAY_MS, 3),
                     "calibration_status": "CALIBRATED_REVIEW" if enough else "WARMUP",
                     "calibration_reason": reasons,
+                    "band_ready": band_ready,
                 }
             ref_count = len(reference_median.active)
             calibration_review = all(point_stats[name]["calibration_status"] == "CALIBRATED_REVIEW" for name in ("near", "middle", "reference")) and reference_expected is not None
@@ -691,6 +868,8 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                 "source_lag_seconds": source_lag,
                 "transform": (artifact.get("semantics") or {}).get("transform", "none"),
                 "seasonal_source": seasonal_source,
+                "seasonal_calibration_eligible": seasonal_calibration_eligible,
+                "seasonal_level_days": len(completed_day_levels),
                 "actual_raw": value,
                 "actual_raw_exact": raw_value_exact,
                 "seasonal_base": base,
@@ -721,8 +900,11 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                 "middle_calibration_count": point_stats["middle"]["calibration_count"],
                 "reference_calibration_count": point_stats["reference"]["calibration_count"],
                 "near_effective_sample_size": point_stats["near"]["effective_sample_size"],
+                "near_calibration_ess_lags_used": point_stats["near"]["calibration_ess_lags_used"],
                 "middle_effective_sample_size": point_stats["middle"]["effective_sample_size"],
+                "middle_calibration_ess_lags_used": point_stats["middle"]["calibration_ess_lags_used"],
                 "reference_effective_sample_size": point_stats["reference"]["effective_sample_size"],
+                "reference_calibration_ess_lags_used": point_stats["reference"]["calibration_ess_lags_used"],
                 "near_calibration_coverage": point_stats["near"]["calibration_coverage"],
                 "middle_calibration_coverage": point_stats["middle"]["calibration_coverage"],
                 "reference_calibration_coverage": point_stats["reference"]["calibration_coverage"],
@@ -735,6 +917,9 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                 "near_calibration_status": point_stats["near"]["calibration_status"],
                 "middle_calibration_status": point_stats["middle"]["calibration_status"],
                 "reference_calibration_status": point_stats["reference"]["calibration_status"],
+                "near_band_ready": point_stats["near"]["band_ready"],
+                "middle_band_ready": point_stats["middle"]["band_ready"],
+                "reference_band_ready": point_stats["reference"]["band_ready"],
                 "sigma_floor_applied": False,
                 "quality": quality,
                 "status": last_status,
@@ -742,24 +927,25 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
             for path_name in ("near", "middle", "reference"):
                 expected_value = expected_map[path_name]
                 current = stats[path_name]
-                calibrated = point_stats[path_name]["calibration_status"] == "CALIBRATED_REVIEW"
                 for band_name, (lower_quantile, upper_quantile) in CALIBRATION_BAND_QUANTILES.items():
                     lower_key = "error_q" + str(int(lower_quantile * 100)).zfill(2)
                     upper_key = "error_q" + str(int(upper_quantile * 100)).zfill(2)
                     lower_error = current.get(lower_key)
                     upper_error = current.get(upper_key)
+                    band_ready = point_stats[path_name]["band_ready"].get(band_name, False)
                     record[f"{path_name}_{band_name}_lower"] = (
                         expected_value + lower_error
-                        if calibrated and expected_value is not None and lower_error is not None else None
+                        if band_ready and expected_value is not None and lower_error is not None else None
                     )
                     record[f"{path_name}_{band_name}_upper"] = (
                         expected_value + upper_error
-                        if calibrated and expected_value is not None and upper_error is not None else None
+                        if band_ready and expected_value is not None and upper_error is not None else None
                     )
             output.append(record)
-            for name, error in errors.items():
-                if error is not None and math.isfinite(error):
-                    pending[name].append((timestamp_ms, error))
+            if seasonal_calibration_eligible:
+                for name, error in errors.items():
+                    if error is not None and math.isfinite(error):
+                        pending[name].append((timestamp_ms, error))
 
             elapsed_seconds = (
                 max(0.0, (timestamp_ms - last_state_update_ts) / 1000.0)
@@ -794,7 +980,8 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
             last_state_update_ts = timestamp_ms
 
         if residual is not None:
-            reference_median.add(timestamp_ms, residual)
+            reference_bucket_values.append(residual)
+            reference_bucket_last_ts = timestamp_ms
         day_slot_values.setdefault(local_day, {}).setdefault(slot, []).append(value)
         valid_count += 1
 
@@ -841,20 +1028,25 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         "model_latest_age_seconds": latest_valid_age,
         "valid_on_grid_points": valid_count,  # backward-compatible diagnostic alias; no fixed grid gate
         "seasonal_ready_points": seasonal_ready_count,
+        "seasonal_calibration_eligible_points": seasonal_calibration_eligible_count,
         "reference_ready_points": reference_ready_count,
         "output_points": len(output),
         "seasonal_history_days": SEASONAL_DAYS,
+        "minimum_causal_seasonal_level_days": MIN_CAUSAL_SEASONAL_LEVEL_DAYS,
         "calibration_target_days": CALIBRATION_DAYS,
         "minimum_calibration_samples": MIN_CALIBRATION_SAMPLES,
         "minimum_calibration_ess": MIN_CALIBRATION_ESS,
         "minimum_calibration_coverage": MIN_CALIBRATION_COVERAGE,
         "calibration_band_quantiles": CALIBRATION_BAND_QUANTILES,
+        "calibration_band_minimum_ess": CALIBRATION_BAND_MIN_ESS,
         "sigma_floor_applied": False,
         "initial_artifact_cutoff_timestamp_ms": artifact_cutoff_ms,
         "initial_artifact_slot_count": len(artifact_slots),
         "initial_artifact_slot_coverage": artifact_seasonal.get("slot_coverage"),
         "initial_artifact_quality_status": (artifact.get("quality") or {}).get("status"),
         "initial_artifact_state_activated": artifact_activated,
+        "initial_artifact_activation_attempted": artifact_activation_attempted,
+        "initial_artifact_activation_reason": artifact_activation_reason,
         "initial_artifact_applied_to_live_points": artifact_applied,
         "initial_artifact_usable_slot_count": len(artifact_slots),
         "last_near_state_raw": state["near"],
@@ -864,7 +1056,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         "near_tau_minutes": near_tau / 60.0,
         "middle_tau_minutes": middle_tau / 60.0,
         "compute_seconds": round(compute_seconds, 4),
-        "note": "Historical targets are causal-replayed. Targets newer than the initial artifact cutoff use the frozen artifact Seasonal slot profile and Near/Middle seeds; updates occur only after each target is scored. Empirical path bands use matured prior errors and remain CALIBRATED_REVIEW only; they are not operational alerts. ESS is estimated from two-minute bucket medians so faster source cadences do not inflate independent support. No Sigma Floor is applied until a metric-specific floor is validated.",
+        "note": "Replay reads 42 days of Seasonal history plus 28 days of eligible Calibration history and the 2-hour maturity delay. Causal Seasonal replay requires at least 28 adequately covered prior days before its errors are eligible for calibration. Targets newer than a READY initial artifact cutoff use the frozen artifact profile and seeds; updates occur only after each target is scored. Empirical path bands use matured prior errors and remain CALIBRATED_REVIEW only; they are not operational alerts. ESS uses multi-lag positive-sequence autocorrelation on two-minute bucket medians (up to 48 hours) so faster source cadences do not inflate independent support. No Sigma Floor is applied until a metric-specific floor is validated.",
         **source_meta,
     }
     return output, diagnostics

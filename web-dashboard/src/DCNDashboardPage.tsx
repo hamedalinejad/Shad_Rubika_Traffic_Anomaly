@@ -28,6 +28,8 @@ type V4Point = {
   source_lag_seconds?: number | null;
   transform?: string;
   seasonal_source?: string;
+  seasonal_calibration_eligible?: boolean;
+  seasonal_level_days?: number;
   actual_raw?: number | null;
   actual_raw_exact?: string | null;
   seasonal_base?: number | null;
@@ -88,8 +90,11 @@ type V4Point = {
   middle_calibration_days?: number;
   reference_calibration_days?: number;
   near_effective_sample_size?: number | null;
+  near_calibration_ess_lags_used?: number | null;
   middle_effective_sample_size?: number | null;
+  middle_calibration_ess_lags_used?: number | null;
   reference_effective_sample_size?: number | null;
+  reference_calibration_ess_lags_used?: number | null;
   reference_count?: number;
   effective_sample_size?: number | null;
   quality?: string;
@@ -771,10 +776,25 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
             const v4Points = series.v4_points || [];
             const latestV4 = v4Points.length ? v4Points[v4Points.length - 1] : null;
             const v4BandState = v4BandVisibilityBySeries[key] || v4BandDefaults;
-            const v4BandAvailability = {
+            const v4InnerAvailability = {
+              near: v4Points.some((point) => Number.isFinite(point.near_inner_lower) && Number.isFinite(point.near_inner_upper)),
+              middle: v4Points.some((point) => Number.isFinite(point.middle_inner_lower) && Number.isFinite(point.middle_inner_upper)),
+              reference: v4Points.some((point) => Number.isFinite(point.reference_inner_lower) && Number.isFinite(point.reference_inner_upper)),
+            };
+            const v4WarningAvailability = {
               near: v4Points.some((point) => Number.isFinite(point.near_warning_lower) && Number.isFinite(point.near_warning_upper)),
               middle: v4Points.some((point) => Number.isFinite(point.middle_warning_lower) && Number.isFinite(point.middle_warning_upper)),
               reference: v4Points.some((point) => Number.isFinite(point.reference_warning_lower) && Number.isFinite(point.reference_warning_upper)),
+            };
+            const v4CriticalAvailability = {
+              near: v4Points.some((point) => Number.isFinite(point.near_critical_lower) && Number.isFinite(point.near_critical_upper)),
+              middle: v4Points.some((point) => Number.isFinite(point.middle_critical_lower) && Number.isFinite(point.middle_critical_upper)),
+              reference: v4Points.some((point) => Number.isFinite(point.reference_critical_lower) && Number.isFinite(point.reference_critical_upper)),
+            };
+            const v4BandAvailability = {
+              near: v4InnerAvailability.near || v4WarningAvailability.near || v4CriticalAvailability.near,
+              middle: v4InnerAvailability.middle || v4WarningAvailability.middle || v4CriticalAvailability.middle,
+              reference: v4InnerAvailability.reference || v4WarningAvailability.reference || v4CriticalAvailability.reference,
             };
             const first = ordered.length ? ordered[0] : null;
             const delta = latest && first ? latest.value - first.value : null;
@@ -848,15 +868,15 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
                     {(["near", "middle", "reference"] as const).map((path) => (
                       <button key={path} type="button" className={v4BandState[path] ? "is-active" : ""}
                         aria-pressed={v4BandState[path]} disabled={!v4BandAvailability[path]}
-                        title={v4BandAvailability[path] ? path.toUpperCase() + " causal empirical bands" : "Waiting for valid 28-day calibration, coverage and ESS"}
+                        title={v4BandAvailability[path] ? path.toUpperCase() + " empirical bands · Inner " + (v4InnerAvailability[path] ? "ready" : "pending ESS") + " · Warning " + (v4WarningAvailability[path] ? "ready" : "pending ESS") + " · Critical " + (v4CriticalAvailability[path] ? "ready" : "pending ESS") : "Waiting for causal calibration, coverage and ESS"}
                         onClick={() => setV4BandVisibilityBySeries((state) => ({
                           ...state,
                           [key]: { ...(state[key] || V4_DEFAULT_BANDS), [path]: !(state[key] || V4_DEFAULT_BANDS)[path] },
                         }))}>
-                        <i className={"query-band-swatch v4-band-swatch-" + path} /> {path.toUpperCase()} {v4BandAvailability[path] ? "BANDS" : "WARMUP"}
+                        <i className={"query-band-swatch v4-band-swatch-" + path} /> {path.toUpperCase()} {v4WarningAvailability[path] ? "BANDS" : v4InnerAvailability[path] ? "INNER" : v4CriticalAvailability[path] ? "CRITICAL" : "WARMUP"}
                       </button>
                     ))}
-                    <small className="v4-band-note">Empirical 5–95% warning, 25–75% inner and 1–99% critical bounds appear only after causal calibration. Review bands are not operational alerts.</small>
+                    <small className="v4-band-note">Each level has its own effective-sample gate: inner ≥30, warning ≥100, critical ≥1,000 ESS, plus 28-day history and coverage. Review bands are not operational alerts.</small>
                   </div>
                 )}
                 <div className="query-threshold-controls" role="group" aria-label={"Dynamic Baseline threshold controls for " + series.label}>
@@ -894,16 +914,22 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
                     <span>Replay · {fmtV4(series.v4_diagnostics?.compute_seconds)}s</span>
                     <span>Calibration · {latestV4?.near_calibration_status || "—"}</span>
                     <span>Calibration window · {latestV4?.near_calibration_days == null ? "—" : fmtV4(latestV4.near_calibration_days) + " / 28 days"}</span>
-                    <span>Near · σ {latestV4?.near_sigma == null ? "—" : numberLabel(latestV4.near_sigma)} · ESS {latestV4?.near_effective_sample_size == null ? "—" : numberLabel(latestV4.near_effective_sample_size)} · Z {latestV4?.near_z == null ? "—" : Number(latestV4.near_z).toFixed(3)}</span>
-                    <span>Middle · σ {latestV4?.middle_sigma == null ? "—" : numberLabel(latestV4.middle_sigma)} · ESS {latestV4?.middle_effective_sample_size == null ? "—" : numberLabel(latestV4.middle_effective_sample_size)} · Z {latestV4?.middle_z == null ? "—" : Number(latestV4.middle_z).toFixed(3)}</span>
-                    <span>Reference · σ {latestV4?.reference_sigma == null ? "—" : numberLabel(latestV4.reference_sigma)} · ESS {latestV4?.reference_effective_sample_size == null ? "—" : numberLabel(latestV4.reference_effective_sample_size)} · Z {latestV4?.reference_z == null ? "—" : Number(latestV4.reference_z).toFixed(3)}</span>
+                    <span>Calibration source · {series.v4_diagnostics?.initial_artifact_applied_to_live_points ? "INDEPENDENT POST-CUTOFF HOLDOUT" : "CAUSAL REPLAY"}</span>
+                    <span>Seasonal calibration eligibility · {latestV4?.seasonal_calibration_eligible ? "ELIGIBLE" : "PROVISIONAL / EXCLUDED"} · {fmtV4(latestV4?.seasonal_level_days)} completed days</span>
+                    <span>Near · σ {latestV4?.near_sigma == null ? "—" : numberLabel(latestV4.near_sigma)} · ESS {latestV4?.near_effective_sample_size == null ? "—" : numberLabel(latestV4.near_effective_sample_size)} (lags {fmtV4(latestV4?.near_calibration_ess_lags_used)}) · Z {latestV4?.near_z == null ? "—" : Number(latestV4.near_z).toFixed(3)}</span>
+                    <span>Middle · σ {latestV4?.middle_sigma == null ? "—" : numberLabel(latestV4.middle_sigma)} · ESS {latestV4?.middle_effective_sample_size == null ? "—" : numberLabel(latestV4.middle_effective_sample_size)} (lags {fmtV4(latestV4?.middle_calibration_ess_lags_used)}) · Z {latestV4?.middle_z == null ? "—" : Number(latestV4.middle_z).toFixed(3)}</span>
+                    <span>Reference · σ {latestV4?.reference_sigma == null ? "—" : numberLabel(latestV4.reference_sigma)} · ESS {latestV4?.reference_effective_sample_size == null ? "—" : numberLabel(latestV4.reference_effective_sample_size)} (lags {fmtV4(latestV4?.reference_calibration_ess_lags_used)}) · Z {latestV4?.reference_z == null ? "—" : Number(latestV4.reference_z).toFixed(3)}</span>
                     <span>Calibration coverage · N {latestV4?.near_calibration_coverage == null ? "—" : fmtV4(latestV4.near_calibration_coverage * 100) + "%"} · M {latestV4?.middle_calibration_coverage == null ? "—" : fmtV4(latestV4.middle_calibration_coverage * 100) + "%"} · R {latestV4?.reference_calibration_coverage == null ? "—" : fmtV4(latestV4.reference_calibration_coverage * 100) + "%"}</span>
                     <span>Path status · N {latestV4?.near_calibration_status || "—"} · M {latestV4?.middle_calibration_status || "—"} · R {latestV4?.reference_calibration_status || "—"}</span>
                     {(["near", "middle", "reference"] as const).map((path) => {
                       const reasons = latestV4?.[path + "_calibration_reason" as keyof V4Point];
-                      return Array.isArray(reasons) && reasons.length > 0
-                        ? <small key={path}>{path.toUpperCase()} WARMUP · {reasons.join(" · ").replace(/_/g, " ")}</small>
-                        : null;
+                      if (!Array.isArray(reasons) || reasons.length === 0) return null;
+                      const bandReasons = reasons.filter((reason: string) => String(reason).startsWith("INSUFFICIENT_ESS_FOR_"));
+                      const modelReasons = reasons.filter((reason: string) => !String(reason).startsWith("INSUFFICIENT_ESS_FOR_"));
+                      return <div key={path}>
+                        {modelReasons.length > 0 && <small>{path.toUpperCase()} WARMUP · {modelReasons.join(" · ").replace(/_/g, " ")}</small>}
+                        {bandReasons.length > 0 && <small>{path.toUpperCase()} BAND SUPPORT · {bandReasons.join(" · ").replace(/_/g, " ")}</small>}
+                      </div>;
                     })}
                     <span>Latest source age · {latestV4?.source_lag_seconds == null ? "—" : numberLabel(latestV4.source_lag_seconds) + "s"}</span>
                     <span>Sigma floor · {series.v4_diagnostics?.sigma_floor_applied ? "APPLIED" : "NOT APPLIED · awaiting metric validation"}</span>
@@ -950,12 +976,15 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
                   {v4Layers.near && <span><i className="v4-legend-near" /> V4 NEAR</span>}
                   {v4Layers.middle && <span><i className="v4-legend-middle" /> V4 MIDDLE</span>}
                   {v4Layers.reference && <span><i className="v4-legend-reference" /> V4 REFERENCE</span>}
-                  {v4BandState.near && v4BandAvailability.near && <span><i className="v4-band-legend-near" /> NEAR · 5–95% WARNING / 25–75% INNER</span>}
-                  {v4BandState.middle && v4BandAvailability.middle && <span><i className="v4-band-legend-middle" /> MIDDLE · 5–95% WARNING / 25–75% INNER</span>}
-                  {v4BandState.reference && v4BandAvailability.reference && <span><i className="v4-band-legend-reference" /> REFERENCE · 5–95% WARNING / 25–75% INNER</span>}
-                  {v4BandState.near && v4BandAvailability.near && <span><i className="v4-band-critical-near" /> NEAR · 1–99% CRITICAL LIMITS</span>}
-                  {v4BandState.middle && v4BandAvailability.middle && <span><i className="v4-band-critical-middle" /> MIDDLE · 1–99% CRITICAL LIMITS</span>}
-                  {v4BandState.reference && v4BandAvailability.reference && <span><i className="v4-band-critical-reference" /> REFERENCE · 1–99% CRITICAL LIMITS</span>}
+                  {v4BandState.near && v4WarningAvailability.near && <span><i className="v4-band-legend-near" /> NEAR · 5–95% WARNING</span>}
+                  {v4BandState.middle && v4WarningAvailability.middle && <span><i className="v4-band-legend-middle" /> MIDDLE · 5–95% WARNING</span>}
+                  {v4BandState.reference && v4WarningAvailability.reference && <span><i className="v4-band-legend-reference" /> REFERENCE · 5–95% WARNING</span>}
+                  {v4BandState.near && v4InnerAvailability.near && <span><i className="v4-band-legend-near" /> NEAR · 25–75% INNER</span>}
+                  {v4BandState.middle && v4InnerAvailability.middle && <span><i className="v4-band-legend-middle" /> MIDDLE · 25–75% INNER</span>}
+                  {v4BandState.reference && v4InnerAvailability.reference && <span><i className="v4-band-legend-reference" /> REFERENCE · 25–75% INNER</span>}
+                  {v4BandState.near && v4CriticalAvailability.near && <span><i className="v4-band-critical-near" /> NEAR · 1–99% CRITICAL LIMITS</span>}
+                  {v4BandState.middle && v4CriticalAvailability.middle && <span><i className="v4-band-critical-middle" /> MIDDLE · 1–99% CRITICAL LIMITS</span>}
+                  {v4BandState.reference && v4CriticalAvailability.reference && <span><i className="v4-band-critical-reference" /> REFERENCE · 1–99% CRITICAL LIMITS</span>}
                   <small>{(series.baseline_points || []).length > 0
                     ? "BASELINE VERSION · " + (series.baseline_id || "ACTIVE")
                     : (series.v4_points || []).some((point) => Number.isFinite(point.seasonal_base))
