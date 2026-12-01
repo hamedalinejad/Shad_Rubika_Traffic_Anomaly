@@ -199,7 +199,10 @@ class GraphStore:
     def first_timestamp(self):
         return self._extreme("MIN")
 
-    def insert_points(self, points, query_hash: str) -> dict:
+    def insert_points(
+        self, points, query_hash: str, *, historical_backfill: bool = False,
+        max_source_lag_seconds: float = 1800.0, future_tolerance_seconds: float = 120.0,
+    ) -> dict:
         """Insert a batch with bounded SQL round-trips and explicit duplicate accounting.
 
         The original source timestamps are preserved exactly. Repeated observations
@@ -289,7 +292,12 @@ class GraphStore:
                     first_value,
                     now,
                     (received_ms - timestamp_ms) / 1000.0,
-                    "accepted",
+                    (
+                        "historical_backfill" if historical_backfill else
+                        "future_timestamp" if (received_ms - timestamp_ms) / 1000.0 < -max(0.0, float(future_tolerance_seconds)) else
+                        "stale" if (received_ms - timestamp_ms) / 1000.0 > max(0.0, float(max_source_lag_seconds)) else
+                        "accepted"
+                    ),
                     query_hash,
                 ))
                 duplicates_in_batch += max(0, len(values) - 1)
