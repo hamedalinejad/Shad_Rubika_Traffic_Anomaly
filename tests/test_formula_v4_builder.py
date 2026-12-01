@@ -1,0 +1,94 @@
+"""Formula V4 initial-artifact builder contracts."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+from dashboard_api import baseline_v4
+
+
+class FormulaV4BuilderTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.graph_id = "test_graph"
+        self.graph = {
+            "graph_id": self.graph_id,
+            "series_id": "TEST_SERIES",
+            "display_name": "Test graph",
+            "query_file": "unused.json",
+            "itemid": "1",
+        }
+        registry = self.root / "registry.json"
+        registry.write_text(json.dumps({"graphs": [self.graph]}), encoding="utf-8")
+        self.base = self.root / "data" / "graphs" / self.graph_id
+        hot = self.base / "hot" / f"{self.graph_id}_hot.sqlite"
+        hot.parent.mkdir(parents=True)
+        with sqlite3.connect(hot) as conn:
+            conn.execute(
+                """CREATE TABLE raw_points(
+                    timestamp_ms INTEGER PRIMARY KEY, value REAL NOT NULL,
+                    collected_at_utc TEXT, source_lag_seconds REAL,
+                    grid_status TEXT, query_hash TEXT
+                )"""
+            )
+            conn.execute(
+                """CREATE TABLE conflicts(
+                    timestamp_ms INTEGER, old_value REAL, new_value REAL,
+                    observed_at_utc TEXT
+                )"""
+            )
+            start = int(datetime(2026, 1, 1, 0, 1, tzinfo=timezone.utc).timestamp() * 1000)
+            rows = []
+            for day in range(8):
+                for slot in range(720):
+                    ts = start + (day * 720 + slot) * 120_000
+                    rows.append((ts, 100.0 + slot / 10.0, "2026-01-10T00:00:00Z", 300.0, "unknown", "test"))
+            conn.executemany("INSERT INTO raw_points VALUES(?,?,?,?,?,?)", rows)
+        self.output = self.root / "artifacts"
+        self.patches = [
+            patch.object(baseline_v4, "ROOT", self.root),
+            patch.object(baseline_v4, "REGISTRY", registry),
+            patch.object(baseline_v4, "OUTPUT", self.output),
+        ]
+        for item in self.patches:
+            item.start()
+
+    def tearDown(self):
+        for item in reversed(self.patches):
+            item.stop()
+        self.temp.cleanup()
+
+    def test_minimum_slot_support_counts_distinct_local_days(self):
+        result = baseline_v4.build_one(self.graph_id, min_points=100)
+        artifact_path = (
+            self.output / self.graph_id / "versions" /
+            result["artifact_id"] / "artifact.json"
+        )
+        artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+        self.assertEqual(artifact["seasonal"]["slot_count"], 720)
+        self.assertEqual(artifact["seasonal"]["min_samples_per_slot"], 8)
+        self.assertTrue(all(
+            slot["sample_count"] == 8
+            for slot in artifact["seasonal"]["slots"].values()
+        ))
+
+    def test_seed_uses_prior_day_references_and_remains_finite(self):
+        result = baseline_v4.build_one(self.graph_id, min_points=100)
+        artifact_path = (
+            self.output / self.graph_id / "versions" /
+            result["artifact_id"] / "artifact.json"
+        )
+        artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+        seed = artifact["initial_state"]["near_residual_seed_raw"]
+        self.assertIsNotNone(seed)
+        self.assertTrue(abs(float(seed)) < 1000.0)
+
+
+if __name__ == "__main__":
+    unittest.main()
