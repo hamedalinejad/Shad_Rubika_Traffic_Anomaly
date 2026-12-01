@@ -60,6 +60,11 @@ export function BaselineV4Page(){
     <div className="v4-result-head"><div><strong>{graphs.find(g=>g.graph_id===r.graph_id)?.display_name||r.graph_id}</strong><small>{r.artifact_id}</small></div><span className={r.status==="READY_FOR_REPLAY_CALIBRATION"?"v4-result-ready":"v4-result-degraded"}>{r.status}</span></div>
     <div className="v4-result-metrics"><div><small>Raw points</small><strong>{fmt(r.source.raw_point_count,0)}</strong></div><div><small>History days</small><strong>{fmt(r.source.history_days_available)}</strong></div><div><small>Valid ratio</small><strong>{fmt(r.source.valid_ratio*100)}%</strong></div><div><small>Slot coverage</small><strong>{fmt(r.seasonal.slot_coverage*100)}%</strong></div><div><small>Supported slots</small><strong>{fmt(r.seasonal.slot_count,0)} / 720</strong></div><div><small>Median cadence</small><strong>{fmt(r.source.median_interval_seconds)}s</strong></div></div>
     <p className="v4-result-note">Calibration: {r.calibration.status}. Compute time: {fmt(r.diagnostics.compute_seconds,3)}s.</p>
+    {r.source.quality_breakdown&&<div className="v4-result-note">
+      **Quality audit:** {fmt(r.source.quality_breakdown.history_valid_points,0)} valid / {fmt(r.source.quality_breakdown.history_raw_points,0)} retained history rows · {fmt(r.source.quality_breakdown.history_conflicted_timestamps_excluded,0)} conflicts excluded · {fmt(r.source.quality_breakdown.history_quality_excluded_points,0)} quality-filtered
+      <small>Grid status: {Object.entries(r.source.quality_breakdown.history_grid_status_counts||{}).map(([k,v])=>k+"="+fmt(v,0)).join(" · ")||"none"}</small>
+      <small>Non-finite: {fmt(r.source.quality_breakdown.history_non_finite_values,0)} · Negative: {fmt(r.source.quality_breakdown.history_negative_values,0)}</small>
+    </div>}
     {(r.quality.reasons||[]).map((x:string)=><p className="v4-reason" key={x}><AlertTriangle size={13}/>{x}</p>)}
    </article>)}
    {buildErrors.map((x:any)=><div className="v4-build-error" key={x.graph_id}><AlertTriangle size={15}/><strong>{x.graph_id}:</strong> {x.error}</div>)}</div>
