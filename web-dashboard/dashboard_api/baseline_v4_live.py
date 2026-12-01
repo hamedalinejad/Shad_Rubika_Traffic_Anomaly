@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 REGISTRY_PATH = ROOT / "collector_v4" / "registry.json"
 ARTIFACT_ROOT = ROOT / "data" / "baseline_v4"
 CACHE_MAX_POINTS = 2000
-REPLAY_ENGINE_VERSION = "2026-12-01-empirical-path-bands-v2"
+REPLAY_ENGINE_VERSION = "2026-12-01-slot-median-cadence-neutral-health-v3"
 DAY_MS = 86_400_000
 GRID_MS = 120_000
 SEASONAL_DAYS = 42
@@ -213,25 +213,27 @@ def _calibration_stats(errors):
     rows = [(int(ts), float(value)) for ts, value in errors if math.isfinite(float(value))]
     if not rows:
         return {
-            "bias": None, "sigma": None, "count": 0, "ess": 0.0,
+            "bias": None, "sigma": None, "count": 0, "raw_count": 0, "bucket_count": 0, "ess": 0.0,
             "span_ms": 0, "coverage": 0.0,
             "error_q01": None, "error_q05": None, "error_q25": None,
             "error_q75": None, "error_q95": None, "error_q99": None,
         }
 
-    timestamps = [row[0] for row in rows]
-    values = np.asarray([row[1] for row in rows], dtype=np.float64)
-    bias = float(np.median(values))
-    mad = float(np.median(np.abs(values - bias)))
-    sigma = 1.4826 * mad if mad > 0 else None
-
     bins = defaultdict(list)
     for timestamp_ms, value in rows:
         bins[timestamp_ms // GRID_MS].append(value)
+    ordered_bins = sorted(bins)
     bucket_values = np.asarray(
-        [float(np.median(bins[key])) for key in sorted(bins)],
+        [float(np.median(bins[key])) for key in ordered_bins],
         dtype=np.float64,
     )
+    # One two-minute bucket contributes one observation to every statistic.
+    # Dense 10s/15s collection must not dominate Bias, MAD or quantiles.
+    timestamps = [int(key * GRID_MS) for key in ordered_bins]
+    values = bucket_values
+    bias = float(np.median(values))
+    mad = float(np.median(np.abs(values - bias)))
+    sigma = 1.4826 * mad if mad > 0 else None
     bucket_count = int(bucket_values.size)
     first_bin = min(bins)
     last_bin = max(bins)
@@ -252,7 +254,9 @@ def _calibration_stats(errors):
     return {
         "bias": bias,
         "sigma": sigma,
-        "count": int(values.size),
+        "count": int(bucket_count),
+        "raw_count": int(len(rows)),
+        "bucket_count": int(bucket_count),
         "ess": float(ess),
         "span_ms": max(0, int(span)),
         "coverage": float(coverage),
@@ -327,7 +331,10 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         current_date = datetime.fromisoformat(current_day).date()
         oldest_date = current_date - timedelta(days=SEASONAL_DAYS)
         for day in sorted(key for key in day_slot_values if key < current_day):
-            values_by_slot = day_slot_values.pop(day)
+            raw_values_by_slot = day_slot_values.pop(day)
+            # Match Initial Builder: one median per local day/slot, regardless
+            # of whether source cadence is 10s, 15s or 120s.
+            values_by_slot = {slot: _median(values) for slot, values in raw_values_by_slot.items() if values}
             day_values = list(values_by_slot.values())
             if len(day_values) < MIN_DAY_SLOT_COVERAGE:
                 continue
@@ -414,7 +421,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
     for timestamp_ms, value, collected_at, source_lag, quality in raw:
         # Non-finite, off-grid, duplicate/conflict and collector-fault samples
         # are not model observations. They remain present in the raw store.
-        if quality.casefold() in INVALID_QUALITY:
+        if quality.casefold() in INVALID_QUALITY or not math.isfinite(value) or value < 0:
             continue
         if artifact_cutoff_ms is not None and timestamp_ms > artifact_cutoff_ms and not artifact_activated:
             activate_initial_artifact(timestamp_ms)
@@ -477,7 +484,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                 state["middle"] = seed
             # The target used to complete the seed is not scored against itself.
             residual_history.append((timestamp_ms, residual))
-            day_slot_values.setdefault(local_day, {})[slot] = value
+            day_slot_values.setdefault(local_day, {}).setdefault(slot, []).append(value)
             valid_count += 1
             continue
 
@@ -648,8 +655,32 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
     output = output[-CACHE_MAX_POINTS:]
     latest_output = output[-1] if output else None
     model_status = "CALIBRATED_REVIEW" if latest_output and latest_output["status"] == "CALIBRATED_REVIEW" else "WARMUP"
+    now_seconds = time.time()
+    latest_valid_timestamp = int(output[-1]["source_timestamp_ms"]) if output else None
+    latest_stored_timestamp = source_meta.get("latest_timestamp_ms")
+    latest_valid_age = (now_seconds - latest_valid_timestamp / 1000.0) if latest_valid_timestamp is not None else None
+    latest_stored_age = (now_seconds - int(latest_stored_timestamp) / 1000.0) if latest_stored_timestamp is not None else None
+    freshness_age = latest_valid_age if latest_valid_age is not None else latest_stored_age
+    freshness_limit = max(300.0, 3.0 * float(GRID_MS) / 1000.0)
+    delayed_limit = max(600.0, 6.0 * float(GRID_MS) / 1000.0)
+    if freshness_age is None:
+        data_health = "STALE"
+    elif freshness_age < 0:
+        data_health = "CLOCK_SKEW"
+    elif freshness_age > delayed_limit:
+        data_health = "STALE"
+    elif freshness_age > freshness_limit:
+        data_health = "DELAYED"
+    else:
+        data_health = "FRESH"
     diagnostics = {
         "status": model_status,
+        "model_readiness": model_status,
+        "data_health": data_health,
+        "latest_valid_point_age_seconds": latest_valid_age,
+        "latest_stored_point_age_seconds": latest_stored_age,
+        "freshness_threshold_seconds": freshness_limit,
+        "delayed_threshold_seconds": delayed_limit,
         "artifact_id": artifact_id,
         "formula_version": artifact.get("formula_version", "unknown"),
         "processed_raw_points": len(raw),
@@ -657,13 +688,10 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         "raw_window_first_timestamp_ms": int(raw[0][0]) if raw else None,
         "raw_window_last_timestamp_ms": int(raw[-1][0]) if raw else None,
         "database_latest_timestamp_ms": source_meta.get("latest_timestamp_ms"),
-        "database_latest_age_seconds": (
-            max(0.0, time.time() - (int(source_meta["latest_timestamp_ms"]) / 1000.0))
-            if source_meta.get("latest_timestamp_ms") is not None else None
-        ),
+        "database_latest_age_seconds": latest_stored_age,
         "model_output_first_timestamp_ms": int(output[0]["source_timestamp_ms"]) if output else None,
         "model_output_last_timestamp_ms": int(output[-1]["source_timestamp_ms"]) if output else None,
-        "model_latest_age_seconds": max(0.0, time.time() - (int(raw[-1][0]) / 1000.0)) if raw else None,
+        "model_latest_age_seconds": latest_valid_age,
         "valid_on_grid_points": valid_count,  # backward-compatible diagnostic alias; no fixed grid gate
         "seasonal_ready_points": seasonal_ready_count,
         "reference_ready_points": reference_ready_count,
