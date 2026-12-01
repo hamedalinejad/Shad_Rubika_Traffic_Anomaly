@@ -329,7 +329,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         for prior_ts, prior_value, _received, _lag, prior_quality in raw:
             if prior_ts < reference_start or prior_ts > reference_end:
                 continue
-            if (prior_ts - GRID_PHASE_MS) % GRID_MS != 0 or prior_quality.casefold() in INVALID_QUALITY:
+            if prior_quality.casefold() in INVALID_QUALITY:
                 continue
             prior_slot = _slot(prior_ts)
             prior_profile = artifact_slots.get(str(prior_slot))
@@ -351,8 +351,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
     for timestamp_ms, value, collected_at, source_lag, quality in raw:
         # Non-finite, off-grid, duplicate/conflict and collector-fault samples
         # are not model observations. They remain present in the raw store.
-        on_grid = (timestamp_ms - GRID_PHASE_MS) % GRID_MS == 0
-        if not on_grid or quality.casefold() in INVALID_QUALITY:
+        if quality.casefold() in INVALID_QUALITY:
             continue
         if artifact_cutoff_ms is not None and timestamp_ms > artifact_cutoff_ms and not artifact_applied:
             activate_initial_artifact(timestamp_ms)
@@ -531,7 +530,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         "artifact_id": artifact_id,
         "formula_version": artifact.get("formula_version", "unknown"),
         "processed_raw_points": len(raw),
-        "valid_on_grid_points": valid_count,
+        "valid_source_points": valid_count,
         "seasonal_ready_points": seasonal_ready_count,
         "reference_ready_points": reference_ready_count,
         "output_points": len(output),
