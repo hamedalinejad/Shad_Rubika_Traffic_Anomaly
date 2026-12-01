@@ -784,8 +784,8 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
             baseline_id: baseline?.baseline_id || null,
             baseline_reason: baseline?.reason || (baseline ? null : "active Baseline data could not be loaded"),
             v4_points: v4?.points || [],
-            v4_status: v4?.status || (dashboardType === "shad-rubika" ? "NOT_IN_V4_REGISTRY" : undefined),
-            v4_reason: v4?.reason || (dashboardType === "shad-rubika" && !v4 ? "This signal is not registered in Formula V4." : null),
+            v4_status: dashboardType === "shad-rubika" && v4?.status !== "NOT_IN_V4_REGISTRY" ? v4?.status : undefined,
+            v4_reason: v4?.status === "NOT_IN_V4_REGISTRY" ? null : (v4?.reason || null),
             v4_artifact_id: v4?.artifact_id || null,
             v4_diagnostics: v4?.diagnostics || {},
           };
