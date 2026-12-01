@@ -1,6 +1,8 @@
 """Formula V4 causal live replay contract tests."""
 from __future__ import annotations
 
+import io
+import json
 import math
 import sys
 import unittest
@@ -16,6 +18,7 @@ from dashboard_api.baseline_v4_live import (  # noqa: E402
     _replay,
     _select_requested_window,
     _slot,
+    handle_post,
     _weighted_median,
 )
 
@@ -47,6 +50,43 @@ class FormulaV4LiveTests(unittest.TestCase):
         self.assertEqual([row["timestamp_ms"] for row in selected], [1_010_000, 2_015_000, 3_020_000])
         self.assertEqual(exact, 0)
         self.assertNotEqual(selected[0]["timestamp_ms"], requested[0])
+
+    def test_live_endpoint_returns_independent_points_when_no_timestamps_match(self):
+        payload = json.dumps({
+            "series_timestamps": {"TEST": [1_000_000, 2_000_000]}
+        }).encode("utf-8")
+
+        class Handler:
+            def __init__(self):
+                self.headers = {"Content-Length": str(len(payload))}
+                self.rfile = io.BytesIO(payload)
+                self.status = None
+                self.response = None
+
+            def send_json(self, status, response):
+                self.status = status
+                self.response = response
+
+        graph = {"graph_id": "test", "series_id": "TEST"}
+        model_points = [
+            {"timestamp_ms": 1_010_000, "source_timestamp_ms": 1_010_000},
+            {"timestamp_ms": 2_015_000, "source_timestamp_ms": 2_015_000},
+        ]
+        handler = Handler()
+        with patch("dashboard_api.baseline_v4_live._registry", return_value={"TEST": graph}), patch(
+            "dashboard_api.baseline_v4_live._get_model",
+            return_value=(model_points, {"status": "WARMUP"}, "artifact-1"),
+        ):
+            handled = handle_post(handler, "/api/baseline-v4/live", urlparse("/api/baseline-v4/live"))
+
+        self.assertTrue(handled)
+        self.assertEqual(handler.status, 200)
+        item = handler.response["items"]["TEST"]
+        self.assertEqual(item["status"], "WARMUP")
+        self.assertEqual(item["matched_points"], 2)
+        self.assertEqual(item["exact_timestamp_matches"], 0)
+        self.assertEqual(item["time_alignment"], "independent_source_timestamps")
+        self.assertEqual([point["timestamp_ms"] for point in item["points"]], [1_010_000, 2_015_000])
 
     def test_same_clock_time_slot_ignores_weekday_identity(self):
         first = 1_700_000_001_137  # Same instant next week must map to the same clock slot.
