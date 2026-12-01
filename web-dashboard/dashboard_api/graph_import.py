@@ -183,7 +183,7 @@ def handle_graph_import_post(handler,path,parsed):
                 name = str(row.get("series_name") or "").strip()
                 if name: names.add(name.casefold())
             accepted = {str(graph.get("value_alias","")).casefold(), str(graph.get("series_id","")).casefold(), str(graph.get("display_name","")).casefold()}
-            if names and not names.issubset(accepted):
+            if names and not all(any(name.endswith(alias) for alias in accepted if alias) for name in names):
                 raise ImportApiError("CSV series_name does not match the selected graph: " + ", ".join(sorted(names)))
         result=_import(graph,_cfg,points,rows,invalid,duplicates,conflict_rows)
         handler.send_json(200,{"ok":True,"graph_id":graph["graph_id"],"rows_read":rows,"valid_unique_points":len(points),"invalid_rows":invalid,"duplicate_rows_in_csv":duplicates,"conflicting_timestamps_in_csv":len({row[0] for row in conflict_rows}),**result})
