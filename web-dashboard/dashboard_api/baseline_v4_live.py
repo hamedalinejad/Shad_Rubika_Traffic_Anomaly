@@ -650,6 +650,11 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         "valid_source_points": valid_count,
         "raw_window_first_timestamp_ms": int(raw[0][0]) if raw else None,
         "raw_window_last_timestamp_ms": int(raw[-1][0]) if raw else None,
+        "database_latest_timestamp_ms": source_meta.get("latest_timestamp_ms"),
+        "database_latest_age_seconds": (
+            max(0.0, time.time() - (int(source_meta["latest_timestamp_ms"]) / 1000.0))
+            if source_meta.get("latest_timestamp_ms") is not None else None
+        ),
         "model_output_first_timestamp_ms": int(output[0]["source_timestamp_ms"]) if output else None,
         "model_output_last_timestamp_ms": int(output[-1]["source_timestamp_ms"]) if output else None,
         "model_latest_age_seconds": max(0.0, time.time() - (int(raw[-1][0]) / 1000.0)) if raw else None,
