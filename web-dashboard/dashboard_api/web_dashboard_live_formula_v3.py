@@ -20,8 +20,6 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from src.baseline_v3_model import build_formula_v3_walk_forward
-
 _GRID_MS = 120_000
 _GRID_PHASE_MS = 60_000
 _HISTORY_MS = 56 * 86_400_000
@@ -286,6 +284,14 @@ def build_live_formula_v3_shadow(
                     continue
                 frame["series_id"] = series_id
                 frame = frame.sort_values("baseline_slot_timestamp_ms").reset_index(drop=True)
+                try:
+                    from src.baseline_v3_model import build_formula_v3_walk_forward
+                except ModuleNotFoundError as exc:
+                    if exc.name == "src.baseline_v3_model":
+                        raise RuntimeError(
+                            "Formula V3 live shadow model source is not present in this repository branch."
+                        ) from exc
+                    raise
                 model, metadata = build_formula_v3_walk_forward(frame, config=formula_cfg)
                 by_timestamp = {
                     int(row["timestamp_ms"]): _safe_point(row)
