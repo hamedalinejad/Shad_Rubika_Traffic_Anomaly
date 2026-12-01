@@ -110,7 +110,7 @@ class FormulaV4BuilderTests(unittest.TestCase):
         self.assertTrue(any("Less than 28 days" in reason for reason in artifact["quality"]["reasons"]))
 
     def test_conflicts_are_counted_in_valid_ratio_and_quality_breakdown(self):
-        conflict_ts = int(datetime(2026, 1, 1, 0, 1, tzinfo=timezone.utc).timestamp() * 1000)
+        conflict_ts = int(datetime(2026, 1, 1, 0, 1, tzinfo=timezone.utc).timestamp() * 1000) + 10 * 120_000
         with sqlite3.connect(self.base / "hot" / f"{self.graph_id}_hot.sqlite") as conn:
             conn.execute(
                 "INSERT INTO conflicts VALUES(?,?,?,?)",
