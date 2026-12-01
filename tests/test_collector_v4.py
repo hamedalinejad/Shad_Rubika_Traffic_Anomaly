@@ -154,6 +154,18 @@ class FormulaV4CollectorTests(unittest.TestCase):
         })
         self.assertEqual(self.store.pending_chunks(limit=10), [(3000, 4000)])
 
+    def test_future_timestamp_does_not_advance_collector_cursor_or_coverage(self):
+        now_ms = int(time.time() * 1000)
+        self.store.insert_points([
+            (now_ms - 30_000, 1.0),
+            (now_ms - 15_000, 2.0),
+            (now_ms + 600_000, 3.0),
+        ], "query-hash")
+        self.assertEqual(self.store.latest_timestamp(), now_ms - 15_000)
+        coverage = self.store.refresh_metadata()
+        self.assertEqual(coverage["total_points"], 2)
+        self.assertEqual(coverage["last_timestamp_ms"], now_ms - 15_000)
+
     def test_metadata_infers_actual_cadence_without_materializing_timestamp_grid(self):
         points = [
             (1_700_000_000_123, 1.0),
