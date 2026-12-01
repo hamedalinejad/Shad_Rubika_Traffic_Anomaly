@@ -123,6 +123,9 @@ type DcnSeries = {
   v4_status?: string;
   v4_reason?: string | null;
   v4_artifact_id?: string | null;
+  v4_matched_points?: number;
+  v4_exact_timestamp_matches?: number;
+  v4_time_alignment?: string;
   v4_diagnostics?: Record<string, any>;
 };
 
@@ -724,6 +727,9 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
   const activeBaselineCount = new Set(queryCards
     .filter(({ series }) => series.series_id && String(series.baseline_status || "").startsWith("active"))
     .map(({ series }) => series.series_id)).size;
+  const v4ArtifactCount = new Set(queryCards
+    .filter(({ series }) => series.series_id && series.v4_artifact_id)
+    .map(({ series }) => series.series_id)).size;
 
   return (
     <section className="query-analytics" aria-label="Individual live query analytics">
@@ -739,7 +745,8 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
         <div><i className="query-dot query-dot-ready" /><strong>{ready}</strong><span>With data</span></div>
         <div><i className="query-dot query-dot-empty" /><strong>{withNoData}</strong><span>Waiting for data</span></div>
         <div><i className="query-dot query-dot-muted" /><strong>{unavailable}</strong><span>Disabled / Needs attention</span></div>
-        <div><i className="query-dot query-dot-baseline" /><strong>{activeBaselineCount}</strong><span>Series with active Baseline</span></div>
+        <div><i className="query-dot query-dot-baseline" /><strong>{activeBaselineCount}</strong><span>Series with active legacy Baseline</span></div>
+        <div><i className="query-dot query-dot-v4" /><strong>{v4ArtifactCount}</strong><span>Series with V4 artifact</span></div>
         <small>Last {pointLimit} points per series · Auto-refresh every 30 seconds</small>
       </div>
       {queryCards.length ? (
@@ -886,6 +893,8 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
                     })}
                     <span>Latest source age · {latestV4?.source_lag_seconds == null ? "—" : numberLabel(latestV4.source_lag_seconds) + "s"}</span>
                     <span>Sigma floor · {series.v4_diagnostics?.sigma_floor_applied ? "APPLIED" : "NOT APPLIED · awaiting metric validation"}</span>
+                    <span>V4 points · {series.v4_matched_points ?? v4Points.length} in chart window · {series.v4_exact_timestamp_matches ?? 0} exact timestamp pairs</span>
+                    <span>Alignment · {series.v4_time_alignment === "independent_source_timestamps" ? "independent collector timestamps · no snapping" : "legacy exact match"}</span>
                     <span>Artifact profile · {series.v4_diagnostics?.initial_artifact_applied_to_live_points ? "APPLIED" : "NOT APPLIED"}</span>
                     <span>Seasonal slots · {fmtV4(series.v4_diagnostics?.initial_artifact_slot_count)} / 720</span>
                     <span>Artifact coverage · {series.v4_diagnostics?.initial_artifact_slot_coverage == null ? "—" : fmtV4(Number(series.v4_diagnostics.initial_artifact_slot_coverage) * 100) + "%"}</span>
@@ -1021,6 +1030,9 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
             v4_status: dashboardType === "shad-rubika" && v4?.status !== "NOT_IN_V4_REGISTRY" ? v4?.status : undefined,
             v4_reason: v4?.status === "NOT_IN_V4_REGISTRY" ? null : (v4?.reason || null),
             v4_artifact_id: v4?.artifact_id || null,
+            v4_matched_points: v4?.matched_points ?? 0,
+            v4_exact_timestamp_matches: v4?.exact_timestamp_matches ?? 0,
+            v4_time_alignment: v4?.time_alignment || null,
             v4_diagnostics: v4?.diagnostics || {},
           };
         }),
