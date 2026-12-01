@@ -172,16 +172,20 @@ def _slot(timestamp_ms: int) -> int:
 def _weighted_median(values):
     if not values:
         return None
-    ordered = sorted((float(value), float(weight)) for value, weight in values if weight > 0)
-    if not ordered:
+    pairs = [
+        (float(value), float(weight))
+        for value, weight in values
+        if weight > 0 and math.isfinite(float(value)) and math.isfinite(float(weight))
+    ]
+    if not pairs:
         return None
-    midpoint = sum(weight for _, weight in ordered) / 2.0
-    running = 0.0
-    for value, weight in ordered:
-        running += weight
-        if running >= midpoint:
-            return value
-    return ordered[-1][0]
+    data = np.asarray([row[0] for row in pairs], dtype=float)
+    weights = np.asarray([row[1] for row in pairs], dtype=float)
+    order = np.argsort(data)
+    ordered_weights = weights[order]
+    cumulative = np.cumsum(ordered_weights)
+    index = int(np.searchsorted(cumulative, cumulative[-1] / 2.0, side="left"))
+    return float(data[order[min(index, len(order) - 1)]])
 
 
 def _median(values):
@@ -238,6 +242,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
     }
     last_stats_at = 0
     last_state_update_ts = None
+    reference_weight_cache = {}
     artifact_applied = False
     output = []
     valid_count = 0
@@ -280,9 +285,11 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                 completed_day_offsets.pop(day, None)
 
     def seasonal_for(slot: int, current_day: str):
+        current_date = datetime.fromisoformat(current_day).date()
+        oldest_day = (current_date - timedelta(days=SEASONAL_DAYS)).isoformat()
         eligible_days = [
             day for day in completed_day_levels
-            if (datetime.fromisoformat(current_day).date() - datetime.fromisoformat(day).date()).days <= SEASONAL_DAYS
+            if oldest_day <= day < current_day
         ]
         exact_count = sum(slot in completed_day_offsets.get(day, {}) for day in eligible_days)
         if exact_count < MIN_SLOT_SAMPLES:
@@ -378,7 +385,10 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         for prior_ts, prior_residual in residual_history:
             age = timestamp_ms - prior_ts
             if REFERENCE_OLDER_MS <= age <= REFERENCE_WINDOW_MS:
-                weight = math.exp(-(age - REFERENCE_OLDER_MS) / REFERENCE_HALF_LIFE_MS)
+                weight = reference_weight_cache.get(age)
+                if weight is None:
+                    weight = math.exp(-(age - REFERENCE_OLDER_MS) / REFERENCE_HALF_LIFE_MS)
+                    reference_weight_cache[age] = weight
                 ref_items.append((prior_residual, weight))
         ref_offset = _weighted_median(ref_items) if len(ref_items) >= MIN_REFERENCE_SAMPLES else None
         if ref_offset is not None:
