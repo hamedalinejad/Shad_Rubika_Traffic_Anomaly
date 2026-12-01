@@ -49,7 +49,7 @@ def _body(graph, start_ms, end_ms, max_points):
         raise ValueError(f"{graph['graph_id']}: registry does not match configured SQL source")
     alias = graph["value_alias"].replace("'", "''")
     query["rawSql"] = (
-        f"SELECT clock*1000 AS time, value AS '{alias}' "
+        f"SELECT clock*1000 AS time, CAST(value AS CHAR) AS '{alias}' "
         f"FROM zabbix.history_uint WHERE itemid='{graph['itemid']}' "
         f"AND clock >= {start_ms // 1000} AND clock < {end_ms // 1000} ORDER BY clock ASC"
     )
@@ -70,6 +70,7 @@ def _fetch_chunk(client, graph, start_ms, end_ms, max_points, retries):
                     payload,
                     ["time", "clock*1000", "Time"],
                     [graph["value_alias"], "value", "Value"],
+                    preserve_raw_values=True,
                 )
             except EmptyResultError:
                 points = []

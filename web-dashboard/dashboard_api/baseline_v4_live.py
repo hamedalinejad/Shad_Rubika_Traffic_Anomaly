@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
+from decimal import Decimal, InvalidOperation
 import statistics
 import time
 import threading
@@ -25,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 REGISTRY_PATH = ROOT / "collector_v4" / "registry.json"
 ARTIFACT_ROOT = ROOT / "data" / "baseline_v4"
 CACHE_MAX_POINTS = 2000
-REPLAY_ENGINE_VERSION = "2026-12-01-slot-median-cadence-neutral-health-v3"
+REPLAY_ENGINE_VERSION = "2026-12-01-slot-median-cadence-neutral-health-v4-raw-exact"
 DAY_MS = 86_400_000
 GRID_MS = 120_000
 SEASONAL_DAYS = 42
@@ -139,8 +140,8 @@ def _read_raw(graph: dict):
                     ))
                 except sqlite3.Error:
                     pass
-                for ts, value, collected, lag, quality in conn.execute(
-                    "SELECT timestamp_ms,value,collected_at_utc,source_lag_seconds,grid_status "
+                for ts, value, value_raw, collected, lag, quality in conn.execute(
+                    "SELECT timestamp_ms,value,value_raw,collected_at_utc,source_lag_seconds,grid_status "
                     "FROM raw_points WHERE timestamp_ms >= ? ORDER BY timestamp_ms", (cutoff,)
                 ):
                     ts = int(ts)
@@ -152,9 +153,14 @@ def _read_raw(graph: dict):
                     if not math.isfinite(value):
                         conflicts.add(ts)
                         continue
-                    record = (value, collected, lag, str(quality or "unknown"))
+                    raw_exact = str(value_raw if value_raw is not None else value)
+                    record = (value, collected, lag, str(quality or "unknown"), raw_exact)
                     previous = rows.get(ts)
-                    if previous is not None and previous[0] != value:
+                    try:
+                        values_match = previous is None or Decimal(previous[4]) == Decimal(raw_exact)
+                    except (InvalidOperation, TypeError, ValueError):
+                        values_match = previous is None or previous[0] == value
+                    if not values_match:
                         conflicts.add(ts)
                     else:
                         rows.setdefault(ts, record)
@@ -401,7 +407,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         residual_history.clear()
         reference_start = first_live_timestamp_ms - REFERENCE_WINDOW_MS
         reference_end = first_live_timestamp_ms - REFERENCE_OLDER_MS
-        for prior_ts, prior_value, _received, _lag, prior_quality in raw:
+        for prior_ts, prior_value, _received, _lag, prior_quality, _raw_exact in raw:
             if prior_ts < reference_start or prior_ts > reference_end:
                 continue
             if prior_quality.casefold() in INVALID_QUALITY:
@@ -427,7 +433,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         # reported as applied to live points.
         artifact_applied = bool(artifact_slots)
 
-    for timestamp_ms, value, collected_at, source_lag, quality in raw:
+    for timestamp_ms, value, collected_at, source_lag, quality, raw_value_exact in raw:
         # Non-finite, off-grid, duplicate/conflict and collector-fault samples
         # are not model observations. They remain present in the raw store.
         if quality.casefold() in INVALID_QUALITY or not math.isfinite(value) or value < 0:
@@ -555,6 +561,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                 "transform": (artifact.get("semantics") or {}).get("transform", "none"),
                 "seasonal_source": seasonal_source,
                 "actual_raw": value,
+                "actual_raw_exact": raw_value_exact,
                 "seasonal_base": base,
                 "seasonal_sigma_mad": seasonal_sigma_mad,
                 "seasonal_outer_low": base - seasonal_outer_delta if base is not None and seasonal_outer_delta is not None else None,

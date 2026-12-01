@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, RefreshCw, Search, Waves } from "lucide-react";
-import { errorMessage, fetchBaselineCurves, fetchBaselineV4Live, fetchDcnDashboard, fetchMciWanDashboard, fetchSourceDashboard } from "./api/client";
+import { errorMessage, fetchBaselineCurves, fetchBaselineV4Info, fetchBaselineV4Live, fetchDcnDashboard, fetchMciWanDashboard, fetchSourceDashboard } from "./api/client";
 import "./QueryAnalytics.css";
 
 type DcnPoint = {
@@ -29,6 +29,7 @@ type V4Point = {
   transform?: string;
   seasonal_source?: string;
   actual_raw?: number | null;
+  actual_raw_exact?: string | null;
   seasonal_base?: number | null;
   seasonal_sigma_mad?: number | null;
   seasonal_slot_count?: number;
@@ -94,12 +95,13 @@ type V4Point = {
   quality?: string;
   status?: string;
 };
-type V4LayerVisibility = { seasonal: boolean; near: boolean; middle: boolean; reference: boolean };
+type V4LayerVisibility = { actual: boolean; seasonal: boolean; near: boolean; middle: boolean; reference: boolean };
 type V4BandVisibility = { near: boolean; middle: boolean; reference: boolean };
 const V4_DEFAULT_BANDS: V4BandVisibility = { near: true, middle: false, reference: false };
-const V4_DEFAULT_LAYERS: V4LayerVisibility = { seasonal: true, near: true, middle: false, reference: false };
-const V4_HIDDEN_LAYERS: V4LayerVisibility = { seasonal: false, near: false, middle: false, reference: false };
+const V4_DEFAULT_LAYERS: V4LayerVisibility = { actual: true, seasonal: true, near: true, middle: false, reference: false };
+const V4_HIDDEN_LAYERS: V4LayerVisibility = { actual: false, seasonal: false, near: false, middle: false, reference: false };
 const V4_LINE_CONFIG = [
+  { key: "actual_raw", layer: "actual", label: "V4 Actual", color: "#2563eb", dash: "none" },
   { key: "seasonal_base", layer: "seasonal", label: "Seasonal Base", color: "#0f766e", dash: "2 5" },
   { key: "near_expected", layer: "near", label: "Near Expected", color: "#9333ea", dash: "8 3" },
   { key: "middle_expected", layer: "middle", label: "Middle Expected", color: "#d97706", dash: "5 4" },
@@ -547,11 +549,13 @@ function Chart({
                     const zValue = source[pathName + "_z" as keyof V4Point];
                     const essValue = source[pathName + "_effective_sample_size" as keyof V4Point];
                     const calibrationStatus = source[pathName + "_calibration_status" as keyof V4Point];
-                    const seasonalDetails = line.layer === "seasonal"
-                      ? ` · Seasonal MAD σ ${source.seasonal_sigma_mad == null ? "—" : numberLabel(source.seasonal_sigma_mad)} · Slot support ${source.seasonal_slot_count ?? "—"} · Neighbor references ${source.seasonal_neighbor_count ?? "—"}`
-                      : ` · Error ${errorValue == null ? "—" : numberLabel(Number(errorValue))} · Bias ${biasValue == null ? "—" : numberLabel(Number(biasValue))} · Sigma ${sigmaValue == null ? "—" : numberLabel(Number(sigmaValue))} · Z ${zValue == null ? "—" : Number(zValue).toFixed(3)} · ESS ${essValue == null ? "—" : numberLabel(Number(essValue))} · Calibration ${calibrationStatus || "WARMUP"}`;
+                    const seasonalDetails = line.layer === "actual"
+                      ? ` · Exact raw value ${source.actual_raw_exact ?? String(source.actual_raw ?? "—")}`
+                      : line.layer === "seasonal"
+                        ? ` · Seasonal MAD σ ${source.seasonal_sigma_mad == null ? "—" : numberLabel(source.seasonal_sigma_mad)} · Slot support ${source.seasonal_slot_count ?? "—"} · Neighbor references ${source.seasonal_neighbor_count ?? "—"}`
+                        : ` · Error ${errorValue == null ? "—" : numberLabel(Number(errorValue))} · Bias ${biasValue == null ? "—" : numberLabel(Number(biasValue))} · Sigma ${sigmaValue == null ? "—" : numberLabel(Number(sigmaValue))} · Z ${zValue == null ? "—" : Number(zValue).toFixed(3)} · ESS ${essValue == null ? "—" : numberLabel(Number(essValue))} · Calibration ${calibrationStatus || "WARMUP"}`;
                     return <circle key={line.key + "-" + point.timestamp_ms} cx={xAt(point.timestamp_ms)} cy={yAt(point.value)} r="2.5" fill={line.color} fillOpacity="0.62" stroke="#fff" strokeWidth="0.6">
-                      <title>{line.label} · {numberLabel(point.value)} · Source {timeLabel(source.source_timestamp_ms || point.timestamp_ms)} IRAN · Received {source.receive_timestamp_utc || "—"} · Source age {source.source_lag_seconds == null ? "—" : Number(source.source_lag_seconds).toFixed(1) + "s"} · Transform {source.transform || "none"} · Seasonal source {source.seasonal_source || "CAUSAL_REPLAY"} · Actual raw {source.actual_raw == null ? "—" : numberLabel(source.actual_raw)}{seasonalDetails} · Quality {source.quality || "unknown"} · Model {source.status || "WARMUP"}</title>
+                      <title>{line.label} · {line.layer === "actual" ? (source.actual_raw_exact ?? String(source.actual_raw ?? "—")) : numberLabel(point.value)} · Source {timeLabel(source.source_timestamp_ms || point.timestamp_ms)} IRAN · Received {source.receive_timestamp_utc || "—"} · Source age {source.source_lag_seconds == null ? "—" : Number(source.source_lag_seconds).toFixed(1) + "s"} · Transform {source.transform || "none"} · Seasonal source {source.seasonal_source || "CAUSAL_REPLAY"}{seasonalDetails} · Quality {source.quality || "unknown"} · Model {source.status || "WARMUP"}</title>
                     </circle>;
                   })}
                 </g>
@@ -982,6 +986,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
   const [error, setError] = useState("");
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
   const [v4Layers, setV4Layers] = useState<V4LayerVisibility>(V4_DEFAULT_LAYERS);
+  const [sourceNotice, setSourceNotice] = useState("");
   const [v4BandLayers, setV4BandLayers] = useState<V4BandVisibility>(V4_DEFAULT_BANDS);
   const requestSequence = useRef(0);
 
@@ -989,9 +994,52 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
     const requestId = ++requestSequence.current;
     setLoading(true);
     try {
-      const result = dashboardType === "mci-wan" ? await fetchMciWanDashboard(Number(limit)) : dashboardType === "dcn" ? await fetchDcnDashboard(Number(limit)) : await fetchSourceDashboard(dashboardType, Number(limit));
+      let result: DcnPayload;
+      let sourceFailure = "";
+      let v4Graphs: Array<{ series_id: string; display_name?: string }> = [];
+      try {
+        const sourceResult = dashboardType === "mci-wan"
+          ? await fetchMciWanDashboard(Number(limit))
+          : dashboardType === "dcn"
+            ? await fetchDcnDashboard(Number(limit))
+            : await fetchSourceDashboard(dashboardType, Number(limit));
+        if (sourceResult.status !== "ok") throw new Error(sourceResult.error || "Source dashboard data is unavailable.");
+        result = sourceResult as DcnPayload;
+      } catch (reason) {
+        if (dashboardType !== "shad-rubika") throw reason;
+        sourceFailure = errorMessage(reason);
+        const info = await fetchBaselineV4Info();
+        v4Graphs = Array.isArray(info.graphs) ? info.graphs : [];
+        if (!v4Graphs.length) throw new Error("Legacy dashboard and Formula V4 registry are unavailable: " + sourceFailure);
+        result = {
+          status: "ok",
+          dashboard_title: "Shad + Rubika · Formula V4 independent telemetry",
+          panel_count: 1,
+          raw_query_count: 0,
+          unique_series_count: v4Graphs.length,
+          registry_series_count: v4Graphs.length,
+          ready_series_count: 0,
+          point_limit_per_series: Number(limit),
+          panels: [{
+            panel_id: 0,
+            title: "Formula V4 · Independent Raw / Expected",
+            viz_type: "timeseries",
+            series: v4Graphs.map((graph) => ({
+              series_id: graph.series_id,
+              itemid: null,
+              label: graph.display_name || graph.series_id,
+              enabled: true,
+              status: "v4_only",
+              reason: "Legacy Shad/Rubika dashboard source is unavailable; showing independent V4 SQLite data.",
+              points: [],
+            })),
+          }],
+        };
+      }
       if (requestId !== requestSequence.current) return;
-      if (result.status !== "ok") throw new Error(result.error || "Source dashboard data is unavailable.");
+      setSourceNotice(sourceFailure
+        ? "Legacy Shad/Rubika source is unavailable. Showing Formula V4 directly from its independent Hot/Cold stores."
+        : "");
 
       const seriesTimestamps: Record<string, number[]> = {};
       for (const panel of (result.panels || []) as DcnPanel[]) {
@@ -1019,13 +1067,23 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
       if (dashboardType === "shad-rubika") {
         // Formula V4 owns independent graph stores. Do not make its API call
         // conditional on legacy Collector Bus data being present.
-        const v4SeriesTimestamps: Record<string, number[]> = { ...seriesTimestamps };
+        const v4SeriesTimestamps: Record<string, number[]> = {};
         const now = Date.now();
-        const fallbackWindow = [now - 6 * 60 * 60 * 1000, now];
-        for (const seriesId of ["SHAD_RUBIKA_TRAFFIC", "SHAD_RUBIKA_SESSIONS"]) {
-          if (!v4SeriesTimestamps[seriesId]?.length) {
-            v4SeriesTimestamps[seriesId] = fallbackWindow;
+        const fallbackWindow = [now - 44 * 24 * 60 * 60 * 1000, now];
+        if (!v4Graphs.length) {
+          try {
+            const info = await fetchBaselineV4Info();
+            v4Graphs = Array.isArray(info.graphs) ? info.graphs : [];
+          } catch {
+            // Legacy panel IDs remain a fallback if the V4 metadata endpoint is unavailable.
           }
+        }
+        const registeredSeries = new Set([
+          ...v4Graphs.map((graph) => graph.series_id),
+          ...(result.panels || []).flatMap((panel) => panel.series.map((series) => String(series.series_id || "")).filter(Boolean)),
+        ]);
+        for (const seriesId of registeredSeries) {
+          v4SeriesTimestamps[seriesId] = fallbackWindow;
         }
         try {
           const v4Result = await fetchBaselineV4Live(v4SeriesTimestamps);
@@ -1047,6 +1105,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
           const v4 = dashboardType === "shad-rubika" && series.series_id ? v4Items[series.series_id] : null;
           return {
             ...series,
+            status: v4?.points?.length ? "ready" : series.status,
             baseline_points: baseline?.points || [],
             baseline_status: baseline?.status || "unavailable",
             baseline_id: baseline?.baseline_id || null,
@@ -1104,6 +1163,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
           </div>
           <Waves size={25} color="var(--blue)" />
         </div>
+        {sourceNotice && <p className="dcn-source-note" role="status">{sourceNotice}</p>}
         <div className="dcn-toolbar">
           <div style={{ display: "flex", gap: 8, alignItems: "center", flex: 1 }}>
             <Search size={16} color="var(--muted)" />

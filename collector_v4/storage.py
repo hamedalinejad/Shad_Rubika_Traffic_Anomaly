@@ -5,6 +5,7 @@ import json
 import math
 import os
 import sqlite3
+from decimal import Decimal, InvalidOperation
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,6 +15,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _same_numeric_value(left, right) -> bool:
+    try:
+        return Decimal(str(left)) == Decimal(str(right))
+    except (InvalidOperation, TypeError, ValueError):
+        return str(left) == str(right)
 
 
 class GraphStore:
@@ -97,6 +105,11 @@ class GraphStore:
                     query_hash TEXT NOT NULL DEFAULT ''
                 )"""
             )
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(raw_points)")}
+            if "value_raw" not in columns:
+                conn.execute("ALTER TABLE raw_points ADD COLUMN value_raw TEXT")
+                # Legacy REAL rows cannot be made source-exact retroactively.
+                conn.execute("UPDATE raw_points SET value_raw=CAST(value AS TEXT) WHERE value_raw IS NULL")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_points_ts ON raw_points(timestamp_ms)")
             conn.execute(
                 """CREATE TABLE IF NOT EXISTS conflicts(
@@ -107,6 +120,11 @@ class GraphStore:
                     PRIMARY KEY(timestamp_ms, observed_at_utc)
                 )"""
             )
+            conflict_columns = {row[1] for row in conn.execute("PRAGMA table_info(conflicts)")}
+            if "old_value_raw" not in conflict_columns:
+                conn.execute("ALTER TABLE conflicts ADD COLUMN old_value_raw TEXT")
+            if "new_value_raw" not in conflict_columns:
+                conn.execute("ALTER TABLE conflicts ADD COLUMN new_value_raw TEXT")
             conn.execute(
                 """CREATE TABLE IF NOT EXISTS collection_runs(
                     run_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -258,7 +276,7 @@ class GraphStore:
         with the same timestamp/value are counted as already present; differing
         values are recorded as conflicts and remain excluded from baseline building.
         """
-        grouped: dict[int, list[float]] = {}
+        grouped: dict[int, list[tuple[float, str]]] = {}
         received = 0
         invalid = 0
         for item in points:
@@ -266,14 +284,15 @@ class GraphStore:
             try:
                 raw_ts, raw_value = item
                 timestamp_ms = int(raw_ts)
-                value = float(raw_value)
-            except (TypeError, ValueError, OverflowError):
+                raw_text = format(Decimal(str(raw_value).strip()), "f")
+                value = float(raw_text)
+            except (InvalidOperation, TypeError, ValueError, OverflowError):
                 invalid += 1
                 continue
             if timestamp_ms <= 0 or not math.isfinite(value):
                 invalid += 1
                 continue
-            grouped.setdefault(timestamp_ms, []).append(value)
+            grouped.setdefault(timestamp_ms, []).append((value, raw_text))
 
         if not grouped:
             return {
@@ -286,7 +305,7 @@ class GraphStore:
             }
 
         timestamps = list(grouped)
-        existing: dict[int, float] = {}
+        existing: dict[int, tuple[float, str, str]] = {}
         stored_conflicts: set[int] = set()
         now = utc_now()
         received_ms = datetime.now(timezone.utc).timestamp() * 1000
@@ -306,63 +325,81 @@ class GraphStore:
                 placeholders = ",".join("?" for _ in batch)
                 params = tuple(batch)
                 for row in hot.execute(
-                    f"SELECT timestamp_ms,value FROM raw_points WHERE timestamp_ms IN ({placeholders})",
+                    f"SELECT timestamp_ms,value,value_raw,grid_status FROM raw_points WHERE timestamp_ms IN ({placeholders})",
                     params,
                 ):
-                    existing[int(row[0])] = float(row[1])
+                    existing[int(row[0])] = (
+                        float(row[1]), str(row[2] if row[2] is not None else row[1]), str(row[3] or "unknown")
+                    )
                 for row in cold.execute(
-                    f"SELECT timestamp_ms,value FROM raw_points WHERE timestamp_ms IN ({placeholders})",
+                    f"SELECT timestamp_ms,value,value_raw,grid_status FROM raw_points WHERE timestamp_ms IN ({placeholders})",
                     params,
                 ):
-                    ts, value = int(row[0]), float(row[1])
-                    if ts in existing and existing[ts] != value:
+                    ts = int(row[0])
+                    candidate = (float(row[1]), str(row[2] if row[2] is not None else row[1]), str(row[3] or "unknown"))
+                    if ts in existing and not _same_numeric_value(existing[ts][1], candidate[1]):
                         stored_conflicts.add(ts)
                     else:
-                        existing.setdefault(ts, value)
+                        existing.setdefault(ts, candidate)
 
             for timestamp_ms, values in grouped.items():
                 original = existing.get(timestamp_ms)
-                distinct_values = set(values)
+                distinct_values = {Decimal(raw).normalize() for _number, raw in values}
                 if original is not None:
-                    matching = sum(1 for value in values if value == original)
+                    original_number, original_raw, original_quality = original
+                    matching = sum(1 for _number, raw in values if _same_numeric_value(raw, original_raw))
                     already_present += matching
-                    mismatch_values = [value for value in values if value != original]
+                    mismatch_values = [(number, raw) for number, raw in values if not _same_numeric_value(raw, original_raw)]
                     if mismatch_values or timestamp_ms in stored_conflicts:
                         conflict_count += 1
-                        new_value = mismatch_values[0] if mismatch_values else next(iter(distinct_values))
-                        conflict_rows.append((timestamp_ms, original, new_value, now))
+                        new_number, new_raw = mismatch_values[0] if mismatch_values else values[0]
+                        conflict_rows.append((timestamp_ms, original_number, new_number, now, original_raw, new_raw))
+                    # Earlier collectors marked late historical observations stale.
+                    # When Grafana returns the same source point again, repair its quality label.
+                    source_lag = (received_ms - timestamp_ms) / 1000.0
+                    if original_quality == "stale" and source_lag > max(0.0, float(max_source_lag_seconds)):
+                        hot.execute(
+                            "UPDATE raw_points SET grid_status='historical_backfill',collected_at_utc=?,source_lag_seconds=? WHERE timestamp_ms=? AND grid_status='stale'",
+                            (now, source_lag, timestamp_ms),
+                        )
+                        cold.execute(
+                            "UPDATE raw_points SET grid_status='historical_backfill',collected_at_utc=?,source_lag_seconds=? WHERE timestamp_ms=? AND grid_status='stale'",
+                            (now, source_lag, timestamp_ms),
+                        )
                     continue
 
-                # Keep the first source observation as the canonical raw row.
-                # Any second value for this timestamp is separately quarantined.
-                first_value = values[0]
+                # Late arrivals are kept as usable historical observations.
+                # Source lag remains separate and still drives freshness diagnostics.
+                first_value, first_raw = values[0]
+                source_lag = (received_ms - timestamp_ms) / 1000.0
+                quality = (
+                    "future_timestamp" if source_lag < -max(0.0, float(future_tolerance_seconds)) else
+                    "historical_backfill" if historical_backfill or source_lag > max(0.0, float(max_source_lag_seconds)) else
+                    "accepted"
+                )
                 to_insert.append((
                     timestamp_ms,
                     first_value,
+                    first_raw,
                     now,
-                    (received_ms - timestamp_ms) / 1000.0,
-                    (
-                        "historical_backfill" if historical_backfill else
-                        "future_timestamp" if (received_ms - timestamp_ms) / 1000.0 < -max(0.0, float(future_tolerance_seconds)) else
-                        "stale" if (received_ms - timestamp_ms) / 1000.0 > max(0.0, float(max_source_lag_seconds)) else
-                        "accepted"
-                    ),
+                    source_lag,
+                    quality,
                     query_hash,
                 ))
                 duplicates_in_batch += max(0, len(values) - 1)
                 if len(distinct_values) > 1:
                     conflict_count += 1
-                    other_value = next(value for value in values if value != first_value)
-                    conflict_rows.append((timestamp_ms, first_value, other_value, now))
+                    other_value, other_raw = next(value for value in values if not _same_numeric_value(value[1], first_raw))
+                    conflict_rows.append((timestamp_ms, first_value, other_value, now, first_raw, other_raw))
 
             if to_insert:
                 hot.executemany(
-                    "INSERT OR IGNORE INTO raw_points VALUES(?,?,?,?,?,?)",
+                    "INSERT OR IGNORE INTO raw_points(timestamp_ms,value,value_raw,collected_at_utc,source_lag_seconds,grid_status,query_hash) VALUES(?,?,?,?,?,?,?)",
                     to_insert,
                 )
             if conflict_rows:
                 hot.executemany(
-                    "INSERT OR IGNORE INTO conflicts VALUES(?,?,?,?)",
+                    "INSERT OR IGNORE INTO conflicts(timestamp_ms,old_value,new_value,observed_at_utc,old_value_raw,new_value_raw) VALUES(?,?,?,?,?,?)",
                     conflict_rows,
                 )
             hot.commit()
