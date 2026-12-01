@@ -742,7 +742,15 @@ def _get_model_unlocked(graph: dict):
         return None, {"status": "BASELINE_NOT_BUILT", "reason": "Build the initial Formula V4 baseline first."}, None
     raw, source_meta, signature = _read_raw(graph)
     if not raw:
-        return None, {"status": "NO_DATA", "reason": "No V4 raw observations are available."}, artifact_id
+        latest_stored = source_meta.get("latest_timestamp_ms")
+        stored_age = (time.time() - int(latest_stored) / 1000.0) if latest_stored is not None else None
+        return None, {
+            "status": "NO_DATA",
+            "data_health": "CLOCK_SKEW" if stored_age is not None and stored_age < 0 else "STALE",
+            "database_latest_age_seconds": stored_age,
+            "reason": "No valid V4 observations are available; inspect stored timestamp quality and source clock.",
+            **source_meta,
+        }, artifact_id
     cache_path = _cache_path(graph["graph_id"])
     fingerprint = json.dumps({
         "artifact_id": artifact_id,
