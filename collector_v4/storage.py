@@ -306,7 +306,7 @@ class GraphStore:
             rows = conn.execute(
                 """SELECT start_ms,end_ms FROM collection_chunks
                    WHERE status != 'success'
-                   ORDER BY start_ms ASC LIMIT ?""",
+                   ORDER BY updated_at_utc ASC, start_ms ASC LIMIT ?""",
                 (limit,),
             ).fetchall()
         return [(int(start), int(end)) for start, end in rows]
