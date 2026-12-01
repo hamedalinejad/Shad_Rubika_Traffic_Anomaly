@@ -50,6 +50,31 @@ type V4Point = {
   near_z?: number | null;
   middle_z?: number | null;
   reference_z?: number | null;
+  near_inner_lower?: number | null;
+  near_inner_upper?: number | null;
+  near_warning_lower?: number | null;
+  near_warning_upper?: number | null;
+  near_critical_lower?: number | null;
+  near_critical_upper?: number | null;
+  middle_inner_lower?: number | null;
+  middle_inner_upper?: number | null;
+  middle_warning_lower?: number | null;
+  middle_warning_upper?: number | null;
+  middle_critical_lower?: number | null;
+  middle_critical_upper?: number | null;
+  reference_inner_lower?: number | null;
+  reference_inner_upper?: number | null;
+  reference_warning_lower?: number | null;
+  reference_warning_upper?: number | null;
+  reference_critical_lower?: number | null;
+  reference_critical_upper?: number | null;
+  near_calibration_coverage?: number;
+  middle_calibration_coverage?: number;
+  reference_calibration_coverage?: number;
+  near_calibration_reason?: string[];
+  middle_calibration_reason?: string[];
+  reference_calibration_reason?: string[];
+  sigma_floor_applied?: boolean;
   near_calibration_status?: string;
   middle_calibration_status?: string;
   reference_calibration_status?: string;
@@ -68,6 +93,8 @@ type V4Point = {
   status?: string;
 };
 type V4LayerVisibility = { seasonal: boolean; near: boolean; middle: boolean; reference: boolean };
+type V4BandVisibility = { near: boolean; middle: boolean; reference: boolean };
+const V4_DEFAULT_BANDS: V4BandVisibility = { near: true, middle: false, reference: false };
 const V4_DEFAULT_LAYERS: V4LayerVisibility = { seasonal: true, near: true, middle: false, reference: false };
 const V4_HIDDEN_LAYERS: V4LayerVisibility = { seasonal: false, near: false, middle: false, reference: false };
 const V4_LINE_CONFIG = [
@@ -163,21 +190,52 @@ function percentLabel(value: number): string {
   return Number(value.toFixed(2)).toLocaleString("en-US", { maximumFractionDigits: 2 }) + "%";
 }
 
+/** Split rendered lines at real collection gaps; never draw an invented bridge. */
+function splitTimedSegments<T extends { timestamp_ms: number }>(points: T[]): T[][] {
+  const ordered = [...points].sort((a, b) => a.timestamp_ms - b.timestamp_ms);
+  if (!ordered.length) return [];
+  const intervals = ordered.slice(1)
+    .map((point, index) => point.timestamp_ms - ordered[index].timestamp_ms)
+    .filter((interval) => Number.isFinite(interval) && interval > 0)
+    .sort((a, b) => a - b);
+  const typicalInterval = intervals.length
+    ? intervals[Math.floor((intervals.length - 1) / 2)]
+    : null;
+  const maxContinuousGap = typicalInterval === null ? null : typicalInterval * 2.5;
+  const segments: T[][] = [];
+  let current: T[] = [];
+  for (const point of ordered) {
+    const previous = current[current.length - 1];
+    if (previous && maxContinuousGap !== null
+      && point.timestamp_ms - previous.timestamp_ms > maxContinuousGap) {
+      if (current.length) segments.push(current);
+      current = [];
+    }
+    current.push(point);
+  }
+  if (current.length) segments.push(current);
+  return segments;
+}
+
 function Chart({
   series,
   bands = { outer: false, inner: false, median: false },
   thresholds = { abovePercent: null, belowPercent: null },
   v4Layers = V4_HIDDEN_LAYERS,
+  v4Bands = V4_DEFAULT_BANDS,
 }: {
   series: DcnSeries[];
   bands?: BandVisibility;
   thresholds?: BaselineThresholds;
   v4Layers?: V4LayerVisibility;
+  v4Bands?: V4BandVisibility;
 }) {
   const thresholdsEnabled = thresholds.abovePercent !== null || thresholds.belowPercent !== null;
   const baselineVisible = bands.outer || bands.inner || bands.median || thresholdsEnabled;
   const v4Visible = Object.values(v4Layers).some(Boolean);
+  const v4BandVisible = Object.values(v4Bands).some(Boolean);
   const visibleV4Lines = V4_LINE_CONFIG.filter((line) => v4Layers[line.layer]);
+  const visibleV4Bands = (["near", "middle", "reference"] as const).filter((path) => v4Bands[path]);
   const safeSeries = series.map((item) => ({
     ...item,
     points: item.points.filter((point) => Number.isFinite(point.timestamp_ms) && Number.isFinite(point.value)),
@@ -202,7 +260,14 @@ function Chart({
   const drawable = safeSeries.filter((item) =>
     item.points.length > 0 ||
     (baselineVisible && (item.baseline_points?.length || 0) > 0) ||
-    (v4Visible && (item.v4_points || []).some((point) => visibleV4Lines.some((line) => Number.isFinite(point[line.key]))))
+    ((v4Visible || v4BandVisible) && (item.v4_points || []).some((point) =>
+      (v4Visible && visibleV4Lines.some((line) => Number.isFinite(point[line.key]))) ||
+      (v4BandVisible && visibleV4Bands.some((path) => {
+        const row = point as V4Point & Record<string, unknown>;
+        return ["inner_lower", "inner_upper", "warning_lower", "warning_upper", "critical_lower", "critical_upper"]
+          .some((suffix) => Number.isFinite(Number(row[path + "_" + suffix])));
+      }))
+    ))
   );
   if (!drawable.length) {
     const reasons = [...new Set(series.map((item) => item.reason || item.baseline_reason).filter(Boolean))];
@@ -255,6 +320,14 @@ function Chart({
       ...(v4Visible ? (item.v4_points || []).flatMap((point) =>
         visibleV4Lines.flatMap((line) => Number.isFinite(point[line.key]) ? [Number(point[line.key])] : [])
       ) : []),
+      ...(v4BandVisible ? (item.v4_points || []).flatMap((point) => {
+        const row = point as V4Point & Record<string, unknown>;
+        return visibleV4Bands.flatMap((path) =>
+          ["inner_lower", "inner_upper", "warning_lower", "warning_upper", "critical_lower", "critical_upper"]
+            .map((suffix) => Number(row[path + "_" + suffix]))
+            .filter(Number.isFinite)
+        );
+      }) : []),
       ...(baselineVisible && !(item.baseline_points || []).length ? (item.v4_points || []).flatMap((point) => [
         ...(bands.median && Number.isFinite(point.seasonal_base) ? [Number(point.seasonal_base)] : []),
         ...(bands.outer ? [point.seasonal_outer_low, point.seasonal_outer_high].filter(Number.isFinite).map(Number) : []),
@@ -341,6 +414,8 @@ function Chart({
       .map((point, pointIndex) =>
         (pointIndex === 0 ? "M" : "L") + xAt(point.timestamp_ms).toFixed(2) + "," + yAt(point.value).toFixed(2)
       ).join(" ");
+  const segmentedLinePath = (points: Array<{ timestamp_ms: number; value: number }>) =>
+    splitTimedSegments(points).filter((segment) => segment.length > 1).map(linePath).join(" ");
 
   return (
     <svg className="dcn-chart" viewBox="0 0 960 320" role="img" aria-label="Live telemetry with active Baseline median overlay">
@@ -374,7 +449,7 @@ function Chart({
           <g key={key + "-baseline-" + index}>
             {outerPath && <path d={outerPath} fill="#60a5fa" fillOpacity="0.18" stroke="none"><title>{spreadLabel} · outer P10–P90 approximation</title></path>}
             {innerPath && <path d={innerPath} fill="#0d9488" fillOpacity="0.24" stroke="none"><title>{spreadLabel} · inner P25–P75 approximation</title></path>}
-            {bands.median && <path d={linePath(points)} fill="none" stroke={hasLegacyPoints ? "#c026d3" : "#0f766e"} strokeWidth="2.7" strokeDasharray={hasLegacyPoints ? "7 4" : "none"} strokeLinecap="round" strokeLinejoin="round" opacity="0.98">
+            {bands.median && <path d={segmentedLinePath(points)} fill="none" stroke={hasLegacyPoints ? "#c026d3" : "#0f766e"} strokeWidth="2.7" strokeDasharray={hasLegacyPoints ? "7 4" : "none"} strokeLinecap="round" strokeLinejoin="round" opacity="0.98">
               <title>{centerLabel} · {hasLegacyPoints ? (item.baseline_id || "active version") : (item.v4_artifact_id || "artifact profile")} · {points.length} points</title>
             </path>}
           </g>
@@ -391,15 +466,7 @@ function Chart({
                 .filter((point) => Number.isFinite(point[line.key]))
                 .map((point) => ({ timestamp_ms: point.timestamp_ms, value: Number(point[line.key]), source: point }));
               if (!points.length) return null;
-              const segments: typeof points[] = [];
-              for (const point of points) {
-                const current = segments[segments.length - 1];
-                if (!current || point.timestamp_ms - current[current.length - 1].timestamp_ms > 180_000) {
-                  segments.push([point]);
-                } else {
-                  current.push(point);
-                }
-              }
+              const segments = splitTimedSegments(points);
               return (
                 <g key={line.key}>
                   {segments.filter((segment) => segment.length > 1).map((segment, segmentIndex) => (
@@ -420,20 +487,72 @@ function Chart({
           </g>
         );
       })}
+      {v4BandVisible && drawable.map((item, index) => {
+        const v4Points = item.v4_points || [];
+        if (!v4Points.length) return null;
+        const key = item.series_id || item.itemid || item.label;
+        const configs = [
+          { path: "near", color: "#9333ea", label: "Near" },
+          { path: "middle", color: "#d97706", label: "Middle" },
+          { path: "reference", color: "#334155", label: "Reference" },
+        ] as const;
+        return (
+          <g key={key + "-v4-calibrated-bands-" + index}>
+            {configs.filter((config) => v4Bands[config.path]).map((config) => {
+              const points: BaselinePoint[] = v4Points.map((point) => {
+                const row = point as V4Point & Record<string, unknown>;
+                return {
+                  timestamp_ms: point.timestamp_ms,
+                  value: Number(point[config.path + "_expected" as keyof V4Point] ?? 0),
+                  low_value: row[config.path + "_warning_lower"] as number | null,
+                  high_value: row[config.path + "_warning_upper"] as number | null,
+                  inner_low_value: row[config.path + "_inner_lower"] as number | null,
+                  inner_high_value: row[config.path + "_inner_upper"] as number | null,
+                  slot_timestamp_ms: point.timestamp_ms,
+                  slot_offset_ms: 0,
+                };
+              });
+              const warning = bandPath(points, "low_value", "high_value");
+              const inner = bandPath(points, "inner_low_value", "inner_high_value");
+              const criticalLower = v4Points
+                .filter((point) => Number.isFinite(Number((point as any)[config.path + "_critical_lower"])))
+                .map((point) => ({ timestamp_ms: point.timestamp_ms, value: Number((point as any)[config.path + "_critical_lower"]) }));
+              const criticalUpper = v4Points
+                .filter((point) => Number.isFinite(Number((point as any)[config.path + "_critical_upper"])))
+                .map((point) => ({ timestamp_ms: point.timestamp_ms, value: Number((point as any)[config.path + "_critical_upper"]) }));
+              return (
+                <g key={config.path}>
+                  {warning && <path d={warning} fill={config.color} fillOpacity="0.10" stroke="none"><title>{config.label} empirical warning envelope · 5th–95th percentiles of matured causal errors</title></path>}
+                  {inner && <path d={inner} fill={config.color} fillOpacity="0.19" stroke="none"><title>{config.label} inner descriptive range · 25th–75th percentiles of matured causal errors</title></path>}
+                  {criticalLower.length > 1 && <path d={segmentedLinePath(criticalLower)} fill="none" stroke={config.color} strokeWidth="1.1" strokeDasharray="2 4" opacity="0.82"><title>{config.label} critical lower empirical bound · 1st percentile</title></path>}
+                  {criticalUpper.length > 1 && <path d={segmentedLinePath(criticalUpper)} fill="none" stroke={config.color} strokeWidth="1.1" strokeDasharray="2 4" opacity="0.82"><title>{config.label} critical upper empirical bound · 99th percentile</title></path>}
+                </g>
+              );
+            })}
+          </g>
+        );
+      })}
       {drawable.map((item, index) => {
         const points = item.points;
         if (!points.length) return null;
+        const v4ByTimestamp = new Map((item.v4_points || []).map((point) => [point.timestamp_ms, point]));
+        const color = LINE_COLORS[index % LINE_COLORS.length];
         return (
-          <path
-            key={(item.series_id || item.itemid || item.label) + "-live-" + index}
-            className="dcn-chart-line"
-            d={linePath(points)}
-            stroke={LINE_COLORS[index % LINE_COLORS.length]}
-            strokeWidth="2.1"
-            fill="none"
-          >
-            <title>{item.label}: {points.length} live points · latest {numberLabel([...points].sort((a, b) => a.timestamp_ms - b.timestamp_ms)[points.length - 1].value)}</title>
-          </path>
+          <g key={(item.series_id || item.itemid || item.label) + "-live-" + index}>
+            {splitTimedSegments(points).filter((segment) => segment.length > 1).map((segment, segmentIndex) => (
+              <path key={"live-segment-" + segmentIndex} className="dcn-chart-line"
+                d={linePath(segment)} stroke={color} strokeWidth="2.1" fill="none">
+                <title>{item.label}: {segment.length} contiguous live points</title>
+              </path>
+            ))}
+            {points.map((point) => {
+              const v4 = v4ByTimestamp.get(point.timestamp_ms);
+              return <circle key={"actual-" + point.timestamp_ms} cx={xAt(point.timestamp_ms)} cy={yAt(point.value)}
+                r="1.75" fill={color} fillOpacity="0.78" stroke="#fff" strokeWidth="0.45">
+                <title>ACTUAL RAW · {item.label} · {numberLabel(point.value)} · Source {v4 ? timeLabel(v4.source_timestamp_ms || point.timestamp_ms) + " IRAN" : timeLabel(point.timestamp_ms) + " IRAN"} · Received {v4?.receive_timestamp_utc || "—"} · Lag {v4?.source_lag_seconds == null ? "—" : Number(v4.source_lag_seconds).toFixed(1) + "s"} · Quality {v4?.quality || point.grid_status || "unknown"} · V4 {v4?.status || "not matched"}</title>
+              </circle>;
+            })}
+          </g>
         );
       })}
       {thresholdsEnabled && thresholdSeries.map((line, index) => {
@@ -568,6 +687,7 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
   const withNoData = queryCards.filter(({ series }) => series.status === "no_data").length;
   const unavailable = queryCards.length - ready - withNoData;
   const [bandVisibilityBySeries, setBandVisibilityBySeries] = useState<Record<string, BandVisibility>>({});
+  const [v4BandVisibilityBySeries, setV4BandVisibilityBySeries] = useState<Record<string, V4BandVisibility>>({});
   const [thresholdInputBySeries, setThresholdInputBySeries] = useState<Record<string, ThresholdInput>>({});
   const activeBaselineCount = new Set(queryCards
     .filter(({ series }) => series.series_id && String(series.baseline_status || "").startsWith("active"))
@@ -599,6 +719,12 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
             const latest = ordered.length ? ordered[ordered.length - 1] : null;
             const v4Points = series.v4_points || [];
             const latestV4 = v4Points.length ? v4Points[v4Points.length - 1] : null;
+            const v4BandState = v4BandVisibilityBySeries[key] || V4_DEFAULT_BANDS;
+            const v4BandAvailability = {
+              near: v4Points.some((point) => Number.isFinite(point.near_warning_lower) && Number.isFinite(point.near_warning_upper)),
+              middle: v4Points.some((point) => Number.isFinite(point.middle_warning_lower) && Number.isFinite(point.middle_warning_upper)),
+              reference: v4Points.some((point) => Number.isFinite(point.reference_warning_lower) && Number.isFinite(point.reference_warning_upper)),
+            };
             const first = ordered.length ? ordered[0] : null;
             const delta = latest && first ? latest.value - first.value : null;
             const status = series.status === "ready" ? "ready" : series.status === "no_data" ? "waiting" : "attention";
@@ -665,6 +791,23 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
                   })}
                   <button type="button" className="query-band-reset" onClick={() => setBandVisibilityBySeries((state) => ({ ...state, [key]: DEFAULT_BANDS }))}>Reset</button>
                 </div>
+                {v4Points.length > 0 && (
+                  <div className="query-band-controls query-band-controls-card v4-calibrated-band-controls" role="group" aria-label={"Formula V4 empirical band visibility for " + series.label}>
+                    <span className="query-band-controls-label">V4 empirical bands</span>
+                    {(["near", "middle", "reference"] as const).map((path) => (
+                      <button key={path} type="button" className={v4BandState[path] ? "is-active" : ""}
+                        aria-pressed={v4BandState[path]} disabled={!v4BandAvailability[path]}
+                        title={v4BandAvailability[path] ? path.toUpperCase() + " causal empirical bands" : "Waiting for valid 28-day calibration, coverage and ESS"}
+                        onClick={() => setV4BandVisibilityBySeries((state) => ({
+                          ...state,
+                          [key]: { ...(state[key] || V4_DEFAULT_BANDS), [path]: !(state[key] || V4_DEFAULT_BANDS)[path] },
+                        }))}>
+                        <i className={"query-band-swatch v4-band-swatch-" + path} /> {path.toUpperCase()} {v4BandAvailability[path] ? "BANDS" : "WARMUP"}
+                      </button>
+                    ))}
+                    <small className="v4-band-note">Empirical 5–95% warning, 25–75% inner and 1–99% critical bounds appear only after causal calibration. Review bands are not operational alerts.</small>
+                  </div>
+                )}
                 <div className="query-threshold-controls" role="group" aria-label={"Dynamic Baseline threshold controls for " + series.label}>
                   <label className="query-threshold-field query-threshold-above">
                     <span><i /> + ABOVE BASELINE</span>
@@ -689,7 +832,7 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
                   <small className="query-threshold-help">Enter a percentage; leave a field empty to hide its line. Both limits follow the active Baseline median at every timestamp.</small>
                 </div>
                 <div className="query-chart-plot">
-                  <Chart series={[series]} bands={bandVisibilityBySeries[key] || DEFAULT_BANDS} thresholds={thresholdValues} v4Layers={v4Layers} />
+                  <Chart series={[series]} bands={bandVisibilityBySeries[key] || DEFAULT_BANDS} thresholds={thresholdValues} v4Layers={v4Layers} v4Bands={v4BandState} />
                 </div>
                 {series.v4_status && (
                   <div className="v4-live-diagnostics">
@@ -698,9 +841,12 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
                     <span>Replay · {fmtV4(series.v4_diagnostics?.compute_seconds)}s</span>
                     <span>Calibration · {latestV4?.near_calibration_status || "—"}</span>
                     <span>Calibration window · {latestV4?.near_calibration_days == null ? "—" : fmtV4(latestV4.near_calibration_days) + " / 28 days"}</span>
-                    <span>Near Sigma · {latestV4?.near_sigma == null ? "—" : numberLabel(latestV4.near_sigma)}</span>
-                    <span>Near ESS · {latestV4?.near_effective_sample_size == null ? "—" : numberLabel(latestV4.near_effective_sample_size)}</span>
-                    <span>Near Z · {latestV4?.near_z == null ? "—" : Number(latestV4.near_z).toFixed(3)}</span>
+                    <span>Near · σ {latestV4?.near_sigma == null ? "—" : numberLabel(latestV4.near_sigma)} · ESS {latestV4?.near_effective_sample_size == null ? "—" : numberLabel(latestV4.near_effective_sample_size)} · Z {latestV4?.near_z == null ? "—" : Number(latestV4.near_z).toFixed(3)}</span>
+                    <span>Middle · σ {latestV4?.middle_sigma == null ? "—" : numberLabel(latestV4.middle_sigma)} · ESS {latestV4?.middle_effective_sample_size == null ? "—" : numberLabel(latestV4.middle_effective_sample_size)} · Z {latestV4?.middle_z == null ? "—" : Number(latestV4.middle_z).toFixed(3)}</span>
+                    <span>Reference · σ {latestV4?.reference_sigma == null ? "—" : numberLabel(latestV4.reference_sigma)} · ESS {latestV4?.reference_effective_sample_size == null ? "—" : numberLabel(latestV4.reference_effective_sample_size)} · Z {latestV4?.reference_z == null ? "—" : Number(latestV4.reference_z).toFixed(3)}</span>
+                    <span>Calibration coverage · N {latestV4?.near_calibration_coverage == null ? "—" : fmtV4(latestV4.near_calibration_coverage * 100) + "%"} · M {latestV4?.middle_calibration_coverage == null ? "—" : fmtV4(latestV4.middle_calibration_coverage * 100) + "%"} · R {latestV4?.reference_calibration_coverage == null ? "—" : fmtV4(latestV4.reference_calibration_coverage * 100) + "%"}</span>
+                    <span>Path status · N {latestV4?.near_calibration_status || "—"} · M {latestV4?.middle_calibration_status || "—"} · R {latestV4?.reference_calibration_status || "—"}</span>
+                    <span>Sigma floor · {series.v4_diagnostics?.sigma_floor_applied ? "APPLIED" : "NOT APPLIED · awaiting metric validation"}</span>
                     <span>Artifact profile · {series.v4_diagnostics?.initial_artifact_applied_to_live_points ? "APPLIED" : "NOT APPLIED"}</span>
                     <span>Seasonal slots · {fmtV4(series.v4_diagnostics?.initial_artifact_slot_count)} / 720</span>
                     <span>Artifact coverage · {series.v4_diagnostics?.initial_artifact_slot_coverage == null ? "—" : fmtV4(Number(series.v4_diagnostics.initial_artifact_slot_coverage) * 100) + "%"}</span>
