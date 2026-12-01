@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, RefreshCw, Search, Waves } from "lucide-react";
-import { errorMessage, fetchBaselineCurves, fetchDcnDashboard, fetchMciWanDashboard, fetchSourceDashboard } from "./api/client";
+import { errorMessage, fetchBaselineCurves, fetchBaselineV4Live, fetchDcnDashboard, fetchMciWanDashboard, fetchSourceDashboard } from "./api/client";
 import "./QueryAnalytics.css";
 
 type DcnPoint = {
@@ -21,6 +21,37 @@ type BaselinePoint = {
   slot_offset_ms: number;
 };
 
+type V4Point = {
+  timestamp_ms: number;
+  actual_raw?: number | null;
+  seasonal_base?: number | null;
+  near_expected?: number | null;
+  middle_expected?: number | null;
+  reference_expected?: number | null;
+  near_bias?: number | null;
+  near_sigma?: number | null;
+  near_z?: number | null;
+  middle_z?: number | null;
+  reference_z?: number | null;
+  near_calibration_status?: string;
+  middle_calibration_status?: string;
+  reference_calibration_status?: string;
+  near_calibration_count?: number;
+  reference_count?: number;
+  effective_sample_size?: number | null;
+  quality?: string;
+  status?: string;
+};
+type V4LayerVisibility = { seasonal: boolean; near: boolean; middle: boolean; reference: boolean };
+const V4_DEFAULT_LAYERS: V4LayerVisibility = { seasonal: true, near: true, middle: false, reference: false };
+const V4_HIDDEN_LAYERS: V4LayerVisibility = { seasonal: false, near: false, middle: false, reference: false };
+const V4_LINE_CONFIG = [
+  { key: "seasonal_base", layer: "seasonal", label: "Seasonal Base", color: "#0f766e", dash: "2 5" },
+  { key: "near_expected", layer: "near", label: "Near Expected", color: "#9333ea", dash: "8 3" },
+  { key: "middle_expected", layer: "middle", label: "Middle Expected", color: "#d97706", dash: "5 4" },
+  { key: "reference_expected", layer: "reference", label: "Reference Expected", color: "#334155", dash: "2 3" },
+] as const;
+
 type DcnSeries = {
   series_id: string | null;
   itemid: string | null;
@@ -34,6 +65,11 @@ type DcnSeries = {
   baseline_status?: string;
   baseline_id?: string | null;
   baseline_reason?: string | null;
+  v4_points?: V4Point[];
+  v4_status?: string;
+  v4_reason?: string | null;
+  v4_artifact_id?: string | null;
+  v4_diagnostics?: Record<string, any>;
 };
 
 type DcnPanel = {
@@ -62,6 +98,11 @@ const LINE_COLORS = [
   "#0f766e", "#ea580c", "#4f46e5", "#65a30d", "#0284c7", "#c026d3",
   "#a16207", "#475569", "#dc2626", "#0d9488",
 ];
+
+function fmtV4(value: unknown): string {
+  const number = Number(value);
+  return Number.isFinite(number) ? number.toFixed(2) : "—";
+}
 
 function numberLabel(value: number): string {
   return Number(value).toLocaleString("en-US", { maximumFractionDigits: 1 });
@@ -101,17 +142,22 @@ function Chart({
   series,
   bands = { outer: false, inner: false, median: false },
   thresholds = { abovePercent: null, belowPercent: null },
+  v4Layers = V4_HIDDEN_LAYERS,
 }: {
   series: DcnSeries[];
   bands?: BandVisibility;
   thresholds?: BaselineThresholds;
+  v4Layers?: V4LayerVisibility;
 }) {
   const thresholdsEnabled = thresholds.abovePercent !== null || thresholds.belowPercent !== null;
   const baselineVisible = bands.outer || bands.inner || bands.median || thresholdsEnabled;
+  const v4Visible = Object.values(v4Layers).some(Boolean);
+  const visibleV4Lines = V4_LINE_CONFIG.filter((line) => v4Layers[line.layer]);
   const safeSeries = series.map((item) => ({
     ...item,
     points: item.points.filter((point) => Number.isFinite(point.timestamp_ms) && Number.isFinite(point.value)),
     baseline_points: (item.baseline_points || []).filter((point) => Number.isFinite(point.timestamp_ms) && Number.isFinite(point.value)),
+    v4_points: (item.v4_points || []).filter((point) => Number.isFinite(point.timestamp_ms)),
   }));
   const makeThresholdPoints = (item: DcnSeries, percentage: number | null, direction: "above" | "below") => {
     if (percentage === null || !Number.isFinite(percentage)) return [];
@@ -128,7 +174,11 @@ function Chart({
     above: makeThresholdPoints(item, thresholds.abovePercent, "above"),
     below: makeThresholdPoints(item, thresholds.belowPercent, "below"),
   }));
-  const drawable = safeSeries.filter((item) => item.points.length > 0 || (baselineVisible && (item.baseline_points?.length || 0) > 0));
+  const drawable = safeSeries.filter((item) =>
+    item.points.length > 0 ||
+    (baselineVisible && (item.baseline_points?.length || 0) > 0) ||
+    (v4Visible && (item.v4_points || []).some((point) => visibleV4Lines.some((line) => Number.isFinite(point[line.key]))))
+  );
   if (!drawable.length) {
     const reasons = [...new Set(series.map((item) => item.reason || item.baseline_reason).filter(Boolean))];
     return (
@@ -144,6 +194,7 @@ function Chart({
   const all = drawable.flatMap((item) => [
     ...item.points,
     ...(baselineVisible ? item.baseline_points || [] : []),
+    ...(v4Visible ? item.v4_points || [] : []),
   ]);
   if (!all.length) {
     return (
@@ -176,6 +227,9 @@ function Chart({
         ...(Number.isFinite(point.inner_low_value) ? [Number(point.inner_low_value)] : []),
         ...(Number.isFinite(point.inner_high_value) ? [Number(point.inner_high_value)] : []),
       ]) : []),
+      ...(v4Visible ? (item.v4_points || []).flatMap((point) =>
+        visibleV4Lines.flatMap((line) => Number.isFinite(point[line.key]) ? [Number(point[line.key])] : [])
+      ) : []),
     ]),
     ...thresholdSeries.flatMap((line) => [
       ...line.above.map((point) => point.value),
@@ -290,6 +344,35 @@ function Chart({
           </g>
         );
       })}
+      {v4Visible && drawable.map((item, index) => {
+        const v4Points = item.v4_points || [];
+        if (!v4Points.length) return null;
+        const key = item.series_id || item.itemid || item.label;
+        return (
+          <g key={key + "-formula-v4-" + index}>
+            {visibleV4Lines.map((line) => {
+              const points = v4Points
+                .filter((point) => Number.isFinite(point[line.key]))
+                .map((point) => ({ timestamp_ms: point.timestamp_ms, value: Number(point[line.key]), source: point }));
+              if (!points.length) return null;
+              const latest = points[points.length - 1];
+              const path = points.length > 1 ? linePath(points) : "";
+              const detail = latest.source;
+              const zKey = line.layer === "middle" ? "middle_z" : line.layer === "reference" ? "reference_z" : "near_z";
+              return (
+                <g key={line.key}>
+                  {path && <path d={path} fill="none" stroke={line.color} strokeWidth="2.2" strokeDasharray={line.dash} strokeLinecap="round" strokeLinejoin="round">
+                    <title>Formula V4 · {line.label} · {points.length} causal points · artifact {item.v4_artifact_id || "not identified"}</title>
+                  </path>}
+                  <circle cx={xAt(latest.timestamp_ms)} cy={yAt(latest.value)} r="3.3" fill={line.color} stroke="#fff" strokeWidth="1.2">
+                    <title>{line.label} · {numberLabel(latest.value)} · {timeLabel(latest.timestamp_ms)} IRAN · Actual {detail.actual_raw == null ? "—" : numberLabel(detail.actual_raw)} · Z {detail[zKey] == null ? "—" : Number(detail[zKey]).toFixed(3)} · {detail.status || "WARMUP"}</title>
+                  </circle>
+                </g>
+              );
+            })}
+          </g>
+        );
+      })}
       {drawable.map((item, index) => {
         const points = item.points;
         if (!points.length) return null;
@@ -349,7 +432,7 @@ function statusText(series: DcnSeries): string {
   return series.status.replace(/_/g, " ");
 }
 
-function PanelCard({ panel, search }: { panel: DcnPanel; search: string }) {
+function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS }: { panel: DcnPanel; search: string; v4Layers?: V4LayerVisibility }) {
   const visible = panel.series.filter((item) => {
     const q = search.trim().toLowerCase();
     return !q || [item.label, item.series_id, item.itemid].some((value) => String(value || "").toLowerCase().includes(q));
@@ -383,7 +466,7 @@ function PanelCard({ panel, search }: { panel: DcnPanel; search: string }) {
             );
           })}
         </div>
-      ) : <Chart series={visible} bands={{ outer: false, inner: false, median: false }} />}
+      ) : <Chart series={visible} bands={{ outer: false, inner: false, median: false }} v4Layers={v4Layers} />}
       <div className="dcn-legend">
         {visible.map((item, index) => (
           <div className="dcn-legend-item" key={(item.series_id || "unregistered") + "-" + item.itemid + "-" + index} title={item.reason || item.series_id || ""}>
@@ -402,10 +485,10 @@ function PanelCard({ panel, search }: { panel: DcnPanel; search: string }) {
   );
 }
 
-type QueryAnalyticsProps = { panels: DcnPanel[]; search: string; pointLimit: string };
+type QueryAnalyticsProps = { panels: DcnPanel[]; search: string; pointLimit: string; v4Layers?: V4LayerVisibility };
 
 /** One independent live chart per unique collected series; repeated panel references are deduplicated. */
-function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
+function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYERS }: QueryAnalyticsProps) {
   const uniqueCards = new Map<string, { key: string; panel: DcnPanel; series: DcnSeries; panelTitles: string[] }>();
   for (const panel of panels) {
     panel.series.forEach((series, index) => {
@@ -467,6 +550,8 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
               .filter((point) => Number.isFinite(point.timestamp_ms) && Number.isFinite(point.value))
               .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
             const latest = ordered.length ? ordered[ordered.length - 1] : null;
+            const v4Points = series.v4_points || [];
+            const latestV4 = v4Points.length ? v4Points[v4Points.length - 1] : null;
             const first = ordered.length ? ordered[0] : null;
             const delta = latest && first ? latest.value - first.value : null;
             const status = series.status === "ready" ? "ready" : series.status === "no_data" ? "waiting" : "attention";
@@ -545,8 +630,18 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
                   <small className="query-threshold-help">Enter a percentage; leave a field empty to hide its line. Both limits follow the active Baseline median at every timestamp.</small>
                 </div>
                 <div className="query-chart-plot">
-                  <Chart series={[series]} bands={bandVisibilityBySeries[key] || DEFAULT_BANDS} thresholds={thresholdValues} />
+                  <Chart series={[series]} bands={bandVisibilityBySeries[key] || DEFAULT_BANDS} thresholds={thresholdValues} v4Layers={v4Layers} />
                 </div>
+                {series.v4_status && (
+                  <div className="v4-live-diagnostics">
+                    <span className={"v4-live-status v4-live-status-" + String(series.v4_status).toLowerCase()}><i /> FORMULA V4 · {series.v4_status}</span>
+                    <span>Artifact · {series.v4_artifact_id || "—"}</span>
+                    <span>Replay · {fmtV4(series.v4_diagnostics?.compute_seconds)}s</span>
+                    <span>Calibration · {latestV4?.near_calibration_status || "—"}</span>
+                    <span>Near Z · {latestV4?.near_z == null ? "—" : Number(latestV4.near_z).toFixed(3)}</span>
+                    {series.v4_reason && <small>{series.v4_reason}</small>}
+                  </div>
+                )}
                 {hasThresholdInput && !hasBaselineMedian && (
                   <p className="query-threshold-notice">Threshold values are saved for this query, but no active READY Baseline median points are available to draw the lines.</p>
                 )}
@@ -562,6 +657,10 @@ function QueryAnalytics({ panels, search, pointLimit }: QueryAnalyticsProps) {
                   <span><i className="query-legend-inner-band" /> INNER BAND · P25–P75</span>
                   {thresholdValues.abovePercent !== null && <span><i className="query-legend-threshold-upper" /> +{percentLabel(thresholdValues.abovePercent)} ABOVE</span>}
                   {thresholdValues.belowPercent !== null && <span><i className="query-legend-threshold-lower" /> −{percentLabel(thresholdValues.belowPercent)} BELOW</span>}
+                  {v4Layers.seasonal && <span><i className="v4-legend-seasonal" /> V4 SEASONAL BASE</span>}
+                  {v4Layers.near && <span><i className="v4-legend-near" /> V4 NEAR</span>}
+                  {v4Layers.middle && <span><i className="v4-legend-middle" /> V4 MIDDLE</span>}
+                  {v4Layers.reference && <span><i className="v4-legend-reference" /> V4 REFERENCE</span>}
                   <small>{series.baseline_status === "active" || series.baseline_status === "active_no_ready_slots" ? `VERSION · ${series.baseline_id || "ACTIVE"}` : "BASELINE · NOT AVAILABLE"}</small>
                 </div>
                 <div className="query-chart-foot">
@@ -587,6 +686,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
+  const [v4Layers, setV4Layers] = useState<V4LayerVisibility>(V4_DEFAULT_LAYERS);
   const requestSequence = useRef(0);
 
   const refresh = useCallback(async () => {
@@ -619,17 +719,33 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
           baselineItems = {};
         }
       }
+      let v4Items: Record<string, any> = {};
+      if (dashboardType === "shad-rubika" && Object.keys(seriesTimestamps).length) {
+        try {
+          const v4Result = await fetchBaselineV4Live(seriesTimestamps);
+          v4Items = v4Result?.items || {};
+        } catch {
+          // Formula V4 is an experimental overlay; a V4 API failure must not block live telemetry.
+          v4Items = {};
+        }
+      }
       if (requestId !== requestSequence.current) return;
       const panelsWithBaselines = (result.panels || []).map((panel: DcnPanel) => ({
         ...panel,
         series: (panel.series || []).map((series) => {
           const baseline = series.series_id ? baselineItems[series.series_id] : null;
+          const v4 = dashboardType === "shad-rubika" && series.series_id ? v4Items[series.series_id] : null;
           return {
             ...series,
             baseline_points: baseline?.points || [],
             baseline_status: baseline?.status || "unavailable",
             baseline_id: baseline?.baseline_id || null,
             baseline_reason: baseline?.reason || (baseline ? null : "active Baseline data could not be loaded"),
+            v4_points: v4?.points || [],
+            v4_status: v4?.status || (dashboardType === "shad-rubika" ? "BASELINE_NOT_BUILT" : undefined),
+            v4_reason: v4?.reason || null,
+            v4_artifact_id: v4?.artifact_id || null,
+            v4_diagnostics: v4?.diagnostics || {},
           };
         }),
       }));
@@ -684,6 +800,18 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
           </select>
           <button type="button" onClick={() => void refresh()} disabled={loading}><RefreshCw size={14} /> {loading ? "Refreshing…" : "Refresh"}</button>
         </div>
+        {dashboardType === "shad-rubika" && (
+          <div className="v4-live-toolbar">
+            <div><strong>FORMULA V4 · CAUSAL REPLAY</strong><small>Independent experimental overlay · refreshes with the live dashboard</small></div>
+            {V4_LINE_CONFIG.map((line) => (
+              <button key={line.layer} type="button" className={v4Layers[line.layer] ? "active" : ""}
+                aria-pressed={v4Layers[line.layer]}
+                onClick={() => setV4Layers(current => ({ ...current, [line.layer]: !current[line.layer] }))}>
+                <i className={"v4-toggle-swatch v4-swatch-" + line.layer} /> {line.label}
+              </button>
+            ))}
+          </div>
+        )}
         {error && <p role="alert" aria-live="polite" style={{ color: "var(--red)", fontSize: 12 }}>
           <AlertCircle size={14} /> {data ? "Refresh failed. Showing the last successful snapshot. " : ""}{error}
         </p>}
@@ -703,7 +831,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
       </div>
       {data && data.panels.length > 0 ? (
         <div className="dcn-panel-grid">
-          {filteredPanels.map((panel) => <PanelCard key={panel.panel_id} panel={panel} search={search} />)}
+          {filteredPanels.map((panel) => <PanelCard key={panel.panel_id} panel={panel} search={search} v4Layers={dashboardType === "shad-rubika" ? v4Layers : V4_HIDDEN_LAYERS} />)}
           {filteredPanels.length === 0 && <div className="dcn-empty-chart">No panels or signals match this filter.</div>}
         </div>
       ) : loading ? (
@@ -713,7 +841,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
       ) : (
         <div className="dcn-empty-chart">The source dashboard contains no panels to display.</div>
       )}
-      <QueryAnalytics panels={filteredPanels} search={search} pointLimit={limit} />
+      <QueryAnalytics panels={filteredPanels} search={search} pointLimit={limit} v4Layers={dashboardType === "shad-rubika" ? v4Layers : V4_HIDDEN_LAYERS} />
     </div>
   );
 }
