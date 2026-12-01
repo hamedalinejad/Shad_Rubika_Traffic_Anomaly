@@ -140,6 +140,55 @@ class GraphStore:
                 )"""
             )
 
+        # Per-database counters are maintained by SQLite triggers, so metadata
+        # refresh does not COUNT or UNION the lifetime Cold history each cycle.
+        with self._connect(path) as conn:
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS store_stats(
+                    id INTEGER PRIMARY KEY CHECK(id=1),
+                    total_points INTEGER NOT NULL,
+                    eligible_points INTEGER NOT NULL,
+                    first_timestamp_ms INTEGER,
+                    last_timestamp_ms INTEGER
+                )"""
+            )
+            if conn.execute("SELECT 1 FROM store_stats WHERE id=1").fetchone() is None:
+                count, eligible, first, last = conn.execute(
+                    "SELECT COUNT(*),SUM(CASE WHEN grid_status!='future_timestamp' THEN 1 ELSE 0 END),"
+                    "MIN(CASE WHEN grid_status!='future_timestamp' THEN timestamp_ms END),"
+                    "MAX(CASE WHEN grid_status!='future_timestamp' THEN timestamp_ms END) FROM raw_points"
+                ).fetchone()
+                conn.execute(
+                    "INSERT INTO store_stats VALUES(1,?,?,?,?)",
+                    (int(count or 0), int(eligible or 0), first, last),
+                )
+            conn.execute(
+                """CREATE TRIGGER IF NOT EXISTS trg_raw_points_stats_insert
+                   AFTER INSERT ON raw_points BEGIN
+                     UPDATE store_stats SET
+                       total_points=total_points+1,
+                       eligible_points=eligible_points+CASE WHEN NEW.grid_status!='future_timestamp' THEN 1 ELSE 0 END,
+                       first_timestamp_ms=CASE
+                         WHEN NEW.grid_status='future_timestamp' THEN first_timestamp_ms
+                         WHEN first_timestamp_ms IS NULL THEN NEW.timestamp_ms
+                         ELSE MIN(first_timestamp_ms,NEW.timestamp_ms) END,
+                       last_timestamp_ms=CASE
+                         WHEN NEW.grid_status='future_timestamp' THEN last_timestamp_ms
+                         WHEN last_timestamp_ms IS NULL THEN NEW.timestamp_ms
+                         ELSE MAX(last_timestamp_ms,NEW.timestamp_ms) END
+                     WHERE id=1;
+                   END"""
+            )
+            conn.execute(
+                """CREATE TRIGGER IF NOT EXISTS trg_raw_points_stats_delete
+                   AFTER DELETE ON raw_points BEGIN
+                     UPDATE store_stats SET
+                       total_points=MAX(0,total_points-1),
+                       eligible_points=MAX(0,eligible_points-CASE WHEN OLD.grid_status!='future_timestamp' THEN 1 ELSE 0 END)
+                     WHERE id=1;
+                   END"""
+            )
+
         # Dedicated lookup indexes keep recovery and ledger cleanup bounded.
         with self._connect(self.hot_path) as conn:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_chunks_status_updated ON collection_chunks(status, updated_at_utc)")
