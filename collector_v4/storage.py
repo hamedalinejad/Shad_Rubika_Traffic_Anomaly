@@ -437,9 +437,9 @@ class GraphStore:
             # lifetime Cold database on every two-minute collector cycle.
             recent = [int(row[0]) for row in conn.execute(
                 """SELECT timestamp_ms FROM (
-                       SELECT timestamp_ms FROM raw_points
+                       SELECT timestamp_ms FROM raw_points WHERE grid_status!='future_timestamp'
                        UNION
-                       SELECT timestamp_ms FROM cold_db.raw_points
+                       SELECT timestamp_ms FROM cold_db.raw_points WHERE grid_status!='future_timestamp'
                    ) ORDER BY timestamp_ms DESC LIMIT 10001"""
             ).fetchall()]
             recent.sort()
