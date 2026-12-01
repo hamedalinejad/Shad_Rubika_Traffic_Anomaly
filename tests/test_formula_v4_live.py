@@ -94,6 +94,8 @@ class FormulaV4LiveTests(unittest.TestCase):
         self.assertEqual(point["middle_expected"], 998.0)
         self.assertTrue(diagnostics["initial_artifact_applied_to_live_points"])
         self.assertEqual(diagnostics["initial_artifact_slot_count"], 720)
+        self.assertEqual(diagnostics["last_near_state_raw"], 7.5)
+        self.assertEqual(diagnostics["last_middle_state_raw"], -2.0)
 
     def test_artifact_activation_preserves_causal_replay_calibration(self):
         graph = {"graph_id": "test", "series_id": "TEST"}
