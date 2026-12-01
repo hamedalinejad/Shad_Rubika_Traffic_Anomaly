@@ -300,6 +300,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
     last_stats_at = 0
     last_state_update_ts = None
     reference_weight_cache = {}
+    artifact_activated = False
     artifact_applied = False
     output = []
     valid_count = 0
@@ -369,7 +370,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         return daily_level + shape_offset, exact_count, len(weighted)
 
     def activate_initial_artifact(first_live_timestamp_ms: int):
-        nonlocal artifact_applied, last_state_update_ts
+        nonlocal artifact_activated, artifact_applied, last_state_update_ts
         # The builder's frozen slot profile is valid for targets strictly newer
         # than its source cutoff. Historical targets stay causal-replayed so
         # their Expected values never include themselves or later observations.
@@ -403,14 +404,18 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         # history. Clearing them here would force every newly built artifact
         # to wait another 28 days despite already having sufficient history.
         last_state_update_ts = artifact_cutoff_ms
-        artifact_applied = True
+        artifact_activated = True
+        # The state seeds may be loaded from a degraded artifact, but an empty
+        # seasonal slot map is not a usable baseline profile and must not be
+        # reported as applied to live points.
+        artifact_applied = bool(artifact_slots)
 
     for timestamp_ms, value, collected_at, source_lag, quality in raw:
         # Non-finite, off-grid, duplicate/conflict and collector-fault samples
         # are not model observations. They remain present in the raw store.
         if quality.casefold() in INVALID_QUALITY:
             continue
-        if artifact_cutoff_ms is not None and timestamp_ms > artifact_cutoff_ms and not artifact_applied:
+        if artifact_cutoff_ms is not None and timestamp_ms > artifact_cutoff_ms and not artifact_activated:
             activate_initial_artifact(timestamp_ms)
         advance_calibration(timestamp_ms)
         slot = _slot(timestamp_ms)
@@ -673,7 +678,9 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         "initial_artifact_slot_count": len(artifact_slots),
         "initial_artifact_slot_coverage": artifact_seasonal.get("slot_coverage"),
         "initial_artifact_quality_status": (artifact.get("quality") or {}).get("status"),
+        "initial_artifact_state_activated": artifact_activated,
         "initial_artifact_applied_to_live_points": artifact_applied,
+        "initial_artifact_usable_slot_count": len(artifact_slots),
         "last_near_state_raw": state["near"],
         "last_middle_state_raw": state["middle"],
         "near_update_scale_raw": stats["near"]["sigma"] or params.get("near_sigma_seed_raw"),
