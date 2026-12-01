@@ -121,7 +121,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     cutoff = last_ts - HISTORY_DAYS * 86_400_000
     history = [p for p in points if p[0] >= cutoff]
     history_span_days = (history[-1][0] - history[0][0]) / 86_400_000 if len(history) > 1 else 0.0
-    valid = [p for p in history if math.isfinite(p[1]) and p[1] >= 0 and p[4] not in {"invalid", "off_grid", "conflict"} and (p[0] - PHASE_MS) % SLOT_MS == 0]
+    valid = [p for p in history if math.isfinite(p[1]) and p[1] >= 0 and p[4] not in {"invalid", "conflict"}]
     if not valid:
         raise BaselineV4BuildError("No valid on-grid raw observations were found.")
 
@@ -132,7 +132,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     # shape, so persistent daily level changes are left to Near/Middle/Reference.
     slot_day_values = defaultdict(lambda: defaultdict(list))
     for ts, value, _collected, _lag, grid in valid:
-        if (ts - PHASE_MS) % SLOT_MS != 0 or grid in {"off_grid", "invalid", "conflict"}:
+        if grid in {"invalid", "conflict"}:
             continue
         local_day = datetime.fromtimestamp(ts / 1000, timezone.utc).astimezone(TZ).date().isoformat()
         slot_day_values[_slot_key(ts)][local_day].append(value)
@@ -253,8 +253,8 @@ def build_one(graph_id: str, *, min_points: int = 1000):
         readiness_reasons.append("Seasonal slot coverage is below 80%.")
     if len(slot_profile) == 0:
         readiness_reasons.append("No seasonal slots meet the minimum sample support.")
-    if median_interval is None or abs(median_interval - 120) > 15:
-        readiness_reasons.append("Observed cadence differs from the assumed 120-second grid; confirm series metadata.")
+    if median_interval is None or median_interval <= 0:
+        readiness_reasons.append("Unable to infer a positive source cadence from timestamps.")
     status = "READY_FOR_REPLAY_CALIBRATION" if not readiness_reasons else "DEGRADED"
     artifact_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "_" + uuid.uuid4().hex[:8]
     artifact = {
@@ -400,7 +400,7 @@ def handle_post(handler, path, parsed):
             except Exception as exc:
                 errors.append({"graph_id": graph_id, "error": str(exc)})
         status = 200 if results else 422
-        handler.send_json(status, {"ok": bool(results) and not errors, "results": results, "errors": errors})
+        handler.send_json(status, {"ok": bool(results) and not errors, "results": results, "errors": errors, "error": "; ".join("{}: {}".format(x.get("graph_id"), x.get("error")) for x in errors) if errors else None})
     except (BaselineV4BuildError, ValueError, json.JSONDecodeError, OSError) as exc:
         handler.send_json(400, {"ok": False, "error": str(exc)})
     return True
