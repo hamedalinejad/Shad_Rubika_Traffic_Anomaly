@@ -72,6 +72,7 @@ export function BaselineV4Page(){
     {r.source.quality_breakdown&&<div className="v4-result-note">
       <strong>Quality audit:</strong> {fmt(r.source.quality_breakdown.history_valid_points,0)} valid / {fmt(r.source.quality_breakdown.history_raw_points,0)} raw history rows · {fmt(r.source.quality_breakdown.history_conflicted_timestamps_excluded,0)} conflicts excluded · {fmt(r.source.quality_breakdown.history_quality_excluded_points,0)} quality-filtered
       <small>Grid status: {Object.entries(r.source.quality_breakdown.history_grid_status_counts||{}).map(([k,v])=>k+"="+fmt(v,0)).join(" · ")||"none"}</small>
+      <small>Grid labels are reported separately from numeric validity; legacy off-grid/out-of-order/duplicate labels are preserved and are not automatically excluded. A 100% valid ratio is not a claim of timestamp-phase conformity.</small>
       <small>Non-finite: {fmt(r.source.quality_breakdown.history_non_finite_values,0)} · Negative: {fmt(r.source.quality_breakdown.history_negative_values,0)}</small>
     </div>}
     {(r.quality.reasons||[]).map((x:string)=><p className="v4-reason" key={x}><AlertTriangle size={13}/>{x}</p>)}
