@@ -78,8 +78,8 @@ export async function fetchJson<T = any>(url: string, signal?: AbortSignal): Pro
   }
 }
 
-export async function postJson<T = any>(url: string, body: unknown, signal?: AbortSignal): Promise<T> {
-  const request = createRequestSignal(signal);
+export async function postJson<T = any>(url: string, body: unknown, signal?: AbortSignal, timeoutMs = 30_000): Promise<T> {
+  const request = createRequestSignal(signal, timeoutMs);
   try {
     const response = await fetch(url, {
       method: "POST",
@@ -301,5 +301,5 @@ export async function postBaselineV4Build(graphIds: string[], minPoints = 1000):
 }
 
 export async function fetchBaselineV4Live(seriesTimestamps: Record<string, number[]>): Promise<any> {
-  return postJson("/api/baseline-v4/live", { series_timestamps: seriesTimestamps });
+  return postJson("/api/baseline-v4/live", { series_timestamps: seriesTimestamps }, undefined, 120_000);
 }
