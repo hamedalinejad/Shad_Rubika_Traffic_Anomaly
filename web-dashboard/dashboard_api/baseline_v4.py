@@ -762,7 +762,8 @@ def handle_post(handler, path, parsed):
         "message": "Formula V4 build accepted. Poll the build-job endpoint for progress and results.",
     })
     try:
-        flush = getattr(handler.wfile, "flush", None)
+        writer = getattr(handler, "wfile", None)
+        flush = getattr(writer, "flush", None)
         if callable(flush):
             flush()
     finally:
