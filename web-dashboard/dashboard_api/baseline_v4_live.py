@@ -37,8 +37,9 @@ MIN_REFERENCE_SAMPLES = 8
 SEED_RESIDUAL_SAMPLES = 30
 CALIBRATION_REFRESH_SAMPLES = 30
 INVALID_QUALITY = {
-    "off_grid", "invalid", "conflict", "stale", "duplicate",
-    "out_of_order", "collector_error", "interpolated",
+    # Legacy phase/order/duplicate labels do not invalidate a canonical raw
+    # observation. V4 sorts by source timestamp and retains the original clock.
+    "invalid", "conflict", "stale", "collector_error", "interpolated",
 }
 try:
     TZ = ZoneInfo("Asia/Tehran")
