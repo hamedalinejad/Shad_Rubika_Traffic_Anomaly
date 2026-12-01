@@ -58,10 +58,11 @@ def _read_points(graph_id: str):
         try:
             with sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=20) as conn:
                 row = conn.execute("SELECT MIN(CASE WHEN grid_status!='future_timestamp' THEN timestamp_ms END),MAX(CASE WHEN grid_status!='future_timestamp' THEN timestamp_ms END),COUNT(*) FROM raw_points").fetchone()
-                if row and row[1] is not None:
-                    first_values.append(int(row[0]))
-                    latest_values.append(int(row[1]))
+                if row:
                     store_counts.append(int(row[2] or 0))
+                    if row[1] is not None:
+                        first_values.append(int(row[0]))
+                        latest_values.append(int(row[1]))
         except sqlite3.Error as exc:
             raise BaselineV4BuildError(f"Cannot inspect {path.name}: {exc}") from exc
     if not latest_values:
