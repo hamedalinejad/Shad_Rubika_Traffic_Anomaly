@@ -885,6 +885,8 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
                   <div className="v4-live-diagnostics">
                     <span className={"v4-live-status v4-live-status-" + String(series.v4_status).toLowerCase()}><i /> FORMULA V4 · {series.v4_status}</span>
                     <span>Artifact · {series.v4_artifact_id || "—"}</span>
+                    <span>Model readiness · {series.v4_diagnostics?.model_readiness || series.v4_status}</span>
+                    <span>Data health · {series.v4_diagnostics?.data_health || "UNKNOWN"}</span>
                     <span>Replay · {fmtV4(series.v4_diagnostics?.compute_seconds)}s</span>
                     <span>Calibration · {latestV4?.near_calibration_status || "—"}</span>
                     <span>Calibration window · {latestV4?.near_calibration_days == null ? "—" : fmtV4(latestV4.near_calibration_days) + " / 28 days"}</span>
