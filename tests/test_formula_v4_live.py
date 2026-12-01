@@ -54,6 +54,47 @@ class FormulaV4LiveTests(unittest.TestCase):
         self.assertGreaterEqual(stats["ess"], 1)
         self.assertLessEqual(stats["ess"], 100)
 
+    def test_initial_artifact_profile_is_used_only_after_its_cutoff(self):
+        graph = {"graph_id": "test", "series_id": "TEST"}
+        raw = synthetic_raw(9)
+        cutoff = raw[-1][0]
+        live_timestamp = cutoff + GRID_MS
+        raw.append((live_timestamp, 101.0, "2026-12-01T00:00:00Z", 300.0, "valid"))
+        profile = {
+            str(slot): {
+                "seasonal_base_raw": 1000.0,
+                "sample_count": 42,
+                "neighbor_sample_count": 294,
+            }
+            for slot in range(720)
+        }
+        artifact = {
+            "formula_version": "2.0",
+            "source": {"last_timestamp_ms": cutoff},
+            "seasonal": {"slots": profile, "slot_coverage": 1.0},
+            "quality": {"status": "READY_FOR_REPLAY_CALIBRATION"},
+            "semantics": {"transform": "none"},
+            "initial_state": {
+                "near_tau_minutes": 6,
+                "middle_tau_minutes": 24,
+                "near_clip_sigma": 2.5,
+                "middle_clip_sigma": 2.5,
+                "near_residual_seed_raw": 7.5,
+                "middle_residual_seed_raw": -2.0,
+            },
+        }
+
+        points, diagnostics = _replay(graph, "test-artifact", artifact, raw, {})
+        post_build = [point for point in points if point["timestamp_ms"] == live_timestamp]
+        self.assertEqual(len(post_build), 1)
+        point = post_build[0]
+        self.assertEqual(point["seasonal_source"], "INITIAL_ARTIFACT")
+        self.assertEqual(point["seasonal_base"], 1000.0)
+        self.assertEqual(point["near_expected"], 1007.5)
+        self.assertEqual(point["middle_expected"], 998.0)
+        self.assertTrue(diagnostics["initial_artifact_applied_to_live_points"])
+        self.assertEqual(diagnostics["initial_artifact_slot_count"], 720)
+
     def test_current_target_never_changes_its_own_expected_values(self):
         graph = {"graph_id": "test", "series_id": "TEST"}
         artifact = {
