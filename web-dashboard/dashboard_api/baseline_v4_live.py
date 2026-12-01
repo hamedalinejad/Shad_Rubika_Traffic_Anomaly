@@ -723,6 +723,31 @@ def _get_model(graph: dict):
         return _get_model_unlocked(graph)
 
 
+def _select_requested_window(model_points, requested_timestamps, margin_ms=15 * 60 * 1000):
+    """Select V4 observations by the requested chart time window, not exact timestamp equality.
+
+    The legacy dashboard collector and the independent V4 collector can observe
+    the same source at different instants. Their raw timestamps must stay intact;
+    a bounded window lets the SVG overlay render both timelines without snapping
+    or interpolating either source.
+    """
+    timestamps = [int(value) for value in requested_timestamps if int(value) > 0]
+    if not timestamps:
+        return [], 0
+    start_ms = min(timestamps) - max(0, int(margin_ms))
+    end_ms = max(timestamps) + max(0, int(margin_ms))
+    selected = [
+        point for point in model_points
+        if start_ms <= int(point.get("source_timestamp_ms", point.get("timestamp_ms", 0))) <= end_ms
+    ]
+    requested = set(timestamps)
+    exact_matches = sum(
+        1 for point in selected
+        if int(point.get("source_timestamp_ms", point.get("timestamp_ms", 0))) in requested
+    )
+    return selected, exact_matches
+
+
 def handle_post(handler, path, parsed):
     if path != "/api/baseline-v4/live":
         return False
@@ -762,17 +787,21 @@ def handle_post(handler, path, parsed):
                         "points": [],
                     }
                     continue
-                by_timestamp = {int(point["timestamp_ms"]): point for point in model_points}
-                matched = [by_timestamp[ts] for ts in timestamps if ts in by_timestamp]
+                window_points, exact_matches = _select_requested_window(model_points, timestamps)
                 status = diagnostics.get("status", "WARMUP")
-                reason = None if matched else "No exact timestamp matches between the live dashboard and V4 raw storage."
+                reason = None if window_points else (
+                    "No V4 observations overlap the requested dashboard time window "
+                    "(including the 15-minute collector-alignment margin)."
+                )
                 response[series_id] = {
-                    "status": status if matched else "NO_MATCHING_TIMESTAMPS",
+                    "status": status if window_points else "NO_MATCHING_TIME_WINDOW",
                     "reason": reason,
                     "artifact_id": artifact_id,
-                    "matched_points": len(matched),
+                    "matched_points": len(window_points),
+                    "exact_timestamp_matches": exact_matches,
+                    "time_alignment": "independent_source_timestamps",
                     "diagnostics": diagnostics,
-                    "points": matched,
+                    "points": window_points,
                 }
             except Exception as exc:
                 response[series_id] = {
