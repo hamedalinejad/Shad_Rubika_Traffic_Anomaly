@@ -28,8 +28,15 @@ type V4Point = {
   near_expected?: number | null;
   middle_expected?: number | null;
   reference_expected?: number | null;
+  near_error?: number | null;
+  middle_error?: number | null;
+  reference_error?: number | null;
   near_bias?: number | null;
+  middle_bias?: number | null;
+  reference_bias?: number | null;
   near_sigma?: number | null;
+  middle_sigma?: number | null;
+  reference_sigma?: number | null;
   near_z?: number | null;
   middle_z?: number | null;
   reference_z?: number | null;
