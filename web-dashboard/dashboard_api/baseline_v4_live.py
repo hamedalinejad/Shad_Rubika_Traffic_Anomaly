@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
+from bisect import bisect_left, insort
 from decimal import Decimal, InvalidOperation
 import statistics
 import time
@@ -26,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[2]
 REGISTRY_PATH = ROOT / "collector_v4" / "registry.json"
 ARTIFACT_ROOT = ROOT / "data" / "baseline_v4"
 CACHE_MAX_POINTS = 2000
-REPLAY_ENGINE_VERSION = "2026-12-01-slot-median-cadence-neutral-health-v5-raw-only-before-baseline"
+REPLAY_ENGINE_VERSION = "2026-12-01-slot-median-cadence-neutral-health-v6-sliding-reference-window"
 DAY_MS = 86_400_000
 GRID_MS = 120_000
 SEASONAL_DAYS = 42
@@ -213,6 +214,79 @@ def _weighted_median(values):
     return float(data[order[min(index, len(order) - 1)]])
 
 
+class _SlidingReferenceMedian:
+    """Exact weighted median over the causal 2h..26h reference window.
+
+    At a fixed target time, the existing exponential weight
+    exp(-(age - older_lag) / half_life) differs from exp(source_timestamp /
+    half_life) only by a common positive scale. The weighted median is invariant
+    to that scale, so entries can keep a static weight as they enter/leave the
+    sliding window instead of re-sorting the full history for every target.
+    """
+
+    def __init__(self, *, weight_epoch_ms: int, window_ms: int, older_ms: int,
+                 half_life_ms: int, min_samples: int = MIN_REFERENCE_SAMPLES):
+        self.weight_epoch_ms = int(weight_epoch_ms)
+        self.window_ms = max(1, int(window_ms))
+        self.older_ms = max(0, int(older_ms))
+        self.half_life_ms = max(1, int(half_life_ms))
+        self.min_samples = max(1, int(min_samples))
+        self.history = deque()
+        self.pending = deque()
+        # (residual value, source timestamp, static exponential weight)
+        self.active: list[tuple[float, int, float]] = []
+
+    def clear(self) -> None:
+        self.history.clear()
+        self.pending.clear()
+        self.active.clear()
+
+    def _weight(self, timestamp_ms: int) -> float:
+        exponent = (int(timestamp_ms) - self.weight_epoch_ms) / self.half_life_ms
+        # _read_raw limits replay to 44 days; keep this helper numerically safe
+        # when independently exercised with a wider timestamp range.
+        return math.exp(max(-700.0, min(700.0, exponent)))
+
+    def add(self, timestamp_ms: int, value: float, *, already_mature: bool = False) -> None:
+        timestamp_ms = int(timestamp_ms)
+        value = float(value)
+        weight = self._weight(timestamp_ms)
+        item = (timestamp_ms, value, weight)
+        self.history.append(item)
+        if already_mature:
+            insort(self.active, (value, timestamp_ms, weight))
+        else:
+            self.pending.append(item)
+
+    def _remove_active(self, item: tuple[int, float, float]) -> None:
+        timestamp_ms, value, weight = item
+        key = (value, timestamp_ms, weight)
+        index = bisect_left(self.active, key)
+        if index < len(self.active) and self.active[index] == key:
+            self.active.pop(index)
+
+    def median_at(self, timestamp_ms: int) -> float | None:
+        timestamp_ms = int(timestamp_ms)
+        oldest_allowed = timestamp_ms - self.window_ms
+        while self.history and self.history[0][0] < oldest_allowed:
+            self._remove_active(self.history.popleft())
+        maturity_cutoff = timestamp_ms - self.older_ms
+        while self.pending and self.pending[0][0] <= maturity_cutoff:
+            timestamp, value, weight = self.pending.popleft()
+            insort(self.active, (value, timestamp, weight))
+        if len(self.active) < self.min_samples:
+            return None
+        weights = np.fromiter(
+            (item[2] for item in self.active), dtype=np.float64, count=len(self.active)
+        )
+        cumulative = np.cumsum(weights)
+        total_weight = float(cumulative[-1])
+        if not math.isfinite(total_weight) or total_weight <= 0:
+            return None
+        index = int(np.searchsorted(cumulative, total_weight / 2.0, side="left"))
+        return float(self.active[min(index, len(self.active) - 1)][0])
+
+
 def _median(values):
     return float(statistics.median(values)) if values else None
 
@@ -312,7 +386,12 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
     day_slot_values = {}
     completed_day_levels = {}
     completed_day_offsets = {}
-    residual_history = deque()
+    reference_median = _SlidingReferenceMedian(
+        weight_epoch_ms=int(raw[0][0]),
+        window_ms=REFERENCE_WINDOW_MS,
+        older_ms=REFERENCE_OLDER_MS,
+        half_life_ms=REFERENCE_HALF_LIFE_MS,
+    )
     seed_residuals = []
     state = {"near": None, "middle": None}
     pending = {"near": deque(), "middle": deque(), "reference": deque()}
@@ -328,7 +407,6 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
     }
     last_stats_at = 0
     last_state_update_ts = None
-    reference_weight_cache = {}
     artifact_activated = False
     artifact_applied = False
     output = []
@@ -413,7 +491,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         if middle_seed is not None and math.isfinite(float(middle_seed)):
             state["middle"] = float(middle_seed)
         seed_residuals.clear()
-        residual_history.clear()
+        reference_median.clear()
         reference_start = first_live_timestamp_ms - REFERENCE_WINDOW_MS
         reference_end = first_live_timestamp_ms - REFERENCE_OLDER_MS
         for prior_ts, prior_value, _received, _lag, prior_quality, _raw_exact in raw:
@@ -431,7 +509,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
             except (TypeError, ValueError, OverflowError):
                 continue
             if math.isfinite(prior_base):
-                residual_history.append((prior_ts, prior_value - prior_base))
+                reference_median.add(prior_ts, prior_value - prior_base, already_mature=True)
         # Keep the causal, matured replay errors as the initial calibration
         # history. Clearing them here would force every newly built artifact
         # to wait another 28 days despite already having sufficient history.
@@ -497,18 +575,9 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         residual = None if base is None else value - base
         if residual is not None:
             seasonal_ready_count += 1
-        ref_items = []
-        while residual_history and residual_history[0][0] < timestamp_ms - REFERENCE_WINDOW_MS:
-            residual_history.popleft()
-        for prior_ts, prior_residual in residual_history:
-            age = timestamp_ms - prior_ts
-            if REFERENCE_OLDER_MS <= age <= REFERENCE_WINDOW_MS:
-                weight = reference_weight_cache.get(age)
-                if weight is None:
-                    weight = math.exp(-(age - REFERENCE_OLDER_MS) / REFERENCE_HALF_LIFE_MS)
-                    reference_weight_cache[age] = weight
-                ref_items.append((prior_residual, weight))
-        ref_offset = _weighted_median(ref_items) if len(ref_items) >= MIN_REFERENCE_SAMPLES else None
+        # Advance the causal reference window in O(log N) updates. The
+        # exponential weights remain mathematically identical to a full sort.
+        ref_offset = reference_median.median_at(timestamp_ms)
         if ref_offset is not None:
             reference_ready_count += 1
 
@@ -519,7 +588,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                 state["near"] = seed
                 state["middle"] = seed
             # The target used to complete the seed is not scored against itself.
-            residual_history.append((timestamp_ms, residual))
+            reference_median.add(timestamp_ms, residual)
             day_slot_values.setdefault(local_day, {}).setdefault(slot, []).append(value)
             valid_count += 1
             continue
@@ -684,7 +753,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
             last_state_update_ts = timestamp_ms
 
         if residual is not None:
-            residual_history.append((timestamp_ms, residual))
+            reference_median.add(timestamp_ms, residual)
         day_slot_values.setdefault(local_day, {}).setdefault(slot, []).append(value)
         valid_count += 1
 

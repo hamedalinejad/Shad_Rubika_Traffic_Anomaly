@@ -23,6 +23,7 @@ from dashboard_api.baseline_v4_live import (  # noqa: E402
     _replay,
     _select_requested_window,
     _slot,
+    _SlidingReferenceMedian,
     handle_post,
     _weighted_median,
 )
@@ -42,6 +43,35 @@ def synthetic_raw(days: int):
 
 
 class FormulaV4LiveTests(unittest.TestCase):
+    def test_sliding_reference_weighted_median_matches_full_recomputation(self):
+        base_ts = 1_700_000_000_000
+        older_ms = 2 * 60 * 60 * 1000
+        window_ms = 8 * 60 * 60 * 1000
+        half_life_ms = 3 * 60 * 60 * 1000
+        engine = _SlidingReferenceMedian(
+            weight_epoch_ms=base_ts,
+            window_ms=window_ms,
+            older_ms=older_ms,
+            half_life_ms=half_life_ms,
+            min_samples=8,
+        )
+        history = []
+        for index in range(100):
+            timestamp_ms = base_ts + index * 10 * 60 * 1000
+            actual = engine.median_at(timestamp_ms)
+            reference_values = [
+                (value, math.exp(-((timestamp_ms - prior_ts) - older_ms) / half_life_ms))
+                for prior_ts, value in history
+                if older_ms <= timestamp_ms - prior_ts <= window_ms
+            ]
+            expected = _weighted_median(reference_values) if len(reference_values) >= 8 else None
+            self.assertEqual(actual is None, expected is None)
+            if expected is not None:
+                self.assertAlmostEqual(actual, expected, places=12)
+            value = math.sin(index * 0.37) * 9.0 + (index % 11)
+            history.append((timestamp_ms, value))
+            engine.add(timestamp_ms, value)
+
     def test_actual_raw_points_remain_available_before_baseline_is_built(self):
         timestamp_ms = 1_780_000_000_000
         raw = [(timestamp_ms, 123.456789, "2026-12-01T10:00:00Z", 120.0, "valid", "123.4567890123456789")]
