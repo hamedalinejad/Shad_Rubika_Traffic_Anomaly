@@ -608,7 +608,7 @@ function statusText(series: DcnSeries): string {
   return series.status.replace(/_/g, " ");
 }
 
-function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS }: { panel: DcnPanel; search: string; v4Layers?: V4LayerVisibility }) {
+function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS, v4Bands = V4_DEFAULT_BANDS }: { panel: DcnPanel; search: string; v4Layers?: V4LayerVisibility; v4Bands?: V4BandVisibility }) {
   const visible = panel.series.filter((item) => {
     const q = search.trim().toLowerCase();
     return !q || [item.label, item.series_id, item.itemid].some((value) => String(value || "").toLowerCase().includes(q));
@@ -642,7 +642,7 @@ function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS }: { panel: DcnP
             );
           })}
         </div>
-      ) : <Chart series={visible} bands={{ outer: false, inner: false, median: false }} v4Layers={v4Layers} />}
+      ) : <Chart series={visible} bands={{ outer: false, inner: false, median: false }} v4Layers={v4Layers} v4Bands={v4Bands} />}
       <div className="dcn-legend">
         {visible.map((item, index) => (
           <div className="dcn-legend-item" key={(item.series_id || "unregistered") + "-" + item.itemid + "-" + index} title={item.reason || item.series_id || ""}>
@@ -651,6 +651,17 @@ function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS }: { panel: DcnP
             <span style={{ color: item.status === "ready" ? "var(--green)" : "var(--muted)" }}>· {statusText(item)}</span>
           </div>
         ))}
+        {(["near", "middle", "reference"] as const).map((path) => {
+          const available = visible.some((item) => (item.v4_points || []).some((point) =>
+            point[path + "_warning_lower" as keyof V4Point] !== null &&
+            point[path + "_warning_lower" as keyof V4Point] !== undefined &&
+            point[path + "_warning_upper" as keyof V4Point] !== null &&
+            point[path + "_warning_upper" as keyof V4Point] !== undefined
+          ));
+          return v4Bands[path] && available
+            ? <div className="dcn-legend-item" key={"v4-band-" + path}><i className={"dcn-legend-dot v4-panel-band-dot-" + path} /><span>V4 {path.toUpperCase()} EMPIRICAL BAND</span><span>· 5–95% WARNING</span></div>
+            : null;
+        })}
       </div>
       {visible.some((item) => item.status !== "ready") && (
         <div className="dcn-panel-alert">
@@ -661,10 +672,10 @@ function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS }: { panel: DcnP
   );
 }
 
-type QueryAnalyticsProps = { panels: DcnPanel[]; search: string; pointLimit: string; v4Layers?: V4LayerVisibility };
+type QueryAnalyticsProps = { panels: DcnPanel[]; search: string; pointLimit: string; v4Layers?: V4LayerVisibility; v4BandDefaults?: V4BandVisibility };
 
 /** One independent live chart per unique collected series; repeated panel references are deduplicated. */
-function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYERS }: QueryAnalyticsProps) {
+function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYERS, v4BandDefaults = V4_DEFAULT_BANDS }: QueryAnalyticsProps) {
   const uniqueCards = new Map<string, { key: string; panel: DcnPanel; series: DcnSeries; panelTitles: string[] }>();
   for (const panel of panels) {
     panel.series.forEach((series, index) => {
@@ -729,7 +740,7 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
             const latest = ordered.length ? ordered[ordered.length - 1] : null;
             const v4Points = series.v4_points || [];
             const latestV4 = v4Points.length ? v4Points[v4Points.length - 1] : null;
-            const v4BandState = v4BandVisibilityBySeries[key] || V4_DEFAULT_BANDS;
+            const v4BandState = v4BandVisibilityBySeries[key] || v4BandDefaults;
             const v4BandAvailability = {
               near: v4Points.some((point) => Number.isFinite(point.near_warning_lower) && Number.isFinite(point.near_warning_upper)),
               middle: v4Points.some((point) => Number.isFinite(point.middle_warning_lower) && Number.isFinite(point.middle_warning_upper)),
@@ -933,6 +944,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
   const [error, setError] = useState("");
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
   const [v4Layers, setV4Layers] = useState<V4LayerVisibility>(V4_DEFAULT_LAYERS);
+  const [v4BandLayers, setV4BandLayers] = useState<V4BandVisibility>(V4_DEFAULT_BANDS);
   const requestSequence = useRef(0);
 
   const refresh = useCallback(async () => {
@@ -1060,6 +1072,13 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
                 <i className={"v4-toggle-swatch v4-swatch-" + line.layer} /> {line.label}
               </button>
             ))}
+            {(["near", "middle", "reference"] as const).map((path) => (
+              <button key={"band-" + path} type="button" className={v4BandLayers[path] ? "active" : ""}
+                aria-pressed={v4BandLayers[path]}
+                onClick={() => setV4BandLayers(current => ({ ...current, [path]: !current[path] }))}>
+                <i className={"v4-toggle-swatch v4-swatch-" + path} /> {path.toUpperCase()} BAND
+              </button>
+            ))}
           </div>
         )}
         {error && <p role="alert" aria-live="polite" style={{ color: "var(--red)", fontSize: 12 }}>
@@ -1081,7 +1100,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
       </div>
       {data && data.panels.length > 0 ? (
         <div className="dcn-panel-grid">
-          {filteredPanels.map((panel) => <PanelCard key={panel.panel_id} panel={panel} search={search} v4Layers={dashboardType === "shad-rubika" ? v4Layers : V4_HIDDEN_LAYERS} />)}
+          {filteredPanels.map((panel) => <PanelCard key={panel.panel_id} panel={panel} search={search} v4Layers={dashboardType === "shad-rubika" ? v4Layers : V4_HIDDEN_LAYERS} v4Bands={dashboardType === "shad-rubika" ? v4BandLayers : V4_DEFAULT_BANDS} />)}
           {filteredPanels.length === 0 && <div className="dcn-empty-chart">No panels or signals match this filter.</div>}
         </div>
       ) : loading ? (
@@ -1091,7 +1110,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
       ) : (
         <div className="dcn-empty-chart">The source dashboard contains no panels to display.</div>
       )}
-      <QueryAnalytics panels={filteredPanels} search={search} pointLimit={limit} v4Layers={dashboardType === "shad-rubika" ? v4Layers : V4_HIDDEN_LAYERS} />
+      <QueryAnalytics panels={filteredPanels} search={search} pointLimit={limit} v4Layers={dashboardType === "shad-rubika" ? v4Layers : V4_HIDDEN_LAYERS} v4BandDefaults={dashboardType === "shad-rubika" ? v4BandLayers : V4_DEFAULT_BANDS} />
     </div>
   );
 }
