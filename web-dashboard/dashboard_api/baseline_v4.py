@@ -57,7 +57,7 @@ def _read_points(graph_id: str):
             continue
         try:
             with sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=20) as conn:
-                row = conn.execute("SELECT MIN(timestamp_ms),MAX(timestamp_ms),COUNT(*) FROM raw_points").fetchone()
+                row = conn.execute("SELECT MIN(CASE WHEN grid_status!='future_timestamp' THEN timestamp_ms END),MAX(CASE WHEN grid_status!='future_timestamp' THEN timestamp_ms END),COUNT(*) FROM raw_points").fetchone()
                 if row and row[1] is not None:
                     first_values.append(int(row[0]))
                     latest_values.append(int(row[1]))
