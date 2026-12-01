@@ -64,7 +64,7 @@
 
 ### نکته مهم درباره کیفیت داده
 
-Collector در حال حاضر رکورد تازه را با `grid_status="accepted"` می‌نویسد و Timestamp را بدون اعمال فاز ثابت حفظ می‌کند. Conflictها در جدول جداگانه ثبت و از محاسبه کنار گذاشته می‌شوند. در قرارداد فعلی V4، برچسب‌های قدیمی `off_grid`، `out_of_order` و `duplicate` به‌تنهایی دلیل حذف یک Observation نیستند: Timestamp اصلی حفظ می‌شود، ترتیب ورودی با Sort اصلاح می‌شود و نمونه‌های هم‌زمان در Storage Deduplicate می‌شوند. فقط `invalid`، `conflict`، `stale`، `collector_error` و `interpolated` از محاسبه کنار گذاشته می‌شوند. Builder اکنون شمارش تفکیکی وضعیت‌ها و Conflictها را در Artifact ثبت می‌کند. با این حال طبقه‌بندی کامل Stale/Off-grid توسط Collector هنوز وجود ندارد.
+Collector اکنون Observationهای incremental تازه را با `grid_status="accepted"`، داده‌های Initial/Recovery را با `historical_backfill`، داده‌های incremental با Source Lag بیش از آستانه را با `stale` و Timestampهای بیش از tolerance در آینده را با `future_timestamp` ثبت می‌کند. Conflictها در جدول جداگانه ثبت و از محاسبه کنار گذاشته می‌شوند. در قرارداد فعلی V4، برچسب‌های قدیمی `off_grid`، `out_of_order` و `duplicate` به‌تنهایی دلیل حذف یک Observation نیستند: Timestamp اصلی حفظ می‌شود، ترتیب ورودی با Sort اصلاح می‌شود و نمونه‌های هم‌زمان در Storage Deduplicate می‌شوند. `invalid`، `conflict`، `stale`، `future_timestamp`، `collector_error` و `interpolated` از محاسبه کنار گذاشته می‌شوند. Builder اکنون شمارش تفکیکی وضعیت‌ها و Conflictها را در Artifact ثبت می‌کند. طبقه‌بندی Off-grid عمداً تا تعریف یک معیار phase-neutral به تعویق افتاده است.
 
 ## 4. قابلیت‌های سند اصلی که هنوز باقی مانده‌اند
 
