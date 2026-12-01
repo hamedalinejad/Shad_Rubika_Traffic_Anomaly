@@ -35,7 +35,7 @@ MIN_SLOT_SAMPLES = 8
 MIN_DAY_SLOT_COVERAGE = 360
 MIN_REFERENCE_SAMPLES = 8
 SEED_RESIDUAL_SAMPLES = 30
-CALIBRATION_REFRESH_SAMPLES = 30
+CALIBRATION_REFRESH_SAMPLES = 120
 INVALID_QUALITY = {
     "off_grid", "invalid", "conflict", "stale", "duplicate",
     "out_of_order", "collector_error", "interpolated",
