@@ -265,7 +265,10 @@ function Chart({
       (v4BandVisible && visibleV4Bands.some((path) => {
         const row = point as V4Point & Record<string, unknown>;
         return ["inner_lower", "inner_upper", "warning_lower", "warning_upper", "critical_lower", "critical_upper"]
-          .some((suffix) => Number.isFinite(Number(row[path + "_" + suffix])));
+          .some((suffix) => {
+            const value = row[path + "_" + suffix];
+            return value !== null && value !== undefined && Number.isFinite(Number(value));
+          });
       }))
     ))
   );
@@ -324,8 +327,9 @@ function Chart({
         const row = point as V4Point & Record<string, unknown>;
         return visibleV4Bands.flatMap((path) =>
           ["inner_lower", "inner_upper", "warning_lower", "warning_upper", "critical_lower", "critical_upper"]
-            .map((suffix) => Number(row[path + "_" + suffix]))
-            .filter(Number.isFinite)
+            .map((suffix) => row[path + "_" + suffix])
+            .filter((value) => value !== null && value !== undefined && Number.isFinite(Number(value)))
+            .map(Number)
         );
       }) : []),
       ...(baselineVisible && !(item.baseline_points || []).length ? (item.v4_points || []).flatMap((point) => [
@@ -515,10 +519,16 @@ function Chart({
               const warning = bandPath(points, "low_value", "high_value");
               const inner = bandPath(points, "inner_low_value", "inner_high_value");
               const criticalLower = v4Points
-                .filter((point) => Number.isFinite(Number((point as any)[config.path + "_critical_lower"])))
+                .filter((point) => {
+                  const value = (point as any)[config.path + "_critical_lower"];
+                  return value !== null && value !== undefined && Number.isFinite(Number(value));
+                })
                 .map((point) => ({ timestamp_ms: point.timestamp_ms, value: Number((point as any)[config.path + "_critical_lower"]) }));
               const criticalUpper = v4Points
-                .filter((point) => Number.isFinite(Number((point as any)[config.path + "_critical_upper"])))
+                .filter((point) => {
+                  const value = (point as any)[config.path + "_critical_upper"];
+                  return value !== null && value !== undefined && Number.isFinite(Number(value));
+                })
                 .map((point) => ({ timestamp_ms: point.timestamp_ms, value: Number((point as any)[config.path + "_critical_upper"]) }));
               return (
                 <g key={config.path}>
