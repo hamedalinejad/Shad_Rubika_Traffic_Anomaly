@@ -648,7 +648,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
 
         if residual is not None:
             residual_history.append((timestamp_ms, residual))
-        day_slot_values.setdefault(local_day, {})[slot] = value
+        day_slot_values.setdefault(local_day, {}).setdefault(slot, []).append(value)
         valid_count += 1
 
     compute_seconds = time.perf_counter() - started
