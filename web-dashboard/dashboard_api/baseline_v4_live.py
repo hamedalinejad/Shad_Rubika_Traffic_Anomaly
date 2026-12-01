@@ -11,6 +11,7 @@ import math
 import sqlite3
 import statistics
 import time
+import numpy as np
 from collections import defaultdict, deque
 from datetime import datetime, timezone
 from pathlib import Path
@@ -178,25 +179,22 @@ def _median(values):
 
 
 def _calibration_stats(errors):
-    values = [float(value) for _, value in errors]
-    if len(values) < 30:
-        return {"bias": None, "sigma": None, "count": len(values), "ess": None, "span_ms": 0}
-    bias = _median(values)
-    mad = _median([abs(value - bias) for value in values])
-    sigma = 1.4826 * mad if mad is not None else None
-    ess = float(len(values))
-    if len(values) >= 3:
-        mean = sum(values) / len(values)
-        variance = sum((value - mean) ** 2 for value in values) / len(values)
+    values = np.asarray([float(value) for _, value in errors], dtype=np.float64)
+    if values.size < 30:
+        return {"bias": None, "sigma": None, "count": int(values.size), "ess": None, "span_ms": 0}
+    bias = float(np.median(values))
+    mad = float(np.median(np.abs(values - bias)))
+    sigma = 1.4826 * mad if mad > 0 else None
+    ess = float(values.size)
+    if values.size >= 3:
+        centered = values - float(np.mean(values))
+        variance = float(np.dot(centered, centered) / values.size)
         if variance > 0:
-            covariance = sum(
-                (values[index] - mean) * (values[index - 1] - mean)
-                for index in range(1, len(values))
-            ) / (len(values) - 1)
+            covariance = float(np.dot(centered[1:], centered[:-1]) / (values.size - 1))
             rho = max(0.0, min(0.99, covariance / variance))
-            ess = max(1.0, min(float(len(values)), len(values) * (1.0 - rho) / (1.0 + rho)))
+            ess = max(1.0, min(float(values.size), values.size * (1.0 - rho) / (1.0 + rho)))
     span = int(errors[-1][0]) - int(errors[0][0]) if len(errors) > 1 else 0
-    return {"bias": bias, "sigma": sigma, "count": len(values), "ess": ess, "span_ms": max(0, span)}
+    return {"bias": bias, "sigma": sigma, "count": int(values.size), "ess": ess, "span_ms": max(0, span)}
 
 
 def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
@@ -320,11 +318,11 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                     "calibration_count": current["count"],
                     "effective_sample_size": current["ess"] if enough else None,
                     "calibration_days": round(current["span_ms"] / DAY_MS, 3),
-                    "calibration_status": "READY" if current["span_ms"] >= CALIBRATION_DAYS * DAY_MS and enough else "WARMUP",
+                    "calibration_status": "CALIBRATED_REVIEW" if current["span_ms"] >= CALIBRATION_DAYS * DAY_MS and enough else "WARMUP",
                 }
             ref_count = len(ref_items)
-            overall_ready = all(point_stats[name]["calibration_status"] == "READY" for name in ("near", "middle", "reference")) and reference_expected is not None
-            last_status = "READY" if overall_ready else "WARMUP"
+            calibration_review = all(point_stats[name]["calibration_status"] == "CALIBRATED_REVIEW" for name in ("near", "middle", "reference")) and reference_expected is not None
+            last_status = "CALIBRATED_REVIEW" if calibration_review else "WARMUP"
             record = {
                 "timestamp_ms": timestamp_ms,
                 "actual_raw": value,
@@ -391,7 +389,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
     compute_seconds = time.perf_counter() - started
     output = output[-CACHE_MAX_POINTS:]
     latest_output = output[-1] if output else None
-    model_status = "READY" if latest_output and latest_output["status"] == "READY" else "WARMUP"
+    model_status = "CALIBRATED_REVIEW" if latest_output and latest_output["status"] == "CALIBRATED_REVIEW" else "WARMUP"
     diagnostics = {
         "status": model_status,
         "artifact_id": artifact_id,
@@ -408,7 +406,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         "near_tau_minutes": near_tau / 60.0,
         "middle_tau_minutes": middle_tau / 60.0,
         "compute_seconds": round(compute_seconds, 4),
-        "note": "Causal replay; every target is evaluated before its raw value updates model state. Bands remain unavailable until empirical thresholds are approved.",
+        "note": "Causal replay; every target is evaluated before its raw value updates model state. CALIBRATED_REVIEW is not operational READY: the minimum ESS and empirical band/event-budget policy still require approval.",
         **source_meta,
     }
     return output, diagnostics
