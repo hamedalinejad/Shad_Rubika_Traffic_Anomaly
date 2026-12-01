@@ -88,6 +88,42 @@ class FormulaV4LiveTests(unittest.TestCase):
         self.assertEqual(item["time_alignment"], "independent_source_timestamps")
         self.assertEqual([point["timestamp_ms"] for point in item["points"]], [1_010_000, 2_015_000])
 
+    def test_no_match_response_exposes_requested_and_available_ranges(self):
+        payload = json.dumps({
+            "series_timestamps": {"TEST": [10_000_000, 11_000_000]}
+        }).encode("utf-8")
+
+        class Handler:
+            def __init__(self):
+                self.headers = {"Content-Length": str(len(payload))}
+                self.rfile = io.BytesIO(payload)
+                self.status = None
+                self.response = None
+
+            def send_json(self, status, response):
+                self.status = status
+                self.response = response
+
+        graph = {"graph_id": "test", "series_id": "TEST"}
+        model_points = [
+            {"timestamp_ms": 1_000_000, "source_timestamp_ms": 1_000_000},
+            {"timestamp_ms": 2_000_000, "source_timestamp_ms": 2_000_000},
+        ]
+        handler = Handler()
+        with patch("dashboard_api.baseline_v4_live._registry", return_value={"TEST": graph}), patch(
+            "dashboard_api.baseline_v4_live._get_model",
+            return_value=(model_points, {"status": "WARMUP"}, "artifact-1"),
+        ):
+            handle_post(handler, "/api/baseline-v4/live", urlparse("/api/baseline-v4/live"))
+
+        item = handler.response["items"]["TEST"]
+        self.assertEqual(item["status"], "NO_MATCHING_TIME_WINDOW")
+        self.assertEqual(item["requested_window_start_ms"], 10_000_000)
+        self.assertEqual(item["requested_window_end_ms"], 11_000_000)
+        self.assertEqual(item["available_window_start_ms"], 1_000_000)
+        self.assertEqual(item["available_window_end_ms"], 2_000_000)
+        self.assertIn("Compare source clock", item["reason"])
+
     def test_same_clock_time_slot_ignores_weekday_identity(self):
         first = 1_700_000_001_137  # Same instant next week must map to the same clock slot.
         next_week = first + 7 * 86_400_000
