@@ -299,7 +299,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         return daily_level + shape_offset, exact_count, len(weighted)
 
     def activate_initial_artifact(first_live_timestamp_ms: int):
-        nonlocal artifact_applied, last_stats_at, last_state_update_ts
+        nonlocal artifact_applied, last_state_update_ts
         # The builder's frozen slot profile is valid for targets strictly newer
         # than its source cutoff. Historical targets stay causal-replayed so
         # their Expected values never include themselves or later observations.
@@ -361,7 +361,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                 base, slot_count, seasonal_reference_count = seasonal_for(slot, local_day)
                 seasonal_source = "CAUSAL_REPLAY_FALLBACK"
         else:
-            base, slot_count, seasonal_reference_count = seasonal_for(slot, timestamp_ms)
+            base, slot_count, seasonal_reference_count = seasonal_for(slot, local_day)
             seasonal_source = "CAUSAL_REPLAY"
         residual = None if base is None else value - base
         if residual is not None:
