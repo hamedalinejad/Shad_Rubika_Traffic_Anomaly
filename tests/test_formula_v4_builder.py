@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 from unittest.mock import patch
 
 from dashboard_api import baseline_v4
@@ -63,6 +64,26 @@ class FormulaV4BuilderTests(unittest.TestCase):
         for item in reversed(self.patches):
             item.stop()
         self.temp.cleanup()
+
+    def test_runs_endpoint_parses_graph_id_query(self):
+        class Handler:
+            def __init__(self):
+                self.status = None
+                self.payload = None
+
+            def send_json(self, status, payload):
+                self.status = status
+                self.payload = payload
+
+        handler = Handler()
+        handled = baseline_v4.handle_get(
+            handler,
+            "/api/baseline-v4/runs",
+            urlparse("/api/baseline-v4/runs?graph_id=test_graph"),
+        )
+        self.assertTrue(handled)
+        self.assertEqual(handler.status, 200)
+        self.assertEqual(handler.payload, {"runs": []})
 
     def test_minimum_slot_support_counts_distinct_local_days(self):
         result = baseline_v4.build_one(self.graph_id, min_points=100)
