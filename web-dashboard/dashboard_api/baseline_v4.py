@@ -105,6 +105,7 @@ def _read_points(graph_id: str):
     points = [(ts, *rows[ts]) for ts in sorted(rows)]
     graph["_store_first_timestamp_ms"] = store_first_ts
     graph["_store_last_timestamp_ms"] = store_last_ts
+    graph["_conflicted_timestamps"] = conflicted
     graph["_read_quality"] = {
         "conflicted_timestamps_excluded": conflict_count_total,
         "rows_remaining_after_conflict_exclusion": len(points),
