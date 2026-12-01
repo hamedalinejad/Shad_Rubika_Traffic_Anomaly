@@ -442,7 +442,19 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         # reported as applied to live points.
         artifact_applied = bool(artifact_slots)
 
-    for timestamp_ms, value, collected_at, source_lag, quality, raw_value_exact in raw:
+    for raw_row in raw:
+        # Accept the original five-field replay tuple used by legacy callers
+        # as well as the six-field exact-value tuple emitted by the current
+        # SQLite reader. Existing values remain numerically unchanged.
+        if len(raw_row) == 5:
+            timestamp_ms, value, collected_at, source_lag, quality = raw_row
+            raw_value_exact = str(value)
+        elif len(raw_row) == 6:
+            timestamp_ms, value, collected_at, source_lag, quality, raw_value_exact = raw_row
+        else:
+            raise FormulaV4LiveError(
+                f"Invalid raw observation tuple length: expected 5 or 6, got {len(raw_row)}."
+            )
         # Non-finite, off-grid, duplicate/conflict and collector-fault samples
         # are not model observations. They remain present in the raw store.
         if quality.casefold() in INVALID_QUALITY or not math.isfinite(value) or value < 0:

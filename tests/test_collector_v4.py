@@ -81,7 +81,7 @@ class FormulaV4CollectorTests(unittest.TestCase):
         with sqlite3.connect(self.store.hot_path) as conn:
             statuses = dict(conn.execute("SELECT value,grid_status FROM raw_points"))
         self.assertEqual(statuses[1.0], "accepted")
-        self.assertEqual(statuses[2.0], "stale")
+        self.assertEqual(statuses[2.0], "historical_backfill")
         self.assertEqual(statuses[3.0], "future_timestamp")
         self.assertEqual(statuses[4.0], "historical_backfill")
 

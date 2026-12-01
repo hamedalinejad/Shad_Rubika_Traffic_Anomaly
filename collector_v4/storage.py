@@ -575,7 +575,12 @@ class GraphStore:
             if not rows:
                 return 0
             cold.execute("BEGIN IMMEDIATE")
-            cold.executemany("INSERT OR IGNORE INTO raw_points VALUES(?,?,?,?,?,?)", rows)
+            cold.executemany(
+                "INSERT OR IGNORE INTO raw_points("
+                "timestamp_ms,value,collected_at_utc,source_lag_seconds,grid_status,query_hash,value_raw"
+                ") VALUES(?,?,?,?,?,?,?)",
+                rows,
+            )
             for row in rows:
                 value = cold.execute(
                     "SELECT value FROM raw_points WHERE timestamp_ms=?", (row[0],)
