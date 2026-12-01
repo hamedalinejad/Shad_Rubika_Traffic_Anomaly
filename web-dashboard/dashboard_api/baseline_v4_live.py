@@ -310,11 +310,23 @@ def _calibration_stats(errors):
     """Robust causal error statistics plus cadence-neutral two-minute support.
 
     Raw errors determine bias, MAD and empirical quantiles. ESS is calculated
-    on one median error per two-minute clock bucket so 10s/15s collectors do
-    not appear to have hundreds of independent samples per two-minute slot.
+    on one median error per two-minute clock bucket. Structured NumPy ingestion
+    and vectorized bucket sorting avoid rebuilding Python dictionaries over
+    the entire 28-day history at every hourly calibration refresh.
     """
-    rows = [(int(ts), float(value)) for ts, value in errors if math.isfinite(float(value))]
-    if not rows:
+    error_count = len(errors)
+    if error_count <= 0:
+        structured = np.empty(0, dtype=[("timestamp_ms", np.int64), ("value", np.float64)])
+    else:
+        structured = np.fromiter(
+            ((int(ts), float(value)) for ts, value in errors),
+            dtype=[("timestamp_ms", np.int64), ("value", np.float64)],
+            count=error_count,
+        )
+    finite = np.isfinite(structured["value"])
+    timestamps_raw = structured["timestamp_ms"][finite]
+    values_raw = structured["value"][finite]
+    if values_raw.size == 0:
         return {
             "bias": None, "sigma": None, "count": 0, "raw_count": 0, "bucket_count": 0, "ess": 0.0,
             "span_ms": 0, "coverage": 0.0,
@@ -322,24 +334,33 @@ def _calibration_stats(errors):
             "error_q75": None, "error_q95": None, "error_q99": None,
         }
 
-    bins = defaultdict(list)
-    for timestamp_ms, value in rows:
-        bins[timestamp_ms // GRID_MS].append(value)
-    ordered_bins = sorted(bins)
-    bucket_values = np.asarray(
-        [float(np.median(bins[key])) for key in ordered_bins],
-        dtype=np.float64,
+    bucket_ids = timestamps_raw // GRID_MS
+    order = np.argsort(bucket_ids, kind="stable")
+    ordered_bins = bucket_ids[order]
+    ordered_values = values_raw[order]
+    unique_bins, first_indices, bucket_sizes = np.unique(
+        ordered_bins, return_index=True, return_counts=True
     )
-    # One two-minute bucket contributes one observation to every statistic.
-    # Dense 10s/15s collection must not dominate Bias, MAD or quantiles.
-    timestamps = [int(key * GRID_MS) for key in ordered_bins]
-    values = bucket_values
-    bias = float(np.median(values))
-    mad = float(np.median(np.abs(values - bias)))
+    if np.all(bucket_sizes == 1):
+        bucket_values = ordered_values
+    else:
+        # Preserve the exact median-per-two-minute-bucket contract for denser
+        # 10s/15s collectors; only occupied buckets need a Python median call.
+        bucket_values = np.fromiter(
+            (
+                float(np.median(ordered_values[start:start + size]))
+                for start, size in zip(first_indices, bucket_sizes)
+            ),
+            dtype=np.float64,
+            count=len(unique_bins),
+        )
+
+    bias = float(np.median(bucket_values))
+    mad = float(np.median(np.abs(bucket_values - bias)))
     sigma = 1.4826 * mad if mad > 0 else None
     bucket_count = int(bucket_values.size)
-    first_bin = min(bins)
-    last_bin = max(bins)
+    first_bin = int(unique_bins[0])
+    last_bin = int(unique_bins[-1])
     expected_bins = max(1, last_bin - first_bin + 1)
     coverage = min(1.0, bucket_count / expected_bins)
 
@@ -352,14 +373,14 @@ def _calibration_stats(errors):
             rho = max(0.0, min(0.99, covariance / variance))
             ess = max(1.0, min(float(bucket_count), bucket_count * (1.0 - rho) / (1.0 + rho)))
 
-    quantiles = np.quantile(values, [0.01, 0.05, 0.25, 0.75, 0.95, 0.99])
-    span = max(timestamps) - min(timestamps)
+    quantiles = np.quantile(bucket_values, [0.01, 0.05, 0.25, 0.75, 0.95, 0.99])
+    span = (last_bin - first_bin) * GRID_MS
     return {
         "bias": bias,
         "sigma": sigma,
-        "count": int(bucket_count),
-        "raw_count": int(len(rows)),
-        "bucket_count": int(bucket_count),
+        "count": bucket_count,
+        "raw_count": int(values_raw.size),
+        "bucket_count": bucket_count,
         "ess": float(ess),
         "span_ms": max(0, int(span)),
         "coverage": float(coverage),

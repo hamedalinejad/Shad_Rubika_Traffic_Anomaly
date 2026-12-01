@@ -43,6 +43,22 @@ def synthetic_raw(days: int):
 
 
 class FormulaV4LiveTests(unittest.TestCase):
+    def test_calibration_stats_preserves_bucket_medians_and_ignores_nonfinite_values(self):
+        start = 1_700_000_000_000
+        stats = _calibration_stats([
+            (start, 1.0),
+            (start + 10_000, 3.0),
+            (start + GRID_MS, 5.0),
+            (start + GRID_MS + 10_000, 9.0),
+            (start + 2 * GRID_MS, float("nan")),
+        ])
+        self.assertEqual(stats["raw_count"], 4)
+        self.assertEqual(stats["bucket_count"], 2)
+        self.assertEqual(stats["count"], 2)
+        self.assertEqual(stats["bias"], 4.5)
+        self.assertEqual(stats["span_ms"], GRID_MS)
+        self.assertEqual(stats["coverage"], 1.0)
+
     def test_sliding_reference_weighted_median_matches_full_recomputation(self):
         base_ts = 1_700_000_000_000
         older_ms = 2 * 60 * 60 * 1000
