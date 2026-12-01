@@ -189,14 +189,12 @@ def _fetch(client, graph, ranges, cfg, store, query_hash):
     return totals
 
 
-def collect_graph(cfg, graph):
-    store = None
+def _collect_graph_with_store(cfg, graph, store):
     now_ms = int(time.time() * 1000)
     started = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
     mode = "initial"
     start_ms = max(0, now_ms - int(cfg.get("initial_history_days", 100)) * 86400000)
     try:
-        store = GraphStore(graph, hot_days=int(cfg.get("hot_days", 100)))
         client = _client(cfg)
         last = store.latest_timestamp()
         mode = "initial" if last is None else "incremental"
@@ -284,6 +282,16 @@ def collect_graph(cfg, graph):
             except Exception as record_exc:
                 print(f"ERROR {graph['graph_id']}: unable to record failed run: {record_exc}")
         print(f"ERROR {graph['graph_id']}: {type(exc).__name__}: {exc}")
+        return False
+
+
+def collect_graph(cfg, graph):
+    store = GraphStore(graph, hot_days=int(cfg.get("hot_days", 100)))
+    try:
+        with store.single_instance_lock():
+            return _collect_graph_with_store(cfg, graph, store)
+    except RuntimeError as exc:
+        print(f"SKIP {graph['graph_id']}: {exc}")
         return False
 
 
