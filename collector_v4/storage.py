@@ -91,6 +91,11 @@ class GraphStore:
                 )"""
             )
 
+        # Dedicated lookup indexes keep recovery and ledger cleanup bounded.
+        with self._connect(self.hot_path) as conn:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_chunks_status_updated ON collection_chunks(status, updated_at_utc)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_finished ON collection_runs(finished_at_utc)")
+
     def _init_metadata(self) -> None:
         if not self.metadata_path.exists():
             self._write_metadata({
@@ -325,8 +330,9 @@ class GraphStore:
                 (started, utc_now(), mode, start, end, received, inserted, status, error),
             )
         meta = json.loads(self.metadata_path.read_text(encoding="utf-8"))
+        initial = meta.get("initial_collection") or {}
         if mode == "initial":
-            meta["initial_collection"] = {
+            initial = {
                 "requested_days": self.hot_days,
                 "requested_from_ms": start,
                 "requested_to_ms": end,
@@ -335,6 +341,15 @@ class GraphStore:
                 "status": status,
                 "quality": quality or {},
             }
+        elif initial.get("status") == "partial_history" and status == "success":
+            if not self.pending_chunks(limit=1):
+                initial["status"] = "success"
+                initial["actual_from_ms"] = self.first_timestamp()
+                initial["actual_to_ms"] = self.latest_timestamp()
+                initial["recovered_at_utc"] = utc_now()
+                initial["recovery_quality"] = quality or {}
+        if initial:
+            meta["initial_collection"] = initial
         meta["last_collection_status"] = status
         if quality is not None:
             meta["last_collection_quality"] = quality
@@ -361,27 +376,18 @@ class GraphStore:
             first = int(first) if first is not None else None
             last = int(last) if last is not None else None
 
-            cadence_ms = None
-            delta_count = max(0, total - 1)
-            if delta_count:
-                offset = (delta_count - 1) // 2
-                limit = 1 if delta_count % 2 else 2
-                rows = conn.execute(
-                    """SELECT delta_ms FROM (
-                           SELECT timestamp_ms - LAG(timestamp_ms) OVER (ORDER BY timestamp_ms) AS delta_ms
-                           FROM (
-                               SELECT timestamp_ms FROM raw_points
-                               UNION
-                               SELECT timestamp_ms FROM cold_db.raw_points
-                           )
-                       )
-                       WHERE delta_ms > 0
-                       ORDER BY delta_ms
-                       LIMIT ? OFFSET ?""",
-                    (limit, offset),
-                ).fetchall()
-                if rows:
-                    cadence_ms = sum(float(row[0]) for row in rows) / len(rows)
+            # Estimate cadence from a bounded tail sample. Do not sort the
+            # lifetime Cold database on every two-minute collector cycle.
+            recent = [int(row[0]) for row in conn.execute(
+                """SELECT timestamp_ms FROM (
+                       SELECT timestamp_ms FROM raw_points
+                       UNION
+                       SELECT timestamp_ms FROM cold_db.raw_points
+                   ) ORDER BY timestamp_ms DESC LIMIT 10001"""
+            ).fetchall()]
+            recent.sort()
+            deltas = [right - left for left, right in zip(recent, recent[1:]) if right > left]
+            cadence_ms = float(sorted(deltas)[len(deltas) // 2]) if deltas else None
 
         expected = (
             int(round((last - first) / cadence_ms)) + 1
@@ -405,6 +411,15 @@ class GraphStore:
         }
         self._write_metadata(meta)
         return meta["coverage"]
+
+    def prune_ledgers(self, retention_days: int = 30) -> dict:
+        """Bound operational ledger growth while preserving unresolved recovery work."""
+        cutoff = datetime.now(timezone.utc).timestamp() - max(7, int(retention_days)) * 86400
+        cutoff_utc = datetime.fromtimestamp(cutoff, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        with self._connect(self.hot_path) as conn:
+            runs = conn.execute("DELETE FROM collection_runs WHERE finished_at_utc < ?", (cutoff_utc,)).rowcount
+            chunks = conn.execute("DELETE FROM collection_chunks WHERE status='success' AND updated_at_utc < ?", (cutoff_utc,)).rowcount
+        return {"runs_deleted": max(0, int(runs)), "successful_chunks_deleted": max(0, int(chunks))}
 
     def move_expired(self, now_ms=None, *, refresh: bool = True):
         now_ms = now_ms or int(datetime.now(timezone.utc).timestamp() * 1000)
