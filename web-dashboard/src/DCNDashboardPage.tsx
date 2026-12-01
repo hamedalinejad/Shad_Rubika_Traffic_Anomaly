@@ -1125,7 +1125,17 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
           };
         }),
       }));
-      setData({ ...result, panels: panelsWithBaselines } as DcnPayload);
+      const v4ReadySeriesCount = new Set(
+        panelsWithBaselines.flatMap((panel) => panel.series
+          .filter((series) => (series.v4_points || []).length > 0)
+          .map((series) => series.series_id)
+          .filter((seriesId): seriesId is string => Boolean(seriesId)))
+      ).size;
+      setData({
+        ...result,
+        ready_series_count: dashboardType === "shad-rubika" ? v4ReadySeriesCount : result.ready_series_count,
+        panels: panelsWithBaselines,
+      } as DcnPayload);
       setLastUpdatedAt(Date.now());
       setError("");
     } catch (reason) {

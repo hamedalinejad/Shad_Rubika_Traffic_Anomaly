@@ -14,7 +14,6 @@ Strategy now:
 from __future__ import annotations
 
 import math
-from decimal import Decimal, InvalidOperation
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Optional, Sequence
