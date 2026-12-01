@@ -364,9 +364,13 @@ function Chart({
                   {path && <path d={path} fill="none" stroke={line.color} strokeWidth="2.2" strokeDasharray={line.dash} strokeLinecap="round" strokeLinejoin="round">
                     <title>Formula V4 · {line.label} · {points.length} causal points · artifact {item.v4_artifact_id || "not identified"}</title>
                   </path>}
-                  <circle cx={xAt(latest.timestamp_ms)} cy={yAt(latest.value)} r="3.3" fill={line.color} stroke="#fff" strokeWidth="1.2">
-                    <title>{line.label} · {numberLabel(latest.value)} · {timeLabel(latest.timestamp_ms)} IRAN · Actual {detail.actual_raw == null ? "—" : numberLabel(detail.actual_raw)} · Z {zValue == null ? "—" : Number(zValue).toFixed(3)} · {detail.status || "WARMUP"}</title>
-                  </circle>
+                  {points.map((point) => {
+                    const source = point.source;
+                    const pointZ = line.layer === "middle" ? source.middle_z : line.layer === "reference" ? source.reference_z : source.near_z;
+                    return <circle key={line.key + "-" + point.timestamp_ms} cx={xAt(point.timestamp_ms)} cy={yAt(point.value)} r="2.5" fill={line.color} fillOpacity="0.62" stroke="#fff" strokeWidth="0.6">
+                      <title>{line.label} · {numberLabel(point.value)} · {timeLabel(point.timestamp_ms)} IRAN · Actual {source.actual_raw == null ? "—" : numberLabel(source.actual_raw)} · Error {source[line.layer === "middle" ? "middle_error" : line.layer === "reference" ? "reference_error" : "near_error"] == null ? "—" : numberLabel(Number(source[line.layer === "middle" ? "middle_error" : line.layer === "reference" ? "reference_error" : "near_error"]))} · Bias {source[line.layer === "middle" ? "middle_bias" : line.layer === "reference" ? "reference_bias" : "near_bias"] == null ? "—" : numberLabel(Number(source[line.layer === "middle" ? "middle_bias" : line.layer === "reference" ? "reference_bias" : "near_bias"]))} · Sigma {source[line.layer === "middle" ? "middle_sigma" : line.layer === "reference" ? "reference_sigma" : "near_sigma"] == null ? "—" : numberLabel(Number(source[line.layer === "middle" ? "middle_sigma" : line.layer === "reference" ? "reference_sigma" : "near_sigma"]))} · Z {pointZ == null ? "—" : Number(pointZ).toFixed(3)} · Quality {source.quality || "unknown"} · {source.status || "WARMUP"}</title>
+                    </circle>;
+                  })}
                 </g>
               );
             })}
@@ -724,9 +728,13 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
         try {
           const v4Result = await fetchBaselineV4Live(seriesTimestamps);
           v4Items = v4Result?.items || {};
-        } catch {
+        } catch (reason) {
           // Formula V4 is an experimental overlay; a V4 API failure must not block live telemetry.
-          v4Items = {};
+          const message = errorMessage(reason);
+          v4Items = Object.fromEntries(Object.keys(seriesTimestamps).map((sid) => [
+            sid,
+            { status: "API_UNAVAILABLE", reason: message, points: [] },
+          ]));
         }
       }
       if (requestId !== requestSequence.current) return;
