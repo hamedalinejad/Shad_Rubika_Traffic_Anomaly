@@ -113,7 +113,7 @@ def _max_points_for_range(cfg, graph, store, ranges):
     return min(hard_cap, max(2000, estimated))
 
 
-def _fetch(client, graph, ranges, cfg, store, query_hash):
+def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=None):
     ranges = list(dict.fromkeys((int(start), int(end)) for start, end in ranges if end > start))
     if not ranges:
         return {
@@ -157,7 +157,12 @@ def _fetch(client, graph, ranges, cfg, store, query_hash):
             label = datetime.fromtimestamp(start / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M")
             try:
                 points, attempts = future.result()
-                stats = store.insert_points(points, query_hash)
+                stats = store.insert_points(
+                    points, query_hash,
+                    historical_backfill=(start, end) in (historical_ranges or set()),
+                    max_source_lag_seconds=float(cfg.get("max_source_lag_seconds", 1800)),
+                    future_tolerance_seconds=float(cfg.get("future_timestamp_tolerance_seconds", 120)),
+                )
                 store.record_chunk(
                     start, end, "success", attempts=attempts + 1, stats=stats
                 )
@@ -224,7 +229,13 @@ def _collect_graph_with_store(cfg, graph, store):
         ranges = list(dict.fromkeys(recovery_ranges + current_ranges))
         query_hash = hashlib.sha256((ROOT / graph["query_file"]).read_bytes()).hexdigest()
 
-        summary = _fetch(client, graph, ranges, cfg, store, query_hash)
+        historical_ranges = set(recovery_ranges)
+        if mode == "initial":
+            historical_ranges.update(current_ranges)
+        summary = _fetch(
+            client, graph, ranges, cfg, store, query_hash,
+            historical_ranges=historical_ranges,
+        )
         cold_moved = store.move_expired(now_ms, refresh=False)
         coverage = store.refresh_metadata()
         ledger_cleanup = store.prune_ledgers(int(cfg.get("ledger_retention_days", 30)))
