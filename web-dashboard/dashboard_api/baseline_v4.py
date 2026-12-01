@@ -220,6 +220,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
         "initial_state": {
             "near_tau_minutes": 6,
             "near_clip_sigma": 2.5,
+            "middle_clip_sigma": 2.5,
             "middle_tau_minutes": 24,
             "middle_status": "experimental",
             "near_residual_seed_raw": residual_seed,
