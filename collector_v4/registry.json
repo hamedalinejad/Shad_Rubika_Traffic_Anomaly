@@ -34,5 +34,8 @@
   "incremental_overlap_seconds": 900,
   "max_recovery_chunks_per_cycle": 2,
   "fallback_cadence_seconds": 10,
-  "max_data_points_per_chunk": 1000000
+  "max_data_points_per_chunk": 1000000,
+  "max_source_lag_seconds": 1800,
+  "future_timestamp_tolerance_seconds": 120,
+  "ledger_retention_days": 30
 }
