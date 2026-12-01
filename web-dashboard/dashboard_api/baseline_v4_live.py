@@ -1,0 +1,507 @@
+"""Causal Formula V4 replay for the Shad/Rubika live dashboard.
+
+This module reads V4 raw Hot/Cold stores only. It never writes to the Collector
+Bus, Core, active Baseline, or source history. Every target is evaluated before
+its own value is allowed into seasonal, reference, or calibration state.
+"""
+from __future__ import annotations
+
+import json
+import math
+import sqlite3
+import statistics
+import time
+from collections import defaultdict, deque
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import parse_qs
+from zoneinfo import ZoneInfo
+
+ROOT = Path(__file__).resolve().parents[2]
+REGISTRY_PATH = ROOT / "collector_v4" / "registry.json"
+ARTIFACT_ROOT = ROOT / "data" / "baseline_v4"
+CACHE_MAX_POINTS = 2000
+DAY_MS = 86_400_000
+GRID_MS = 120_000
+GRID_PHASE_MS = 60_000
+SEASONAL_DAYS = 42
+CALIBRATION_DAYS = 28
+REFERENCE_OLDER_MS = 2 * 60 * 60 * 1000
+REFERENCE_WINDOW_MS = 26 * 60 * 60 * 1000
+REFERENCE_HALF_LIFE_MS = 12 * 60 * 60 * 1000
+MIN_SLOT_SAMPLES = 8
+MIN_REFERENCE_SAMPLES = 8
+SEED_RESIDUAL_SAMPLES = 30
+CALIBRATION_REFRESH_SAMPLES = 30
+INVALID_QUALITY = {
+    "off_grid", "invalid", "conflict", "stale", "duplicate",
+    "out_of_order", "collector_error", "interpolated",
+}
+TZ = ZoneInfo("Asia/Tehran")
+
+
+class FormulaV4LiveError(RuntimeError):
+    pass
+
+
+def _registry():
+    data = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
+    return {str(row["series_id"]): row for row in data.get("graphs", []) if row.get("series_id")}
+
+
+def _artifact_for(graph: dict):
+    root = ARTIFACT_ROOT / graph["graph_id"]
+    latest_path = root / "latest.json"
+    if not latest_path.is_file():
+        return None, None
+    latest = json.loads(latest_path.read_text(encoding="utf-8"))
+    artifact_id = str(latest.get("artifact_id") or "")
+    if not artifact_id or Path(artifact_id).name != artifact_id:
+        return None, None
+    artifact_path = root / "versions" / artifact_id / "artifact.json"
+    if not artifact_path.is_file():
+        return None, None
+    artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+    if artifact.get("graph_id") != graph.get("graph_id") or artifact.get("series_id") != graph.get("series_id"):
+        raise FormulaV4LiveError("The saved V4 artifact does not match the selected graph.")
+    return artifact_id, artifact
+
+
+def _db_paths(graph_id: str):
+    base = ROOT / "data" / "graphs" / graph_id
+    return [
+        base / "cold" / f"{graph_id}_cold.sqlite",
+        base / "hot" / f"{graph_id}_hot.sqlite",
+    ]
+
+
+def _db_signature(paths):
+    signature = []
+    for path in paths:
+        for candidate in (path, Path(str(path) + "-wal")):
+            try:
+                stat = candidate.stat()
+                signature.append((str(candidate), stat.st_size, stat.st_mtime_ns))
+            except OSError:
+                signature.append((str(candidate), None, None))
+    return signature
+
+
+def _read_raw(graph: dict):
+    paths = _db_paths(graph["graph_id"])
+    latest_values = []
+    for path in paths:
+        if not path.is_file():
+            continue
+        try:
+            with sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=20) as conn:
+                row = conn.execute("SELECT MAX(timestamp_ms) FROM raw_points").fetchone()
+                if row and row[0] is not None:
+                    latest_values.append(int(row[0]))
+        except sqlite3.Error as exc:
+            raise FormulaV4LiveError(f"Cannot inspect {path.name}: {exc}") from exc
+    if not latest_values:
+        return [], {"raw_count": 0, "valid_count": 0, "latest_timestamp_ms": None}, _db_signature(paths)
+    latest_ts = max(latest_values)
+    # 44 days leaves enough room to evaluate the requested tail causally while
+    # retaining the full 42-day Seasonal window and the 26-hour Reference lag.
+    cutoff = latest_ts - (SEASONAL_DAYS + 2) * DAY_MS
+    rows = {}
+    conflicts = set()
+    for path in paths:
+        if not path.is_file():
+            continue
+        try:
+            with sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=20) as conn:
+                try:
+                    conflicts.update(int(row[0]) for row in conn.execute(
+                        "SELECT DISTINCT timestamp_ms FROM conflicts WHERE timestamp_ms >= ?", (cutoff,)
+                    ))
+                except sqlite3.Error:
+                    pass
+                for ts, value, collected, lag, quality in conn.execute(
+                    "SELECT timestamp_ms,value,collected_at_utc,source_lag_seconds,grid_status "
+                    "FROM raw_points WHERE timestamp_ms >= ? ORDER BY timestamp_ms", (cutoff,)
+                ):
+                    ts = int(ts)
+                    try:
+                        value = float(value)
+                    except (TypeError, ValueError, OverflowError):
+                        conflicts.add(ts)
+                        continue
+                    if not math.isfinite(value):
+                        conflicts.add(ts)
+                        continue
+                    record = (value, collected, lag, str(quality or "unknown"))
+                    previous = rows.get(ts)
+                    if previous is not None and previous[0] != value:
+                        conflicts.add(ts)
+                    else:
+                        rows.setdefault(ts, record)
+        except sqlite3.Error as exc:
+            raise FormulaV4LiveError(f"Cannot read {path.name}: {exc}") from exc
+    for ts in conflicts:
+        rows.pop(ts, None)
+    raw = [(ts, *rows[ts]) for ts in sorted(rows)]
+    return raw, {
+        "raw_count": len(rows) + len(conflicts),
+        "valid_count": len(raw),
+        "conflict_count": len(conflicts),
+        "latest_timestamp_ms": latest_ts,
+        "read_from_timestamp_ms": cutoff,
+        "hot_cold_signature": _db_signature(paths),
+    }, _db_signature(paths)
+
+
+def _slot(timestamp_ms: int) -> int:
+    local = datetime.fromtimestamp(timestamp_ms / 1000, timezone.utc).astimezone(TZ)
+    return local.hour * 30 + local.minute // 2
+
+
+def _weighted_median(values):
+    if not values:
+        return None
+    ordered = sorted((float(value), float(weight)) for value, weight in values if weight > 0)
+    if not ordered:
+        return None
+    midpoint = sum(weight for _, weight in ordered) / 2.0
+    running = 0.0
+    for value, weight in ordered:
+        running += weight
+        if running >= midpoint:
+            return value
+    return ordered[-1][0]
+
+
+def _median(values):
+    return float(statistics.median(values)) if values else None
+
+
+def _calibration_stats(errors):
+    values = [float(value) for _, value in errors]
+    if len(values) < 30:
+        return {"bias": None, "sigma": None, "count": len(values), "ess": None, "span_ms": 0}
+    bias = _median(values)
+    mad = _median([abs(value - bias) for value in values])
+    sigma = 1.4826 * mad if mad is not None else None
+    ess = float(len(values))
+    if len(values) >= 3:
+        mean = sum(values) / len(values)
+        variance = sum((value - mean) ** 2 for value in values) / len(values)
+        if variance > 0:
+            covariance = sum(
+                (values[index] - mean) * (values[index - 1] - mean)
+                for index in range(1, len(values))
+            ) / (len(values) - 1)
+            rho = max(0.0, min(0.99, covariance / variance))
+            ess = max(1.0, min(float(len(values)), len(values) * (1.0 - rho) / (1.0 + rho)))
+    span = int(errors[-1][0]) - int(errors[0][0]) if len(errors) > 1 else 0
+    return {"bias": bias, "sigma": sigma, "count": len(values), "ess": ess, "span_ms": max(0, span)}
+
+
+def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
+    started = time.perf_counter()
+    if not raw:
+        return [], {"status": "NO_DATA", **source_meta}
+    params = artifact.get("initial_state") or {}
+    near_tau = max(1.0, float(params.get("near_tau_minutes") or 6.0)) * 60.0
+    middle_tau = max(1.0, float(params.get("middle_tau_minutes") or 24.0)) * 60.0
+    clip_sigma = max(0.1, float(params.get("near_clip_sigma") or 2.5))
+    seasonal_windows = [deque() for _ in range(720)]
+    residual_history = deque()
+    seed_residuals = []
+    state = {"near": None, "middle": None}
+    pending = {"near": deque(), "middle": deque(), "reference": deque()}
+    mature = {"near": deque(), "middle": deque(), "reference": deque()}
+    stats = {
+        name: {"bias": None, "sigma": None, "count": 0, "ess": None, "span_ms": 0}
+        for name in ("near", "middle", "reference")
+    }
+    last_stats_at = 0
+    last_state_update_ts = None
+    output = []
+    valid_count = 0
+    seasonal_ready_count = 0
+    reference_ready_count = 0
+    last_status = "WARMUP"
+
+    def advance_calibration(timestamp_ms: int):
+        nonlocal last_stats_at
+        maturity_cutoff = timestamp_ms - REFERENCE_OLDER_MS
+        calibration_cutoff = timestamp_ms - CALIBRATION_DAYS * DAY_MS
+        for path_name in ("near", "middle", "reference"):
+            while pending[path_name] and pending[path_name][0][0] <= maturity_cutoff:
+                mature[path_name].append(pending[path_name].popleft())
+            while mature[path_name] and mature[path_name][0][0] < calibration_cutoff:
+                mature[path_name].popleft()
+        if timestamp_ms - last_stats_at >= CALIBRATION_REFRESH_SAMPLES * GRID_MS:
+            for path_name in ("near", "middle", "reference"):
+                stats[path_name] = _calibration_stats(mature[path_name])
+            last_stats_at = timestamp_ms
+
+    def seasonal_for(slot: int, timestamp_ms: int):
+        weighted = []
+        exact_count = len(seasonal_windows[slot])
+        if exact_count < MIN_SLOT_SAMPLES:
+            return None, exact_count, 0
+        slot_weights = {0: 4.0, 1: 3.0, 2: 2.0, 3: 1.0}
+        for offset, weight in slot_weights.items():
+            neighbor_slots = {(slot + offset) % 720} if offset == 0 else {(slot - offset) % 720, (slot + offset) % 720}
+            for neighbor in neighbor_slots:
+                weighted.extend((value, weight) for _, value in seasonal_windows[neighbor])
+        return _weighted_median(weighted), exact_count, len(weighted)
+
+    for timestamp_ms, value, collected_at, source_lag, quality in raw:
+        # Non-finite, off-grid, duplicate/conflict and collector-fault samples
+        # are not model observations. They remain present in the raw store.
+        on_grid = (timestamp_ms - GRID_PHASE_MS) % GRID_MS == 0
+        if not on_grid or quality.casefold() in INVALID_QUALITY:
+            continue
+        advance_calibration(timestamp_ms)
+        slot = _slot(timestamp_ms)
+        slot_cutoff = timestamp_ms - SEASONAL_DAYS * DAY_MS
+        for window in seasonal_windows:
+            while window and window[0][0] < slot_cutoff:
+                window.popleft()
+        base, slot_count, seasonal_reference_count = seasonal_for(slot, timestamp_ms)
+        residual = None if base is None else value - base
+        if residual is not None:
+            seasonal_ready_count += 1
+        ref_items = []
+        while residual_history and residual_history[0][0] < timestamp_ms - REFERENCE_WINDOW_MS:
+            residual_history.popleft()
+        for prior_ts, prior_residual in residual_history:
+            age = timestamp_ms - prior_ts
+            if REFERENCE_OLDER_MS <= age <= REFERENCE_WINDOW_MS:
+                weight = math.exp(-(age - REFERENCE_OLDER_MS) / REFERENCE_HALF_LIFE_MS)
+                ref_items.append((prior_residual, weight))
+        ref_offset = _weighted_median(ref_items) if len(ref_items) >= MIN_REFERENCE_SAMPLES else None
+        if ref_offset is not None:
+            reference_ready_count += 1
+
+        if residual is not None and state["near"] is None:
+            seed_residuals.append(residual)
+            if len(seed_residuals) >= SEED_RESIDUAL_SAMPLES:
+                seed = _median(seed_residuals[:SEED_RESIDUAL_SAMPLES])
+                state["near"] = seed
+                state["middle"] = seed
+            # The target used to complete the seed is not scored against itself.
+            residual_history.append((timestamp_ms, residual))
+            seasonal_windows[slot].append((timestamp_ms, value))
+            valid_count += 1
+            continue
+
+        record = None
+        errors = {}
+        if residual is not None and state["near"] is not None:
+            near_expected = base + state["near"]
+            middle_expected = base + state["middle"]
+            reference_expected = base + ref_offset if ref_offset is not None else None
+            expected_map = {
+                "near": near_expected,
+                "middle": middle_expected,
+                "reference": reference_expected,
+            }
+            errors = {
+                name: (value - expected) if expected is not None else None
+                for name, expected in expected_map.items()
+            }
+            point_stats = {}
+            for name in ("near", "middle", "reference"):
+                current = stats[name]
+                enough = current["count"] >= 30 and current["sigma"] is not None and current["sigma"] > 0
+                error = errors[name]
+                point_stats[name] = {
+                    "bias": current["bias"] if enough else None,
+                    "sigma": current["sigma"] if enough else None,
+                    "z": ((error - current["bias"]) / current["sigma"]) if enough and error is not None else None,
+                    "calibration_count": current["count"],
+                    "effective_sample_size": current["ess"] if enough else None,
+                    "calibration_days": round(current["span_ms"] / DAY_MS, 3),
+                    "calibration_status": "READY" if current["span_ms"] >= CALIBRATION_DAYS * DAY_MS and enough else "WARMUP",
+                }
+            ref_count = len(ref_items)
+            overall_ready = all(point_stats[name]["calibration_status"] == "READY" for name in ("near", "middle", "reference")) and reference_expected is not None
+            last_status = "READY" if overall_ready else "WARMUP"
+            record = {
+                "timestamp_ms": timestamp_ms,
+                "actual_raw": value,
+                "seasonal_base": base,
+                "near_expected": near_expected,
+                "middle_expected": middle_expected,
+                "reference_expected": reference_expected,
+                "near_error": errors["near"],
+                "middle_error": errors["middle"],
+                "reference_error": errors["reference"],
+                "near_bias": point_stats["near"]["bias"],
+                "near_sigma": point_stats["near"]["sigma"],
+                "near_z": point_stats["near"]["z"],
+                "middle_bias": point_stats["middle"]["bias"],
+                "middle_sigma": point_stats["middle"]["sigma"],
+                "middle_z": point_stats["middle"]["z"],
+                "reference_bias": point_stats["reference"]["bias"],
+                "reference_sigma": point_stats["reference"]["sigma"],
+                "reference_z": point_stats["reference"]["z"],
+                "reference_count": ref_count,
+                "seasonal_slot_count": slot_count,
+                "seasonal_neighbor_count": seasonal_reference_count,
+                "near_calibration_count": point_stats["near"]["calibration_count"],
+                "middle_calibration_count": point_stats["middle"]["calibration_count"],
+                "reference_calibration_count": point_stats["reference"]["calibration_count"],
+                "near_effective_sample_size": point_stats["near"]["effective_sample_size"],
+                "middle_effective_sample_size": point_stats["middle"]["effective_sample_size"],
+                "reference_effective_sample_size": point_stats["reference"]["effective_sample_size"],
+                "near_calibration_status": point_stats["near"]["calibration_status"],
+                "middle_calibration_status": point_stats["middle"]["calibration_status"],
+                "reference_calibration_status": point_stats["reference"]["calibration_status"],
+                "quality": quality,
+                "source_lag_seconds": source_lag,
+                "status": last_status,
+            }
+            output.append(record)
+            for name, error in errors.items():
+                if error is not None and math.isfinite(error):
+                    pending[name].append((timestamp_ms, error))
+
+            elapsed_seconds = (
+                max(0.0, (timestamp_ms - last_state_update_ts) / 1000.0)
+                if last_state_update_ts is not None else GRID_MS / 1000.0
+            )
+            alpha_near = 1.0 - math.exp(-elapsed_seconds / near_tau)
+            alpha_middle = 1.0 - math.exp(-elapsed_seconds / middle_tau)
+            innovation_near = residual - state["near"]
+            innovation_middle = residual - state["middle"]
+            near_sigma = stats["near"]["sigma"]
+            middle_sigma = stats["middle"]["sigma"]
+            if near_sigma is not None and near_sigma > 0:
+                innovation_near = max(-clip_sigma * near_sigma, min(clip_sigma * near_sigma, innovation_near))
+            if middle_sigma is not None and middle_sigma > 0:
+                innovation_middle = max(-clip_sigma * middle_sigma, min(clip_sigma * middle_sigma, innovation_middle))
+            state["near"] += alpha_near * innovation_near
+            state["middle"] += alpha_middle * innovation_middle
+            last_state_update_ts = timestamp_ms
+
+        if residual is not None:
+            residual_history.append((timestamp_ms, residual))
+        seasonal_windows[slot].append((timestamp_ms, value))
+        valid_count += 1
+
+    compute_seconds = time.perf_counter() - started
+    output = output[-CACHE_MAX_POINTS:]
+    latest_output = output[-1] if output else None
+    model_status = "READY" if latest_output and latest_output["status"] == "READY" else "WARMUP"
+    diagnostics = {
+        "status": model_status,
+        "artifact_id": artifact_id,
+        "formula_version": artifact.get("formula_version", "unknown"),
+        "processed_raw_points": len(raw),
+        "valid_on_grid_points": valid_count,
+        "seasonal_ready_points": seasonal_ready_count,
+        "reference_ready_points": reference_ready_count,
+        "output_points": len(output),
+        "seasonal_history_days": SEASONAL_DAYS,
+        "calibration_target_days": CALIBRATION_DAYS,
+        "last_near_state_raw": state["near"],
+        "last_middle_state_raw": state["middle"],
+        "near_tau_minutes": near_tau / 60.0,
+        "middle_tau_minutes": middle_tau / 60.0,
+        "compute_seconds": round(compute_seconds, 4),
+        "note": "Causal replay; every target is evaluated before its raw value updates model state. Bands remain unavailable until empirical thresholds are approved.",
+        **source_meta,
+    }
+    return output, diagnostics
+
+
+def _cache_path(graph_id):
+    return ARTIFACT_ROOT / graph_id / "live_replay_cache.json"
+
+
+def _get_model(graph: dict):
+    artifact_id, artifact = _artifact_for(graph)
+    if not artifact_id:
+        return None, {"status": "BASELINE_NOT_BUILT", "reason": "Build the initial Formula V4 baseline first."}, None
+    raw, source_meta, signature = _read_raw(graph)
+    if not raw:
+        return None, {"status": "NO_DATA", "reason": "No V4 raw observations are available."}, artifact_id
+    cache_path = _cache_path(graph["graph_id"])
+    fingerprint = json.dumps({
+        "artifact_id": artifact_id,
+        "signature": signature,
+        "latest": source_meta.get("latest_timestamp_ms"),
+        "raw_count": source_meta.get("raw_count"),
+    }, sort_keys=True)
+    if cache_path.is_file():
+        try:
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            if cached.get("fingerprint") == fingerprint:
+                return cached.get("points", []), cached.get("diagnostics", {}), artifact_id
+        except (OSError, ValueError, TypeError):
+            pass
+    points, diagnostics = _replay(graph, artifact_id, artifact, raw, source_meta)
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    temp = cache_path.with_suffix(".json.tmp")
+    temp.write_text(json.dumps({
+        "fingerprint": fingerprint,
+        "points": points,
+        "diagnostics": diagnostics,
+    }, ensure_ascii=False, separators=(",", ":"), allow_nan=False), encoding="utf-8")
+    temp.replace(cache_path)
+    return points, diagnostics, artifact_id
+
+
+def handle_post(handler, path, parsed):
+    if path != "/api/baseline-v4/live":
+        return False
+    try:
+        length = int(handler.headers.get("Content-Length", "0"))
+        if length <= 0 or length > 256_000:
+            raise FormulaV4LiveError("Invalid request size.")
+        body = json.loads(handler.rfile.read(length).decode("utf-8"))
+        requested = body.get("series_timestamps")
+        if not isinstance(requested, dict) or not requested:
+            raise FormulaV4LiveError("series_timestamps must be a non-empty object.")
+        registry = _registry()
+        response = {}
+        for series_id, raw_timestamps in requested.items():
+            graph = registry.get(str(series_id))
+            if not graph:
+                continue
+            if not isinstance(raw_timestamps, list):
+                response[series_id] = {"status": "INVALID_REQUEST", "points": [], "reason": "Timestamp list is invalid."}
+                continue
+            timestamps = sorted({int(value) for value in raw_timestamps if str(value).isdigit() and int(value) > 0})
+            if len(timestamps) > 1000:
+                timestamps = timestamps[-1000:]
+            try:
+                model_points, diagnostics, artifact_id = _get_model(graph)
+                if model_points is None:
+                    response[series_id] = {
+                        "status": diagnostics.get("status", "UNAVAILABLE"),
+                        "reason": diagnostics.get("reason"),
+                        "artifact_id": artifact_id,
+                        "diagnostics": diagnostics,
+                        "points": [],
+                    }
+                    continue
+                by_timestamp = {int(point["timestamp_ms"]): point for point in model_points}
+                matched = [by_timestamp[ts] for ts in timestamps if ts in by_timestamp]
+                status = diagnostics.get("status", "WARMUP")
+                reason = None if matched else "No exact timestamp matches between the live dashboard and V4 raw storage."
+                response[series_id] = {
+                    "status": status if matched else "NO_MATCHING_TIMESTAMPS",
+                    "reason": reason,
+                    "artifact_id": artifact_id,
+                    "matched_points": len(matched),
+                    "diagnostics": diagnostics,
+                    "points": matched,
+                }
+            except Exception as exc:
+                response[series_id] = {
+                    "status": "FORMULA_ERROR",
+                    "reason": f"{type(exc).__name__}: {exc}",
+                    "points": [],
+                }
+        handler.send_json(200, {"ok": True, "items": response})
+    except (FormulaV4LiveError, ValueError, TypeError, json.JSONDecodeError, OSError) as exc:
+        handler.send_json(400, {"ok": False, "error": str(exc)})
+    return True
