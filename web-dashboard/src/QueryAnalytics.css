@@ -130,3 +130,13 @@
 .v4-live-status-ready i{background:#229b69}
 .v4-live-status-baseline_not_built i,.v4-live-status-formula_error i,.v4-live-status-no_data i{background:#c25b4b}
 .v4-legend-seasonal,.v4-legend-near,.v4-legend-middle,.v4-legend-reference{display:inline-block;width:15px;height:3px;margin-right:4px;border-radius:2px;vertical-align:middle}
+
+.v4-calibrated-band-controls{margin-top:5px;border-color:#e4dcf7;background:#fcfbff;}
+.v4-calibrated-band-controls button:disabled{opacity:.42;cursor:not-allowed;border-style:dashed;}
+.v4-band-note{flex-basis:100%;color:var(--muted);font-size:8px;line-height:1.45;}
+.v4-band-swatch-near{background:#9333ea22;border-color:#9333ea88;}
+.v4-band-swatch-middle{background:#d9770622;border-color:#d9770688;}
+.v4-band-swatch-reference{background:#33415522;border-color:#33415588;}
+.v4-live-diagnostics{line-height:1.55;}
+.v4-live-diagnostics>span{font-variant-numeric:tabular-nums;}
+.v4-live-status-calibrated_review i{background:#4f86c6;}
