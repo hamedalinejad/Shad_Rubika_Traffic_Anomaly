@@ -299,3 +299,7 @@ export async function fetchBaselineV4Runs(graphId: string): Promise<any> {
 export async function postBaselineV4Build(graphIds: string[], minPoints = 1000): Promise<any> {
   return postJson("/api/baseline-v4/build", { graph_ids: graphIds, min_points: minPoints });
 }
+
+export async function fetchBaselineV4Live(seriesTimestamps: Record<string, number[]>): Promise<any> {
+  return postJson("/api/baseline-v4/live", { series_timestamps: seriesTimestamps });
+}
