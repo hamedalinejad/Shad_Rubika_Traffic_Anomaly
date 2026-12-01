@@ -364,16 +364,19 @@ class FormulaV4LiveTests(unittest.TestCase):
     def test_future_timestamp_remains_visible_as_clock_skew_not_zero_age(self):
         graph = {"graph_id": "test", "series_id": "TEST"}
         raw = synthetic_raw(9)
-        shift = int(time.time() * 1000) - raw[-1][0] + 60_000
+        shift = int(time.time() * 1000) - raw[-1][0] - 60_000
         raw = [(ts + shift, value, received, lag, quality) for ts, value, received, lag, quality in raw]
+        future_timestamp = int(time.time() * 1000) + 60_000
+        raw.append((future_timestamp, 999.0, None, -60.0, "future_timestamp"))
         points, diagnostics = _replay(graph, "clock-skew", {
             "formula_version": "2.0",
-            "source": {"last_timestamp_ms": raw[-1][0] - GRID_MS},
+            "source": {"last_timestamp_ms": raw[-2][0] - GRID_MS},
             "seasonal": {"slots": {}},
             "initial_state": {},
-        }, raw, {})
+        }, raw, {"latest_timestamp_ms": future_timestamp})
         self.assertEqual(diagnostics["data_health"], "CLOCK_SKEW")
-        self.assertLess(diagnostics["latest_valid_point_age_seconds"], 0)
+        self.assertGreater(diagnostics["latest_valid_point_age_seconds"], 0)
+        self.assertLess(diagnostics["database_latest_age_seconds"], 0)
         self.assertIn(diagnostics["model_readiness"], {"WARMUP", "CALIBRATED_REVIEW"})
 
 if __name__ == "__main__":
