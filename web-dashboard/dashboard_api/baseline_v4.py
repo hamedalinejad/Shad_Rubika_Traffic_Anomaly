@@ -613,7 +613,42 @@ def _latest_build_job() -> dict[str, Any] | None:
     return None
 
 
+def _launch_build_worker(job_id: str) -> None:
+    """Start an already-persisted job only after its HTTP acceptance is sent."""
+    global _ACTIVE_BUILD_JOB_ID
+    with _BUILD_JOBS_LOCK:
+        job = _BUILD_JOBS.get(job_id)
+        if job is None or job.get("status") not in _ACTIVE_BUILD_STATUSES:
+            return
+        worker = threading.Thread(
+            target=_run_build_job,
+            args=(job_id,),
+            name=f"formula-v4-build-{job_id[:8]}",
+            daemon=True,
+        )
+        try:
+            worker.start()
+        except Exception as exc:
+            failed = dict(job)
+            now = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+            failed.update({
+                "status": "failed",
+                "stage": "worker_start_failed",
+                "fatal_error": f"{type(exc).__name__}: {exc}",
+                "finished_at_utc": now,
+                "updated_at_utc": now,
+            })
+            _BUILD_JOBS[job_id] = failed
+            if _ACTIVE_BUILD_JOB_ID == job_id:
+                _ACTIVE_BUILD_JOB_ID = None
+            try:
+                _write_build_job(failed)
+            except OSError:
+                pass
+
+
 def _start_build_job(graph_ids: list[str], min_points: int) -> dict[str, Any]:
+    """Persist a queued job; its worker is launched after HTTP 202 is flushed."""
     global _ACTIVE_BUILD_JOB_ID
     job_id = uuid.uuid4().hex
     now = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
@@ -637,22 +672,11 @@ def _start_build_job(graph_ids: list[str], min_points: int) -> dict[str, Any]:
             active = _BUILD_JOBS.get(_ACTIVE_BUILD_JOB_ID) or {}
             if active.get("status") in _ACTIVE_BUILD_STATUSES:
                 raise BaselineV4BuildError(
-                    f"Formula V4 build job { _ACTIVE_BUILD_JOB_ID } is already running."
+                    f"Formula V4 build job {_ACTIVE_BUILD_JOB_ID} is already running."
                 )
         _BUILD_JOBS[job_id] = job
         _ACTIVE_BUILD_JOB_ID = job_id
         _write_build_job(job)
-        worker = threading.Thread(
-            target=_run_build_job,
-            args=(job_id,),
-            name=f"formula-v4-build-{job_id[:8]}",
-            daemon=True,
-        )
-        try:
-            worker.start()
-        except Exception:
-            _ACTIVE_BUILD_JOB_ID = None
-            raise
     return dict(job)
 
 
@@ -696,6 +720,7 @@ def handle_get(handler, path, parsed):
 def handle_post(handler, path, parsed):
     if path != "/api/baseline-v4/build":
         return False
+
     try:
         length = int(handler.headers.get("Content-Length", "0"))
         if length <= 0 or length > 16_384:
@@ -725,11 +750,21 @@ def handle_post(handler, path, parsed):
         if min_points < 100 or min_points > 10_000_000:
             raise BaselineV4BuildError("min_points is outside the allowed range.")
         job = _start_build_job(graph_ids, min_points)
-        handler.send_json(202, {
-            "ok": True,
-            "job": job,
-            "message": "Formula V4 build accepted. Poll the build-job endpoint for progress and results.",
-        })
     except (BaselineV4BuildError, ValueError, UnicodeDecodeError, json.JSONDecodeError, OSError) as exc:
         handler.send_json(400, {"ok": False, "error": str(exc)})
+        return True
+
+    # Do not let the CPU-heavy builder compete with the request that must
+    # return the job ID. Flush the HTTP 202 first; only then start calculation.
+    handler.send_json(202, {
+        "ok": True,
+        "job": job,
+        "message": "Formula V4 build accepted. Poll the build-job endpoint for progress and results.",
+    })
+    try:
+        flush = getattr(handler.wfile, "flush", None)
+        if callable(flush):
+            flush()
+    finally:
+        _launch_build_worker(job["job_id"])
     return True
