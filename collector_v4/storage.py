@@ -46,7 +46,7 @@ class GraphStore:
                 if old is None:
                     old = cold.execute("SELECT value FROM raw_points WHERE timestamp_ms=?", (ts,)).fetchone()
                 if old is None:
-                    grid_status = "on_grid" if (ts - int(phase_ms)) % int(grid_ms) == 0 else "off_grid"
+                    grid_status = "on_grid"  # Raw source timestamps are authoritative; cadence is inferred, never phase-gated.
                     hot.execute(
                         "INSERT INTO raw_points VALUES(?,?,?,?,?,?)",
                         (ts, val, now, (received_ms - ts) / 1000.0, grid_status, query_hash),
@@ -91,7 +91,7 @@ class GraphStore:
         for p in (self.hot_path,self.cold_path):
             with self._connect(p) as c: counts.append(c.execute("SELECT COUNT(*) FROM raw_points").fetchone()[0]); bounds.append(c.execute("SELECT MIN(timestamp_ms),MAX(timestamp_ms) FROM raw_points").fetchone())
         firsts=[b[0] for b in bounds if b[0] is not None]; lasts=[b[1] for b in bounds if b[1] is not None]; first=min(firsts) if firsts else None; last=max(lasts) if lasts else None
-        meta=json.loads(self.metadata_path.read_text(encoding="utf-8")); meta["coverage"]={"first_timestamp_ms":first,"last_timestamp_ms":last,"total_points":sum(counts),"hot_points":counts[0],"cold_points":counts[1],"coverage_days":round((last-first)/86400000,3) if first is not None and last is not None else 0}; self._write_metadata(meta)
+        meta=json.loads(self.metadata_path.read_text(encoding="utf-8")); meta["coverage"]={"first_timestamp_ms":first,"last_timestamp_ms":last,"total_points":sum(counts),"hot_points":counts[0],"cold_points":counts[1],"coverage_days":round((last-first)/86400000,3) if first is not None and last is not None else 0,"coverage_ratio":None,"coverage_basis":"observed timestamp span; cadence-aware ratio is calculated by the builder"}; self._write_metadata(meta)
     def move_expired(self,now_ms=None):
         now_ms=now_ms or int(datetime.now(timezone.utc).timestamp()*1000); cutoff=now_ms-self.hot_days*86400000
         with self._connect(self.hot_path) as h,self._connect(self.cold_path) as c:
