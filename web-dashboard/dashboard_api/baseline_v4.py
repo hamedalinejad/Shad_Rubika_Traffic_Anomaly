@@ -108,7 +108,7 @@ def _read_points(graph_id: str):
         "rows_remaining_after_conflict_exclusion": len(points),
         "all_store_raw_point_count": sum(store_counts),
         "query_hashes": sorted({row[5] for row in points if row[5]}),
-        "grid_status_counts_all_non_conflicted_rows": {
+        "read_window_grid_status_counts": {
             status: sum(1 for row in points if row[4] == status)
             for status in sorted({row[4] for row in points})
         },
@@ -343,6 +343,10 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             ).encode("utf-8")).hexdigest(),
             "first_timestamp_ms": first_ts,
             "last_timestamp_ms": last_ts,
+            "history_window_start_ms": cutoff,
+            "history_window_end_ms": last_ts,
+            "read_window_start_ms": int(timestamps[0]),
+            "read_window_end_ms": int(timestamps[-1]),
             "history_days_available": round(span_days, 3),
             "history_days_used": round(history_span_days, 3),
             "raw_point_count": int(read_quality.get("all_store_raw_point_count") or len(points)),
@@ -361,9 +365,9 @@ def build_one(graph_id: str, *, min_points: int = 1000):
                 "history_non_finite_values": history_non_finite_count,
                 "history_negative_values": history_negative_count,
                 "history_grid_status_counts": quality_counts,
-                "all_store_conflicted_timestamps_excluded": int(read_quality.get("conflicted_timestamps_excluded") or 0),
-                "all_store_rows_remaining_after_conflict_exclusion": int(read_quality.get("rows_remaining_after_conflict_exclusion") or 0),
-                "all_store_grid_status_counts": read_quality.get("grid_status_counts_all_non_conflicted_rows") or {},
+                "read_window_conflicted_timestamps_excluded": int(read_quality.get("conflicted_timestamps_excluded") or 0),
+                "read_window_rows_remaining_after_conflict_exclusion": int(read_quality.get("rows_remaining_after_conflict_exclusion") or 0),
+                "read_window_grid_status_counts": read_quality.get("read_window_grid_status_counts") or {},
             },
         },
         "semantics": {"type": "unknown", "transform": "none", "reason": "No verified Gauge/Counter metadata in V4 registry."},
