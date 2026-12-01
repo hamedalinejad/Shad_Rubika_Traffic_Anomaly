@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -26,6 +28,45 @@ class GraphStore:
         self._init(self.hot_path)
         self._init(self.cold_path)
         self._init_metadata()
+
+    @contextmanager
+    def single_instance_lock(self):
+        """Acquire an OS-released per-graph lock; safe across processes and restarts."""
+        lock_path = self.root / ".collector.lock"
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        handle = open(lock_path, "a+b")
+        try:
+            if os.name == "nt":
+                import msvcrt
+                handle.seek(0)
+                if handle.read(1) == b"":
+                    handle.seek(0)
+                    handle.write(b"0")
+                    handle.flush()
+                handle.seek(0)
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                except OSError as exc:
+                    raise RuntimeError(f"Collector already running for {self.graph['graph_id']}") from exc
+            else:
+                import fcntl
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError as exc:
+                    raise RuntimeError(f"Collector already running for {self.graph['graph_id']}") from exc
+            yield
+        finally:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+            handle.close()
 
     @staticmethod
     def _connect(path: Path):
