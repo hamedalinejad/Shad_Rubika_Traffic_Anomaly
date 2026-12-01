@@ -51,6 +51,12 @@ class FormulaV4BuilderTests(unittest.TestCase):
                     ts = start + (day * 720 + slot) * 120_000
                     rows.append((ts, 100.0 + slot / 10.0, "2026-01-10T00:00:00Z", 300.0, "unknown", "test"))
             conn.executemany("INSERT INTO raw_points VALUES(?,?,?,?,?,?)", rows)
+            # These must remain in the raw store but never seed a seasonal artifact.
+            for excluded_index, quality in enumerate(("stale", "off_grid", "duplicate", "out_of_order")):
+                conn.execute(
+                    "UPDATE raw_points SET grid_status=? WHERE timestamp_ms=?",
+                    (quality, rows[excluded_index][0]),
+                )
         self.output = self.root / "artifacts"
         self.patches = [
             patch.object(baseline_v4, "ROOT", self.root),
@@ -99,6 +105,8 @@ class FormulaV4BuilderTests(unittest.TestCase):
             for slot in artifact["seasonal"]["slots"].values()
         ))
         self.assertEqual(artifact["quality"]["status"], "DEGRADED")
+        self.assertEqual(artifact["source"]["raw_point_count"], 7200)
+        self.assertEqual(artifact["source"]["valid_point_count"], 7200 - 4)
         self.assertTrue(any("Less than 28 days" in reason for reason in artifact["quality"]["reasons"]))
 
     def test_seed_uses_prior_day_references_and_remains_finite(self):
