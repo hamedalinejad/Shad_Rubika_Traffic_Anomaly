@@ -329,6 +329,10 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
             last_status = "CALIBRATED_REVIEW" if calibration_review else "WARMUP"
             record = {
                 "timestamp_ms": timestamp_ms,
+                "source_timestamp_ms": timestamp_ms,
+                "receive_timestamp_utc": collected_at,
+                "source_lag_seconds": source_lag,
+                "transform": (artifact.get("semantics") or {}).get("transform", "none"),
                 "actual_raw": value,
                 "seasonal_base": base,
                 "near_expected": near_expected,
