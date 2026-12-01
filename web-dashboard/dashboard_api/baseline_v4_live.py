@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 REGISTRY_PATH = ROOT / "collector_v4" / "registry.json"
 ARTIFACT_ROOT = ROOT / "data" / "baseline_v4"
 CACHE_MAX_POINTS = 2000
-REPLAY_ENGINE_VERSION = "2026-12-01-mad-envelope-v1"
+REPLAY_ENGINE_VERSION = "2026-12-01-empirical-path-bands-v2"
 DAY_MS = 86_400_000
 GRID_MS = 120_000
 SEASONAL_DAYS = 42
@@ -35,7 +35,7 @@ MIN_SLOT_SAMPLES = 8
 MIN_DAY_SLOT_COVERAGE = 360
 MIN_REFERENCE_SAMPLES = 8
 SEED_RESIDUAL_SAMPLES = 30
-CALIBRATION_REFRESH_SAMPLES = 120
+CALIBRATION_REFRESH_SAMPLES = 30
 INVALID_QUALITY = {
     "off_grid", "invalid", "conflict", "stale", "duplicate",
     "out_of_order", "collector_error", "interpolated",
@@ -289,7 +289,12 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
     pending = {"near": deque(), "middle": deque(), "reference": deque()}
     mature = {"near": deque(), "middle": deque(), "reference": deque()}
     stats = {
-        name: {"bias": None, "sigma": None, "count": 0, "ess": None, "span_ms": 0}
+        name: {
+            "bias": None, "sigma": None, "count": 0, "ess": 0.0,
+            "span_ms": 0, "coverage": 0.0,
+            "error_q01": None, "error_q05": None, "error_q25": None,
+            "error_q75": None, "error_q95": None, "error_q99": None,
+        }
         for name in ("near", "middle", "reference")
     }
     last_stats_at = 0
