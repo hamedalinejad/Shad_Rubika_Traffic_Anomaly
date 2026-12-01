@@ -62,7 +62,8 @@ def _fetch(client, graph, start_ms, end_ms, chunk_days):
             # A successful empty response for a historical chunk is legitimate.
             pass
         cursor = stop
-    return sorted(dict(points).items())
+    # Preserve repeated timestamps so storage can detect conflicting values.
+    return sorted(points, key=lambda point: point[0])
 
 def collect_graph(cfg, graph):
     store = GraphStore(graph, hot_days=int(cfg.get("hot_days", 100)))
@@ -74,11 +75,49 @@ def collect_graph(cfg, graph):
     started = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
     query_hash = hashlib.sha256((ROOT / graph["query_file"]).read_bytes()).hexdigest()
     try:
+        grid_ms = int(cfg.get("grid_interval_ms", 120_000))
+        phase_ms = int(cfg.get("grid_phase_ms", 60_000))
+        if grid_ms <= 0 or not 0 <= phase_ms < grid_ms:
+            raise ValueError("Invalid V4 grid_interval_ms/grid_phase_ms configuration.")
         points = _fetch(client, graph, start_ms, now_ms, float(cfg.get("chunk_days", 1)))
-        inserted, conflicts = store.insert_points(points, query_hash)
-        first = store.first_timestamp()
-        status = "partial_history" if mode == "initial" and (first is None or first > start_ms + 120000) else "success"
-        store.record_run(mode, start_ms, now_ms, len(points), inserted, status, started=started)
+        inserted, conflicts = store.insert_points(points, query_hash, grid_ms, phase_ms)
+
+        unique_timestamps = sorted({int(ts) for ts, _value in points})
+        on_grid = [ts for ts in unique_timestamps if (ts - phase_ms) % grid_ms == 0]
+        off_grid_count = len(unique_timestamps) - len(on_grid)
+        first_expected = start_ms + ((phase_ms - start_ms) % grid_ms)
+        expected_count = max(0, ((now_ms - 1 - first_expected) // grid_ms) + 1) if first_expected < now_ms else 0
+        observed_count = len(on_grid)
+        coverage_ratio = min(1.0, observed_count / expected_count) if expected_count else 0.0
+        first_missing = max(0, (on_grid[0] - first_expected) // grid_ms) if on_grid else expected_count
+        last_expected = first_expected + max(0, expected_count - 1) * grid_ms
+        last_missing = max(0, (last_expected - on_grid[-1]) // grid_ms) if on_grid and expected_count else expected_count
+        gap_slots = []
+        if on_grid:
+            gap_slots.append(max(0, (on_grid[0] - first_expected) // grid_ms))
+            gap_slots.extend(max(0, (on_grid[i] - on_grid[i - 1]) // grid_ms - 1) for i in range(1, len(on_grid)))
+            gap_slots.append(max(0, (last_expected - on_grid[-1]) // grid_ms))
+        longest_gap_slots = max(gap_slots, default=expected_count)
+        quality = {
+            "grid_interval_ms": grid_ms,
+            "grid_phase_ms": phase_ms,
+            "expected_on_grid_points": expected_count,
+            "observed_unique_on_grid_points": observed_count,
+            "off_grid_points": off_grid_count,
+            "coverage_ratio": round(coverage_ratio, 6),
+            "missing_grid_points_estimate": max(0, expected_count - observed_count),
+            "longest_gap_slots": longest_gap_slots,
+            "conflicting_values": conflicts,
+        }
+        incomplete = (
+            expected_count == 0
+            or coverage_ratio < float(cfg.get("minimum_initial_coverage", 0.98))
+            or first_missing > 1
+            or last_missing > 1
+            or conflicts > 0
+        )
+        status = ("partial_history" if incomplete else "success") if mode == "initial" else ("partial" if incomplete else "success")
+        store.record_run(mode, start_ms, now_ms, len(points), inserted, status, started=started, quality=quality)
         cold_moved = store.move_expired(now_ms)
         print(f"{graph['graph_id']}: mode={mode} received={len(points)} inserted={inserted} conflicts={conflicts} cold_moved={cold_moved} status={status} latest={store.latest_timestamp()}")
         if conflicts:
