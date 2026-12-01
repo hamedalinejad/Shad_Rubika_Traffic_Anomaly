@@ -494,7 +494,15 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         reference_median.clear()
         reference_start = first_live_timestamp_ms - REFERENCE_WINDOW_MS
         reference_end = first_live_timestamp_ms - REFERENCE_OLDER_MS
-        for prior_ts, prior_value, _received, _lag, prior_quality, _raw_exact in raw:
+        for prior_row in raw:
+            if len(prior_row) == 5:
+                prior_ts, prior_value, _received, _lag, prior_quality = prior_row
+            elif len(prior_row) == 6:
+                prior_ts, prior_value, _received, _lag, prior_quality, _raw_exact = prior_row
+            else:
+                raise FormulaV4LiveError(
+                    f"Invalid raw observation tuple length during artifact activation: {len(prior_row)}."
+                )
             if prior_ts < reference_start or prior_ts > reference_end:
                 continue
             if prior_quality.casefold() in INVALID_QUALITY:
