@@ -24,7 +24,6 @@ except ZoneInfoNotFoundError:
     # which covers the V4 100-day source window.
     TZ = timezone(timedelta(hours=3, minutes=30))
 SLOT_MS = 120_000
-PHASE_MS = 60_000
 HISTORY_DAYS = 42
 MIN_SLOT_DAYS = 8
 MIN_DAY_SLOT_COVERAGE = 360
@@ -124,7 +123,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     history_span_days = (history[-1][0] - history[0][0]) / 86_400_000 if len(history) > 1 else 0.0
     valid = [p for p in history if math.isfinite(p[1]) and p[1] >= 0 and p[4] not in {"invalid", "conflict"}]
     if not valid:
-        raise BaselineV4BuildError("No valid on-grid raw observations were found.")
+        raise BaselineV4BuildError("No valid raw source observations were found.")
 
     # Semantics are deliberately unknown until verified from source metadata.
     # Therefore the initial artifact preserves raw scale and does not apply log1p.
@@ -249,7 +248,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     if len(daily_levels) < MIN_DAILY_LEVEL_DAYS:
         readiness_reasons.append("Fewer than 28 adequately covered local days are available for daily-level separation.")
     if valid_ratio < 0.80:
-        readiness_reasons.append("Valid on-grid observations are below 80% of the available raw history window.")
+        readiness_reasons.append("Valid source observations are below 80% of the available raw history window.")
     if coverage < 0.80:
         readiness_reasons.append("Seasonal slot coverage is below 80%.")
     if len(slot_profile) == 0:
@@ -278,7 +277,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "invalid_or_excluded_count": gaps,
             "valid_ratio": round(valid_ratio, 6),
             "median_interval_seconds": median_interval,
-            "phase_ms": PHASE_MS,
+            "timestamp_alignment": "none",
             "slot_ms": SLOT_MS,
             "median_source_lag_seconds": _median(lags),
         },
