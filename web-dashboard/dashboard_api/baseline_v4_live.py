@@ -41,7 +41,7 @@ CALIBRATION_REFRESH_SAMPLES = 30
 INVALID_QUALITY = {
     # Legacy phase/order/duplicate labels do not invalidate a canonical raw
     # observation. V4 sorts by source timestamp and retains the original clock.
-    "invalid", "conflict", "stale", "collector_error", "interpolated",
+    "invalid", "conflict", "stale", "future_timestamp", "collector_error", "interpolated",
 }
 try:
     TZ = ZoneInfo("Asia/Tehran")
