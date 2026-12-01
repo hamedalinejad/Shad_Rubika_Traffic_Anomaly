@@ -365,7 +365,6 @@ function Chart({
               const latest = points[points.length - 1];
               const path = points.length > 1 ? linePath(points) : "";
               const detail = latest.source;
-              const zValue = line.layer === "middle" ? detail.middle_z : line.layer === "reference" ? detail.reference_z : detail.near_z;
               return (
                 <g key={line.key}>
                   {path && <path d={path} fill="none" stroke={line.color} strokeWidth="2.2" strokeDasharray={line.dash} strokeLinecap="round" strokeLinejoin="round">
