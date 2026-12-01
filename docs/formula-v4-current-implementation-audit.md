@@ -130,3 +130,29 @@ Collector اکنون Observationهای incremental تازه را با `grid_stat
 5. اجرای موفق CI و مشاهده‌ی خروجی واقعی سرور برای تأیید رندر و تطابق پنجره زمانی هنوز الزامی است.
 
 هیچ تغییری به main، Baseline عملیاتی، Core یا Alarm وارد نشده است.
+
+## 9. بازبینی پس از گزارش Live Overlay و Calibration — 2026-12-01
+
+### اصلاحات جدید روی Branch
+
+- **Timestamp window در Frontend:** درخواست قبلی V4 در نبود Timestampها، دو Timestamp مصنوعی با فاصله 44 روز ارسال می‌کرد؛ API این را بازه کامل تفسیر نمی‌کرد و می‌توانست انتخاب نقاط/مقیاس نمودار را خراب کند. اکنون پنجره V4 با Timestampهای واقعی Series Live ساخته می‌شود و در fallback فقط زمان فعلی درخواست می‌شود.
+- **Replay هم‌زمان:** درخواست‌های V4 در Refreshهای متداخل 30ثانیه‌ای تا حد ممکن از یک Promise مشترک استفاده می‌کنند تا Replayهای CPU-heavy دوباره هم‌زمان آغاز نشوند.
+- **خطای Overlay:** خطای لایه تحلیلی در Dashboard دیگر Silent Catch خالی نیست و به Source Notice منتقل می‌شود.
+- **Build endpoint test regression:** endpoint بعد از ارسال 202 به handler.wfile.flush دسترسی مستقیم داشت؛ handler تست/سازگار بدون wfile موجب CI failure می‌شد. Flush اکنون optional/guarded است. CI بعد از اصلاح موفق شد.
+- **Calibration maturity window (باگ مهم):** calibration errors با 2 ساعت تأخیر maturity وارد مجموعه می‌شوند، اما cutoff قبلی دقیقاً 28 روز بود. بنابراین آخرین خطای mature حدود 2 ساعت قدیمی و span قابل اندازه‌گیری همیشه کمتر از 28 روز می‌شد؛ شرط 28-day history می‌توانست هرگز پاس نشود. Cutoff اکنون 28 روز + 2 ساعت maturity را نگه می‌دارد تا 28 روز کامل matured support ممکن باشد. تست integration به حداقل 28 روز Calibration days ارتقا یافته است.
+- **UI wording:** وضعیت Pending در گزارش Builder اکنون مشخص می‌کند که artifact اولیه seasonal-only است و Live Replay کالیبراسیون علّی مستقل انجام می‌دهد؛ Pending بودن artifact به معنی توقف محاسبه Live نیست.
+
+### وضعیت اعتبارسنجی
+
+- CI commit اصلاح flush: Python tests و dashboard production build موفق شده‌اند.
+- تغییرات Calibration maturity window و تست جدید هنوز باید در CI اجرا و تأیید شوند.
+- تأیید Browser/Server روی سیستم واقعی کاربر، دو Series هم‌زمان، رندر تمام Lines/Bands، Restart، Cache و زمان Replay هنوز انجام نشده است؛ بنابراین تا اجرای این پذیرش روی محیط واقعی، V4 را READY عملیاتی نهایی نمی‌نامیم.
+
+### ریسک‌ها و کار باز
+
+1. Replay روی تغییر SQLite signature کل پنجره را دوباره محاسبه می‌کند؛ نیاز به اندازه‌گیری و احتمالاً incremental replay/persisted checkpoints دارد.
+2. Calibration خروجی `CALIBRATED_REVIEW` است، نه مجوز Alert؛ برای عملیاتی شدن، validation split و coverage/false-event acceptance مستقل لازم است.
+3. Seasonal spread بر پایه MAD Artifact یک band provisional است و نباید با prediction-error bands یا Alert limits یکی گرفته شود.
+4. Grid audit در Build Report شمارش برچسب‌ها را نشان می‌دهد؛ شمارش زیاد off_grid با 100% valid ratio لزوماً تناقض نیست چون off_grid فعلاً quality-excluded نیست، اما UI باید تفاوت Validity و Timestamp-grid conformity را شفاف کند.
+5. API response/status و diagnostics باید برای هر Series قابل مشاهده بماند حتی وقتی points خالی است؛ خطای API، NO_MATCHING_TIME_WINDOW، RAW_ONLY، WARMUP و calibration pending نباید با یک عنوان generic مخلوط شوند.
+
