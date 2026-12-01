@@ -66,22 +66,28 @@ def _fetch(client, graph, start_ms, end_ms, chunk_days):
     return sorted(points, key=lambda point: point[0])
 
 def collect_graph(cfg, graph):
-    store = GraphStore(graph, hot_days=int(cfg.get("hot_days", 100)))
-    client = _client(cfg)
+    store = None
     now_ms = int(time.time() * 1000)
-    last = store.latest_timestamp()
-    mode = "initial" if last is None else "incremental"
-    start_ms = (now_ms - int(cfg.get("initial_history_days", 100)) * 86400000) if last is None else max(0, last - 2 * 86400000)
     started = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    query_hash = hashlib.sha256((ROOT / graph["query_file"]).read_bytes()).hexdigest()
+    mode = "initial"
+    start_ms = max(0, now_ms - int(cfg.get("initial_history_days", 100)) * 86400000)
     try:
+        store = GraphStore(graph, hot_days=int(cfg.get("hot_days", 100)))
+        client = _client(cfg)
+        last = store.latest_timestamp()
+        mode = "initial" if last is None else "incremental"
+        start_ms = (
+            max(0, now_ms - int(cfg.get("initial_history_days", 100)) * 86400000)
+            if last is None else max(0, last - 2 * 86400000)
+        )
+        query_hash = hashlib.sha256((ROOT / graph["query_file"]).read_bytes()).hexdigest()
         grid_ms = int(cfg.get("grid_interval_ms", 120_000))
         phase_ms = int(cfg.get("grid_phase_ms", 60_000))
         if grid_ms <= 0 or not 0 <= phase_ms < grid_ms:
             raise ValueError("Invalid V4 grid_interval_ms/grid_phase_ms configuration.")
+
         points = _fetch(client, graph, start_ms, now_ms, float(cfg.get("chunk_days", 1)))
         inserted, conflicts = store.insert_points(points, query_hash, grid_ms, phase_ms)
-
         unique_timestamps = sorted({int(ts) for ts, _value in points})
         on_grid = [ts for ts in unique_timestamps if (ts - phase_ms) % grid_ms == 0]
         off_grid_count = len(unique_timestamps) - len(on_grid)
@@ -119,12 +125,20 @@ def collect_graph(cfg, graph):
         status = ("partial_history" if incomplete else "success") if mode == "initial" else ("partial" if incomplete else "success")
         store.record_run(mode, start_ms, now_ms, len(points), inserted, status, started=started, quality=quality)
         cold_moved = store.move_expired(now_ms)
-        print(f"{graph['graph_id']}: mode={mode} received={len(points)} inserted={inserted} conflicts={conflicts} cold_moved={cold_moved} status={status} latest={store.latest_timestamp()}")
+        print(
+            f"{graph['graph_id']}: mode={mode} received={len(points)} inserted={inserted} "
+            f"conflicts={conflicts} cold_moved={cold_moved} status={status} "
+            f"coverage={coverage_ratio:.3%} off_grid={off_grid_count} latest={store.latest_timestamp()}"
+        )
         if conflicts:
             print(f"WARNING: {conflicts} value conflicts logged for {graph['graph_id']}")
         return True
     except Exception as exc:
-        store.record_run(mode, start_ms, now_ms, 0, 0, "error", str(exc), started=started)
+        if store is not None:
+            try:
+                store.record_run(mode, start_ms, now_ms, 0, 0, "error", str(exc), started=started)
+            except Exception as record_exc:
+                print(f"ERROR {graph['graph_id']}: unable to record failed run: {record_exc}")
         print(f"ERROR {graph['graph_id']}: {type(exc).__name__}: {exc}")
         return False
 
