@@ -485,12 +485,26 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
             innovation_middle = residual - state["middle"]
             near_sigma = stats["near"]["sigma"]
             middle_sigma = stats["middle"]["sigma"]
-            if near_sigma is not None and near_sigma > 0:
+            if near_sigma is None or near_sigma <= 0:
+                try:
+                    near_sigma = float(params.get("near_sigma_seed_raw"))
+                except (TypeError, ValueError, OverflowError):
+                    near_sigma = None
+            if middle_sigma is None or middle_sigma <= 0:
+                try:
+                    middle_sigma = float(params.get("middle_sigma_seed_raw"))
+                except (TypeError, ValueError, OverflowError):
+                    middle_sigma = None
+            if near_sigma is not None and math.isfinite(near_sigma) and near_sigma > 0:
                 innovation_near = max(-near_clip_sigma * near_sigma, min(near_clip_sigma * near_sigma, innovation_near))
-            if middle_sigma is not None and middle_sigma > 0:
+                state["near"] += alpha_near * innovation_near
+            else:
+                innovation_near = 0.0
+            if middle_sigma is not None and math.isfinite(middle_sigma) and middle_sigma > 0:
                 innovation_middle = max(-middle_clip_sigma * middle_sigma, min(middle_clip_sigma * middle_sigma, innovation_middle))
-            state["near"] += alpha_near * innovation_near
-            state["middle"] += alpha_middle * innovation_middle
+                state["middle"] += alpha_middle * innovation_middle
+            else:
+                innovation_middle = 0.0
             last_state_update_ts = timestamp_ms
 
         if residual is not None:
@@ -520,6 +534,8 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         "initial_artifact_applied_to_live_points": artifact_applied,
         "last_near_state_raw": state["near"],
         "last_middle_state_raw": state["middle"],
+        "near_update_scale_raw": stats["near"]["sigma"] or params.get("near_sigma_seed_raw"),
+        "middle_update_scale_raw": stats["middle"]["sigma"] or params.get("middle_sigma_seed_raw"),
         "near_tau_minutes": near_tau / 60.0,
         "middle_tau_minutes": middle_tau / 60.0,
         "compute_seconds": round(compute_seconds, 4),
