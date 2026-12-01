@@ -215,6 +215,31 @@ class FormulaV4LiveTests(unittest.TestCase):
         else:
             self.assertLessEqual(abs(diagnostics["last_middle_state_raw"] + 2.0), 2.5 * middle_scale + 1e-9)
 
+    def test_degraded_empty_slot_artifact_does_not_claim_seasonal_profile_applied(self):
+        graph = {"graph_id": "test", "series_id": "TEST"}
+        raw = synthetic_raw(9)
+        cutoff = raw[-1][0] - GRID_MS
+        artifact = {
+            "formula_version": "2.0",
+            "source": {"last_timestamp_ms": cutoff},
+            "seasonal": {"slots": {}, "slot_coverage": 0.0},
+            "quality": {"status": "DEGRADED"},
+            "semantics": {"transform": "none"},
+            "initial_state": {
+                "near_tau_minutes": 6,
+                "middle_tau_minutes": 24,
+                "near_clip_sigma": 2.5,
+                "middle_clip_sigma": 2.5,
+                "near_residual_seed_raw": 3.0,
+                "middle_residual_seed_raw": -2.0,
+            },
+        }
+        points, diagnostics = _replay(graph, "degraded-artifact", artifact, raw, {})
+        self.assertTrue(points)
+        self.assertTrue(diagnostics["initial_artifact_state_activated"])
+        self.assertFalse(diagnostics["initial_artifact_applied_to_live_points"])
+        self.assertEqual(diagnostics["initial_artifact_usable_slot_count"], 0)
+
     def test_artifact_activation_preserves_causal_replay_calibration(self):
         graph = {"graph_id": "test", "series_id": "TEST"}
         raw = synthetic_raw(42)
