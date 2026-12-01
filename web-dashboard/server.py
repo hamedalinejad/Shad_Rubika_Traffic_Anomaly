@@ -283,6 +283,9 @@ class DashboardHandler(SimpleHTTPRequestHandler):
         from dashboard_api.baseline_v4 import handle_post as handle_baseline_v4_post
         if handle_baseline_v4_post(self, path, parsed):
             return
+        from dashboard_api.baseline_v4_live import handle_post as handle_baseline_v4_live_post
+        if handle_baseline_v4_live_post(self, path, parsed):
+            return
         from dashboard_api.graph_import import handle_graph_import_post
         if handle_graph_import_post(self, path, parsed):
             return
