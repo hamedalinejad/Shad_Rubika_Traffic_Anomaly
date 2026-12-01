@@ -14,7 +14,7 @@ import time
 import threading
 import numpy as np
 from collections import defaultdict, deque
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs
 from zoneinfo import ZoneInfo
@@ -32,6 +32,7 @@ REFERENCE_OLDER_MS = 2 * 60 * 60 * 1000
 REFERENCE_WINDOW_MS = 26 * 60 * 60 * 1000
 REFERENCE_HALF_LIFE_MS = 12 * 60 * 60 * 1000
 MIN_SLOT_SAMPLES = 8
+MIN_DAY_SLOT_COVERAGE = 360
 MIN_REFERENCE_SAMPLES = 8
 SEED_RESIDUAL_SAMPLES = 30
 CALIBRATION_REFRESH_SAMPLES = 30
@@ -217,7 +218,9 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
     middle_tau = max(1.0, float(params.get("middle_tau_minutes") or 24.0)) * 60.0
     near_clip_sigma = max(0.1, float(params.get("near_clip_sigma") or 2.5))
     middle_clip_sigma = max(0.1, float(params.get("middle_clip_sigma") or 2.5))
-    seasonal_windows = [deque() for _ in range(720)]
+    day_slot_values = {}
+    completed_day_levels = {}
+    completed_day_offsets = {}
     residual_history = deque()
     seed_residuals = []
     state = {"near": None, "middle": None}
@@ -250,17 +253,50 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                 stats[path_name] = _calibration_stats(mature[path_name])
             last_stats_at = timestamp_ms
 
-    def seasonal_for(slot: int, timestamp_ms: int):
-        weighted = []
-        exact_count = len(seasonal_windows[slot])
+    def finalize_completed_days(current_day: str):
+        current_date = datetime.fromisoformat(current_day).date()
+        oldest_date = current_date - timedelta(days=SEASONAL_DAYS)
+        for day in sorted(key for key in day_slot_values if key < current_day):
+            values_by_slot = day_slot_values.pop(day)
+            day_values = list(values_by_slot.values())
+            if len(day_values) < MIN_DAY_SLOT_COVERAGE:
+                continue
+            day_level = _median(day_values)
+            if day_level is None:
+                continue
+            completed_day_levels[day] = day_level
+            completed_day_offsets[day] = {
+                slot: value - day_level for slot, value in values_by_slot.items()
+            }
+        for day in list(completed_day_levels):
+            if datetime.fromisoformat(day).date() < oldest_date:
+                completed_day_levels.pop(day, None)
+                completed_day_offsets.pop(day, None)
+
+    def seasonal_for(slot: int, current_day: str):
+        eligible_days = [
+            day for day in completed_day_levels
+            if (datetime.fromisoformat(current_day).date() - datetime.fromisoformat(day).date()).days <= SEASONAL_DAYS
+        ]
+        exact_count = sum(slot in completed_day_offsets.get(day, {}) for day in eligible_days)
         if exact_count < MIN_SLOT_SAMPLES:
             return None, exact_count, 0
+        daily_level = _median([completed_day_levels[day] for day in eligible_days])
+        if daily_level is None:
+            return None, exact_count, 0
+        weighted = []
         slot_weights = {0: 4.0, 1: 3.0, 2: 2.0, 3: 1.0}
         for offset, weight in slot_weights.items():
             neighbor_slots = {(slot + offset) % 720} if offset == 0 else {(slot - offset) % 720, (slot + offset) % 720}
-            for neighbor in neighbor_slots:
-                weighted.extend((value, weight) for _, value in seasonal_windows[neighbor])
-        return _weighted_median(weighted), exact_count, len(weighted)
+            for day in eligible_days:
+                day_offsets = completed_day_offsets.get(day, {})
+                for neighbor in neighbor_slots:
+                    if neighbor in day_offsets:
+                        weighted.append((day_offsets[neighbor], weight))
+        shape_offset = _weighted_median(weighted)
+        if shape_offset is None:
+            return None, exact_count, len(weighted)
+        return daily_level + shape_offset, exact_count, len(weighted)
 
     def activate_initial_artifact(first_live_timestamp_ms: int):
         nonlocal artifact_applied, last_stats_at, last_state_update_ts
@@ -293,11 +329,9 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                 continue
             if math.isfinite(prior_base):
                 residual_history.append((prior_ts, prior_value - prior_base))
-        for path_name in ("near", "middle", "reference"):
-            pending[path_name].clear()
-            mature[path_name].clear()
-            stats[path_name] = {"bias": None, "sigma": None, "count": 0, "ess": None, "span_ms": 0}
-        last_stats_at = first_live_timestamp_ms
+        # Keep the causal, matured replay errors as the initial calibration
+        # history. Clearing them here would force every newly built artifact
+        # to wait another 28 days despite already having sufficient history.
         last_state_update_ts = artifact_cutoff_ms
         artifact_applied = True
 
@@ -311,12 +345,8 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
             activate_initial_artifact(timestamp_ms)
         advance_calibration(timestamp_ms)
         slot = _slot(timestamp_ms)
-        slot_cutoff = timestamp_ms - SEASONAL_DAYS * DAY_MS
-        relevant_slots = {slot, (slot - 1) % 720, (slot + 1) % 720, (slot - 2) % 720, (slot + 2) % 720, (slot - 3) % 720, (slot + 3) % 720}
-        for relevant_slot in relevant_slots:
-            window = seasonal_windows[relevant_slot]
-            while window and window[0][0] < slot_cutoff:
-                window.popleft()
+        local_day = datetime.fromtimestamp(timestamp_ms / 1000, timezone.utc).astimezone(TZ).date().isoformat()
+        finalize_completed_days(local_day)
         artifact_profile = artifact_slots.get(str(slot)) if artifact_applied else None
         if isinstance(artifact_profile, dict):
             try:
@@ -328,7 +358,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                 seasonal_reference_count = int(artifact_profile.get("neighbor_sample_count") or slot_count)
                 seasonal_source = "INITIAL_ARTIFACT"
             else:
-                base, slot_count, seasonal_reference_count = seasonal_for(slot, timestamp_ms)
+                base, slot_count, seasonal_reference_count = seasonal_for(slot, local_day)
                 seasonal_source = "CAUSAL_REPLAY_FALLBACK"
         else:
             base, slot_count, seasonal_reference_count = seasonal_for(slot, timestamp_ms)
@@ -356,7 +386,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                 state["middle"] = seed
             # The target used to complete the seed is not scored against itself.
             residual_history.append((timestamp_ms, residual))
-            seasonal_windows[slot].append((timestamp_ms, value))
+            day_slot_values.setdefault(local_day, {})[slot] = value
             valid_count += 1
             continue
 
@@ -456,7 +486,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
 
         if residual is not None:
             residual_history.append((timestamp_ms, residual))
-        seasonal_windows[slot].append((timestamp_ms, value))
+        day_slot_values.setdefault(local_day, {})[slot] = value
         valid_count += 1
 
     compute_seconds = time.perf_counter() - started
