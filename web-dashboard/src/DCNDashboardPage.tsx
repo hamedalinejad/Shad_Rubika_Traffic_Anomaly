@@ -358,14 +358,14 @@ function Chart({
               const latest = points[points.length - 1];
               const path = points.length > 1 ? linePath(points) : "";
               const detail = latest.source;
-              const zKey = line.layer === "middle" ? "middle_z" : line.layer === "reference" ? "reference_z" : "near_z";
+              const zValue = line.layer === "middle" ? detail.middle_z : line.layer === "reference" ? detail.reference_z : detail.near_z;
               return (
                 <g key={line.key}>
                   {path && <path d={path} fill="none" stroke={line.color} strokeWidth="2.2" strokeDasharray={line.dash} strokeLinecap="round" strokeLinejoin="round">
                     <title>Formula V4 · {line.label} · {points.length} causal points · artifact {item.v4_artifact_id || "not identified"}</title>
                   </path>}
                   <circle cx={xAt(latest.timestamp_ms)} cy={yAt(latest.value)} r="3.3" fill={line.color} stroke="#fff" strokeWidth="1.2">
-                    <title>{line.label} · {numberLabel(latest.value)} · {timeLabel(latest.timestamp_ms)} IRAN · Actual {detail.actual_raw == null ? "—" : numberLabel(detail.actual_raw)} · Z {detail[zKey] == null ? "—" : Number(detail[zKey]).toFixed(3)} · {detail.status || "WARMUP"}</title>
+                    <title>{line.label} · {numberLabel(latest.value)} · {timeLabel(latest.timestamp_ms)} IRAN · Actual {detail.actual_raw == null ? "—" : numberLabel(detail.actual_raw)} · Z {zValue == null ? "—" : Number(zValue).toFixed(3)} · {detail.status || "WARMUP"}</title>
                   </circle>
                 </g>
               );
