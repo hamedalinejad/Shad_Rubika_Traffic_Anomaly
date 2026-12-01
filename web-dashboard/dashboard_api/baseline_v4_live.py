@@ -11,6 +11,7 @@ import math
 import sqlite3
 import statistics
 import time
+import threading
 import numpy as np
 from collections import defaultdict, deque
 from datetime import datetime, timezone
@@ -39,6 +40,8 @@ INVALID_QUALITY = {
     "out_of_order", "collector_error", "interpolated",
 }
 TZ = ZoneInfo("Asia/Tehran")
+_MODEL_LOCKS: dict[str, threading.Lock] = {}
+_MODEL_LOCKS_GUARD = threading.Lock()
 
 
 class FormulaV4LiveError(RuntimeError):
@@ -416,7 +419,7 @@ def _cache_path(graph_id):
     return ARTIFACT_ROOT / graph_id / "live_replay_cache.json"
 
 
-def _get_model(graph: dict):
+def _get_model_unlocked(graph: dict):
     artifact_id, artifact = _artifact_for(graph)
     if not artifact_id:
         return None, {"status": "BASELINE_NOT_BUILT", "reason": "Build the initial Formula V4 baseline first."}, None
@@ -447,6 +450,14 @@ def _get_model(graph: dict):
     }, ensure_ascii=False, separators=(",", ":"), allow_nan=False), encoding="utf-8")
     temp.replace(cache_path)
     return points, diagnostics, artifact_id
+
+
+def _get_model(graph: dict):
+    graph_id = str(graph["graph_id"])
+    with _MODEL_LOCKS_GUARD:
+        lock = _MODEL_LOCKS.setdefault(graph_id, threading.Lock())
+    with lock:
+        return _get_model_unlocked(graph)
 
 
 def handle_post(handler, path, parsed):
