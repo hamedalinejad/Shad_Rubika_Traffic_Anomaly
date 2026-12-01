@@ -291,9 +291,9 @@ function Chart({
   const maxValue = rawMax + pad;
   const widestYAxisLabel = Math.max(...yTicks.map((value) => numberLabel(value).length));
   const left = Math.max(76, Math.min(126, 16 + widestYAxisLabel * 7.1));
-  const top = 14;
+  const top = 20;
   const width = 932 - left;
-  const height = 184;
+  const height = 240;
   const xAt = (timestamp: number) =>
     left + (maxTime === minTime ? width : ((timestamp - minTime) / (maxTime - minTime)) * width);
   const yAt = (value: number) => top + height - ((value - minValue) / (maxValue - minValue)) * height;
@@ -343,7 +343,7 @@ function Chart({
       ).join(" ");
 
   return (
-    <svg className="dcn-chart" viewBox="0 0 960 238" role="img" aria-label="Live telemetry with active Baseline median overlay">
+    <svg className="dcn-chart" viewBox="0 0 960 320" role="img" aria-label="Live telemetry with active Baseline median overlay">
       {yTicks.map((value, index) => {
         const y = yAt(value);
         return (
@@ -355,7 +355,7 @@ function Chart({
       })}
       <line className="dcn-chart-grid" x1={left} x2={left + width} y1={top + height} y2={top + height} />
       {xTicks.map((value, index) => (
-        <text className="dcn-chart-axis" key={index} x={xAt(value)} y={top + height + 19} textAnchor={index === 0 ? "start" : index === 2 ? "end" : "middle"}>
+        <text className="dcn-chart-axis" key={index} x={xAt(value)} y={top + height + 27} textAnchor={index === 0 ? "start" : index === 2 ? "end" : "middle"}>
           {timeLabel(value)}
         </text>
       ))}
