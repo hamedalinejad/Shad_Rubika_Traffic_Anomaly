@@ -32,8 +32,8 @@ def _timestamp(value):
             number /= Decimal(1000)
         elif abs(number) < Decimal("1e11"):
             number *= Decimal(1000)
-        if number != number.to_integral_value():
-            raise ValueError("timestamp does not resolve to an exact millisecond")
+        # Source values may carry microseconds/sub-millisecond fractions;
+        # preserve integer millisecond precision without binary-float rounding.
         timestamp_ms = int(number)
         if timestamp_ms < 0 or timestamp_ms > 4102444800000:
             raise ValueError("timestamp out of range")
@@ -43,7 +43,11 @@ def _timestamp(value):
         parsed = datetime.fromisoformat(normalized)
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=timezone.utc)
-        timestamp_ms = int(parsed.astimezone(timezone.utc).timestamp() * 1000)
+        utc_value = parsed.astimezone(timezone.utc)
+        epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+        delta = utc_value - epoch
+        total_microseconds = (delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds
+        timestamp_ms = total_microseconds // 1000
         if timestamp_ms < 0 or timestamp_ms > 4102444800000:
             raise ValueError("timestamp out of range")
         return timestamp_ms
@@ -141,14 +145,17 @@ def _import(graph,cfg,points,rows_read,invalid_rows,duplicate_rows=0,conflict_ro
             if target is h: inserted_hot+=1
             else: inserted_cold+=1
         h.commit(); c.commit()
+    import_timestamps = [point[0] for point in points] + [row[0] for row in conflict_rows]
+    import_first = min(import_timestamps) if import_timestamps else None
+    import_last = max(import_timestamps) if import_timestamps else None
     with sqlite3.connect(hot,timeout=30) as run_db:
-        run_db.execute("INSERT INTO collection_runs(started_at_utc,finished_at_utc,mode,requested_from_ms,requested_to_ms,points_received,points_inserted,status,error) VALUES(?,?,?,?,?,?,?,?,?)",(now,now,"csv_import",points[0][0],points[-1][0],len(points),inserted_hot+inserted_cold,"success",None))
+        run_db.execute("INSERT INTO collection_runs(started_at_utc,finished_at_utc,mode,requested_from_ms,requested_to_ms,points_received,points_inserted,status,error) VALUES(?,?,?,?,?,?,?,?,?)",(now,now,"csv_import",import_first,import_last,rows_read,inserted_hot+inserted_cold,"success",None))
     meta=json.loads(store.metadata_path.read_text(encoding="utf-8"))
     history=meta.setdefault("csv_imports",[])
-    history.append({"imported_at_utc":now,"source":"uploaded CSV","rows_read":rows_read,"valid_unique_points":len(points),"invalid_rows":invalid_rows,"duplicate_rows_in_csv":duplicate_rows,"conflicting_timestamps_in_csv":len({row[0] for row in conflict_rows}),"inserted_hot":inserted_hot,"inserted_cold":inserted_cold,"existing_timestamps_skipped":duplicates,"value_conflicts_skipped":conflicts,"first_timestamp_ms":points[0][0],"last_timestamp_ms":points[-1][0]})
+    history.append({"imported_at_utc":now,"source":"uploaded CSV","rows_read":rows_read,"valid_unique_points":len(points),"invalid_rows":invalid_rows,"duplicate_rows_in_csv":duplicate_rows,"conflicting_timestamps_in_csv":len({row[0] for row in conflict_rows}),"inserted_hot":inserted_hot,"inserted_cold":inserted_cold,"existing_timestamps_skipped":duplicates,"value_conflicts_skipped":conflicts,"first_timestamp_ms":import_first,"last_timestamp_ms":import_last})
     meta["last_collection_status"]="csv_import"
     store._write_metadata(meta); store.refresh_metadata()
-    return {"inserted_hot":inserted_hot,"inserted_cold":inserted_cold,"skipped_existing":duplicates,"conflicting_existing":conflicts,"duplicate_rows_in_csv":duplicate_rows,"conflicting_timestamps_in_csv":len({row[0] for row in conflict_rows}),"first_timestamp_ms":points[0][0],"last_timestamp_ms":points[-1][0],"coverage":json.loads(store.metadata_path.read_text(encoding="utf-8")).get("coverage")}
+    return {"inserted_hot":inserted_hot,"inserted_cold":inserted_cold,"skipped_existing":duplicates,"conflicting_existing":conflicts,"duplicate_rows_in_csv":duplicate_rows,"conflicting_timestamps_in_csv":len({row[0] for row in conflict_rows}),"first_timestamp_ms":import_first,"last_timestamp_ms":import_last,"coverage":json.loads(store.metadata_path.read_text(encoding="utf-8")).get("coverage")}
 
 def handle_graph_import_get(handler,path,parsed):
     if path!="/api/graph-import/info": return False
