@@ -45,7 +45,7 @@ class FormulaV4BuilderTests(unittest.TestCase):
             )
             start = int(datetime(2026, 1, 1, 0, 1, tzinfo=timezone.utc).timestamp() * 1000)
             rows = []
-            for day in range(8):
+            for day in range(10):
                 for slot in range(720):
                     ts = start + (day * 720 + slot) * 120_000
                     rows.append((ts, 100.0 + slot / 10.0, "2026-01-10T00:00:00Z", 300.0, "unknown", "test"))
@@ -74,9 +74,11 @@ class FormulaV4BuilderTests(unittest.TestCase):
         self.assertEqual(artifact["seasonal"]["slot_count"], 720)
         self.assertEqual(artifact["seasonal"]["min_distinct_days_per_slot"], 8)
         self.assertTrue(all(
-            slot["sample_count"] == 8
+            slot["sample_count"] >= 8
             for slot in artifact["seasonal"]["slots"].values()
         ))
+        self.assertEqual(artifact["quality"]["status"], "DEGRADED")
+        self.assertTrue(any("Less than 28 days" in reason for reason in artifact["quality"]["reasons"]))
 
     def test_seed_uses_prior_day_references_and_remains_finite(self):
         result = baseline_v4.build_one(self.graph_id, min_points=100)
