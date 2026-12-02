@@ -19,6 +19,25 @@ def _finite(value):
     return number if math.isfinite(number) else None
 
 
+def _weighted_median(values):
+    pairs = [
+        (float(value), float(weight))
+        for value, weight in values
+        if _finite(value) is not None and _finite(weight) is not None and float(weight) > 0
+    ]
+    if not pairs:
+        return None
+    pairs.sort(key=lambda item: item[0])
+    total = sum(weight for _value, weight in pairs)
+    threshold = total / 2.0
+    cumulative = 0.0
+    for value, weight in pairs:
+        cumulative += weight
+        if cumulative >= threshold:
+            return value
+    return pairs[-1][0]
+
+
 def _rolling_slope(samples, *, grid_ms):
     if len(samples) < 3:
         return None
