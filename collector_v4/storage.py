@@ -606,7 +606,13 @@ class GraphStore:
             "expected_points_estimate": expected,
             "coverage_ratio": round(coverage_ratio, 6),
             "coverage_percent": round(coverage_ratio * 100, 2),
-            "coverage_basis": "unique timestamps / expected timestamps from SQL median observed interval; estimate only, no fixed phase",
+            "storage_coverage_ratio": round(coverage_ratio, 6),
+            "storage_coverage_percent": round(coverage_ratio * 100, 2),
+            "coverage_type": "storage_presence_estimate_not_model_readiness",
+            "coverage_basis": (
+                "unique non-future stored timestamps / expected timestamps from SQL median observed interval; "
+                "estimate only, no fixed phase; includes stale and conflicted storage and is not model-usable coverage"
+            ),
         }
         self._write_metadata(meta)
         return meta["coverage"]
