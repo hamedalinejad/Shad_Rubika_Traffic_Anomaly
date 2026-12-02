@@ -685,7 +685,7 @@ function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS, v4Bands = V4_DE
             );
           })}
         </div>
-      ) : <Chart series={visible} bands={{ outer: false, inner: false, median: false }} v4Layers={v4Layers} v4Bands={v4Bands} />}
+      ) : <Chart series={visible} bands={{ outer: true, inner: true, median: true }} v4Layers={v4Layers} v4Bands={v4Bands} />}
       <div className="dcn-legend">
         {visible.map((item, index) => (
           <div className="dcn-legend-item" key={(item.series_id || "unregistered") + "-" + item.itemid + "-" + index} title={item.reason || item.series_id || ""}>
@@ -977,6 +977,13 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
                     {series.v4_diagnostics?.note && <small>{series.v4_diagnostics.note}</small>}
                   </div>
                 )}
+                {!(series.baseline_points || []).length && (
+                  <p className="query-baseline-notice">
+                    {series.baseline_status === "active_no_ready_slots"
+                      ? "An active Baseline version is loaded, but no READY slot matched the plotted timestamps."
+                      : `Baseline ${String(series.baseline_status || "unavailable").replace(/_/g, " ")} · ${series.baseline_reason || "No validated active Baseline was returned."}`}
+                  </p>
+                )}
                 {hasThresholdInput && !hasBaselineMedian && (
                   <p className="query-threshold-notice">Threshold values are saved for this query, but no active READY Baseline median points are available to draw the lines.</p>
                 )}
@@ -1194,8 +1201,12 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
       // Add analytical layers after the raw dashboard is already on screen.
       // Legacy Baseline and independent Formula V4 are requested concurrently.
       void (async () => {
+        let baselineApiError = "";
         const baselineRequest = Object.keys(seriesTimestamps).length
-          ? fetchBaselineCurves(seriesTimestamps).catch(() => ({ items: {} }))
+          ? fetchBaselineCurves(seriesTimestamps).catch((reason) => {
+              baselineApiError = errorMessage(reason);
+              return { items: {} };
+            })
           : Promise.resolve({ items: {} });
 
         let v4SeriesTimestamps: Record<string, number[]> = {};
@@ -1256,9 +1267,9 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
               ...series,
               status: v4?.points?.length ? "ready" : series.status,
               baseline_points: baseline?.points || [],
-              baseline_status: baseline?.status || "unavailable",
+              baseline_status: baseline?.status || (baselineApiError ? "api_error" : "unavailable"),
               baseline_id: baseline?.baseline_id || null,
-              baseline_reason: baseline?.reason || (baseline ? null : "active Baseline data could not be loaded"),
+              baseline_reason: baseline?.reason || baselineApiError || (baseline ? null : "No validated active Baseline was returned."),
               v4_points: v4?.points || [],
               v4_status: dashboardType === "shad-rubika" && v4?.status !== "NOT_IN_V4_REGISTRY" ? v4?.status : undefined,
               v4_reason: v4?.status === "NOT_IN_V4_REGISTRY" ? null : (v4?.reason || null),

@@ -4,10 +4,13 @@ Collector runner — bounded parallel collection, meaningful events, resilient l
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
+import math
 import os
 import random
+import re
 import socket
 import sqlite3
 import tempfile
@@ -666,6 +669,104 @@ def _emit_status_transition(
     return True
 
 
+
+def _build_history_recovery_query_body(
+    series: dict[str, Any],
+    query_body: dict[str, Any],
+    latest_timestamp_ms: int | None,
+    *,
+    now_ms: int | None = None,
+) -> tuple[dict[str, Any], tuple[int, int]]:
+    """Build an absolute-time SQL query that catches up a series after downtime.
+
+    Only Registry entries with history_recovery.enabled=True use this path.
+    Source timestamps remain Unix epoch values and are never timezone-shifted.
+    """
+    policy = series.get("history_recovery")
+    if not isinstance(policy, dict) or policy.get("enabled") is not True:
+        raise ValueError("history recovery is not enabled for this series")
+
+    def safe_identifier(value: Any, label: str) -> str:
+        identifier = str(value or "").strip()
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", identifier):
+            raise ValueError(f"history recovery {label} is not a safe SQL identifier")
+        return identifier
+
+    dataset = safe_identifier(series.get("source_dataset"), "source_dataset")
+    source_table = safe_identifier(series.get("source_table"), "source_table")
+    time_column = safe_identifier(policy.get("time_column", "clock"), "time_column")
+    value_column = safe_identifier(policy.get("value_column", "value"), "value_column")
+    itemid = str(series.get("itemid") or "").strip()
+    if not re.fullmatch(r"[0-9]+", itemid):
+        raise ValueError("history recovery itemid must contain decimal digits only")
+
+    alias = str(policy.get("value_alias") or "").strip()
+    if not alias or any(ord(char) < 32 for char in alias):
+        raise ValueError("history recovery value_alias is missing or invalid")
+
+    queries = query_body.get("queries")
+    if not isinstance(queries, list) or len(queries) != 1 or not isinstance(queries[0], dict):
+        raise ValueError("history recovery requires exactly one datasource query")
+
+    now_ms = int(now_ms if now_ms is not None else time.time_ns() // 1_000_000)
+    if now_ms <= 0:
+        raise ValueError("history recovery current timestamp is invalid")
+    overlap_seconds = max(0, int(policy.get("overlap_seconds", 300)))
+    initial_lookback_seconds = max(60, int(policy.get("initial_lookback_seconds", 900)))
+    if latest_timestamp_ms is None:
+        start_ms = max(0, now_ms - initial_lookback_seconds * 1000)
+    else:
+        latest_ms = min(max(0, int(latest_timestamp_ms)), now_ms)
+        start_ms = max(0, latest_ms - overlap_seconds * 1000)
+    end_ms = now_ms
+    if start_ms >= end_ms:
+        start_ms = max(0, end_ms - initial_lookback_seconds * 1000)
+
+    start_seconds = start_ms // 1000
+    end_seconds = end_ms // 1000 + 1
+    duration_seconds = max(1, end_seconds - start_seconds)
+    schedule = series.get("schedule") if isinstance(series.get("schedule"), dict) else {}
+    cadence_raw = (
+        schedule.get("source_interval_seconds")
+        or series.get("source_interval_seconds")
+        or series.get("interval_seconds")
+        or 120
+    )
+    try:
+        cadence_seconds = float(cadence_raw)
+    except (TypeError, ValueError, OverflowError):
+        cadence_seconds = 120.0
+    if not math.isfinite(cadence_seconds) or cadence_seconds <= 0:
+        cadence_seconds = 120.0
+    try:
+        point_cap = max(50, min(1_000_000, int(policy.get("max_data_points", 1_000_000))))
+    except (TypeError, ValueError, OverflowError):
+        point_cap = 1_000_000
+    max_points = min(point_cap, max(50, int(math.ceil(duration_seconds / cadence_seconds * 1.25)) + 10))
+
+    escaped_alias = alias.replace("`", "``")
+    table_sql = f"`{dataset}`.`{source_table}`"
+    query = copy.deepcopy(queries[0])
+    query["rawSql"] = (
+        f"SELECT `{time_column}` * 1000 AS `time`, "
+        f"`{value_column}` AS `{escaped_alias}` "
+        f"FROM {table_sql} "
+        f"WHERE `itemid` = {itemid} "
+        f"AND `{time_column}` >= {start_seconds} "
+        f"AND `{time_column}` < {end_seconds} "
+        f"ORDER BY `{time_column}` ASC"
+    )
+    query["format"] = "table"
+    query["rawQuery"] = True
+    query["maxDataPoints"] = max_points
+    query["intervalMs"] = max(1000, int(cadence_seconds * 1000))
+    recovered_body = copy.deepcopy(query_body)
+    recovered_body["queries"] = [query]
+    recovered_body["from"] = str(start_ms)
+    recovered_body["to"] = str(end_ms)
+    return recovered_body, (start_ms, end_ms)
+
+
 def _collect_series_once(
     cfg: dict[str, Any],
     client: GrafanaClient,
@@ -683,6 +784,21 @@ def _collect_series_once(
     base_bus = bus
     bus = bus_override
     body = query_body if query_body is not None else GrafanaClient.load_query_body(series)
+    history_recovery = series.get("history_recovery")
+    if isinstance(history_recovery, dict) and history_recovery.get("enabled") is True:
+        table = series.get("bus_table")
+        if not isinstance(table, str) or not table.strip():
+            raise ValueError(f"series {series_id!r} has no Registry bus_table for history recovery")
+        if bus is None:
+            bus = base_bus if table == base_bus.table else base_bus.for_table(table)
+        latest_saved_timestamp_ms = bus.latest_timestamp_ms(series_id)
+        body, recovery_window = _build_history_recovery_query_body(
+            series, body, latest_saved_timestamp_ms,
+        )
+        logger.info(
+            "history recovery series=%s latest_saved_ms=%s query_from_ms=%s query_to_ms=%s",
+            series_id, latest_saved_timestamp_ms, recovery_window[0], recovery_window[1],
+        )
     query_file_value = str(series.get("query_file") or "").strip()
     # Match History Collector and Baseline Creator: when no explicit stable
     # source_query_key exists, the canonical identity is the query filename,

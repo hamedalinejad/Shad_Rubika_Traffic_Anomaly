@@ -316,6 +316,20 @@ class PointBus:
         inserted, _value_conflict, _stored_value = self.publish_detailed(point)
         return inserted
 
+    def latest_timestamp_ms(self, series_id: str) -> int | None:
+        """Return the newest source epoch-millisecond timestamp already persisted."""
+        sid = str(series_id or "").strip()
+        if not sid:
+            return None
+        with self._connection() as conn:
+            row = conn.execute(
+                f"SELECT MAX(COALESCE(source_timestamp_ms, timestamp_ms)) "
+                f"FROM {self.table} WHERE series_id = ?",
+                (sid,),
+            ).fetchone()
+        value = row[0] if row is not None else None
+        return int(value) if value is not None else None
+
     def publish_detailed(self, point: TrafficPoint) -> tuple[bool, bool, Any]:
         """Insert idempotently; detect conflicting value at same logical key.
 

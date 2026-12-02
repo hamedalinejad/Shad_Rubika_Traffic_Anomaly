@@ -77,6 +77,15 @@
         "retry_lag_tolerance_seconds": 90
       },
       "bus_table": "points",
+      "history_recovery": {
+        "enabled": true,
+        "initial_lookback_seconds": 900,
+        "overlap_seconds": 300,
+        "max_data_points": 1000000,
+        "time_column": "clock",
+        "value_column": "value",
+        "value_alias": "Shad-Traffic"
+      },
       "priority": 10,
       "baseline_folder": "shad_traffic",
       "dashboard_source": "rubika",
@@ -101,6 +110,15 @@
       "source": "grafana_ds_query",
       "query_file": "config/queries/shad_sessions_query.json",
       "bus_table": "points_shad_rubika_sessions",
+      "history_recovery": {
+        "enabled": true,
+        "initial_lookback_seconds": 900,
+        "overlap_seconds": 300,
+        "max_data_points": 1000000,
+        "time_column": "clock",
+        "value_column": "value",
+        "value_alias": "Shad-Sessions"
+      },
       "time_field_names": [
         "clock*1000",
         "time",
