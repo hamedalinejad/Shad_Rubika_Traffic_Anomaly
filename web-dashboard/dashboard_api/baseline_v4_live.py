@@ -146,15 +146,16 @@ def _db_signature(paths):
     return signature
 
 
-def _audit_timestamps(raw, *, conflict_count=0):
+def _audit_timestamps(raw, *, conflict_count=0, conflict_timestamps=()):
     """Describe source clock/grid quality without rewriting or excluding raw points."""
     timestamps = np.asarray([int(row[0]) for row in raw], dtype=np.int64)
     if timestamps.size == 0:
         return {
             "sample_count": 0, "storage_point_count": 0, "model_usable_point_count": 0,
-            "expected_grid_points": 0, "stored_on_grid_points": 0, "missing_grid_points": 0,
+            "expected_grid_points": 0, "stored_on_grid_points": 0, "model_usable_on_grid_points": 0,
+            "missing_grid_points": 0, "missing_model_grid_points": 0,
             "storage_grid_coverage_ratio": 0.0, "model_usable_coverage_ratio": 0.0,
-            "missing_grid_ranges": [],
+            "missing_grid_ranges": [], "missing_model_grid_ranges": [],
             "median_interval_seconds": None,
             "expected_phase_ms": None, "phase_conformity_ratio": 0.0,
             "off_phase_count": 0, "gap_count": 0, "conflict_count": int(conflict_count),
@@ -205,42 +206,59 @@ def _audit_timestamps(raw, *, conflict_count=0):
     # Independently measure storage presence and model-usable coverage on
     # the contractual 120s/:01 source grid. This is an audit only: no points
     # are synthesized, snapped, or interpolated.
+    conflicted = {int(ts) for ts in conflict_timestamps}
+    stored_timestamps = sorted(
+        {int(row[0]) for row in raw if str(row[4] or "unknown").casefold() != "future_timestamp"}
+        | conflicted
+    )
     usable_timestamps = sorted(
         int(row[0]) for row in raw
         if str(row[4] or "unknown").casefold() not in INVALID_QUALITY
+        and int(row[0]) not in conflicted
     )
     expected_grid = range(0)
-    actual_grid = set()
+    stored_grid = set()
+    usable_grid = set()
     missing_grid = []
-    if usable_timestamps:
-        expected_first = usable_timestamps[0] + ((60_000 - usable_timestamps[0]) % GRID_MS)
-        expected_last = usable_timestamps[-1]
+    missing_model_grid = []
+    if stored_timestamps:
+        expected_first = stored_timestamps[0] + ((60_000 - stored_timestamps[0]) % GRID_MS)
+        expected_last = stored_timestamps[-1]
         if expected_first <= expected_last:
             expected_grid = range(expected_first, expected_last + 1, GRID_MS)
-            actual_grid = {ts for ts in usable_timestamps if ts % GRID_MS == 60_000}
-            missing_grid = [int(ts) for ts in expected_grid if int(ts) not in actual_grid]
-    missing_ranges = []
-    if missing_grid:
-        range_start = previous = missing_grid[0]
-        for ts in missing_grid[1:]:
-            if ts == previous + GRID_MS:
-                previous = ts
-            else:
-                missing_ranges.append([range_start, previous])
-                range_start = previous = ts
-        missing_ranges.append([range_start, previous])
+            stored_grid = {ts for ts in stored_timestamps if ts % GRID_MS == 60_000}
+            usable_grid = {ts for ts in usable_timestamps if ts % GRID_MS == 60_000}
+            missing_grid = [int(ts) for ts in expected_grid if int(ts) not in stored_grid]
+            missing_model_grid = [int(ts) for ts in expected_grid if int(ts) not in usable_grid]
+    def _compress_ranges(values):
+        ranges = []
+        if values:
+            range_start = previous = values[0]
+            for ts in values[1:]:
+                if ts == previous + GRID_MS:
+                    previous = ts
+                else:
+                    ranges.append([range_start, previous])
+                    range_start = previous = ts
+            ranges.append([range_start, previous])
+        return ranges[:500]
+    missing_ranges = _compress_ranges(missing_grid)
+    missing_model_ranges = _compress_ranges(missing_model_grid)
     model_usable_count = len(usable_timestamps)
     expected_grid_count = len(expected_grid)
     return {
         "sample_count": int(timestamps.size),
-        "storage_point_count": int(timestamps.size),
+        "storage_point_count": int(len(stored_timestamps)),
         "model_usable_point_count": int(model_usable_count),
         "expected_grid_points": int(expected_grid_count),
-        "stored_on_grid_points": int(len(actual_grid)),
+        "stored_on_grid_points": int(len(stored_grid)),
+        "model_usable_on_grid_points": int(len(usable_grid)),
         "missing_grid_points": int(len(missing_grid)),
-        "storage_grid_coverage_ratio": float(len(actual_grid) / expected_grid_count) if expected_grid_count else 0.0,
-        "model_usable_coverage_ratio": min(1.0, float(model_usable_count / expected_grid_count)) if expected_grid_count else 0.0,
-        "missing_grid_ranges": missing_ranges[:500],
+        "missing_model_grid_points": int(len(missing_model_grid)),
+        "storage_grid_coverage_ratio": min(1.0, float(len(stored_grid) / expected_grid_count)) if expected_grid_count else 0.0,
+        "model_usable_coverage_ratio": min(1.0, float(len(usable_grid) / expected_grid_count)) if expected_grid_count else 0.0,
+        "missing_grid_ranges": missing_ranges,
+        "missing_model_grid_ranges": missing_model_ranges,
         "median_interval_seconds": cadence_ms / 1000.0 if cadence_ms is not None else None,
         "expected_phase_ms": phase_reference,
         "observed_phase_ms": phase_ms,
@@ -332,7 +350,9 @@ def _read_raw_unlocked(graph: dict):
     for ts in conflicts:
         rows.pop(ts, None)
     raw = [(ts, *rows[ts]) for ts in sorted(rows)]
-    timestamp_audit = _audit_timestamps(raw, conflict_count=len(conflicts))
+    timestamp_audit = _audit_timestamps(
+        raw, conflict_count=len(conflicts), conflict_timestamps=conflicts
+    )
     return raw, {
         "timestamp_audit": timestamp_audit,
         "raw_count": len(rows) + len(conflicts),
