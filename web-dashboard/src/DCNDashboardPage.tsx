@@ -254,7 +254,7 @@ function Chart({
   const v4Visible = Object.values(v4Layers).some(Boolean);
   const v4BandVisible = Object.values(v4Bands).some(Boolean);
   const visibleV4Lines = V4_LINE_CONFIG.filter((line) => v4Layers[line.layer]);
-  const visibleV4Bands = (["near", "middle", "reference"] as const).filter((path) => v4Bands[path]);
+  const visibleV4Bands = (["near", "middle", "reference", "reference8", "referenceEwma"] as const).filter((path) => v4Bands[path]);
   const safeSeries = series.map((item) => ({
     ...item,
     points: item.points.filter((point) => Number.isFinite(point.timestamp_ms) && Number.isFinite(point.value)),
