@@ -219,6 +219,24 @@ class GraphStore:
                      WHERE id=1;
                    END"""
             )
+            conn.execute(
+                """CREATE TRIGGER IF NOT EXISTS trg_raw_points_stats_quality_update
+                   AFTER UPDATE OF grid_status ON raw_points BEGIN
+                     UPDATE store_stats SET
+                       eligible_points=MAX(0,eligible_points
+                         + CASE WHEN NEW.grid_status!='future_timestamp' THEN 1 ELSE 0 END
+                         - CASE WHEN OLD.grid_status!='future_timestamp' THEN 1 ELSE 0 END),
+                       first_timestamp_ms=(
+                         SELECT MIN(timestamp_ms) FROM raw_points
+                         WHERE grid_status!='future_timestamp'
+                       ),
+                       last_timestamp_ms=(
+                         SELECT MAX(timestamp_ms) FROM raw_points
+                         WHERE grid_status!='future_timestamp'
+                       )
+                     WHERE id=1;
+                   END"""
+            )
 
         # Dedicated lookup indexes keep recovery and ledger cleanup bounded.
         with self._connect(self.hot_path) as conn:
