@@ -33,6 +33,11 @@ class FormulaV4ExperimentalTests(unittest.TestCase):
         self.assertTrue(result[2]["detector_event"])
         self.assertIsNotNone(result[2]["detector_event_id"])
 
+    def test_detector_persistence_does_not_bridge_a_data_gap(self):
+        points = [self._point(0, z=2.5), self._point(1, z=2.5), self._point(20, z=2.5)]
+        result = annotate_experimental_layers(points)
+        self.assertNotIn("D2", [item["id"] for item in result[-1]["detectors"]])
+
     def test_forecast_candidates_are_future_dated_and_compete_with_persistence(self):
         result = annotate_experimental_layers([self._point(0, z=0.0, actual=110.0, expected=100.0)])
         point = result[0]
