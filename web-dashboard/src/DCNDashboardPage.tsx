@@ -1106,7 +1106,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
     const requestId = ++requestSequence.current;
     setLoading(true);
     try {
-      if (dashboardType === "shad-rubika") {
+      if (String(dashboardType) === "shad-rubika") {
         // This page is intentionally isolated from every legacy Bus / Grafana
         // dashboard endpoint. Both charts and every analytical layer are read
         // from the Formula V4 collector's per-graph Hot/Cold SQLite stores.
