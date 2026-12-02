@@ -398,3 +398,15 @@ V4 زمانی موفق است که:
 ### Effective Sample Size (ESS)
 
 ESS از ACF چند-لگ روی medianهای دو‌دقیقه‌ای محاسبه می‌شود، با Geyer initial-positive sequence و سقف 48 ساعت lag؛ تخمین AR(1) فقط از lag-1 دیگر استفاده نمی‌شود. تعداد lagهای استفاده‌شده برای هر مسیر در Diagnostics نمایش داده می‌شود. این ESS تخمینی است و به‌تنهایی Coverage را تضمین نمی‌کند؛ Band gates همچنان باید در Holdout با Coverage/Width و Event Budget validate شوند.
+
+
+## 20) وضعیت پیاده‌سازی لایه‌های آزمایشی — 2026-12-02
+
+این بخش وضعیت کد را از معیار پذیرش آماری جدا می‌کند:
+
+- Reference-24h مسیر پایه باقی می‌ماند.
+- Reference-8h با پنجره `[t-9h,t-1h]` و حداقل 8 سطل دو‌دقیقه‌ای و Reference-EWMA با `tau=4h) و maturity یک‌ساعته به‌صورت مسیرهای مستقل پیاده‌سازی شده‌اند.
+- هر دو مسیر خطاهای causal خود را مستقل کالیبره می‌کنند و از gateهای ESS/coverage/28-day history و band-tail support عبور می‌کنند؛ در کمبود داده WARMUP می‌مانند.
+- D1 تا D5، Event grouping و Forecast candidateهای Persistence/Mean-Reversion در لایه‌ی Review پیاده‌سازی شده‌اند. این خروجی‌ها صراحتاً `EXPERIMENTAL_UNCALIBRATED` و `CANDIDATE_NOT_VALIDATED` هستند.
+- Injection helperها Step/Ramp/Spike/Oscillation/Recovery را روی کپی مشتق‌شده اجرا می‌کنند؛ هنوز اجرای کامل ماتریس روی داده واقعی و محاسبه‌ی معیارهای پذیرش انجام نشده است.
+- هیچ‌یک از Detectorها به Alarm/Core وصل نیستند. انتخاب Reference برتر، Threshold عملیاتی، Forecast قابل اعتماد و ادعای Detection Rate فقط پس از Holdout و Event Budget مستقل مجاز است.
