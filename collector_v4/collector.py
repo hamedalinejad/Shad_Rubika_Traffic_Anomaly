@@ -398,7 +398,20 @@ def run_once(graph_ids=None):
     unknown = wanted - {graph["graph_id"] for graph in cfg["graphs"]}
     if unknown:
         raise ValueError("Unknown graph ids: " + ", ".join(sorted(unknown)))
-    outcomes = [collect_graph(cfg, graph) for graph in graphs]
+    graph_workers = max(1, min(16, int(cfg.get("max_concurrent_graphs", 4)), len(graphs)))
+    outcomes = []
+    if not graphs:
+        return True
+    print(f"Formula V4 scheduler: {len(graphs)} graph(s), {graph_workers} concurrent graph worker(s)")
+    with ThreadPoolExecutor(max_workers=graph_workers, thread_name_prefix="v4-graph") as pool:
+        futures = {pool.submit(collect_graph, cfg, graph): graph for graph in graphs}
+        for future in as_completed(futures):
+            graph = futures[future]
+            try:
+                outcomes.append(bool(future.result()))
+            except Exception as exc:
+                outcomes.append(False)
+                print(f"ERROR {graph['graph_id']}: scheduler worker failed: {type(exc).__name__}: {exc}")
     return all(outcomes)
 
 
