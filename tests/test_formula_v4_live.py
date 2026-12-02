@@ -46,6 +46,27 @@ def synthetic_raw(days: int):
 
 
 class FormulaV4LiveTests(unittest.TestCase):
+    def test_timestamp_audit_separates_stored_from_model_usable_grid_coverage(self):
+        start = (1_700_000_000_000 // GRID_MS) * GRID_MS + 60_000
+        conflict_ts = start + 4 * GRID_MS
+        rows = [
+            (start + 0 * GRID_MS, 100.0, None, 300.0, "accepted", "100"),
+            (start + 1 * GRID_MS, 100.0, None, 300.0, "accepted", "100"),
+            (start + 2 * GRID_MS, 100.0, None, 300.0, "stale", "100"),
+            (start + 3 * GRID_MS, 100.0, None, 300.0, "accepted", "100"),
+            (start + 4 * GRID_MS, 100.0, None, 300.0, "accepted", "100"),
+        ]
+        audit = _audit_timestamps(
+            rows, conflict_count=1, conflict_timestamps={conflict_ts}
+        )
+        self.assertEqual(audit["expected_grid_points"], 5)
+        self.assertEqual(audit["stored_on_grid_points"], 5)
+        self.assertEqual(audit["missing_grid_points"], 0)
+        self.assertEqual(audit["model_usable_on_grid_points"], 3)
+        self.assertEqual(audit["missing_model_grid_points"], 2)
+        self.assertEqual(audit["storage_grid_coverage_ratio"], 1.0)
+        self.assertEqual(audit["model_usable_coverage_ratio"], 0.6)
+
     def test_timestamp_audit_checks_expected_120_second_phase_without_mutating_rows(self):
         start = (1_700_000_000_000 // GRID_MS) * GRID_MS + 60_000
         rows = [
