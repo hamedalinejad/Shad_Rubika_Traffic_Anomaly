@@ -61,6 +61,20 @@ class FormulaV4LiveTests(unittest.TestCase):
         self.assertEqual(stats["span_ms"], GRID_MS)
         self.assertEqual(stats["coverage"], 1.0)
 
+    def test_calibration_ess_does_not_compress_missing_time_buckets(self):
+        start = 1_700_000_000_000
+        errors = [
+            (start + index * 10 * GRID_MS, math.sin(index * 0.1))
+            for index in range(100)
+        ]
+        stats = _calibration_stats(errors)
+        # Every observation is ten clock buckets apart. There are no lag-1
+        # or lag-2 pairs, so the estimator must not treat them as adjacent.
+        self.assertEqual(stats["bucket_count"], 100)
+        self.assertEqual(stats["coverage"], 0.1)
+        self.assertEqual(stats["ess"], 100.0)
+        self.assertEqual(stats["ess_lags_used"], 0)
+
     def test_sliding_reference_weighted_median_matches_full_recomputation(self):
         base_ts = 1_700_000_000_000
         older_ms = 2 * 60 * 60 * 1000
