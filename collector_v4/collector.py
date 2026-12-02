@@ -336,9 +336,16 @@ def main():
     cfg = load_registry()
     if not args.loop:
         return 0 if run_once(args.graph) else 1
+    interval = max(1, int(cfg.get("collection_interval_seconds", 120)))
     while True:
-        run_once(args.graph)
-        time.sleep(int(cfg.get("collection_interval_seconds", 120)))
+        cycle_started = time.monotonic()
+        try:
+            run_once(args.graph)
+        except Exception as exc:
+            # Keep the service loop alive after a transient cycle-level failure.
+            print(f"ERROR Formula V4 collector cycle: {type(exc).__name__}: {exc}")
+        elapsed = time.monotonic() - cycle_started
+        time.sleep(max(0.0, interval - elapsed))
 
 
 if __name__ == "__main__":
