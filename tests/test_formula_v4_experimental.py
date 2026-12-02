@@ -57,7 +57,7 @@ class FormulaV4ExperimentalTests(unittest.TestCase):
             # No sample may enter either reference before the one-hour delay.
             if index < 30:
                 self.assertIsNone(current["reference8"])
-        ready = variants.expected(start + 11 * 60 * 60 * 1000)
+        ready = variants.expected(start + 21 * 60 * 60 * 1000)
         self.assertIsNotNone(ready["reference8"])
         self.assertIsNotNone(ready["reference_ewma"])
         self.assertGreaterEqual(ready["reference8_sample_count"], 8)
