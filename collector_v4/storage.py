@@ -367,18 +367,25 @@ class GraphStore:
                         conflict_count += 1
                         new_number, new_raw = mismatch_values[0] if mismatch_values else values[0]
                         conflict_rows.append((timestamp_ms, original_number, new_number, now, original_raw, new_raw))
-                    # Earlier collectors marked late historical observations stale.
-                    # When Grafana returns the same source point again, repair its quality label.
+                    # Reclassify old stale/future labels when the source point is
+                    # observed again. A future timestamp may become valid after
+                    # clock skew is corrected; a stale point may become accepted
+                    # or historical_backfill depending on its current source lag.
                     source_lag = (received_ms - timestamp_ms) / 1000.0
-                    if original_quality == "stale" and source_lag > max(0.0, float(max_source_lag_seconds)):
-                        hot.execute(
-                            "UPDATE raw_points SET grid_status='historical_backfill',collected_at_utc=?,source_lag_seconds=? WHERE timestamp_ms=? AND grid_status='stale'",
-                            (now, source_lag, timestamp_ms),
+                    if original_quality in {"stale", "future_timestamp"}:
+                        repaired_quality = (
+                            "future_timestamp"
+                            if source_lag < -max(0.0, float(future_tolerance_seconds))
+                            else "historical_backfill"
+                            if historical_backfill or source_lag > max(0.0, float(max_source_lag_seconds))
+                            else "accepted"
                         )
-                        cold.execute(
-                            "UPDATE raw_points SET grid_status='historical_backfill',collected_at_utc=?,source_lag_seconds=? WHERE timestamp_ms=? AND grid_status='stale'",
-                            (now, source_lag, timestamp_ms),
-                        )
+                        for database in (hot, cold):
+                            database.execute(
+                                "UPDATE raw_points SET grid_status=?,collected_at_utc=?,source_lag_seconds=? "
+                                "WHERE timestamp_ms=? AND grid_status=?",
+                                (repaired_quality, now, source_lag, timestamp_ms, original_quality),
+                            )
                     continue
 
                 # Late arrivals are kept as usable historical observations.
