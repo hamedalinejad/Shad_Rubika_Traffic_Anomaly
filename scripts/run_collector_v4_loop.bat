@@ -32,10 +32,19 @@ if not exist "%PROJECT_ROOT%\collector_v4\collector.py" (
   exit /b 1
 )
 set "PYTHONPATH=%PROJECT_ROOT%;%PYTHONPATH%"
+:run_collector
 "%PY%" "%PROJECT_ROOT%\collector_v4\collector.py" --loop
 set "RC=%ERRORLEVEL%"
 echo.
-if not "%RC%"=="0" echo ERROR: Formula V4 collector exited with code %RC%.
+if "%RC%"=="0" goto :collector_stopped
+if "%RC%"=="130" goto :collector_stopped
+if "%RC%"=="-1073741510" goto :collector_stopped
+echo ERROR: Formula V4 collector exited with code %RC%.
+echo Restarting Formula V4 collector in 10 seconds...
+timeout /t 10 /nobreak >nul
+goto :run_collector
+
+:collector_stopped
 echo Formula V4 collector stopped. Window remains open for diagnostics.
 pause
 popd
