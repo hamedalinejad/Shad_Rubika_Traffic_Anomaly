@@ -66,6 +66,17 @@ class FormulaV4ExperimentalTests(unittest.TestCase):
         self.assertIsNone(stale["reference_ewma"])
         self.assertFalse(stale["reference_ewma_fresh"])
 
+    def test_reference8_and_ewma_can_start_from_historical_seed_without_extra_warmup(self):
+        variants = CausalReferenceVariants()
+        target = 1_700_000_000_000
+        # Historical completed two-minute buckets in [target-9h, target-1h].
+        for index in range(12):
+            variants.add_bucket(target - 60 * 60 * 1000 - index * 120_000, float(index))
+        ready = variants.expected(target)
+        self.assertIsNotNone(ready["reference8"])
+        self.assertIsNotNone(ready["reference_ewma"])
+        self.assertGreaterEqual(ready["reference8_sample_count"], 8)
+
     def test_injection_returns_derived_copy_and_does_not_mutate_source(self):
         source = [self._point(i) for i in range(8)]
         original = [dict(point) for point in source]
