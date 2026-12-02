@@ -137,6 +137,8 @@
 .v4-band-swatch-near{background:#9333ea22;border-color:#9333ea88;}
 .v4-band-swatch-middle{background:#d9770622;border-color:#d9770688;}
 .v4-band-swatch-reference{background:#33415522;border-color:#33415588;}
+.v4-band-swatch-reference8{background:#0e749022;border-color:#0e749088;}
+.v4-band-swatch-referenceEwma{background:#be123c22;border-color:#be123c88;}
 .v4-live-diagnostics{line-height:1.55;}
 .v4-live-diagnostics>span{font-variant-numeric:tabular-nums;}
 .v4-live-status-calibrated_review i{background:#4f86c6;}
@@ -153,7 +155,9 @@
 .query-baseline-legend .v4-band-legend-near,.query-baseline-legend .v4-band-critical-near{color:#9333ea;}
 .query-baseline-legend .v4-band-legend-middle,.query-baseline-legend .v4-band-critical-middle{color:#d97706;}
 .query-baseline-legend .v4-band-legend-reference,.query-baseline-legend .v4-band-critical-reference{color:#334155;}
-.query-baseline-legend .v4-band-critical-near,.query-baseline-legend .v4-band-critical-middle,.query-baseline-legend .v4-band-critical-reference{width:18px;height:0;border:0;border-top:2px dotted currentColor;background:transparent;}
+.query-baseline-legend .v4-band-legend-reference8,.query-baseline-legend .v4-band-critical-reference8{color:#0e7490;}
+.query-baseline-legend .v4-band-legend-referenceEwma,.query-baseline-legend .v4-band-critical-referenceEwma{color:#be123c;}
+.query-baseline-legend .v4-band-critical-near,.query-baseline-legend .v4-band-critical-middle,.query-baseline-legend .v4-band-critical-reference,.query-baseline-legend .v4-band-critical-reference8,.query-baseline-legend .v4-band-critical-referenceEwma{width:18px;height:0;border:0;border-top:2px dotted currentColor;background:transparent;}
 
 .v4-panel-inner-dot-near,.v4-panel-inner-dot-middle,.v4-panel-inner-dot-reference{width:12px;height:7px;flex-basis:12px;border-radius:2px;border:1px solid transparent;}
 .v4-panel-inner-dot-near{background:#9333ea48;border-color:#9333eaaa;}
