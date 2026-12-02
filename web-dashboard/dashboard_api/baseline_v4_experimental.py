@@ -165,7 +165,15 @@ def inject_scenario(points, *, kind, magnitude_pct, duration, start_index, seed=
             factor = 1.0 + magnitude * (1.0 - progress)
         value = _finite(result[index].get("actual_raw"))
         if value is not None:
-            result[index]["actual_raw"] = value * factor
+            injected_value = value * factor
+            result[index]["actual_raw"] = injected_value
+            expected = _finite(result[index].get("near_expected"))
+            bias = _finite(result[index].get("near_bias"))
+            sigma = _finite(result[index].get("near_sigma"))
+            if expected is not None and sigma is not None and sigma > 0:
+                result[index]["near_z"] = (
+                    injected_value - expected - (bias or 0.0)
+                ) / sigma
             result[index]["injection"] = {
                 "kind": kind, "magnitude_pct": float(magnitude_pct),
                 "duration": duration, "seed": int(seed),
