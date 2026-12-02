@@ -1085,6 +1085,90 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
     const requestId = ++requestSequence.current;
     setLoading(true);
     try {
+      if (dashboardType === "shad-rubika") {
+        // This page is intentionally isolated from every legacy Bus / Grafana
+        // dashboard endpoint. Both charts and every analytical layer are read
+        // from the Formula V4 collector's per-graph Hot/Cold SQLite stores.
+        const info = await loadV4Registry();
+        const allowedSeries = new Set(["SHAD_RUBIKA_TRAFFIC", "SHAD_RUBIKA_SESSIONS"]);
+        const graphs = (Array.isArray(info.graphs) ? info.graphs : [])
+          .filter((graph: any) => allowedSeries.has(String(graph.series_id)));
+        if (graphs.length !== 2 || allowedSeries.size !== 2) {
+          throw new Error("Formula V4 registry must contain exactly the Shad Traffic and Shad Sessions graphs.");
+        }
+
+        const pointCount = Math.max(1, Math.min(720, Math.floor(Number(limit) || 180)));
+        const now = Date.now();
+        const targets = Array.from(
+          { length: pointCount },
+          (_, index) => now - (pointCount - 1 - index) * 120_000,
+        );
+        const timestampsBySeries = Object.fromEntries(
+          graphs.map((graph: any) => [String(graph.series_id), targets]),
+        );
+        const v4Result = await fetchBaselineV4Live(timestampsBySeries);
+        if (requestId !== requestSequence.current) return;
+
+        const items: Record<string, any> = v4Result?.items || {};
+        const panels: DcnPanel[] = graphs.map((graph: any, index: number) => {
+          const seriesId = String(graph.series_id);
+          const item = items[seriesId] || {};
+          const v4Points = Array.isArray(item.points) ? item.points : [];
+          const rawPoints: DcnPoint[] = v4Points
+            .filter((point: any) => Number.isFinite(Number(point.actual_raw))
+              && Number.isFinite(Number(point.source_timestamp_ms ?? point.timestamp_ms)))
+            .map((point: any) => ({
+              timestamp_ms: Number(point.source_timestamp_ms ?? point.timestamp_ms),
+              value: Number(point.actual_raw),
+              grid_status: String(point.quality || "unknown"),
+              source_lag_seconds: point.source_lag_seconds == null ? null : Number(point.source_lag_seconds),
+            }));
+          const series: DcnSeries = {
+            series_id: seriesId,
+            itemid: String(graph.itemid || ""),
+            label: String(graph.display_name || seriesId),
+            enabled: true,
+            status: rawPoints.length ? "ready" : "no_data",
+            reason: item.reason || (rawPoints.length ? null : "No raw points are available in the Formula V4 SQLite store."),
+            points: rawPoints,
+            v4_points: v4Points,
+            v4_status: String(item.status || "UNAVAILABLE"),
+            v4_reason: item.reason || null,
+            v4_artifact_id: item.artifact_id || null,
+            v4_matched_points: Number(item.matched_points || v4Points.length),
+            v4_exact_timestamp_matches: Number(item.exact_timestamp_matches || 0),
+            v4_time_alignment: item.time_alignment || "source_timestamps",
+            v4_requested_window_start_ms: item.requested_window_start_ms ?? null,
+            v4_requested_window_end_ms: item.requested_window_end_ms ?? null,
+            v4_available_window_start_ms: item.available_window_start_ms ?? null,
+            v4_available_window_end_ms: item.available_window_end_ms ?? null,
+            v4_diagnostics: item.diagnostics || {},
+          };
+          return {
+            panel_id: index + 1,
+            title: String(graph.display_name || seriesId),
+            viz_type: "timeseries",
+            series: [series],
+          };
+        });
+        const readyCount = panels.filter((panel) => panel.series[0]?.points.length > 0).length;
+        setData({
+          status: "ok",
+          dashboard_title: "Shad / Rubika · Formula V4 collector database",
+          panel_count: 2,
+          raw_query_count: 2,
+          unique_series_count: 2,
+          registry_series_count: 2,
+          ready_series_count: readyCount,
+          point_limit_per_series: pointCount,
+          panels,
+        });
+        setSourceNotice("Source: Formula V4 collector · per-graph SQLite Hot/Cold stores. Legacy Grafana exports, Bus points and legacy Baseline APIs are not used on this page.");
+        setLastUpdatedAt(Date.now());
+        setError("");
+        return;
+      }
+
       let result: DcnPayload;
       let sourceFailure = "";
       let v4Graphs: Array<{ series_id: string; display_name?: string }> = [];
