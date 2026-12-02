@@ -51,7 +51,7 @@
 | Reference-8h و EWMA | پیاده‌سازی‌نشده | در Artifact به‌عنوان گزینه ثبت می‌شوند، اما محاسبه و مقایسه موازی ندارند. |
 | Calibration علّی با خطاهای بالغ‌شده | پیاده‌سازی‌شده | Target حداقل 2 ساعت قبل از ورود به Calibration بالغ می‌شود؛ خطا فقط پس از تولید Expected وارد صف می‌شود. |
 | پنجره 28 روز | پیاده‌سازی‌شده | شرط بازه زمانی، تعداد نمونه، ESS، پوشش سطل‌های 2 دقیقه‌ای و Sigma مثبت بررسی می‌شود. |
-| ESS مستقل از نرخ 10/15/120 ثانیه | پیاده‌سازی‌شده با تخمین | ابتدا Median خطا در هر سطل 2 دقیقه‌ای ساخته می‌شود؛ سپس ESS تقریبی بر پایه خودهمبستگی lag-1 محاسبه می‌شود. این تخمین جایگزین Validation آماری کامل نیست. |
+| ESS مستقل از نرخ 10/15/120 ثانیه | پیاده‌سازی‌شده با تخمین چندلگ | ابتدا Median خطا در هر سطل 2 دقیقه‌ای ساخته می‌شود؛ سپس ACF چندلگ با FFT و Geyer initial-positive sequence تا 48 ساعت محاسبه می‌شود. سطل‌های خالی حفظ می‌شوند و فاصله‌های زمانی فشرده نمی‌شوند. این ESS تخمینی است و جایگزین Validation پوشش/عرض باند در Holdout نیست. |
 | Empirical bands نامتقارن | پیاده‌سازی‌شده در سطح Review | Quantileهای تجربی هر مسیر از خطاهای علّی بالغ‌شده محاسبه می‌شوند؛ Bounds به Expected همان مسیر اضافه می‌شوند. |
 | READY نهایی | پیاده‌سازی‌نشده | `CALIBRATED_REVIEW` فقط نشان‌دهنده عبور از حداقل‌های فعلی Calibration است، نه مجوز عملیاتی. |
 | Sigma Floor و Floor Hit Ratio | پیاده‌سازی‌نشده | عمداً Floor عددی عمومی یا ساختگی اعمال نمی‌شود؛ باید برای هر Metric با Validation تعیین شود. |
@@ -215,3 +215,11 @@ Collector اکنون Observationهای incremental تازه را با `grid_stat
 
 - ESS now uses FFT autocorrelation and Geyer initial-positive-sequence pairs up to 48 hours on the two-minute calibration buckets; lag count is emitted in point diagnostics and displayed in the dashboard.
 - The new unit test uses block-correlated errors to distinguish multi-lag support from the previous lag-1 AR approximation. This does not substitute for holdout Coverage/Width validation.
+
+
+## 10. بازبینی تکمیلی ESS — 2026-12-02
+
+- **ایراد محاسباتی پیدا شد:** نسخه قبلی ESS، سطل‌های دو‌دقیقه‌ای خالی را از آرایه حذف می‌کرد و سپس ACF را روی مقادیر باقی‌مانده اجرا می‌کرد. در نتیجه دو مشاهده که از نظر زمانی چندین سطل فاصله داشتند، به‌اشتباه همسایه تلقی می‌شدند و lagهای محاسبه‌شده دیگر معادل lag زمانی واقعی نبودند.
+- **اصلاح در `baseline-v4`:** ESS اکنون روی Grid واقعی دو‌دقیقه‌ای محاسبه می‌شود؛ ماسک حضور داده برای شمارش زوج‌های معتبر در هر lag استفاده می‌شود و سطل‌های گمشده فشرده نمی‌شوند. سقف بررسی همچنان 48 ساعت و روش Geyer initial-positive sequence است.
+- **Regression test اضافه شد:** سری با فاصله ثابت 10 سطل بین مشاهدات باید ESS برابر تعداد سطل‌های مشاهده‌شده و صفر lag استفاده‌شده داشته باشد؛ این تست جلوی بازگشت رفتار فشرده‌سازی زمان را می‌گیرد.
+- **وضعیت اعتبارسنجی:** تغییر کد و تست روی GitHub ثبت شده‌اند، اما تا زمان اجرای موفق Workflow روی آخرین Commit، نتیجه تست را Pass اعلام نمی‌کنیم. ESS همچنان باید با داده واقعی Traffic و Sessions و مقایسه Coverage/Width در Holdout ارزیابی شود.
