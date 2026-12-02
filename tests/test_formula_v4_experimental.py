@@ -1,0 +1,62 @@
+"""Contracts for isolated Formula V4 experimental layers."""
+from __future__ import annotations
+
+import unittest
+
+from dashboard_api.baseline_v4_experimental import (
+    annotate_experimental_layers,
+    inject_scenario,
+)
+
+
+class FormulaV4ExperimentalTests(unittest.TestCase):
+    def _point(self, index, z=0.0, actual=100.0, expected=100.0):
+        return {
+            "timestamp_ms": 1_700_000_000_000 + index * 120_000,
+            "source_timestamp_ms": 1_700_000_000_000 + index * 120_000,
+            "actual_raw": actual,
+            "near_expected": expected,
+            "near_z": z,
+            "middle_z": z,
+            "reference_z": z,
+            "near_sigma": 2.0,
+        }
+
+    def test_detector_d1_and_d2_are_causal_and_review_only(self):
+        points = [self._point(i, z=2.5) for i in range(2)]
+        points.append(self._point(2, z=3.5, actual=104.0))
+        result = annotate_experimental_layers(points)
+        self.assertIn("D1", [item["id"] for item in result[2]["detectors"]])
+        self.assertIn("D2", [item["id"] for item in result[2]["detectors"]])
+        self.assertEqual(result[2]["detector_status"], "EXPERIMENTAL_UNCALIBRATED")
+        self.assertTrue(result[2]["detector_event"])
+        self.assertIsNotNone(result[2]["detector_event_id"])
+
+    def test_forecast_candidates_are_future_dated_and_compete_with_persistence(self):
+        result = annotate_experimental_layers([self._point(0, z=0.0, actual=110.0, expected=100.0)])
+        point = result[0]
+        self.assertGreater(point["forecast_timestamp_1"], point["timestamp_ms"])
+        self.assertEqual(point["forecast_persistence_1"], 110.0)
+        self.assertLess(point["forecast_reversion_1"], point["forecast_persistence_1"])
+        self.assertEqual(point["forecast_status"], "CANDIDATE_NOT_VALIDATED")
+
+    def test_injection_returns_derived_copy_and_does_not_mutate_source(self):
+        source = [self._point(i) for i in range(8)]
+        original = [dict(point) for point in source]
+        changed = inject_scenario(
+            source, kind="ramp", magnitude_pct=8, duration=4, start_index=2, seed=42
+        )
+        self.assertEqual(source, original)
+        self.assertEqual(changed[1]["actual_raw"], 100.0)
+        self.assertGreater(changed[5]["actual_raw"], changed[2]["actual_raw"])
+        self.assertEqual(changed[5]["injection"]["seed"], 42)
+
+    def test_injection_rejects_invalid_scenarios(self):
+        with self.assertRaises(ValueError):
+            inject_scenario([self._point(0)], kind="unknown", magnitude_pct=1, duration=1, start_index=0)
+        with self.assertRaises(ValueError):
+            inject_scenario([self._point(0)], kind="step", magnitude_pct=1, duration=0, start_index=0)
+
+
+if __name__ == "__main__":
+    unittest.main()
