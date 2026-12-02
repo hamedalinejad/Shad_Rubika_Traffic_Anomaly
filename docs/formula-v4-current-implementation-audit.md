@@ -223,3 +223,41 @@ Collector اکنون Observationهای incremental تازه را با `grid_stat
 - **اصلاح در `baseline-v4`:** ESS اکنون روی Grid واقعی دو‌دقیقه‌ای محاسبه می‌شود؛ ماسک حضور داده برای شمارش زوج‌های معتبر در هر lag استفاده می‌شود و سطل‌های گمشده فشرده نمی‌شوند. سقف بررسی همچنان 48 ساعت و روش Geyer initial-positive sequence است.
 - **Regression test اضافه شد:** سری با فاصله ثابت 10 سطل بین مشاهدات باید ESS برابر تعداد سطل‌های مشاهده‌شده و صفر lag استفاده‌شده داشته باشد؛ این تست جلوی بازگشت رفتار فشرده‌سازی زمان را می‌گیرد.
 - **وضعیت اعتبارسنجی:** تغییر کد و تست روی GitHub ثبت شده‌اند، اما تا زمان اجرای موفق Workflow روی آخرین Commit، نتیجه تست را Pass اعلام نمی‌کنیم. ESS همچنان باید با داده واقعی Traffic و Sessions و مقایسه Coverage/Width در Holdout ارزیابی شود.
+
+
+## 11. تکمیل لایه‌های مقایسه‌ای و آزمایشی — 2026-12-02
+
+### پیاده‌سازی‌شده در این مرحله
+
+- **Reference-8h:** مسیر مستقل علّی با پنجره `[t-9h,t-1h]`، وزن‌دهی نمایی و حداقل 8 سطل دو‌دقیقه‌ای اضافه شد.
+- **Reference-EWMA:** مسیر مستقل EWMA با `tau=4h` و بلوغ یک‌ساعته اضافه شد. هیچ‌کدام State مسیر Reference-24h را تغییر نمی‌دهند.
+- **Calibration مستقل:** هر دو Reference جدید وارد صف خطاهای causal، maturity، آمار MAD/ESS/quantile و gateهای مستقل Band شده‌اند. کمبود داده به معنی WARMUP است، نه READY.
+- **Detectorهای D1–D5 آزمایشی:** D1 آستانه Z+اثر خام، D2 پایداری سه‌نقطه‌ای، D3 CUSUM، D4 توافق Near/Reference و D5 شیب Ramp اضافه شدند. تمام Markerها `EXPERIMENTAL_UNCALIBRATED` هستند و هیچ اتصالی به Core/Alarm ندارند.
+- **Event grouping:** Markerهای متوالی در رخدادهای قابل شمارش گروه‌بندی می‌شوند؛ Gap بزرگ رخداد را جدا می‌کند.
+- **Forecast candidate:** Persistence و Mean-Reversion محافظه‌کارانه در Leadهای 1/3/5 Grid تولید می‌شوند. این خروجی فعلاً Candidate است و تا مقایسه‌ی Walk-forward با Persistence/Reversion مستقل، پیش‌بینی معتبر یا READY محسوب نمی‌شود.
+- **Injection helpers:** Step/Ramp/Spike/Oscillation/Recovery روی کپی مشتق‌شده از نقاط اجرا می‌شوند؛ داده‌ی اصلی تغییر نمی‌کند و Seed/محدوده/شدت در Metadata تزریق ثبت می‌شود.
+- **Dashboard:** دو Reference آزمایشی به‌صورت Toggle مستقل قابل نمایش‌اند؛ Diagnostics و Markerهای آزمایشی با هشدار صریح غیرعملیاتی بودن نمایش داده می‌شوند.
+- **Cache invalidation:** نسخه Replay به‌روزرسانی شد تا خروجی‌های قبلی فاقد این فیلدها استفاده نشوند.
+
+### تست‌های Regression اضافه‌شده
+
+- تشخیص D1/D2 و وضعیت غیرعملیاتی.
+- عدم عبور D2 از Gap طولانی.
+- تاریخ آینده Forecast و تفاوت Persistence/Reversion.
+- عدم تغییر داده‌ی منبع توسط Injection.
+- اعتبارسنجی ورودی Injection.
+- بلوغ یک‌ساعته و تولید Reference-8h/EWMA از سطل‌های دو‌دقیقه‌ای.
+- تست ESS با حفظ Gapهای زمانی (بخش 10).
+
+### محدودیت‌هایی که عمداً باز مانده‌اند
+
+1. آستانه‌های D1–D5 هنوز روی داده‌ی واقعی با Event Budget کالیبره نشده‌اند؛ Markerها برای Review هستند و نباید Alarm تلقی شوند.
+2. Forecast فعلاً دو Candidate ساده است؛ معیارهای MAE/MedAE/RMSE/WAPE/Bias و رقابت Walk-forward با داده‌ی واقعی هنوز اجرا نشده‌اند.
+3. Injection helpers آماده‌اند، اما اجرای کامل ماتریس Injection روی تاریخچه‌ی واقعی هر دو Series و تولید جدول Recall/Delay/False Events/MDC هنوز انجام نشده است.
+4. برچسب‌گذاری رخدادهای واقعی توسط کارشناس و سنجش Recall واقعی هنوز در دسترس نیست.
+5. مقایسه‌ی Reference-24h/8h/EWMA باید با Coverage، Width، Bias، Step/Ramp Detection و False Event Budget روی Holdout واقعی انجام شود؛ پیاده‌سازی variant به معنی انتخاب بهترین variant نیست.
+6. نمودارهای مستقل Z/Residual، فاصله‌ی مسیرها، Sigma ratio و نمودار Forecast با باند Lead هنوز کامل نیستند. Tooltipهای موجود هنوز تمام فیلدهای جدید را در همه‌ی نقاط نشان نمی‌دهند.
+7. Timestamp classification عملیاتی کامل و تأیید Semantics واقعی Traffic/Sessions همچنان نیازمند داده/تعریف منبع هستند.
+8. CI و TypeScript production build روی آخرین Commit و اجرای سرور واقعی هنوز باید تأیید شوند.
+
+**مرزبندی ایمنی:** تمام Detectorها و Forecastهای جدید فقط در Formula V4 Live Overlay هستند. هیچ تغییری به Baseline legacy، Collector/Core عملیاتی، Alarm یا Event Lifecycle وارد نشده است.
