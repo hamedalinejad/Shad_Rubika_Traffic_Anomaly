@@ -307,7 +307,7 @@ function Chart({
   const all = drawable.flatMap((item) => [
     ...item.points,
     ...(baselineVisible ? item.baseline_points || [] : []),
-    ...(v4Visible ? item.v4_points || [] : []),
+    ...((v4Visible || v4BandVisible || (baselineVisible && !(item.baseline_points || []).length)) ? item.v4_points || [] : []),
   ]);
   if (!all.length) {
     return (
