@@ -72,6 +72,7 @@ class FormulaV4ExperimentalTests(unittest.TestCase):
         self.assertEqual(changed[1]["actual_raw"], 100.0)
         self.assertGreater(changed[5]["actual_raw"], changed[2]["actual_raw"])
         self.assertEqual(changed[5]["injection"]["seed"], 42)
+        self.assertGreater(changed[5]["near_z"], source[5]["near_z"])
 
     def test_injection_rejects_invalid_scenarios(self):
         with self.assertRaises(ValueError):
