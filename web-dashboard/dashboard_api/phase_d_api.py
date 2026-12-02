@@ -250,6 +250,34 @@ def _dashboard_baseline_store(panel_map: dict[str, str]):
         return store
 
 
+def _baseline_curve_unavailable_reason(root: Path, panel_folder: str, series_id: str) -> str:
+    """Explain why a configured series has no validated active Baseline for plotting."""
+    from core.baseline_versions import active_path, read_active, validate_version
+
+    pointer_path = active_path(root, panel_folder)
+    try:
+        active = read_active(root, panel_folder)
+    except Exception as exc:
+        return f"active_pointer_invalid: {type(exc).__name__}: {exc}"
+
+    if not active:
+        legacy = root / panel_folder / "baseline_current.parquet"
+        if legacy.is_file():
+            return "no_active_pointer; legacy_baseline_current_exists_but_is_not_a_validated_active_version"
+        return "no_active_pointer"
+
+    baseline_id = str(active.get("baseline_id") or "").strip()
+    if not baseline_id:
+        return f"active_pointer_missing_baseline_id: {pointer_path}"
+    validation = validate_version(
+        root, panel_folder, baseline_id, expected_series_id=series_id
+    )
+    if not validation.get("ok"):
+        errors = validation.get("errors") or ["active version failed validation without a reported reason"]
+        return "active_artifact_invalid: " + " | ".join(str(error) for error in errors)
+    return "active_artifact_validated_but_no_rows_were_indexed_for_this_series"
+
+
 def _resolve_bus_path() -> Path:
     coll = _load_json(ROOT / "config" / "collector.json")
     bus = coll.get("bus") or {}
@@ -1293,8 +1321,13 @@ def api_baseline_curves(payload: dict[str, Any]) -> dict[str, Any]:
         if not pointer or not manifest:
             items[sid] = {
                 "status": "unavailable",
-                "reason": "no_valid_active_baseline",
-                "baseline_id": None,
+                "reason": _baseline_curve_unavailable_reason(
+                    _baseline_root(), panel_map[sid], sid
+                ),
+                "baseline_id": (
+                    str(pointer.get("baseline_id"))
+                    if isinstance(pointer, dict) and pointer.get("baseline_id") else None
+                ),
                 "points": [],
             }
             continue
