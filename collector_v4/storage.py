@@ -485,7 +485,16 @@ class GraphStore:
                 "quality": quality or {},
             }
         elif initial.get("status") == "partial_history" and status == "success":
-            if not self.pending_chunks(limit=1):
+            # A successful incremental tail does not prove the original
+            # historical import is complete. Promote only when the durable
+            # chunk ledger contains no failed, conflicted or invalid work.
+            with self._connect(self.hot_path) as conn:
+                unresolved = conn.execute(
+                    """SELECT COUNT(*) FROM collection_chunks
+                       WHERE status!='success' OR conflicts>0 OR invalid_points>0"""
+                ).fetchone()[0]
+                chunk_count = conn.execute("SELECT COUNT(*) FROM collection_chunks").fetchone()[0]
+            if int(chunk_count or 0) > 0 and int(unresolved or 0) == 0:
                 initial["status"] = "success"
                 initial["actual_from_ms"] = self.first_timestamp()
                 initial["actual_to_ms"] = self.latest_timestamp()
@@ -583,11 +592,20 @@ class GraphStore:
             )
             for row in rows:
                 value = cold.execute(
-                    "SELECT value FROM raw_points WHERE timestamp_ms=?", (row[0],)
+                    "SELECT value,value_raw FROM raw_points WHERE timestamp_ms=?", (row[0],)
                 ).fetchone()
-                if value is None or float(value[0]) != float(row[1]):
+                expected_raw = row[6] if len(row) > 6 else None
+                actual_raw = value[1] if value is not None else None
+                exact_match = (
+                    value is not None
+                    and _same_numeric_value(
+                        actual_raw if actual_raw is not None else value[0],
+                        expected_raw if expected_raw is not None else row[1],
+                    )
+                )
+                if not exact_match:
                     cold.rollback()
-                    raise RuntimeError("Cold-store verification failed; Hot rows retained")
+                    raise RuntimeError("Cold-store exact-value verification failed; Hot rows retained")
             cold.commit()
             hot.execute("BEGIN IMMEDIATE")
             hot.executemany(
