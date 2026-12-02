@@ -1450,9 +1450,9 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
       <div className="phase-d-panel">
         <div className="dcn-panel-heading">
           <div>
-            <div className="eyebrow">{dashboardType === "mci-wan" ? "MCI WAN · SOURCE DASHBOARD REPLICA" : dashboardType === "dcn" ? "MCI DATA CENTER · SOURCE DASHBOARD REPLICA" : dashboardType === "keyhan-users" ? "KEYHAN USERS · SOURCE DASHBOARD REPLICA" : "SHAD + RUBIKA · SOURCE DASHBOARD REPLICA"}</div>
+            <div className="eyebrow">{dashboardType === "shad-rubika" ? "SHAD / RUBIKA · FORMULA V4 SQLITE TELEMETRY" : dashboardType === "mci-wan" ? "MCI WAN · SOURCE DASHBOARD REPLICA" : dashboardType === "dcn" ? "MCI DATA CENTER · SOURCE DASHBOARD REPLICA" : "KEYHAN USERS · SOURCE DASHBOARD REPLICA"}</div>
             <h2 style={{ margin: "5px 0 4px" }}>{data?.dashboard_title || (dashboardType === "mci-wan" ? "MCI-WAN Dashboard" : dashboardType === "dcn" ? "DCN Dashboard" : dashboardType === "keyhan-users" ? "Keyhan Users Dashboard" : "Shad + Rubika Dashboard")}</h2>
-            <p className="dcn-source-note">Panel layout and signal definitions are read from {dashboardType === "mci-wan" ? "Other-Data/grafana-mci-wan.json" : dashboardType === "dcn" ? "Other-Data/grafana-mci-dcn.json" : dashboardType === "keyhan-users" ? "Other-Data/grafana-keyhan-users.json" : "Other-Data/grafana-rubika.json"}. Bus data is refreshed every 30 seconds.</p>
+            <p className="dcn-source-note">{dashboardType === "shad-rubika" ? "Exactly two charts · raw points and Formula V4 layers are read from the new collector SQLite databases." : <>Panel layout and signal definitions are read from {dashboardType === "mci-wan" ? "Other-Data/grafana-mci-wan.json" : dashboardType === "dcn" ? "Other-Data/grafana-mci-dcn.json" : "Other-Data/grafana-keyhan-users.json"}. Bus data is refreshed every 30 seconds.</>}</p>
           </div>
           <Waves size={25} color="var(--blue)" />
         </div>
@@ -1497,13 +1497,13 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
           {loading && data ? " · Refreshing in background" : ""}
         </p>
         <div className="dcn-summary">
-          <div className="dcn-summary-card"><span>GRAFANA PANELS</span><strong>{data?.panel_count ?? "—"}</strong><small>Source panel layout</small></div>
-          <div className="dcn-summary-card"><span>QUERY REFERENCES</span><strong>{data?.raw_query_count ?? "—"}</strong><small>Includes repeated panel references</small></div>
+          <div className="dcn-summary-card"><span>{dashboardType === "shad-rubika" ? "V4 GRAPHS" : "GRAFANA PANELS"}</span><strong>{data?.panel_count ?? "—"}</strong><small>{dashboardType === "shad-rubika" ? "Only the two new collector graphs" : "Source panel layout"}</small></div>
+          <div className="dcn-summary-card"><span>{dashboardType === "shad-rubika" ? "RAW STORE" : "QUERY REFERENCES"}</span><strong>{data?.raw_query_count ?? "—"}</strong><small>{dashboardType === "shad-rubika" ? "Independent Hot / Cold SQLite" : "Includes repeated panel references"}</small></div>
           <div className="dcn-summary-card"><span>UNIQUE SIGNALS</span><strong>{totalSignals || "—"}</strong><small>Deduplicated source metrics</small></div>
-          <div className="dcn-summary-card"><span>WITH STORED DATA</span><strong>{readySignals}/{totalSignals || "—"}</strong><small>Series with Bus samples</small></div>
+          <div className="dcn-summary-card"><span>WITH STORED DATA</span><strong>{readySignals}/{totalSignals || "—"}</strong><small>{dashboardType === "shad-rubika" ? "Series with V4 SQLite raw points" : "Series with Bus samples"}</small></div>
         </div>
         <p className="dcn-source-note">
-          Registry: {data?.registry_series_count ?? "—"} DCN records · visible panels: {filteredPanels.length}/{data?.panel_count ?? "—"} · each repeated source signal is queried once and can appear in more than one original panel.
+          {dashboardType === "shad-rubika" ? "V4 registry: " + (data?.registry_series_count ?? "—") + " graph records · visible graphs: " + filteredPanels.length + "/2 · legacy source panels are disabled." : "Registry: " + (data?.registry_series_count ?? "—") + " DCN records · visible panels: " + filteredPanels.length + "/" + (data?.panel_count ?? "—") + " · each repeated source signal is queried once and can appear in more than one original panel."}
         </p>
       </div>
       {data && data.panels.length > 0 ? (
@@ -1518,7 +1518,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
       ) : (
         <div className="dcn-empty-chart">The source dashboard contains no panels to display.</div>
       )}
-      <QueryAnalytics panels={filteredPanels} search={search} pointLimit={limit} v4Layers={dashboardType === "shad-rubika" ? v4Layers : V4_HIDDEN_LAYERS} v4BandDefaults={dashboardType === "shad-rubika" ? v4BandLayers : V4_DEFAULT_BANDS} />
+      {dashboardType !== "shad-rubika" && <QueryAnalytics panels={filteredPanels} search={search} pointLimit={limit} v4Layers={V4_HIDDEN_LAYERS} v4BandDefaults={V4_DEFAULT_BANDS} />}
     </div>
   );
 }
