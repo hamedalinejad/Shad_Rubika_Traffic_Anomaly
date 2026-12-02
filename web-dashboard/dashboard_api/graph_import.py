@@ -164,10 +164,40 @@ def _import(graph,cfg,points,rows_read,invalid_rows,duplicate_rows=0,conflict_ro
 
 
 def handle_graph_import_get(handler,path,parsed):
-    if path!="/api/graph-import/info": return False
+    if path not in ("/api/graph-import/info", "/api/graph-import/chunks"): return False
     try:
-        _cfg,graphs=_graphs()
-        handler.send_json(200,{"ok":True,"graphs":[{"graph_id":g["graph_id"],"display_name":g["display_name"],"series_id":g["series_id"],"hot_days":100} for g in graphs.values()]})
+        cfg,graphs=_graphs()
+        if path == "/api/graph-import/info":
+            handler.send_json(200,{"ok":True,"graphs":[{"graph_id":g["graph_id"],"display_name":g["display_name"],"series_id":g["series_id"],"hot_days":100} for g in graphs.values()]})
+            return True
+        graph_id=(parse_qs(parsed.query).get("graph_id") or [""])[0]
+        graph=graphs.get(graph_id)
+        if graph is None: raise ImportApiError("Select a valid V4 graph_id.")
+        from collector_v4.storage import GraphStore
+        store=GraphStore(graph,hot_days=int(cfg.get("hot_days",100)),initialize=False)
+        with store.single_instance_lock():
+            store.initialize()
+            with store._connect(store.hot_path) as conn:
+                rows=conn.execute(
+                    """SELECT start_ms,end_ms,status,attempts,points_received,points_inserted,
+                              conflicts,invalid_points,expected_points,missing_points,
+                              off_grid_points,missing_ranges_json,last_error,updated_at_utc
+                       FROM collection_chunks
+                       ORDER BY updated_at_utc DESC LIMIT 100"""
+                ).fetchall()
+        chunks=[]
+        for row in rows:
+            try: missing_ranges=json.loads(row[11] or "[]")
+            except (TypeError,ValueError): missing_ranges=[]
+            chunks.append({
+                "start_ms":int(row[0]),"end_ms":int(row[1]),"status":str(row[2]),
+                "attempts":int(row[3]),"points_received":int(row[4]),"points_inserted":int(row[5]),
+                "conflicts":int(row[6]),"invalid_points":int(row[7]),
+                "expected_points":int(row[8]),"missing_points":int(row[9]),
+                "off_grid_points":int(row[10]),"missing_ranges":missing_ranges,
+                "last_error":row[12],"updated_at_utc":row[13],
+            })
+        handler.send_json(200,{"ok":True,"graph_id":graph_id,"chunks":chunks})
     except Exception as exc: handler.send_json(500,{"ok":False,"error":str(exc)})
     return True
 
