@@ -695,18 +695,18 @@ function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS, v4Bands = V4_DE
             <span style={{ color: item.status === "ready" ? "var(--green)" : "var(--muted)" }}>· {statusText(item)}</span>
           </div>
         ))}
-        {(["near", "middle", "reference"] as const).map((path) => {
+        {(["near", "middle", "reference", "reference8", "referenceEwma"] as const).map((path) => {
+          const dataPath = path === "referenceEwma" ? "reference_ewma" : path;
+          const label = path === "reference8" ? "REFERENCE 8H" : path === "referenceEwma" ? "REFERENCE EWMA" : path.toUpperCase();
           const available = visible.some((item) => (item.v4_points || []).some((point) =>
-            point[path + "_warning_lower" as keyof V4Point] !== null &&
-            point[path + "_warning_lower" as keyof V4Point] !== undefined &&
-            point[path + "_warning_upper" as keyof V4Point] !== null &&
-            point[path + "_warning_upper" as keyof V4Point] !== undefined
+            Number.isFinite((point as any)[dataPath + "_warning_lower"]) &&
+            Number.isFinite((point as any)[dataPath + "_warning_upper"])
           ));
           return v4Bands[path] && available
             ? [
-                <div className="dcn-legend-item" key={"v4-warning-" + path}><i className={"dcn-legend-dot v4-panel-band-dot-" + path} /><span>V4 {path.toUpperCase()} · 5–95% WARNING</span></div>,
-                <div className="dcn-legend-item" key={"v4-inner-" + path}><i className={"dcn-legend-dot v4-panel-inner-dot-" + path} /><span>V4 {path.toUpperCase()} · 25–75% INNER</span></div>,
-                <div className="dcn-legend-item" key={"v4-critical-" + path}><i className={"dcn-legend-dot v4-panel-critical-dot-" + path} /><span>V4 {path.toUpperCase()} · 1–99% CRITICAL</span></div>,
+                <div className="dcn-legend-item" key={"v4-warning-" + path}><i className={"dcn-legend-dot v4-panel-band-dot-" + path} /><span>V4 {label} · 5–95% WARNING</span></div>,
+                <div className="dcn-legend-item" key={"v4-inner-" + path}><i className={"dcn-legend-dot v4-panel-inner-dot-" + path} /><span>V4 {label} · 25–75% INNER</span></div>,
+                <div className="dcn-legend-item" key={"v4-critical-" + path}><i className={"dcn-legend-dot v4-panel-critical-dot-" + path} /><span>V4 {label} · 1–99% CRITICAL</span></div>,
               ]
             : null;
         })}
