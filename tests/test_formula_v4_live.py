@@ -20,6 +20,7 @@ from dashboard_api.baseline_v4_live import (  # noqa: E402
     TZ,
     _calibration_stats,
     _artifact_for,
+    _audit_timestamps,
     CALIBRATION_BAND_MIN_ESS,
     _get_model,
     _replay,
@@ -45,6 +46,25 @@ def synthetic_raw(days: int):
 
 
 class FormulaV4LiveTests(unittest.TestCase):
+    def test_timestamp_audit_checks_expected_120_second_phase_without_mutating_rows(self):
+        start = (1_700_000_000_000 // GRID_MS) * GRID_MS + 60_000
+        rows = [
+            (start + index * GRID_MS, 100.0, None, 300.0, "valid", "100")
+            for index in range(12)
+        ]
+        audit = _audit_timestamps(rows)
+        self.assertEqual(audit["expected_phase_ms"], 60_000)
+        self.assertEqual(audit["off_phase_count"], 0)
+        self.assertEqual(audit["gap_count"], 0)
+        shifted = [
+            (timestamp + 10_000, *row[1:])
+            for timestamp, *row in rows
+        ]
+        shifted_audit = _audit_timestamps(shifted)
+        self.assertEqual(shifted_audit["off_phase_count"], len(rows))
+        self.assertLess(shifted_audit["phase_conformity_ratio"], 1.0)
+        self.assertEqual(rows[0][0], start)
+
     def test_calibration_stats_preserves_bucket_medians_and_ignores_nonfinite_values(self):
         start = 1_700_000_000_000
         stats = _calibration_stats([
