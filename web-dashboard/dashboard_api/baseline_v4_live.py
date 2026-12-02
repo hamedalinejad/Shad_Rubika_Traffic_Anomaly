@@ -144,6 +144,74 @@ def _db_signature(paths):
     return signature
 
 
+def _audit_timestamps(raw, *, conflict_count=0):
+    """Describe source clock/grid quality without rewriting or excluding raw points."""
+    timestamps = np.asarray([int(row[0]) for row in raw], dtype=np.int64)
+    if timestamps.size == 0:
+        return {
+            "sample_count": 0, "median_interval_seconds": None,
+            "expected_phase_ms": None, "phase_conformity_ratio": 0.0,
+            "off_phase_count": 0, "gap_count": 0, "conflict_count": int(conflict_count),
+            "source_lag_p50_seconds": None, "source_lag_p95_seconds": None,
+            "quality_status_counts": {},
+        }
+    intervals = np.diff(timestamps)
+    positive_intervals = intervals[intervals > 0]
+    cadence_ms = float(np.median(positive_intervals)) if positive_intervals.size else None
+    phase_ms = None
+    phase_ratio = 1.0
+    off_phase = 0
+    gap_count = 0
+    if cadence_ms is not None and cadence_ms > 0:
+        cadence_bucket_ms = max(1, int(round(cadence_ms)))
+        remainders, counts = np.unique(timestamps % cadence_bucket_ms, return_counts=True)
+        phase_ms = int(remainders[int(np.argmax(counts))])
+        phase_tolerance = max(1000.0, min(5000.0, cadence_ms * 0.05))
+        distances = np.minimum(
+            (timestamps % cadence_bucket_ms - phase_ms) % cadence_bucket_ms,
+            (phase_ms - timestamps % cadence_bucket_ms) % cadence_bucket_ms,
+        )
+        off_phase = int(np.count_nonzero(distances > phase_tolerance))
+        phase_ratio = float(1.0 - off_phase / timestamps.size)
+        gap_count = int(np.count_nonzero(positive_intervals > 3.0 * cadence_ms))
+        if abs(cadence_ms - GRID_MS) <= 1000:
+            phase_reference = 60_000
+            phase_distance = min(
+                (phase_ms - phase_reference) % GRID_MS,
+                (phase_reference - phase_ms) % GRID_MS,
+            )
+        else:
+            phase_reference = phase_ms
+            phase_distance = 0
+    else:
+        phase_reference = None
+        phase_distance = None
+    lag_values = []
+    quality_counts = defaultdict(int)
+    for row in raw:
+        quality_counts[str(row[4] or "unknown").casefold()] += 1
+        try:
+            lag = float(row[3])
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if math.isfinite(lag):
+            lag_values.append(lag)
+    return {
+        "sample_count": int(timestamps.size),
+        "median_interval_seconds": cadence_ms / 1000.0 if cadence_ms is not None else None,
+        "expected_phase_ms": phase_reference,
+        "observed_phase_ms": phase_ms,
+        "phase_distance_from_expected_ms": phase_distance,
+        "phase_conformity_ratio": phase_ratio,
+        "off_phase_count": off_phase,
+        "gap_count": gap_count,
+        "conflict_count": int(conflict_count),
+        "source_lag_p50_seconds": float(np.quantile(lag_values, 0.50)) if lag_values else None,
+        "source_lag_p95_seconds": float(np.quantile(lag_values, 0.95)) if lag_values else None,
+        "quality_status_counts": dict(quality_counts),
+    }
+
+
 def _read_raw(graph: dict):
     paths = _db_paths(graph["graph_id"])
     latest_values = []
@@ -221,7 +289,9 @@ def _read_raw(graph: dict):
     for ts in conflicts:
         rows.pop(ts, None)
     raw = [(ts, *rows[ts]) for ts in sorted(rows)]
+    timestamp_audit = _audit_timestamps(raw, conflict_count=len(conflicts))
     return raw, {
+        "timestamp_audit": timestamp_audit,
         "raw_count": len(rows) + len(conflicts),
         "valid_count": len(raw),
         "conflict_count": len(conflicts),
