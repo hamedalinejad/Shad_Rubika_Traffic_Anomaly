@@ -81,15 +81,21 @@ def _read_csv(csv_text):
     duplicate_rows = 0
     invalid = 0
     rows = 0
+    import math
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     for row in reader:
         rows += 1
         if rows > MAX_ROWS:
             raise ImportApiError(f"CSV exceeds the {MAX_ROWS:,}-row limit.")
         try:
             ts = _timestamp(row.get(ts_header))
-            val = float(str(row.get(val_header, "")).strip())
-            if not (val == val and abs(val) != float("inf")):
-                raise ValueError("non-finite value")
+            raw_text = str(row.get(val_header, "")).strip()
+            val = Decimal(raw_text)
+            if not val.is_finite() or not math.isfinite(float(val)):
+                raise ValueError("non-finite or out-of-range value")
+            # A future sample must not enter the store or advance its cursor.
+            if ts > now_ms + 120_000:
+                raise ValueError("timestamp is in the future")
             if ts in points:
                 if points[ts] == val:
                     duplicate_rows += 1
@@ -97,7 +103,7 @@ def _read_csv(csv_text):
                     conflicting.setdefault(ts, {points[ts]}).add(val)
             else:
                 points[ts] = val
-        except (ValueError, TypeError):
+        except (InvalidOperation, ValueError, TypeError, OverflowError):
             invalid += 1
     conflict_rows = []
     for ts, values in conflicting.items():
@@ -110,50 +116,103 @@ def _read_csv(csv_text):
         raise ImportApiError("No valid timestamp/value records found.")
     return sorted(points.items()), rows, invalid, duplicate_rows, conflict_rows
 
+
 def _import_unlocked(graph,cfg,points,rows_read,invalid_rows,duplicate_rows=0,conflict_rows=()):
     from collector_v4.storage import GraphStore, utc_now
-    store=GraphStore(graph,hot_days=int(cfg.get("hot_days",100)))
-    cutoff=int(datetime.now(timezone.utc).timestamp()*1000)-store.hot_days*86400000
-    hot=store.hot_path; cold=store.cold_path
-    # Existing timestamp in either store is authoritative; import fills gaps only.
-    inserted_hot=inserted_cold=duplicates=conflicts=0; now=utc_now()
-    with sqlite3.connect(hot,timeout=30) as h, sqlite3.connect(cold,timeout=30) as c:
-        h.execute("PRAGMA busy_timeout=30000"); c.execute("PRAGMA busy_timeout=30000")
-        h.execute("BEGIN IMMEDIATE"); c.execute("BEGIN IMMEDIATE")
+    store = GraphStore(graph, hot_days=int(cfg.get("hot_days",100)))
+    cutoff = int(datetime.now(timezone.utc).timestamp() * 1000) - store.hot_days * 86400000
+    hot = store.hot_path
+    cold = store.cold_path
+    inserted_hot = inserted_cold = duplicates = conflicts = 0
+    now = utc_now()
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    max_lag = max(0.0, float(cfg.get("max_source_lag_seconds", 1800)))
+    future_tolerance = max(0.0, float(cfg.get("future_timestamp_tolerance_seconds", 120)))
+    with store._connect(hot) as h, store._connect(cold) as c:
+        h.execute("BEGIN IMMEDIATE")
+        c.execute("BEGIN IMMEDIATE")
         for ts, old_value, new_value in conflict_rows:
             conflict_db = c if ts < cutoff else h
             conflict_db.execute(
-                "INSERT OR IGNORE INTO conflicts(timestamp_ms,old_value,new_value,observed_at_utc) VALUES(?,?,?,?)",
-                (int(ts), float(old_value), float(new_value), now),
+                "INSERT OR IGNORE INTO conflicts(timestamp_ms,old_value,new_value,observed_at_utc,old_value_raw,new_value_raw) VALUES(?,?,?,?,?,?)",
+                (int(ts), float(old_value), float(new_value), now, format(old_value, "f"), format(new_value, "f")),
             )
-        for ts,val in points:
-            existing_h=h.execute("SELECT value FROM raw_points WHERE timestamp_ms=?",(ts,)).fetchone()
-            existing_c=c.execute("SELECT value FROM raw_points WHERE timestamp_ms=?",(ts,)).fetchone()
-            existing=existing_h or existing_c
+        for ts, val in points:
+            raw_value = format(val, "f")
+            existing_h = h.execute(
+                "SELECT value,value_raw FROM raw_points WHERE timestamp_ms=?", (ts,)
+            ).fetchone()
+            existing_c = c.execute(
+                "SELECT value,value_raw FROM raw_points WHERE timestamp_ms=?", (ts,)
+            ).fetchone()
+            existing = existing_h or existing_c
             if existing is not None:
-                duplicates+=1
-                if float(existing[0])!=float(val):
-                    conflicts+=1
-                    conflict_db=h if existing_h else c
-                    conflict_db.execute("INSERT OR IGNORE INTO conflicts(timestamp_ms,old_value,new_value,observed_at_utc) VALUES(?,?,?,?)",(int(ts),float(existing[0]),float(val),now))
+                duplicates += 1
+                existing_raw = existing[1] if existing[1] is not None else existing[0]
+                try:
+                    differs = Decimal(str(existing_raw)) != val
+                except (InvalidOperation, TypeError, ValueError):
+                    differs = float(existing[0]) != float(val)
+                if differs:
+                    conflicts += 1
+                    conflict_db = h if existing_h else c
+                    conflict_db.execute(
+                        "INSERT OR IGNORE INTO conflicts(timestamp_ms,old_value,new_value,observed_at_utc,old_value_raw,new_value_raw) VALUES(?,?,?,?,?,?)",
+                        (int(ts), float(existing[0]), float(val), now, str(existing_raw), raw_value),
+                    )
                 continue
-            target=c if ts<cutoff else h
-            grid_status = "accepted"
-            target.execute("INSERT OR IGNORE INTO raw_points(timestamp_ms,value,collected_at_utc,source_lag_seconds,grid_status,query_hash) VALUES(?,?,?,?,?,?)",(int(ts),float(val),now,None,grid_status,"csv-import"))
-            if target is h: inserted_hot+=1
-            else: inserted_cold+=1
-        h.commit(); c.commit()
+            target = c if ts < cutoff else h
+            source_lag = (now_ms - int(ts)) / 1000.0
+            grid_status = (
+                "future_timestamp" if source_lag < -future_tolerance else
+                "historical_backfill" if source_lag > max_lag else
+                "accepted"
+            )
+            target.execute(
+                "INSERT OR IGNORE INTO raw_points(timestamp_ms,value,value_raw,collected_at_utc,source_lag_seconds,grid_status,query_hash) VALUES(?,?,?,?,?,?,?)",
+                (int(ts), float(val), raw_value, now, source_lag, grid_status, "csv-import"),
+            )
+            if target is h:
+                inserted_hot += 1
+            else:
+                inserted_cold += 1
+        h.commit()
+        c.commit()
     import_timestamps = [point[0] for point in points] + [row[0] for row in conflict_rows]
     import_first = min(import_timestamps) if import_timestamps else None
     import_last = max(import_timestamps) if import_timestamps else None
-    with sqlite3.connect(hot,timeout=30) as run_db:
-        run_db.execute("INSERT INTO collection_runs(started_at_utc,finished_at_utc,mode,requested_from_ms,requested_to_ms,points_received,points_inserted,status,error) VALUES(?,?,?,?,?,?,?,?,?)",(now,now,"csv_import",import_first,import_last,rows_read,inserted_hot+inserted_cold,"success",None))
-    meta=json.loads(store.metadata_path.read_text(encoding="utf-8"))
-    history=meta.setdefault("csv_imports",[])
-    history.append({"imported_at_utc":now,"source":"uploaded CSV","rows_read":rows_read,"valid_unique_points":len(points),"invalid_rows":invalid_rows,"duplicate_rows_in_csv":duplicate_rows,"conflicting_timestamps_in_csv":len({row[0] for row in conflict_rows}),"inserted_hot":inserted_hot,"inserted_cold":inserted_cold,"existing_timestamps_skipped":duplicates,"value_conflicts_skipped":conflicts,"first_timestamp_ms":import_first,"last_timestamp_ms":import_last})
-    meta["last_collection_status"]="csv_import"
-    store._write_metadata(meta); store.refresh_metadata()
-    return {"inserted_hot":inserted_hot,"inserted_cold":inserted_cold,"skipped_existing":duplicates,"conflicting_existing":conflicts,"duplicate_rows_in_csv":duplicate_rows,"conflicting_timestamps_in_csv":len({row[0] for row in conflict_rows}),"first_timestamp_ms":import_first,"last_timestamp_ms":import_last,"coverage":json.loads(store.metadata_path.read_text(encoding="utf-8")).get("coverage")}
+    import_status = "partial" if invalid_rows or conflict_rows or conflicts else "success"
+    with store._connect(hot) as run_db:
+        run_db.execute(
+            "INSERT INTO collection_runs(started_at_utc,finished_at_utc,mode,requested_from_ms,requested_to_ms,points_received,points_inserted,status,error) VALUES(?,?,?,?,?,?,?,?,?)",
+            (now, now, "csv_import", import_first, import_last, rows_read,
+             inserted_hot + inserted_cold, import_status, None),
+        )
+    meta = json.loads(store.metadata_path.read_text(encoding="utf-8"))
+    history = meta.setdefault("csv_imports", [])
+    history.append({
+        "imported_at_utc": now, "source": "uploaded CSV", "rows_read": rows_read,
+        "valid_unique_points": len(points), "invalid_rows": invalid_rows,
+        "duplicate_rows_in_csv": duplicate_rows,
+        "conflicting_timestamps_in_csv": len({row[0] for row in conflict_rows}),
+        "inserted_hot": inserted_hot, "inserted_cold": inserted_cold,
+        "existing_timestamps_skipped": duplicates, "value_conflicts_skipped": conflicts,
+        "first_timestamp_ms": import_first, "last_timestamp_ms": import_last,
+        "status": import_status,
+    })
+    meta["last_collection_status"] = "csv_import_" + import_status
+    store._write_metadata(meta)
+    store.refresh_metadata()
+    return {
+        "inserted_hot": inserted_hot, "inserted_cold": inserted_cold,
+        "skipped_existing": duplicates, "conflicting_existing": conflicts,
+        "duplicate_rows_in_csv": duplicate_rows,
+        "conflicting_timestamps_in_csv": len({row[0] for row in conflict_rows}),
+        "first_timestamp_ms": import_first, "last_timestamp_ms": import_last,
+        "status": import_status,
+        "coverage": json.loads(store.metadata_path.read_text(encoding="utf-8")).get("coverage"),
+    }
+
 
 def _import(graph,cfg,points,rows_read,invalid_rows,duplicate_rows=0,conflict_rows=()):
     from collector_v4.storage import GraphStore
