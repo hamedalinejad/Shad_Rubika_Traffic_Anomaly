@@ -246,6 +246,8 @@ def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=N
                         start, end, [], now_ms=int(time.time() * 1000),
                         source_lag_seconds=float(cfg.get("expected_source_lag_seconds", 600)),
                     )
+                    for key in ("expected_points", "missing_points", "off_grid_points"):
+                        totals[key] += failed_grid.get(key, 0)
                     store.record_chunk(
                         start, end, "failed", attempts=retries + 1,
                         stats=failed_grid, error=detail
