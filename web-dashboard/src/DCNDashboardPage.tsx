@@ -104,7 +104,7 @@ type V4Point = {
 type V4LayerVisibility = { actual: boolean; seasonal: boolean; near: boolean; middle: boolean; reference: boolean; reference8: boolean; referenceEwma: boolean };
 type V4BandVisibility = { near: boolean; middle: boolean; reference: boolean; reference8: boolean; referenceEwma: boolean };
 const V4_DEFAULT_BANDS: V4BandVisibility = { near: true, middle: false, reference: false, reference8: false, referenceEwma: false };
-const V4_DEFAULT_LAYERS: V4LayerVisibility = { actual: true, seasonal: true, near: true, middle: false, reference: false, reference8: false, referenceEwma: false };
+const V4_DEFAULT_LAYERS: V4LayerVisibility = { actual: false, seasonal: true, near: true, middle: false, reference: false, reference8: false, referenceEwma: false };
 const V4_HIDDEN_LAYERS: V4LayerVisibility = { actual: false, seasonal: false, near: false, middle: false, reference: false, reference8: false, referenceEwma: false };
 const V4_LINE_CONFIG = [
   { key: "actual_raw", layer: "actual", label: "V4 Actual", color: "#2563eb", dash: "none" },
@@ -1113,7 +1113,10 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
         const panels: DcnPanel[] = graphs.map((graph: any, index: number) => {
           const seriesId = String(graph.series_id);
           const item = items[seriesId] || {};
-          const v4Points = Array.isArray(item.points) ? item.points : [];
+          const v4Points = (Array.isArray(item.points) ? item.points : []).filter((point: any) => {
+            const timestamp = Number(point.source_timestamp_ms ?? point.timestamp_ms);
+            return Number.isFinite(timestamp) && timestamp >= targets[0] && timestamp <= targets[targets.length - 1];
+          });
           const rawPoints: DcnPoint[] = v4Points
             .filter((point: any) => Number.isFinite(Number(point.actual_raw))
               && Number.isFinite(Number(point.source_timestamp_ms ?? point.timestamp_ms)))
