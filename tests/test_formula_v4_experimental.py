@@ -62,6 +62,9 @@ class FormulaV4ExperimentalTests(unittest.TestCase):
         self.assertIsNotNone(ready["reference8"])
         self.assertIsNotNone(ready["reference_ewma"])
         self.assertGreaterEqual(ready["reference8_sample_count"], 8)
+        stale = variants.expected(start + 24 * 60 * 60 * 1000)
+        self.assertIsNone(stale["reference_ewma"])
+        self.assertFalse(stale["reference_ewma_fresh"])
 
     def test_injection_returns_derived_copy_and_does_not_mutate_source(self):
         source = [self._point(i) for i in range(8)]
