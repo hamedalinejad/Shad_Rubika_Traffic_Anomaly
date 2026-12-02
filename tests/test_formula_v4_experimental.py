@@ -7,6 +7,7 @@ from dashboard_api.baseline_v4_experimental import (
     CausalReferenceVariants,
     annotate_experimental_layers,
     inject_scenario,
+    run_injection_lab,
 )
 
 
@@ -73,6 +74,27 @@ class FormulaV4ExperimentalTests(unittest.TestCase):
         self.assertGreater(changed[5]["actual_raw"], changed[2]["actual_raw"])
         self.assertEqual(changed[5]["injection"]["seed"], 42)
         self.assertGreater(changed[5]["near_z"], source[5]["near_z"])
+
+    def test_injection_lab_reports_detection_and_keeps_review_status(self):
+        points = [
+            {
+                **self._point(index, z=0.0),
+                "near_bias": 0.0,
+            }
+            for index in range(40)
+        ]
+        result = run_injection_lab(points, [{
+            "kind": "step",
+            "magnitude_pct": 8,
+            "duration": 3,
+            "start_index": 10,
+            "seed": 7,
+        }])
+        self.assertEqual(result["scenario_count"], 1)
+        self.assertEqual(result["detection_count"], 1)
+        self.assertEqual(result["detection_rate"], 1.0)
+        self.assertEqual(result["cases"][0]["detection_delay_samples"], 0)
+        self.assertEqual(result["status"], "EXPERIMENTAL_UNCALIBRATED")
 
     def test_injection_rejects_invalid_scenarios(self):
         with self.assertRaises(ValueError):
