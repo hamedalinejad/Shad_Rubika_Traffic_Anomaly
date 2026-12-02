@@ -19,16 +19,18 @@ def _finite(value):
     return number if math.isfinite(number) else None
 
 
-def _rolling_slope(values):
-    if len(values) < 3:
+def _rolling_slope(samples, *, grid_ms):
+    if len(samples) < 3:
         return None
-    count = len(values)
-    x_mean = (count - 1) / 2.0
-    y_mean = sum(values) / count
-    denominator = sum((index - x_mean) ** 2 for index in range(count))
+    origin = samples[0][0]
+    xs = [(timestamp - origin) / grid_ms for timestamp, _value in samples]
+    ys = [value for _timestamp, value in samples]
+    x_mean = sum(xs) / len(xs)
+    y_mean = sum(ys) / len(ys)
+    denominator = sum((value - x_mean) ** 2 for value in xs)
     if denominator <= 0:
         return None
-    return sum((index - x_mean) * (value - y_mean) for index, value in enumerate(values)) / denominator
+    return sum((x - x_mean) * (y - y_mean) for x, y in zip(xs, ys)) / denominator
 
 
 def annotate_experimental_layers(points, *, grid_ms=120_000):
@@ -86,10 +88,12 @@ def annotate_experimental_layers(points, *, grid_ms=120_000):
                 if abs(z_near) >= 2.0 and abs(z_reference) >= 2.0 and z_near * z_reference > 0:
                     detectors.append({"id": "D4", "severity": "warning", "reason": "NEAR_REFERENCE_CONSENSUS"})
             residual = actual - expected
-            history.append(residual)
-            slope = _rolling_slope(list(history)[-5:])
+            history.append((timestamp, residual))
+            recent = [sample for sample in history if timestamp - sample[0] <= 10 * 60 * 1000][-5:]
+            slope = _rolling_slope(recent, grid_ms=grid_ms)
             sigma = _finite(point.get("near_sigma"))
-            if slope is not None and sigma is not None and sigma > 0 and len(history) >= 5:
+            enough_slope_window = len(recent) >= 3 and recent[-1][0] - recent[0][0] >= 4 * grid_ms
+            if slope is not None and sigma is not None and sigma > 0 and enough_slope_window:
                 if abs(slope) * 4.0 >= 0.5 * sigma:
                     detectors.append({"id": "D5", "severity": "experimental", "reason": "RAMP_SLOPE_REVIEW"})
 
