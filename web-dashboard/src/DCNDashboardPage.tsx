@@ -1111,10 +1111,12 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
         // dashboard endpoint. Both charts and every analytical layer are read
         // from the Formula V4 collector's per-graph Hot/Cold SQLite stores.
         const info = await loadV4Registry();
-        const allowedSeries = new Set(["SHAD_RUBIKA_TRAFFIC", "SHAD_RUBIKA_SESSIONS"]);
-        const graphs = (Array.isArray(info.graphs) ? info.graphs : [])
-          .filter((graph: any) => allowedSeries.has(String(graph.series_id)));
-        if (graphs.length !== 2 || allowedSeries.size !== 2) {
+        const graphOrder = ["SHAD_RUBIKA_TRAFFIC", "SHAD_RUBIKA_SESSIONS"];
+        const registryGraphs = Array.isArray(info.graphs) ? info.graphs : [];
+        const graphs = graphOrder.map((seriesId) =>
+          registryGraphs.find((graph: any) => String(graph.series_id) === seriesId)
+        ).filter(Boolean);
+        if (graphs.length !== graphOrder.length) {
           throw new Error("Formula V4 registry must contain exactly the Shad Traffic and Shad Sessions graphs.");
         }
 
