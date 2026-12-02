@@ -175,20 +175,23 @@ def handle_graph_import_get(handler,path,parsed):
         if graph is None: raise ImportApiError("Select a valid V4 graph_id.")
         from collector_v4.storage import GraphStore
         store=GraphStore(graph,hot_days=int(cfg.get("hot_days",100)),initialize=False)
-        try:
-            with sqlite3.connect(f"file:{store.hot_path.as_posix()}?mode=ro",uri=True,timeout=10) as conn:
-                rows=conn.execute(
-                    """SELECT start_ms,end_ms,status,attempts,points_received,points_inserted,
-                              conflicts,invalid_points,expected_points,missing_points,
-                              off_grid_points,missing_ranges_json,last_error,updated_at_utc
-                       FROM collection_chunks
-                       ORDER BY updated_at_utc DESC LIMIT 100"""
-                ).fetchall()
-        except sqlite3.OperationalError as exc:
-            if "no such table" in str(exc).casefold():
-                rows=[]
-            else:
-                raise
+        if not store.hot_path.is_file():
+            rows=[]
+        else:
+            try:
+                with sqlite3.connect(f"file:{store.hot_path.as_posix()}?mode=ro",uri=True,timeout=10) as conn:
+                    rows=conn.execute(
+                        """SELECT start_ms,end_ms,status,attempts,points_received,points_inserted,
+                                  conflicts,invalid_points,expected_points,missing_points,
+                                  off_grid_points,missing_ranges_json,last_error,updated_at_utc
+                           FROM collection_chunks
+                           ORDER BY updated_at_utc DESC LIMIT 100"""
+                    ).fetchall()
+            except sqlite3.OperationalError as exc:
+                if "no such table" in str(exc).casefold():
+                    rows=[]
+                else:
+                    raise
         chunks=[]
         for row in rows:
             try: missing_ranges=json.loads(row[11] or "[]")
