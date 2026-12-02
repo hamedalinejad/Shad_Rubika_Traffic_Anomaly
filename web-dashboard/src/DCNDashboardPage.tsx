@@ -102,8 +102,8 @@ type V4Point = {
   status?: string;
 };
 type V4LayerVisibility = { actual: boolean; seasonal: boolean; near: boolean; middle: boolean; reference: boolean; reference8: boolean; referenceEwma: boolean };
-type V4BandVisibility = { near: boolean; middle: boolean; reference: boolean };
-const V4_DEFAULT_BANDS: V4BandVisibility = { near: true, middle: false, reference: false };
+type V4BandVisibility = { near: boolean; middle: boolean; reference: boolean; reference8: boolean; referenceEwma: boolean };
+const V4_DEFAULT_BANDS: V4BandVisibility = { near: true, middle: false, reference: false, reference8: false, referenceEwma: false };
 const V4_DEFAULT_LAYERS: V4LayerVisibility = { actual: true, seasonal: true, near: true, middle: false, reference: false, reference8: false, referenceEwma: false };
 const V4_HIDDEN_LAYERS: V4LayerVisibility = { actual: false, seasonal: false, near: false, middle: false, reference: false, reference8: false, referenceEwma: false };
 const V4_LINE_CONFIG = [
@@ -485,7 +485,9 @@ function Chart({
         const configs = [
           { path: "near", color: "#9333ea", label: "Near" },
           { path: "middle", color: "#d97706", label: "Middle" },
-          { path: "reference", color: "#334155", label: "Reference" },
+          { path: "reference", color: "#334155", label: "Reference 24h" },
+          { path: "reference8", color: "#0e7490", label: "Reference 8h" },
+          { path: "reference_ewma", color: "#be123c", label: "Reference EWMA 4h" },
         ] as const;
         return (
           <g key={key + "-v4-calibrated-bands-" + index}>
@@ -794,21 +796,29 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
               near: v4Points.some((point) => Number.isFinite(point.near_inner_lower) && Number.isFinite(point.near_inner_upper)),
               middle: v4Points.some((point) => Number.isFinite(point.middle_inner_lower) && Number.isFinite(point.middle_inner_upper)),
               reference: v4Points.some((point) => Number.isFinite(point.reference_inner_lower) && Number.isFinite(point.reference_inner_upper)),
+              reference8: v4Points.some((point) => Number.isFinite(point.reference8_inner_lower) && Number.isFinite(point.reference8_inner_upper)),
+              referenceEwma: v4Points.some((point) => Number.isFinite(point.reference_ewma_inner_lower) && Number.isFinite(point.reference_ewma_inner_upper)),
             };
             const v4WarningAvailability = {
               near: v4Points.some((point) => Number.isFinite(point.near_warning_lower) && Number.isFinite(point.near_warning_upper)),
               middle: v4Points.some((point) => Number.isFinite(point.middle_warning_lower) && Number.isFinite(point.middle_warning_upper)),
               reference: v4Points.some((point) => Number.isFinite(point.reference_warning_lower) && Number.isFinite(point.reference_warning_upper)),
+              reference8: v4Points.some((point) => Number.isFinite(point.reference8_warning_lower) && Number.isFinite(point.reference8_warning_upper)),
+              referenceEwma: v4Points.some((point) => Number.isFinite(point.reference_ewma_warning_lower) && Number.isFinite(point.reference_ewma_warning_upper)),
             };
             const v4CriticalAvailability = {
               near: v4Points.some((point) => Number.isFinite(point.near_critical_lower) && Number.isFinite(point.near_critical_upper)),
               middle: v4Points.some((point) => Number.isFinite(point.middle_critical_lower) && Number.isFinite(point.middle_critical_upper)),
               reference: v4Points.some((point) => Number.isFinite(point.reference_critical_lower) && Number.isFinite(point.reference_critical_upper)),
+              reference8: v4Points.some((point) => Number.isFinite(point.reference8_critical_lower) && Number.isFinite(point.reference8_critical_upper)),
+              referenceEwma: v4Points.some((point) => Number.isFinite(point.reference_ewma_critical_lower) && Number.isFinite(point.reference_ewma_critical_upper)),
             };
             const v4BandAvailability = {
               near: v4InnerAvailability.near || v4WarningAvailability.near || v4CriticalAvailability.near,
               middle: v4InnerAvailability.middle || v4WarningAvailability.middle || v4CriticalAvailability.middle,
               reference: v4InnerAvailability.reference || v4WarningAvailability.reference || v4CriticalAvailability.reference,
+              reference8: v4InnerAvailability.reference8 || v4WarningAvailability.reference8 || v4CriticalAvailability.reference8,
+              referenceEwma: v4InnerAvailability.referenceEwma || v4WarningAvailability.referenceEwma || v4CriticalAvailability.referenceEwma,
             };
             const first = ordered.length ? ordered[0] : null;
             const delta = latest && first ? latest.value - first.value : null;
@@ -879,7 +889,7 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
                 {v4Points.length > 0 && (
                   <div className="query-band-controls query-band-controls-card v4-calibrated-band-controls" role="group" aria-label={"Formula V4 empirical band visibility for " + series.label}>
                     <span className="query-band-controls-label">V4 empirical bands</span>
-                    {(["near", "middle", "reference"] as const).map((path) => (
+                    {(["near", "middle", "reference", "reference8", "referenceEwma"] as const).map((path) => (
                       <button key={path} type="button" className={v4BandState[path] ? "is-active" : ""}
                         aria-pressed={v4BandState[path]} disabled={!v4BandAvailability[path]}
                         title={v4BandAvailability[path] ? path.toUpperCase() + " empirical bands · Inner " + (v4InnerAvailability[path] ? "ready" : "pending ESS") + " · Warning " + (v4WarningAvailability[path] ? "ready" : "pending ESS") + " · Critical " + (v4CriticalAvailability[path] ? "ready" : "pending ESS") : "Waiting for causal calibration, coverage and ESS"}
@@ -998,13 +1008,19 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
                   {v4Layers.reference && <span><i className="v4-legend-reference" /> V4 REFERENCE</span>}
                   {v4BandState.near && v4WarningAvailability.near && <span><i className="v4-band-legend-near" /> NEAR · 5–95% WARNING</span>}
                   {v4BandState.middle && v4WarningAvailability.middle && <span><i className="v4-band-legend-middle" /> MIDDLE · 5–95% WARNING</span>}
-                  {v4BandState.reference && v4WarningAvailability.reference && <span><i className="v4-band-legend-reference" /> REFERENCE · 5–95% WARNING</span>}
+                  {v4BandState.reference && v4WarningAvailability.reference && <span><i className="v4-band-legend-reference" /> REFERENCE 24h · 5–95% WARNING</span>}
+                  {v4BandState.reference8 && v4WarningAvailability.reference8 && <span><i className="v4-band-legend-reference8" /> REFERENCE 8h · 5–95% WARNING</span>}
+                  {v4BandState.referenceEwma && v4WarningAvailability.referenceEwma && <span><i className="v4-band-legend-referenceEwma" /> REFERENCE EWMA · 5–95% WARNING</span>}
                   {v4BandState.near && v4InnerAvailability.near && <span><i className="v4-band-legend-near" /> NEAR · 25–75% INNER</span>}
                   {v4BandState.middle && v4InnerAvailability.middle && <span><i className="v4-band-legend-middle" /> MIDDLE · 25–75% INNER</span>}
-                  {v4BandState.reference && v4InnerAvailability.reference && <span><i className="v4-band-legend-reference" /> REFERENCE · 25–75% INNER</span>}
+                  {v4BandState.reference && v4InnerAvailability.reference && <span><i className="v4-band-legend-reference" /> REFERENCE 24h · 25–75% INNER</span>}
+                  {v4BandState.reference8 && v4InnerAvailability.reference8 && <span><i className="v4-band-legend-reference8" /> REFERENCE 8h · 25–75% INNER</span>}
+                  {v4BandState.referenceEwma && v4InnerAvailability.referenceEwma && <span><i className="v4-band-legend-referenceEwma" /> REFERENCE EWMA · 25–75% INNER</span>}
                   {v4BandState.near && v4CriticalAvailability.near && <span><i className="v4-band-critical-near" /> NEAR · 1–99% CRITICAL LIMITS</span>}
                   {v4BandState.middle && v4CriticalAvailability.middle && <span><i className="v4-band-critical-middle" /> MIDDLE · 1–99% CRITICAL LIMITS</span>}
-                  {v4BandState.reference && v4CriticalAvailability.reference && <span><i className="v4-band-critical-reference" /> REFERENCE · 1–99% CRITICAL LIMITS</span>}
+                  {v4BandState.reference && v4CriticalAvailability.reference && <span><i className="v4-band-critical-reference" /> REFERENCE 24h · 1–99% CRITICAL LIMITS</span>}
+                  {v4BandState.reference8 && v4CriticalAvailability.reference8 && <span><i className="v4-band-critical-reference8" /> REFERENCE 8h · 1–99% CRITICAL LIMITS</span>}
+                  {v4BandState.referenceEwma && v4CriticalAvailability.referenceEwma && <span><i className="v4-band-critical-referenceEwma" /> REFERENCE EWMA · 1–99% CRITICAL LIMITS</span>}
                   <small>{(series.baseline_points || []).length > 0
                     ? "BASELINE VERSION · " + (series.baseline_id || "ACTIVE")
                     : (series.v4_points || []).some((point) => Number.isFinite(point.seasonal_base))
