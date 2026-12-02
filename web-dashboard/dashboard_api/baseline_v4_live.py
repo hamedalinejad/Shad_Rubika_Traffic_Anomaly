@@ -126,9 +126,11 @@ def _artifact_for(graph: dict):
 
 def _db_paths(graph_id: str):
     base = ROOT / "data" / "graphs" / graph_id
+    # Read Hot first: move_expired commits Cold before deleting Hot. The
+    # per-graph lock below keeps this read consistent with all writers.
     return [
-        base / "cold" / f"{graph_id}_cold.sqlite",
         base / "hot" / f"{graph_id}_hot.sqlite",
+        base / "cold" / f"{graph_id}_cold.sqlite",
     ]
 
 
@@ -212,7 +214,7 @@ def _audit_timestamps(raw, *, conflict_count=0):
     }
 
 
-def _read_raw(graph: dict):
+def _read_raw_unlocked(graph: dict):
     paths = _db_paths(graph["graph_id"])
     latest_values = []
     latest_stored_values = []
@@ -300,6 +302,14 @@ def _read_raw(graph: dict):
         "read_from_timestamp_ms": cutoff,
         "hot_cold_signature": _db_signature(paths),
     }, _db_signature(paths)
+
+
+def _read_raw(graph: dict):
+    """Read a stable Hot/Cold view while collector, import and migration are excluded."""
+    from collector_v4.storage import GraphStore
+    store = GraphStore(graph, initialize=False)
+    with store.single_instance_lock():
+        return _read_raw_unlocked(graph)
 
 
 def _slot(timestamp_ms: int) -> int:
@@ -1272,7 +1282,36 @@ def _get_model_unlocked(graph: dict):
         try:
             cached = json.loads(cache_path.read_text(encoding="utf-8"))
             if cached.get("fingerprint") == fingerprint:
-                return cached.get("points", []), cached.get("diagnostics", {}), artifact_id
+                cached_points = cached.get("points", [])
+                cached_diagnostics = dict(cached.get("diagnostics", {}))
+                now_seconds = time.time()
+                latest_valid = cached_diagnostics.get("model_output_last_timestamp_ms")
+                latest_stored = source_meta.get("latest_timestamp_ms")
+                valid_age = (now_seconds - int(latest_valid) / 1000.0) if latest_valid is not None else None
+                stored_age = (now_seconds - int(latest_stored) / 1000.0) if latest_stored is not None else None
+                freshness_age = valid_age if valid_age is not None else stored_age
+                freshness_limit = max(300.0, 3.0 * float(GRID_MS) / 1000.0)
+                delayed_limit = max(600.0, 6.0 * float(GRID_MS) / 1000.0)
+                if freshness_age is None:
+                    health = "STALE"
+                elif freshness_age < 0 or (stored_age is not None and stored_age < 0):
+                    health = "CLOCK_SKEW"
+                elif freshness_age > delayed_limit:
+                    health = "STALE"
+                elif freshness_age > freshness_limit:
+                    health = "DELAYED"
+                else:
+                    health = "FRESH"
+                cached_diagnostics.update({
+                    "data_health": health,
+                    "latest_valid_point_age_seconds": valid_age,
+                    "latest_stored_point_age_seconds": stored_age,
+                    "database_latest_age_seconds": stored_age,
+                    "database_latest_timestamp_ms": latest_stored,
+                    "freshness_threshold_seconds": freshness_limit,
+                    "delayed_threshold_seconds": delayed_limit,
+                })
+                return cached_points, cached_diagnostics, artifact_id
         except (OSError, ValueError, TypeError):
             pass
     if artifact_id:
