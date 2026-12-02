@@ -110,7 +110,7 @@ def _read_csv(csv_text):
         raise ImportApiError("No valid timestamp/value records found.")
     return sorted(points.items()), rows, invalid, duplicate_rows, conflict_rows
 
-def _import(graph,cfg,points,rows_read,invalid_rows,duplicate_rows=0,conflict_rows=()):
+def _import_unlocked(graph,cfg,points,rows_read,invalid_rows,duplicate_rows=0,conflict_rows=()):
     from collector_v4.storage import GraphStore, utc_now
     store=GraphStore(graph,hot_days=int(cfg.get("hot_days",100)))
     cutoff=int(datetime.now(timezone.utc).timestamp()*1000)-store.hot_days*86400000
@@ -154,6 +154,14 @@ def _import(graph,cfg,points,rows_read,invalid_rows,duplicate_rows=0,conflict_ro
     meta["last_collection_status"]="csv_import"
     store._write_metadata(meta); store.refresh_metadata()
     return {"inserted_hot":inserted_hot,"inserted_cold":inserted_cold,"skipped_existing":duplicates,"conflicting_existing":conflicts,"duplicate_rows_in_csv":duplicate_rows,"conflicting_timestamps_in_csv":len({row[0] for row in conflict_rows}),"first_timestamp_ms":import_first,"last_timestamp_ms":import_last,"coverage":json.loads(store.metadata_path.read_text(encoding="utf-8")).get("coverage")}
+
+def _import(graph,cfg,points,rows_read,invalid_rows,duplicate_rows=0,conflict_rows=()):
+    from collector_v4.storage import GraphStore
+    store = GraphStore(graph, hot_days=int(cfg.get("hot_days",100)), initialize=False)
+    with store.single_instance_lock():
+        store.initialize()
+        return _import_unlocked(graph,cfg,points,rows_read,invalid_rows,duplicate_rows,conflict_rows)
+
 
 def handle_graph_import_get(handler,path,parsed):
     if path!="/api/graph-import/info": return False
