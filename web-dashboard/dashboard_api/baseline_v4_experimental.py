@@ -104,8 +104,11 @@ def annotate_experimental_layers(points, *, grid_ms=120_000):
                 detectors.append({"id": "D3", "severity": "critical", "reason": "NEGATIVE_CUSUM_5"})
                 cusum_neg = 0.0
             if z_middle is not None and z_reference is not None:
-                if abs(z_near) >= 2.0 and abs(z_reference) >= 2.0 and z_near * z_reference > 0:
-                    detectors.append({"id": "D4", "severity": "warning", "reason": "NEAR_REFERENCE_CONSENSUS"})
+                if (
+                    abs(z_near) >= 2.0 and abs(z_middle) >= 2.0 and abs(z_reference) >= 2.0
+                    and z_near * z_middle > 0 and z_near * z_reference > 0
+                ):
+                    detectors.append({"id": "D4", "severity": "warning", "reason": "THREE_SCALE_SAME_DIRECTION_CONSENSUS"})
             residual = actual - expected
             history.append((timestamp, residual))
             recent = [sample for sample in history if timestamp - sample[0] <= 10 * 60 * 1000][-5:]
