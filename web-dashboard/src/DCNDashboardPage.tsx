@@ -659,6 +659,7 @@ function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS, v4Bands = V4_DE
   });
   if (!visible.length) return null;
   const ready = visible.filter((item) => item.status === "ready").length;
+  const v4DiagnosticSeries = visible.filter((item) => Boolean(item.v4_status));
   return (
     <section className="dcn-panel-card">
       <div className="dcn-panel-heading">
@@ -711,6 +712,26 @@ function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS, v4Bands = V4_DE
             : null;
         })}
       </div>
+      {v4DiagnosticSeries.map((item) => {
+        const latest = (item.v4_points || []).reduce((best, point) =>
+          !best || Number(point.source_timestamp_ms ?? point.timestamp_ms) > Number(best.source_timestamp_ms ?? best.timestamp_ms) ? point : best
+        , null as V4Point | null);
+        const audit = item.v4_diagnostics?.timestamp_audit || {};
+        return (
+          <div className="v4-live-diagnostics" key={(item.series_id || item.label) + "-v4-diagnostics"}>
+            <span className={"v4-live-status v4-live-status-" + String(item.v4_status).toLowerCase()}><i /> FORMULA V4 · {item.v4_status}</span>
+            <span>Raw source · new collector SQLite Hot / Cold</span>
+            <span>Raw points · {item.points.length.toLocaleString("en-US")} · Model points · {(item.v4_points || []).length.toLocaleString("en-US")}</span>
+            <span>Artifact · {item.v4_artifact_id || "Not built / unavailable"}</span>
+            <span>Model readiness · {item.v4_diagnostics?.model_readiness || item.v4_status}</span>
+            <span>Data health · {item.v4_diagnostics?.data_health || "UNKNOWN"}</span>
+            <span>Latest source sample · {latest ? timeLabel(Number(latest.source_timestamp_ms ?? latest.timestamp_ms)) + " IRAN" : "—"} · Lag {latest?.source_lag_seconds == null ? "—" : fmtV4(latest.source_lag_seconds) + "s"}</span>
+            <span>Cadence · {fmtV4(audit.median_interval_seconds)}s · Phase conformity · {audit.phase_conformity_ratio == null ? "—" : fmtV4(Number(audit.phase_conformity_ratio) * 100) + "%" } · Gaps · {fmtV4(audit.gap_count)}</span>
+            <span>Calibration · {latest?.near_calibration_status || "WARMUP"} · Near Z · {latest?.near_z == null ? "—" : Number(latest.near_z).toFixed(3)} · ESS · {latest?.near_effective_sample_size == null ? "—" : numberLabel(Number(latest.near_effective_sample_size))}</span>
+            {item.v4_reason && <span>Model note · {item.v4_reason}</span>}
+          </div>
+        );
+      })}
       {visible.some((item) => item.status !== "ready") && (
         <div className="dcn-panel-alert">
           {visible.filter((item) => item.status !== "ready").length} signal(s) have no plotted samples or need attention. They are still listed above.
@@ -1475,7 +1496,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
         </div>
         {dashboardType === "shad-rubika" && (
           <div className="v4-live-toolbar">
-            <div><strong>FORMULA V4 · CAUSAL REPLAY</strong><small>Independent experimental overlay · refreshes with the live dashboard</small></div>
+            <div><strong>FORMULA V4 · RAW + CAUSAL MODEL</strong><small>Raw telemetry and model layers from the new collector SQLite stores · refreshes every 30 seconds</small></div>
             {V4_LINE_CONFIG.map((line) => (
               <button key={line.layer} type="button" className={v4Layers[line.layer] ? "active" : ""}
                 aria-pressed={v4Layers[line.layer]}
