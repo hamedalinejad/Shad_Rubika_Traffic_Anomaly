@@ -1053,6 +1053,8 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                 record[f"{variant_name}_z"] = variant_stats["z"]
                 record[f"{variant_name}_calibration_count"] = variant_stats["calibration_count"]
                 record[f"{variant_name}_effective_sample_size"] = variant_stats["effective_sample_size"]
+                record[f"{variant_name}_calibration_ess_lags_used"] = variant_stats["calibration_ess_lags_used"]
+                record[f"{variant_name}_calibration_days"] = variant_stats["calibration_days"]
                 record[f"{variant_name}_calibration_coverage"] = variant_stats["calibration_coverage"]
                 record[f"{variant_name}_calibration_status"] = variant_stats["calibration_status"]
                 record[f"{variant_name}_calibration_reason"] = variant_stats["calibration_reason"]
