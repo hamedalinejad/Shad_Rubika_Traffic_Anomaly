@@ -114,6 +114,48 @@ def _max_points_for_range(cfg, graph, store, ranges):
     return min(hard_cap, max(2000, estimated))
 
 
+def _expected_grid_coverage(start_ms, end_ms, points, *, now_ms, source_lag_seconds=600):
+    """Audit the canonical 120s/:01 grid, excluding the still-maturing source tail."""
+    interval_ms = 120_000
+    phase_ms = 60_000
+    mature_end_ms = min(int(end_ms), int(now_ms) - max(0, int(source_lag_seconds)) * 1000)
+    first = int(start_ms) + ((phase_ms - int(start_ms)) % interval_ms)
+    if mature_end_ms <= first:
+        expected = []
+    else:
+        expected = range(first, mature_end_ms, interval_ms)
+    expected_set = set(expected)
+    actual = set()
+    off_grid = 0
+    for item in points:
+        try:
+            ts = int(item[0])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if int(start_ms) <= ts < mature_end_ms:
+            if ts % interval_ms == phase_ms:
+                actual.add(ts)
+            else:
+                off_grid += 1
+    missing = sorted(expected_set - actual)
+    ranges = []
+    if missing:
+        range_start = previous = missing[0]
+        for ts in missing[1:]:
+            if ts == previous + interval_ms:
+                previous = ts
+            else:
+                ranges.append([range_start, previous])
+                range_start = previous = ts
+        ranges.append([range_start, previous])
+    return {
+        "expected_points": len(expected_set),
+        "missing_points": len(missing),
+        "off_grid_points": off_grid,
+        "missing_ranges": ranges[:500],
+    }
+
+
 def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=None):
     ranges = list(dict.fromkeys((int(start), int(end)) for start, end in ranges if end > start))
     if not ranges:
@@ -121,6 +163,7 @@ def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=N
             "received": 0, "inserted": 0, "already_present": 0,
             "duplicates_in_batch": 0, "conflicts": 0, "invalid": 0,
             "failed_chunks": 0, "retried_chunks": 0, "retries_total": 0,
+            "expected_points": 0, "missing_points": 0, "off_grid_points": 0,
         }
 
     chunk_days = max(1, int(cfg.get("chunk_days", 5)))
@@ -137,6 +180,9 @@ def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=N
         "failed_chunks": 0,
         "retried_chunks": 0,
         "retries_total": 0,
+        "expected_points": 0,
+        "missing_points": 0,
+        "off_grid_points": 0,
     }
 
     print(
@@ -164,11 +210,22 @@ def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=N
                     max_source_lag_seconds=float(cfg.get("max_source_lag_seconds", 1800)),
                     future_tolerance_seconds=float(cfg.get("future_timestamp_tolerance_seconds", 120)),
                 )
-                store.record_chunk(
-                    start, end, "success", attempts=attempts + 1, stats=stats
+                grid_stats = _expected_grid_coverage(
+                    start, end, points, now_ms=int(time.time() * 1000),
+                    source_lag_seconds=float(cfg.get("expected_source_lag_seconds", 600)),
                 )
-                for key in ("received", "inserted", "already_present", "duplicates_in_batch", "conflicts", "invalid"):
-                    totals[key] += stats[key]
+                stats.update(grid_stats)
+                chunk_status = (
+                    "partial"
+                    if stats["missing_points"] > 0 or stats["conflicts"] > 0 or stats["invalid"] > 0
+                    else "success"
+                )
+                store.record_chunk(
+                    start, end, chunk_status, attempts=attempts + 1, stats=stats
+                )
+                for key in ("received", "inserted", "already_present", "duplicates_in_batch", "conflicts", "invalid",
+                            "expected_points", "missing_points", "off_grid_points"):
+                    totals[key] += stats.get(key, 0)
                 totals["retried_chunks"] += int(attempts > 0)
                 totals["retries_total"] += attempts
                 print(
@@ -176,7 +233,8 @@ def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=N
                     f"inserted={stats['inserted']} existing={stats['already_present']} "
                     f"batch_duplicates={stats['duplicates_in_batch']} "
                     f"conflicts={stats['conflicts']} invalid={stats['invalid']} "
-                    f"retries={attempts}"
+                    f"grid_expected={stats['expected_points']} grid_missing={stats['missing_points']} "
+                    f"off_grid={stats['off_grid_points']} retries={attempts}"
                 )
             except Exception as exc:
                 totals["failed_chunks"] += 1
@@ -184,8 +242,13 @@ def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=N
                 totals["retries_total"] += retries
                 detail = f"{type(exc).__name__}: {exc}"
                 try:
+                    failed_grid = _expected_grid_coverage(
+                        start, end, [], now_ms=int(time.time() * 1000),
+                        source_lag_seconds=float(cfg.get("expected_source_lag_seconds", 600)),
+                    )
                     store.record_chunk(
-                        start, end, "failed", attempts=retries + 1, error=detail
+                        start, end, "failed", attempts=retries + 1,
+                        stats=failed_grid, error=detail
                     )
                 except Exception as ledger_exc:
                     detail += f" | recovery-ledger error: {type(ledger_exc).__name__}: {ledger_exc}"
@@ -255,6 +318,9 @@ def _collect_graph_with_store(cfg, graph, store):
             "duplicate_observations_in_batch": summary["duplicates_in_batch"],
             "conflicting_timestamps": summary["conflicts"],
             "invalid_points": summary["invalid"],
+            "expected_grid_points": summary["expected_points"],
+            "missing_grid_points": summary["missing_points"],
+            "off_grid_points": summary["off_grid_points"],
             "coverage_ratio": coverage.get("coverage_ratio"),
             "coverage_percent": coverage.get("coverage_percent"),
             "inferred_cadence_seconds": coverage.get("inferred_cadence_seconds"),
@@ -266,6 +332,7 @@ def _collect_graph_with_store(cfg, graph, store):
             or pending_after > 0
             or summary["conflicts"] > 0
             or summary["invalid"] > 0
+            or summary["missing_points"] > 0
         )
         status = (
             ("partial_history" if incomplete else "success")
