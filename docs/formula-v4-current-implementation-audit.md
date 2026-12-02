@@ -270,3 +270,9 @@ Collector اکنون Observationهای incremental تازه را با `grid_stat
 - داشبورد این مقادیر را در Diagnostics نمایش می‌دهد.
 - Detector D5 شیب را بر اساس زمان واقعی و Grid دو‌دقیقه‌ای محاسبه می‌کند، نه تعداد Raw sample؛ وضعیت آن همچنان Experimental است.
 - Detector/Event state روی کل Replay محاسبه می‌شود و فقط پس از آن 2,000 نقطه‌ی آخر برای UI نگه داشته می‌شوند؛ در نتیجه CUSUM و persistence در هر Refresh از نو روی پنجره‌ی نمایشی کوتاه reset نمی‌شوند.
+
+
+### Injection evaluation runner
+
+- تابع `run_injection_lab` اضافه شد تا سناریوهای تعریف‌شده را روی نسخه مشتق‌شده از Replay اجرا کند و Detection Rate، Detection Delay، False Eventهای قبل از تزریق و Reason Code را گزارش دهد.
+- این Runner هنوز UI/API اجرایی برای انتخاب سناریو ندارد و ماتریس کامل چند Slot/روز را خودکار اجرا نمی‌کند؛ برای همین در وضعیت «زیرساخت محاسباتی پیاده‌سازی‌شده، اجرای Validation کامل باقی‌مانده» ثبت می‌شود.
