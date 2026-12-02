@@ -51,14 +51,14 @@ def _read_registry():
     return {g["graph_id"]: g for g in data.get("graphs", [])}
 
 
-def _read_points(graph_id: str):
+def _read_points_unlocked(graph_id: str):
     graph = _read_registry().get(graph_id)
     if not graph:
         raise BaselineV4BuildError("Unknown V4 graph.")
     base = ROOT / "data" / "graphs" / graph_id
     dbs = [
-        base / "cold" / f"{graph_id}_cold.sqlite",
         base / "hot" / f"{graph_id}_hot.sqlite",
+        base / "cold" / f"{graph_id}_cold.sqlite",
     ]
     latest_values, first_values, store_counts = [], [], []
     for path in dbs:
@@ -129,6 +129,17 @@ def _read_points(graph_id: str):
         "negative_values": sum(1 for row in points if math.isfinite(row[1]) and row[1] < 0),
     }
     return graph, points
+
+
+def _read_points(graph_id: str):
+    """Build from a stable per-graph store view; writers use the same lock."""
+    from collector_v4.storage import GraphStore
+    graph = _read_registry().get(graph_id)
+    if not graph:
+        raise BaselineV4BuildError("Unknown V4 graph.")
+    store = GraphStore(graph, initialize=False)
+    with store.single_instance_lock():
+        return _read_points_unlocked(graph_id)
 
 
 def _slot_key(ts_ms: int) -> int:
