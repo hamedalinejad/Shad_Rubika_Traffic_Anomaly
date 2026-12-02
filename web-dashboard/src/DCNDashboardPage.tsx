@@ -572,6 +572,17 @@ function Chart({
           </g>
         );
       })}
+      {v4Visible && drawable.map((item, index) => {
+        const key = item.series_id || item.itemid || item.label;
+        return <g key={key + "-v4-experimental-events-" + index}>
+          {(item.v4_points || []).filter((point) => point.detector_event && Number.isFinite(point.actual_raw)).map((point) => (
+            <circle key={"detector-" + point.timestamp_ms} cx={xAt(point.timestamp_ms)} cy={yAt(Number(point.actual_raw))}
+              r="5" fill="#ea580c" fillOpacity="0.9" stroke="#fff" strokeWidth="1.5">
+              <title>Experimental V4 marker · {Array.isArray(point.detector_reason_codes) ? point.detector_reason_codes.join(", ") : "detector event"} · {timeLabel(point.timestamp_ms)} · NOT AN OPERATIONAL ALARM</title>
+            </circle>
+          ))}
+        </g>;
+      })}
       {drawable.map((item, index) => {
         const points = item.points;
         if (!points.length) return null;
