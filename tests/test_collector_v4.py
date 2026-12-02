@@ -30,6 +30,39 @@ class FormulaV4CollectorTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_expected_grid_audit_reports_exact_missing_ranges_and_off_grid_samples(self):
+        result = collector._expected_grid_coverage(
+            60_000, 660_000,
+            [(60_000, 1), (180_000, 2), (240_000, 9), (540_000, 3)],
+            now_ms=660_000,
+            source_lag_seconds=0,
+        )
+        self.assertEqual(result["expected_points"], 5)
+        self.assertEqual(result["missing_points"], 2)
+        self.assertEqual(result["off_grid_points"], 1)
+        self.assertEqual(result["missing_ranges"], [[300_000, 420_000]])
+
+    def test_partial_chunk_is_recoverable_and_missing_ranges_are_persisted(self):
+        stats = {
+            "expected_points": 5,
+            "missing_points": 2,
+            "off_grid_points": 1,
+            "missing_ranges": [[300_000, 420_000]],
+        }
+        self.store.record_chunk(60_000, 660_000, "partial", attempts=1, stats=stats)
+        self.assertEqual(self.store.pending_chunks(limit=10), [(60_000, 660_000)])
+        with sqlite3.connect(self.store.hot_path) as conn:
+            row = conn.execute(
+                "SELECT expected_points,missing_points,off_grid_points,missing_ranges_json "
+                "FROM collection_chunks WHERE start_ms=60_000"
+            ).fetchone()
+        self.assertEqual(row[:3], (5, 2, 1))
+        self.assertEqual(json.loads(row[3]), [[300_000, 420_000]])
+        self.store.record_chunk(60_000, 660_000, "success", attempts=1, stats={
+            "expected_points": 5, "missing_points": 0, "off_grid_points": 0,
+        })
+        self.assertEqual(self.store.pending_chunks(limit=10), [])
+
     def test_batch_insert_distinguishes_new_existing_and_conflicting_points(self):
         first = self.store.insert_points(
             [(1_700_000_001_123, 10.0), (1_700_000_003_456, 20.0)],
