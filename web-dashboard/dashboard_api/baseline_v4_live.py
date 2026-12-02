@@ -366,11 +366,8 @@ def _read_raw_unlocked(graph: dict):
 
 
 def _read_raw(graph: dict):
-    """Read a stable Hot/Cold view while collector, import and migration are excluded."""
-    from collector_v4.storage import GraphStore
-    store = GraphStore(graph, initialize=False)
-    with store.single_instance_lock():
-        return _read_raw_unlocked(graph)
+    """Read Hot before Cold so copy-before-delete migration cannot hide a point."""
+    return _read_raw_unlocked(graph)
 
 
 def _slot(timestamp_ms: int) -> int:
