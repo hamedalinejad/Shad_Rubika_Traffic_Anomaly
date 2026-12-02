@@ -122,6 +122,8 @@
 .v4-swatch-near,.v4-legend-near{background:#9333ea}
 .v4-swatch-middle,.v4-legend-middle{background:#d97706}
 .v4-swatch-reference,.v4-legend-reference{background:#334155}
+.v4-legend-reference8{background:#0e7490}
+.v4-legend-referenceEwma{background:#be123c}
 .v4-live-diagnostics{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:9px 0;padding:8px 10px;border:1px solid #e5edf3;border-radius:8px;background:#fbfdff;color:#73899b;font-size:8px}
 .v4-live-diagnostics>span{white-space:nowrap}
 .v4-live-diagnostics>small{flex-basis:100%;color:#9a7541;line-height:1.55}
@@ -129,7 +131,7 @@
 .v4-live-status i{width:6px;height:6px;border-radius:50%;background:#c58c3e}
 .v4-live-status-ready i{background:#229b69}
 .v4-live-status-baseline_not_built i,.v4-live-status-formula_error i,.v4-live-status-no_data i{background:#c25b4b}
-.v4-legend-seasonal,.v4-legend-near,.v4-legend-middle,.v4-legend-reference{display:inline-block;width:15px;height:3px;margin-right:4px;border-radius:2px;vertical-align:middle}
+.v4-legend-seasonal,.v4-legend-near,.v4-legend-middle,.v4-legend-reference,.v4-legend-reference8,.v4-legend-referenceEwma{display:inline-block;width:15px;height:3px;margin-right:4px;border-radius:2px;vertical-align:middle}
 
 .v4-calibrated-band-controls{margin-top:5px;border-color:#e4dcf7;background:#fcfbff;}
 .v4-calibrated-band-controls button:disabled{opacity:.42;cursor:not-allowed;border-style:dashed;}
