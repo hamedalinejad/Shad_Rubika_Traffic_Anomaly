@@ -306,6 +306,11 @@ def _collect_graph_with_store(cfg, graph, store):
         coverage = store.refresh_metadata()
         ledger_cleanup = store.prune_ledgers(int(cfg.get("ledger_retention_days", 30)))
         pending_after = len(store.pending_chunks(limit=100))
+        with store._connect(store.hot_path) as ledger:
+            unresolved_after = int(ledger.execute(
+                """SELECT COUNT(*) FROM collection_chunks
+                   WHERE status!='success' OR conflicts>0 OR invalid_points>0 OR missing_points>0"""
+            ).fetchone()[0] or 0)
 
         quality = {
             "chunks_total": len(ranges),
@@ -314,6 +319,7 @@ def _collect_graph_with_store(cfg, graph, store):
             "retries_total": summary["retries_total"],
             "recovery_chunks_attempted": len(recovery_ranges),
             "recovery_chunks_pending": pending_after,
+            "unresolved_chunks": unresolved_after,
             "points_received": summary["received"],
             "points_inserted": summary["inserted"],
             "points_already_present": summary["already_present"],
@@ -332,6 +338,7 @@ def _collect_graph_with_store(cfg, graph, store):
         incomplete = (
             summary["failed_chunks"] > 0
             or pending_after > 0
+            or unresolved_after > 0
             or summary["conflicts"] > 0
             or summary["invalid"] > 0
             or summary["missing_points"] > 0
