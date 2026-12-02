@@ -5,6 +5,7 @@ import json
 import math
 import os
 import sqlite3
+import time
 from decimal import Decimal, InvalidOperation
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -42,12 +43,13 @@ class GraphStore:
         self._init_metadata()
 
     @contextmanager
-    def single_instance_lock(self):
-        """Acquire an OS-released per-graph lock; safe across processes and restarts."""
+    def single_instance_lock(self, *, wait_seconds: float = 0.0):
+        """Acquire an OS-released per-graph lock, optionally waiting for a writer."""
         lock_path = self.root / ".collector.lock"
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         handle = open(lock_path, "a+b")
         locked = False
+        deadline = time.monotonic() + max(0.0, float(wait_seconds))
         try:
             if os.name == "nt":
                 import msvcrt
@@ -56,19 +58,25 @@ class GraphStore:
                     handle.seek(0)
                     handle.write(b"0")
                     handle.flush()
-                handle.seek(0)
-                try:
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                    locked = True
-                except OSError as exc:
-                    raise RuntimeError(f"Collector already running for {self.graph['graph_id']}") from exc
+                while not locked:
+                    handle.seek(0)
+                    try:
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                        locked = True
+                    except OSError as exc:
+                        if time.monotonic() >= deadline:
+                            raise RuntimeError(f"Graph store is busy for {self.graph['graph_id']}") from exc
+                        time.sleep(0.1)
             else:
                 import fcntl
-                try:
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    locked = True
-                except OSError as exc:
-                    raise RuntimeError(f"Collector already running for {self.graph['graph_id']}") from exc
+                while not locked:
+                    try:
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        locked = True
+                    except OSError as exc:
+                        if time.monotonic() >= deadline:
+                            raise RuntimeError(f"Graph store is busy for {self.graph['graph_id']}") from exc
+                        time.sleep(0.1)
             yield
         finally:
             if locked:
