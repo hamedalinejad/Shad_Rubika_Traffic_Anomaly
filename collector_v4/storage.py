@@ -152,11 +152,24 @@ class GraphStore:
                     points_existing INTEGER NOT NULL DEFAULT 0,
                     conflicts INTEGER NOT NULL DEFAULT 0,
                     invalid_points INTEGER NOT NULL DEFAULT 0,
+                    expected_points INTEGER NOT NULL DEFAULT 0,
+                    missing_points INTEGER NOT NULL DEFAULT 0,
+                    off_grid_points INTEGER NOT NULL DEFAULT 0,
+                    missing_ranges_json TEXT NOT NULL DEFAULT '[]',
                     last_error TEXT,
                     updated_at_utc TEXT NOT NULL,
                     PRIMARY KEY(start_ms, end_ms)
                 )"""
             )
+            chunk_columns = {row[1] for row in conn.execute("PRAGMA table_info(collection_chunks)")}
+            for column, declaration in (
+                ("expected_points", "INTEGER NOT NULL DEFAULT 0"),
+                ("missing_points", "INTEGER NOT NULL DEFAULT 0"),
+                ("off_grid_points", "INTEGER NOT NULL DEFAULT 0"),
+                ("missing_ranges_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ):
+                if column not in chunk_columns:
+                    conn.execute(f"ALTER TABLE collection_chunks ADD COLUMN {column} {declaration}")
 
         # Per-database counters are maintained by SQLite triggers, so metadata
         # refresh does not COUNT or UNION the lifetime Cold history each cycle.
@@ -428,8 +441,9 @@ class GraphStore:
             conn.execute(
                 """INSERT INTO collection_chunks(
                     start_ms,end_ms,status,attempts,points_received,points_inserted,
-                    points_existing,conflicts,invalid_points,last_error,updated_at_utc
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                    points_existing,conflicts,invalid_points,expected_points,missing_points,
+                    off_grid_points,missing_ranges_json,last_error,updated_at_utc
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(start_ms,end_ms) DO UPDATE SET
                     status=excluded.status,
                     attempts=collection_chunks.attempts+excluded.attempts,
@@ -438,13 +452,20 @@ class GraphStore:
                     points_existing=excluded.points_existing,
                     conflicts=excluded.conflicts,
                     invalid_points=excluded.invalid_points,
+                    expected_points=excluded.expected_points,
+                    missing_points=excluded.missing_points,
+                    off_grid_points=excluded.off_grid_points,
+                    missing_ranges_json=excluded.missing_ranges_json,
                     last_error=excluded.last_error,
                     updated_at_utc=excluded.updated_at_utc""",
                 (
                     int(start_ms), int(end_ms), str(status), max(0, int(attempts)),
                     int(stats.get("received", 0)), int(stats.get("inserted", 0)),
                     int(stats.get("already_present", 0)), int(stats.get("conflicts", 0)),
-                    int(stats.get("invalid", 0)), str(error)[:1000] if error else None, utc_now(),
+                    int(stats.get("invalid", 0)), int(stats.get("expected_points", 0)),
+                    int(stats.get("missing_points", 0)), int(stats.get("off_grid_points", 0)),
+                    json.dumps(stats.get("missing_ranges", []), separators=(",", ":")),
+                    str(error)[:1000] if error else None, utc_now(),
                 ),
             )
 
@@ -453,7 +474,8 @@ class GraphStore:
         with self._connect(self.hot_path) as conn:
             rows = conn.execute(
                 """SELECT start_ms,end_ms FROM collection_chunks
-                   WHERE status != 'success' OR conflicts>0 OR invalid_points>0
+                   WHERE (status != 'success' OR conflicts>0 OR invalid_points>0 OR missing_points>0)
+                     AND attempts < 5
                    ORDER BY updated_at_utc ASC, start_ms ASC LIMIT ?""",
                 (limit,),
             ).fetchall()
@@ -491,7 +513,7 @@ class GraphStore:
             with self._connect(self.hot_path) as conn:
                 unresolved = conn.execute(
                     """SELECT COUNT(*) FROM collection_chunks
-                       WHERE status!='success' OR conflicts>0 OR invalid_points>0"""
+                       WHERE status!='success' OR conflicts>0 OR invalid_points>0 OR missing_points>0"""
                 ).fetchone()[0]
                 chunk_count = conn.execute("SELECT COUNT(*) FROM collection_chunks").fetchone()[0]
             if int(chunk_count or 0) > 0 and int(unresolved or 0) == 0:
@@ -572,7 +594,7 @@ class GraphStore:
             runs = conn.execute("DELETE FROM collection_runs WHERE finished_at_utc < ?", (cutoff_utc,)).rowcount
             chunks = conn.execute(
                 """DELETE FROM collection_chunks
-                   WHERE status='success' AND conflicts=0 AND invalid_points=0
+                   WHERE status='success' AND conflicts=0 AND invalid_points=0 AND missing_points=0
                      AND updated_at_utc < ?""",
                 (cutoff_utc,),
             ).rowcount
