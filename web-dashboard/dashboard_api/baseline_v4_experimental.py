@@ -268,3 +268,73 @@ class CausalReferenceVariants:
             "reference8_sample_count": len(reference_values),
             "reference_ewma_sample_count": len(self.mature),
         }
+
+
+def run_injection_lab(points, scenarios, *, grid_ms=120_000):
+    """Run reproducible derived-series injections and return detection metrics.
+
+    Scenarios are dictionaries with kind, magnitude_pct, duration,
+    start_index and optional seed. Results are descriptive only; production
+    acceptance still requires multiple slots/days and independent holdout.
+    """
+    baseline = annotate_experimental_layers(points, grid_ms=grid_ms)
+    baseline_event_indexes = {
+        index for index, point in enumerate(baseline) if point.get("detector_event")
+    }
+    results = []
+    for scenario in scenarios:
+        kind = scenario["kind"]
+        magnitude = scenario["magnitude_pct"]
+        duration = int(scenario["duration"])
+        start_index = int(scenario["start_index"])
+        seed = int(scenario.get("seed", 1))
+        injected = inject_scenario(
+            points, kind=kind, magnitude_pct=magnitude, duration=duration,
+            start_index=start_index, seed=seed,
+        )
+        detected_points = annotate_experimental_layers(injected, grid_ms=grid_ms)
+        end_index = min(len(points), start_index + duration)
+        search_end = min(len(points), end_index + 5)
+        new_markers = [
+            index for index in range(start_index, search_end)
+            if detected_points[index].get("detector_event")
+            and index not in baseline_event_indexes
+        ]
+        first_timestamp = int(points[0].get("timestamp_ms", 0)) if points else 0
+        start_timestamp = int(points[start_index].get("timestamp_ms", 0))
+        pre_days = max(0.0, (start_timestamp - first_timestamp) / 86_400_000.0)
+        false_event_ids = {
+            point.get("detector_event_id")
+            for index, point in enumerate(baseline[:start_index])
+            if point.get("detector_event") and point.get("detector_event_id") is not None
+        }
+        detected = bool(new_markers)
+        results.append({
+            "kind": kind,
+            "magnitude_pct": float(magnitude),
+            "duration": duration,
+            "start_index": start_index,
+            "seed": seed,
+            "detected": detected,
+            "detection_delay_samples": new_markers[0] - start_index if detected else None,
+            "false_events_before_injection": len(false_event_ids),
+            "false_events_per_day_before_injection": (
+                len(false_event_ids) / pre_days if pre_days > 0 else None
+            ),
+            "detector_reasons": (
+                detected_points[new_markers[0]].get("detector_reason_codes", [])
+                if detected else []
+            ),
+            "status": "EXPERIMENTAL_UNCALIBRATED",
+        })
+    total = len(results)
+    return {
+        "status": "EXPERIMENTAL_UNCALIBRATED",
+        "scenario_count": total,
+        "detection_count": sum(1 for item in results if item["detected"]),
+        "detection_rate": (
+            sum(1 for item in results if item["detected"]) / total if total else None
+        ),
+        "cases": results,
+        "note": "Single-window injection diagnostics only; repeat across slots and independent holdout before accepting recall or false-event budgets.",
+    }
