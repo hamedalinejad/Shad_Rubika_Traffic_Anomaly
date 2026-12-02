@@ -158,7 +158,7 @@ def _import_unlocked(graph,cfg,points,rows_read,invalid_rows,duplicate_rows=0,co
 def _import(graph,cfg,points,rows_read,invalid_rows,duplicate_rows=0,conflict_rows=()):
     from collector_v4.storage import GraphStore
     store = GraphStore(graph, hot_days=int(cfg.get("hot_days",100)), initialize=False)
-    with store.single_instance_lock():
+    with store.single_instance_lock(wait_seconds=120):
         store.initialize()
         return _import_unlocked(graph,cfg,points,rows_read,invalid_rows,duplicate_rows,conflict_rows)
 
@@ -175,9 +175,8 @@ def handle_graph_import_get(handler,path,parsed):
         if graph is None: raise ImportApiError("Select a valid V4 graph_id.")
         from collector_v4.storage import GraphStore
         store=GraphStore(graph,hot_days=int(cfg.get("hot_days",100)),initialize=False)
-        with store.single_instance_lock():
-            store.initialize()
-            with store._connect(store.hot_path) as conn:
+        try:
+            with sqlite3.connect(f"file:{store.hot_path.as_posix()}?mode=ro",uri=True,timeout=10) as conn:
                 rows=conn.execute(
                     """SELECT start_ms,end_ms,status,attempts,points_received,points_inserted,
                               conflicts,invalid_points,expected_points,missing_points,
@@ -185,6 +184,11 @@ def handle_graph_import_get(handler,path,parsed):
                        FROM collection_chunks
                        ORDER BY updated_at_utc DESC LIMIT 100"""
                 ).fetchall()
+        except sqlite3.OperationalError as exc:
+            if "no such table" in str(exc).casefold():
+                rows=[]
+            else:
+                raise
         chunks=[]
         for row in rows:
             try: missing_ranges=json.loads(row[11] or "[]")
