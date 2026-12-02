@@ -261,3 +261,12 @@ Collector اکنون Observationهای incremental تازه را با `grid_stat
 8. CI و TypeScript production build روی آخرین Commit و اجرای سرور واقعی هنوز باید تأیید شوند.
 
 **مرزبندی ایمنی:** تمام Detectorها و Forecastهای جدید فقط در Formula V4 Live Overlay هستند. هیچ تغییری به Baseline legacy، Collector/Core عملیاتی، Alarm یا Event Lifecycle وارد نشده است.
+
+
+### تکمیل ممیزی Timestamp و اتصال UI
+
+- `_audit_timestamps` به Replay اضافه شد: cadence median، phase مشاهده‌شده، phase مورد انتظار 60,000ms برای cadence دو‌دقیقه‌ای، conformity، تعداد off-phase، gap count، conflict count، شمارش quality labelها و Source Lag در P50/P95.
+- این ممیزی **غیرمخرب** است: Timestampها گرد، جابه‌جا یا حذف نمی‌شوند و off-phase به‌تنهایی باعث حذف Actual نمی‌شود.
+- داشبورد این مقادیر را در Diagnostics نمایش می‌دهد.
+- Detector D5 شیب را بر اساس زمان واقعی و Grid دو‌دقیقه‌ای محاسبه می‌کند، نه تعداد Raw sample؛ وضعیت آن همچنان Experimental است.
+- Detector/Event state روی کل Replay محاسبه می‌شود و فقط پس از آن 2,000 نقطه‌ی آخر برای UI نگه داشته می‌شوند؛ در نتیجه CUSUM و persistence در هر Refresh از نو روی پنجره‌ی نمایشی کوتاه reset نمی‌شوند.
