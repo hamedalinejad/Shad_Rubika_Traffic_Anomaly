@@ -21,14 +21,14 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 from .baseline_v4_common import median_per_key
-from .baseline_v4_experimental import annotate_experimental_layers
+from .baseline_v4_experimental import CausalReferenceVariants, annotate_experimental_layers
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 ROOT = Path(__file__).resolve().parents[2]
 REGISTRY_PATH = ROOT / "collector_v4" / "registry.json"
 ARTIFACT_ROOT = ROOT / "data" / "baseline_v4"
 CACHE_MAX_POINTS = 2000
-REPLAY_ENGINE_VERSION = "2026-12-02-v11-experimental-detectors-forecasts"
+REPLAY_ENGINE_VERSION = "2026-12-02-v12-reference-variants-detectors-forecasts"
 DAY_MS = 86_400_000
 GRID_MS = 120_000
 SEASONAL_DAYS = 42
@@ -40,6 +40,7 @@ REFERENCE_HALF_LIFE_MS = 12 * 60 * 60 * 1000
 MIN_SLOT_SAMPLES = 8
 MIN_DAY_SLOT_COVERAGE = 360
 MIN_REFERENCE_SAMPLES = 8
+CALIBRATION_PATHS = ("near", "middle", "reference", "reference8", "reference_ewma")
 SEED_RESIDUAL_SAMPLES = 30
 CALIBRATION_REFRESH_SAMPLES = 30
 INVALID_QUALITY = {
@@ -505,6 +506,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         older_ms=REFERENCE_OLDER_MS,
         half_life_ms=REFERENCE_HALF_LIFE_MS,
     )
+    reference_variants = CausalReferenceVariants()
     seed_residuals = []
     seed_bucket_id = None
     seed_bucket_values = []
@@ -512,8 +514,8 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
     reference_bucket_values = []
     reference_bucket_last_ts = None
     state = {"near": None, "middle": None}
-    pending = {"near": deque(), "middle": deque(), "reference": deque()}
-    mature = {"near": deque(), "middle": deque(), "reference": deque()}
+    pending = {name: deque() for name in CALIBRATION_PATHS}
+    mature = {name: deque() for name in CALIBRATION_PATHS}
     stats = {
         name: {
             "bias": None, "sigma": None, "count": 0, "ess": 0.0, "ess_lags_used": 0,
@@ -521,7 +523,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
             "error_q01": None, "error_q05": None, "error_q25": None,
             "error_q75": None, "error_q95": None, "error_q99": None,
         }
-        for name in ("near", "middle", "reference")
+        for name in CALIBRATION_PATHS
     }
     last_stats_at = 0
     last_state_update_ts = None
@@ -545,13 +547,13 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         # One source-cadence bucket handles the inclusive/exclusive grid edge
         # when the oldest retained mature error lands exactly on the cutoff.
         calibration_cutoff = timestamp_ms - CALIBRATION_DAYS * DAY_MS - REFERENCE_OLDER_MS - GRID_MS
-        for path_name in ("near", "middle", "reference"):
+        for path_name in CALIBRATION_PATHS:
             while pending[path_name] and pending[path_name][0][0] <= maturity_cutoff:
                 mature[path_name].append(pending[path_name].popleft())
             while mature[path_name] and mature[path_name][0][0] < calibration_cutoff:
                 mature[path_name].popleft()
         if timestamp_ms - last_stats_at >= CALIBRATION_REFRESH_SAMPLES * GRID_MS:
-            for path_name in ("near", "middle", "reference"):
+            for path_name in CALIBRATION_PATHS:
                 stats[path_name] = _calibration_stats(mature[path_name])
             last_stats_at = timestamp_ms
 
@@ -578,6 +580,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                 reference_median.add(
                     bucket_timestamp_ms, bucket_residual, already_mature=already_mature
                 )
+                reference_variants.add_bucket(bucket_timestamp_ms, bucket_residual)
         reference_bucket_id = None
         reference_bucket_values = []
         reference_bucket_last_ts = None
@@ -690,6 +693,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
             }
         last_stats_at = first_live_timestamp_ms - CALIBRATION_REFRESH_SAMPLES * GRID_MS
         reference_median.clear()
+        reference_variants.clear()
         reference_bucket_id = None
         reference_bucket_values.clear()
         reference_bucket_last_ts = None
@@ -800,6 +804,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         # Advance the causal reference window in O(log N) updates. The
         # exponential weights remain mathematically identical to a full sort.
         ref_offset = reference_median.median_at(timestamp_ms)
+        variant_offsets = reference_variants.expected(timestamp_ms)
         if ref_offset is not None:
             reference_ready_count += 1
 
@@ -825,13 +830,15 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                 "near": near_expected,
                 "middle": middle_expected,
                 "reference": reference_expected,
+                "reference8": base + variant_offsets["reference8"] if variant_offsets["reference8"] is not None else None,
+                "reference_ewma": base + variant_offsets["reference_ewma"] if variant_offsets["reference_ewma"] is not None else None,
             }
             errors = {
                 name: (value - expected) if expected is not None else None
                 for name, expected in expected_map.items()
             }
             point_stats = {}
-            for name in ("near", "middle", "reference"):
+            for name in CALIBRATION_PATHS:
                 current = stats[name]
                 has_samples = current["count"] >= MIN_CALIBRATION_SAMPLES
                 has_sigma = current["sigma"] is not None and current["sigma"] > 0
@@ -899,6 +906,12 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                 "near_error": errors["near"],
                 "middle_error": errors["middle"],
                 "reference_error": errors["reference"],
+                "reference8_expected": expected_map["reference8"],
+                "reference8_error": errors["reference8"],
+                "reference8_sample_count": variant_offsets["reference8_sample_count"],
+                "reference_ewma_expected": expected_map["reference_ewma"],
+                "reference_ewma_error": errors["reference_ewma"],
+                "reference_ewma_sample_count": variant_offsets["reference_ewma_sample_count"],
                 "near_bias": point_stats["near"]["bias"],
                 "near_sigma": point_stats["near"]["sigma"],
                 "near_z": point_stats["near"]["z"],
@@ -939,7 +952,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                 "quality": quality,
                 "status": last_status,
             }
-            for path_name in ("near", "middle", "reference"):
+            for path_name in CALIBRATION_PATHS:
                 expected_value = expected_map[path_name]
                 current = stats[path_name]
                 for band_name, (lower_quantile, upper_quantile) in CALIBRATION_BAND_QUANTILES.items():
@@ -1046,6 +1059,8 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         "seasonal_ready_points": seasonal_ready_count,
         "seasonal_calibration_eligible_points": seasonal_calibration_eligible_count,
         "reference_ready_points": reference_ready_count,
+        "reference8_variant": {"window": "[t-9h,t-1h]", "status": "EXPERIMENTAL"},
+        "reference_ewma_variant": {"tau_hours": 4, "maturity_hours": 1, "status": "EXPERIMENTAL"},
         "output_points": len(output),
         "seasonal_history_days": SEASONAL_DAYS,
         "minimum_causal_seasonal_level_days": MIN_CAUSAL_SEASONAL_LEVEL_DAYS,
