@@ -166,14 +166,6 @@ def _audit_timestamps(raw, *, conflict_count=0):
         cadence_bucket_ms = max(1, int(round(cadence_ms)))
         remainders, counts = np.unique(timestamps % cadence_bucket_ms, return_counts=True)
         phase_ms = int(remainders[int(np.argmax(counts))])
-        phase_tolerance = max(1000.0, min(5000.0, cadence_ms * 0.05))
-        distances = np.minimum(
-            (timestamps % cadence_bucket_ms - phase_ms) % cadence_bucket_ms,
-            (phase_ms - timestamps % cadence_bucket_ms) % cadence_bucket_ms,
-        )
-        off_phase = int(np.count_nonzero(distances > phase_tolerance))
-        phase_ratio = float(1.0 - off_phase / timestamps.size)
-        gap_count = int(np.count_nonzero(positive_intervals > 3.0 * cadence_ms))
         if abs(cadence_ms - GRID_MS) <= 1000:
             phase_reference = 60_000
             phase_distance = min(
@@ -183,6 +175,14 @@ def _audit_timestamps(raw, *, conflict_count=0):
         else:
             phase_reference = phase_ms
             phase_distance = 0
+        phase_tolerance = max(1000.0, min(5000.0, cadence_ms * 0.05))
+        distances = np.minimum(
+            (timestamps % cadence_bucket_ms - phase_reference) % cadence_bucket_ms,
+            (phase_reference - timestamps % cadence_bucket_ms) % cadence_bucket_ms,
+        )
+        off_phase = int(np.count_nonzero(distances > phase_tolerance))
+        phase_ratio = float(1.0 - off_phase / timestamps.size)
+        gap_count = int(np.count_nonzero(positive_intervals > 3.0 * cadence_ms))
     else:
         phase_reference = None
         phase_distance = None
