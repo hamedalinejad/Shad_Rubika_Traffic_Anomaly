@@ -770,6 +770,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         reference_start = first_live_timestamp_ms - REFERENCE_WINDOW_MS
         reference_end = first_live_timestamp_ms - REFERENCE_OLDER_MS
         reference_seed_buckets = defaultdict(list)
+        reference_variant_seed_buckets = defaultdict(list)
         for prior_row in raw:
             if len(prior_row) == 5:
                 prior_ts, prior_value, _received, _lag, prior_quality = prior_row
@@ -779,11 +780,28 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                 raise FormulaV4LiveError(
                     f"Invalid raw observation tuple length during artifact activation: {len(prior_row)}."
                 )
-            if prior_ts < reference_start or prior_ts > reference_end:
-                continue
             if prior_quality.casefold() in INVALID_QUALITY:
                 continue
             prior_slot = _slot(prior_ts)
+            # Seed the experimental short references from the actual historical
+            # [t-9h,t-1h] window. Without this, they would incorrectly start
+            # empty after artifact activation and spend their first hour warming
+            # up even though the required historical raw data is already present.
+            variant_start = first_live_timestamp_ms - 9 * 60 * 60 * 1000
+            variant_end = first_live_timestamp_ms - 60 * 60 * 1000
+            if variant_start <= prior_ts <= variant_end:
+                variant_profile = artifact_slots.get(str(prior_slot))
+                if isinstance(variant_profile, dict):
+                    try:
+                        variant_base = float(variant_profile.get("seasonal_base_raw"))
+                    except (TypeError, ValueError, OverflowError):
+                        variant_base = None
+                    if variant_base is not None and math.isfinite(variant_base):
+                        reference_variant_seed_buckets[prior_ts // GRID_MS].append(
+                            (prior_ts, prior_value - variant_base)
+                        )
+            if prior_ts < reference_start or prior_ts > reference_end:
+                continue
             prior_profile = artifact_slots.get(str(prior_slot))
             if not isinstance(prior_profile, dict):
                 continue
@@ -800,6 +818,12 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
             bucket_residual = _median([row[1] for row in bucket_rows])
             if bucket_residual is not None:
                 reference_median.add(bucket_ts, bucket_residual, already_mature=True)
+        for bucket_id in sorted(reference_variant_seed_buckets):
+            bucket_rows = reference_variant_seed_buckets[bucket_id]
+            bucket_ts = bucket_id * GRID_MS + GRID_MS - 1
+            bucket_residual = _median([row[1] for row in bucket_rows])
+            if bucket_residual is not None:
+                reference_variants.add_bucket(bucket_ts, bucket_residual)
         # Preserve causal matured errors, but only switch to the frozen artifact
         # when its readiness contract is satisfied.
         last_state_update_ts = artifact_cutoff_ms
