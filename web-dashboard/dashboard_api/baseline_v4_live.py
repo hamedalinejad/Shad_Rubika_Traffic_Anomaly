@@ -1024,9 +1024,12 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         day_slot_values.setdefault(local_day, {}).setdefault(slot, []).append(value)
         valid_count += 1
 
-    compute_seconds = time.perf_counter() - started
-    output = output[-CACHE_MAX_POINTS:]
+    # Run causal detector/event state across the complete replay window before
+    # trimming chart payload; otherwise the visible 2,000-point tail would lose
+    # the preceding CUSUM/persistence context at every refresh.
     output = annotate_experimental_layers(output, grid_ms=GRID_MS)
+    output = output[-CACHE_MAX_POINTS:]
+    compute_seconds = time.perf_counter() - started
     latest_output = output[-1] if output else None
     model_status = "CALIBRATED_REVIEW" if latest_output and latest_output["status"] == "CALIBRATED_REVIEW" else "WARMUP"
     now_seconds = time.time()
