@@ -1177,17 +1177,50 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
         ? "Legacy Shad/Rubika source is unavailable or empty. Showing the independent Formula V4 registry while its data loads."
         : "");
 
-      const seriesTimestamps: Record<string, number[]> = {};
+      // Keep actual timestamps separate from Baseline targets. Baseline is a
+      // time-of-week profile, so it must also be queried across collection gaps
+      // and for registered series that currently have no live samples.
+      const liveSeriesTimestamps: Record<string, number[]> = {};
+      const registeredSeries = new Set<string>();
+      const allLiveTimestamps: number[] = [];
       for (const panel of (result.panels || []) as DcnPanel[]) {
         for (const series of panel.series || []) {
           const sid = String(series.series_id || "").trim();
-          if (!sid || !series.points?.length || seriesTimestamps[sid]) continue;
-          seriesTimestamps[sid] = [...new Set(series.points
+          if (!sid) continue;
+          registeredSeries.add(sid);
+          const timestamps = [...new Set((series.points || [])
             .map((point) => Number(point.timestamp_ms))
             .filter((timestamp) => Number.isSafeInteger(timestamp) && timestamp > 0))]
             .sort((a, b) => a - b);
+          if (timestamps.length) {
+            liveSeriesTimestamps[sid] = timestamps;
+            allLiveTimestamps.push(...timestamps);
+          }
         }
       }
+
+      const orderedLiveTimestamps = [...new Set(allLiveTimestamps)].sort((a, b) => a - b);
+      const baselineSlotMs = 120_000;
+      const requestedBaselinePoints = Math.max(1, Math.min(1000, Math.floor(Number(limit) || 180)));
+      const baselineWindowEnd = orderedLiveTimestamps.length
+        ? orderedLiveTimestamps[orderedLiveTimestamps.length - 1]
+        : Date.now();
+      const baselineWindowStart = orderedLiveTimestamps.length
+        ? orderedLiveTimestamps[0]
+        : baselineWindowEnd - (requestedBaselinePoints - 1) * baselineSlotMs;
+      const baselineWindowSpan = Math.max(0, baselineWindowEnd - baselineWindowStart);
+      const availableGridPoints = Math.floor(baselineWindowSpan / baselineSlotMs) + 1;
+      const baselinePointCount = Math.max(1, Math.min(1000, requestedBaselinePoints, availableGridPoints));
+      const baselineStepMs = baselinePointCount > 1
+        ? baselineWindowSpan / (baselinePointCount - 1)
+        : baselineSlotMs;
+      const baselineWindowTimestamps = Array.from(
+        { length: baselinePointCount },
+        (_, index) => Math.round(baselineWindowStart + index * baselineStepMs),
+      );
+      const seriesTimestamps: Record<string, number[]> = Object.fromEntries(
+        [...registeredSeries].map((seriesId) => [seriesId, baselineWindowTimestamps]),
+      );
 
       // Render source/RAW panels immediately. The optional Baseline and Formula
       // V4 requests must never hold the whole dashboard behind their latency.
@@ -1232,7 +1265,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
           v4SeriesTimestamps = Object.fromEntries(
             [...registeredSeries].map((seriesId) => [
               seriesId,
-              seriesTimestamps[seriesId]?.length ? seriesTimestamps[seriesId] : [now],
+              liveSeriesTimestamps[seriesId]?.length ? liveSeriesTimestamps[seriesId] : [now],
             ])
           );
         }
