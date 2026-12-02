@@ -21,13 +21,14 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 from .baseline_v4_common import median_per_key
+from .baseline_v4_experimental import annotate_experimental_layers
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 ROOT = Path(__file__).resolve().parents[2]
 REGISTRY_PATH = ROOT / "collector_v4" / "registry.json"
 ARTIFACT_ROOT = ROOT / "data" / "baseline_v4"
 CACHE_MAX_POINTS = 2000
-REPLAY_ENGINE_VERSION = "2026-12-01-v10-independent-holdout-multilag-ess-cadence-neutral-bands"
+REPLAY_ENGINE_VERSION = "2026-12-02-v11-experimental-detectors-forecasts"
 DAY_MS = 86_400_000
 GRID_MS = 120_000
 SEASONAL_DAYS = 42
@@ -1001,6 +1002,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
 
     compute_seconds = time.perf_counter() - started
     output = output[-CACHE_MAX_POINTS:]
+    output = annotate_experimental_layers(output, grid_ms=GRID_MS)
     latest_output = output[-1] if output else None
     model_status = "CALIBRATED_REVIEW" if latest_output and latest_output["status"] == "CALIBRATED_REVIEW" else "WARMUP"
     now_seconds = time.time()
