@@ -453,7 +453,7 @@ class GraphStore:
         with self._connect(self.hot_path) as conn:
             rows = conn.execute(
                 """SELECT start_ms,end_ms FROM collection_chunks
-                   WHERE status != 'success'
+                   WHERE status != 'success' OR conflicts>0 OR invalid_points>0
                    ORDER BY updated_at_utc ASC, start_ms ASC LIMIT ?""",
                 (limit,),
             ).fetchall()
@@ -570,7 +570,12 @@ class GraphStore:
         cutoff_utc = datetime.fromtimestamp(cutoff, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         with self._connect(self.hot_path) as conn:
             runs = conn.execute("DELETE FROM collection_runs WHERE finished_at_utc < ?", (cutoff_utc,)).rowcount
-            chunks = conn.execute("DELETE FROM collection_chunks WHERE status='success' AND updated_at_utc < ?", (cutoff_utc,)).rowcount
+            chunks = conn.execute(
+                """DELETE FROM collection_chunks
+                   WHERE status='success' AND conflicts=0 AND invalid_points=0
+                     AND updated_at_utc < ?""",
+                (cutoff_utc,),
+            ).rowcount
         return {"runs_deleted": max(0, int(runs)), "successful_chunks_deleted": max(0, int(chunks))}
 
     def move_expired(self, now_ms=None, *, refresh: bool = True):
