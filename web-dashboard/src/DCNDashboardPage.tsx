@@ -22,6 +22,7 @@ type BaselinePoint = {
 };
 
 type V4Point = {
+  [key: string]: any;
   timestamp_ms: number;
   source_timestamp_ms?: number;
   receive_timestamp_utc?: string | null;
@@ -100,17 +101,19 @@ type V4Point = {
   quality?: string;
   status?: string;
 };
-type V4LayerVisibility = { actual: boolean; seasonal: boolean; near: boolean; middle: boolean; reference: boolean };
+type V4LayerVisibility = { actual: boolean; seasonal: boolean; near: boolean; middle: boolean; reference: boolean; reference8: boolean; referenceEwma: boolean };
 type V4BandVisibility = { near: boolean; middle: boolean; reference: boolean };
 const V4_DEFAULT_BANDS: V4BandVisibility = { near: true, middle: false, reference: false };
-const V4_DEFAULT_LAYERS: V4LayerVisibility = { actual: true, seasonal: true, near: true, middle: false, reference: false };
-const V4_HIDDEN_LAYERS: V4LayerVisibility = { actual: false, seasonal: false, near: false, middle: false, reference: false };
+const V4_DEFAULT_LAYERS: V4LayerVisibility = { actual: true, seasonal: true, near: true, middle: false, reference: false, reference8: false, referenceEwma: false };
+const V4_HIDDEN_LAYERS: V4LayerVisibility = { actual: false, seasonal: false, near: false, middle: false, reference: false, reference8: false, referenceEwma: false };
 const V4_LINE_CONFIG = [
   { key: "actual_raw", layer: "actual", label: "V4 Actual", color: "#2563eb", dash: "none" },
   { key: "seasonal_base", layer: "seasonal", label: "Seasonal Base", color: "#0f766e", dash: "2 5" },
   { key: "near_expected", layer: "near", label: "Near Expected", color: "#9333ea", dash: "8 3" },
   { key: "middle_expected", layer: "middle", label: "Middle Expected", color: "#d97706", dash: "5 4" },
-  { key: "reference_expected", layer: "reference", label: "Reference Expected", color: "#334155", dash: "2 3" },
+  { key: "reference_expected", layer: "reference", label: "Reference 24h", color: "#334155", dash: "2 3" },
+  { key: "reference8_expected", layer: "reference8", label: "Reference 8h", color: "#0e7490", dash: "7 3" },
+  { key: "reference_ewma_expected", layer: "referenceEwma", label: "Reference EWMA 4h", color: "#be123c", dash: "3 3" },
 ] as const;
 
 type DcnSeries = {
@@ -547,7 +550,7 @@ function Chart({
                   ))}
                   {points.map((point) => {
                     const source = point.source;
-                    const pathName = line.layer === "middle" ? "middle" : line.layer === "reference" ? "reference" : "near";
+                    const pathName = line.layer === "middle" ? "middle" : line.layer === "reference" ? "reference" : line.layer === "reference8" ? "reference8" : line.layer === "referenceEwma" ? "reference_ewma" : "near";
                     const errorValue = source[pathName + "_error" as keyof V4Point];
                     const biasValue = source[pathName + "_bias" as keyof V4Point];
                     const sigmaValue = source[pathName + "_sigma" as keyof V4Point];
@@ -918,7 +921,11 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
                     <span>Seasonal calibration eligibility · {latestV4?.seasonal_calibration_eligible ? "ELIGIBLE" : "PROVISIONAL / EXCLUDED"} · {fmtV4(latestV4?.seasonal_level_days)} completed days</span>
                     <span>Near · σ {latestV4?.near_sigma == null ? "—" : numberLabel(latestV4.near_sigma)} · ESS {latestV4?.near_effective_sample_size == null ? "—" : numberLabel(latestV4.near_effective_sample_size)} (lags {fmtV4(latestV4?.near_calibration_ess_lags_used)}) · Z {latestV4?.near_z == null ? "—" : Number(latestV4.near_z).toFixed(3)}</span>
                     <span>Middle · σ {latestV4?.middle_sigma == null ? "—" : numberLabel(latestV4.middle_sigma)} · ESS {latestV4?.middle_effective_sample_size == null ? "—" : numberLabel(latestV4.middle_effective_sample_size)} (lags {fmtV4(latestV4?.middle_calibration_ess_lags_used)}) · Z {latestV4?.middle_z == null ? "—" : Number(latestV4.middle_z).toFixed(3)}</span>
-                    <span>Reference · σ {latestV4?.reference_sigma == null ? "—" : numberLabel(latestV4.reference_sigma)} · ESS {latestV4?.reference_effective_sample_size == null ? "—" : numberLabel(latestV4.reference_effective_sample_size)} (lags {fmtV4(latestV4?.reference_calibration_ess_lags_used)}) · Z {latestV4?.reference_z == null ? "—" : Number(latestV4.reference_z).toFixed(3)}</span>
+                    <span>Reference 24h · σ {latestV4?.reference_sigma == null ? "—" : numberLabel(latestV4.reference_sigma)} · ESS {latestV4?.reference_effective_sample_size == null ? "—" : numberLabel(latestV4.reference_effective_sample_size)} (lags {fmtV4(latestV4?.reference_calibration_ess_lags_used)}) · Z {latestV4?.reference_z == null ? "—" : Number(latestV4.reference_z).toFixed(3)}</span>
+                    <span>Reference 8h · Expected {latestV4?.reference8_expected == null ? "WARMUP" : numberLabel(latestV4.reference8_expected)} · Z {latestV4?.reference8_z == null ? "—" : Number(latestV4.reference8_z).toFixed(3)} · {latestV4?.reference8_calibration_status || "WARMUP"}</span>
+                    <span>Reference EWMA · Expected {latestV4?.reference_ewma_expected == null ? "WARMUP" : numberLabel(latestV4.reference_ewma_expected)} · Z {latestV4?.reference_ewma_z == null ? "—" : Number(latestV4.reference_ewma_z).toFixed(3)} · {latestV4?.reference_ewma_calibration_status || "WARMUP"}</span>
+                    <span>Experimental detector · {latestV4?.detector_status || "PENDING"} · {Array.isArray(latestV4?.detector_reason_codes) ? latestV4.detector_reason_codes.join(" · ") || "No marker" : "No marker"}</span>
+                    <span>Forecast · {latestV4?.forecast_status || "PENDING"} · Persistence / Reversion candidates only; not validated</span>
                     <span>Calibration coverage · N {latestV4?.near_calibration_coverage == null ? "—" : fmtV4(latestV4.near_calibration_coverage * 100) + "%"} · M {latestV4?.middle_calibration_coverage == null ? "—" : fmtV4(latestV4.middle_calibration_coverage * 100) + "%"} · R {latestV4?.reference_calibration_coverage == null ? "—" : fmtV4(latestV4.reference_calibration_coverage * 100) + "%"}</span>
                     <span>Path status · N {latestV4?.near_calibration_status || "—"} · M {latestV4?.middle_calibration_status || "—"} · R {latestV4?.reference_calibration_status || "—"}</span>
                     {(["near", "middle", "reference"] as const).map((path) => {
