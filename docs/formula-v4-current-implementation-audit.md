@@ -232,7 +232,7 @@ Collector اکنون Observationهای incremental تازه را با `grid_stat
 - **Reference-8h:** مسیر مستقل علّی با پنجره `[t-9h,t-1h]`، وزن‌دهی نمایی و حداقل 8 سطل دو‌دقیقه‌ای اضافه شد.
 - **Reference-EWMA:** مسیر مستقل EWMA با `tau=4h` و بلوغ یک‌ساعته اضافه شد. هیچ‌کدام State مسیر Reference-24h را تغییر نمی‌دهند.
 - **Calibration مستقل:** هر دو Reference جدید وارد صف خطاهای causal، maturity، آمار MAD/ESS/quantile و gateهای مستقل Band شده‌اند. کمبود داده به معنی WARMUP است، نه READY.
-- **Detectorهای D1–D5 آزمایشی:** D1 آستانه Z+اثر خام، D2 پایداری سه‌نقطه‌ای، D3 CUSUM، D4 توافق Near/Reference و D5 شیب Ramp اضافه شدند. تمام Markerها `EXPERIMENTAL_UNCALIBRATED` هستند و هیچ اتصالی به Core/Alarm ندارند.
+- **Detectorهای D1–D5 آزمایشی:** D1 آستانه Z+اثر خام، D2 پایداری سه‌نقطه‌ای، D3 CUSUM، D4 توافق هم‌جهت سه مسیر Near/Middle/Reference و D5 شیب Ramp اضافه شدند. تمام Markerها `EXPERIMENTAL_UNCALIBRATED` هستند و هیچ اتصالی به Core/Alarm ندارند.
 - **Event grouping:** Markerهای متوالی در رخدادهای قابل شمارش گروه‌بندی می‌شوند؛ Gap بزرگ رخداد را جدا می‌کند.
 - **Forecast candidate:** Persistence و Mean-Reversion محافظه‌کارانه در Leadهای 1/3/5 Grid تولید می‌شوند. این خروجی فعلاً Candidate است و تا مقایسه‌ی Walk-forward با Persistence/Reversion مستقل، پیش‌بینی معتبر یا READY محسوب نمی‌شود.
 - **Injection helpers:** Step/Ramp/Spike/Oscillation/Recovery روی کپی مشتق‌شده از نقاط اجرا می‌شوند؛ داده‌ی اصلی تغییر نمی‌کند و Seed/محدوده/شدت در Metadata تزریق ثبت می‌شود.
