@@ -100,11 +100,11 @@ def _artifact_for(graph: dict):
     # Prefer the explicitly active READY artifact. The latest build may be
     # DEGRADED; it must not silently replace an older usable live profile.
     active_id, active_artifact = read_pointer(active_path)
-    if active_artifact is not None:
-        if (active_artifact.get("quality") or {}).get("status") == "READY_FOR_REPLAY_CALIBRATION":
-            return active_id, active_artifact
-        raise FormulaV4LiveError("The active Formula V4 artifact is not READY; refusing to apply it.")
+    if active_artifact is not None and (active_artifact.get("quality") or {}).get("status") == "READY_FOR_REPLAY_CALIBRATION":
+        return active_id, active_artifact
 
+    # A stale or non-READY active pointer must not block a newer/older usable
+    # READY version. Treat pointers as hints and resolve the best valid artifact.
     latest_id, latest_artifact = read_pointer(latest_path)
     if latest_artifact is not None and (latest_artifact.get("quality") or {}).get("status") == "READY_FOR_REPLAY_CALIBRATION":
         return latest_id, latest_artifact
@@ -1245,7 +1245,21 @@ def _get_model_unlocked(graph: dict):
             "reason": "No valid V4 observations are available; inspect stored timestamp quality and source clock.",
             **source_meta,
         }, None
-    artifact_id, artifact = _artifact_for(graph)
+    try:
+        artifact_id, artifact = _artifact_for(graph)
+    except FormulaV4LiveError as exc:
+        # Artifact corruption/mismatch must never blank independent telemetry.
+        # Keep RAW visible and expose the model failure in diagnostics.
+        points = _raw_only_points(raw)
+        diagnostics = {
+            "status": "ARTIFACT_UNAVAILABLE",
+            "model_readiness": "ARTIFACT_UNAVAILABLE",
+            "raw_only": True,
+            "raw_points_available": len(points),
+            "reason": f"Raw telemetry is available, but the Formula V4 artifact could not be loaded: {exc}",
+            **source_meta,
+        }
+        return points, diagnostics, None
     cache_path = _cache_path(graph["graph_id"])
     fingerprint = json.dumps({
         "artifact_id": artifact_id or "RAW_ONLY",
