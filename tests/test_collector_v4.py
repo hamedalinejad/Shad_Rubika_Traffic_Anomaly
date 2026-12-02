@@ -54,7 +54,8 @@ class FormulaV4CollectorTests(unittest.TestCase):
         with sqlite3.connect(self.store.hot_path) as conn:
             row = conn.execute(
                 "SELECT expected_points,missing_points,off_grid_points,missing_ranges_json "
-                "FROM collection_chunks WHERE start_ms=60_000"
+                "FROM collection_chunks WHERE start_ms=?",
+                (60_000,),
             ).fetchone()
         self.assertEqual(row[:3], (5, 2, 1))
         self.assertEqual(json.loads(row[3]), [[300_000, 420_000]])
