@@ -572,6 +572,12 @@ def audit() -> dict[str, Any]:
         source_queries[name] = panel_queries(dashboard)
 
     registry = read_json(ROOT / "config" / "collector.json")
+    v4_registry = read_json(ROOT / "collector_v4" / "registry.json")
+    v4_series_ids = {
+        str(graph.get("series_id") or "")
+        for graph in (v4_registry.get("graphs") or [])
+        if graph.get("series_id")
+    }
     history = read_json(ROOT / "history_collector" / "config.json")
     rows = [row for row in (registry.get("series") or []) if isinstance(row, dict)]
     history_files = {
@@ -609,7 +615,10 @@ def audit() -> dict[str, Any]:
         if source_name is None:
             continue
         if row.get("enabled") is not True:
-            issues.append(f"{sid}: registered source series is disabled")
+            if sid in v4_series_ids:
+                warnings.append(f"{sid}: intentionally disabled in the legacy Collector; Formula V4 owns this source stream")
+            else:
+                issues.append(f"{sid}: registered source series is disabled")
         if not row.get("datasource_uid"):
             issues.append(f"{sid}: datasource_uid is missing")
         if not row.get("datasource_type"):
@@ -658,10 +667,11 @@ def audit() -> dict[str, Any]:
                         f"{sid}: source export alias {preserved_source_alias!r} differs from canonical Collector axis {canonical_axis!r}; Collector query file uses the canonical axis"
                     )
 
-        if filename.casefold() in history_files:
-            history_selected += 1
-        else:
-            live_only.append(sid)
+        if row.get("enabled") is True:
+            if filename.casefold() in history_files:
+                history_selected += 1
+            else:
+                live_only.append(sid)
         # A note that says retired/disabled while enabled=true is contradictory metadata.
         note_text = " ".join(
             str(row.get(key) or "")
