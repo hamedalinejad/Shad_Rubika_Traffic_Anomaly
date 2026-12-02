@@ -897,7 +897,7 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
                           ...state,
                           [key]: { ...(state[key] || V4_DEFAULT_BANDS), [path]: !(state[key] || V4_DEFAULT_BANDS)[path] },
                         }))}>
-                        <i className={"query-band-swatch v4-band-swatch-" + path} /> {path.toUpperCase()} {v4WarningAvailability[path] ? "BANDS" : v4InnerAvailability[path] ? "INNER" : v4CriticalAvailability[path] ? "CRITICAL" : "WARMUP"}
+                        <i className={"query-band-swatch v4-band-swatch-" + path} /> {path === "reference8" ? "REF 8H" : path === "referenceEwma" ? "REF EWMA" : path.toUpperCase()} {v4WarningAvailability[path] ? "BANDS" : v4InnerAvailability[path] ? "INNER" : v4CriticalAvailability[path] ? "CRITICAL" : "WARMUP"}
                       </button>
                     ))}
                     <small className="v4-band-note">Each level has its own effective-sample gate: inner ≥30, warning ≥100, critical ≥1,000 ESS, plus 28-day history and coverage. Review bands are not operational alerts.</small>
@@ -1005,7 +1005,9 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
                   {v4Layers.seasonal && <span><i className="v4-legend-seasonal" /> V4 SEASONAL BASE</span>}
                   {v4Layers.near && <span><i className="v4-legend-near" /> V4 NEAR</span>}
                   {v4Layers.middle && <span><i className="v4-legend-middle" /> V4 MIDDLE</span>}
-                  {v4Layers.reference && <span><i className="v4-legend-reference" /> V4 REFERENCE</span>}
+                  {v4Layers.reference && <span><i className="v4-legend-reference" /> V4 REFERENCE 24h</span>}
+                   {v4Layers.reference8 && <span><i className="v4-legend-reference8" /> V4 REFERENCE 8h</span>}
+                   {v4Layers.referenceEwma && <span><i className="v4-legend-referenceEwma" /> V4 REFERENCE EWMA 4h</span>}
                   {v4BandState.near && v4WarningAvailability.near && <span><i className="v4-band-legend-near" /> NEAR · 5–95% WARNING</span>}
                   {v4BandState.middle && v4WarningAvailability.middle && <span><i className="v4-band-legend-middle" /> MIDDLE · 5–95% WARNING</span>}
                   {v4BandState.reference && v4WarningAvailability.reference && <span><i className="v4-band-legend-reference" /> REFERENCE 24h · 5–95% WARNING</span>}
