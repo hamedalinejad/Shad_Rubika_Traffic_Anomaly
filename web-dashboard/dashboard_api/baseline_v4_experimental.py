@@ -262,11 +262,17 @@ class CausalReferenceVariants:
                 weight = math.exp(-max(0, age - 60 * 60 * 1000) / max(1, self.half_life_ms))
                 reference_values.append((sample_value, weight))
         reference8 = _weighted_median(reference_values) if len(reference_values) >= 8 else None
+        ewma_is_fresh = (
+            self.ewma is not None
+            and self.ewma_timestamp_ms is not None
+            and timestamp_ms - (self.ewma_timestamp_ms + 60 * 60 * 1000) <= 3 * 120_000
+        )
         return {
             "reference8": reference8,
-            "reference_ewma": self.ewma,
+            "reference_ewma": self.ewma if ewma_is_fresh else None,
             "reference8_sample_count": len(reference_values),
             "reference_ewma_sample_count": len(self.mature),
+            "reference_ewma_fresh": bool(ewma_is_fresh),
         }
 
 
