@@ -255,6 +255,7 @@ function Chart({
   const v4BandVisible = Object.values(v4Bands).some(Boolean);
   const visibleV4Lines = V4_LINE_CONFIG.filter((line) => v4Layers[line.layer]);
   const visibleV4Bands = (["near", "middle", "reference", "reference8", "referenceEwma"] as const).filter((path) => v4Bands[path]);
+  const v4BandDataPath = (path: typeof visibleV4Bands[number]) => path === "referenceEwma" ? "reference_ewma" : path;
   const safeSeries = series.map((item) => ({
     ...item,
     points: item.points.filter((point) => Number.isFinite(point.timestamp_ms) && Number.isFinite(point.value)),
@@ -285,7 +286,7 @@ function Chart({
         const row = point as V4Point & Record<string, unknown>;
         return ["inner_lower", "inner_upper", "warning_lower", "warning_upper", "critical_lower", "critical_upper"]
           .some((suffix) => {
-            const value = row[path + "_" + suffix];
+            const value = row[v4BandDataPath(path) + "_" + suffix];
             return value !== null && value !== undefined && Number.isFinite(Number(value));
           });
       }))
@@ -346,7 +347,7 @@ function Chart({
         const row = point as V4Point & Record<string, unknown>;
         return visibleV4Bands.flatMap((path) =>
           ["inner_lower", "inner_upper", "warning_lower", "warning_upper", "critical_lower", "critical_upper"]
-            .map((suffix) => row[path + "_" + suffix])
+            .map((suffix) => row[v4BandDataPath(path) + "_" + suffix])
             .filter((value) => value !== null && value !== undefined && Number.isFinite(Number(value)))
             .map(Number)
         );
@@ -958,7 +959,7 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
                       const modelReasons = reasons.filter((reason: string) => !String(reason).startsWith("INSUFFICIENT_ESS_FOR_"));
                       return <div key={path}>
                         {modelReasons.length > 0 && <small>{path.toUpperCase()} WARMUP · {modelReasons.join(" · ").replace(/_/g, " ")}</small>}
-                        {bandReasons.length > 0 && <small>{path.toUpperCase()} BAND SUPPORT · {bandReasons.join(" · ").replace(/_/g, " ")}</small>}
+                        {bandReasons.length > 0 && <small>{path === "reference8" ? "REF 8H" : path === "referenceEwma" ? "REF EWMA" : path.toUpperCase()} BAND SUPPORT · {bandReasons.join(" · ").replace(/_/g, " ")}</small>}
                       </div>;
                     })}
                     <span>Latest source age · {latestV4?.source_lag_seconds == null ? "—" : numberLabel(latestV4.source_lag_seconds) + "s"}</span>
@@ -1395,7 +1396,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
                 <i className={"v4-toggle-swatch v4-swatch-" + line.layer} /> {line.label}
               </button>
             ))}
-            {(["near", "middle", "reference"] as const).map((path) => (
+            {(["near", "middle", "reference", "reference8", "referenceEwma"] as const).map((path) => (
               <button key={"band-" + path} type="button" className={v4BandLayers[path] ? "active" : ""}
                 aria-pressed={v4BandLayers[path]}
                 onClick={() => setV4BandLayers(current => ({ ...current, [path]: !current[path] }))}>
