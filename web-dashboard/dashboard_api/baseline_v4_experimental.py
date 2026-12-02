@@ -166,3 +166,56 @@ def inject_scenario(points, *, kind, magnitude_pct, duration, start_index, seed=
     # extensible for future noise injections without changing the API.
     rng.random()
     return result
+
+
+class CausalReferenceVariants:
+    """Experimental Reference-8h and EWMA references fed with completed 2m medians.
+
+    Both variants use a one-hour maturity delay. Reference-8h uses the
+    [t-9h,t-1h] window; EWMA uses a four-hour time constant. Neither writes to
+    the base Reference state.
+    """
+    def __init__(self, *, half_life_ms=4 * 60 * 60 * 1000, tau_ms=4 * 60 * 60 * 1000):
+        self.pending = deque()
+        self.mature = deque()
+        self.half_life_ms = int(half_life_ms)
+        self.tau_ms = int(tau_ms)
+        self.ewma = None
+        self.ewma_timestamp_ms = None
+
+    def add_bucket(self, timestamp_ms, residual):
+        value = _finite(residual)
+        if value is not None:
+            self.pending.append((int(timestamp_ms), value))
+
+    def expected(self, timestamp_ms):
+        timestamp_ms = int(timestamp_ms)
+        maturity_cutoff = timestamp_ms - 60 * 60 * 1000
+        while self.pending and self.pending[0][0] <= maturity_cutoff:
+            item = self.pending.popleft()
+            self.mature.append(item)
+            sample_ts, sample_value = item
+            if self.ewma is None:
+                self.ewma = sample_value
+            else:
+                elapsed = max(0, sample_ts - int(self.ewma_timestamp_ms or sample_ts))
+                alpha = 1.0 - math.exp(-elapsed / max(1, self.tau_ms))
+                self.ewma += alpha * (sample_value - self.ewma)
+            self.ewma_timestamp_ms = sample_ts
+
+        oldest = timestamp_ms - 9 * 60 * 60 * 1000
+        while self.mature and self.mature[0][0] < oldest:
+            self.mature.popleft()
+        reference_values = []
+        for sample_ts, sample_value in self.mature:
+            age = timestamp_ms - sample_ts
+            if 60 * 60 * 1000 <= age <= 9 * 60 * 60 * 1000:
+                weight = math.exp(-max(0, age - 60 * 60 * 1000) / max(1, self.half_life_ms))
+                reference_values.append((sample_value, weight))
+        reference8 = _weighted_median(reference_values) if len(reference_values) >= 8 else None
+        return {
+            "reference8": reference8,
+            "reference_ewma": self.ewma,
+            "reference8_sample_count": len(reference_values),
+            "reference_ewma_sample_count": len(self.mature),
+        }
