@@ -86,6 +86,13 @@ def annotate_experimental_layers(points, *, grid_ms=120_000):
         previous_timestamp = timestamp if timestamp > 0 else previous_timestamp
 
         detectors = []
+        # Persistence and CUSUM are defined over consecutive calibrated
+        # observations. A valid raw point without a usable Z-score breaks that
+        # sequence; never bridge a calibration gap and manufacture an event.
+        if valid and z_near is None:
+            z_history.clear()
+            cusum_pos = 0.0
+            cusum_neg = 0.0
         if valid and z_near is not None:
             effect = abs(actual - expected) / max(abs(expected), 1e-9)
             if abs(z_near) >= 3.0 and effect >= 0.01:
