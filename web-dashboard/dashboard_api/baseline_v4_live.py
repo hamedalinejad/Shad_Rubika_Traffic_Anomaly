@@ -682,7 +682,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         # Calibration must be trained only on the independent holdout after
         # the frozen READY seasonal profile becomes active. Pre-cutoff causal
         # replay errors are not interchangeable with this artifact profile.
-        for path_name in ("near", "middle", "reference"):
+        for path_name in CALIBRATION_PATHS:
             pending[path_name].clear()
             mature[path_name].clear()
             stats[path_name] = {
@@ -952,6 +952,17 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                 "quality": quality,
                 "status": last_status,
             }
+            for variant_name in ("reference8", "reference_ewma"):
+                variant_stats = point_stats[variant_name]
+                record[f"{variant_name}_bias"] = variant_stats["bias"]
+                record[f"{variant_name}_sigma"] = variant_stats["sigma"]
+                record[f"{variant_name}_z"] = variant_stats["z"]
+                record[f"{variant_name}_calibration_count"] = variant_stats["calibration_count"]
+                record[f"{variant_name}_effective_sample_size"] = variant_stats["effective_sample_size"]
+                record[f"{variant_name}_calibration_coverage"] = variant_stats["calibration_coverage"]
+                record[f"{variant_name}_calibration_status"] = variant_stats["calibration_status"]
+                record[f"{variant_name}_calibration_reason"] = variant_stats["calibration_reason"]
+                record[f"{variant_name}_band_ready"] = variant_stats["band_ready"]
             for path_name in CALIBRATION_PATHS:
                 expected_value = expected_map[path_name]
                 current = stats[path_name]
