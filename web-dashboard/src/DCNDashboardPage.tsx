@@ -959,7 +959,7 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
                       const modelReasons = reasons.filter((reason: string) => !String(reason).startsWith("INSUFFICIENT_ESS_FOR_"));
                       return <div key={path}>
                         {modelReasons.length > 0 && <small>{path.toUpperCase()} WARMUP · {modelReasons.join(" · ").replace(/_/g, " ")}</small>}
-                        {bandReasons.length > 0 && <small>{path === "reference8" ? "REF 8H" : path === "referenceEwma" ? "REF EWMA" : path.toUpperCase()} BAND SUPPORT · {bandReasons.join(" · ").replace(/_/g, " ")}</small>}
+                        {bandReasons.length > 0 && <small>{path === "reference8" ? "REF 8H" : path === "reference_ewma" ? "REF EWMA" : path.toUpperCase()} BAND SUPPORT · {bandReasons.join(" · ").replace(/_/g, " ")}</small>}
                       </div>;
                     })}
                     <span>Latest source age · {latestV4?.source_lag_seconds == null ? "—" : numberLabel(latestV4.source_lag_seconds) + "s"}</span>
