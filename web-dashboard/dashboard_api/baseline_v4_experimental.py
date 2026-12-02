@@ -253,11 +253,15 @@ class CausalReferenceVariants:
             sample_ts, sample_value = item
             if self.ewma is None:
                 self.ewma = sample_value
-            else:
-                elapsed = max(0, sample_ts - int(self.ewma_timestamp_ms or sample_ts))
+                self.ewma_timestamp_ms = sample_ts
+            elif sample_ts > int(self.ewma_timestamp_ms):
+                # Historical seed rows can be supplied out of timestamp order.
+                # Never move the EWMA clock backwards or let an older sample
+                # make a current reference appear stale.
+                elapsed = sample_ts - int(self.ewma_timestamp_ms)
                 alpha = 1.0 - math.exp(-elapsed / max(1, self.tau_ms))
                 self.ewma += alpha * (sample_value - self.ewma)
-            self.ewma_timestamp_ms = sample_ts
+                self.ewma_timestamp_ms = sample_ts
 
         oldest = timestamp_ms - 9 * 60 * 60 * 1000
         while self.mature and self.mature[0][0] < oldest:
