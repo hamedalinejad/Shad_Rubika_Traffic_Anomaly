@@ -412,27 +412,41 @@ def _calibration_stats(errors):
     expected_bins = max(1, last_bin - first_bin + 1)
     coverage = min(1.0, bucket_count / expected_bins)
 
-    # Multi-lag Geyer initial-positive-sequence ESS. The old AR(1) lag-1
-    # approximation can miss periodic/longer-range dependence in traffic errors.
+    # Multi-lag Geyer initial-positive-sequence ESS on the actual two-minute
+    # clock grid. Keep missing buckets as gaps: compressing occupied buckets
+    # makes observations hours apart look adjacent and corrupts the ACF.
     ess = float(bucket_count)
     ess_lags_used = 0
     if bucket_count >= 3:
+        grid_length = last_bin - first_bin + 1
+        observed_indices = unique_bins - first_bin
         centered = bucket_values - float(np.mean(bucket_values))
-        variance = float(np.dot(centered, centered) / bucket_count)
-        if variance > 0:
-            max_lag = min(bucket_count // 2, 1440)  # up to 48 hours on the 2-minute grid
+        if np.dot(centered, centered) > 0 and grid_length >= 3:
+            max_lag = min((grid_length - 1) // 2, 1440)  # up to 48 hours
             paired_max_lag = max_lag if max_lag % 2 == 0 else max_lag - 1
             if paired_max_lag >= 2:
-                fft_size = 1 << (2 * bucket_count - 1).bit_length()
-                spectrum = np.fft.rfft(centered, n=fft_size)
-                autocovariance = np.fft.irfft(
-                    spectrum * np.conjugate(spectrum), n=fft_size
+                fft_size = 1 << (2 * grid_length - 1).bit_length()
+                values_grid = np.zeros(grid_length, dtype=np.float64)
+                mask_grid = np.zeros(grid_length, dtype=np.float64)
+                values_grid[observed_indices] = centered
+                mask_grid[observed_indices] = 1.0
+                values_spectrum = np.fft.rfft(values_grid, n=fft_size)
+                mask_spectrum = np.fft.rfft(mask_grid, n=fft_size)
+                cross_products = np.fft.irfft(
+                    values_spectrum * np.conjugate(values_spectrum), n=fft_size
                 )[:paired_max_lag + 1]
-                if autocovariance[0] > 0:
-                    rho = autocovariance / autocovariance[0]
+                pair_counts = np.rint(np.fft.irfft(
+                    mask_spectrum * np.conjugate(mask_spectrum), n=fft_size
+                )[:paired_max_lag + 1]).astype(np.int64)
+                if pair_counts[0] > 0 and cross_products[0] > 0:
+                    gamma_zero = cross_products[0] / pair_counts[0]
                     positive_pair_sum = 0.0
                     for lag in range(1, paired_max_lag, 2):
-                        pair_sum = float(rho[lag] + rho[lag + 1])
+                        if pair_counts[lag] <= 0 or pair_counts[lag + 1] <= 0:
+                            break
+                        rho_one = (cross_products[lag] / pair_counts[lag]) / gamma_zero
+                        rho_two = (cross_products[lag + 1] / pair_counts[lag + 1]) / gamma_zero
+                        pair_sum = float(rho_one + rho_two)
                         if not math.isfinite(pair_sum) or pair_sum <= 0:
                             break
                         positive_pair_sum += pair_sum
