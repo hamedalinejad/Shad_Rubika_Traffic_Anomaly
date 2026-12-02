@@ -4,6 +4,7 @@ from __future__ import annotations
 import unittest
 
 from dashboard_api.baseline_v4_experimental import (
+    CausalReferenceVariants,
     annotate_experimental_layers,
     inject_scenario,
 )
@@ -39,6 +40,22 @@ class FormulaV4ExperimentalTests(unittest.TestCase):
         self.assertEqual(point["forecast_persistence_1"], 110.0)
         self.assertLess(point["forecast_reversion_1"], point["forecast_persistence_1"])
         self.assertEqual(point["forecast_status"], "CANDIDATE_NOT_VALIDATED")
+
+    def test_reference8_and_ewma_are_causal_and_use_matured_bucket_data(self):
+        variants = CausalReferenceVariants()
+        start = 1_700_000_000_000
+        self.assertIsNone(variants.expected(start)["reference8"])
+        for index in range(600):
+            timestamp = start + index * 120_000
+            variants.add_bucket(timestamp, float(index))
+            current = variants.expected(timestamp + 10 * 60 * 1000)
+            # No sample may enter either reference before the one-hour delay.
+            if index < 30:
+                self.assertIsNone(current["reference8"])
+        ready = variants.expected(start + 11 * 60 * 60 * 1000)
+        self.assertIsNotNone(ready["reference8"])
+        self.assertIsNotNone(ready["reference_ewma"])
+        self.assertGreaterEqual(ready["reference8_sample_count"], 8)
 
     def test_injection_returns_derived_copy_and_does_not_mutate_source(self):
         source = [self._point(i) for i in range(8)]
