@@ -500,7 +500,7 @@ class GraphStore:
             rows = conn.execute(
                 """SELECT start_ms,end_ms FROM collection_chunks
                    WHERE (status != 'success' OR conflicts>0 OR invalid_points>0 OR missing_points>0)
-                     AND attempts < 5
+                     AND attempts < 12
                    ORDER BY updated_at_utc ASC, start_ms ASC LIMIT ?""",
                 (limit,),
             ).fetchall()
