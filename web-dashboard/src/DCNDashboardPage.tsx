@@ -925,6 +925,8 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
                     <span>Artifact · {series.v4_artifact_id || "—"}</span>
                     <span>Model readiness · {series.v4_diagnostics?.model_readiness || series.v4_status}</span>
                     <span>Data health · {series.v4_diagnostics?.data_health || "UNKNOWN"}</span>
+                    <span>Timestamp audit · cadence {fmtV4(series.v4_diagnostics?.timestamp_audit?.median_interval_seconds)}s · phase {fmtV4(series.v4_diagnostics?.timestamp_audit?.observed_phase_ms)} / expected {fmtV4(series.v4_diagnostics?.timestamp_audit?.expected_phase_ms)}ms · conformity {series.v4_diagnostics?.timestamp_audit?.phase_conformity_ratio == null ? "—" : fmtV4(Number(series.v4_diagnostics.timestamp_audit.phase_conformity_ratio) * 100) + "%" } · gaps {fmtV4(series.v4_diagnostics?.timestamp_audit?.gap_count)} · off-phase {fmtV4(series.v4_diagnostics?.timestamp_audit?.off_phase_count)}</span>
+                    <span>Source lag · P50 {fmtV4(series.v4_diagnostics?.timestamp_audit?.source_lag_p50_seconds)}s · P95 {fmtV4(series.v4_diagnostics?.timestamp_audit?.source_lag_p95_seconds)}s</span>
                     <span>Replay · {fmtV4(series.v4_diagnostics?.compute_seconds)}s</span>
                     <span>Calibration · {latestV4?.near_calibration_status || "—"}</span>
                     <span>Calibration window · {latestV4?.near_calibration_days == null ? "—" : fmtV4(latestV4.near_calibration_days) + " / 28 days"}</span>
