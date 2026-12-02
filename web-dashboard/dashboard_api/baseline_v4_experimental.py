@@ -183,6 +183,12 @@ class CausalReferenceVariants:
         self.ewma = None
         self.ewma_timestamp_ms = None
 
+    def clear(self):
+        self.pending.clear()
+        self.mature.clear()
+        self.ewma = None
+        self.ewma_timestamp_ms = None
+
     def add_bucket(self, timestamp_ms, residual):
         value = _finite(residual)
         if value is not None:
