@@ -43,6 +43,7 @@ def annotate_experimental_layers(points, *, grid_ms=120_000):
     z_history = deque(maxlen=5)
     cusum_pos = 0.0
     cusum_neg = 0.0
+    previous_timestamp = None
     output = []
 
     for source in points:
@@ -54,6 +55,14 @@ def annotate_experimental_layers(points, *, grid_ms=120_000):
         z_middle = _finite(point.get("middle_z"))
         z_reference = _finite(point.get("reference_z"))
         valid = actual is not None and expected is not None and timestamp > 0
+        if (not valid) or (
+            previous_timestamp is not None and timestamp - previous_timestamp > 3 * grid_ms
+        ):
+            history.clear()
+            z_history.clear()
+            cusum_pos = 0.0
+            cusum_neg = 0.0
+        previous_timestamp = timestamp if timestamp > 0 else previous_timestamp
 
         detectors = []
         if valid and z_near is not None:
