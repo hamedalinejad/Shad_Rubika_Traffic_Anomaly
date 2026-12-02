@@ -717,6 +717,8 @@ function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS, v4Bands = V4_DE
           !best || Number(point.source_timestamp_ms ?? point.timestamp_ms) > Number(best.source_timestamp_ms ?? best.timestamp_ms) ? point : best
         , null as V4Point | null);
         const audit = item.v4_diagnostics?.timestamp_audit || {};
+        const missingRanges = Array.isArray(audit.missing_grid_ranges) ? audit.missing_grid_ranges.slice(0, 3) : [];
+        const missingModelRanges = Array.isArray(audit.missing_model_grid_ranges) ? audit.missing_model_grid_ranges.slice(0, 3) : [];
         return (
           <div className="v4-live-diagnostics" key={(item.series_id || item.label) + "-v4-diagnostics"}>
             <span className={"v4-live-status v4-live-status-" + String(item.v4_status).toLowerCase()}><i /> FORMULA V4 · {item.v4_status}</span>
@@ -727,6 +729,10 @@ function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS, v4Bands = V4_DE
             <span>Data health · {item.v4_diagnostics?.data_health || "UNKNOWN"}</span>
             <span>Latest source sample · {latest ? timeLabel(Number(latest.source_timestamp_ms ?? latest.timestamp_ms)) + " IRAN" : "—"} · Lag {latest?.source_lag_seconds == null ? "—" : fmtV4(latest.source_lag_seconds) + "s"}</span>
             <span>Cadence · {fmtV4(audit.median_interval_seconds)}s · Phase conformity · {audit.phase_conformity_ratio == null ? "—" : fmtV4(Number(audit.phase_conformity_ratio) * 100) + "%" } · Gaps · {fmtV4(audit.gap_count)}</span>
+            <span>Storage grid coverage · {audit.storage_grid_coverage_ratio == null ? "—" : fmtV4(Number(audit.storage_grid_coverage_ratio) * 100) + "%"} · Model-usable coverage · {audit.model_usable_coverage_ratio == null ? "—" : fmtV4(Number(audit.model_usable_coverage_ratio) * 100) + "%"}</span>
+            <span>Missing stored samples · {fmtV4(audit.missing_grid_points)} · Missing model-usable samples · {fmtV4(audit.missing_model_grid_points)}</span>
+            {missingRanges.length > 0 && <span>Missing stored ranges · {missingRanges.map((range: number[]) => timeLabel(Number(range[0])) + " – " + timeLabel(Number(range[1]))).join(" · ")}</span>}
+            {missingModelRanges.length > 0 && <span>Unusable model ranges · {missingModelRanges.map((range: number[]) => timeLabel(Number(range[0])) + " – " + timeLabel(Number(range[1]))).join(" · ")}</span>}
             <span>Calibration · {latest?.near_calibration_status || "WARMUP"} · Near Z · {latest?.near_z == null ? "—" : Number(latest.near_z).toFixed(3)} · ESS · {latest?.near_effective_sample_size == null ? "—" : numberLabel(Number(latest.near_effective_sample_size))}</span>
             {item.v4_reason && <span>Model note · {item.v4_reason}</span>}
           </div>
