@@ -483,15 +483,15 @@ function Chart({
         if (!v4Points.length) return null;
         const key = item.series_id || item.itemid || item.label;
         const configs = [
-          { path: "near", color: "#9333ea", label: "Near" },
-          { path: "middle", color: "#d97706", label: "Middle" },
-          { path: "reference", color: "#334155", label: "Reference 24h" },
-          { path: "reference8", color: "#0e7490", label: "Reference 8h" },
-          { path: "reference_ewma", color: "#be123c", label: "Reference EWMA 4h" },
+          { path: "near", visibility: "near", color: "#9333ea", label: "Near" },
+          { path: "middle", visibility: "middle", color: "#d97706", label: "Middle" },
+          { path: "reference", visibility: "reference", color: "#334155", label: "Reference 24h" },
+          { path: "reference8", visibility: "reference8", color: "#0e7490", label: "Reference 8h" },
+          { path: "reference_ewma", visibility: "referenceEwma", color: "#be123c", label: "Reference EWMA 4h" },
         ] as const;
         return (
           <g key={key + "-v4-calibrated-bands-" + index}>
-            {configs.filter((config) => v4Bands[config.path]).map((config) => {
+            {configs.filter((config) => v4Bands[config.visibility]).map((config) => {
               const points: BaselinePoint[] = v4Points.map((point) => {
                 const row = point as V4Point & Record<string, unknown>;
                 return {
