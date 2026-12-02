@@ -71,7 +71,7 @@ class FormulaV4LiveTests(unittest.TestCase):
         # Every observation is ten clock buckets apart. There are no lag-1
         # or lag-2 pairs, so the estimator must not treat them as adjacent.
         self.assertEqual(stats["bucket_count"], 100)
-        self.assertEqual(stats["coverage"], 0.1)
+        self.assertAlmostEqual(stats["coverage"], 100 / 991, places=12)
         self.assertEqual(stats["ess"], 100.0)
         self.assertEqual(stats["ess_lags_used"], 0)
 
