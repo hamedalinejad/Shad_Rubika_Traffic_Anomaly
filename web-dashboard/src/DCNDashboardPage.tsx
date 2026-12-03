@@ -723,9 +723,11 @@ function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS, v4Bands = V4_DE
           <div className="v4-live-diagnostics" key={(item.series_id || item.label) + "-v4-diagnostics"}>
             <span className={"v4-live-status v4-live-status-" + String(item.v4_status).toLowerCase()}><i /> FORMULA V4 · {item.v4_status}</span>
             <span>Raw source · new collector SQLite Hot / Cold</span>
-            <span>Raw points · {item.points.length.toLocaleString("en-US")} · Model points · {(item.v4_points || []).length.toLocaleString("en-US")}</span>
+            <span>Raw points · {item.points.length.toLocaleString("en-US")} · Model points · {item.v4_diagnostics?.raw_only ? "NOT COMPUTED" : (item.v4_points || []).length.toLocaleString("en-US")}</span>
             <span>Artifact · {item.v4_artifact_id || "Not built / unavailable"}</span>
+            <span>Artifact quality · {item.v4_diagnostics?.artifact_quality_status || (item.v4_status === "BASELINE_NOT_BUILT" ? "MISSING" : "CHECKING")}</span>
             <span>Model readiness · {item.v4_diagnostics?.model_readiness || item.v4_status}</span>
+            <span>Model refresh · {item.v4_diagnostics?.replay_refresh_status || (item.v4_status === "MODEL_REPLAYING" ? "RUNNING" : "—")}</span>
             <span>Data health · {item.v4_diagnostics?.data_health || "UNKNOWN"}</span>
             <span>Latest source sample · {latest ? timeLabel(Number(latest.source_timestamp_ms ?? latest.timestamp_ms)) + " IRAN" : "—"} · Lag {latest?.source_lag_seconds == null ? "—" : fmtV4(latest.source_lag_seconds) + "s"}</span>
             <span>Cadence · {fmtV4(audit.median_interval_seconds)}s · Phase conformity · {audit.phase_conformity_ratio == null ? "—" : fmtV4(Number(audit.phase_conformity_ratio) * 100) + "%" } · Gaps · {fmtV4(audit.gap_count)}</span>
