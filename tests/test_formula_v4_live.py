@@ -264,7 +264,7 @@ class FormulaV4LiveTests(unittest.TestCase):
         ]
         handler = Handler()
         with patch("dashboard_api.baseline_v4_live._registry", return_value={"TEST": graph}), patch(
-            "dashboard_api.baseline_v4_live._get_model",
+            "dashboard_api.baseline_v4_live._get_model_for_dashboard",
             return_value=(model_points, {"status": "WARMUP"}, "artifact-1"),
         ):
             handled = handle_post(handler, "/api/baseline-v4/live", urlparse("/api/baseline-v4/live"))
@@ -301,7 +301,7 @@ class FormulaV4LiveTests(unittest.TestCase):
         ]
         handler = Handler()
         with patch("dashboard_api.baseline_v4_live._registry", return_value={"TEST": graph}), patch(
-            "dashboard_api.baseline_v4_live._get_model",
+            "dashboard_api.baseline_v4_live._get_model_for_dashboard",
             return_value=(model_points, {"status": "WARMUP"}, "artifact-1"),
         ):
             handle_post(handler, "/api/baseline-v4/live", urlparse("/api/baseline-v4/live"))
