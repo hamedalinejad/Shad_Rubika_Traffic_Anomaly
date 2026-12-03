@@ -94,8 +94,11 @@ def _read_points_unlocked(graph_id: str):
                         "SELECT DISTINCT timestamp_ms FROM conflicts WHERE timestamp_ms >= ?",
                         (read_cutoff,),
                     ))
-                except sqlite3.Error:
-                    pass
+                except sqlite3.OperationalError as exc:
+                    if "no such table: conflicts" not in str(exc).casefold():
+                        raise BaselineV4BuildError(
+                            f"Cannot inspect conflict records in {path.name}: {exc}"
+                        ) from exc
                 for ts, value, collected, lag, grid, query_hash in conn.execute(
                     "SELECT timestamp_ms,value,collected_at_utc,source_lag_seconds,grid_status,query_hash "
                     "FROM raw_points WHERE timestamp_ms >= ? ORDER BY timestamp_ms",
