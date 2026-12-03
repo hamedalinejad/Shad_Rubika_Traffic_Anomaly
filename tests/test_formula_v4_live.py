@@ -182,6 +182,31 @@ class FormulaV4LiveTests(unittest.TestCase):
         self.assertEqual(stats["ess"], 100.0)
         self.assertEqual(stats["ess_lags_used"], 0)
 
+    def test_treap_weighted_median_matches_sorted_reference_after_insertions_and_expirations(self):
+        engine = _SlidingReferenceMedian(
+            weight_epoch_ms=1_700_000_000_000,
+            window_ms=26 * 60 * 60 * 1000,
+            older_ms=2 * 60 * 60 * 1000,
+            half_life_ms=12 * 60 * 60 * 1000,
+            min_samples=1,
+        )
+        observations = [
+            (1_700_000_000_000 + i * GRID_MS, float(((i * 17) % 31) - 15))
+            for i in range(1800)
+        ]
+        for timestamp, value in observations:
+            engine.add(timestamp, value)
+            target = timestamp + 2 * 60 * 60 * 1000
+            actual = engine.median_at(target)
+            eligible = [
+                (sample_value, engine._weight(sample_ts))
+                for sample_ts, sample_value, _weight in engine.history
+                if target - engine.window_ms <= sample_ts <= target - engine.older_ms
+            ]
+            expected = _weighted_median(eligible) if eligible else None
+            self.assertEqual(actual, expected)
+        self.assertGreater(engine.active_count, 0)
+
     def test_sliding_reference_weighted_median_matches_full_recomputation(self):
         base_ts = 1_700_000_000_000
         older_ms = 2 * 60 * 60 * 1000

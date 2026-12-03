@@ -10,7 +10,6 @@ import json
 import math
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from bisect import bisect_left, insort
 from decimal import Decimal, InvalidOperation
 import statistics
 import time
@@ -442,6 +441,108 @@ def _weighted_median(values):
     return float(data[order[min(index, len(order) - 1)]])
 
 
+class _WeightedMedianNode:
+    __slots__ = ("key", "weight", "priority", "left", "right", "subtree_weight", "subtree_count")
+
+    def __init__(self, value: float, timestamp_ms: int, weight: float):
+        self.key = (float(value), int(timestamp_ms))
+        self.weight = float(weight)
+        # Python hashes are process-randomized; the tree is rebuilt per replay,
+        # so a well-mixed hash still yields an expected balanced treap.
+        self.priority = hash(self.key) & 0xFFFFFFFFFFFFFFFF
+        self.left = None
+        self.right = None
+        self.subtree_weight = self.weight
+        self.subtree_count = 1
+
+
+def _weighted_node_update(node):
+    if node is not None:
+        node.subtree_weight = (
+            node.weight
+            + (node.left.subtree_weight if node.left is not None else 0.0)
+            + (node.right.subtree_weight if node.right is not None else 0.0)
+        )
+        node.subtree_count = (
+            1
+            + (node.left.subtree_count if node.left is not None else 0)
+            + (node.right.subtree_count if node.right is not None else 0)
+        )
+    return node
+
+
+def _weighted_rotate_right(node):
+    pivot = node.left
+    node.left = pivot.right
+    pivot.right = _weighted_node_update(node)
+    return _weighted_node_update(pivot)
+
+
+def _weighted_rotate_left(node):
+    pivot = node.right
+    node.right = pivot.left
+    pivot.left = _weighted_node_update(node)
+    return _weighted_node_update(pivot)
+
+
+def _weighted_treap_insert(root, value, timestamp_ms, weight):
+    if root is None:
+        return _WeightedMedianNode(value, timestamp_ms, weight)
+    key = (float(value), int(timestamp_ms))
+    if key < root.key:
+        root.left = _weighted_treap_insert(root.left, value, timestamp_ms, weight)
+        if root.left.priority < root.priority:
+            root = _weighted_rotate_right(root)
+    elif key > root.key:
+        root.right = _weighted_treap_insert(root.right, value, timestamp_ms, weight)
+        if root.right.priority < root.priority:
+            root = _weighted_rotate_left(root)
+    else:
+        root.weight = float(weight)
+    return _weighted_node_update(root)
+
+
+def _weighted_treap_merge(left, right):
+    if left is None:
+        return right
+    if right is None:
+        return left
+    if left.priority < right.priority:
+        left.right = _weighted_treap_merge(left.right, right)
+        return _weighted_node_update(left)
+    right.left = _weighted_treap_merge(left, right.left)
+    return _weighted_node_update(right)
+
+
+def _weighted_treap_delete(root, key):
+    if root is None:
+        return None
+    if key < root.key:
+        root.left = _weighted_treap_delete(root.left, key)
+    elif key > root.key:
+        root.right = _weighted_treap_delete(root.right, key)
+    else:
+        return _weighted_treap_merge(root.left, root.right)
+    return _weighted_node_update(root)
+
+
+def _weighted_treap_median(root):
+    if root is None:
+        return None
+    threshold = root.subtree_weight / 2.0
+    node = root
+    while node is not None:
+        left_weight = node.left.subtree_weight if node.left is not None else 0.0
+        if threshold <= left_weight:
+            node = node.left
+        elif threshold <= left_weight + node.weight:
+            return node.key[0]
+        else:
+            threshold -= left_weight + node.weight
+            node = node.right
+    return None
+
+
 class _SlidingReferenceMedian:
     """Exact weighted median over the causal 2h..26h reference window.
 
@@ -461,13 +562,14 @@ class _SlidingReferenceMedian:
         self.min_samples = max(1, int(min_samples))
         self.history = deque()
         self.pending = deque()
-        # (residual value, source timestamp, static exponential weight)
-        self.active: list[tuple[float, int, float]] = []
+        self.active_root = None
+        self.active_count = 0
 
     def clear(self) -> None:
         self.history.clear()
         self.pending.clear()
-        self.active.clear()
+        self.active_root = None
+        self.active_count = 0
 
     def _weight(self, timestamp_ms: int) -> float:
         exponent = (int(timestamp_ms) - self.weight_epoch_ms) / self.half_life_ms
@@ -482,16 +584,18 @@ class _SlidingReferenceMedian:
         item = (timestamp_ms, value, weight)
         self.history.append(item)
         if already_mature:
-            insort(self.active, (value, timestamp_ms, weight))
+            self.active_root = _weighted_treap_insert(self.active_root, value, timestamp_ms, weight)
+            self.active_count += 1
         else:
             self.pending.append(item)
 
     def _remove_active(self, item: tuple[int, float, float]) -> None:
-        timestamp_ms, value, weight = item
-        key = (value, timestamp_ms, weight)
-        index = bisect_left(self.active, key)
-        if index < len(self.active) and self.active[index] == key:
-            self.active.pop(index)
+        timestamp_ms, value, _weight = item
+        key = (value, timestamp_ms)
+        before = self.active_root.subtree_count if self.active_root is not None else 0
+        self.active_root = _weighted_treap_delete(self.active_root, key)
+        after = self.active_root.subtree_count if self.active_root is not None else 0
+        self.active_count -= max(0, before - after)
 
     def median_at(self, timestamp_ms: int) -> float | None:
         timestamp_ms = int(timestamp_ms)
@@ -506,18 +610,11 @@ class _SlidingReferenceMedian:
         maturity_cutoff = timestamp_ms - self.older_ms
         while self.pending and self.pending[0][0] <= maturity_cutoff:
             timestamp, value, weight = self.pending.popleft()
-            insort(self.active, (value, timestamp, weight))
-        if len(self.active) < self.min_samples:
+            self.active_root = _weighted_treap_insert(self.active_root, value, timestamp, weight)
+            self.active_count += 1
+        if self.active_count < self.min_samples:
             return None
-        weights = np.fromiter(
-            (item[2] for item in self.active), dtype=np.float64, count=len(self.active)
-        )
-        cumulative = np.cumsum(weights)
-        total_weight = float(cumulative[-1])
-        if not math.isfinite(total_weight) or total_weight <= 0:
-            return None
-        index = int(np.searchsorted(cumulative, total_weight / 2.0, side="left"))
-        return float(self.active[min(index, len(self.active) - 1)][0])
+        return _weighted_treap_median(self.active_root)
 
 
 def _median(values):
@@ -723,6 +820,8 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
     seasonal_calibration_eligible_count = 0
     reference_ready_count = 0
     last_status = "WARMUP"
+    seasonal_cache = {}
+    seasonal_cache_day = None
 
     def advance_calibration(timestamp_ms: int):
         nonlocal last_stats_at
@@ -795,23 +894,30 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                 completed_day_offsets.pop(day, None)
 
     def seasonal_for(slot: int, current_day: str):
+        cache_key = (str(current_day), int(slot))
+        cached = seasonal_cache.get(cache_key)
+        if cached is not None:
+            return cached
         current_date = datetime.fromisoformat(current_day).date()
         oldest_day = (current_date - timedelta(days=SEASONAL_DAYS)).isoformat()
         eligible_days = [
             day for day in completed_day_levels
             if oldest_day <= day < current_day
         ]
-        # Render a provisional causal seasonal line once eight complete days
-        # support the slot. Calibration eligibility is stricter and requires
-        # 28 complete daily levels; provisional errors must never enter bands.
         if len(eligible_days) < MIN_SLOT_SAMPLES:
-            return None, 0, 0, False
+            result = (None, 0, 0, False)
+            seasonal_cache[cache_key] = result
+            return result
         exact_count = sum(slot in completed_day_offsets.get(day, {}) for day in eligible_days)
         if exact_count < MIN_SLOT_SAMPLES:
-            return None, exact_count, 0, False
+            result = (None, exact_count, 0, False)
+            seasonal_cache[cache_key] = result
+            return result
         daily_level = _median([completed_day_levels[day] for day in eligible_days])
         if daily_level is None:
-            return None, exact_count, 0, False
+            result = (None, exact_count, 0, False)
+            seasonal_cache[cache_key] = result
+            return result
         weighted = []
         slot_weights = {0: 4.0, 1: 3.0, 2: 2.0, 3: 1.0}
         for offset, weight in slot_weights.items():
@@ -823,9 +929,12 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                         weighted.append((day_offsets[neighbor], weight))
         shape_offset = _weighted_median(weighted)
         if shape_offset is None:
-            return None, exact_count, len(weighted), False
-        calibration_eligible = len(eligible_days) >= MIN_CAUSAL_SEASONAL_LEVEL_DAYS
-        return daily_level + shape_offset, exact_count, len(weighted), calibration_eligible
+            result = (None, exact_count, len(weighted), False)
+        else:
+            calibration_eligible = len(eligible_days) >= MIN_CAUSAL_SEASONAL_LEVEL_DAYS
+            result = (daily_level + shape_offset, exact_count, len(weighted), calibration_eligible)
+        seasonal_cache[cache_key] = result
+        return result
 
     def activate_initial_artifact(first_live_timestamp_ms: int):
         nonlocal artifact_activated, artifact_applied, last_state_update_ts
@@ -968,6 +1077,9 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         advance_calibration(timestamp_ms)
         slot = _slot(timestamp_ms)
         local_day = datetime.fromtimestamp(timestamp_ms / 1000, timezone.utc).astimezone(TZ).date().isoformat()
+        if seasonal_cache_day != local_day:
+            seasonal_cache.clear()
+            seasonal_cache_day = local_day
         finalize_completed_days(local_day)
         current_bucket_id = timestamp_ms // GRID_MS
         if reference_bucket_id is not None and current_bucket_id != reference_bucket_id:
@@ -1090,7 +1202,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                     "calibration_reason": reasons,
                     "band_ready": band_ready,
                 }
-            ref_count = len(reference_median.active)
+            ref_count = reference_median.active_count
             calibration_review = all(point_stats[name]["calibration_status"] == "CALIBRATED_REVIEW" for name in ("near", "middle", "reference")) and reference_expected is not None
             last_status = "CALIBRATED_REVIEW" if calibration_review else "WARMUP"
             record = {
