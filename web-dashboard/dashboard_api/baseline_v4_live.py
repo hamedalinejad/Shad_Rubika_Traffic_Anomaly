@@ -1299,6 +1299,104 @@ def _raw_only_points(raw):
     return points
 
 
+def _read_recent_raw(graph: dict, limit: int):
+    """Read only the newest raw rows needed by the chart, without replay or full-history scans."""
+    requested_limit = max(1, min(720, int(limit)))
+    # Over-fetch a bounded tail so a few conflicted / duplicate edge rows do
+    # not leave the visible chart short. The timestamp index serves this query.
+    fetch_limit = min(2000, max(requested_limit + 100, requested_limit * 2))
+    rows_by_timestamp = {}
+    conflicted = set()
+    latest_stored = None
+
+    for path in _db_paths(graph["graph_id"]):
+        if not path.is_file():
+            continue
+        try:
+            with sqlite3.connect(
+                f"file:{path.as_posix()}?mode=ro", uri=True, timeout=5.0
+            ) as conn:
+                columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(raw_points)")}
+                if not columns:
+                    raise FormulaV4LiveError(f"raw_points table is missing from {path.name}.")
+                raw_value_expression = "value_raw" if "value_raw" in columns else "NULL"
+                query = (
+                    "SELECT timestamp_ms,value," + raw_value_expression +
+                    ",collected_at_utc,source_lag_seconds,grid_status "
+                    "FROM raw_points WHERE grid_status!='future_timestamp' "
+                    "ORDER BY timestamp_ms DESC LIMIT ?"
+                )
+                fetched = list(conn.execute(query, (fetch_limit,)))
+                candidate_timestamps = []
+                for timestamp_ms, value, value_raw, collected, lag, quality in fetched:
+                    timestamp_ms = int(timestamp_ms)
+                    latest_stored = timestamp_ms if latest_stored is None else max(latest_stored, timestamp_ms)
+                    candidate_timestamps.append(timestamp_ms)
+                    try:
+                        numeric_value = float(value)
+                    except (TypeError, ValueError, OverflowError):
+                        conflicted.add(timestamp_ms)
+                        continue
+                    if not math.isfinite(numeric_value):
+                        conflicted.add(timestamp_ms)
+                        continue
+                    raw_exact = str(value_raw if value_raw is not None else value)
+                    record = (
+                        numeric_value, collected, lag, str(quality or "unknown"), raw_exact
+                    )
+                    previous = rows_by_timestamp.get(timestamp_ms)
+                    if previous is None:
+                        rows_by_timestamp[timestamp_ms] = record
+                    else:
+                        try:
+                            values_match = Decimal(previous[4]) == Decimal(raw_exact)
+                        except (InvalidOperation, TypeError, ValueError):
+                            values_match = previous[0] == numeric_value
+                        if not values_match:
+                            conflicted.add(timestamp_ms)
+
+                # Only inspect conflict markers for the bounded candidate tail.
+                # Chunk IN lists for compatibility with SQLite's variable limit.
+                for offset in range(0, len(candidate_timestamps), 500):
+                    batch = candidate_timestamps[offset:offset + 500]
+                    if not batch:
+                        continue
+                    placeholders = ",".join("?" for _ in batch)
+                    try:
+                        conflicted.update(
+                            int(row[0]) for row in conn.execute(
+                                f"SELECT DISTINCT timestamp_ms FROM conflicts "
+                                f"WHERE timestamp_ms IN ({placeholders})",
+                                batch,
+                            )
+                        )
+                    except sqlite3.OperationalError as exc:
+                        if "no such table" not in str(exc).casefold():
+                            raise
+        except sqlite3.Error as exc:
+            raise FormulaV4LiveError(f"Cannot read recent rows from {path.name}: {exc}") from exc
+
+    for timestamp_ms in conflicted:
+        rows_by_timestamp.pop(timestamp_ms, None)
+
+    ordered = [
+        (timestamp_ms, *rows_by_timestamp[timestamp_ms])
+        for timestamp_ms in sorted(rows_by_timestamp)
+    ]
+    raw = ordered[-requested_limit:]
+    latest_valid = ordered[-1][0] if ordered else None
+    audit = _audit_timestamps(raw, conflict_count=len(conflicted), conflict_timestamps=conflicted)
+    metadata = {
+        "raw_count": len(rows_by_timestamp) + len(conflicted),
+        "valid_count": len(raw),
+        "latest_timestamp_ms": latest_stored,
+        "latest_valid_timestamp_ms": latest_valid,
+        "timestamp_audit": audit,
+        "read_scope": "bounded_recent_tail",
+    }
+    return raw, metadata
+
+
 def _get_model_unlocked(graph: dict):
     # Raw telemetry is an independent display layer. Read it before resolving
     # the model artifact so a missing initial baseline cannot blank the chart.
@@ -1463,8 +1561,8 @@ def handle_get(handler, path, parsed):
                 }
                 continue
             try:
-                raw, source_meta, _signature = _read_raw(graph)
-                points = _raw_only_points(raw[-limit:])
+                raw, source_meta = _read_recent_raw(graph, limit)
+                points = _raw_only_points(raw)
                 audit = source_meta.get("timestamp_audit") or {}
                 response[series_id] = {
                     "status": "RAW_READY" if points else "NO_DATA",
