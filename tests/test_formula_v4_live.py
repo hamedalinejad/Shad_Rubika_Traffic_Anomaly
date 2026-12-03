@@ -15,6 +15,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "web-dashboard"))
 
+import dashboard_api.baseline_v4_live as live  # noqa: E402
+
 from dashboard_api.baseline_v4_live import (  # noqa: E402
     GRID_MS,
     TZ,
@@ -46,6 +48,70 @@ def synthetic_raw(days: int):
 
 
 class FormulaV4LiveTests(unittest.TestCase):
+    def setUp(self):
+        with live._MODEL_REPLAY_JOBS_GUARD:
+            live._MODEL_REPLAY_JOBS.clear()
+
+    def tearDown(self):
+        with live._MODEL_REPLAY_JOBS_GUARD:
+            live._MODEL_REPLAY_JOBS.clear()
+
+    def test_global_replay_scheduler_deduplicates_queued_graph_jobs(self):
+        graph = {"graph_id": "scheduler_test"}
+        with patch.object(live, "_MODEL_REPLAY_EXECUTOR") as executor:
+            first = live._schedule_background_model_replay(
+                graph, "artifact-1", [("hot.sqlite", 10)], has_cached_model=False
+            )
+            second = live._schedule_background_model_replay(
+                graph, "artifact-1", [("hot.sqlite", 10)], has_cached_model=False
+            )
+        self.assertIn(first["status"], {"queued", "running"})
+        self.assertEqual(second["status"], first["status"])
+        self.assertEqual(executor.submit.call_count, 1)
+        self.assertNotIn("_future", first)
+        self.assertNotIn("points", live._MODEL_REPLAY_JOBS["scheduler_test"])
+
+    def test_global_replay_scheduler_rejects_work_above_queue_limit(self):
+        for index in range(live.MAX_QUEUED_MODEL_REPLAYS):
+            live._MODEL_REPLAY_JOBS[f"queued_{index}"] = {
+                "status": "queued",
+                "token": index,
+                "artifact_id": "artifact",
+            }
+        with patch.object(live, "_MODEL_REPLAY_EXECUTOR") as executor:
+            job = live._schedule_background_model_replay(
+                {"graph_id": "one_too_many"}, "artifact", [], has_cached_model=False
+            )
+        self.assertEqual(job["status"], "queued_limit")
+        self.assertEqual(job["outstanding_jobs"], live.MAX_QUEUED_MODEL_REPLAYS)
+        executor.submit.assert_not_called()
+
+    def test_completed_replay_job_retains_only_scalar_metadata_not_chart_points(self):
+        graph_id = "compact_job"
+        token = 123456
+        live._MODEL_REPLAY_JOBS[graph_id] = {
+            "token": token,
+            "status": "queued",
+            "artifact_id": "artifact-compact",
+        }
+        chart_points = [{"timestamp_ms": index, "actual_raw": float(index)} for index in range(500)]
+        with patch.object(
+            live, "_get_model",
+            return_value=(chart_points, {
+                "status": "WARMUP",
+                "model_readiness": "WARMUP",
+                "compute_seconds": 1.25,
+                "hot_cold_signature": [["hot.sqlite", 20, 30]],
+            }, "artifact-compact"),
+        ):
+            live._run_background_model_replay({"graph_id": graph_id}, token)
+        job = live._MODEL_REPLAY_JOBS[graph_id]
+        self.assertEqual(job["status"], "completed")
+        self.assertEqual(job["model_point_count"], 500)
+        self.assertEqual(job["compute_seconds"], 1.25)
+        self.assertNotIn("points", job)
+        self.assertNotIn("diagnostics", job)
+
     def test_timestamp_audit_separates_stored_from_model_usable_grid_coverage(self):
         start = (1_700_000_000_000 // GRID_MS) * GRID_MS + 60_000
         conflict_ts = start + 4 * GRID_MS
