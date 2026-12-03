@@ -1436,6 +1436,67 @@ def _select_requested_window(model_points, requested_timestamps, margin_ms=15 * 
     return selected, exact_matches
 
 
+
+def handle_get(handler, path, parsed):
+    """Serve recent raw telemetry independently of the expensive Formula V4 replay."""
+    if path != "/api/baseline-v4/raw":
+        return False
+    try:
+        query = parse_qs(parsed.query)
+        requested_ids = query.get("series_id") or []
+        limit_raw = (query.get("limit") or ["180"])[0]
+        limit = max(1, min(720, int(limit_raw)))
+        registry = _registry()
+        if not requested_ids:
+            requested_ids = list(registry)
+        requested_ids = list(dict.fromkeys(str(value).strip() for value in requested_ids if str(value).strip()))
+        if not requested_ids or len(requested_ids) > 10:
+            raise FormulaV4LiveError("Provide between 1 and 10 registered series_id values.")
+        response = {}
+        for series_id in requested_ids:
+            graph = registry.get(series_id)
+            if graph is None:
+                response[series_id] = {
+                    "status": "NOT_IN_V4_REGISTRY",
+                    "reason": "This signal is not registered in the Formula V4 graph registry.",
+                    "points": [],
+                }
+                continue
+            try:
+                raw, source_meta, _signature = _read_raw(graph)
+                points = _raw_only_points(raw[-limit:])
+                audit = source_meta.get("timestamp_audit") or {}
+                response[series_id] = {
+                    "status": "RAW_READY" if points else "NO_DATA",
+                    "reason": None if points else "No valid raw observations are stored for this graph.",
+                    "matched_points": len(points),
+                    "latest_timestamp_ms": source_meta.get("latest_timestamp_ms"),
+                    "latest_valid_timestamp_ms": source_meta.get("latest_valid_timestamp_ms"),
+                    "diagnostics": {
+                        "raw_count": source_meta.get("raw_count", 0),
+                        "valid_count": source_meta.get("valid_count", 0),
+                        "median_interval_seconds": audit.get("median_interval_seconds"),
+                        "expected_phase_ms": audit.get("expected_phase_ms"),
+                        "observed_phase_ms": audit.get("observed_phase_ms"),
+                        "phase_conformity_ratio": audit.get("phase_conformity_ratio"),
+                        "gap_count": audit.get("gap_count"),
+                        "off_phase_count": audit.get("off_phase_count"),
+                        "source_lag_p50_seconds": audit.get("source_lag_p50_seconds"),
+                        "source_lag_p95_seconds": audit.get("source_lag_p95_seconds"),
+                    },
+                    "points": points,
+                }
+            except Exception as exc:
+                response[series_id] = {
+                    "status": "RAW_READ_ERROR",
+                    "reason": f"{type(exc).__name__}: {exc}",
+                    "points": [],
+                }
+        handler.send_json(200, {"ok": True, "items": response, "point_limit_per_series": limit})
+    except (FormulaV4LiveError, ValueError, TypeError, OSError) as exc:
+        handler.send_json(400, {"ok": False, "error": str(exc)})
+    return True
+
 def handle_post(handler, path, parsed):
     if path != "/api/baseline-v4/live":
         return False
