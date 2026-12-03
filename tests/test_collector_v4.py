@@ -92,6 +92,48 @@ class FormulaV4CollectorTests(unittest.TestCase):
         self.assertEqual(initial["requested_from_ms"], 1000)
         self.assertEqual(initial["requested_to_ms"], 5000)
 
+    def test_ensure_initial_backfill_chunks_restores_only_missing_ranges(self):
+        self.store.record_chunk(
+            1000, 2000, "success", historical_backfill=True, attempts=1
+        )
+        restored = self.store.ensure_initial_backfill_chunks([
+            (1000, 2000), (2000, 3000), (3000, 4000),
+        ])
+        self.assertEqual(restored, 2)
+        self.assertEqual(
+            self.store.pending_chunk_records(limit=10),
+            [(2000, 3000, True), (3000, 4000, True)],
+        )
+        # Re-running the repair is idempotent and does not reset success rows.
+        self.assertEqual(
+            self.store.ensure_initial_backfill_chunks([
+                (1000, 2000), (2000, 3000), (3000, 4000),
+            ]),
+            0,
+        )
+
+    def test_initial_chunking_contract_survives_run_metadata_update(self):
+        self.store.mark_initial_collection_started(1000, 9000, chunk_days=2)
+        self.store.record_run("initial", 1000, 9000, 0, 0, "partial_history")
+        metadata = json.loads(self.store.metadata_path.read_text(encoding="utf-8"))
+        self.assertEqual(metadata["initial_collection"]["chunk_days"], 2)
+
+    def test_recovered_initial_quality_warnings_remain_visible_after_final_chunk(self):
+        self.store.mark_initial_collection_started(1000, 9000, chunk_days=2)
+        self.store.record_chunk(
+            1000, 3000, "success", historical_backfill=True, attempts=1,
+            stats={"received": 4, "inserted": 4, "conflicts": 1},
+        )
+        self.store.record_chunk(
+            3000, 5000, "success", historical_backfill=True, attempts=1,
+        )
+        self.store.record_run("recovery", 3000, 5000, 0, 0, "success")
+        metadata = json.loads(self.store.metadata_path.read_text(encoding="utf-8"))
+        self.assertEqual(
+            metadata["initial_collection"]["status"],
+            "success_with_quality_warnings",
+        )
+
     def test_batch_insert_distinguishes_new_existing_and_conflicting_points(self):
         first = self.store.insert_points(
             [(1_700_000_001_123, 10.0), (1_700_000_003_456, 20.0)],
