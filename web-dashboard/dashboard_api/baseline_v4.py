@@ -10,6 +10,7 @@ import threading
 import time
 import uuid
 import re
+from decimal import Decimal, InvalidOperation
 from typing import Any
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -17,7 +18,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from urllib.parse import parse_qs
 
-from .baseline_v4_common import median_per_key
+from .baseline_v4_common import decimal_offset_number, median_per_key
 
 ROOT = Path(__file__).resolve().parents[2]
 REGISTRY = ROOT / "collector_v4" / "registry.json"
@@ -99,17 +100,41 @@ def _read_points_unlocked(graph_id: str):
                         raise BaselineV4BuildError(
                             f"Cannot inspect conflict records in {path.name}: {exc}"
                         ) from exc
-                for ts, value, collected, lag, grid, query_hash in conn.execute(
-                    "SELECT timestamp_ms,value,collected_at_utc,source_lag_seconds,grid_status,query_hash "
-                    "FROM raw_points WHERE timestamp_ms >= ? ORDER BY timestamp_ms",
-                    (read_cutoff,),
-                ):
+                columns = {str(column[1]) for column in conn.execute("PRAGMA table_info(raw_points)")}
+                raw_value_expression = "value_raw" if "value_raw" in columns else "CAST(value AS TEXT)"
+                query = (
+                    "SELECT timestamp_ms,value," + raw_value_expression
+                    + ",collected_at_utc,source_lag_seconds,grid_status,query_hash "
+                    "FROM raw_points WHERE timestamp_ms >= ? ORDER BY timestamp_ms"
+                )
+                for ts, value, value_raw, collected, lag, grid, query_hash in conn.execute(query, (read_cutoff,)):
                     ts = int(ts)
-                    row = (float(value), collected, lag, str(grid or "unknown"), str(query_hash or ""))
-                    if ts in rows and rows[ts][0] != row[0]:
-                        conflicted.add(ts)
+                    raw_exact = str(value_raw if value_raw is not None else value)
+                    try:
+                        raw_decimal = Decimal(raw_exact)
+                        numeric_value = float(value)
+                    except (InvalidOperation, TypeError, ValueError, OverflowError) as exc:
+                        raise BaselineV4BuildError(
+                            f"Invalid numeric source value at timestamp {ts} in {path.name}."
+                        ) from exc
+                    row = (
+                        numeric_value, collected, lag, str(grid or "unknown"),
+                        str(query_hash or ""), raw_exact,
+                    )
+                    if ts in rows:
+                        try:
+                            existing_decimal = Decimal(rows[ts][5])
+                            values_match = (
+                                existing_decimal == raw_decimal
+                                if existing_decimal.is_finite() and raw_decimal.is_finite()
+                                else rows[ts][5] == raw_exact
+                            )
+                        except (InvalidOperation, TypeError, ValueError):
+                            values_match = False
+                        if not values_match:
+                            conflicted.add(ts)
                     else:
-                        rows.setdefault(ts, row)
+                        rows[ts] = row
         except sqlite3.Error as exc:
             raise BaselineV4BuildError(f"Cannot read {path.name}: {exc}") from exc
     conflict_count_total = len(conflicted)
@@ -199,11 +224,37 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     }
     valid = [
         p for p in history
-        if math.isfinite(p[1]) and p[1] >= 0
+        if math.isfinite(p[1])
+        and Decimal(str(p[6])).is_finite()
+        and Decimal(str(p[6])) >= 0
         and str(p[4] or "unknown").casefold() not in excluded_quality
     ]
     if not valid:
         raise BaselineV4BuildError("No valid raw source observations were found.")
+
+    # Decimal-center exact integer counters before float-based statistical operations.
+    # This is an affine offset only; all residual units remain unchanged.
+    try:
+        origin_decimal = statistics.median(Decimal(str(point[6])) for point in valid)
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise BaselineV4BuildError("Unable to derive an exact Decimal analysis origin.") from exc
+    if not origin_decimal.is_finite():
+        raise BaselineV4BuildError("The exact Decimal analysis origin is not finite.")
+    origin_raw = format(origin_decimal, "f")
+    points = [
+        (point[0], decimal_offset_number(point[6], origin_raw), *point[2:])
+        for point in points
+    ]
+    history = [point for point in points if point[0] >= cutoff]
+    valid = [
+        point for point in history
+        if math.isfinite(point[1])
+        and Decimal(str(point[6])).is_finite()
+        and Decimal(str(point[6])) >= 0
+        and str(point[4] or "unknown").casefold() not in excluded_quality
+    ]
+    if not valid:
+        raise BaselineV4BuildError("No valid observations remain after exact-value centering.")
 
     # Use a strict 42-day training / 28-day holdout split when enough history
     # exists. Degraded short-history builds still produce a diagnostic seasonal
@@ -259,7 +310,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     # Estimate and remove each day's level before learning the shared intraday
     # shape, so persistent daily level changes are left to Near/Middle/Reference.
     slot_day_values = defaultdict(lambda: defaultdict(list))
-    for ts, value, _collected, _lag, grid, _query_hash in training_valid:
+    for ts, value, _collected, _lag, grid, _query_hash, _raw_exact in training_valid:
         if grid in {"invalid", "conflict"}:
             continue
         local_day = datetime.fromtimestamp(ts / 1000, timezone.utc).astimezone(TZ).date().isoformat()
@@ -434,15 +485,17 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "storage": "collector_v4_hot_cold_sqlite",
             "query_hashes": (graph.get("_read_quality") or {}).get("query_hashes", []),
             "registry_hash": hashlib.sha256(REGISTRY.read_bytes()).hexdigest(),
-            "builder_engine_version": "formula-v4-builder-cadence-neutral-seed-train42-holdout28-v4",
+            "builder_engine_version": "formula-v4-builder-decimal-centered-train42-holdout28-v5",
+            "analysis_value_origin_raw": origin_raw,
+            "analysis_value_space": "decimal_offset_from_history_median",
             "snapshot_hash": hashlib.sha256("".join(
-                f"{p[0]}|{p[1]:.17g}|{p[5]}\n" for p in points
+                f"{p[0]}|{p[6]}|{p[5]}\n" for p in points
             ).encode("utf-8")).hexdigest(),
             "seasonal_training_snapshot_hash": hashlib.sha256("".join(
-                f"{p[0]}|{p[1]:.17g}|{p[5]}\n" for p in training_history
+                f"{p[0]}|{p[6]}|{p[5]}\n" for p in training_history
             ).encode("utf-8")).hexdigest(),
             "validation_snapshot_hash": hashlib.sha256("".join(
-                f"{p[0]}|{p[1]:.17g}|{p[5]}\n" for p in validation_history
+                f"{p[0]}|{p[6]}|{p[5]}\n" for p in validation_history
             ).encode("utf-8")).hexdigest(),
             "first_timestamp_ms": first_ts,
             "last_timestamp_ms": last_ts,
@@ -500,7 +553,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "daily_level_method": "median_of_daily_slot_medians",
             "daily_level_minimum_slots": MIN_DAY_SLOT_COVERAGE,
             "daily_level_days_used": len(daily_levels),
-            "daily_level_anchor_raw": global_level,
+            "daily_level_anchor_raw": float(origin_decimal + Decimal(str(global_level))) if global_level is not None else None,
             "neighbor_slots": 3,
             "weekday_weighting": False,
             "calendar_weighting": False,
@@ -521,8 +574,8 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "middle_sigma_seed_raw": residual_seed_sigma,
             "reference_method": "weighted_median_window_26h_to_2h_before_target",
             "reference_alternatives": ["8h", "EWMA_tau_3_to_6h"],
-            "global_level_median_raw": global_center,
-            "daily_level_anchor_raw": global_level,
+            "global_level_median_raw": float(origin_decimal + Decimal(str(global_center))) if global_center is not None else None,
+            "daily_level_anchor_raw": float(origin_decimal + Decimal(str(global_level))) if global_level is not None else None,
             "global_mad_raw": global_mad,
         },
         "calibration": {
@@ -541,9 +594,9 @@ def build_one(graph_id: str, *, min_points: int = 1000):
         },
         "diagnostics": {
             "compute_seconds": round(time.perf_counter() - started, 4),
-            "raw_value_min": min(values),
-            "raw_value_max": max(values),
-            "raw_value_median": global_center,
+            "raw_value_min": float(origin_decimal + Decimal(str(min(values)))),
+            "raw_value_max": float(origin_decimal + Decimal(str(max(values)))),
+            "raw_value_median": float(origin_decimal + Decimal(str(global_center))) if global_center is not None else None,
             "raw_value_mad": global_mad,
         },
     }

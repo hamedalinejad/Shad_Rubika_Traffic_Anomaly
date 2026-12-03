@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs
 
-from .baseline_v4_common import median_per_key
+from .baseline_v4_common import decimal_offset_number, median_per_key
 from .baseline_v4_experimental import CausalReferenceVariants, annotate_experimental_layers
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[2]
 REGISTRY_PATH = ROOT / "collector_v4" / "registry.json"
 ARTIFACT_ROOT = ROOT / "data" / "baseline_v4"
 CACHE_MAX_POINTS = 2000
-REPLAY_ENGINE_VERSION = "2026-12-02-v12-reference-variants-detectors-forecasts"
+REPLAY_ENGINE_VERSION = "2026-12-04-v13-decimal-centered-candidate-replay"
 DAY_MS = 86_400_000
 GRID_MS = 120_000
 SEASONAL_DAYS = 42
@@ -767,6 +767,42 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         return [], {"status": "NO_DATA", **source_meta}
     params = artifact.get("initial_state") or {}
     artifact_source = artifact.get("source") or {}
+    origin_raw = str(artifact_source.get("analysis_value_origin_raw") or "0")
+    try:
+        origin_decimal = Decimal(origin_raw)
+        origin_float = float(origin_decimal)
+    except (InvalidOperation, TypeError, ValueError, OverflowError) as exc:
+        raise FormulaV4LiveError("The Formula V4 artifact contains an invalid Decimal analysis origin.") from exc
+    if not origin_decimal.is_finite() or not math.isfinite(origin_float):
+        raise FormulaV4LiveError("The Formula V4 artifact Decimal analysis origin is not finite.")
+    centered_raw = []
+    for raw_row in raw:
+        if len(raw_row) == 5:
+            timestamp_ms, source_value, collected_at, source_lag, quality = raw_row
+            raw_value_exact = str(source_value)
+        elif len(raw_row) == 6:
+            timestamp_ms, source_value, collected_at, source_lag, quality, raw_value_exact = raw_row
+        else:
+            raise FormulaV4LiveError(
+                f"Invalid raw observation tuple length: expected 5 or 6, got {len(raw_row)}."
+            )
+        try:
+            source_decimal = Decimal(str(raw_value_exact))
+            centered_value = decimal_offset_number(raw_value_exact, origin_raw)
+            source_float = float(source_decimal)
+        except (InvalidOperation, TypeError, ValueError, OverflowError) as exc:
+            raise FormulaV4LiveError(
+                f"Invalid exact source value at timestamp {timestamp_ms}."
+            ) from exc
+        if not source_decimal.is_finite() or not math.isfinite(source_float):
+            raise FormulaV4LiveError(
+                f"Non-finite exact source value at timestamp {timestamp_ms}."
+            )
+        centered_raw.append((
+            int(timestamp_ms), centered_value, collected_at, source_lag,
+            str(quality or "unknown"), str(raw_value_exact),
+        ))
+    raw = centered_raw
     artifact_seasonal = artifact.get("seasonal") or {}
     artifact_slots = artifact_seasonal.get("slots") if isinstance(artifact_seasonal.get("slots"), dict) else {}
     artifact_cutoff_ms = artifact_source.get(
@@ -1070,7 +1106,11 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
             )
         # Non-finite, off-grid, duplicate/conflict and collector-fault samples
         # are not model observations. They remain present in the raw store.
-        if quality.casefold() in INVALID_QUALITY or not math.isfinite(value) or value < 0:
+        try:
+            source_nonnegative = Decimal(str(raw_value_exact)) >= 0
+        except (InvalidOperation, TypeError, ValueError):
+            source_nonnegative = False
+        if quality.casefold() in INVALID_QUALITY or not math.isfinite(value) or not source_nonnegative:
             continue
         if artifact_cutoff_ms is not None and timestamp_ms > artifact_cutoff_ms and not artifact_activation_attempted:
             activate_initial_artifact(timestamp_ms)
@@ -1304,6 +1344,26 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
                         expected_value + upper_error
                         if band_ready and expected_value is not None and upper_error is not None else None
                     )
+            # Residuals, sigma, bias and Z are translation invariant. Restore
+            # only absolute level values for the API and chart boundary.
+            absolute_level_keys = (
+                "actual_raw", "seasonal_base",
+                "seasonal_outer_low", "seasonal_outer_high",
+                "seasonal_inner_low", "seasonal_inner_high",
+                "near_expected", "middle_expected", "reference_expected",
+                "reference8_expected", "reference_ewma_expected",
+            )
+            for key in absolute_level_keys:
+                level = record.get(key)
+                if level is not None:
+                    record[key] = float(origin_decimal + Decimal(str(level)))
+            for path_name in CALIBRATION_PATHS:
+                for band_name in CALIBRATION_BAND_QUANTILES:
+                    for bound_name in ("lower", "upper"):
+                        key = f"{path_name}_{band_name}_{bound_name}"
+                        level = record.get(key)
+                        if level is not None:
+                            record[key] = float(origin_decimal + Decimal(str(level)))
             output.append(record)
             if seasonal_calibration_eligible:
                 for name, error in errors.items():

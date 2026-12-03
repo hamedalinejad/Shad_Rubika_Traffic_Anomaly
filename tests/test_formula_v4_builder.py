@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import tempfile
 import unittest
@@ -13,9 +14,17 @@ from urllib.parse import urlparse
 from unittest.mock import patch
 
 from dashboard_api import baseline_v4
+from dashboard_api.baseline_v4_common import decimal_offset_number
 
 
 class FormulaV4BuilderTests(unittest.TestCase):
+    def test_decimal_centering_preserves_unit_differences_above_binary64_integer_precision(self):
+        origin = "9007199254740993000"
+        self.assertEqual(float(int(origin)), float(int(origin) + 1))
+        self.assertEqual(decimal_offset_number(origin, origin), 0.0)
+        self.assertEqual(decimal_offset_number("9007199254740993001", origin), 1.0)
+        self.assertEqual(decimal_offset_number("9007199254740993002", origin), 2.0)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
@@ -136,6 +145,27 @@ class FormulaV4BuilderTests(unittest.TestCase):
         self.assertEqual(handler.status, 200)
         self.assertEqual(handler.payload, {"runs": [], "active_artifact_id": None})
 
+    def test_builder_preserves_exact_large_source_values_from_value_raw(self):
+        origin = 9007199254740993000
+        database = self.base / "hot" / f"{self.graph_id}_hot.sqlite"
+        with sqlite3.connect(database) as conn:
+            conn.execute("ALTER TABLE raw_points ADD COLUMN value_raw TEXT")
+            rows = conn.execute("SELECT timestamp_ms,value FROM raw_points ORDER BY timestamp_ms").fetchall()
+            conn.executemany(
+                "UPDATE raw_points SET value_raw=? WHERE timestamp_ms=?",
+                [(str(origin + int(float(value))), int(timestamp)) for timestamp, value in rows],
+            )
+        result = baseline_v4.build_one(self.graph_id, min_points=1000)
+        artifact_path = self.output / self.graph_id / "versions" / result["artifact_id"] / "artifact.json"
+        artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+        exact_origin = int(artifact["source"]["analysis_value_origin_raw"])
+        self.assertGreater(exact_origin, origin)
+        self.assertEqual(artifact["source"]["analysis_value_space"], "decimal_offset_from_history_median")
+        self.assertTrue(all(
+            math.isfinite(float(slot["seasonal_base_raw"]))
+            for slot in artifact["seasonal"]["slots"].values()
+        ))
+
     def test_minimum_slot_support_counts_distinct_local_days(self):
         result = baseline_v4.build_one(self.graph_id, min_points=100)
         artifact_path = (
@@ -156,7 +186,7 @@ class FormulaV4BuilderTests(unittest.TestCase):
         self.assertEqual(artifact["source"]["query_hashes"], ["test"])
         self.assertEqual(len(artifact["source"]["registry_hash"]), 64)
         self.assertEqual(len(artifact["source"]["snapshot_hash"]), 64)
-        self.assertEqual(artifact["source"]["builder_engine_version"], "formula-v4-builder-cadence-neutral-seed-train42-holdout28-v4")
+        self.assertEqual(artifact["source"]["builder_engine_version"], "formula-v4-builder-decimal-centered-train42-holdout28-v5")
         self.assertTrue(any("Less than 70 days plus" in reason for reason in artifact["quality"]["reasons"]))
 
     def test_ready_artifact_uses_42_day_training_and_independent_28_day_holdout(self):

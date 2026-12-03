@@ -48,6 +48,52 @@ def synthetic_raw(days: int):
 
 
 class FormulaV4LiveTests(unittest.TestCase):
+    def test_replay_preserves_unit_residuals_for_large_exact_source_counters(self):
+        origin = "9007199254740993000"
+        raw = []
+        start = int(datetime(2026, 11, 1, 0, 1, tzinfo=timezone.utc).timestamp() * 1000)
+        for index in range(9 * 720):
+            exact = str(int(origin) + (index % 3))
+            timestamp = start + index * GRID_MS
+            raw.append((timestamp, float(int(exact)), None, 300.0, "valid", exact))
+        slots = {
+            str(slot): {
+                "seasonal_base_raw": 0.0,
+                "mad_raw": 1.0,
+                "sample_count": 9,
+                "neighbor_sample_count": 9,
+            }
+            for slot in range(720)
+        }
+        artifact = {
+            "formula_version": "2.0",
+            "source": {
+                "last_timestamp_ms": raw[-2][0],
+                "artifact_cutoff_timestamp_ms": raw[-2][0],
+                "analysis_value_origin_raw": origin,
+            },
+            "semantics": {"transform": "none"},
+            "seasonal": {"slots": slots, "slot_coverage": 1.0},
+            "quality": {"status": "READY_FOR_REPLAY_CALIBRATION"},
+            "initial_state": {
+                "near_residual_seed_raw": 0.0,
+                "middle_residual_seed_raw": 0.0,
+                "near_sigma_seed_raw": 1.0,
+                "middle_sigma_seed_raw": 1.0,
+            },
+        }
+        points, diagnostics = _replay(
+            {"graph_id": "large-counter", "series_id": "LARGE"},
+            "large-counter-artifact", artifact, raw,
+            {"latest_timestamp_ms": raw[-1][0], "hot_cold_signature": []},
+        )
+        self.assertTrue(points)
+        self.assertEqual(points[-1]["actual_raw_exact"], raw[-1][5])
+        self.assertEqual(points[-1]["near_error"], float(int(raw[-1][5]) - int(origin)))
+        self.assertEqual(points[-1]["actual_raw"], float(int(raw[-1][5])))
+        self.assertTrue(diagnostics["initial_artifact_state_activated"])
+        self.assertTrue(diagnostics["initial_artifact_applied_to_live_points"])
+
     def setUp(self):
         with live._MODEL_REPLAY_JOBS_GUARD:
             live._MODEL_REPLAY_JOBS.clear()
