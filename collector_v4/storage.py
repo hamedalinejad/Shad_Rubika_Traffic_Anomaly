@@ -540,8 +540,31 @@ class GraphStore:
     def pending_chunks(self, limit: int = 2) -> list[tuple[int, int]]:
         return [(start, end) for start, end, _historical in self.pending_chunk_records(limit)]
 
-    def mark_initial_collection_started(self, start_ms: int, end_ms: int) -> None:
-        """Persist the initial-backfill attempt before network work can be interrupted."""
+    def ensure_initial_backfill_chunks(self, ranges) -> int:
+        """Fill missing ledger rows for a persisted initial-backfill range."""
+        values = [
+            (
+                int(start), int(end), utc_now(),
+                "Recovered interrupted initial backfill from metadata bounds",
+            )
+            for start, end in ranges if int(end) > int(start)
+        ]
+        if not values:
+            return 0
+        with self._connect(self.hot_path) as conn:
+            before = conn.total_changes
+            conn.executemany(
+                """INSERT OR IGNORE INTO collection_chunks(
+                    start_ms,end_ms,status,historical_backfill,attempts,last_error,updated_at_utc
+                ) VALUES(?,?,'failed',1,0,?,?)""",
+                [(start, end, error, updated) for start, end, updated, error in values],
+            )
+            return int(conn.total_changes - before)
+
+    def mark_initial_collection_started(
+        self, start_ms: int, end_ms: int, *, chunk_days: int = 5
+    ) -> None:
+        """Persist the initial-backfill attempt and its chunking contract before network work."""
         meta = json.loads(self.metadata_path.read_text(encoding="utf-8"))
         initial = dict(meta.get("initial_collection") or {})
         if str(initial.get("status") or "").casefold() in {"success", "success_with_quality_warnings"}:
@@ -550,6 +573,7 @@ class GraphStore:
             "requested_days": self.hot_days,
             "requested_from_ms": int(start_ms),
             "requested_to_ms": int(end_ms),
+            "chunk_days": max(1, int(chunk_days)),
             "status": "initial_backfill",
             "started_at_utc": utc_now(),
         })
@@ -576,6 +600,7 @@ class GraphStore:
                 "requested_days": self.hot_days,
                 "requested_from_ms": start,
                 "requested_to_ms": end,
+                "chunk_days": initial.get("chunk_days"),
                 "actual_from_ms": self.first_timestamp(),
                 "actual_to_ms": self.latest_timestamp(),
                 "status": status,
