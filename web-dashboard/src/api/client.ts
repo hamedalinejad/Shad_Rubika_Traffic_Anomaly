@@ -293,6 +293,12 @@ export async function postGraphCsvImport(graphId: string, csvText: string): Prom
 export async function fetchBaselineV4Info(): Promise<any> {
   return fetchJson("/api/baseline-v4/info");
 }
+
+export async function fetchBaselineV4Raw(seriesIds: string[], limit = 180): Promise<any> {
+  const qs = new URLSearchParams({ limit: String(limit) });
+  for (const seriesId of seriesIds) qs.append("series_id", seriesId);
+  return fetchJson("/api/baseline-v4/raw?" + qs.toString());
+}
 export async function fetchBaselineV4Runs(graphId: string): Promise<any> {
   return fetchJson("/api/baseline-v4/runs?graph_id=" + encodeURIComponent(graphId));
 }
