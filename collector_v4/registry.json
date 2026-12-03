@@ -38,5 +38,8 @@
   "max_source_lag_seconds": 1800,
   "future_timestamp_tolerance_seconds": 120,
   "ledger_retention_days": 30,
-  "max_concurrent_graphs": 4
+  "max_concurrent_graphs": 4,
+  "max_concurrent_grafana_requests": 4,
+  "minimum_payload_chunk_seconds": 60,
+  "minimum_cycle_pause_seconds": 5
 }
