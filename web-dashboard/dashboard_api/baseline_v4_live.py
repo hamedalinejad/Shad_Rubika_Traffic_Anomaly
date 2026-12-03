@@ -1652,6 +1652,8 @@ def _get_model_for_dashboard(graph: dict):
                 "Showing the last completed Formula V4 model while the newest SQLite data is replayed. "
                 "Raw telemetry continues to update independently."
             )
+            if job and job.get("status") == "failed":
+                diagnostics["replay_error"] = str(job.get("error") or "Unknown Formula V4 replay error.")
         return list(cached.get("points") or []), diagnostics, artifact_id
 
     # A new artifact or a cold start must not hold the HTTP request for a
