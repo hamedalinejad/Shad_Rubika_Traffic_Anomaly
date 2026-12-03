@@ -1,19 +1,42 @@
 # Formula V4 Raw Collector
 
-Separate new collector/storage implementation. It does not use legacy Bus/archive or historical CSV/Parquet paths.
+The Formula V4 collector is an isolated raw-ingestion path. It writes per-graph Hot/Cold SQLite stores under `data/graphs/<graph_id>/`; it does not use the legacy Bus, archive, CSV, or Parquet paths.
 
-**Graphs:** `shad_rubika_traffic` (itemid 771910) and `shad_rubika_sessions` (itemid 771818).
+**Configured graphs:** `shad_rubika_traffic` (itemid `771910`) and `shad_rubika_sessions` (itemid `771818`).
 
-Each graph stores Hot and Cold in separate SQLite files under `data/graphs/<graph_id>/`. Hot retains the rolling 100-day source-timestamp window. Cold is retained indefinitely. Data is copied and value-verified in Cold before Hot deletion.
+## Collection and recovery
 
-Run from repository root:
-```bash
+Run from the repository root:
+
+```powershell
 python -m collector_v4.collector
 python -m collector_v4.collector --loop
 python -m collector_v4.collector --graph shad_rubika_traffic
 ```
-Uses existing Grafana credential resolution (`GRAFANA_USER` / `GRAFANA_PASSWORD` or config secrets). Initial collection requests 100 days in five-day chunks, with four bounded concurrent requests and up to three retries per failed chunk. Each completed chunk is committed immediately, so one failed range does not discard successful ranges. Subsequent collection uses a configurable 15-minute overlap by default (rather than re-downloading two days on every 120-second cycle). Exact timestamp uniqueness prevents duplicate storage. Every failed historical chunk is persisted in the graph-local recovery ledger and retried on later cycles, even after newer data has arrived. Conflicting values are logged to the graph-local conflicts table rather than overwriting original points.
 
-Metadata records requested and actual initial-history bounds, coverage counts, Hot/Cold counts and collector status. Empty chunks are valid successes; datasource/query failures fail the run. A completely successful empty initial history is marked complete and subsequent cycles move to the short incremental tail instead of repeatedly scanning the full 100-day range. If initial chunks fail, their recovery ledger remains authoritative and the original `initial_collection.status` is promoted from `partial_history` to `success` only after all pending chunks recover. A per-graph OS file lock prevents a second collector process from working on the same graph concurrently. Operational run/successful-chunk ledgers are pruned after the configured retention (30 days by default); unresolved chunks are never pruned. Hot/Cold point counts and eligible timestamp bounds are maintained by SQLite triggers and read as constant-size per-store statistics. Cadence estimation merges only the latest 10,001 indexed timestamps from each store rather than sorting the lifetime Cold history on every cycle.
+The first run requests the configured 100-day history in five-day chunks. Before any initial network request, the collector persists an `initial_backfill` marker. If the process is interrupted or a chunk fails, the next cycle enters recovery mode: it retries only the durable failed/in-progress chunks (bounded by `max_recovery_chunks_per_cycle`) and fetches the short incremental tail. It does not restart the entire 100-day scan merely because no valid timestamp has yet been stored.
 
-Before production: validate SQL query behavior and Grafana field extraction against the live datasource. The collector processes graph targets independently and bounds per-graph request concurrency. Chunk-level progress reports received, newly inserted, already-present, duplicate-in-batch, conflicting, invalid, retried and failed counts. The Grafana maxDataPoints hint follows the last observed cadence and uses a conservative 10-second fallback only before the first observations; it is not a timestamp acceptance rule. Source timestamps are preserved exactly. Newly fetched historical chunks are labeled `historical_backfill`; incremental observations exceeding `max_source_lag_seconds` (30 minutes by default) are labeled `stale`, and timestamps more than `future_timestamp_tolerance_seconds` (120 seconds by default) ahead of receive time are labeled `future_timestamp`. These quality labels do not rewrite or delete raw values; stale/future observations are excluded from Formula V4 calculations. Off-grid classification remains intentionally unassigned until a cadence/phase-neutral definition is validated. Coverage is an explicitly approximate, SQL-calculated estimate from unique timestamps and the median observed interval; no fixed timestamp phase or exact-second requirement is applied.
+Chunk provenance is durable. A retry of an intentionally requested historical range remains `historical_backfill`; a late observation received during normal incremental collection is labeled `stale` when it exceeds `max_source_lag_seconds`. These states are not interchangeable. Stale and future observations remain stored for audit, but Formula V4 excludes them from model calculations.
+
+A successful Grafana response completes its chunk even if the returned records contain duplicate conflicts or invalid points. Such findings remain visible as quality warnings; retrying the same successful source response cannot repair them. Failed network/HTTP/JSON requests stay in the recovery ledger. The ledger also keeps exhausted failures visible instead of silently treating the initial history as complete.
+
+## Bounded resource use
+
+- `max_concurrent_grafana_requests` is a process-wide semaphore shared by every graph and every chunk worker. Nested graph/chunk pools cannot multiply the number of active Grafana requests beyond this limit.
+- Each graph's chunk responses are processed through a bounded in-flight window. Completed Future objects and large Grafana payloads are released before additional ranges are submitted.
+- A response classified as payload-too-large (including HTTP 413) is recursively divided into smaller time ranges, down to `minimum_payload_chunk_seconds`, then retried. A truly oversized minimum range remains a durable failed chunk.
+- The loop targets `collection_interval_seconds` from cycle start, but always waits at least `minimum_cycle_pause_seconds` after an overrun. A slow cycle can no longer trigger an immediate zero-sleep restart.
+
+## Timestamp and quality semantics
+
+Source timestamps are preserved exactly. The collector does not snap them to a canonical 120-second grid or a fixed second/phase. Chunk diagnostics report observed timestamp intervals and their median; phase is explicitly `not_assessed` until it can be inferred and validated independently. Estimated coverage in metadata is a separate approximate storage statistic, not a rule for rejecting source timestamps or automatically retrying a successful query.
+
+Grafana's `maxDataPoints` hint uses the latest observed cadence when available and a conservative fallback before the first observations; it is not a timestamp acceptance rule. Each chunk is committed independently, so a failed range does not discard successful ranges.
+
+## Storage
+
+Each graph has Hot and Cold SQLite stores. Hot retains the rolling configured window; older points are copied and value-verified in Cold before deletion from Hot. Exact `value_raw` text is retained alongside the floating-point analytical column. Exact raw values cannot be reconstructed for legacy rows whose source text was not retained before this schema existed.
+
+A per-graph OS file lock prevents two Collector instances from writing the same graph concurrently. SQLite WAL, bounded metadata refresh, per-store counters and bounded recent-timestamp cadence estimation are retained. The timestamp primary key is already indexed by SQLite; a redundant second timestamp index is removed during store initialization.
+
+Before production rollout, run the focused offline collector tests and validate Grafana query behavior against the live datasource. No raw database, artifact, or historical data needs to be deleted for these code changes.
