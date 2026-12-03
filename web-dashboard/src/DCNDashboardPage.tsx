@@ -1091,7 +1091,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
   const [sourceNotice, setSourceNotice] = useState("");
   const [v4BandLayers, setV4BandLayers] = useState<V4BandVisibility>(V4_DEFAULT_BANDS);
   const requestSequence = useRef(0);
-  const refreshInFlightRef = useRef(false);
+  const refreshInFlightRef = useRef<number | null>(null);
   const v4RegistryCacheRef = useRef<any>(null);
   const v4RegistryRequestRef = useRef<Promise<any> | null>(null);
   const loadV4Registry = useCallback(() => {
@@ -1110,9 +1110,9 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
   const v4LiveRequestRef = useRef<Promise<any> | null>(null);
 
   const refresh = useCallback(async () => {
-    if (refreshInFlightRef.current) return;
-    refreshInFlightRef.current = true;
+    if (refreshInFlightRef.current !== null) return;
     const requestId = ++requestSequence.current;
+    refreshInFlightRef.current = requestId;
     setLoading(true);
     try {
       if (String(dashboardType) === "shad-rubika") {
@@ -1512,7 +1512,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
     } catch (reason) {
       if (requestId === requestSequence.current) setError(errorMessage(reason));
     } finally {
-      refreshInFlightRef.current = false;
+      if (refreshInFlightRef.current === requestId) refreshInFlightRef.current = null;
       if (requestId === requestSequence.current) setLoading(false);
     }
   }, [limit, dashboardType, loadV4Registry]);
@@ -1523,6 +1523,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
     return () => {
       window.clearInterval(timer);
       requestSequence.current += 1;
+      refreshInFlightRef.current = null;
     };
   }, [refresh]);
 
