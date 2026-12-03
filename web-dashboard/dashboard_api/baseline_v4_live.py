@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from bisect import bisect_left, insort
 from decimal import Decimal, InvalidOperation
 import statistics
@@ -44,6 +45,8 @@ CALIBRATION_PATHS = ("near", "middle", "reference", "reference8", "reference_ewm
 SEED_RESIDUAL_SAMPLES = 30
 CALIBRATION_REFRESH_SAMPLES = 30
 MODEL_REPLAY_REFRESH_COOLDOWN_SECONDS = 300.0
+MAX_CONCURRENT_MODEL_REPLAYS = 2
+MAX_QUEUED_MODEL_REPLAYS = 16
 INVALID_QUALITY = {
     # Legacy phase/order/duplicate labels do not invalidate a canonical raw
     # observation. V4 sorts by source timestamp and retains the original clock.
@@ -60,6 +63,14 @@ _MODEL_LOCKS: dict[str, threading.Lock] = {}
 _MODEL_LOCKS_GUARD = threading.Lock()
 _MODEL_REPLAY_JOBS: dict[str, dict] = {}
 _MODEL_REPLAY_JOBS_GUARD = threading.Lock()
+# A dashboard refresh may request many graphs at once. Keep CPU-heavy causal
+# replays inside one process-wide worker pool rather than spawning one Thread
+# per graph; cap the outstanding queue so a large registry cannot accumulate
+# an unbounded number of retained graph jobs.
+_MODEL_REPLAY_EXECUTOR = ThreadPoolExecutor(
+    max_workers=MAX_CONCURRENT_MODEL_REPLAYS,
+    thread_name_prefix="formula-v4-replay",
+)
 
 
 class FormulaV4LiveError(RuntimeError):
@@ -1535,18 +1546,32 @@ def _load_compatible_replay_cache(graph: dict, artifact_id: str):
         return None
 
 
+def _public_replay_job(job: dict) -> dict:
+    """Expose scalar job state only; replay points remain in the disk cache."""
+    return {key: value for key, value in job.items() if not key.startswith("_")}
+
+
 def _run_background_model_replay(graph: dict, token: int) -> None:
     graph_id = str(graph["graph_id"])
+    with _MODEL_REPLAY_JOBS_GUARD:
+        current = _MODEL_REPLAY_JOBS.get(graph_id)
+        if current and current.get("token") == token:
+            current["status"] = "running"
+            current["started_at"] = time.time()
     try:
-        points, diagnostics, artifact_id = _get_model(graph)
+        # _get_model writes the completed replay cache atomically. Do not retain
+        # its 2,000 chart points (or the full diagnostic object) in this global
+        # scheduler registry; subsequent dashboard polls load the cache file.
+        _points, diagnostics, artifact_id = _get_model(graph)
         result = {
             "status": "completed",
             "artifact_id": artifact_id,
-            "points": points,
-            "diagnostics": diagnostics,
             "signature": _normalise_signature(
                 diagnostics.get("hot_cold_signature") or _db_signature(_db_paths(graph_id))
             ),
+            "model_readiness": diagnostics.get("model_readiness") or diagnostics.get("status"),
+            "compute_seconds": diagnostics.get("compute_seconds"),
+            "model_point_count": len(_points or []),
             "finished_at": time.time(),
         }
     except Exception as exc:
@@ -1567,8 +1592,8 @@ def _schedule_background_model_replay(graph: dict, artifact_id: str, signature, 
     signature = _normalise_signature(signature)
     with _MODEL_REPLAY_JOBS_GUARD:
         current = _MODEL_REPLAY_JOBS.get(graph_id)
-        if current and current.get("status") == "running":
-            return dict(current)
+        if current and current.get("status") in {"running", "queued"}:
+            return _public_replay_job(current)
         if (
             current
             and current.get("status") == "failed"
@@ -1576,7 +1601,7 @@ def _schedule_background_model_replay(graph: dict, artifact_id: str, signature, 
             and current.get("requested_signature") == signature
             and time.time() - float(current.get("finished_at") or 0) < 120
         ):
-            return dict(current)
+            return _public_replay_job(current)
         if (
             has_cached_model
             and current
@@ -1590,25 +1615,44 @@ def _schedule_background_model_replay(graph: dict, artifact_id: str, signature, 
                 0.0,
                 MODEL_REPLAY_REFRESH_COOLDOWN_SECONDS - (time.time() - float(current.get("finished_at") or 0)),
             )
-            return throttled
+            return _public_replay_job(throttled)
+
+        outstanding = sum(
+            1 for item in _MODEL_REPLAY_JOBS.values()
+            if item.get("status") in {"queued", "running"}
+        )
+        if outstanding >= MAX_QUEUED_MODEL_REPLAYS:
+            return {
+                "status": "queued_limit",
+                "artifact_id": artifact_id,
+                "requested_signature": signature,
+                "queue_limit": MAX_QUEUED_MODEL_REPLAYS,
+                "outstanding_jobs": outstanding,
+            }
+
         token = time.monotonic_ns()
         job = {
             "token": token,
-            "status": "running",
+            "status": "queued",
             "artifact_id": artifact_id,
             "requested_signature": signature,
-            "started_at": time.time(),
+            "queued_at": time.time(),
         }
         _MODEL_REPLAY_JOBS[graph_id] = job
-        worker = threading.Thread(
-            target=_run_background_model_replay,
-            args=(graph, token),
-            name=f"formula-v4-replay-{graph_id}",
-            daemon=True,
-        )
-        worker.start()
-        return dict(job)
-
+        try:
+            # The executor runs at most MAX_CONCURRENT_MODEL_REPLAYS graph
+            # replays at a time; the rest wait in a small bounded work queue.
+            job["_future"] = _MODEL_REPLAY_EXECUTOR.submit(
+                _run_background_model_replay, graph, token
+            )
+        except RuntimeError as exc:
+            job.update({
+                "status": "failed",
+                "artifact_id": artifact_id,
+                "error": f"Replay worker pool rejected the job: {exc}",
+                "finished_at": time.time(),
+            })
+        return _public_replay_job(job)
 
 def _get_model_for_dashboard(graph: dict):
     """Return a compatible cached model immediately and refresh it off-request."""
@@ -1637,18 +1681,9 @@ def _get_model_for_dashboard(graph: dict):
     current_signature = _normalise_signature(_db_signature(_db_paths(graph_id)))
     artifact_quality_status = str((artifact.get("quality") or {}).get("status") or "UNKNOWN")
 
-    cached = None
-    with _MODEL_REPLAY_JOBS_GUARD:
-        job = _MODEL_REPLAY_JOBS.get(graph_id)
-        if job and job.get("artifact_id") == artifact_id and job.get("status") == "completed":
-            cached = {
-                "points": job.get("points") or [],
-                "diagnostics": job.get("diagnostics") or {},
-                "signature": job.get("signature"),
-            }
-
-    if cached is None:
-        cached = _load_compatible_replay_cache(graph, artifact_id)
+    # Replay output is stored atomically on disk by the worker. Keep the
+    # process-wide job registry small and load only the graph being requested.
+    cached = _load_compatible_replay_cache(graph, artifact_id)
 
     cache_is_fresh = bool(
         cached is not None
@@ -1669,6 +1704,15 @@ def _get_model_for_dashboard(graph: dict):
                 diagnostics["replay_refresh_note"] = (
                     "The last completed model remains visible while raw telemetry updates. "
                     "A full historical replay is rate-limited to avoid restarting it for every new source sample."
+                )
+            elif (job or {}).get("status") == "queued":
+                diagnostics["replay_refresh_note"] = (
+                    "The last completed model remains visible while this graph waits in the bounded global replay queue."
+                )
+            elif (job or {}).get("status") == "queued_limit":
+                diagnostics["replay_refresh_note"] = (
+                    "The global replay queue is full. Raw telemetry and the last completed model remain visible; "
+                    "this graph will be reconsidered on the next dashboard refresh."
                 )
             else:
                 diagnostics["replay_refresh_note"] = (
@@ -1698,6 +1742,11 @@ def _get_model_for_dashboard(graph: dict):
         ),
         **source_meta,
     }
+    if job and job.get("status") == "queued_limit":
+        diagnostics["reason"] = (
+            "The Formula V4 initial artifact is present. The global replay queue is currently full; "
+            "raw data remains available and replay will be reconsidered on a later refresh."
+        )
     if job and job.get("status") == "failed":
         diagnostics["status"] = "MODEL_ERROR"
         diagnostics["model_readiness"] = "MODEL_ERROR"
