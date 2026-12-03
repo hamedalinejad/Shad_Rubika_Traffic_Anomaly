@@ -728,6 +728,8 @@ function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS, v4Bands = V4_DE
             <span>Artifact quality · {item.v4_diagnostics?.artifact_quality_status || (item.v4_status === "BASELINE_NOT_BUILT" ? "MISSING" : "CHECKING")}</span>
             <span>Model readiness · {item.v4_diagnostics?.model_readiness || item.v4_status}</span>
             <span>Model refresh · {item.v4_diagnostics?.replay_refresh_status || (item.v4_status === "MODEL_REPLAYING" ? "RUNNING" : "—")}</span>
+            {item.v4_diagnostics?.replay_refresh_note && <span>{item.v4_diagnostics.replay_refresh_note}</span>}
+            {item.v4_diagnostics?.replay_error && <span>Replay error · {item.v4_diagnostics.replay_error}</span>}
             <span>Data health · {item.v4_diagnostics?.data_health || "UNKNOWN"}</span>
             <span>Latest source sample · {latest ? timeLabel(Number(latest.source_timestamp_ms ?? latest.timestamp_ms)) + " IRAN" : "—"} · Lag {latest?.source_lag_seconds == null ? "—" : fmtV4(latest.source_lag_seconds) + "s"}</span>
             <span>Cadence · {fmtV4(audit.median_interval_seconds)}s · Phase conformity · {audit.phase_conformity_ratio == null ? "—" : fmtV4(Number(audit.phase_conformity_ratio) * 100) + "%" } · Gaps · {fmtV4(audit.gap_count)}</span>
