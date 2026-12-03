@@ -309,12 +309,19 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
     mode = "initial"
     start_ms = max(0, now_ms - int(cfg.get("initial_history_days", 100)) * 86400000)
     try:
-        client = _client(cfg)
         last = store.latest_timestamp()
         metadata = json.loads(store.metadata_path.read_text(encoding="utf-8"))
-        initial_status = str((metadata.get("initial_collection") or {}).get("status") or "not_started").casefold()
+        initial = metadata.get("initial_collection") or {}
+        initial_status = str(initial.get("status") or "not_started").casefold()
         initial_complete = initial_status in {"success", "success_with_quality_warnings"}
-        initial_in_progress = initial_status in {"initial_backfill", "partial_history", "partial", "error"}
+        has_initial_bounds = (
+            initial.get("requested_from_ms") is not None
+            and initial.get("requested_to_ms") is not None
+        )
+        initial_in_progress = (
+            initial_status in {"initial_backfill", "partial_history", "partial"}
+            or (initial_status == "error" and has_initial_bounds)
+        )
         has_chunk_history = store.has_chunk_history()
         if initial_in_progress or (has_chunk_history and not initial_complete and last is None):
             mode = "recovery"
@@ -378,6 +385,10 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
             store.mark_initial_collection_started(
                 start_ms, now_ms, chunk_days=int(cfg.get("chunk_days", 5))
             )
+        # Resolve credentials after the initial-backfill marker is durable. A
+        # configuration/authentication error must not leave the graph marked
+        # as an untracked generic error before its requested history is known.
+        client = _client(cfg)
         summary = _fetch(
             client, graph, ranges, cfg, store, query_hash,
             historical_ranges=historical_ranges,
