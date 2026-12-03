@@ -1684,10 +1684,14 @@ def _get_model_unlocked(graph: dict):
             **source_meta,
         }
         return points, diagnostics, None
+    # The versioned path is the only write target. A legacy shared cache may
+    # be consulted for compatibility, but never overwritten by a candidate
+    # replay while the previously active artifact is still serving.
     cache_path = _cache_path(graph["graph_id"], artifact_id or "RAW_ONLY")
+    cache_read_path = cache_path
     legacy_cache_path = _cache_path(graph["graph_id"])
     if not cache_path.is_file() and legacy_cache_path.is_file():
-        cache_path = legacy_cache_path
+        cache_read_path = legacy_cache_path
     fingerprint = json.dumps({
         "artifact_id": artifact_id or "RAW_ONLY",
         "engine_version": REPLAY_ENGINE_VERSION,
@@ -1695,9 +1699,9 @@ def _get_model_unlocked(graph: dict):
         "latest": source_meta.get("latest_timestamp_ms"),
         "raw_count": source_meta.get("raw_count"),
     }, sort_keys=True)
-    if cache_path.is_file():
+    if cache_read_path.is_file():
         try:
-            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            cached = json.loads(cache_read_path.read_text(encoding="utf-8"))
             if cached.get("fingerprint") == fingerprint:
                 cached_points = cached.get("points", [])
                 cached_diagnostics = dict(cached.get("diagnostics", {}))

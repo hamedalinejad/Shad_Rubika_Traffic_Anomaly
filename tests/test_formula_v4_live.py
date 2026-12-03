@@ -379,6 +379,54 @@ class FormulaV4LiveTests(unittest.TestCase):
             self.assertEqual(active_after["artifact_id"], "candidate-version")
             self.assertFalse((root / "candidate.json").exists())
 
+    def test_candidate_replay_writes_versioned_cache_without_overwriting_legacy_cache(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            graph = {"graph_id": "candidate-cache-write", "series_id": "TEST"}
+            artifact_id = "candidate-version"
+            signature = [("hot.sqlite", 11, 12)]
+            legacy_path = Path(temporary) / graph["graph_id"] / "live_replay_cache.json"
+            legacy_path.parent.mkdir(parents=True)
+            legacy_payload = {
+                "fingerprint": json.dumps({
+                    "artifact_id": "previous-active",
+                    "engine_version": "old-engine",
+                    "signature": signature,
+                    "latest": 100,
+                    "raw_count": 1,
+                }, sort_keys=True),
+                "points": [{"actual_raw": 10}],
+                "diagnostics": {"status": "CALIBRATED_REVIEW"},
+            }
+            legacy_path.write_text(json.dumps(legacy_payload), encoding="utf-8")
+            artifact = {
+                "quality": {"status": "READY_FOR_REPLAY_CALIBRATION"},
+                "source": {"artifact_cutoff_timestamp_ms": 1},
+                "seasonal": {"slots": {}},
+                "initial_state": {},
+            }
+            raw = [(120_000, 1.0, None, 1.0, "accepted", "1")]
+            fake_diagnostics = {
+                "status": "WARMUP",
+                "model_readiness": "WARMUP",
+                "model_output_last_timestamp_ms": 120_000,
+                "hot_cold_signature": signature,
+            }
+            with patch("dashboard_api.baseline_v4_live.ARTIFACT_ROOT", Path(temporary)), \
+                 patch("dashboard_api.baseline_v4_live._read_raw", return_value=(raw, {
+                     "latest_timestamp_ms": 120_000,
+                     "raw_count": 1,
+                     "valid_count": 1,
+                     "hot_cold_signature": signature,
+                 }, signature)), \
+                 patch("dashboard_api.baseline_v4_live._artifact_for", return_value=(artifact_id, artifact)), \
+                 patch("dashboard_api.baseline_v4_live._replay", return_value=([{"actual_raw": 1.0}], fake_diagnostics)):
+                points, diagnostics, selected_id = live._get_model_unlocked(graph)
+                versioned_path = live._cache_path(graph["graph_id"], artifact_id)
+            self.assertEqual(selected_id, artifact_id)
+            self.assertEqual(points[0]["actual_raw"], 1.0)
+            self.assertTrue(versioned_path.is_file())
+            self.assertEqual(json.loads(legacy_path.read_text(encoding="utf-8")), legacy_payload)
+
     def test_replay_cache_isolated_by_artifact_version(self):
         with tempfile.TemporaryDirectory() as temporary:
             with patch("dashboard_api.baseline_v4_live.ARTIFACT_ROOT", Path(temporary)):
