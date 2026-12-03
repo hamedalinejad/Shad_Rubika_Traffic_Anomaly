@@ -222,12 +222,14 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     ]
     training_valid = [
         point for point in training_history
-        if math.isfinite(point[1]) and point[1] >= 0
+        if math.isfinite(point[1]) and Decimal(str(point[6])).is_finite()
+        and Decimal(str(point[6])) >= 0
         and str(point[4] or "unknown").casefold() not in excluded_quality
     ]
     validation_valid = [
         point for point in validation_history
-        if math.isfinite(point[1]) and point[1] >= 0
+        if math.isfinite(point[1]) and Decimal(str(point[6])).is_finite()
+        and Decimal(str(point[6])) >= 0
         and str(point[4] or "unknown").casefold() not in excluded_quality
     ]
     training_span_days = (
@@ -377,7 +379,10 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     }
     read_quality = dict(graph.get("_read_quality") or {})
     history_non_finite_count = sum(1 for point in history if not math.isfinite(point[1]))
-    history_negative_count = sum(1 for point in history if math.isfinite(point[1]) and point[1] < 0)
+    history_negative_count = sum(
+        1 for point in history
+        if Decimal(str(point[6])).is_finite() and Decimal(str(point[6])) < 0
+    )
     history_quality_excluded_count = sum(
         1 for point in history
         if str(point[4] or "unknown").casefold() in excluded_quality
