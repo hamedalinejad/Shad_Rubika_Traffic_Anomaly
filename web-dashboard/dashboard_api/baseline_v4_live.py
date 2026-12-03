@@ -43,6 +43,7 @@ MIN_REFERENCE_SAMPLES = 8
 CALIBRATION_PATHS = ("near", "middle", "reference", "reference8", "reference_ewma")
 SEED_RESIDUAL_SAMPLES = 30
 CALIBRATION_REFRESH_SAMPLES = 30
+MODEL_REPLAY_REFRESH_COOLDOWN_SECONDS = 300.0
 INVALID_QUALITY = {
     # Legacy phase/order/duplicate labels do not invalidate a canonical raw
     # observation. V4 sorts by source timestamp and retains the original clock.
@@ -1561,7 +1562,7 @@ def _run_background_model_replay(graph: dict, token: int) -> None:
             current.update(result)
 
 
-def _schedule_background_model_replay(graph: dict, artifact_id: str, signature) -> dict:
+def _schedule_background_model_replay(graph: dict, artifact_id: str, signature, *, has_cached_model: bool = False) -> dict:
     graph_id = str(graph["graph_id"])
     signature = _normalise_signature(signature)
     with _MODEL_REPLAY_JOBS_GUARD:
@@ -1576,6 +1577,20 @@ def _schedule_background_model_replay(graph: dict, artifact_id: str, signature) 
             and time.time() - float(current.get("finished_at") or 0) < 120
         ):
             return dict(current)
+        if (
+            has_cached_model
+            and current
+            and current.get("status") == "completed"
+            and current.get("artifact_id") == artifact_id
+            and time.time() - float(current.get("finished_at") or 0) < MODEL_REPLAY_REFRESH_COOLDOWN_SECONDS
+        ):
+            throttled = dict(current)
+            throttled["status"] = "throttled"
+            throttled["cooldown_seconds_remaining"] = max(
+                0.0,
+                MODEL_REPLAY_REFRESH_COOLDOWN_SECONDS - (time.time() - float(current.get("finished_at") or 0)),
+            )
+            return throttled
         token = time.monotonic_ns()
         job = {
             "token": token,
@@ -1641,17 +1656,25 @@ def _get_model_for_dashboard(graph: dict):
     )
     job = None
     if not cache_is_fresh:
-        job = _schedule_background_model_replay(graph, artifact_id, current_signature)
+        job = _schedule_background_model_replay(
+            graph, artifact_id, current_signature, has_cached_model=cached is not None
+        )
 
     if cached is not None:
         diagnostics = dict(cached.get("diagnostics") or {})
         diagnostics["artifact_quality_status"] = artifact_quality_status
-        diagnostics["replay_refresh_status"] = "CURRENT" if cache_is_fresh else str((job or {}).get("status") or "RUNNING")
+        diagnostics["replay_refresh_status"] = "CURRENT" if cache_is_fresh else str((job or {}).get("status") or "RUNNING").upper()
         if not cache_is_fresh:
-            diagnostics["replay_refresh_note"] = (
-                "Showing the last completed Formula V4 model while the newest SQLite data is replayed. "
-                "Raw telemetry continues to update independently."
-            )
+            if (job or {}).get("status") == "throttled":
+                diagnostics["replay_refresh_note"] = (
+                    "The last completed model remains visible while raw telemetry updates. "
+                    "A full historical replay is rate-limited to avoid restarting it for every new source sample."
+                )
+            else:
+                diagnostics["replay_refresh_note"] = (
+                    "Showing the last completed Formula V4 model while the newest SQLite data is replayed. "
+                    "Raw telemetry continues to update independently."
+                )
             if job and job.get("status") == "failed":
                 diagnostics["replay_error"] = str(job.get("error") or "Unknown Formula V4 replay error.")
         return list(cached.get("points") or []), diagnostics, artifact_id
