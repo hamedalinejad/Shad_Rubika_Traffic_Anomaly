@@ -57,6 +57,8 @@ except ZoneInfoNotFoundError:
     TZ = timezone(timedelta(hours=3, minutes=30))
 _MODEL_LOCKS: dict[str, threading.Lock] = {}
 _MODEL_LOCKS_GUARD = threading.Lock()
+_MODEL_REPLAY_JOBS: dict[str, dict] = {}
+_MODEL_REPLAY_JOBS_GUARD = threading.Lock()
 
 
 class FormulaV4LiveError(RuntimeError):
@@ -1501,6 +1503,184 @@ def _get_model(graph: dict):
         return _get_model_unlocked(graph)
 
 
+def _normalise_signature(value):
+    """Convert tuple-based file signatures to their JSON-stable representation."""
+    return json.loads(json.dumps(value))
+
+
+def _load_compatible_replay_cache(graph: dict, artifact_id: str):
+    cache_path = _cache_path(graph["graph_id"])
+    if not cache_path.is_file():
+        return None
+    try:
+        cached = json.loads(cache_path.read_text(encoding="utf-8"))
+        fingerprint = json.loads(str(cached.get("fingerprint") or "{}"))
+        if (
+            str(fingerprint.get("artifact_id") or "") != str(artifact_id)
+            or str(fingerprint.get("engine_version") or "") != REPLAY_ENGINE_VERSION
+        ):
+            return None
+        points = cached.get("points")
+        diagnostics = cached.get("diagnostics")
+        if not isinstance(points, list) or not isinstance(diagnostics, dict):
+            return None
+        return {
+            "points": points,
+            "diagnostics": diagnostics,
+            "signature": fingerprint.get("signature"),
+            "fingerprint": fingerprint,
+        }
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _run_background_model_replay(graph: dict, token: int) -> None:
+    graph_id = str(graph["graph_id"])
+    try:
+        points, diagnostics, artifact_id = _get_model(graph)
+        result = {
+            "status": "completed",
+            "artifact_id": artifact_id,
+            "points": points,
+            "diagnostics": diagnostics,
+            "signature": _normalise_signature(
+                diagnostics.get("hot_cold_signature") or _db_signature(_db_paths(graph_id))
+            ),
+            "finished_at": time.time(),
+        }
+    except Exception as exc:
+        result = {
+            "status": "failed",
+            "artifact_id": None,
+            "error": f"{type(exc).__name__}: {exc}",
+            "finished_at": time.time(),
+        }
+    with _MODEL_REPLAY_JOBS_GUARD:
+        current = _MODEL_REPLAY_JOBS.get(graph_id)
+        if current and current.get("token") == token:
+            current.update(result)
+
+
+def _schedule_background_model_replay(graph: dict, artifact_id: str, signature) -> dict:
+    graph_id = str(graph["graph_id"])
+    signature = _normalise_signature(signature)
+    with _MODEL_REPLAY_JOBS_GUARD:
+        current = _MODEL_REPLAY_JOBS.get(graph_id)
+        if current and current.get("status") == "running":
+            return dict(current)
+        if (
+            current
+            and current.get("status") == "failed"
+            and current.get("artifact_id") == artifact_id
+            and current.get("requested_signature") == signature
+            and time.time() - float(current.get("finished_at") or 0) < 120
+        ):
+            return dict(current)
+        token = time.monotonic_ns()
+        job = {
+            "token": token,
+            "status": "running",
+            "artifact_id": artifact_id,
+            "requested_signature": signature,
+            "started_at": time.time(),
+        }
+        _MODEL_REPLAY_JOBS[graph_id] = job
+        worker = threading.Thread(
+            target=_run_background_model_replay,
+            args=(graph, token),
+            name=f"formula-v4-replay-{graph_id}",
+            daemon=True,
+        )
+        worker.start()
+        return dict(job)
+
+
+def _get_model_for_dashboard(graph: dict):
+    """Return a compatible cached model immediately and refresh it off-request."""
+    graph_id = str(graph["graph_id"])
+    raw_artifact_id, artifact = _artifact_for(graph)
+    if not raw_artifact_id or artifact is None:
+        raw, source_meta = _read_recent_raw(graph, 720)
+        points = _raw_only_points(raw)
+        reason = (
+            "No Formula V4 initial artifact is available for this graph. "
+            "A legacy Baseline under data/baseline does not create a Formula V4 artifact; "
+            "build the initial profile from the Formula V4 page for this graph."
+        )
+        diagnostics = {
+            "status": "BASELINE_NOT_BUILT",
+            "model_readiness": "BASELINE_NOT_BUILT",
+            "raw_only": True,
+            "raw_points_available": len(points),
+            "artifact_quality_status": "MISSING",
+            "reason": reason,
+            **source_meta,
+        }
+        return points, diagnostics, None
+
+    artifact_id = str(raw_artifact_id)
+    current_signature = _normalise_signature(_db_signature(_db_paths(graph_id)))
+    artifact_quality_status = str((artifact.get("quality") or {}).get("status") or "UNKNOWN")
+
+    cached = None
+    with _MODEL_REPLAY_JOBS_GUARD:
+        job = _MODEL_REPLAY_JOBS.get(graph_id)
+        if job and job.get("artifact_id") == artifact_id and job.get("status") == "completed":
+            cached = {
+                "points": job.get("points") or [],
+                "diagnostics": job.get("diagnostics") or {},
+                "signature": job.get("signature"),
+            }
+
+    if cached is None:
+        cached = _load_compatible_replay_cache(graph, artifact_id)
+
+    cache_is_fresh = bool(
+        cached is not None
+        and cached.get("signature") == current_signature
+    )
+    job = None
+    if not cache_is_fresh:
+        job = _schedule_background_model_replay(graph, artifact_id, current_signature)
+
+    if cached is not None:
+        diagnostics = dict(cached.get("diagnostics") or {})
+        diagnostics["artifact_quality_status"] = artifact_quality_status
+        diagnostics["replay_refresh_status"] = "CURRENT" if cache_is_fresh else str((job or {}).get("status") or "RUNNING")
+        if not cache_is_fresh:
+            diagnostics["replay_refresh_note"] = (
+                "Showing the last completed Formula V4 model while the newest SQLite data is replayed. "
+                "Raw telemetry continues to update independently."
+            )
+        return list(cached.get("points") or []), diagnostics, artifact_id
+
+    # A new artifact or a cold start must not hold the HTTP request for a
+    # multi-week causal replay. Return bounded raw points while the worker
+    # builds the model cache; subsequent 30-second dashboard refreshes pick
+    # up the completed model.
+    raw, source_meta = _read_recent_raw(graph, 720)
+    points = _raw_only_points(raw)
+    diagnostics = {
+        "status": "MODEL_REPLAYING",
+        "model_readiness": "REPLAYING",
+        "raw_only": True,
+        "raw_points_available": len(points),
+        "artifact_quality_status": artifact_quality_status,
+        "replay_refresh_status": str((job or {}).get("status") or "RUNNING"),
+        "reason": (
+            "The Formula V4 initial artifact is present. Causal replay is running in the background; "
+            "the last completed model will appear automatically when the replay finishes."
+        ),
+        **source_meta,
+    }
+    if job and job.get("status") == "failed":
+        diagnostics["status"] = "MODEL_ERROR"
+        diagnostics["model_readiness"] = "MODEL_ERROR"
+        diagnostics["replay_error"] = job.get("error")
+        diagnostics["reason"] = "Formula V4 background replay failed: " + str(job.get("error") or "unknown error")
+    return points, diagnostics, artifact_id
+
+
 def _select_requested_window(model_points, requested_timestamps, margin_ms=15 * 60 * 1000):
     """Select V4 observations by the requested chart time window, not exact timestamp equality.
 
@@ -1624,7 +1804,7 @@ def handle_post(handler, path, parsed):
             if len(timestamps) > 1000:
                 timestamps = timestamps[-1000:]
             try:
-                model_points, diagnostics, artifact_id = _get_model(graph)
+                model_points, diagnostics, artifact_id = _get_model_for_dashboard(graph)
                 if model_points is None:
                     response[series_id] = {
                         "status": diagnostics.get("status", "UNAVAILABLE"),
@@ -1638,7 +1818,7 @@ def handle_post(handler, path, parsed):
                 status = diagnostics.get("status", "WARMUP")
                 reason = (
                     diagnostics.get("reason")
-                    if window_points and status == "BASELINE_NOT_BUILT"
+                    if window_points and status in {"BASELINE_NOT_BUILT", "MODEL_REPLAYING", "MODEL_ERROR"}
                     else None
                 )
                 if not window_points:
