@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, RefreshCw, Search, Waves } from "lucide-react";
-import { errorMessage, fetchBaselineCurves, fetchBaselineV4Info, fetchBaselineV4Live, fetchDcnDashboard, fetchMciWanDashboard, fetchSourceDashboard } from "./api/client";
+import { errorMessage, fetchBaselineCurves, fetchBaselineV4Info, fetchBaselineV4Live, fetchBaselineV4Raw, fetchDcnDashboard, fetchMciWanDashboard, fetchSourceDashboard } from "./api/client";
 import "./QueryAnalytics.css";
 
 type DcnPoint = {
@@ -104,7 +104,7 @@ type V4Point = {
 type V4LayerVisibility = { actual: boolean; seasonal: boolean; near: boolean; middle: boolean; reference: boolean; reference8: boolean; referenceEwma: boolean };
 type V4BandVisibility = { near: boolean; middle: boolean; reference: boolean; reference8: boolean; referenceEwma: boolean };
 const V4_DEFAULT_BANDS: V4BandVisibility = { near: true, middle: false, reference: false, reference8: false, referenceEwma: false };
-const V4_DEFAULT_LAYERS: V4LayerVisibility = { actual: false, seasonal: true, near: true, middle: false, reference: false, reference8: false, referenceEwma: false };
+const V4_DEFAULT_LAYERS: V4LayerVisibility = { actual: true, seasonal: true, near: true, middle: false, reference: false, reference8: false, referenceEwma: false };
 const V4_HIDDEN_LAYERS: V4LayerVisibility = { actual: false, seasonal: false, near: false, middle: false, reference: false, reference8: false, referenceEwma: false };
 const V4_LINE_CONFIG = [
   { key: "actual_raw", layer: "actual", label: "V4 Actual", color: "#2563eb", dash: "none" },
@@ -1091,6 +1091,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
   const [sourceNotice, setSourceNotice] = useState("");
   const [v4BandLayers, setV4BandLayers] = useState<V4BandVisibility>(V4_DEFAULT_BANDS);
   const requestSequence = useRef(0);
+  const refreshInFlightRef = useRef(false);
   const v4RegistryCacheRef = useRef<any>(null);
   const v4RegistryRequestRef = useRef<Promise<any> | null>(null);
   const loadV4Registry = useCallback(() => {
@@ -1109,13 +1110,15 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
   const v4LiveRequestRef = useRef<Promise<any> | null>(null);
 
   const refresh = useCallback(async () => {
+    if (refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
     const requestId = ++requestSequence.current;
     setLoading(true);
     try {
       if (String(dashboardType) === "shad-rubika") {
-        // This page is intentionally isolated from every legacy Bus / Grafana
-        // dashboard endpoint. Both charts and every analytical layer are read
-        // from the Formula V4 collector's per-graph Hot/Cold SQLite stores.
+        // Read raw values through a fast SQLite-only endpoint first. The
+        // expensive causal replay is an optional overlay and must never block
+        // the first visible chart frame.
         const info = await loadV4Registry();
         const graphOrder = ["SHAD_RUBIKA_TRAFFIC", "SHAD_RUBIKA_SESSIONS"];
         const registryGraphs = Array.isArray(info.graphs) ? info.graphs : [];
@@ -1127,26 +1130,15 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
         }
 
         const pointCount = Math.max(1, Math.min(720, Math.floor(Number(limit) || 180)));
-        const now = Date.now();
-        const targets = Array.from(
-          { length: pointCount },
-          (_, index) => now - (pointCount - 1 - index) * 120_000,
-        );
-        const timestampsBySeries = Object.fromEntries(
-          graphs.map((graph: any) => [String(graph.series_id), targets]),
-        );
-        const v4Result = await fetchBaselineV4Live(timestampsBySeries);
+        const rawResult = await fetchBaselineV4Raw(graphOrder, pointCount);
         if (requestId !== requestSequence.current) return;
 
-        const items: Record<string, any> = v4Result?.items || {};
+        const rawItems: Record<string, any> = rawResult?.items || {};
         const panels: DcnPanel[] = graphs.map((graph: any, index: number) => {
           const seriesId = String(graph.series_id);
-          const item = items[seriesId] || {};
-          const v4Points = (Array.isArray(item.points) ? item.points : []).filter((point: any) => {
-            const timestamp = Number(point.source_timestamp_ms ?? point.timestamp_ms);
-            return Number.isFinite(timestamp) && timestamp >= targets[0] && timestamp <= targets[targets.length - 1];
-          });
-          const rawPoints: DcnPoint[] = v4Points
+          const item = rawItems[seriesId] || {};
+          const rawV4Points = Array.isArray(item.points) ? item.points : [];
+          const rawPoints: DcnPoint[] = rawV4Points
             .filter((point: any) => Number.isFinite(Number(point.actual_raw))
               && Number.isFinite(Number(point.source_timestamp_ms ?? point.timestamp_ms)))
             .map((point: any) => ({
@@ -1163,17 +1155,17 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
             status: rawPoints.length ? "ready" : "no_data",
             reason: item.reason || (rawPoints.length ? null : "No raw points are available in the Formula V4 SQLite store."),
             points: rawPoints,
-            v4_points: v4Points,
-            v4_status: String(item.status || "UNAVAILABLE"),
-            v4_reason: item.reason || null,
-            v4_artifact_id: item.artifact_id || null,
-            v4_matched_points: Number(item.matched_points || v4Points.length),
-            v4_exact_timestamp_matches: Number(item.exact_timestamp_matches || 0),
-            v4_time_alignment: item.time_alignment || "source_timestamps",
-            v4_requested_window_start_ms: item.requested_window_start_ms ?? null,
-            v4_requested_window_end_ms: item.requested_window_end_ms ?? null,
-            v4_available_window_start_ms: item.available_window_start_ms ?? null,
-            v4_available_window_end_ms: item.available_window_end_ms ?? null,
+            v4_points: rawV4Points,
+            v4_status: rawPoints.length ? "RAW_LOADING" : String(item.status || "NO_DATA"),
+            v4_reason: rawPoints.length ? "Raw telemetry is visible; Formula V4 analytical layers are loading in the background." : item.reason || null,
+            v4_artifact_id: null,
+            v4_matched_points: rawPoints.length,
+            v4_exact_timestamp_matches: 0,
+            v4_time_alignment: "independent_source_timestamps",
+            v4_requested_window_start_ms: rawPoints[0]?.timestamp_ms ?? null,
+            v4_requested_window_end_ms: rawPoints[rawPoints.length - 1]?.timestamp_ms ?? null,
+            v4_available_window_start_ms: null,
+            v4_available_window_end_ms: item.latest_valid_timestamp_ms ?? item.latest_timestamp_ms ?? null,
             v4_diagnostics: item.diagnostics || {},
           };
           return {
@@ -1183,6 +1175,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
             series: [series],
           };
         });
+
         const readyCount = panels.filter((panel) => panel.series[0]?.points.length > 0).length;
         setData({
           status: "ok",
@@ -1195,9 +1188,72 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
           point_limit_per_series: pointCount,
           panels,
         });
-        setSourceNotice("Source: Formula V4 collector · per-graph SQLite Hot/Cold stores. Legacy Grafana exports, Bus points and legacy Baseline APIs are not used on this page.");
+        setSourceNotice("Raw Shad/Rubika telemetry is loaded directly from the Formula V4 SQLite stores. Causal model and uncertainty layers are calculated separately.");
         setLastUpdatedAt(Date.now());
         setError("");
+
+        // Use the timestamps actually stored for each graph. Share one replay
+        // across refreshes so a replay longer than 30 seconds cannot starve the
+        // page by repeatedly invalidating its own previous request.
+        const timestampsBySeries = Object.fromEntries(graphOrder.map((seriesId) => {
+          const timestamps = (Array.isArray(rawItems[seriesId]?.points) ? rawItems[seriesId].points : [])
+            .map((point: any) => Number(point.source_timestamp_ms ?? point.timestamp_ms))
+            .filter((timestamp: number) => Number.isSafeInteger(timestamp) && timestamp > 0);
+          return [seriesId, timestamps.length ? timestamps : [Date.now()]];
+        }));
+        const v4Request = v4LiveRequestRef.current || (() => {
+          const pending = fetchBaselineV4Live(timestampsBySeries).catch((reason) => ({
+            items: Object.fromEntries(graphOrder.map((seriesId) => [
+              seriesId,
+              { status: "API_UNAVAILABLE", reason: errorMessage(reason), points: [] },
+            ])),
+          }));
+          const shared = pending.finally(() => {
+            if (v4LiveRequestRef.current === shared) v4LiveRequestRef.current = null;
+          });
+          v4LiveRequestRef.current = shared;
+          return shared;
+        })();
+
+        void v4Request.then((v4Result) => {
+          if (requestId !== requestSequence.current) return;
+          const v4Items: Record<string, any> = v4Result?.items || {};
+          setData((current) => {
+            if (!current || current.dashboard_title !== "Shad / Rubika · Formula V4 collector database") return current;
+            const updatedPanels = current.panels.map((panel) => ({
+              ...panel,
+              series: panel.series.map((series) => {
+                const item = series.series_id ? v4Items[series.series_id] : null;
+                if (!item) return series;
+                const calculatedPoints = Array.isArray(item.points) ? item.points : [];
+                return {
+                  ...series,
+                  status: series.points.length ? "ready" : calculatedPoints.length ? "ready" : series.status,
+                  v4_points: calculatedPoints.length ? calculatedPoints : (series.v4_points || []),
+                  v4_status: String(item.status || "UNAVAILABLE"),
+                  v4_reason: item.reason || (calculatedPoints.length ? null : series.v4_reason),
+                  v4_artifact_id: item.artifact_id || null,
+                  v4_matched_points: Number(item.matched_points ?? calculatedPoints.length),
+                  v4_exact_timestamp_matches: Number(item.exact_timestamp_matches || 0),
+                  v4_time_alignment: item.time_alignment || "independent_source_timestamps",
+                  v4_requested_window_start_ms: item.requested_window_start_ms ?? series.v4_requested_window_start_ms,
+                  v4_requested_window_end_ms: item.requested_window_end_ms ?? series.v4_requested_window_end_ms,
+                  v4_available_window_start_ms: item.available_window_start_ms ?? series.v4_available_window_start_ms,
+                  v4_available_window_end_ms: item.available_window_end_ms ?? series.v4_available_window_end_ms,
+                  v4_diagnostics: item.diagnostics || series.v4_diagnostics || {},
+                };
+              }),
+            }));
+            const nextReadyCount = updatedPanels.filter((panel) => panel.series[0]?.points.length > 0).length;
+            return { ...current, ready_series_count: nextReadyCount, panels: updatedPanels };
+          });
+          const unavailable = graphOrder.some((seriesId) =>
+            ["API_UNAVAILABLE", "FORMULA_ERROR"].includes(String(v4Items[seriesId]?.status || ""))
+          );
+          if (requestId === requestSequence.current && unavailable) {
+            setSourceNotice("Raw charts are live. Formula V4 replay is temporarily unavailable; the raw lines remain visible.");
+          }
+        });
         return;
       }
 
@@ -1456,6 +1512,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
     } catch (reason) {
       if (requestId === requestSequence.current) setError(errorMessage(reason));
     } finally {
+      refreshInFlightRef.current = false;
       if (requestId === requestSequence.current) setLoading(false);
     }
   }, [limit, dashboardType, loadV4Registry]);
