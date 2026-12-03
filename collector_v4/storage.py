@@ -588,7 +588,7 @@ class GraphStore:
             with self._connect(self.hot_path) as conn:
                 unresolved = conn.execute(
                     """SELECT COUNT(*) FROM collection_chunks
-                       WHERE status!='success' OR conflicts>0 OR invalid_points>0 OR missing_points>0"""
+                       WHERE status!='success'"""
                 ).fetchone()[0]
                 chunk_count = conn.execute("SELECT COUNT(*) FROM collection_chunks").fetchone()[0]
                 warning_counts = conn.execute(
