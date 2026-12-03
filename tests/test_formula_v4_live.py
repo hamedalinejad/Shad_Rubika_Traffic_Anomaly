@@ -267,6 +267,98 @@ class FormulaV4LiveTests(unittest.TestCase):
         self.assertEqual(artifact_id, "ready-version")
         self.assertEqual(artifact["quality"]["status"], "READY_FOR_REPLAY_CALIBRATION")
 
+    def test_candidate_ready_version_is_selected_and_published_only_after_usable_replay(self):
+        graph = {"graph_id": "candidate-selector-test", "series_id": "TEST"}
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / graph["graph_id"]
+            versions = root / "versions"
+            for artifact_id in ("active-version", "candidate-version"):
+                version = versions / artifact_id
+                version.mkdir(parents=True)
+                (version / "artifact.json").write_text(json.dumps({
+                    "graph_id": graph["graph_id"],
+                    "series_id": graph["series_id"],
+                    "quality": {"status": "READY_FOR_REPLAY_CALIBRATION"},
+                    "seasonal": {"slots": {}},
+                }), encoding="utf-8")
+            (root / "active.json").write_text(json.dumps({"artifact_id": "active-version"}), encoding="utf-8")
+            (root / "candidate.json").write_text(json.dumps({"artifact_id": "candidate-version"}), encoding="utf-8")
+            with patch("dashboard_api.baseline_v4_live.ARTIFACT_ROOT", Path(temporary)):
+                candidate_id, _ = _artifact_for(graph)
+                blocked = live._publish_candidate_if_ready(graph, "candidate-version", {
+                    "initial_artifact_activation_reason": "NOT_REACHED_ARTIFACT_CUTOFF",
+                    "initial_artifact_state_activated": False,
+                    "initial_artifact_applied_to_live_points": False,
+                    "seasonal_ready_points": 100,
+                    "model_output_last_timestamp_ms": 1,
+                })
+                active_before = json.loads((root / "active.json").read_text(encoding="utf-8"))
+                published = live._publish_candidate_if_ready(graph, "candidate-version", {
+                    "initial_artifact_activation_reason": "READY_ARTIFACT_ACTIVATED",
+                    "initial_artifact_state_activated": True,
+                    "initial_artifact_applied_to_live_points": True,
+                    "seasonal_ready_points": 100,
+                    "model_output_last_timestamp_ms": 1,
+                })
+                active_after = json.loads((root / "active.json").read_text(encoding="utf-8"))
+            self.assertEqual(candidate_id, "candidate-version")
+            self.assertFalse(blocked)
+            self.assertEqual(active_before["artifact_id"], "active-version")
+            self.assertTrue(published)
+            self.assertEqual(active_after["artifact_id"], "candidate-version")
+            self.assertFalse((root / "candidate.json").exists())
+
+    def test_replay_cache_isolated_by_artifact_version(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            with patch("dashboard_api.baseline_v4_live.ARTIFACT_ROOT", Path(temporary)):
+                active_path = live._cache_path("graph", "active-version")
+                candidate_path = live._cache_path("graph", "candidate-version")
+                legacy_path = live._cache_path("graph")
+            self.assertNotEqual(active_path, candidate_path)
+            self.assertNotEqual(active_path, legacy_path)
+            self.assertNotEqual(candidate_path, legacy_path)
+
+    def test_candidate_ready_version_is_selected_and_published_only_after_usable_replay(self):
+        graph = {"graph_id": "candidate-selector-test", "series_id": "TEST"}
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / graph["graph_id"]
+            versions = root / "versions"
+            for artifact_id in ("active-version", "candidate-version"):
+                version = versions / artifact_id
+                version.mkdir(parents=True)
+                (version / "artifact.json").write_text(json.dumps({
+                    "graph_id": graph["graph_id"],
+                    "series_id": graph["series_id"],
+                    "quality": {"status": "READY_FOR_REPLAY_CALIBRATION"},
+                    "seasonal": {"slots": {}},
+                }), encoding="utf-8")
+            (root / "active.json").write_text(json.dumps({"artifact_id": "active-version"}), encoding="utf-8")
+            (root / "candidate.json").write_text(json.dumps({"artifact_id": "candidate-version"}), encoding="utf-8")
+            with patch("dashboard_api.baseline_v4_live.ARTIFACT_ROOT", Path(temporary)):
+                candidate_id, _ = _artifact_for(graph)
+                blocked = live._publish_candidate_if_ready(graph, "candidate-version", {
+                    "initial_artifact_activation_reason": "NOT_REACHED_ARTIFACT_CUTOFF",
+                    "initial_artifact_state_activated": False,
+                    "initial_artifact_applied_to_live_points": False,
+                    "seasonal_ready_points": 100,
+                    "model_output_last_timestamp_ms": 1,
+                })
+                active_before = json.loads((root / "active.json").read_text(encoding="utf-8"))
+                published = live._publish_candidate_if_ready(graph, "candidate-version", {
+                    "initial_artifact_activation_reason": "READY_ARTIFACT_ACTIVATED",
+                    "initial_artifact_state_activated": True,
+                    "initial_artifact_applied_to_live_points": True,
+                    "seasonal_ready_points": 100,
+                    "model_output_last_timestamp_ms": 1,
+                })
+                active_after = json.loads((root / "active.json").read_text(encoding="utf-8"))
+            self.assertEqual(candidate_id, "candidate-version")
+            self.assertFalse(blocked)
+            self.assertEqual(active_before["artifact_id"], "active-version")
+            self.assertTrue(published)
+            self.assertEqual(active_after["artifact_id"], "candidate-version")
+            self.assertFalse((root / "candidate.json").exists())
+
     def test_actual_raw_points_remain_available_before_baseline_is_built(self):
         timestamp_ms = 1_780_000_000_000
         raw = [(timestamp_ms, 123.456789, "2026-12-01T10:00:00Z", 120.0, "valid", "123.4567890123456789")]

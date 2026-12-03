@@ -185,8 +185,9 @@ class FormulaV4BuilderTests(unittest.TestCase):
         self.assertEqual(seasonal["history_days"], 42)
         self.assertEqual(seasonal["validation_days"], 28)
         self.assertEqual(source["artifact_cutoff_timestamp_ms"], source["validation_window_start_ms"])
-        active = json.loads((self.output / self.graph_id / "active.json").read_text(encoding="utf-8"))
-        self.assertEqual(active["artifact_id"], result["artifact_id"])
+        candidate = json.loads((self.output / self.graph_id / "candidate.json").read_text(encoding="utf-8"))
+        self.assertEqual(candidate["artifact_id"], result["artifact_id"])
+        self.assertFalse((self.output / self.graph_id / "active.json").exists())
 
     def test_degraded_build_preserves_previous_active_pointer(self):
         graph_root = self.output / self.graph_id

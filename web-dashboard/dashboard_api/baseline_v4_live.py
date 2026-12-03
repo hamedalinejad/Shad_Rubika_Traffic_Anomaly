@@ -85,6 +85,7 @@ def _registry():
 def _artifact_for(graph: dict):
     root = ARTIFACT_ROOT / graph["graph_id"]
     active_path = root / "active.json"
+    candidate_path = root / "candidate.json"
     latest_path = root / "latest.json"
     versions_root = root / "versions"
 
@@ -111,9 +112,15 @@ def _artifact_for(graph: dict):
             return None, None
         return read_artifact(str(pointer.get("artifact_id") or ""))
 
-    # Prefer the explicitly active READY artifact. The latest build may be
-    # DEGRADED; it must not silently replace an older usable live profile.
+    # A candidate is replayed off-request while the previous active cache remains visible.
     active_id, active_artifact = read_pointer(active_path)
+    candidate_id, candidate_artifact = read_pointer(candidate_path)
+    if (
+        candidate_artifact is not None
+        and candidate_id != active_id
+        and (candidate_artifact.get("quality") or {}).get("status") == "READY_FOR_REPLAY_CALIBRATION"
+    ):
+        return candidate_id, candidate_artifact
     if active_artifact is not None and (active_artifact.get("quality") or {}).get("status") == "READY_FOR_REPLAY_CALIBRATION":
         return active_id, active_artifact
 
@@ -136,6 +143,30 @@ def _artifact_for(graph: dict):
     # Keep a degraded latest artifact visible in diagnostics when no READY
     # version exists; the replay readiness gate will refuse its profile.
     return latest_id, latest_artifact
+
+
+def _active_artifact_for(graph: dict):
+    """Read only the currently published READY artifact."""
+    root = ARTIFACT_ROOT / graph["graph_id"]
+    pointer_path = root / "active.json"
+    if not pointer_path.is_file():
+        return None, None
+    try:
+        pointer = json.loads(pointer_path.read_text(encoding="utf-8"))
+        artifact_id = str(pointer.get("artifact_id") or "")
+        if not artifact_id or Path(artifact_id).name != artifact_id:
+            return None, None
+        artifact_path = root / "versions" / artifact_id / "artifact.json"
+        artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return None, None
+    if (
+        artifact.get("graph_id") != graph.get("graph_id")
+        or artifact.get("series_id") != graph.get("series_id")
+        or (artifact.get("quality") or {}).get("status") != "READY_FOR_REPLAY_CALIBRATION"
+    ):
+        return None, None
+    return artifact_id, artifact
 
 
 def _db_paths(graph_id: str):
@@ -1288,8 +1319,14 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
     return output, diagnostics
 
 
-def _cache_path(graph_id):
-    return ARTIFACT_ROOT / graph_id / "live_replay_cache.json"
+def _cache_path(graph_id, artifact_id=None):
+    root = ARTIFACT_ROOT / graph_id
+    if artifact_id:
+        safe_id = str(artifact_id)
+        if Path(safe_id).name != safe_id:
+            raise FormulaV4LiveError("Invalid replay cache artifact ID.")
+        return root / f"live_replay_cache_{safe_id}.json"
+    return root / "live_replay_cache.json"
 
 
 def _raw_only_points(raw):
@@ -1414,6 +1451,38 @@ def _read_recent_raw(graph: dict, limit: int):
     return raw, metadata
 
 
+def _publish_candidate_if_ready(graph: dict, artifact_id: str | None, diagnostics: dict) -> bool:
+    """Atomically switch Active only after a candidate replay has usable output."""
+    if not artifact_id or not (
+        diagnostics.get("initial_artifact_activation_reason") == "READY_ARTIFACT_ACTIVATED"
+        and diagnostics.get("initial_artifact_state_activated") is True
+        and diagnostics.get("initial_artifact_applied_to_live_points") is True
+        and int(diagnostics.get("seasonal_ready_points") or 0) > 0
+        and diagnostics.get("model_output_last_timestamp_ms") is not None
+    ):
+        return False
+    root = ARTIFACT_ROOT / graph["graph_id"]
+    candidate_path = root / "candidate.json"
+    try:
+        candidate = json.loads(candidate_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return False
+    if str(candidate.get("artifact_id") or "") != str(artifact_id):
+        return False
+    active_path = root / "active.json"
+    temporary = active_path.with_suffix(".json.tmp")
+    temporary.write_text(
+        json.dumps({"artifact_id": artifact_id, "status": "READY_FOR_REPLAY_CALIBRATION"}, indent=2),
+        encoding="utf-8",
+    )
+    temporary.replace(active_path)
+    try:
+        candidate_path.unlink()
+    except FileNotFoundError:
+        pass
+    return True
+
+
 def _get_model_unlocked(graph: dict):
     # Raw telemetry is an independent display layer. Read it before resolving
     # the model artifact so a missing initial baseline cannot blank the chart.
@@ -1443,7 +1512,10 @@ def _get_model_unlocked(graph: dict):
             **source_meta,
         }
         return points, diagnostics, None
-    cache_path = _cache_path(graph["graph_id"])
+    cache_path = _cache_path(graph["graph_id"], artifact_id or "RAW_ONLY")
+    legacy_cache_path = _cache_path(graph["graph_id"])
+    if not cache_path.is_file() and legacy_cache_path.is_file():
+        cache_path = legacy_cache_path
     fingerprint = json.dumps({
         "artifact_id": artifact_id or "RAW_ONLY",
         "engine_version": REPLAY_ENGINE_VERSION,
@@ -1507,6 +1579,10 @@ def _get_model_unlocked(graph: dict):
         "diagnostics": diagnostics,
     }, ensure_ascii=False, separators=(",", ":"), allow_nan=False), encoding="utf-8")
     temp.replace(cache_path)
+    if _publish_candidate_if_ready(graph, artifact_id, diagnostics):
+        diagnostics["active_artifact_published"] = True
+    else:
+        diagnostics.setdefault("active_artifact_published", False)
     return points, diagnostics, artifact_id
 
 
@@ -1524,7 +1600,9 @@ def _normalise_signature(value):
 
 
 def _load_compatible_replay_cache(graph: dict, artifact_id: str):
-    cache_path = _cache_path(graph["graph_id"])
+    cache_path = _cache_path(graph["graph_id"], artifact_id)
+    if not cache_path.is_file():
+        cache_path = _cache_path(graph["graph_id"])
     if not cache_path.is_file():
         return None
     try:
@@ -1658,7 +1736,7 @@ def _schedule_background_model_replay(graph: dict, artifact_id: str, signature, 
         return _public_replay_job(job)
 
 def _get_model_for_dashboard(graph: dict):
-    """Return a compatible cached model immediately and refresh it off-request."""
+    """Keep the published model visible while a READY candidate is replayed."""
     graph_id = str(graph["graph_id"])
     raw_artifact_id, artifact = _artifact_for(graph)
     if not raw_artifact_id or artifact is None:
@@ -1681,55 +1759,75 @@ def _get_model_for_dashboard(graph: dict):
         return points, diagnostics, None
 
     artifact_id = str(raw_artifact_id)
+    active_id, _active_artifact = _active_artifact_for(graph)
+    candidate_path = ARTIFACT_ROOT / graph_id / "candidate.json"
+    try:
+        pending_id = str(json.loads(candidate_path.read_text(encoding="utf-8")).get("artifact_id") or "")
+    except (OSError, ValueError, TypeError):
+        pending_id = ""
+    candidate_pending = pending_id == artifact_id and active_id != artifact_id
     current_signature = _normalise_signature(_db_signature(_db_paths(graph_id)))
     artifact_quality_status = str((artifact.get("quality") or {}).get("status") or "UNKNOWN")
 
-    # Replay output is stored atomically on disk by the worker. Keep the
-    # process-wide job registry small and load only the graph being requested.
     cached = _load_compatible_replay_cache(graph, artifact_id)
-
-    cache_is_fresh = bool(
+    candidate_cache_ready = bool(
         cached is not None
         and cached.get("signature") == current_signature
+        and cached.get("diagnostics", {}).get("initial_artifact_activation_reason") == "READY_ARTIFACT_ACTIVATED"
+        and cached.get("diagnostics", {}).get("initial_artifact_state_activated") is True
+        and cached.get("diagnostics", {}).get("initial_artifact_applied_to_live_points") is True
     )
+    if candidate_pending and candidate_cache_ready:
+        _publish_candidate_if_ready(graph, artifact_id, cached.get("diagnostics") or {})
+        active_id, _active_artifact = _active_artifact_for(graph)
+        candidate_pending = pending_id == artifact_id and active_id != artifact_id
+
+    previous_active_cache = (
+        _load_compatible_replay_cache(graph, active_id)
+        if candidate_pending and active_id else None
+    )
+    candidate_cache_usable = cached is not None and (not candidate_pending or candidate_cache_ready)
+    cache_is_fresh = bool(candidate_cache_usable and cached.get("signature") == current_signature)
+    candidate_failed_at_current_snapshot = bool(
+        candidate_pending and cached is not None
+        and cached.get("signature") == current_signature
+        and not candidate_cache_ready
+    )
+
     job = None
-    if not cache_is_fresh:
+    if not cache_is_fresh and not candidate_failed_at_current_snapshot:
         job = _schedule_background_model_replay(
-            graph, artifact_id, current_signature, has_cached_model=cached is not None
+            graph, artifact_id, current_signature,
+            has_cached_model=candidate_cache_usable,
         )
 
-    if cached is not None:
+    if candidate_cache_usable and cached is not None:
         diagnostics = dict(cached.get("diagnostics") or {})
         diagnostics["artifact_quality_status"] = artifact_quality_status
         diagnostics["replay_refresh_status"] = "CURRENT" if cache_is_fresh else str((job or {}).get("status") or "RUNNING").upper()
         if not cache_is_fresh:
-            if (job or {}).get("status") == "throttled":
-                diagnostics["replay_refresh_note"] = (
-                    "The last completed model remains visible while raw telemetry updates. "
-                    "A full historical replay is rate-limited to avoid restarting it for every new source sample."
-                )
-            elif (job or {}).get("status") == "queued":
-                diagnostics["replay_refresh_note"] = (
-                    "The last completed model remains visible while this graph waits in the bounded global replay queue."
-                )
-            elif (job or {}).get("status") == "queued_limit":
-                diagnostics["replay_refresh_note"] = (
-                    "The global replay queue is full. Raw telemetry and the last completed model remain visible; "
-                    "this graph will be reconsidered on the next dashboard refresh."
-                )
-            else:
-                diagnostics["replay_refresh_note"] = (
-                    "Showing the last completed Formula V4 model while the newest SQLite data is replayed. "
-                    "Raw telemetry continues to update independently."
-                )
+            diagnostics["replay_refresh_note"] = (
+                "The last completed Formula V4 model remains visible while the newest raw data is replayed."
+            )
             if job and job.get("status") == "failed":
                 diagnostics["replay_error"] = str(job.get("error") or "Unknown Formula V4 replay error.")
         return list(cached.get("points") or []), diagnostics, artifact_id
 
-    # A new artifact or a cold start must not hold the HTTP request for a
-    # multi-week causal replay. Return bounded raw points while the worker
-    # builds the model cache; subsequent 30-second dashboard refreshes pick
-    # up the completed model.
+    if previous_active_cache is not None:
+        diagnostics = dict(previous_active_cache.get("diagnostics") or {})
+        diagnostics["pending_candidate_artifact_id"] = artifact_id
+        diagnostics["candidate_replay_status"] = (
+            "FAILED_VALIDATION" if candidate_failed_at_current_snapshot
+            else str((job or {}).get("status") or "RUNNING").upper()
+        )
+        diagnostics["replay_refresh_note"] = (
+            "The previous published Formula V4 model remains visible while the READY candidate is replayed. "
+            "Active changes only after the candidate cache is fully written and validated."
+        )
+        if job and job.get("status") == "failed":
+            diagnostics["candidate_replay_error"] = str(job.get("error") or "Unknown Formula V4 replay error.")
+        return list(previous_active_cache.get("points") or []), diagnostics, active_id
+
     raw, source_meta = _read_recent_raw(graph, 720)
     points = _raw_only_points(raw)
     diagnostics = {
@@ -1738,17 +1836,17 @@ def _get_model_for_dashboard(graph: dict):
         "raw_only": True,
         "raw_points_available": len(points),
         "artifact_quality_status": artifact_quality_status,
-        "replay_refresh_status": str((job or {}).get("status") or "RUNNING"),
+        "pending_candidate_artifact_id": artifact_id if candidate_pending else None,
+        "replay_refresh_status": str((job or {}).get("status") or "RUNNING").upper(),
         "reason": (
-            "The Formula V4 initial artifact is present. Causal replay is running in the background; "
-            "the last completed model will appear automatically when the replay finishes."
+            "The Formula V4 artifact is present. Causal replay is running in the background; "
+            "raw telemetry remains visible until a completed model cache is published."
         ),
         **source_meta,
     }
     if job and job.get("status") == "queued_limit":
         diagnostics["reason"] = (
-            "The Formula V4 initial artifact is present. The global replay queue is currently full; "
-            "raw data remains available and replay will be reconsidered on a later refresh."
+            "The Formula V4 replay queue is full. Raw data remains visible and the graph will be reconsidered on a later refresh."
         )
     if job and job.get("status") == "failed":
         diagnostics["status"] = "MODEL_ERROR"
@@ -1756,6 +1854,7 @@ def _get_model_for_dashboard(graph: dict):
         diagnostics["replay_error"] = job.get("error")
         diagnostics["reason"] = "Formula V4 background replay failed: " + str(job.get("error") or "unknown error")
     return points, diagnostics, artifact_id
+
 
 
 def _select_requested_window(model_points, requested_timestamps, margin_ms=15 * 60 * 1000):

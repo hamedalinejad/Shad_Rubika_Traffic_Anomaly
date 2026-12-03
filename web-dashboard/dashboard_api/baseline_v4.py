@@ -551,17 +551,16 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     pointer_tmp = pointer.with_suffix(".json.tmp")
     pointer_tmp.write_text(json.dumps({"artifact_id": artifact_id, "status": status}, indent=2), encoding="utf-8")
     pointer_tmp.replace(pointer)
-    # The newest build and the live-active profile are different concepts.
-    # A degraded artifact is retained and remains visible in Runs, but it must
-    # never replace a previously READY profile used by Live Replay.
+    # READY is a candidate until causal Live Replay produces a complete cache.
+    # The previous active profile remains untouched during initial construction.
     if status == "READY_FOR_REPLAY_CALIBRATION":
-        active_pointer = OUTPUT / graph_id / "active.json"
-        active_tmp = active_pointer.with_suffix(".json.tmp")
-        active_tmp.write_text(
+        candidate_pointer = OUTPUT / graph_id / "candidate.json"
+        candidate_tmp = candidate_pointer.with_suffix(".json.tmp")
+        candidate_tmp.write_text(
             json.dumps({"artifact_id": artifact_id, "status": status}, indent=2),
             encoding="utf-8",
         )
-        active_tmp.replace(active_pointer)
+        candidate_tmp.replace(candidate_pointer)
     return {
         "graph_id": graph_id, "artifact_id": artifact_id, "status": status,
         "quality": artifact["quality"], "source": artifact["source"],
