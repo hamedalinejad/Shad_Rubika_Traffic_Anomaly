@@ -27,6 +27,13 @@ A successful Grafana response completes its chunk even if the returned records c
 - A response classified as payload-too-large (including HTTP 413) is recursively divided into smaller time ranges, down to `minimum_payload_chunk_seconds`, then retried. A truly oversized minimum range remains a durable failed chunk.
 - The loop targets `collection_interval_seconds` from cycle start, but always waits at least `minimum_cycle_pause_seconds` after an overrun. A slow cycle can no longer trigger an immediate zero-sleep restart.
 
+A transport chunk that reaches the automatic 12-attempt ceiling remains visible as unresolved but is no longer retried automatically. After correcting the Grafana/source issue, an operator can explicitly re-queue exhausted chunks:
+
+```powershell
+python -m collector_v4.collector --retry-exhausted
+python -m collector_v4.collector --retry-exhausted --graph shad_rubika_traffic
+```
+
 ## Timestamp and quality semantics
 
 Source timestamps are preserved exactly. The collector does not snap them to a canonical 120-second grid or a fixed second/phase. Chunk diagnostics report observed timestamp intervals and their median; phase is explicitly `not_assessed` until it can be inferred and validated independently. Estimated coverage in metadata is a separate approximate storage statistic, not a rule for rejecting source timestamps or automatically retrying a successful query.
@@ -37,6 +44,6 @@ Grafana's `maxDataPoints` hint uses the latest observed cadence when available a
 
 Each graph has Hot and Cold SQLite stores. Hot retains the rolling configured window; older points are copied and value-verified in Cold before deletion from Hot. Exact `value_raw` text is retained alongside the floating-point analytical column. Exact raw values cannot be reconstructed for legacy rows whose source text was not retained before this schema existed.
 
-A per-graph OS file lock prevents two Collector instances from writing the same graph concurrently. SQLite WAL, bounded metadata refresh, per-store counters and bounded recent-timestamp cadence estimation are retained. The timestamp primary key is already indexed by SQLite; a redundant second timestamp index is removed during store initialization.
+A per-graph OS file lock prevents two Collector instances from writing the same graph concurrently. SQLite WAL, bounded metadata refresh, per-store counters and bounded recent-timestamp cadence estimation are retained. The timestamp primary key is already indexed by SQLite; a redundant second timestamp index is removed during store initialization. Cold migration uses bounded, value-verified batches and deletes Hot rows only after each corresponding Cold batch has committed and passed exact-value verification.
 
 Before production rollout, run the focused offline collector tests and validate Grafana query behavior against the live datasource. No raw database, artifact, or historical data needs to be deleted for these code changes.

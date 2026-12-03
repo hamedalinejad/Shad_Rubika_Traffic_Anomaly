@@ -519,8 +519,32 @@ def main():
     parser = argparse.ArgumentParser(description="Formula V4 isolated graph collector")
     parser.add_argument("--graph", action="append", help="Graph ID; repeat to select multiple")
     parser.add_argument("--loop", action="store_true", help="Run repeatedly at configured cadence")
+    parser.add_argument(
+        "--retry-exhausted",
+        action="store_true",
+        help="Manually re-queue failed chunks that reached the automatic 12-attempt ceiling, then exit",
+    )
     args = parser.parse_args()
     cfg = load_registry()
+    if args.retry_exhausted:
+        selected = set(args.graph or [])
+        graphs = [row for row in cfg["graphs"] if not selected or row["graph_id"] in selected]
+        unknown = selected - {row["graph_id"] for row in cfg["graphs"]}
+        if unknown:
+            parser.error("Unknown graph ids: " + ", ".join(sorted(unknown)))
+        total = 0
+        for graph in graphs:
+            store = GraphStore(graph, hot_days=int(cfg.get("hot_days", 100)), initialize=False)
+            try:
+                with store.single_instance_lock():
+                    store.initialize()
+                    retried = store.retry_exhausted_chunks()
+                    total += retried
+                    print(f"{graph['graph_id']}: manually re-queued {retried} exhausted chunk(s)")
+            except RuntimeError as exc:
+                print(f"SKIP {graph['graph_id']}: {exc}")
+        print(f"Formula V4 recovery: {total} exhausted chunk(s) re-queued; normal collector loop can resume.")
+        return 0
     if not args.loop:
         return 0 if run_once(args.graph) else 1
     interval = max(1, int(cfg.get("collection_interval_seconds", 120)))

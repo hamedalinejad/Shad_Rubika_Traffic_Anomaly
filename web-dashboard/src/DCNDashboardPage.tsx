@@ -1124,13 +1124,13 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
         // expensive causal replay is an optional overlay and must never block
         // the first visible chart frame.
         const info = await loadV4Registry();
-        const graphOrder = ["SHAD_RUBIKA_TRAFFIC", "SHAD_RUBIKA_SESSIONS"];
         const registryGraphs = Array.isArray(info.graphs) ? info.graphs : [];
-        const graphs = graphOrder.map((seriesId) =>
-          registryGraphs.find((graph: any) => String(graph.series_id) === seriesId)
-        ).filter(Boolean);
-        if (graphs.length !== graphOrder.length) {
-          throw new Error("Formula V4 registry must contain exactly the Shad Traffic and Shad Sessions graphs.");
+        const graphs = registryGraphs.filter((graph: any) =>
+          graph && String(graph.series_id || "").trim() && String(graph.graph_id || "").trim()
+        );
+        const graphOrder = graphs.map((graph: any) => String(graph.series_id));
+        if (!graphOrder.length || graphOrder.length > 200) {
+          throw new Error("Formula V4 registry must contain between 1 and 200 graph definitions.");
         }
 
         const pointCount = Math.max(1, Math.min(720, Math.floor(Number(limit) || 180)));

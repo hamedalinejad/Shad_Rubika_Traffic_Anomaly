@@ -1904,8 +1904,8 @@ def handle_get(handler, path, parsed):
         if not requested_ids:
             requested_ids = list(registry)
         requested_ids = list(dict.fromkeys(str(value).strip() for value in requested_ids if str(value).strip()))
-        if not requested_ids or len(requested_ids) > 10:
-            raise FormulaV4LiveError("Provide between 1 and 10 registered series_id values.")
+        if not requested_ids or len(requested_ids) > 200:
+            raise FormulaV4LiveError("Provide between 1 and 200 registered series_id values.")
         response = {}
         for series_id in requested_ids:
             graph = registry.get(series_id)
@@ -1956,12 +1956,14 @@ def handle_post(handler, path, parsed):
         return False
     try:
         length = int(handler.headers.get("Content-Length", "0"))
-        if length <= 0 or length > 256_000:
+        if length <= 0 or length > 2_000_000:
             raise FormulaV4LiveError("Invalid request size.")
         body = json.loads(handler.rfile.read(length).decode("utf-8"))
         requested = body.get("series_timestamps")
         if not isinstance(requested, dict) or not requested:
             raise FormulaV4LiveError("series_timestamps must be a non-empty object.")
+        if len(requested) > 200:
+            raise FormulaV4LiveError("A live replay request may contain at most 200 graphs.")
         registry = _registry()
         response = {}
         for series_id, raw_timestamps in requested.items():

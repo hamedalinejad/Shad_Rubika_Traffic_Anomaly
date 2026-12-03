@@ -258,6 +258,31 @@ class FormulaV4CollectorTests(unittest.TestCase):
         })
         self.assertEqual(self.store.pending_chunks(limit=10), [(3000, 4000)])
 
+    def test_exhausted_chunk_requires_explicit_manual_requeue(self):
+        start, end = 60_000, 660_000
+        self.store.record_chunk(start, end, "failed", attempts=12, error="repeated transport failure")
+        self.assertEqual(self.store.pending_chunks(limit=10), [])
+        self.assertEqual(self.store.retry_exhausted_chunks(), 1)
+        self.assertEqual(self.store.pending_chunks(limit=10), [(start, end)])
+        with sqlite3.connect(self.store.hot_path) as conn:
+            row = conn.execute(
+                "SELECT status,attempts,last_error FROM collection_chunks WHERE start_ms=?",
+                (start,),
+            ).fetchone()
+        self.assertEqual(row[0:2], ("failed", 0))
+        self.assertIn("manually re-queued", row[2])
+
+    def test_hot_to_cold_migration_uses_multiple_verified_batches(self):
+        now_ms = int(time.time() * 1000)
+        old_start = now_ms - 102 * 86_400_000
+        points = [(old_start + index * 120_000, str(1000 + index)) for index in range(125)]
+        self.store.insert_points(points, "test-query", historical_backfill=True)
+        moved = self.store.move_expired(now_ms=now_ms, refresh=False, batch_size=50)
+        self.assertEqual(moved, len(points))
+        with sqlite3.connect(self.store.hot_path) as hot, sqlite3.connect(self.store.cold_path) as cold:
+            self.assertEqual(hot.execute("SELECT COUNT(*) FROM raw_points").fetchone()[0], 0)
+            self.assertEqual(cold.execute("SELECT COUNT(*) FROM raw_points").fetchone()[0], len(points))
+
     def test_store_counters_follow_insert_and_hot_to_cold_migration(self):
         now_ms = int(time.time() * 1000)
         old_ts = now_ms - 200 * 86400000

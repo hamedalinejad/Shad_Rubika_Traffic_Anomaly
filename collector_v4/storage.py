@@ -715,52 +715,84 @@ class GraphStore:
             ).rowcount
         return {"runs_deleted": max(0, int(runs)), "successful_chunks_deleted": max(0, int(chunks))}
 
-    def move_expired(self, now_ms=None, *, refresh: bool = True):
+    def retry_exhausted_chunks(self) -> int:
+        """Explicitly re-queue failed chunks that reached the automatic retry ceiling."""
+        with self._connect(self.hot_path) as conn:
+            return max(0, int(conn.execute(
+                """UPDATE collection_chunks
+                   SET status='failed', attempts=0,
+                       last_error=substr(COALESCE(last_error,'') || ' | manually re-queued',1,1000),
+                       updated_at_utc=?
+                   WHERE status!='success' AND attempts>=12""",
+                (utc_now(),),
+            ).rowcount or 0))
+
+    def move_expired(self, now_ms=None, *, refresh: bool = True, batch_size: int = 400):
+        """Move old rows in verified bounded batches; never delete Hot before Cold is verified."""
         now_ms = now_ms or int(datetime.now(timezone.utc).timestamp() * 1000)
         cutoff = now_ms - self.hot_days * 86400000
-        with self._connect(self.hot_path) as hot, self._connect(self.cold_path) as cold:
-            rows = hot.execute(
-                "SELECT * FROM raw_points WHERE timestamp_ms<? ORDER BY timestamp_ms",
-                (cutoff,),
-            ).fetchall()
+        batch_size = max(50, min(2000, int(batch_size)))
+        moved_total = 0
+
+        while True:
+            with self._connect(self.hot_path) as hot:
+                rows = hot.execute(
+                    "SELECT * FROM raw_points WHERE timestamp_ms<? ORDER BY timestamp_ms LIMIT ?",
+                    (cutoff, batch_size),
+                ).fetchall()
             if not rows:
-                return 0
-            cold.execute("BEGIN IMMEDIATE")
-            cold.executemany(
-                "INSERT OR IGNORE INTO raw_points("
-                "timestamp_ms,value,collected_at_utc,source_lag_seconds,grid_status,query_hash,value_raw"
-                ") VALUES(?,?,?,?,?,?,?)",
-                rows,
-            )
-            for row in rows:
-                value = cold.execute(
-                    "SELECT value,value_raw FROM raw_points WHERE timestamp_ms=?", (row[0],)
-                ).fetchone()
-                expected_raw = row[6] if len(row) > 6 else None
-                actual_raw = value[1] if value is not None else None
-                exact_match = (
-                    value is not None
-                    and _same_numeric_value(
-                        actual_raw if actual_raw is not None else value[0],
-                        expected_raw if expected_raw is not None else row[1],
-                    )
+                break
+            timestamps = [int(row[0]) for row in rows]
+            with self._connect(self.cold_path) as cold:
+                cold.execute("BEGIN IMMEDIATE")
+                cold.executemany(
+                    "INSERT OR IGNORE INTO raw_points("
+                    "timestamp_ms,value,collected_at_utc,source_lag_seconds,grid_status,query_hash,value_raw"
+                    ") VALUES(?,?,?,?,?,?,?)",
+                    rows,
                 )
-                if not exact_match:
-                    cold.rollback()
-                    raise RuntimeError("Cold-store exact-value verification failed; Hot rows retained")
-            cold.commit()
-            hot.execute("BEGIN IMMEDIATE")
-            hot.executemany(
-                "DELETE FROM raw_points WHERE timestamp_ms=?",
-                ((row[0],) for row in rows),
-            )
-            hot.execute(
-                """UPDATE store_stats SET
-                     first_timestamp_ms=(SELECT MIN(timestamp_ms) FROM raw_points WHERE grid_status!='future_timestamp'),
-                     last_timestamp_ms=(SELECT MAX(timestamp_ms) FROM raw_points WHERE grid_status!='future_timestamp')
-                   WHERE id=1"""
-            )
-            hot.commit()
+                verified = {}
+                for offset in range(0, len(timestamps), 400):
+                    part = timestamps[offset:offset + 400]
+                    placeholders = ",".join("?" for _ in part)
+                    query = (
+                        "SELECT timestamp_ms,value,value_raw FROM raw_points "
+                        f"WHERE timestamp_ms IN ({placeholders})"
+                    )
+                    for item in cold.execute(query, part):
+                        verified[int(item[0])] = (item[1], item[2])
+                for row in rows:
+                    stored = verified.get(int(row[0]))
+                    expected_raw = row[6] if len(row) > 6 else None
+                    actual_raw = stored[1] if stored is not None else None
+                    exact_match = (
+                        stored is not None
+                        and _same_numeric_value(
+                            actual_raw if actual_raw is not None else stored[0],
+                            expected_raw if expected_raw is not None else row[1],
+                        )
+                    )
+                    if not exact_match:
+                        cold.rollback()
+                        raise RuntimeError("Cold-store exact-value verification failed; Hot rows retained")
+                cold.commit()
+
+            # Delete only after the verified Cold transaction has committed.
+            with self._connect(self.hot_path) as hot:
+                hot.execute("BEGIN IMMEDIATE")
+                hot.executemany(
+                    "DELETE FROM raw_points WHERE timestamp_ms=?",
+                    ((timestamp_ms,) for timestamp_ms in timestamps),
+                )
+                hot.execute(
+                    """UPDATE store_stats SET
+                         first_timestamp_ms=(SELECT MIN(timestamp_ms) FROM raw_points WHERE grid_status!='future_timestamp'),
+                         last_timestamp_ms=(SELECT MAX(timestamp_ms) FROM raw_points WHERE grid_status!='future_timestamp')
+                       WHERE id=1"""
+                )
+                hot.commit()
+            moved_total += len(rows)
+
         if refresh:
             self.refresh_metadata()
-        return len(rows)
+        return moved_total
