@@ -37,10 +37,13 @@ class FormulaV4CollectorTests(unittest.TestCase):
             now_ms=660_000,
             source_lag_seconds=0,
         )
-        self.assertEqual(result["expected_points"], 5)
-        self.assertEqual(result["missing_points"], 2)
-        self.assertEqual(result["off_grid_points"], 1)
-        self.assertEqual(result["missing_ranges"], [[300_000, 420_000]])
+        self.assertEqual(result["expected_points"], 0)
+        self.assertEqual(result["missing_points"], 0)
+        self.assertEqual(result["off_grid_points"], 0)
+        self.assertEqual(result["missing_ranges"], [])
+        self.assertEqual(result["observed_intervals"], 3)
+        self.assertEqual(result["median_interval_seconds"], 120.0)
+        self.assertEqual(result["timestamp_phase_assessment"], "not_assessed")
 
     def test_partial_chunk_is_recoverable_and_missing_ranges_are_persisted(self):
         stats = {
@@ -63,6 +66,31 @@ class FormulaV4CollectorTests(unittest.TestCase):
             "expected_points": 5, "missing_points": 0, "off_grid_points": 0,
         })
         self.assertEqual(self.store.pending_chunks(limit=10), [])
+
+    def test_quality_warnings_on_a_successful_chunk_do_not_trigger_transport_retry(self):
+        self.store.record_chunk(
+            1000, 2000, "success", attempts=1,
+            stats={"received": 4, "inserted": 2, "conflicts": 1, "invalid": 1},
+        )
+        self.assertEqual(self.store.pending_chunks(limit=10), [])
+
+    def test_pending_chunk_records_preserve_historical_backfill_intent(self):
+        self.store.record_chunk(
+            1000, 2000, "failed", historical_backfill=True,
+            attempts=1, error="timeout",
+        )
+        self.assertEqual(
+            self.store.pending_chunk_records(limit=10),
+            [(1000, 2000, True)],
+        )
+
+    def test_initial_backfill_marker_is_persisted_before_network_work(self):
+        self.store.mark_initial_collection_started(1000, 5000)
+        metadata = json.loads(self.store.metadata_path.read_text(encoding="utf-8"))
+        initial = metadata["initial_collection"]
+        self.assertEqual(initial["status"], "initial_backfill")
+        self.assertEqual(initial["requested_from_ms"], 1000)
+        self.assertEqual(initial["requested_to_ms"], 5000)
 
     def test_batch_insert_distinguishes_new_existing_and_conflicting_points(self):
         first = self.store.insert_points(
@@ -115,7 +143,7 @@ class FormulaV4CollectorTests(unittest.TestCase):
         with sqlite3.connect(self.store.hot_path) as conn:
             statuses = dict(conn.execute("SELECT value,grid_status FROM raw_points"))
         self.assertEqual(statuses[1.0], "accepted")
-        self.assertEqual(statuses[2.0], "historical_backfill")
+        self.assertEqual(statuses[2.0], "stale")
         self.assertEqual(statuses[3.0], "future_timestamp")
         self.assertEqual(statuses[4.0], "historical_backfill")
 
