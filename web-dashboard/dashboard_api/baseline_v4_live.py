@@ -324,8 +324,11 @@ def _read_raw_unlocked(graph: dict):
                     conflicts.update(int(row[0]) for row in conn.execute(
                         "SELECT DISTINCT timestamp_ms FROM conflicts WHERE timestamp_ms >= ?", (cutoff,)
                     ))
-                except sqlite3.Error:
-                    pass
+                except sqlite3.OperationalError as exc:
+                    if "no such table: conflicts" not in str(exc).casefold():
+                        raise FormulaV4LiveError(
+                            f"Cannot inspect conflict records in {path.name}: {exc}"
+                        ) from exc
                 columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(raw_points)")}
                 if not columns:
                     raise FormulaV4LiveError(f"raw_points table is missing from {path.name}.")
