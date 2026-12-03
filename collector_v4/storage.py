@@ -118,7 +118,9 @@ class GraphStore:
                 conn.execute("ALTER TABLE raw_points ADD COLUMN value_raw TEXT")
                 # Legacy REAL rows cannot be made source-exact retroactively.
                 conn.execute("UPDATE raw_points SET value_raw=CAST(value AS TEXT) WHERE value_raw IS NULL")
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_points_ts ON raw_points(timestamp_ms)")
+            # timestamp_ms is INTEGER PRIMARY KEY (the rowid alias); a second
+            # B-tree on the same column only adds write and storage overhead.
+            conn.execute("DROP INDEX IF EXISTS idx_points_ts")
             conn.execute(
                 """CREATE TABLE IF NOT EXISTS conflicts(
                     timestamp_ms INTEGER NOT NULL,
@@ -154,6 +156,7 @@ class GraphStore:
                     start_ms INTEGER NOT NULL,
                     end_ms INTEGER NOT NULL,
                     status TEXT NOT NULL,
+                    historical_backfill INTEGER NOT NULL DEFAULT 0,
                     attempts INTEGER NOT NULL DEFAULT 0,
                     points_received INTEGER NOT NULL DEFAULT 0,
                     points_inserted INTEGER NOT NULL DEFAULT 0,
@@ -171,6 +174,7 @@ class GraphStore:
             )
             chunk_columns = {row[1] for row in conn.execute("PRAGMA table_info(collection_chunks)")}
             for column, declaration in (
+                ("historical_backfill", "INTEGER NOT NULL DEFAULT 0"),
                 ("expected_points", "INTEGER NOT NULL DEFAULT 0"),
                 ("missing_points", "INTEGER NOT NULL DEFAULT 0"),
                 ("off_grid_points", "INTEGER NOT NULL DEFAULT 0"),
@@ -403,7 +407,9 @@ class GraphStore:
                             "future_timestamp"
                             if source_lag < -max(0.0, float(future_tolerance_seconds))
                             else "historical_backfill"
-                            if historical_backfill or source_lag > max(0.0, float(max_source_lag_seconds))
+                            if historical_backfill
+                            else "stale"
+                            if source_lag > max(0.0, float(max_source_lag_seconds))
                             else "accepted"
                         )
                         for database in (hot, cold):
@@ -420,7 +426,8 @@ class GraphStore:
                 source_lag = (received_ms - timestamp_ms) / 1000.0
                 quality = (
                     "future_timestamp" if source_lag < -max(0.0, float(future_tolerance_seconds)) else
-                    "historical_backfill" if historical_backfill or source_lag > max(0.0, float(max_source_lag_seconds)) else
+                    "historical_backfill" if historical_backfill else
+                    "stale" if source_lag > max(0.0, float(max_source_lag_seconds)) else
                     "accepted"
                 )
                 to_insert.append((
@@ -465,6 +472,7 @@ class GraphStore:
         end_ms: int,
         status: str,
         *,
+        historical_backfill: bool = False,
         attempts: int = 1,
         stats: dict | None = None,
         error: str | None = None,
@@ -473,12 +481,13 @@ class GraphStore:
         with self._connect(self.hot_path) as conn:
             conn.execute(
                 """INSERT INTO collection_chunks(
-                    start_ms,end_ms,status,attempts,points_received,points_inserted,
+                    start_ms,end_ms,status,historical_backfill,attempts,points_received,points_inserted,
                     points_existing,conflicts,invalid_points,expected_points,missing_points,
                     off_grid_points,missing_ranges_json,last_error,updated_at_utc
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(start_ms,end_ms) DO UPDATE SET
                     status=excluded.status,
+                    historical_backfill=MAX(collection_chunks.historical_backfill,excluded.historical_backfill),
                     attempts=collection_chunks.attempts+excluded.attempts,
                     points_received=excluded.points_received,
                     points_inserted=excluded.points_inserted,
@@ -492,7 +501,7 @@ class GraphStore:
                     last_error=excluded.last_error,
                     updated_at_utc=excluded.updated_at_utc""",
                 (
-                    int(start_ms), int(end_ms), str(status), max(0, int(attempts)),
+                    int(start_ms), int(end_ms), str(status), int(bool(historical_backfill)), max(0, int(attempts)),
                     int(stats.get("received", 0)), int(stats.get("inserted", 0)),
                     int(stats.get("already_present", 0)), int(stats.get("conflicts", 0)),
                     int(stats.get("invalid", 0)), int(stats.get("expected_points", 0)),
@@ -502,17 +511,42 @@ class GraphStore:
                 ),
             )
 
-    def pending_chunks(self, limit: int = 2) -> list[tuple[int, int]]:
+    def has_chunk_history(self) -> bool:
+        with self._connect(self.hot_path) as conn:
+            return conn.execute(
+                "SELECT 1 FROM collection_chunks LIMIT 1"
+            ).fetchone() is not None
+
+    def pending_chunk_records(self, limit: int = 2) -> list[tuple[int, int, bool]]:
+        """Return retryable transport work and preserve its original fetch intent."""
         limit = max(1, min(100, int(limit)))
         with self._connect(self.hot_path) as conn:
             rows = conn.execute(
-                """SELECT start_ms,end_ms FROM collection_chunks
-                   WHERE (status != 'success' OR conflicts>0 OR invalid_points>0 OR missing_points>0)
-                     AND attempts < 12
+                """SELECT start_ms,end_ms,historical_backfill FROM collection_chunks
+                   WHERE status != 'success' AND attempts < 12
                    ORDER BY updated_at_utc ASC, start_ms ASC LIMIT ?""",
                 (limit,),
             ).fetchall()
-        return [(int(start), int(end)) for start, end in rows]
+        return [(int(start), int(end), bool(historical)) for start, end, historical in rows]
+
+    def pending_chunks(self, limit: int = 2) -> list[tuple[int, int]]:
+        return [(start, end) for start, end, _historical in self.pending_chunk_records(limit)]
+
+    def mark_initial_collection_started(self, start_ms: int, end_ms: int) -> None:
+        """Persist the initial-backfill attempt before network work can be interrupted."""
+        meta = json.loads(self.metadata_path.read_text(encoding="utf-8"))
+        initial = dict(meta.get("initial_collection") or {})
+        if str(initial.get("status") or "").casefold() in {"success", "success_with_quality_warnings"}:
+            return
+        initial.update({
+            "requested_days": self.hot_days,
+            "requested_from_ms": int(start_ms),
+            "requested_to_ms": int(end_ms),
+            "status": "initial_backfill",
+            "started_at_utc": utc_now(),
+        })
+        meta["initial_collection"] = initial
+        self._write_metadata(meta)
 
     def record_run(
         self, mode, start, end, received, inserted, status,
@@ -539,7 +573,7 @@ class GraphStore:
                 "status": status,
                 "quality": quality or {},
             }
-        elif initial.get("status") == "partial_history" and status == "success":
+        elif initial.get("status") in {"partial_history", "initial_backfill"} and status in {"success", "success_with_quality_warnings"}:
             # A successful incremental tail does not prove the original
             # historical import is complete. Promote only when the durable
             # chunk ledger contains no failed, conflicted or invalid work.
@@ -550,7 +584,7 @@ class GraphStore:
                 ).fetchone()[0]
                 chunk_count = conn.execute("SELECT COUNT(*) FROM collection_chunks").fetchone()[0]
             if int(chunk_count or 0) > 0 and int(unresolved or 0) == 0:
-                initial["status"] = "success"
+                initial["status"] = status
                 initial["actual_from_ms"] = self.first_timestamp()
                 initial["actual_to_ms"] = self.latest_timestamp()
                 initial["recovered_at_utc"] = utc_now()
@@ -560,7 +594,7 @@ class GraphStore:
         meta["last_collection_status"] = status
         if quality is not None:
             meta["last_collection_quality"] = quality
-        if status in ("success", "partial_history", "partial"):
+        if status in ("success", "success_with_quality_warnings", "partial_history", "partial"):
             meta["last_successful_collection_utc"] = utc_now()
         # Metadata coverage is refreshed once by the collector after the batch,
         # not once here and again after each maintenance operation.
