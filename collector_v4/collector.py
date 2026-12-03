@@ -7,7 +7,8 @@ import math
 import re
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import threading
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -60,11 +61,34 @@ def _body(graph, start_ms, end_ms, max_points):
     return template
 
 
-def _fetch_chunk(client, graph, start_ms, end_ms, max_points, retries):
+def _is_payload_too_large(exc: BaseException) -> bool:
+    kind = str(getattr(exc, "kind", "") or "").casefold()
+    status = getattr(exc, "status", None)
+    message = str(exc).casefold()
+    return (
+        kind == "payload_too_large"
+        or status == 413
+        or "payload too large" in message
+        or "response exceeded" in message
+        or "max response size" in message
+    )
+
+
+def _fetch_chunk(
+    client, graph, start_ms, end_ms, max_points, retries,
+    *, request_semaphore=None, minimum_split_seconds=60,
+):
+    """Fetch one range, recursively splitting responses that exceed Grafana's cap."""
     last_error = None
     for attempt in range(retries + 1):
         try:
-            payload = client.query(_body(graph, start_ms, end_ms, max_points))
+            if request_semaphore is not None:
+                request_semaphore.acquire()
+            try:
+                payload = client.query(_body(graph, start_ms, end_ms, max_points))
+            finally:
+                if request_semaphore is not None:
+                    request_semaphore.release()
             try:
                 points = extract_points(
                     payload,
@@ -77,12 +101,26 @@ def _fetch_chunk(client, graph, start_ms, end_ms, max_points, retries):
             return points, attempt
         except Exception as exc:
             last_error = exc
+            if _is_payload_too_large(exc):
+                minimum_ms = max(1, int(float(minimum_split_seconds) * 1000))
+                if int(end_ms) - int(start_ms) > minimum_ms:
+                    midpoint = int(start_ms) + (int(end_ms) - int(start_ms)) // 2
+                    left_points, left_attempts = _fetch_chunk(
+                        client, graph, start_ms, midpoint, max_points, retries,
+                        request_semaphore=request_semaphore,
+                        minimum_split_seconds=minimum_split_seconds,
+                    )
+                    right_points, right_attempts = _fetch_chunk(
+                        client, graph, midpoint, end_ms, max_points, retries,
+                        request_semaphore=request_semaphore,
+                        minimum_split_seconds=minimum_split_seconds,
+                    )
+                    return left_points + right_points, left_attempts + right_attempts
             if attempt < retries:
                 time.sleep(min(8.0, 0.75 * (2 ** attempt)))
     raise RuntimeError(
         f"chunk {start_ms}..{end_ms} failed after {retries + 1} attempts: {last_error}"
     ) from last_error
-
 
 def _chunk_ranges(start_ms: int, end_ms: int, chunk_days: int):
     chunk_ms = max(1, int(chunk_days)) * 86400000
@@ -115,48 +153,35 @@ def _max_points_for_range(cfg, graph, store, ranges):
 
 
 def _expected_grid_coverage(start_ms, end_ms, points, *, now_ms, source_lag_seconds=600):
-    """Audit the canonical 120s/:01 grid, excluding the still-maturing source tail."""
-    interval_ms = 120_000
-    phase_ms = 60_000
+    """Report observed cadence without imposing a fixed timestamp phase or retry grid.
+
+    The legacy field names are retained for metadata compatibility. Until cadence
+    and phase are independently calibrated, missing/off-grid counts deliberately
+    remain zero and never turn a successfully fetched chunk into retry work.
+    """
     mature_end_ms = min(int(end_ms), int(now_ms) - max(0, int(source_lag_seconds)) * 1000)
-    first = int(start_ms) + ((phase_ms - int(start_ms)) % interval_ms)
-    if mature_end_ms <= first:
-        expected = []
-    else:
-        expected = range(first, mature_end_ms, interval_ms)
-    expected_set = set(expected)
-    actual = set()
-    off_grid = 0
+    timestamps = set()
     for item in points:
         try:
             ts = int(item[0])
-        except (TypeError, ValueError, IndexError):
+        except (TypeError, ValueError, IndexError, OverflowError):
             continue
         if int(start_ms) <= ts < mature_end_ms:
-            if ts % interval_ms == phase_ms:
-                actual.add(ts)
-            else:
-                off_grid += 1
-    missing = sorted(expected_set - actual)
-    ranges = []
-    if missing:
-        range_start = previous = missing[0]
-        for ts in missing[1:]:
-            if ts == previous + interval_ms:
-                previous = ts
-            else:
-                ranges.append([range_start, previous])
-                range_start = previous = ts
-        ranges.append([range_start, previous])
+            timestamps.add(ts)
+    ordered = sorted(timestamps)
+    deltas = [right - left for left, right in zip(ordered, ordered[1:]) if right > left]
+    cadence_ms = sorted(deltas)[len(deltas) // 2] if deltas else None
     return {
-        "expected_points": len(expected_set),
-        "missing_points": len(missing),
-        "off_grid_points": off_grid,
-        "missing_ranges": ranges[:500],
+        "expected_points": 0,
+        "missing_points": 0,
+        "off_grid_points": 0,
+        "missing_ranges": [],
+        "observed_intervals": len(deltas),
+        "median_interval_seconds": round(cadence_ms / 1000.0, 3) if cadence_ms else None,
+        "timestamp_phase_assessment": "not_assessed",
     }
 
-
-def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=None):
+def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=None, request_semaphore=None):
     ranges = list(dict.fromkeys((int(start), int(end)) for start, end in ranges if end > start))
     if not ranges:
         return {
@@ -169,6 +194,7 @@ def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=N
     chunk_days = max(1, int(cfg.get("chunk_days", 5)))
     workers = max(1, min(8, int(cfg.get("initial_fetch_workers", 4)), len(ranges)))
     retries = max(0, min(5, int(cfg.get("chunk_retries", 3))))
+    minimum_split_seconds = max(1, int(cfg.get("minimum_payload_chunk_seconds", 60)))
     max_points = _max_points_for_range(cfg, graph, store, ranges)
     totals = {
         "received": 0,
@@ -189,78 +215,95 @@ def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=N
         f"{graph['graph_id']}: fetching {len(ranges)} chunks with {workers} workers "
         f"(maxDataPoints={max_points:,}; chunk target={chunk_days} days)"
     )
-    # Mark work before dispatch. If the process is killed mid-request, these
-    # ranges remain recoverable on the next collector cycle.
+    historical_ranges = historical_ranges or set()
     for start, end in ranges:
-        store.record_chunk(start, end, "in_progress", attempts=0)
+        store.record_chunk(
+            start, end, "in_progress", historical_backfill=(start, end) in historical_ranges, attempts=0
+        )
 
+    def submit_next(pool, iterator, pending):
+        try:
+            start, end = next(iterator)
+        except StopIteration:
+            return False
+        future = pool.submit(
+            _fetch_chunk, client, graph, start, end, max_points, retries,
+            request_semaphore=request_semaphore,
+            minimum_split_seconds=minimum_split_seconds,
+        )
+        pending[future] = (start, end)
+        return True
+
+    # Keep only a fixed-size set of response bodies/Futures alive at a time.
+    range_iterator = iter(ranges)
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="v4-fetch") as pool:
-        futures = {
-            pool.submit(_fetch_chunk, client, graph, start, end, max_points, retries): (start, end)
-            for start, end in ranges
-        }
-        for future in as_completed(futures):
-            start, end = futures[future]
-            label = datetime.fromtimestamp(start / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M")
-            try:
-                points, attempts = future.result()
-                stats = store.insert_points(
-                    points, query_hash,
-                    historical_backfill=(start, end) in (historical_ranges or set()),
-                    max_source_lag_seconds=float(cfg.get("max_source_lag_seconds", 1800)),
-                    future_tolerance_seconds=float(cfg.get("future_timestamp_tolerance_seconds", 120)),
-                )
-                grid_stats = _expected_grid_coverage(
-                    start, end, points, now_ms=int(time.time() * 1000),
-                    source_lag_seconds=float(cfg.get("expected_source_lag_seconds", 600)),
-                )
-                stats.update(grid_stats)
-                chunk_status = (
-                    "partial"
-                    if stats["missing_points"] > 0 or stats["conflicts"] > 0 or stats["invalid"] > 0
-                    else "success"
-                )
-                store.record_chunk(
-                    start, end, chunk_status, attempts=attempts + 1, stats=stats
-                )
-                for key in ("received", "inserted", "already_present", "duplicates_in_batch", "conflicts", "invalid",
-                            "expected_points", "missing_points", "off_grid_points"):
-                    totals[key] += stats.get(key, 0)
-                totals["retried_chunks"] += int(attempts > 0)
-                totals["retries_total"] += attempts
-                print(
-                    f"{graph['graph_id']}: {label} received={stats['received']} "
-                    f"inserted={stats['inserted']} existing={stats['already_present']} "
-                    f"batch_duplicates={stats['duplicates_in_batch']} "
-                    f"conflicts={stats['conflicts']} invalid={stats['invalid']} "
-                    f"grid_expected={stats['expected_points']} grid_missing={stats['missing_points']} "
-                    f"off_grid={stats['off_grid_points']} retries={attempts}"
-                )
-            except Exception as exc:
-                totals["failed_chunks"] += 1
-                totals["retried_chunks"] += int(retries > 0)
-                totals["retries_total"] += retries
-                detail = f"{type(exc).__name__}: {exc}"
+        pending = {}
+        for _ in range(min(workers, len(ranges))):
+            submit_next(pool, range_iterator, pending)
+        while pending:
+            completed, _ = wait(tuple(pending), return_when=FIRST_COMPLETED)
+            for future in completed:
+                start, end = pending.pop(future)
+                label = datetime.fromtimestamp(start / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M")
+                historical_backfill = (start, end) in historical_ranges
                 try:
-                    failed_grid = _expected_grid_coverage(
-                        start, end, [], now_ms=int(time.time() * 1000),
+                    points, attempts = future.result()
+                    stats = store.insert_points(
+                        points, query_hash,
+                        historical_backfill=historical_backfill,
+                        max_source_lag_seconds=float(cfg.get("max_source_lag_seconds", 1800)),
+                        future_tolerance_seconds=float(cfg.get("future_timestamp_tolerance_seconds", 120)),
+                    )
+                    timing_stats = _expected_grid_coverage(
+                        start, end, points, now_ms=int(time.time() * 1000),
                         source_lag_seconds=float(cfg.get("expected_source_lag_seconds", 600)),
                     )
-                    for key in ("expected_points", "missing_points", "off_grid_points"):
-                        totals[key] += failed_grid.get(key, 0)
+                    stats.update(timing_stats)
+                    # Retrieval succeeded. Conflicts and invalid values are
+                    # quality findings; retrying the same source range cannot
+                    # repair them.
                     store.record_chunk(
-                        start, end, "failed", attempts=retries + 1,
-                        stats=failed_grid, error=detail
+                        start, end, "success", historical_backfill=historical_backfill,
+                        attempts=attempts + 1, stats=stats
                     )
-                except Exception as ledger_exc:
-                    detail += f" | recovery-ledger error: {type(ledger_exc).__name__}: {ledger_exc}"
-                print(
-                    f"ERROR {graph['graph_id']} chunk={label} range={start}..{end}: {detail}"
-                )
+                    for key in ("received", "inserted", "already_present", "duplicates_in_batch", "conflicts", "invalid",
+                                "expected_points", "missing_points", "off_grid_points"):
+                        totals[key] += stats.get(key, 0)
+                    totals["retried_chunks"] += int(attempts > 0)
+                    totals["retries_total"] += attempts
+                    totals["observed_intervals"] = totals.get("observed_intervals", 0) + stats.get("observed_intervals", 0)
+                    print(
+                        f"{graph['graph_id']}: {label} received={stats['received']} "
+                        f"inserted={stats['inserted']} existing={stats['already_present']} "
+                        f"batch_duplicates={stats['duplicates_in_batch']} "
+                        f"conflicts={stats['conflicts']} invalid={stats['invalid']} "
+                        f"cadence_median={stats.get('median_interval_seconds')}s "
+                        f"phase=not_assessed retries={attempts}"
+                    )
+                except Exception as exc:
+                    totals["failed_chunks"] += 1
+                    totals["retried_chunks"] += int(retries > 0)
+                    totals["retries_total"] += retries
+                    detail = f"{type(exc).__name__}: {exc}"
+                    try:
+                        store.record_chunk(
+                            start, end, "failed", historical_backfill=historical_backfill,
+                            attempts=retries + 1, error=detail
+                        )
+                    except Exception as ledger_exc:
+                        detail += f" | recovery-ledger error: {type(ledger_exc).__name__}: {ledger_exc}"
+                    print(
+                        f"ERROR {graph['graph_id']} chunk={label} range={start}..{end}: {detail}"
+                    )
+                finally:
+                    del future
+            completed.clear()
+            while len(pending) < workers and submit_next(pool, range_iterator, pending):
+                pass
     return totals
 
 
-def _collect_graph_with_store(cfg, graph, store):
+def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
     now_ms = int(time.time() * 1000)
     started = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
     mode = "initial"
@@ -269,9 +312,16 @@ def _collect_graph_with_store(cfg, graph, store):
         client = _client(cfg)
         last = store.latest_timestamp()
         metadata = json.loads(store.metadata_path.read_text(encoding="utf-8"))
-        initial_status = (metadata.get("initial_collection") or {}).get("status")
-        initial_completed_empty = last is None and initial_status == "success"
-        mode = "incremental" if last is not None or initial_completed_empty else "initial"
+        initial_status = str((metadata.get("initial_collection") or {}).get("status") or "not_started").casefold()
+        initial_complete = initial_status in {"success", "success_with_quality_warnings"}
+        initial_in_progress = initial_status in {"initial_backfill", "partial_history", "partial", "error"}
+        has_chunk_history = store.has_chunk_history()
+        if initial_in_progress or (has_chunk_history and not initial_complete and last is None):
+            mode = "recovery"
+        elif last is not None or initial_complete:
+            mode = "incremental"
+        else:
+            mode = "initial"
 
         if last is None and mode == "initial":
             start_ms = max(0, now_ms - int(cfg.get("initial_history_days", 100)) * 86400000)
@@ -291,16 +341,21 @@ def _collect_graph_with_store(cfg, graph, store):
             start_ms, now_ms, int(cfg.get("chunk_days", 5))
         )
         recovery_limit = max(1, min(100, int(cfg.get("max_recovery_chunks_per_cycle", 2))))
-        recovery_ranges = store.pending_chunks(limit=recovery_limit)
+        recovery_records = store.pending_chunk_records(limit=recovery_limit)
+        recovery_ranges = [(start, end) for start, end, _historical in recovery_records]
         ranges = list(dict.fromkeys(recovery_ranges + current_ranges))
         query_hash = hashlib.sha256((ROOT / graph["query_file"]).read_bytes()).hexdigest()
 
-        historical_ranges = set(recovery_ranges)
+        historical_ranges = {
+            (start, end) for start, end, historical in recovery_records if historical
+        }
         if mode == "initial":
             historical_ranges.update(current_ranges)
+            store.mark_initial_collection_started(start_ms, now_ms)
         summary = _fetch(
             client, graph, ranges, cfg, store, query_hash,
             historical_ranges=historical_ranges,
+            request_semaphore=request_semaphore,
         )
         cold_moved = store.move_expired(now_ms, refresh=False)
         coverage = store.refresh_metadata()
@@ -309,7 +364,7 @@ def _collect_graph_with_store(cfg, graph, store):
         with store._connect(store.hot_path) as ledger:
             unresolved_after = int(ledger.execute(
                 """SELECT COUNT(*) FROM collection_chunks
-                   WHERE status!='success' OR conflicts>0 OR invalid_points>0 OR missing_points>0"""
+                   WHERE status!='success'"""
             ).fetchone()[0] or 0)
 
         quality = {
@@ -329,6 +384,7 @@ def _collect_graph_with_store(cfg, graph, store):
             "expected_grid_points": summary["expected_points"],
             "missing_grid_points": summary["missing_points"],
             "off_grid_points": summary["off_grid_points"],
+            "source_interval_observations": summary.get("observed_intervals", 0),
             "coverage_ratio": coverage.get("coverage_ratio"),
             "coverage_percent": coverage.get("coverage_percent"),
             "inferred_cadence_seconds": coverage.get("inferred_cadence_seconds"),
@@ -339,14 +395,13 @@ def _collect_graph_with_store(cfg, graph, store):
             summary["failed_chunks"] > 0
             or pending_after > 0
             or unresolved_after > 0
-            or summary["conflicts"] > 0
-            or summary["invalid"] > 0
-            or summary["missing_points"] > 0
         )
+        quality_warnings = summary["conflicts"] > 0 or summary["invalid"] > 0
+        completed_status = "success_with_quality_warnings" if quality_warnings else "success"
         status = (
-            ("partial_history" if incomplete else "success")
-            if mode == "initial"
-            else ("partial" if incomplete else "success")
+            ("partial_history" if incomplete else completed_status)
+            if mode in {"initial", "recovery"}
+            else ("partial" if incomplete else completed_status)
         )
         store.record_run(
             mode, start_ms, now_ms, summary["received"], summary["inserted"],
@@ -380,12 +435,12 @@ def _collect_graph_with_store(cfg, graph, store):
         return False
 
 
-def collect_graph(cfg, graph):
+def collect_graph(cfg, graph, request_semaphore=None):
     store = GraphStore(graph, hot_days=int(cfg.get("hot_days", 100)), initialize=False)
     try:
         with store.single_instance_lock():
             store.initialize()
-            return _collect_graph_with_store(cfg, graph, store)
+            return _collect_graph_with_store(cfg, graph, store, request_semaphore=request_semaphore)
     except RuntimeError as exc:
         print(f"SKIP {graph['graph_id']}: {exc}")
         return False
@@ -399,12 +454,17 @@ def run_once(graph_ids=None):
     if unknown:
         raise ValueError("Unknown graph ids: " + ", ".join(sorted(unknown)))
     graph_workers = max(1, min(16, int(cfg.get("max_concurrent_graphs", 4)), len(graphs)))
+    global_request_limit = max(1, min(64, int(cfg.get("max_concurrent_grafana_requests", 4))))
+    request_semaphore = threading.BoundedSemaphore(global_request_limit)
     outcomes = []
     if not graphs:
         return True
-    print(f"Formula V4 scheduler: {len(graphs)} graph(s), {graph_workers} concurrent graph worker(s)")
+    print(
+        f"Formula V4 scheduler: {len(graphs)} graph(s), {graph_workers} graph worker(s), "
+        f"{global_request_limit} global Grafana request slot(s)"
+    )
     with ThreadPoolExecutor(max_workers=graph_workers, thread_name_prefix="v4-graph") as pool:
-        futures = {pool.submit(collect_graph, cfg, graph): graph for graph in graphs}
+        futures = {pool.submit(collect_graph, cfg, graph, request_semaphore): graph for graph in graphs}
         for future in as_completed(futures):
             graph = futures[future]
             try:
@@ -426,6 +486,7 @@ def main():
     if not args.loop:
         return 0 if run_once(args.graph) else 1
     interval = max(1, int(cfg.get("collection_interval_seconds", 120)))
+    minimum_pause = max(1.0, float(cfg.get("minimum_cycle_pause_seconds", 5)))
     while True:
         cycle_started = time.monotonic()
         try:
@@ -434,7 +495,9 @@ def main():
             # Keep the service loop alive after a transient cycle-level failure.
             print(f"ERROR Formula V4 collector cycle: {type(exc).__name__}: {exc}")
         elapsed = time.monotonic() - cycle_started
-        time.sleep(max(0.0, interval - elapsed))
+        # The interval is measured from cycle start, but an overrun must never
+        # turn into a zero-sleep, immediate restart loop.
+        time.sleep(max(minimum_pause, interval - elapsed))
 
 
 if __name__ == "__main__":
