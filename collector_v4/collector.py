@@ -340,22 +340,30 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
         current_ranges = _chunk_ranges(
             start_ms, now_ms, int(cfg.get("chunk_days", 5))
         )
-        # Close the tiny crash window between persisting the initial_backfill
-        # marker and recording its first chunk ledger entries. Reconstruct the
-        # intended historical ranges from the durable metadata bounds.
-        if mode == "recovery" and not has_chunk_history and initial_status == "initial_backfill":
-            initial = metadata.get("initial_collection") or {}
-            initial_start = initial.get("requested_from_ms")
-            initial_end = initial.get("requested_to_ms")
-            if initial_start is not None and initial_end is not None and int(initial_end) > int(initial_start):
-                for left, right in _chunk_ranges(
-                    int(initial_start), int(initial_end), int(cfg.get("chunk_days", 5))
-                ):
-                    store.record_chunk(
-                        left, right, "failed", historical_backfill=True,
-                        attempts=0, error="Recovered interrupted initial backfill from metadata bounds",
-                    )
-                has_chunk_history = store.has_chunk_history()
+        # Reconstruct any chunk ledger rows missing because the process was
+        # interrupted while recording the original range list. Existing success
+        # and failure rows are preserved; only absent ranges are inserted.
+        initial = metadata.get("initial_collection") or {}
+        initial_start = initial.get("requested_from_ms")
+        initial_end = initial.get("requested_to_ms")
+        initial_chunk_days = initial.get("chunk_days")
+        if (
+            mode == "recovery"
+            and initial_in_progress
+            and initial_start is not None
+            and initial_end is not None
+            and initial_chunk_days is not None
+            and int(initial_end) > int(initial_start)
+        ):
+            expected_initial_ranges = _chunk_ranges(
+                int(initial_start), int(initial_end), int(initial_chunk_days)
+            )
+            repaired_rows = store.ensure_initial_backfill_chunks(expected_initial_ranges)
+            if repaired_rows:
+                print(
+                    f"{graph['graph_id']}: reconstructed {repaired_rows} missing initial-backfill ledger range(s)"
+                )
+            has_chunk_history = store.has_chunk_history()
         recovery_limit = max(1, min(100, int(cfg.get("max_recovery_chunks_per_cycle", 2))))
         recovery_records = store.pending_chunk_records(limit=recovery_limit)
         recovery_ranges = [(start, end) for start, end, _historical in recovery_records]
@@ -367,7 +375,9 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
         }
         if mode == "initial":
             historical_ranges.update(current_ranges)
-            store.mark_initial_collection_started(start_ms, now_ms)
+            store.mark_initial_collection_started(
+                start_ms, now_ms, chunk_days=int(cfg.get("chunk_days", 5))
+            )
         summary = _fetch(
             client, graph, ranges, cfg, store, query_hash,
             historical_ranges=historical_ranges,
