@@ -173,8 +173,16 @@ class GraphStore:
                 )"""
             )
             chunk_columns = {row[1] for row in conn.execute("PRAGMA table_info(collection_chunks)")}
+            if "historical_backfill" not in chunk_columns:
+                conn.execute(
+                    "ALTER TABLE collection_chunks ADD COLUMN historical_backfill INTEGER NOT NULL DEFAULT 0"
+                )
+                # Before this column existed, non-success ledger entries
+                # originated from the initial historical backfill.
+                conn.execute(
+                    "UPDATE collection_chunks SET historical_backfill=1 WHERE status!='success'"
+                )
             for column, declaration in (
-                ("historical_backfill", "INTEGER NOT NULL DEFAULT 0"),
                 ("expected_points", "INTEGER NOT NULL DEFAULT 0"),
                 ("missing_points", "INTEGER NOT NULL DEFAULT 0"),
                 ("off_grid_points", "INTEGER NOT NULL DEFAULT 0"),
@@ -583,8 +591,17 @@ class GraphStore:
                        WHERE status!='success' OR conflicts>0 OR invalid_points>0 OR missing_points>0"""
                 ).fetchone()[0]
                 chunk_count = conn.execute("SELECT COUNT(*) FROM collection_chunks").fetchone()[0]
+                warning_counts = conn.execute(
+                    "SELECT COALESCE(SUM(conflicts),0),COALESCE(SUM(invalid_points),0) "
+                    "FROM collection_chunks"
+                ).fetchone()
             if int(chunk_count or 0) > 0 and int(unresolved or 0) == 0:
-                initial["status"] = status
+                has_quality_warnings = bool(
+                    warning_counts and (int(warning_counts[0] or 0) > 0 or int(warning_counts[1] or 0) > 0)
+                )
+                initial["status"] = (
+                    "success_with_quality_warnings" if has_quality_warnings else "success"
+                )
                 initial["actual_from_ms"] = self.first_timestamp()
                 initial["actual_to_ms"] = self.latest_timestamp()
                 initial["recovered_at_utc"] = utc_now()
