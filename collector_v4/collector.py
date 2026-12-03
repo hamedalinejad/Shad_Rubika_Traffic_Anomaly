@@ -344,6 +344,10 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
             ))
             start_ms = max(0, last - overlap_seconds * 1000)
 
+        if mode == "initial":
+            store.mark_initial_collection_started(
+                start_ms, now_ms, chunk_days=int(cfg.get("chunk_days", 5))
+            )
         current_ranges = _chunk_ranges(
             start_ms, now_ms, int(cfg.get("chunk_days", 5))
         )
@@ -382,9 +386,6 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
         }
         if mode == "initial":
             historical_ranges.update(current_ranges)
-            store.mark_initial_collection_started(
-                start_ms, now_ms, chunk_days=int(cfg.get("chunk_days", 5))
-            )
         # Resolve credentials after the initial-backfill marker is durable. A
         # configuration/authentication error must not leave the graph marked
         # as an untracked generic error before its requested history is known.
