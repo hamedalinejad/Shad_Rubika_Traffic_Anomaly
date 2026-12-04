@@ -1128,7 +1128,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
         const graphs = registryGraphs.filter((graph: any) =>
           graph && String(graph.series_id || "").trim() && String(graph.graph_id || "").trim()
         );
-        const graphOrder = graphs.map((graph: any) => String(graph.series_id));
+        const graphOrder: string[] = graphs.map((graph: any) => String(graph.series_id));
         if (!graphOrder.length || graphOrder.length > 200) {
           throw new Error("Formula V4 registry must contain between 1 and 200 graph definitions.");
         }
@@ -1184,10 +1184,10 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
         setData({
           status: "ok",
           dashboard_title: "Shad / Rubika · Formula V4 collector database",
-          panel_count: 2,
-          raw_query_count: 2,
-          unique_series_count: 2,
-          registry_series_count: 2,
+          panel_count: panels.length,
+          raw_query_count: graphs.length,
+          unique_series_count: new Set(graphOrder).size,
+          registry_series_count: graphs.length,
           ready_series_count: readyCount,
           point_limit_per_series: pointCount,
           panels,
