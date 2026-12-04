@@ -1173,6 +1173,7 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
             if int(row[0]) > artifact_cutoff_ms
             and str(row[4] or "unknown").casefold() not in INVALID_QUALITY
             and math.isfinite(float(row[1]))
+            and Decimal(str(row[5] if len(row) > 5 else row[1])) >= 0
         ), None)
         if first_live_row is not None:
             activate_initial_artifact(int(first_live_row[0]))
