@@ -43,3 +43,17 @@
 
 - سری‌های این پروژه (sessions / edge / ASR / SHAD) در Grafana با `zabbix.history_uint` تعریف شده‌اند.
 - Collector جدول را بی‌صدا عوض نمی‌کند؛ فقط فیلتر `clock` را اعمال می‌کند.
+
+## قرارداد Metricهای شاد/روبیکا
+
+بر اساس Export داشبورد `Other-Data/grafana-rubika.json`:
+
+| Series | Zabbix Item ID | پنل Grafana | واحد نمایشی Grafana | Semantic ثبت‌شده در Registry |
+|---|---:|---|---|---|
+| SHAD_RUBIKA_TRAFFIC | 771910 | SHAD-Traffic | `bps` | `traffic_rate` |
+| SHAD_RUBIKA_SESSIONS | 771818 | SHAD-Sessions | `short` (قالب عددی، نه واحد فیزیکی) | `session_count` با واحد `count` |
+
+- برای Traffic، `bps` به معنی bit per second است؛ هیچ تبدیل یا مقیاس‌گذاری روی مقدار خام انجام نمی‌شود.
+- برای Sessions، `short` فقط قالب نمایش Grafana است؛ مقدار به‌عنوان شمارش نشست‌ها و بدون تبدیل نمایش داده می‌شود.
+- این قرارداد از تنظیمات پنل Grafana استخراج شده است. پیش از استفاده عملیاتی، Unit و نوع Item باید با تعریف واقعی آیتم‌های Zabbix یا تأیید مالک Metric تطبیق داده شود.
+- اگر تعریف Zabbix با Export پنل مغایرت داشت، تعریف منبع Zabbix مرجع است و Registry باید اصلاح شود؛ مقدار Raw نباید برای سازگار شدن با برچسب پنل دستکاری شود.
