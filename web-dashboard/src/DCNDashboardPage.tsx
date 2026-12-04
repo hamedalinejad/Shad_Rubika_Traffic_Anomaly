@@ -180,22 +180,58 @@ function fmtV4(value: unknown): string {
   return Number.isFinite(number) ? number.toFixed(2) : "—";
 }
 
-/** Dashboard-only short-horizon forecast from recent live samples. */
+/** Dashboard-only short-horizon forecast from recent live samples and observed timestamps. */
 function buildShortHorizonForecast(input: DcnPoint[]): ForecastPoint[] {
-  const ordered=[...input].filter(p=>Number.isFinite(p.timestamp_ms)&&p.timestamp_ms>0&&Number.isFinite(p.value)).sort((a,b)=>a.timestamp_ms-b.timestamp_ms).filter((p,i,rows)=>i===0||p.timestamp_ms>rows[i-1].timestamp_ms);
-  if(ordered.length<8)return []; const recent=ordered.slice(-20);
-  const intervals=recent.slice(1).map((p,i)=>p.timestamp_ms-recent[i].timestamp_ms).filter(v=>v>0).sort((a,b)=>a-b);
-  if(!intervals.length)return []; const cadence=intervals[Math.floor((intervals.length-1)/2)]; if(cadence<20000||cadence>900000)return [];
-  const values=recent.map(p=>p.value); const med=(a:number[])=>a.length%2?a[(a.length-1)/2]:(a[a.length/2-1]+a[a.length/2])/2;
-  const slopes:number[]=[]; for(let i=0;i<values.length;i++)for(let j=i+1;j<values.length;j++)slopes.push((values[j]-values[i])/(j-i)); slopes.sort((a,b)=>a-b);
-  const changes=values.slice(1).map((v,i)=>Math.abs(v-values[i])).sort((a,b)=>a-b); const typical=med(changes);
-  let slope=med(slopes); const cap=Math.max(typical*2.5,Math.abs(values[values.length-1])*0.0005,1e-9); slope=Math.max(-cap,Math.min(cap,slope));
-  const anchor=values[values.length-1]; const residuals=values.map((v,i)=>v-(values[0]+slope*i));
-  const center=med([...residuals].sort((a,b)=>a-b)); const dev=residuals.map(v=>Math.abs(v-center)).sort((a,b)=>a-b);
-  const noise=Math.max(1.4826*med(dev),typical*0.35,Math.abs(anchor)*0.001,1e-9); const last=recent[recent.length-1].timestamp_ms;
-  return Array.from({length:5},(_,i)=>{const lead=i+1;const value=anchor+slope*lead*Math.pow(0.78,lead-1);const uncertainty=noise*Math.sqrt(lead)*1.35;return {timestamp_ms:last+cadence*lead,value:Math.max(0,value),low_value:Math.max(0,value-uncertainty),high_value:value+uncertainty};});
+  const ordered = [...input]
+    .filter((point) => Number.isFinite(point.timestamp_ms) && point.timestamp_ms > 0 && Number.isFinite(point.value))
+    .sort((a, b) => a.timestamp_ms - b.timestamp_ms)
+    .filter((point, index, rows) => index === 0 || point.timestamp_ms > rows[index - 1].timestamp_ms);
+  if (ordered.length < 8) return [];
+  const recent = ordered.slice(-20);
+  const intervals = recent.slice(1)
+    .map((point, index) => point.timestamp_ms - recent[index].timestamp_ms)
+    .filter((interval) => Number.isFinite(interval) && interval > 0)
+    .sort((a, b) => a - b);
+  if (!intervals.length) return [];
+  const cadenceMs = intervals[Math.floor((intervals.length - 1) / 2)];
+  if (cadenceMs < 20_000 || cadenceMs > 15 * 60_000) return [];
+  const lastTimestamp = recent[recent.length - 1].timestamp_ms;
+  if (Date.now() - lastTimestamp > Math.max(6 * cadenceMs, 10 * 60_000)) return [];
+  const values = recent.map((point) => point.value);
+  const timeSteps = recent.map((point) => (point.timestamp_ms - recent[0].timestamp_ms) / cadenceMs);
+  const median = (items: number[]) => items.length % 2
+    ? items[(items.length - 1) / 2]
+    : (items[items.length / 2 - 1] + items[items.length / 2]) / 2;
+  const slopes: number[] = [];
+  for (let i = 0; i < values.length; i += 1) {
+    for (let j = i + 1; j < values.length; j += 1) {
+      const elapsedSteps = timeSteps[j] - timeSteps[i];
+      if (elapsedSteps > 0) slopes.push((values[j] - values[i]) / elapsedSteps);
+    }
+  }
+  if (!slopes.length) return [];
+  slopes.sort((a, b) => a - b);
+  const changes = values.slice(1).map((value, index) => Math.abs(value - values[index])).sort((a, b) => a - b);
+  const typicalChange = median(changes);
+  const anchor = values[values.length - 1];
+  const slopeCap = Math.max(typicalChange * 2.5, Math.abs(anchor) * 0.0005, 1e-9);
+  const slope = Math.max(-slopeCap, Math.min(slopeCap, median(slopes)));
+  const residuals = values.map((value, index) => value - (values[0] + slope * timeSteps[index]));
+  const residualCenter = median([...residuals].sort((a, b) => a - b));
+  const deviations = residuals.map((value) => Math.abs(value - residualCenter)).sort((a, b) => a - b);
+  const noise = Math.max(1.4826 * median(deviations), typicalChange * 0.35, Math.abs(anchor) * 0.001, 1e-9);
+  return Array.from({ length: 5 }, (_, index) => {
+    const lead = index + 1;
+    const value = anchor + slope * lead * Math.pow(0.78, lead - 1);
+    const uncertainty = noise * Math.sqrt(lead) * 1.35;
+    return {
+      timestamp_ms: lastTimestamp + cadenceMs * lead,
+      value: Math.max(0, value),
+      low_value: Math.max(0, value - uncertainty),
+      high_value: value + uncertainty,
+    };
+  });
 }
-
 function numberLabel(value: number): string {
   return Number(value).toLocaleString("en-US", { maximumFractionDigits: 1 });
 }
