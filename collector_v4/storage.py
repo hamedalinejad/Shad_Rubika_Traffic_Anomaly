@@ -154,7 +154,7 @@ class GraphStore:
             conn.execute(
                 "INSERT OR IGNORE INTO raw_data_revision(id,revision) VALUES(1,0)"
             )
-            for event in ("INSERT", "UPDATE", "DELETE"):
+            for event in ("INSERT", "DELETE"):
                 trigger_name = f"trg_raw_points_revision_{event.casefold()}"
                 conn.execute(
                     f"""CREATE TRIGGER IF NOT EXISTS {trigger_name}
@@ -163,6 +163,19 @@ class GraphStore:
                           UPDATE raw_data_revision SET revision=revision+1 WHERE id=1;
                         END"""
                 )
+            old_update_trigger = "trg_raw_points_revision_update"
+            if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name=?",
+                (old_update_trigger,),
+            ).fetchone():
+                conn.execute(f"DROP TRIGGER {old_update_trigger}")
+            conn.execute(
+                """CREATE TRIGGER IF NOT EXISTS trg_raw_points_revision_update_v2
+                   AFTER UPDATE OF timestamp_ms,value,value_raw,grid_status ON raw_points
+                   BEGIN
+                     UPDATE raw_data_revision SET revision=revision+1 WHERE id=1;
+                   END"""
+            )
             # Replay only depends on the set of conflicted timestamps, not on
             # every repeated conflict observation stored for the same timestamp.
             # Remove the earlier row-level conflict triggers once, then track
