@@ -2170,7 +2170,7 @@ def _select_requested_window(model_points, requested_timestamps, margin_ms=15 * 
 
 def handle_get(handler, path, parsed):
     """Serve recent raw telemetry independently of the expensive Formula V4 replay."""
-    if path != "/api/baseline-v4/raw":
+    if path not in {"/api/baseline-v4/raw", "/api/forecast/live"}:
         return False
     try:
         query = parse_qs(parsed.query)
