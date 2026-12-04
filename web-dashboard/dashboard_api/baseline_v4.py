@@ -166,7 +166,7 @@ def _read_points(graph_id: str):
     if not graph:
         raise BaselineV4BuildError("Unknown V4 graph.")
     store = GraphStore(graph, initialize=False)
-    with store.single_instance_lock(wait_seconds=120):
+    with store.data_snapshot_lock(wait_seconds=120):
         return _read_points_unlocked(graph_id)
 
 
