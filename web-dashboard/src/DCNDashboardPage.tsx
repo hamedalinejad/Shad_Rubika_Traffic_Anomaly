@@ -285,7 +285,7 @@ function Chart({
     below: makeThresholdPoints(item, thresholds.belowPercent, "below"),
   }));
   const drawable = safeSeries.filter((item) =>
-    item.points.length > 0 ||
+    (item.points.length > 0 && (!hideRawActual || (v4Layers.actual && !(item.v4_points || []).some((point) => point.actual_raw != null && Number.isFinite(Number(point.actual_raw)))))) ||
     (baselineVisible && (item.baseline_points?.length || 0) > 0) ||
     ((v4Visible || v4BandVisible) && (item.v4_points || []).some((point) =>
       (v4Visible && visibleV4Lines.some((line) => Number.isFinite(point[line.key]))) ||
@@ -312,7 +312,7 @@ function Chart({
   }
 
   const all = drawable.flatMap((item) => [
-    ...item.points,
+    ...((!hideRawActual || (v4Layers.actual && !(item.v4_points || []).some((point) => point.actual_raw != null && Number.isFinite(Number(point.actual_raw))))) ? item.points : []),
     ...(baselineVisible ? item.baseline_points || [] : []),
     ...((v4Visible || v4BandVisible || (baselineVisible && !(item.baseline_points || []).length)) ? item.v4_points || [] : []),
   ]);
@@ -337,7 +337,7 @@ function Chart({
   const maxTime = timeRange.max;
   const plottedValues = [
     ...drawable.flatMap((item) => [
-      ...item.points.map((point) => point.value),
+      ...((!hideRawActual || (v4Layers.actual && !(item.v4_points || []).some((point) => point.actual_raw != null && Number.isFinite(Number(point.actual_raw))))) ? item.points.map((point) => point.value) : []),
       ...(bands.median ? (item.baseline_points || []).map((point) => point.value) : []),
       ...(bands.outer ? (item.baseline_points || []).flatMap((point) => [
         ...(Number.isFinite(point.low_value) ? [Number(point.low_value)] : []),
@@ -593,7 +593,9 @@ function Chart({
           ))}
         </g>;
       })}
-      {!hideRawActual && drawable.map((item, index) => {
+      {(!hideRawActual || v4Layers.actual) && drawable.map((item, index) => {
+        const hasV4Actual = hideRawActual && (item.v4_points || []).some((point) => point.actual_raw != null && Number.isFinite(Number(point.actual_raw)));
+        if (hasV4Actual) return null;
         const points = item.points;
         if (!points.length) return null;
         const v4ByTimestamp = new Map((item.v4_points || []).map((point) => [point.timestamp_ms, point]));
@@ -722,7 +724,7 @@ function V4DiagnosticChart({ title, lines, zeroLine = false, note }: {
 
 function V4ForecastPreview({ points }: { points: V4Point[] }) {
   const latest = [...points].reverse().find((point) =>
-    Number.isFinite(point.actual_raw) && [1, 3, 5].some((lead) =>
+    point.actual_raw != null && Number.isFinite(Number(point.actual_raw)) && [1, 3, 5].some((lead) =>
       Number.isFinite((point as any)["forecast_persistence_" + lead]) &&
       Number.isFinite((point as any)["forecast_reversion_" + lead])
     )
@@ -861,11 +863,11 @@ function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS, v4Bands = V4_DE
             Number.isFinite((point as any)[dataPath + "_critical_upper"])
           ));
           if (!v4Bands[path]) return null;
-          return <>
+          return <div key={"v4-legend-" + path} style={{ display: "contents" }}>
             {warningAvailable && <div className="dcn-legend-item" key={"v4-warning-" + path}><i className={"dcn-legend-dot v4-panel-band-dot-" + path} /><span>V4 {label} · 5–95% WARNING</span></div>}
             {innerAvailable && <div className="dcn-legend-item" key={"v4-inner-" + path}><i className={"dcn-legend-dot v4-panel-inner-dot-" + path} /><span>V4 {label} · 25–75% INNER</span></div>}
             {criticalAvailable && <div className="dcn-legend-item" key={"v4-critical-" + path}><i className={"dcn-legend-dot v4-panel-critical-dot-" + path} /><span>V4 {label} · 1–99% CRITICAL</span></div>}
-          </>;
+          </div>;
         })}
       </div>
       {v4DiagnosticSeries.map((item) => {
