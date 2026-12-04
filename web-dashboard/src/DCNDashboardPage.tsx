@@ -102,7 +102,7 @@ type V4Point = {
   status?: string;
   unit?: string;
   semantic?: string;
-  transform?: string;
+
 };
 type V4LayerVisibility = { actual: boolean; seasonal: boolean; near: boolean; middle: boolean; reference: boolean; reference8: boolean; referenceEwma: boolean };
 type V4BandVisibility = { near: boolean; middle: boolean; reference: boolean; reference8: boolean; referenceEwma: boolean };
