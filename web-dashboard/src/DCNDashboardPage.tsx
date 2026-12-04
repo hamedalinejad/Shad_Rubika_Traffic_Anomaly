@@ -1322,148 +1322,14 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
     setLoading(true);
     try {
       if (String(dashboardType) === "shad-rubika") {
-        // Read raw values through a fast SQLite-only endpoint first. The
-        // expensive causal replay is an optional overlay and must never block
-        // the first visible chart frame.
-        const info = await loadV4Registry();
-        const registryGraphs = Array.isArray(info.graphs) ? info.graphs : [];
-        const graphs = registryGraphs.filter((graph: any) =>
-          graph && String(graph.series_id || "").trim() && String(graph.graph_id || "").trim()
-        );
-        const graphOrder: string[] = graphs.map((graph: any) => String(graph.series_id));
-        if (!graphOrder.length || graphOrder.length > 200) {
-          throw new Error("Formula V4 registry must contain between 1 and 200 graph definitions.");
-        }
-
+        // Dashboard-only forecast consumes the ordinary live Collector Bus feed.
         const pointCount = Math.max(1, Math.min(720, Math.floor(Number(limit) || 180)));
-        const rawResult = await fetchBaselineV4Raw(graphOrder, pointCount);
+        const result = await fetchSourceDashboard("shad-rubika", pointCount) as DcnPayload;
+        if (result.status !== "ok") throw new Error(result.error || "Live Shad/Rubika telemetry is unavailable.");
         if (requestId !== requestSequence.current) return;
-
-        const rawItems: Record<string, any> = rawResult?.items || {};
-        const panels: DcnPanel[] = graphs.map((graph: any, index: number) => {
-          const seriesId = String(graph.series_id);
-          const item = rawItems[seriesId] || {};
-          const rawV4Points = Array.isArray(item.points) ? item.points : [];
-          const rawPoints: DcnPoint[] = rawV4Points
-            .filter((point: any) => Number.isFinite(Number(point.actual_raw))
-              && Number.isFinite(Number(point.source_timestamp_ms ?? point.timestamp_ms)))
-            .map((point: any) => ({
-              timestamp_ms: Number(point.source_timestamp_ms ?? point.timestamp_ms),
-              value: Number(point.actual_raw),
-              grid_status: String(point.quality || "unknown"),
-              source_lag_seconds: point.source_lag_seconds == null ? null : Number(point.source_lag_seconds),
-            }));
-          const series: DcnSeries = {
-            series_id: seriesId,
-            itemid: String(graph.itemid || ""),
-            label: String(graph.display_name || seriesId),
-            unit: String(graph.unit || "unknown"),
-            semantic: String(graph.semantic || "unknown"),
-            transform: String(graph.transform || "none"),
-            enabled: true,
-            status: rawPoints.length ? "ready" : "no_data",
-            reason: item.reason || (rawPoints.length ? null : "No raw points are available in the Formula V4 SQLite store."),
-            points: rawPoints,
-            v4_points: rawV4Points,
-            v4_status: rawPoints.length ? "RAW_LOADING" : String(item.status || "NO_DATA"),
-            v4_reason: rawPoints.length ? "Raw telemetry is visible; Formula V4 analytical layers are loading in the background." : item.reason || null,
-            v4_artifact_id: null,
-            v4_matched_points: rawPoints.length,
-            v4_exact_timestamp_matches: 0,
-            v4_time_alignment: "independent_source_timestamps",
-            v4_requested_window_start_ms: rawPoints[0]?.timestamp_ms ?? null,
-            v4_requested_window_end_ms: rawPoints[rawPoints.length - 1]?.timestamp_ms ?? null,
-            v4_available_window_start_ms: null,
-            v4_available_window_end_ms: item.latest_valid_timestamp_ms ?? item.latest_timestamp_ms ?? null,
-            v4_diagnostics: item.diagnostics || {},
-          };
-          return {
-            panel_id: index + 1,
-            title: String(graph.display_name || seriesId),
-            viz_type: "timeseries",
-            series: [series],
-          };
-        });
-
-        const readyCount = panels.filter((panel) => panel.series[0]?.points.length > 0).length;
-        setData({
-          status: "ok",
-          dashboard_title: "Shad / Rubika · Formula V4 collector database",
-          panel_count: panels.length,
-          raw_query_count: graphs.length,
-          unique_series_count: new Set(graphOrder).size,
-          registry_series_count: graphs.length,
-          ready_series_count: readyCount,
-          point_limit_per_series: pointCount,
-          panels,
-        });
-        setSourceNotice("Raw Shad/Rubika telemetry is loaded directly from the Formula V4 SQLite stores. Causal model and uncertainty layers are calculated separately.");
-        setLastUpdatedAt(Date.now());
-        setError("");
-
-        // Use the timestamps actually stored for each graph. Share one replay
-        // across refreshes so a replay longer than 30 seconds cannot starve the
-        // page by repeatedly invalidating its own previous request.
-        const timestampsBySeries = Object.fromEntries(graphOrder.map((seriesId) => {
-          const timestamps = (Array.isArray(rawItems[seriesId]?.points) ? rawItems[seriesId].points : [])
-            .map((point: any) => Number(point.source_timestamp_ms ?? point.timestamp_ms))
-            .filter((timestamp: number) => Number.isSafeInteger(timestamp) && timestamp > 0);
-          return [seriesId, timestamps.length ? timestamps : [Date.now()]];
-        }));
-        const v4Request = v4LiveRequestRef.current || (() => {
-          const pending = fetchBaselineV4Live(timestampsBySeries).catch((reason) => ({
-            items: Object.fromEntries(graphOrder.map((seriesId) => [
-              seriesId,
-              { status: "API_UNAVAILABLE", reason: errorMessage(reason), points: [] },
-            ])),
-          }));
-          const shared = pending.finally(() => {
-            if (v4LiveRequestRef.current === shared) v4LiveRequestRef.current = null;
-          });
-          v4LiveRequestRef.current = shared;
-          return shared;
-        })();
-
-        void v4Request.then((v4Result) => {
-          if (requestId !== requestSequence.current) return;
-          const v4Items: Record<string, any> = v4Result?.items || {};
-          setData((current) => {
-            if (!current || current.dashboard_title !== "Shad / Rubika · Formula V4 collector database") return current;
-            const updatedPanels = current.panels.map((panel) => ({
-              ...panel,
-              series: panel.series.map((series) => {
-                const item = series.series_id ? v4Items[series.series_id] : null;
-                if (!item) return series;
-                const calculatedPoints = Array.isArray(item.points) ? item.points : [];
-                return {
-                  ...series,
-                  status: series.points.length ? "ready" : calculatedPoints.length ? "ready" : series.status,
-                  v4_points: calculatedPoints.length ? calculatedPoints : (series.v4_points || []),
-                  v4_status: String(item.status || "UNAVAILABLE"),
-                  v4_reason: item.reason || (calculatedPoints.length ? null : series.v4_reason),
-                  v4_artifact_id: item.artifact_id || null,
-                  v4_matched_points: Number(item.matched_points ?? calculatedPoints.length),
-                  v4_exact_timestamp_matches: Number(item.exact_timestamp_matches || 0),
-                  v4_time_alignment: item.time_alignment || "independent_source_timestamps",
-                  v4_requested_window_start_ms: item.requested_window_start_ms ?? series.v4_requested_window_start_ms,
-                  v4_requested_window_end_ms: item.requested_window_end_ms ?? series.v4_requested_window_end_ms,
-                  v4_available_window_start_ms: item.available_window_start_ms ?? series.v4_available_window_start_ms,
-                  v4_available_window_end_ms: item.available_window_end_ms ?? series.v4_available_window_end_ms,
-                  v4_diagnostics: item.diagnostics || series.v4_diagnostics || {},
-                };
-              }),
-            }));
-            const nextReadyCount = updatedPanels.filter((panel) => panel.series[0]?.points.length > 0).length;
-            return { ...current, ready_series_count: nextReadyCount, panels: updatedPanels };
-          });
-          const unavailable = graphOrder.some((seriesId) =>
-            ["API_UNAVAILABLE", "FORMULA_ERROR"].includes(String(v4Items[seriesId]?.status || ""))
-          );
-          if (requestId === requestSequence.current && unavailable) {
-            setSourceNotice("Raw charts are live. Formula V4 replay is temporarily unavailable; the raw lines remain visible.");
-          }
-        });
-        return;
+        setData(result);
+        setSourceNotice("Forecast is computed only from recent live Collector Bus samples. It is isolated from historical Baselines, Formula V4 replay and Core alarms.");
+        setLastUpdatedAt(Date.now()); setError(""); return;
       }
 
       let result: DcnPayload;
@@ -1573,7 +1439,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
       if (refreshInFlightRef.current === requestId) refreshInFlightRef.current = null;
       if (requestId === requestSequence.current) setLoading(false);
     }
-  }, [limit, dashboardType, loadV4Registry]);
+  }, [limit, dashboardType]);
 
   useEffect(() => {
     void refresh();
