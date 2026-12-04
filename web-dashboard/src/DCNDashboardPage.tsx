@@ -1428,102 +1428,20 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
       }
 
       let result: DcnPayload;
-      let sourceFailure = "";
-      let v4Graphs: Array<{ series_id: string; display_name?: string }> = [];
-
-      try {
-        const sourceResult = dashboardType === "mci-wan"
-          ? await fetchMciWanDashboard(Number(limit))
-          : dashboardType === "dcn"
-            ? await fetchDcnDashboard(Number(limit))
-            : await fetchSourceDashboard(dashboardType, Number(limit));
-        if (sourceResult.status !== "ok") {
-          throw new Error(sourceResult.error || "Source dashboard data is unavailable.");
-        }
-        result = sourceResult as DcnPayload;
-
-        // A successful HTTP/JSON response with no panels is not a usable
-        // dashboard. Keep Shad/Rubika visible from the independent V4 registry.
-        if (
-          dashboardType === "shad-rubika" &&
-          (!Array.isArray(result.panels) || result.panels.length === 0)
-        ) {
-          sourceFailure = "The legacy Shad/Rubika source returned no panels.";
-          const info = await loadV4Registry();
-          v4Graphs = Array.isArray(info.graphs) ? info.graphs : [];
-          if (!v4Graphs.length) {
-            throw new Error(sourceFailure + " Formula V4 registry is also empty.");
-          }
-          result = {
-            status: "ok",
-            dashboard_title: "Shad + Rubika · Formula V4 independent telemetry",
-            panel_count: 1,
-            raw_query_count: 0,
-            unique_series_count: v4Graphs.length,
-            registry_series_count: v4Graphs.length,
-            ready_series_count: 0,
-            point_limit_per_series: Number(limit),
-            panels: [{
-              panel_id: 0,
-              title: "Formula V4 · Independent Raw / Expected",
-              viz_type: "timeseries",
-              series: v4Graphs.map((graph) => ({
-                series_id: graph.series_id,
-                itemid: null,
-                label: graph.display_name || graph.series_id,
-                enabled: true,
-                status: "v4_only",
-                reason: sourceFailure,
-                points: [],
-              })),
-            }],
-          };
-        }
-      } catch (reason) {
-        if (dashboardType !== "shad-rubika") throw reason;
-        sourceFailure = sourceFailure || errorMessage(reason);
-        if (!v4Graphs.length) {
-          const info = await fetchBaselineV4Info();
-          v4Graphs = Array.isArray(info.graphs) ? info.graphs : [];
-        }
-        if (!v4Graphs.length) {
-          throw new Error("Legacy Shad/Rubika dashboard and Formula V4 registry are unavailable: " + sourceFailure);
-        }
-        result = {
-          status: "ok",
-          dashboard_title: "Shad + Rubika · Formula V4 independent telemetry",
-          panel_count: 1,
-          raw_query_count: 0,
-          unique_series_count: v4Graphs.length,
-          registry_series_count: v4Graphs.length,
-          ready_series_count: 0,
-          point_limit_per_series: Number(limit),
-          panels: [{
-            panel_id: 0,
-            title: "Formula V4 · Independent Raw / Expected",
-            viz_type: "timeseries",
-            series: v4Graphs.map((graph) => ({
-              series_id: graph.series_id,
-              itemid: null,
-              label: graph.display_name || graph.series_id,
-              enabled: true,
-              status: "v4_only",
-              reason: "Legacy Shad/Rubika source is unavailable; showing independent V4 SQLite data.",
-              points: [],
-            })),
-          }],
-        };
+      const sourceResult = dashboardType === "mci-wan"
+        ? await fetchMciWanDashboard(Number(limit))
+        : dashboardType === "dcn"
+          ? await fetchDcnDashboard(Number(limit))
+          : await fetchSourceDashboard(dashboardType, Number(limit));
+      if (sourceResult.status !== "ok") {
+        throw new Error(sourceResult.error || "Source dashboard data is unavailable.");
       }
-
+      result = sourceResult as DcnPayload;
       if (requestId !== requestSequence.current) return;
-      setSourceNotice(sourceFailure
-        ? "Legacy Shad/Rubika source is unavailable or empty. Showing the independent Formula V4 registry while its data loads."
-        : "");
 
       // Keep actual timestamps separate from Baseline targets. Baseline is a
       // time-of-week profile, so it must also be queried across collection gaps
       // and for registered series that currently have no live samples.
-      const liveSeriesTimestamps: Record<string, number[]> = {};
       const registeredSeries = new Set<string>();
       const allLiveTimestamps: number[] = [];
       for (const panel of (result.panels || []) as DcnPanel[]) {
@@ -1535,10 +1453,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
             .map((point) => Number(point.timestamp_ms))
             .filter((timestamp) => Number.isSafeInteger(timestamp) && timestamp > 0))]
             .sort((a, b) => a - b);
-          if (timestamps.length) {
-            liveSeriesTimestamps[sid] = timestamps;
-            allLiveTimestamps.push(...timestamps);
-          }
+          if (timestamps.length) allLiveTimestamps.push(...timestamps);
         }
       }
 
@@ -1585,91 +1500,25 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
             })
           : Promise.resolve({ items: {} });
 
-        let v4SeriesTimestamps: Record<string, number[]> = {};
-        if (dashboardType === "shad-rubika") {
-          if (!v4Graphs.length) {
-            try {
-              const info = await fetchBaselineV4Info();
-              v4Graphs = Array.isArray(info.graphs) ? info.graphs : [];
-            } catch {
-              // Existing source series still receive a V4 lookup attempt below.
-            }
-          }
-          const registeredSeries = new Set([
-            ...v4Graphs.map((graph) => graph.series_id),
-            ...(result.panels || []).flatMap((panel) =>
-              panel.series.map((series) => String(series.series_id || "")).filter(Boolean)
-            ),
-          ]);
-          const now = Date.now();
-          // Match V4 to the actual visible live-series time range. The previous
-          // 44-day pair of endpoints was interpreted as two timestamp targets,
-          // selecting only points near each endpoint and stretching the chart.
-          v4SeriesTimestamps = Object.fromEntries(
-            [...registeredSeries].map((seriesId) => [
-              seriesId,
-              liveSeriesTimestamps[seriesId]?.length ? liveSeriesTimestamps[seriesId] : [now],
-            ])
-          );
-        }
-
-        const v4Request = dashboardType === "shad-rubika" && Object.keys(v4SeriesTimestamps).length
-          ? (v4LiveRequestRef.current || (() => {
-              const pending = fetchBaselineV4Live(v4SeriesTimestamps);
-              const shared = pending.finally(() => {
-                if (v4LiveRequestRef.current === shared) v4LiveRequestRef.current = null;
-              });
-              v4LiveRequestRef.current = shared;
-              return shared;
-            })()).catch((reason) => ({
-              items: Object.fromEntries(Object.keys(v4SeriesTimestamps).map((sid) => [
-                sid,
-                { status: "API_UNAVAILABLE", reason: errorMessage(reason), points: [] },
-              ])),
-            }))
-          : Promise.resolve({ items: {} });
-
-        const [baselineResult, v4Result] = await Promise.all([baselineRequest, v4Request]);
+        const baselineResult = await baselineRequest;
         if (requestId !== requestSequence.current) return;
 
         const baselineItems: Record<string, any> = baselineResult?.items || {};
-        const v4Items: Record<string, any> = v4Result?.items || {};
         const panelsWithBaselines = (result.panels || []).map((panel: DcnPanel) => ({
           ...panel,
           series: (panel.series || []).map((series) => {
             const baseline = series.series_id ? baselineItems[series.series_id] : null;
-            const v4 = dashboardType === "shad-rubika" && series.series_id ? v4Items[series.series_id] : null;
             return {
               ...series,
-              status: v4?.points?.length ? "ready" : series.status,
               baseline_points: baseline?.points || [],
               baseline_status: baseline?.status || (baselineApiError ? "api_error" : "unavailable"),
               baseline_id: baseline?.baseline_id || null,
               baseline_reason: baseline?.reason || baselineApiError || (baseline ? null : "No validated active Baseline was returned."),
-              v4_points: v4?.points || [],
-              v4_status: dashboardType === "shad-rubika" ? v4?.status : undefined,
-              v4_reason: v4?.reason || null,
-              v4_artifact_id: v4?.artifact_id || null,
-              v4_matched_points: v4?.matched_points ?? 0,
-              v4_exact_timestamp_matches: v4?.exact_timestamp_matches ?? 0,
-              v4_time_alignment: v4?.time_alignment || null,
-              v4_requested_window_start_ms: v4?.requested_window_start_ms ?? null,
-              v4_requested_window_end_ms: v4?.requested_window_end_ms ?? null,
-              v4_available_window_start_ms: v4?.available_window_start_ms ?? null,
-              v4_available_window_end_ms: v4?.available_window_end_ms ?? null,
-              v4_diagnostics: v4?.diagnostics || {},
             };
           }),
         }));
-        const v4ReadySeriesCount = new Set(
-          panelsWithBaselines.flatMap((panel) => panel.series
-            .filter((series) => (series.v4_points || []).length > 0)
-            .map((series) => series.series_id)
-            .filter((seriesId): seriesId is string => Boolean(seriesId)))
-        ).size;
         setData({
           ...result,
-          ready_series_count: dashboardType === "shad-rubika" ? v4ReadySeriesCount : result.ready_series_count,
           panels: panelsWithBaselines,
         } as DcnPayload);
       })().catch((reason) => {
