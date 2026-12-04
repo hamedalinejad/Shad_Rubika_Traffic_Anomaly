@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, RefreshCw, Search, Waves } from "lucide-react";
-import { errorMessage, fetchBaselineCurves, fetchDcnDashboard, fetchMciWanDashboard, fetchSourceDashboard } from "./api/client";
+import { errorMessage, fetchBaselineCurves, fetchDcnDashboard, fetchForecastLive, fetchForecastRegistry, fetchMciWanDashboard, fetchSourceDashboard } from "./api/client";
 import "./QueryAnalytics.css";
 
 type DcnPoint = {
@@ -128,6 +128,9 @@ type DcnSeries = {
   status: string;
   reason?: string | null;
   display_mode?: string;
+  unit?: string;
+  semantic?: string;
+  transform?: string;
   points: DcnPoint[];
   forecast_points?: ForecastPoint[];
   baseline_points?: BaselinePoint[];
@@ -1337,13 +1340,33 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
     setLoading(true);
     try {
       if (String(dashboardType) === "shad-rubika") {
-        // Dashboard-only forecast consumes the ordinary live Collector Bus feed.
+        // Read the two live raw graph stores. No Baseline artifact or causal replay is requested.
         const pointCount = Math.max(1, Math.min(720, Math.floor(Number(limit) || 180)));
-        const result = await fetchSourceDashboard("shad-rubika", pointCount) as DcnPayload;
-        if (result.status !== "ok") throw new Error(result.error || "Live Shad/Rubika telemetry is unavailable.");
+        const info = await fetchForecastRegistry();
+        const registered = Array.isArray(info.graphs) ? info.graphs : [];
+        const graphOrder = ["SHAD_RUBIKA_TRAFFIC", "SHAD_RUBIKA_SESSIONS"].filter((id) => registered.some((graph: any) => String(graph.series_id) === id));
+        if (graphOrder.length !== 2) throw new Error("Forecast registry must contain the Shad/Rubika Traffic and Sessions graphs.");
+        const graphs = graphOrder.map((id) => registered.find((graph: any) => String(graph.series_id) === id));
+        const rawResult = await fetchForecastLive(graphOrder, pointCount);
+        if (!rawResult?.ok) throw new Error(rawResult?.error || "Live raw forecast telemetry is unavailable.");
         if (requestId !== requestSequence.current) return;
-        setData(result);
-        setSourceNotice("Forecast is computed only from recent live Collector Bus samples. It is isolated from historical Baselines, Formula V4 replay and Core alarms.");
+        const rawItems: Record<string, any> = rawResult.items || {};
+        const panels: DcnPanel[] = graphs.map((graph: any, index: number) => {
+          const seriesId = String(graph.series_id);
+          const item = rawItems[seriesId] || {};
+          const points: DcnPoint[] = (Array.isArray(item.points) ? item.points : [])
+            .filter((point: any) => Number.isFinite(Number(point.actual_raw)) && Number.isFinite(Number(point.source_timestamp_ms ?? point.timestamp_ms)))
+            .map((point: any) => ({ timestamp_ms: Number(point.source_timestamp_ms ?? point.timestamp_ms), value: Number(point.actual_raw), grid_status: String(point.quality || "unknown"), source_lag_seconds: point.source_lag_seconds == null ? null : Number(point.source_lag_seconds) }));
+          const series: DcnSeries = {
+            series_id: seriesId, itemid: String(graph.itemid || ""), label: String(graph.display_name || seriesId),
+            unit: String(graph.unit || "unknown"), semantic: String(graph.semantic || "unknown"), transform: String(graph.transform || "none"),
+            enabled: true, status: points.length ? "ready" : "no_data", reason: item.reason || null, points,
+          };
+          return { panel_id: index + 1, title: series.label, viz_type: "timeseries", series: [series] };
+        });
+        const readyCount = panels.filter((panel) => panel.series[0]?.points.length).length;
+        setData({ status: "ok", dashboard_title: "Shad / Rubika · Live Forecast", panel_count: panels.length, raw_query_count: panels.length, unique_series_count: panels.length, registry_series_count: panels.length, ready_series_count: readyCount, point_limit_per_series: pointCount, panels });
+        setSourceNotice("Actuals come from the live raw collector stores. The purple forecast is calculated locally for this dashboard only; no historical Baseline, replay or Core alarm path is involved.");
         setLastUpdatedAt(Date.now()); setError(""); return;
       }
 
