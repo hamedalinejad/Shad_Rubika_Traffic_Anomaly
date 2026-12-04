@@ -870,10 +870,12 @@ def handle_get(handler, path, parsed):
         else:
             handler.send_json(200, {"job": job})
         return True
-    if path == "/api/baseline-v4/info":
+    if path in {"/api/baseline-v4/info", "/api/forecast/registry"}:
         registry = _read_registry()
         handler.send_json(200, {"graphs": [
-            {"graph_id": k, "display_name": v["display_name"], "series_id": v["series_id"]}
+            {"graph_id": k, "display_name": v["display_name"], "series_id": v["series_id"],
+             "itemid": v.get("itemid"), "semantic": v.get("semantic"),
+             "unit": v.get("unit"), "transform": v.get("transform", "none")}
             for k, v in registry.items()
         ], "formula_version": "2.0", "history_days": HISTORY_DAYS, "seasonal_training_days": SEASONAL_TRAINING_DAYS, "validation_days": CALIBRATION_VALIDATION_DAYS, "validation_maturity_margin_ms": VALIDATION_MATURITY_MARGIN_MS, "minimum_slot_support_days": MIN_SLOT_DAYS})
         return True
