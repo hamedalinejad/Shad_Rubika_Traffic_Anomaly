@@ -18,7 +18,10 @@
       "series_id": "SHAD_RUBIKA_TRAFFIC",
       "query_file": "config/queries/shad_traffic_query.json",
       "itemid": "771910",
-      "value_alias": "Shad-Traffic"
+      "value_alias": "Shad-Traffic",
+      "semantic": "unknown",
+      "unit": "unknown",
+      "transform": "none"
     },
     {
       "graph_id": "shad_rubika_sessions",
@@ -26,7 +29,10 @@
       "series_id": "SHAD_RUBIKA_SESSIONS",
       "query_file": "config/queries/shad_sessions_query.json",
       "itemid": "771818",
-      "value_alias": "Shad-Sessions"
+      "value_alias": "Shad-Sessions",
+      "semantic": "unknown",
+      "unit": "unknown",
+      "transform": "none"
     }
   ],
   "initial_fetch_workers": 4,
