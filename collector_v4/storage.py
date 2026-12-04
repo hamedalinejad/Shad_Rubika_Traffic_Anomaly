@@ -507,12 +507,13 @@ class GraphStore:
                             if source_lag > max(0.0, float(max_source_lag_seconds))
                             else "accepted"
                         )
-                        for database in (hot, cold):
-                            database.execute(
-                                "UPDATE raw_points SET grid_status=?,collected_at_utc=?,source_lag_seconds=? "
-                                "WHERE timestamp_ms=? AND grid_status=?",
-                                (repaired_quality, now, source_lag, timestamp_ms, original_quality),
-                            )
+                        if repaired_quality != original_quality:
+                            for database in (hot, cold):
+                                database.execute(
+                                    "UPDATE raw_points SET grid_status=?,collected_at_utc=?,source_lag_seconds=? "
+                                    "WHERE timestamp_ms=? AND grid_status=?",
+                                    (repaired_quality, now, source_lag, timestamp_ms, original_quality),
+                                )
                     continue
 
                 # Late arrivals are kept as usable historical observations.
