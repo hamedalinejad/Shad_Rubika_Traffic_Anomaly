@@ -142,6 +142,34 @@ class GraphStore:
                     PRIMARY KEY(timestamp_ms, observed_at_utc)
                 )"""
             )
+            # Replay fingerprints must follow raw telemetry changes only.
+            # Operational collection_runs/chunks writes must not invalidate a
+            # multi-week causal replay on every collection cycle.
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS raw_data_revision(
+                    id INTEGER PRIMARY KEY CHECK(id=1),
+                    revision INTEGER NOT NULL
+                )"""
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO raw_data_revision(id,revision) VALUES(1,0)"
+            )
+            for table, event in (
+                ("raw_points", "INSERT"),
+                ("raw_points", "UPDATE"),
+                ("raw_points", "DELETE"),
+                ("conflicts", "INSERT"),
+                ("conflicts", "UPDATE"),
+                ("conflicts", "DELETE"),
+            ):
+                trigger_name = f"trg_{table}_revision_{event.casefold()}"
+                conn.execute(
+                    f"""CREATE TRIGGER IF NOT EXISTS {trigger_name}
+                        AFTER {event} ON {table}
+                        BEGIN
+                          UPDATE raw_data_revision SET revision=revision+1 WHERE id=1;
+                        END"""
+                )
             conflict_columns = {row[1] for row in conn.execute("PRAGMA table_info(conflicts)")}
             if "old_value_raw" not in conflict_columns:
                 conn.execute("ALTER TABLE conflicts ADD COLUMN old_value_raw TEXT")
