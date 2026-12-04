@@ -100,6 +100,9 @@ type V4Point = {
   effective_sample_size?: number | null;
   quality?: string;
   status?: string;
+  unit?: string;
+  semantic?: string;
+  transform?: string;
 };
 type V4LayerVisibility = { actual: boolean; seasonal: boolean; near: boolean; middle: boolean; reference: boolean; reference8: boolean; referenceEwma: boolean };
 type V4BandVisibility = { near: boolean; middle: boolean; reference: boolean; reference8: boolean; referenceEwma: boolean };
@@ -242,12 +245,16 @@ function Chart({
   thresholds = { abovePercent: null, belowPercent: null },
   v4Layers = V4_HIDDEN_LAYERS,
   v4Bands = V4_DEFAULT_BANDS,
+  hideRawActual = false,
+  showExperimentalMarkers = false,
 }: {
   series: DcnSeries[];
   bands?: BandVisibility;
   thresholds?: BaselineThresholds;
   v4Layers?: V4LayerVisibility;
   v4Bands?: V4BandVisibility;
+  hideRawActual?: boolean;
+  showExperimentalMarkers?: boolean;
 }) {
   const thresholdsEnabled = thresholds.abovePercent !== null || thresholds.belowPercent !== null;
   const baselineVisible = bands.outer || bands.inner || bands.median || thresholdsEnabled;
@@ -575,7 +582,7 @@ function Chart({
           </g>
         );
       })}
-      {v4Visible && drawable.map((item, index) => {
+      {showExperimentalMarkers && v4Visible && drawable.map((item, index) => {
         const key = item.series_id || item.itemid || item.label;
         return <g key={key + "-v4-experimental-events-" + index}>
           {(item.v4_points || []).filter((point) => point.detector_event && Number.isFinite(point.actual_raw)).map((point) => (
@@ -586,7 +593,7 @@ function Chart({
           ))}
         </g>;
       })}
-      {drawable.map((item, index) => {
+      {!hideRawActual && drawable.map((item, index) => {
         const points = item.points;
         if (!points.length) return null;
         const v4ByTimestamp = new Map((item.v4_points || []).map((point) => [point.timestamp_ms, point]));
@@ -652,7 +659,7 @@ function statusText(series: DcnSeries): string {
   return series.status.replace(/_/g, " ");
 }
 
-function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS, v4Bands = V4_DEFAULT_BANDS }: { panel: DcnPanel; search: string; v4Layers?: V4LayerVisibility; v4Bands?: V4BandVisibility }) {
+function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS, v4Bands = V4_DEFAULT_BANDS, hideRawActual = false, showExperimentalMarkers = false }: { panel: DcnPanel; search: string; v4Layers?: V4LayerVisibility; v4Bands?: V4BandVisibility; hideRawActual?: boolean; showExperimentalMarkers?: boolean }) {
   const visible = panel.series.filter((item) => {
     const q = search.trim().toLowerCase();
     return !q || [item.label, item.series_id, item.itemid].some((value) => String(value || "").toLowerCase().includes(q));
@@ -666,6 +673,7 @@ function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS, v4Bands = V4_DE
         <div>
           <h2>{panel.title}</h2>
           <p>GRAFANA PANEL {panel.panel_id} · {panel.viz_type || "TIMESERIES"}</p>
+          {visible[0]?.unit === "unknown" && <p className="dcn-source-note">Metric unit / semantic not verified · raw numeric values only · transform {visible[0]?.transform || "none"}</p>}
         </div>
         <span className="dcn-panel-count">{ready}/{visible.length} with data</span>
       </div>
@@ -687,7 +695,7 @@ function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS, v4Bands = V4_DE
             );
           })}
         </div>
-      ) : <Chart series={visible} bands={{ outer: true, inner: true, median: true }} v4Layers={v4Layers} v4Bands={v4Bands} />}
+      ) : <Chart series={visible} bands={{ outer: true, inner: true, median: true }} v4Layers={v4Layers} v4Bands={v4Bands} hideRawActual={hideRawActual} showExperimentalMarkers={showExperimentalMarkers} />}
       <div className="dcn-legend">
         {visible.map((item, index) => (
           <div className="dcn-legend-item" key={(item.series_id || "unregistered") + "-" + item.itemid + "-" + index} title={item.reason || item.series_id || ""}>
@@ -699,17 +707,24 @@ function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS, v4Bands = V4_DE
         {(["near", "middle", "reference", "reference8", "referenceEwma"] as const).map((path) => {
           const dataPath = path === "referenceEwma" ? "reference_ewma" : path;
           const label = path === "reference8" ? "REFERENCE 8H" : path === "referenceEwma" ? "REFERENCE EWMA" : path.toUpperCase();
-          const available = visible.some((item) => (item.v4_points || []).some((point) =>
+          const innerAvailable = visible.some((item) => (item.v4_points || []).some((point) =>
+            Number.isFinite((point as any)[dataPath + "_inner_lower"]) &&
+            Number.isFinite((point as any)[dataPath + "_inner_upper"])
+          ));
+          const warningAvailable = visible.some((item) => (item.v4_points || []).some((point) =>
             Number.isFinite((point as any)[dataPath + "_warning_lower"]) &&
             Number.isFinite((point as any)[dataPath + "_warning_upper"])
           ));
-          return v4Bands[path] && available
-            ? [
-                <div className="dcn-legend-item" key={"v4-warning-" + path}><i className={"dcn-legend-dot v4-panel-band-dot-" + path} /><span>V4 {label} · 5–95% WARNING</span></div>,
-                <div className="dcn-legend-item" key={"v4-inner-" + path}><i className={"dcn-legend-dot v4-panel-inner-dot-" + path} /><span>V4 {label} · 25–75% INNER</span></div>,
-                <div className="dcn-legend-item" key={"v4-critical-" + path}><i className={"dcn-legend-dot v4-panel-critical-dot-" + path} /><span>V4 {label} · 1–99% CRITICAL</span></div>,
-              ]
-            : null;
+          const criticalAvailable = visible.some((item) => (item.v4_points || []).some((point) =>
+            Number.isFinite((point as any)[dataPath + "_critical_lower"]) &&
+            Number.isFinite((point as any)[dataPath + "_critical_upper"])
+          ));
+          if (!v4Bands[path]) return null;
+          return <>
+            {warningAvailable && <div className="dcn-legend-item" key={"v4-warning-" + path}><i className={"dcn-legend-dot v4-panel-band-dot-" + path} /><span>V4 {label} · 5–95% WARNING</span></div>}
+            {innerAvailable && <div className="dcn-legend-item" key={"v4-inner-" + path}><i className={"dcn-legend-dot v4-panel-inner-dot-" + path} /><span>V4 {label} · 25–75% INNER</span></div>}
+            {criticalAvailable && <div className="dcn-legend-item" key={"v4-critical-" + path}><i className={"dcn-legend-dot v4-panel-critical-dot-" + path} /><span>V4 {label} · 1–99% CRITICAL</span></div>}
+          </>;
         })}
       </div>
       {v4DiagnosticSeries.map((item) => {
@@ -1092,6 +1107,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
   const [error, setError] = useState("");
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
   const [v4Layers, setV4Layers] = useState<V4LayerVisibility>(V4_DEFAULT_LAYERS);
+  const [showExperimentalMarkers, setShowExperimentalMarkers] = useState(false);
   const [sourceNotice, setSourceNotice] = useState("");
   const [v4BandLayers, setV4BandLayers] = useState<V4BandVisibility>(V4_DEFAULT_BANDS);
   const requestSequence = useRef(0);
@@ -1155,6 +1171,9 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
             series_id: seriesId,
             itemid: String(graph.itemid || ""),
             label: String(graph.display_name || seriesId),
+            unit: String(graph.unit || "unknown"),
+            semantic: String(graph.semantic || "unknown"),
+            transform: String(graph.transform || "none"),
             enabled: true,
             status: rawPoints.length ? "ready" : "no_data",
             reason: item.reason || (rawPoints.length ? null : "No raw points are available in the Formula V4 SQLite store."),
@@ -1574,6 +1593,11 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
                 <i className={"v4-toggle-swatch v4-swatch-" + line.layer} /> {line.label}
               </button>
             ))}
+            <button type="button" className={showExperimentalMarkers ? "active" : ""} aria-pressed={showExperimentalMarkers}
+              title="Review-only markers. These detector rules have not passed operational validation."
+              onClick={() => setShowExperimentalMarkers((value) => !value)}>
+              <i className="v4-toggle-swatch" /> EXPERIMENTAL MARKERS · NOT VALIDATED
+            </button>
             {(["near", "middle", "reference", "reference8", "referenceEwma"] as const).map((path) => (
               <button key={"band-" + path} type="button" className={v4BandLayers[path] ? "active" : ""}
                 aria-pressed={v4BandLayers[path]}
@@ -1602,7 +1626,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
       </div>
       {data && data.panels.length > 0 ? (
         <div className="dcn-panel-grid">
-          {filteredPanels.map((panel) => <PanelCard key={panel.panel_id} panel={panel} search={search} v4Layers={dashboardType === "shad-rubika" ? v4Layers : V4_HIDDEN_LAYERS} v4Bands={dashboardType === "shad-rubika" ? v4BandLayers : V4_DEFAULT_BANDS} />)}
+          {filteredPanels.map((panel) => <PanelCard key={panel.panel_id} panel={panel} search={search} v4Layers={dashboardType === "shad-rubika" ? v4Layers : V4_HIDDEN_LAYERS} v4Bands={dashboardType === "shad-rubika" ? v4BandLayers : V4_DEFAULT_BANDS} hideRawActual={dashboardType === "shad-rubika"} showExperimentalMarkers={dashboardType === "shad-rubika" && showExperimentalMarkers} />)}
           {filteredPanels.length === 0 && <div className="dcn-empty-chart">No panels or signals match this filter.</div>}
         </div>
       ) : loading ? (
