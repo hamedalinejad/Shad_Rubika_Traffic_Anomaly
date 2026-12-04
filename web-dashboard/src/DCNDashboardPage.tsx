@@ -1489,8 +1489,8 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
       setLastUpdatedAt(Date.now());
       setError("");
 
-      // Add analytical layers after the raw dashboard is already on screen.
-      // Legacy Baseline and independent Formula V4 are requested concurrently.
+      // Add the legacy Baseline layer after the raw dashboard is already on screen.
+      // Shad/Rubika Formula V4 has its own independent path above and never enters this branch.
       void (async () => {
         let baselineApiError = "";
         const baselineRequest = Object.keys(seriesTimestamps).length
