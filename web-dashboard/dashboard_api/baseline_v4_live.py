@@ -413,8 +413,17 @@ def _read_raw_unlocked(graph: dict):
 
 
 def _read_raw(graph: dict):
-    """Read Hot before Cold so copy-before-delete migration cannot hide a point."""
-    return _read_raw_unlocked(graph)
+    """Read one stable Hot/Cold snapshot while Collector migration is excluded."""
+    # The Collector's Cold migration copies rows and then deletes Hot rows.
+    # SQLite transactions protect each database separately, but without the
+    # shared graph lock a replay can observe the two stores on opposite sides
+    # of that move and build a mixed snapshot. Use the same per-graph lock as
+    # the Collector and Baseline builder, then release it before CPU-heavy replay.
+    from collector_v4.storage import GraphStore
+
+    store = GraphStore(graph, initialize=False)
+    with store.single_instance_lock(wait_seconds=30):
+        return _read_raw_unlocked(graph)
 
 
 def _slot(timestamp_ms: int) -> int:
