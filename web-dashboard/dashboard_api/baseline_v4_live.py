@@ -179,8 +179,30 @@ def _db_paths(graph_id: str):
 
 
 def _db_signature(paths):
+    """Fingerprint model inputs, not operational SQLite ledger activity."""
     signature = []
     for path in paths:
+        if not path.is_file():
+            signature.append((str(path), "missing"))
+            continue
+        try:
+            with sqlite3.connect(
+                f"file:{path.as_posix()}?mode=ro", uri=True, timeout=5.0
+            ) as conn:
+                revision_table = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='raw_data_revision'"
+                ).fetchone()
+                if revision_table:
+                    row = conn.execute(
+                        "SELECT revision FROM raw_data_revision WHERE id=1"
+                    ).fetchone()
+                    if row is not None:
+                        signature.append((str(path), "raw_revision", int(row[0])))
+                        continue
+        except sqlite3.Error:
+            # Preserve safe invalidation behavior if the revision marker cannot
+            # be read or the database predates its additive schema migration.
+            pass
         for candidate in (path, Path(str(path) + "-wal")):
             try:
                 stat = candidate.stat()
