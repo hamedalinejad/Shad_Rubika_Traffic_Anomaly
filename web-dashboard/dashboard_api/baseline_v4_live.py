@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[2]
 REGISTRY_PATH = ROOT / "collector_v4" / "registry.json"
 ARTIFACT_ROOT = ROOT / "data" / "baseline_v4"
 CACHE_MAX_POINTS = 2000
-REPLAY_ENGINE_VERSION = "2026-12-04-v13-decimal-centered-candidate-replay"
+REPLAY_ENGINE_VERSION = "2026-12-04-v14-ready-artifact-holdout-window"
 DAY_MS = 86_400_000
 GRID_MS = 120_000
 SEASONAL_DAYS = 42
@@ -361,10 +361,38 @@ def _read_raw_unlocked(graph: dict):
         return [], {"raw_count": 0, "valid_count": 0, "latest_timestamp_ms": max(latest_stored_values) if latest_stored_values else None}, _db_signature(paths)
     latest_ts = max(latest_values)
     latest_stored_ts = max(latest_stored_values) if latest_stored_values else latest_ts
-    # Keep the 42-day seasonal lookback plus a full 28-day calibration window
-    # and the maturity delay. This lets the entire calibration window use a
-    # causal Seasonal profile with at least 28 adequately covered prior days.
+    # A complete READY artifact already contains the frozen 42-day seasonal
+    # profile and the state seeds at its training cutoff. In that case the
+    # live replay only needs the independent holdout plus enough pre-cutoff
+    # history to seed the 26h Reference and 9h experimental Reference variants.
+    # Keep the original full causal replay as a safe fallback for degraded or
+    # incomplete artifacts (including any artifact with missing seasonal slots).
     cutoff = latest_ts - (SEASONAL_DAYS + CALIBRATION_DAYS + 2) * DAY_MS
+    replay_window_mode = "full_causal_history"
+    try:
+        _selected_artifact_id, selected_artifact = _artifact_for(graph)
+        selected_source = (selected_artifact or {}).get("source") or {}
+        selected_seasonal = (selected_artifact or {}).get("seasonal") or {}
+        selected_slots = selected_seasonal.get("slots")
+        selected_coverage = float(selected_seasonal.get("slot_coverage") or 0.0)
+        selected_cutoff = int(selected_source.get(
+            "artifact_cutoff_timestamp_ms", selected_source.get("last_timestamp_ms")
+        ))
+        if (
+            selected_artifact is not None
+            and (selected_artifact.get("quality") or {}).get("status") == "READY_FOR_REPLAY_CALIBRATION"
+            and isinstance(selected_slots, dict)
+            and len(selected_slots) >= 720
+            and math.isfinite(selected_coverage)
+            and selected_coverage >= 0.999
+        ):
+            # 27h covers the full 26h reference lookback plus one hour of
+            # boundary tolerance for irregular source timestamps.
+            cutoff = max(cutoff, selected_cutoff - 27 * 60 * 60 * 1000)
+            replay_window_mode = "ready_artifact_holdout"
+    except (FormulaV4LiveError, TypeError, ValueError, OverflowError):
+        # Artifact resolution must not prevent independent raw telemetry reads.
+        pass
     rows = {}
     conflicts = set()
     for path in paths:
@@ -430,6 +458,8 @@ def _read_raw_unlocked(graph: dict):
         "latest_timestamp_ms": latest_stored_ts,
         "latest_valid_timestamp_ms": latest_ts,
         "read_from_timestamp_ms": cutoff,
+        "replay_window_mode": replay_window_mode,
+        "replay_window_days": round((latest_ts - cutoff) / DAY_MS, 3),
         "hot_cold_signature": _db_signature(paths),
     }, _db_signature(paths)
 
@@ -1121,6 +1151,32 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
         artifact_activated = True
         artifact_applied = True
 
+    # When a complete READY artifact is available, the pre-cutoff rows are
+    # needed only to seed the rolling Reference windows. The frozen artifact
+    # supplies the Seasonal profile and Near/Middle state at the cutoff, so
+    # replaying the 42-day training history again would add cost without
+    # changing any post-cutoff model output.
+    artifact_holdout_replay = False
+    if (
+        artifact_cutoff_ms is not None
+        and (artifact.get("quality") or {}).get("status") == "READY_FOR_REPLAY_CALIBRATION"
+        and len(artifact_slots) >= 720
+    ):
+        try:
+            artifact_coverage = float(artifact_seasonal.get("slot_coverage") or 0.0)
+            artifact_holdout_replay = math.isfinite(artifact_coverage) and artifact_coverage >= 0.999
+        except (TypeError, ValueError, OverflowError):
+            artifact_holdout_replay = False
+    if artifact_holdout_replay:
+        first_live_row = next((
+            row for row in raw
+            if int(row[0]) > artifact_cutoff_ms
+            and str(row[4] or "unknown").casefold() not in INVALID_QUALITY
+            and math.isfinite(float(row[1]))
+        ), None)
+        if first_live_row is not None:
+            activate_initial_artifact(int(first_live_row[0]))
+
     for raw_row in raw:
         # Accept the original five-field replay tuple used by legacy callers
         # as well as the six-field exact-value tuple emitted by the current
@@ -1134,6 +1190,11 @@ def _replay(graph: dict, artifact_id: str, artifact: dict, raw, source_meta):
             raise FormulaV4LiveError(
                 f"Invalid raw observation tuple length: expected 5 or 6, got {len(raw_row)}."
             )
+        # In the optimized holdout mode, pre-cutoff observations have already
+        # seeded the rolling Reference windows inside activate_initial_artifact.
+        # They are not emitted or reprocessed as causal training targets.
+        if artifact_holdout_replay and artifact_cutoff_ms is not None and timestamp_ms <= artifact_cutoff_ms:
+            continue
         # Non-finite, off-grid, duplicate/conflict and collector-fault samples
         # are not model observations. They remain present in the raw store.
         try:
