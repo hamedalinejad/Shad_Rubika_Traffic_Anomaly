@@ -110,6 +110,8 @@ CLI options remain available: option 6 builds a manual Baseline; option 11 build
 
 ## اسناد رسمی پروژه
 
+- [گزارش مدیریتی Formula V4 با توضیح ساده اصطلاحات و مراحل](docs-new/MANAGER_BRIEF_FORMULA_V4.md)
+- [ممیزی وضعیت واقعی Formula V4 و محدودیت‌ها](docs/formula-v4-current-implementation-audit.md)
 - [مستند فنی و عملکرد پروژه](docs-new/PROJECT_DOCUMENTATION.md)
 - [قوانین و اهداف قطعی پروژه](docs-new/PROJECT_RULES.md)
 
