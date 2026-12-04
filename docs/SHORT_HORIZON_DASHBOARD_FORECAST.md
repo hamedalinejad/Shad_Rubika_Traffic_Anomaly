@@ -2,11 +2,11 @@
 
 ## Scope
 
-The forecast is a dashboard presentation feature for the Shad / Rubika live charts. It reads the ordinary `/api/source-dashboard?source=shad-rubika` response, whose values are loaded from enabled Collector Registry entries and their live Bus tables.
+The forecast is a dashboard presentation feature for the Shad / Rubika live charts. It reads graph metadata from `/api/forecast/registry` and recent raw observations from `/api/forecast/live`. The latter reads only the bounded recent tail from the two configured Shad/Rubika Traffic and Sessions Hot/Cold raw graph stores; it does not load a Baseline artifact or run causal replay.
 
 It does **not** call or depend on:
 - historical Baseline artifacts or Baseline curves;
-- Formula V4 baseline construction or causal replay;
+- Formula V4 baseline construction or causal replay (the V4 registry is used only to identify the two raw graph stores);
 - Core detection, evaluations, or alarm decisions.
 
 No forecast values are written to the Collector Bus or used as actual measurements.
@@ -23,7 +23,7 @@ For each eligible live time series:
 6. Project five future points with a damped trend. The x-axis timestamps advance using the observed cadence, not a hard-coded two-minute interval.
 7. Display an indicative uncertainty envelope derived from robust recent residual spread and typical point-to-point movement.
 
-The forecast is recalculated from the refreshed live samples on each dashboard refresh. The purple dashed segment starts at the latest actual point and extends five steps into the future.
+The forecast is recalculated from the refreshed raw live samples on each dashboard refresh. The purple dashed segment starts at the latest actual point and extends five steps into the future.
 
 ## Interpretation and limitations
 
