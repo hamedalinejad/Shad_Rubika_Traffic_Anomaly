@@ -19,8 +19,8 @@
       "query_file": "config/queries/shad_traffic_query.json",
       "itemid": "771910",
       "value_alias": "Shad-Traffic",
-      "semantic": "unknown",
-      "unit": "unknown",
+      "semantic": "traffic_rate",
+      "unit": "bps",
       "transform": "none"
     },
     {
@@ -30,8 +30,8 @@
       "query_file": "config/queries/shad_sessions_query.json",
       "itemid": "771818",
       "value_alias": "Shad-Sessions",
-      "semantic": "unknown",
-      "unit": "unknown",
+      "semantic": "session_count",
+      "unit": "count",
       "transform": "none"
     }
   ],
