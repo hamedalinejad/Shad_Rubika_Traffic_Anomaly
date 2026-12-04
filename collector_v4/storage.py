@@ -43,9 +43,9 @@ class GraphStore:
         self._init_metadata()
 
     @contextmanager
-    def single_instance_lock(self, *, wait_seconds: float = 0.0):
-        """Acquire an OS-released per-graph lock, optionally waiting for a writer."""
-        lock_path = self.root / ".collector.lock"
+    def _named_file_lock(self, filename: str, *, wait_seconds: float = 0.0):
+        """Acquire an OS-released per-graph file lock."""
+        lock_path = self.root / filename
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         handle = open(lock_path, "a+b")
         locked = False
@@ -91,6 +91,18 @@ class GraphStore:
                 except OSError:
                     pass
             handle.close()
+
+    @contextmanager
+    def single_instance_lock(self, *, wait_seconds: float = 0.0):
+        """Serialize collector/build operations for one graph."""
+        with self._named_file_lock(".collector.lock", wait_seconds=wait_seconds):
+            yield
+
+    @contextmanager
+    def data_snapshot_lock(self, *, wait_seconds: float = 30.0):
+        """Exclude only multi-database mutations while a Hot/Cold snapshot is read."""
+        with self._named_file_lock(".snapshot.lock", wait_seconds=wait_seconds):
+            yield
 
     @staticmethod
     def _connect(path: Path):
@@ -318,6 +330,17 @@ class GraphStore:
         return self._extreme("MIN")
 
     def insert_points(
+        self, points, query_hash: str, *, historical_backfill: bool = False,
+        max_source_lag_seconds: float = 1800.0, future_tolerance_seconds: float = 120.0,
+    ) -> dict:
+        with self.data_snapshot_lock(wait_seconds=30):
+            return self._insert_points_unlocked(
+                points, query_hash, historical_backfill=historical_backfill,
+                max_source_lag_seconds=max_source_lag_seconds,
+                future_tolerance_seconds=future_tolerance_seconds,
+            )
+
+    def _insert_points_unlocked(
         self, points, query_hash: str, *, historical_backfill: bool = False,
         max_source_lag_seconds: float = 1800.0, future_tolerance_seconds: float = 120.0,
     ) -> dict:
@@ -728,6 +751,10 @@ class GraphStore:
             ).rowcount or 0))
 
     def move_expired(self, now_ms=None, *, refresh: bool = True, batch_size: int = 400):
+        with self.data_snapshot_lock(wait_seconds=30):
+            return self._move_expired_unlocked(now_ms, refresh=refresh, batch_size=batch_size)
+
+    def _move_expired_unlocked(self, now_ms=None, *, refresh: bool = True, batch_size: int = 400):
         """Move old rows in verified bounded batches; never delete Hot before Cold is verified."""
         now_ms = now_ms or int(datetime.now(timezone.utc).timestamp() * 1000)
         cutoff = now_ms - self.hot_days * 86400000
