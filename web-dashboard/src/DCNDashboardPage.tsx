@@ -119,6 +119,8 @@ const V4_LINE_CONFIG = [
   { key: "reference_ewma_expected", layer: "referenceEwma", label: "Reference EWMA 4h", color: "#be123c", dash: "3 3" },
 ] as const;
 
+type ForecastPoint = { timestamp_ms: number; value: number; low_value: number; high_value: number };
+
 type DcnSeries = {
   series_id: string | null;
   itemid: string | null;
@@ -128,6 +130,7 @@ type DcnSeries = {
   reason?: string | null;
   display_mode?: string;
   points: DcnPoint[];
+  forecast_points?: ForecastPoint[];
   baseline_points?: BaselinePoint[];
   baseline_status?: string;
   baseline_id?: string | null;
@@ -176,6 +179,22 @@ const LINE_COLORS = [
 function fmtV4(value: unknown): string {
   const number = Number(value);
   return Number.isFinite(number) ? number.toFixed(2) : "—";
+}
+
+/** Dashboard-only short-horizon forecast from recent live samples. */
+function buildShortHorizonForecast(input: DcnPoint[]): ForecastPoint[] {
+  const ordered=[...input].filter(p=>Number.isFinite(p.timestamp_ms)&&p.timestamp_ms>0&&Number.isFinite(p.value)).sort((a,b)=>a.timestamp_ms-b.timestamp_ms).filter((p,i,rows)=>i===0||p.timestamp_ms>rows[i-1].timestamp_ms);
+  if(ordered.length<8)return []; const recent=ordered.slice(-20);
+  const intervals=recent.slice(1).map((p,i)=>p.timestamp_ms-recent[i].timestamp_ms).filter(v=>v>0).sort((a,b)=>a-b);
+  if(!intervals.length)return []; const cadence=intervals[Math.floor((intervals.length-1)/2)]; if(cadence<20000||cadence>900000)return [];
+  const values=recent.map(p=>p.value); const med=(a:number[])=>a.length%2?a[(a.length-1)/2]:(a[a.length/2-1]+a[a.length/2])/2;
+  const slopes:number[]=[]; for(let i=0;i<values.length;i++)for(let j=i+1;j<values.length;j++)slopes.push((values[j]-values[i])/(j-i)); slopes.sort((a,b)=>a-b);
+  const changes=values.slice(1).map((v,i)=>Math.abs(v-values[i])).sort((a,b)=>a-b); const typical=med(changes);
+  let slope=med(slopes); const cap=Math.max(typical*2.5,Math.abs(values[values.length-1])*0.0005,1e-9); slope=Math.max(-cap,Math.min(cap,slope));
+  const anchor=values[values.length-1]; const residuals=values.map((v,i)=>v-(values[0]+slope*i));
+  const center=med([...residuals].sort((a,b)=>a-b)); const dev=residuals.map(v=>Math.abs(v-center)).sort((a,b)=>a-b);
+  const noise=Math.max(1.4826*med(dev),typical*0.35,Math.abs(anchor)*0.001,1e-9); const last=recent[recent.length-1].timestamp_ms;
+  return Array.from({length:5},(_,i)=>{const lead=i+1;const value=anchor+slope*lead*Math.pow(0.78,lead-1);const uncertainty=noise*Math.sqrt(lead)*1.35;return {timestamp_ms:last+cadence*lead,value:Math.max(0,value),low_value:Math.max(0,value-uncertainty),high_value:value+uncertainty};});
 }
 
 function numberLabel(value: number): string {
