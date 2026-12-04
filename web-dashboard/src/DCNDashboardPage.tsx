@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, RefreshCw, Search, Waves } from "lucide-react";
-import { errorMessage, fetchBaselineCurves, fetchBaselineV4Info, fetchBaselineV4Live, fetchBaselineV4Raw, fetchDcnDashboard, fetchMciWanDashboard, fetchSourceDashboard } from "./api/client";
+import { errorMessage, fetchBaselineCurves, fetchDcnDashboard, fetchMciWanDashboard, fetchSourceDashboard } from "./api/client";
 import "./QueryAnalytics.css";
 
 type DcnPoint = {
@@ -107,7 +107,6 @@ type V4Point = {
 type V4LayerVisibility = { actual: boolean; seasonal: boolean; near: boolean; middle: boolean; reference: boolean; reference8: boolean; referenceEwma: boolean };
 type V4BandVisibility = { near: boolean; middle: boolean; reference: boolean; reference8: boolean; referenceEwma: boolean };
 const V4_DEFAULT_BANDS: V4BandVisibility = { near: true, middle: false, reference: false, reference8: false, referenceEwma: false };
-const V4_DEFAULT_LAYERS: V4LayerVisibility = { actual: true, seasonal: true, near: true, middle: false, reference: false, reference8: false, referenceEwma: false };
 const V4_HIDDEN_LAYERS: V4LayerVisibility = { actual: false, seasonal: false, near: false, middle: false, reference: false, reference8: false, referenceEwma: false };
 const V4_LINE_CONFIG = [
   { key: "actual_raw", layer: "actual", label: "V4 Actual", color: "#2563eb", dash: "none" },
@@ -1292,29 +1291,9 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
-  const [v4Layers, setV4Layers] = useState<V4LayerVisibility>(V4_DEFAULT_LAYERS);
-  const [showExperimentalMarkers, setShowExperimentalMarkers] = useState(false);
   const [sourceNotice, setSourceNotice] = useState("");
-  const [v4BandLayers, setV4BandLayers] = useState<V4BandVisibility>(V4_DEFAULT_BANDS);
   const requestSequence = useRef(0);
   const refreshInFlightRef = useRef<number | null>(null);
-  const v4RegistryCacheRef = useRef<any>(null);
-  const v4RegistryRequestRef = useRef<Promise<any> | null>(null);
-  const loadV4Registry = useCallback(() => {
-    if (v4RegistryCacheRef.current) return Promise.resolve(v4RegistryCacheRef.current);
-    if (v4RegistryRequestRef.current) return v4RegistryRequestRef.current;
-    const request = fetchBaselineV4Info().then((info) => {
-      v4RegistryCacheRef.current = info;
-      return info;
-    }).finally(() => {
-      if (v4RegistryRequestRef.current === request) v4RegistryRequestRef.current = null;
-    });
-    v4RegistryRequestRef.current = request;
-    return request;
-  }, []);
-  // Share a single expensive V4 replay request across overlapping 30s refreshes.
-  const v4LiveRequestRef = useRef<Promise<any> | null>(null);
-
   const refresh = useCallback(async () => {
     if (refreshInFlightRef.current !== null) return;
     const requestId = ++requestSequence.current;
