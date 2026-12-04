@@ -659,6 +659,146 @@ function statusText(series: DcnSeries): string {
   return series.status.replace(/_/g, " ");
 }
 
+
+type V4DiagnosticLine = {
+  key: string;
+  label: string;
+  color: string;
+  points: Array<{ timestamp_ms: number; value: number }>;
+};
+
+function V4DiagnosticChart({ title, lines, zeroLine = false, note }: {
+  title: string;
+  lines: V4DiagnosticLine[];
+  zeroLine?: boolean;
+  note: string;
+}) {
+  const available = lines.filter((line) => line.points.length > 0);
+  const all = available.flatMap((line) => line.points);
+  if (!all.length) {
+    return <section style={{ border: "1px solid var(--line)", borderRadius: 10, padding: 12, minWidth: 0 }}>
+      <strong>{title}</strong><p className="dcn-source-note">No calibrated values are available yet. The chart will populate when the corresponding model path is ready.</p>
+    </section>;
+  }
+  const minTime = Math.min(...all.map((point) => point.timestamp_ms));
+  const maxTime = Math.max(...all.map((point) => point.timestamp_ms));
+  const values = all.map((point) => point.value);
+  if (zeroLine) values.push(0);
+  const low = Math.min(...values);
+  const high = Math.max(...values);
+  const padding = high > low ? (high - low) * 0.12 : Math.max(Math.abs(high) * 0.12, 1);
+  const minValue = low - padding;
+  const maxValue = high + padding;
+  const left = 54, right = 12, top = 14, bottom = 26, width = 560, height = 150;
+  const xAt = (time: number) => left + (maxTime === minTime ? (width - left - right) / 2 : (time - minTime) / (maxTime - minTime) * (width - left - right));
+  const yAt = (value: number) => top + (maxValue - value) / (maxValue - minValue) * (height - top - bottom);
+  return <section style={{ border: "1px solid var(--line)", borderRadius: 10, padding: 12, minWidth: 0 }}>
+    <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap", alignItems: "baseline" }}>
+      <strong>{title}</strong><small style={{ color: "var(--muted)" }}>{note}</small>
+    </div>
+    <svg viewBox="0 0 560 150" role="img" aria-label={title} style={{ display: "block", width: "100%", height: "auto", marginTop: 8 }}>
+      {[0, 1, 2, 3].map((index) => {
+        const value = minValue + (maxValue - minValue) * index / 3;
+        return <g key={index}>
+          <line x1={left} x2={width - right} y1={yAt(value)} y2={yAt(value)} stroke="var(--line)" strokeDasharray="3 4" />
+          <text x={left - 7} y={yAt(value) + 3} textAnchor="end" fill="var(--muted)" fontSize="9">{numberLabel(value)}</text>
+        </g>;
+      })}
+      {zeroLine && minValue <= 0 && maxValue >= 0 && <line x1={left} x2={width - right} y1={yAt(0)} y2={yAt(0)} stroke="var(--muted)" strokeWidth="1.2" />}
+      {available.map((line) => {
+        const path = splitTimedSegments(line.points).filter((segment) => segment.length > 1)
+          .map((segment) => segment.map((point, index) => (index ? "L" : "M") + xAt(point.timestamp_ms).toFixed(2) + "," + yAt(point.value).toFixed(2)).join(" "))
+          .join(" ");
+        return <path key={line.key} d={path} fill="none" stroke={line.color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />;
+      })}
+      <text x={left} y={height - 5} fill="var(--muted)" fontSize="9">{timeLabel(minTime)}</text>
+      <text x={width - right} y={height - 5} textAnchor="end" fill="var(--muted)" fontSize="9">{timeLabel(maxTime)}</text>
+    </svg>
+    <div style={{ display: "flex", gap: 12, flexWrap: "wrap", fontSize: 10, color: "var(--muted)" }}>
+      {available.map((line) => <span key={line.key}><i style={{ display: "inline-block", width: 14, height: 3, background: line.color, verticalAlign: "middle", marginRight: 5 }} />{line.label}</span>)}
+    </div>
+  </section>;
+}
+
+function V4ForecastPreview({ points }: { points: V4Point[] }) {
+  const latest = [...points].reverse().find((point) =>
+    Number.isFinite(point.actual_raw) && [1, 3, 5].some((lead) =>
+      Number.isFinite((point as any)["forecast_persistence_" + lead]) &&
+      Number.isFinite((point as any)["forecast_reversion_" + lead])
+    )
+  );
+  if (!latest) return null;
+  const leads = [1, 3, 5];
+  const rows = leads.map((lead) => ({
+    lead,
+    persistence: Number((latest as any)["forecast_persistence_" + lead]),
+    reversion: Number((latest as any)["forecast_reversion_" + lead]),
+  }));
+  const current = Number(latest.actual_raw);
+  const values = [current, ...rows.flatMap((row) => [row.persistence, row.reversion])];
+  const low = Math.min(...values), high = Math.max(...values);
+  const padding = high > low ? (high - low) * 0.18 : Math.max(Math.abs(high) * 0.02, 1);
+  const minValue = low - padding, maxValue = high + padding;
+  const xAt = (step: number) => 38 + step / 5 * 390;
+  const yAt = (value: number) => 100 - (value - minValue) / (maxValue - minValue) * 78;
+  const persistencePath = [0, ...rows.map((row) => row.lead)].map((step, index) => {
+    const value = index === 0 ? current : rows[index - 1].persistence;
+    return (index ? "L" : "M") + xAt(step) + "," + yAt(value);
+  }).join(" ");
+  const reversionPath = [0, ...rows.map((row) => row.lead)].map((step, index) => {
+    const value = index === 0 ? current : rows[index - 1].reversion;
+    return (index ? "L" : "M") + xAt(step) + "," + yAt(value);
+  }).join(" ");
+  return <section style={{ border: "1px solid var(--line)", borderRadius: 10, padding: 12, marginTop: 10 }}>
+    <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+      <strong>Short-horizon forecast candidates</strong>
+      <small style={{ color: "var(--muted)" }}>Review only · {latest.forecast_status || "CANDIDATE_NOT_VALIDATED"}</small>
+    </div>
+    <svg viewBox="0 0 450 122" role="img" aria-label="Persistence and reversion forecast candidates" style={{ display: "block", width: "100%", height: "auto", marginTop: 8 }}>
+      <line x1="38" x2="428" y1="100" y2="100" stroke="var(--line)" />
+      <path d={persistencePath} fill="none" stroke="#2563eb" strokeWidth="2.4" strokeDasharray="6 3" />
+      <path d={reversionPath} fill="none" stroke="#d97706" strokeWidth="2.4" />
+      <circle cx={xAt(0)} cy={yAt(current)} r="3.5" fill="#0f766e" />
+      {[0, 1, 3, 5].map((step) => <g key={step}>
+        <line x1={xAt(step)} x2={xAt(step)} y1="100" y2="104" stroke="var(--muted)" />
+        <text x={xAt(step)} y="117" textAnchor="middle" fill="var(--muted)" fontSize="9">{step === 0 ? "Now" : String(step * 2) + "m"}</text>
+      </g>)}
+    </svg>
+    <div style={{ display: "flex", gap: 14, flexWrap: "wrap", fontSize: 10, color: "var(--muted)" }}>
+      <span><i style={{ display: "inline-block", width: 14, height: 3, background: "#2563eb", verticalAlign: "middle", marginRight: 5 }} />Persistence (assumes current value continues)</span>
+      <span><i style={{ display: "inline-block", width: 14, height: 3, background: "#d97706", verticalAlign: "middle", marginRight: 5 }} />Reversion (assumes gradual return toward expected)</span>
+    </div>
+    <small style={{ display: "block", color: "var(--muted)", marginTop: 6 }}>These are comparison scenarios, not a validated prediction or an alert. Leads are 2, 6 and 10 minutes from the latest point.</small>
+  </section>;
+}
+
+function V4DiagnosticPanels({ series }: { series: DcnSeries }) {
+  const points = series.v4_points || [];
+  if (!points.length) return null;
+  const makeLine = (key: string, label: string, color: string): V4DiagnosticLine => ({
+    key, label, color,
+    points: points.filter((point) => Number.isFinite((point as any)[key]))
+      .map((point) => ({ timestamp_ms: point.timestamp_ms, value: Number((point as any)[key]) })),
+  });
+  return <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,360px),1fr))", gap: 10, marginTop: 12 }}>
+    <V4DiagnosticChart title="Z-score · deviation in model-scale units" zeroLine
+      note="0 = expected center · ±2/±3 are reference levels, not alarm limits"
+      lines={[
+        makeLine("near_z", "Near Z", "#9333ea"),
+        makeLine("middle_z", "Middle Z", "#d97706"),
+        makeLine("reference_z", "Reference Z", "#334155"),
+      ]} />
+    <V4DiagnosticChart title="Residual · actual minus expected" zeroLine
+      note="Positive = above expected · negative = below expected · metric unit unverified"
+      lines={[
+        makeLine("near_error", "Near residual", "#9333ea"),
+        makeLine("middle_error", "Middle residual", "#d97706"),
+        makeLine("reference_error", "Reference residual", "#334155"),
+      ]} />
+    <div style={{ gridColumn: "1 / -1" }}><V4ForecastPreview points={points} /></div>
+  </div>;
+}
+
 function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS, v4Bands = V4_DEFAULT_BANDS, hideRawActual = false, showExperimentalMarkers = false }: { panel: DcnPanel; search: string; v4Layers?: V4LayerVisibility; v4Bands?: V4BandVisibility; hideRawActual?: boolean; showExperimentalMarkers?: boolean }) {
   const visible = panel.series.filter((item) => {
     const q = search.trim().toLowerCase();
@@ -696,6 +836,7 @@ function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS, v4Bands = V4_DE
           })}
         </div>
       ) : <Chart series={visible} bands={{ outer: true, inner: true, median: true }} v4Layers={v4Layers} v4Bands={v4Bands} hideRawActual={hideRawActual} showExperimentalMarkers={showExperimentalMarkers} />}
+      {visible.map((item) => <V4DiagnosticPanels key={(item.series_id || item.label) + "-diagnostics"} series={item} />)}
       <div className="dcn-legend">
         {visible.map((item, index) => (
           <div className="dcn-legend-item" key={(item.series_id || "unregistered") + "-" + item.itemid + "-" + index} title={item.reason || item.series_id || ""}>
