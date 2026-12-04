@@ -1504,7 +1504,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
           <div>
             <div className="eyebrow">{dashboardType === "shad-rubika" ? "SHAD / RUBIKA · LIVE TELEMETRY + FORECAST" : dashboardType === "mci-wan" ? "MCI WAN · SOURCE DASHBOARD REPLICA" : dashboardType === "dcn" ? "MCI DATA CENTER · SOURCE DASHBOARD REPLICA" : "KEYHAN USERS · SOURCE DASHBOARD REPLICA"}</div>
             <h2 style={{ margin: "5px 0 4px" }}>{data?.dashboard_title || (dashboardType === "mci-wan" ? "MCI-WAN Dashboard" : dashboardType === "dcn" ? "DCN Dashboard" : dashboardType === "keyhan-users" ? "Keyhan Users Dashboard" : "Shad + Rubika Dashboard")}</h2>
-            <p className="dcn-source-note">{dashboardType === "shad-rubika" ? "Live measurements are read from the Collector Bus. Each eligible graph is extended into the near future by a separate dashboard-only forecast." : <>Panel layout and signal definitions are read from {dashboardType === "mci-wan" ? "Other-Data/grafana-mci-wan.json" : dashboardType === "dcn" ? "Other-Data/grafana-mci-dcn.json" : "Other-Data/grafana-keyhan-users.json"}. Bus data is refreshed every 30 seconds.</>}</p>
+            <p className="dcn-source-note">{dashboardType === "shad-rubika" ? "Live measurements are read from the raw Hot/Cold graph stores. Each graph is extended into the near future by a separate dashboard-only forecast." : <>Panel layout and signal definitions are read from {dashboardType === "mci-wan" ? "Other-Data/grafana-mci-wan.json" : dashboardType === "dcn" ? "Other-Data/grafana-mci-dcn.json" : "Other-Data/grafana-keyhan-users.json"}. Bus data is refreshed every 30 seconds.</>}</p>
           </div>
           <Waves size={25} color="var(--blue)" />
         </div>
@@ -1537,9 +1537,9 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
         </p>
         <div className="dcn-summary">
           <div className="dcn-summary-card"><span>{dashboardType === "shad-rubika" ? "LIVE PANELS" : "GRAFANA PANELS"}</span><strong>{data?.panel_count ?? "—"}</strong><small>{dashboardType === "shad-rubika" ? "Traffic and Sessions source graphs" : "Source panel layout"}</small></div>
-          <div className="dcn-summary-card"><span>{dashboardType === "shad-rubika" ? "LIVE BUS" : "QUERY REFERENCES"}</span><strong>{data?.raw_query_count ?? "—"}</strong><small>{dashboardType === "shad-rubika" ? "Current Collector samples" : "Includes repeated panel references"}</small></div>
+          <div className="dcn-summary-card"><span>{dashboardType === "shad-rubika" ? "LIVE BUS" : "QUERY REFERENCES"}</span><strong>{data?.raw_query_count ?? "—"}</strong><small>{dashboardType === "shad-rubika" ? "Live raw samples · Hot/Cold" : "Includes repeated panel references"}</small></div>
           <div className="dcn-summary-card"><span>UNIQUE SIGNALS</span><strong>{totalSignals || "—"}</strong><small>Deduplicated source metrics</small></div>
-          <div className="dcn-summary-card"><span>WITH STORED DATA</span><strong>{readySignals}/{totalSignals || "—"}</strong><small>{dashboardType === "shad-rubika" ? "Series with live samples" : "Series with Bus samples"}</small></div>
+          <div className="dcn-summary-card"><span>WITH STORED DATA</span><strong>{readySignals}/{totalSignals || "—"}</strong><small>{dashboardType === "shad-rubika" ? "Series with live raw samples" : "Series with Bus samples"}</small></div>
         </div>
         <p className="dcn-source-note">
           {dashboardType === "shad-rubika" ? "Forecast uses up to 20 recent valid samples, robust trend estimation and a damped 5-step projection. It is not connected to alarms." : "Registry: " + (data?.registry_series_count ?? "—") + " DCN records · visible panels: " + filteredPanels.length + "/" + (data?.panel_count ?? "—") + " · each repeated source signal is queried once and can appear in more than one original panel."}
