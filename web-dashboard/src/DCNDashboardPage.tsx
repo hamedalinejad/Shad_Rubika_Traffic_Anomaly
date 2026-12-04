@@ -1464,9 +1464,9 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
       <div className="phase-d-panel">
         <div className="dcn-panel-heading">
           <div>
-            <div className="eyebrow">{dashboardType === "shad-rubika" ? "SHAD / RUBIKA · FORMULA V4 SQLITE TELEMETRY" : dashboardType === "mci-wan" ? "MCI WAN · SOURCE DASHBOARD REPLICA" : dashboardType === "dcn" ? "MCI DATA CENTER · SOURCE DASHBOARD REPLICA" : "KEYHAN USERS · SOURCE DASHBOARD REPLICA"}</div>
+            <div className="eyebrow">{dashboardType === "shad-rubika" ? "SHAD / RUBIKA · LIVE TELEMETRY + FORECAST" : dashboardType === "mci-wan" ? "MCI WAN · SOURCE DASHBOARD REPLICA" : dashboardType === "dcn" ? "MCI DATA CENTER · SOURCE DASHBOARD REPLICA" : "KEYHAN USERS · SOURCE DASHBOARD REPLICA"}</div>
             <h2 style={{ margin: "5px 0 4px" }}>{data?.dashboard_title || (dashboardType === "mci-wan" ? "MCI-WAN Dashboard" : dashboardType === "dcn" ? "DCN Dashboard" : dashboardType === "keyhan-users" ? "Keyhan Users Dashboard" : "Shad + Rubika Dashboard")}</h2>
-            <p className="dcn-source-note">{dashboardType === "shad-rubika" ? "Exactly two charts · raw points and Formula V4 layers are read from the new collector SQLite databases." : <>Panel layout and signal definitions are read from {dashboardType === "mci-wan" ? "Other-Data/grafana-mci-wan.json" : dashboardType === "dcn" ? "Other-Data/grafana-mci-dcn.json" : "Other-Data/grafana-keyhan-users.json"}. Bus data is refreshed every 30 seconds.</>}</p>
+            <p className="dcn-source-note">{dashboardType === "shad-rubika" ? "Live measurements are read from the Collector Bus. Each eligible graph is extended into the near future by a separate dashboard-only forecast." : <>Panel layout and signal definitions are read from {dashboardType === "mci-wan" ? "Other-Data/grafana-mci-wan.json" : dashboardType === "dcn" ? "Other-Data/grafana-mci-dcn.json" : "Other-Data/grafana-keyhan-users.json"}. Bus data is refreshed every 30 seconds.</>}</p>
           </div>
           <Waves size={25} color="var(--blue)" />
         </div>
@@ -1486,26 +1486,8 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
         </div>
         {dashboardType === "shad-rubika" && (
           <div className="v4-live-toolbar">
-            <div><strong>FORMULA V4 · RAW + CAUSAL MODEL</strong><small>Raw telemetry and model layers from the new collector SQLite stores · refreshes every 30 seconds</small></div>
-            {V4_LINE_CONFIG.map((line) => (
-              <button key={line.layer} type="button" className={v4Layers[line.layer] ? "active" : ""}
-                aria-pressed={v4Layers[line.layer]}
-                onClick={() => setV4Layers(current => ({ ...current, [line.layer]: !current[line.layer] }))}>
-                <i className={"v4-toggle-swatch v4-swatch-" + line.layer} /> {line.label}
-              </button>
-            ))}
-            <button type="button" className={showExperimentalMarkers ? "active" : ""} aria-pressed={showExperimentalMarkers}
-              title="Review-only markers. These detector rules have not passed operational validation."
-              onClick={() => setShowExperimentalMarkers((value) => !value)}>
-              <i className="v4-toggle-swatch" /> EXPERIMENTAL MARKERS · NOT VALIDATED
-            </button>
-            {(["near", "middle", "reference", "reference8", "referenceEwma"] as const).map((path) => (
-              <button key={"band-" + path} type="button" className={v4BandLayers[path] ? "active" : ""}
-                aria-pressed={v4BandLayers[path]}
-                onClick={() => setV4BandLayers(current => ({ ...current, [path]: !current[path] }))}>
-                <i className={"v4-toggle-swatch v4-swatch-" + path} /> {path.toUpperCase()} BAND
-              </button>
-            ))}
+            <div><strong>LIVE SHORT-HORIZON FORECAST</strong><small>Five future points · observed cadence · automatic refresh with live telemetry</small></div>
+            <span className="dcn-source-note">Dashed purple line: forecast · shaded area: indicative uncertainty</span>
           </div>
         )}
         {error && <p role="alert" aria-live="polite" style={{ color: "var(--red)", fontSize: 12 }}>
@@ -1516,18 +1498,18 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
           {loading && data ? " · Refreshing in background" : ""}
         </p>
         <div className="dcn-summary">
-          <div className="dcn-summary-card"><span>{dashboardType === "shad-rubika" ? "V4 GRAPHS" : "GRAFANA PANELS"}</span><strong>{data?.panel_count ?? "—"}</strong><small>{dashboardType === "shad-rubika" ? "Only the two new collector graphs" : "Source panel layout"}</small></div>
-          <div className="dcn-summary-card"><span>{dashboardType === "shad-rubika" ? "RAW STORE" : "QUERY REFERENCES"}</span><strong>{data?.raw_query_count ?? "—"}</strong><small>{dashboardType === "shad-rubika" ? "Independent Hot / Cold SQLite" : "Includes repeated panel references"}</small></div>
+          <div className="dcn-summary-card"><span>{dashboardType === "shad-rubika" ? "LIVE PANELS" : "GRAFANA PANELS"}</span><strong>{data?.panel_count ?? "—"}</strong><small>{dashboardType === "shad-rubika" ? "Traffic and Sessions source graphs" : "Source panel layout"}</small></div>
+          <div className="dcn-summary-card"><span>{dashboardType === "shad-rubika" ? "LIVE BUS" : "QUERY REFERENCES"}</span><strong>{data?.raw_query_count ?? "—"}</strong><small>{dashboardType === "shad-rubika" ? "Current Collector samples" : "Includes repeated panel references"}</small></div>
           <div className="dcn-summary-card"><span>UNIQUE SIGNALS</span><strong>{totalSignals || "—"}</strong><small>Deduplicated source metrics</small></div>
-          <div className="dcn-summary-card"><span>WITH STORED DATA</span><strong>{readySignals}/{totalSignals || "—"}</strong><small>{dashboardType === "shad-rubika" ? "Series with V4 SQLite raw points" : "Series with Bus samples"}</small></div>
+          <div className="dcn-summary-card"><span>WITH STORED DATA</span><strong>{readySignals}/{totalSignals || "—"}</strong><small>{dashboardType === "shad-rubika" ? "Series with live samples" : "Series with Bus samples"}</small></div>
         </div>
         <p className="dcn-source-note">
-          {dashboardType === "shad-rubika" ? "V4 registry: " + (data?.registry_series_count ?? "—") + " graph records · visible graphs: " + filteredPanels.length + "/2 · legacy source panels are disabled." : "Registry: " + (data?.registry_series_count ?? "—") + " DCN records · visible panels: " + filteredPanels.length + "/" + (data?.panel_count ?? "—") + " · each repeated source signal is queried once and can appear in more than one original panel."}
+          {dashboardType === "shad-rubika" ? "Forecast uses up to 20 recent valid samples, robust trend estimation and a damped 5-step projection. It is not connected to alarms." : "Registry: " + (data?.registry_series_count ?? "—") + " DCN records · visible panels: " + filteredPanels.length + "/" + (data?.panel_count ?? "—") + " · each repeated source signal is queried once and can appear in more than one original panel."}
         </p>
       </div>
       {data && data.panels.length > 0 ? (
         <div className="dcn-panel-grid">
-          {filteredPanels.map((panel) => <PanelCard key={panel.panel_id} panel={panel} search={search} v4Layers={dashboardType === "shad-rubika" ? v4Layers : V4_HIDDEN_LAYERS} v4Bands={dashboardType === "shad-rubika" ? v4BandLayers : V4_DEFAULT_BANDS} hideRawActual={dashboardType === "shad-rubika"} showExperimentalMarkers={dashboardType === "shad-rubika" && showExperimentalMarkers} />)}
+          {filteredPanels.map((panel) => <PanelCard key={panel.panel_id} panel={panel} search={search} v4Layers={V4_HIDDEN_LAYERS} v4Bands={V4_DEFAULT_BANDS} hideRawActual={false} showExperimentalMarkers={false} enableForecast={dashboardType === "shad-rubika"} />)}
           {filteredPanels.length === 0 && <div className="dcn-empty-chart">No panels or signals match this filter.</div>}
         </div>
       ) : loading ? (
