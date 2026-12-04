@@ -130,7 +130,6 @@ type DcnSeries = {
   display_mode?: string;
   unit?: string;
   semantic?: string;
-  transform?: string;
   points: DcnPoint[];
   forecast_points?: ForecastPoint[];
   baseline_points?: BaselinePoint[];
@@ -896,7 +895,7 @@ function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS, v4Bands = V4_DE
         <div>
           <h2>{panel.title}</h2>
           <p>GRAFANA PANEL {panel.panel_id} · {panel.viz_type || "TIMESERIES"}</p>
-          {hideRawActual && <p className="dcn-source-note">Metric metadata · unit: {visible[0]?.unit || "unknown"} · semantic: {visible[0]?.semantic || "unknown"} · transform: {visible[0]?.transform || "none"}. Unit/Semantic are mapped from the Grafana panel export and still require final comparison with the Zabbix Item definition; raw values are not converted.</p>}
+          {hideRawActual && <p className="dcn-source-note">Metric metadata · unit: {visible[0]?.unit || "unknown"} · semantic: {visible[0]?.semantic || "unknown"} · transform: none. Unit/Semantic are mapped from the Grafana panel export and still require final comparison with the Zabbix Item definition; raw values are not converted.</p>}
         </div>
         <span className="dcn-panel-count">{ready}/{visible.length} with data</span>
       </div>
@@ -1359,7 +1358,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
             .map((point: any) => ({ timestamp_ms: Number(point.source_timestamp_ms ?? point.timestamp_ms), value: Number(point.actual_raw), grid_status: String(point.quality || "unknown"), source_lag_seconds: point.source_lag_seconds == null ? null : Number(point.source_lag_seconds) }));
           const series: DcnSeries = {
             series_id: seriesId, itemid: String(graph.itemid || ""), label: String(graph.display_name || seriesId),
-            unit: String(graph.unit || "unknown"), semantic: String(graph.semantic || "unknown"), transform: String(graph.transform || "none"),
+            unit: String(graph.unit || "unknown"), semantic: String(graph.semantic || "unknown"),
             enabled: true, status: points.length ? "ready" : "no_data", reason: item.reason || null, points,
           };
           return { panel_id: index + 1, title: series.label, viz_type: "timeseries", series: [series] };
