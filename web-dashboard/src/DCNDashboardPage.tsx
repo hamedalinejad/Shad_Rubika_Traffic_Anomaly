@@ -784,18 +784,22 @@ function V4DiagnosticPanels({ series }: { series: DcnSeries }) {
   });
   return <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,360px),1fr))", gap: 10, marginTop: 12 }}>
     <V4DiagnosticChart title="Z-score · deviation in model-scale units" zeroLine
-      note="0 = expected center · ±2/±3 are reference levels, not alarm limits"
+      note="0 = expected center · inspect size and persistence of deviations; not an alarm limit"
       lines={[
         makeLine("near_z", "Near Z", "#9333ea"),
         makeLine("middle_z", "Middle Z", "#d97706"),
-        makeLine("reference_z", "Reference Z", "#334155"),
+        makeLine("reference_z", "Reference 24h Z", "#334155"),
+        makeLine("reference8_z", "Reference 8h Z", "#0e7490"),
+        makeLine("reference_ewma_z", "Reference EWMA Z", "#be123c"),
       ]} />
     <V4DiagnosticChart title="Residual · actual minus expected" zeroLine
       note="Positive = above expected · negative = below expected · metric unit unverified"
       lines={[
         makeLine("near_error", "Near residual", "#9333ea"),
         makeLine("middle_error", "Middle residual", "#d97706"),
-        makeLine("reference_error", "Reference residual", "#334155"),
+        makeLine("reference_error", "Reference 24h residual", "#334155"),
+        makeLine("reference8_error", "Reference 8h residual", "#0e7490"),
+        makeLine("reference_ewma_error", "Reference EWMA residual", "#be123c"),
       ]} />
     <div style={{ gridColumn: "1 / -1" }}><V4ForecastPreview points={points} /></div>
   </div>;
@@ -815,7 +819,7 @@ function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS, v4Bands = V4_DE
         <div>
           <h2>{panel.title}</h2>
           <p>GRAFANA PANEL {panel.panel_id} · {panel.viz_type || "TIMESERIES"}</p>
-          {visible[0]?.unit === "unknown" && <p className="dcn-source-note">Metric unit / semantic not verified · raw numeric values only · transform {visible[0]?.transform || "none"}</p>}
+          {hideRawActual && <p className="dcn-source-note">Metric metadata · unit: {visible[0]?.unit || "unknown"} · semantic: {visible[0]?.semantic || "unknown"} · transform: {visible[0]?.transform || "none"}. Unknown means the source definition has not yet been verified; values are shown unchanged.</p>}
         </div>
         <span className="dcn-panel-count">{ready}/{visible.length} with data</span>
       </div>
@@ -837,7 +841,7 @@ function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS, v4Bands = V4_DE
             );
           })}
         </div>
-      ) : <Chart series={visible} bands={{ outer: true, inner: true, median: true }} v4Layers={v4Layers} v4Bands={v4Bands} hideRawActual={hideRawActual} showExperimentalMarkers={showExperimentalMarkers} />}
+      ) : <Chart series={visible} bands={hideRawActual ? { outer: v4Layers.seasonal, inner: v4Layers.seasonal, median: false } : { outer: true, inner: true, median: true }} v4Layers={v4Layers} v4Bands={v4Bands} hideRawActual={hideRawActual} showExperimentalMarkers={showExperimentalMarkers} />}
       {visible.map((item) => <V4DiagnosticPanels key={(item.series_id || item.label) + "-diagnostics"} series={item} />)}
       <div className="dcn-legend">
         {visible.map((item, index) => (
