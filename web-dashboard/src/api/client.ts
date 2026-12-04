@@ -315,3 +315,13 @@ export async function fetchLatestBaselineV4BuildJob(): Promise<any> {
 export async function fetchBaselineV4Live(seriesTimestamps: Record<string, number[]>): Promise<any> {
   return postJson("/api/baseline-v4/live", { series_timestamps: seriesTimestamps }, undefined, 120_000);
 }
+
+export async function fetchForecastRegistry(): Promise<any> {
+  return fetchJson("/api/forecast/registry");
+}
+
+export async function fetchForecastLive(seriesIds: string[], limit = 180): Promise<any> {
+  const qs = new URLSearchParams({ limit: String(limit) });
+  for (const seriesId of seriesIds) qs.append("series_id", seriesId);
+  return fetchJson("/api/forecast/live?" + qs.toString());
+}
