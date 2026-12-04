@@ -154,22 +154,58 @@ class GraphStore:
             conn.execute(
                 "INSERT OR IGNORE INTO raw_data_revision(id,revision) VALUES(1,0)"
             )
-            for table, event in (
-                ("raw_points", "INSERT"),
-                ("raw_points", "UPDATE"),
-                ("raw_points", "DELETE"),
-                ("conflicts", "INSERT"),
-                ("conflicts", "UPDATE"),
-                ("conflicts", "DELETE"),
-            ):
-                trigger_name = f"trg_{table}_revision_{event.casefold()}"
+            for event in ("INSERT", "UPDATE", "DELETE"):
+                trigger_name = f"trg_raw_points_revision_{event.casefold()}"
                 conn.execute(
                     f"""CREATE TRIGGER IF NOT EXISTS {trigger_name}
-                        AFTER {event} ON {table}
+                        AFTER {event} ON raw_points
                         BEGIN
                           UPDATE raw_data_revision SET revision=revision+1 WHERE id=1;
                         END"""
                 )
+            # Replay only depends on the set of conflicted timestamps, not on
+            # every repeated conflict observation stored for the same timestamp.
+            # Remove the earlier row-level conflict triggers once, then track
+            # transitions into/out of that set instead.
+            legacy_conflict_triggers = (
+                "trg_conflicts_revision_insert",
+                "trg_conflicts_revision_update",
+                "trg_conflicts_revision_delete",
+            )
+            for trigger_name in legacy_conflict_triggers:
+                if conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name=?",
+                    (trigger_name,),
+                ).fetchone():
+                    conn.execute(f"DROP TRIGGER {trigger_name}")
+            conn.execute(
+                """CREATE TRIGGER IF NOT EXISTS trg_conflicts_revision_insert_v2
+                   AFTER INSERT ON conflicts
+                   WHEN (SELECT COUNT(*) FROM conflicts WHERE timestamp_ms=NEW.timestamp_ms)=1
+                   BEGIN
+                     UPDATE raw_data_revision SET revision=revision+1 WHERE id=1;
+                   END"""
+            )
+            conn.execute(
+                """CREATE TRIGGER IF NOT EXISTS trg_conflicts_revision_delete_v2
+                   AFTER DELETE ON conflicts
+                   WHEN NOT EXISTS (SELECT 1 FROM conflicts WHERE timestamp_ms=OLD.timestamp_ms)
+                   BEGIN
+                     UPDATE raw_data_revision SET revision=revision+1 WHERE id=1;
+                   END"""
+            )
+            conn.execute(
+                """CREATE TRIGGER IF NOT EXISTS trg_conflicts_revision_update_v2
+                   AFTER UPDATE OF timestamp_ms ON conflicts
+                   WHEN OLD.timestamp_ms != NEW.timestamp_ms
+                    AND (
+                      NOT EXISTS (SELECT 1 FROM conflicts WHERE timestamp_ms=OLD.timestamp_ms)
+                      OR (SELECT COUNT(*) FROM conflicts WHERE timestamp_ms=NEW.timestamp_ms)=1
+                    )
+                   BEGIN
+                     UPDATE raw_data_revision SET revision=revision+1 WHERE id=1;
+                   END"""
+            )
             conflict_columns = {row[1] for row in conn.execute("PRAGMA table_info(conflicts)")}
             if "old_value_raw" not in conflict_columns:
                 conn.execute("ALTER TABLE conflicts ADD COLUMN old_value_raw TEXT")
