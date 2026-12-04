@@ -422,7 +422,7 @@ def _read_raw(graph: dict):
     from collector_v4.storage import GraphStore
 
     store = GraphStore(graph, initialize=False)
-    with store.single_instance_lock(wait_seconds=30):
+    with store.data_snapshot_lock(wait_seconds=30):
         return _read_raw_unlocked(graph)
 
 
@@ -1535,6 +1535,15 @@ def _raw_only_points(raw):
 
 
 def _read_recent_raw(graph: dict, limit: int):
+    """Read a consistent bounded Hot/Cold tail without blocking on Grafana fetches."""
+    from collector_v4.storage import GraphStore
+
+    store = GraphStore(graph, initialize=False)
+    with store.data_snapshot_lock(wait_seconds=30):
+        return _read_recent_raw_unlocked(graph, limit)
+
+
+def _read_recent_raw_unlocked(graph: dict, limit: int):
     """Read only the newest raw rows needed by the chart, without replay or full-history scans."""
     requested_limit = max(1, min(720, int(limit)))
     # Over-fetch a bounded tail so a few conflicted / duplicate edge rows do
