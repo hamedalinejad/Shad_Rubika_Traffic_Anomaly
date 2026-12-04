@@ -266,6 +266,7 @@ function Chart({
   v4Bands = V4_DEFAULT_BANDS,
   hideRawActual = false,
   showExperimentalMarkers = false,
+  enableForecast = false,
 }: {
   series: DcnSeries[];
   bands?: BandVisibility;
@@ -274,6 +275,7 @@ function Chart({
   v4Bands?: V4BandVisibility;
   hideRawActual?: boolean;
   showExperimentalMarkers?: boolean;
+  enableForecast?: boolean;
 }) {
   const thresholdsEnabled = thresholds.abovePercent !== null || thresholds.belowPercent !== null;
   const baselineVisible = bands.outer || bands.inner || bands.median || thresholdsEnabled;
@@ -287,6 +289,7 @@ function Chart({
     points: item.points.filter((point) => Number.isFinite(point.timestamp_ms) && Number.isFinite(point.value)),
     baseline_points: (item.baseline_points || []).filter((point) => Number.isFinite(point.timestamp_ms) && Number.isFinite(point.value)),
     v4_points: (item.v4_points || []).filter((point) => Number.isFinite(point.timestamp_ms)),
+    forecast_points: enableForecast ? buildShortHorizonForecast(item.points) : [],
   }));
   const makeThresholdPoints = (item: DcnSeries, percentage: number | null, direction: "above" | "below") => {
     if (percentage === null || !Number.isFinite(percentage)) return [];
@@ -334,6 +337,7 @@ function Chart({
     ...((!hideRawActual || (v4Layers.actual && !(item.v4_points || []).some((point) => point.actual_raw != null && Number.isFinite(Number(point.actual_raw))))) ? item.points : []),
     ...(baselineVisible ? item.baseline_points || [] : []),
     ...((v4Visible || v4BandVisible || (baselineVisible && !(item.baseline_points || []).length)) ? item.v4_points || [] : []),
+    ...(enableForecast ? item.forecast_points || [] : []),
   ]);
   if (!all.length) {
     return (
@@ -383,6 +387,7 @@ function Chart({
         ...(bands.outer ? [point.seasonal_outer_low, point.seasonal_outer_high].filter(Number.isFinite).map(Number) : []),
         ...(bands.inner ? [point.seasonal_inner_low, point.seasonal_inner_high].filter(Number.isFinite).map(Number) : []),
       ]) : []),
+      ...(enableForecast ? (item.forecast_points || []).flatMap((point) => [point.value, point.low_value, point.high_value]) : []),
     ]),
     ...thresholdSeries.flatMap((line) => [
       ...line.above.map((point) => point.value),
@@ -637,6 +642,21 @@ function Chart({
           </g>
         );
       })}
+      {enableForecast && drawable.map((item,index)=>{
+        const forecast=item.forecast_points||[]; const actual=[...item.points].sort((a,b)=>a.timestamp_ms-b.timestamp_ms);
+        if(!forecast.length||!actual.length)return null; const last=actual[actual.length-1];
+        const joined=[{timestamp_ms:last.timestamp_ms,value:last.value},...forecast];
+        const lower=forecast.map(p=>({timestamp_ms:p.timestamp_ms,value:p.low_value}));
+        const upper=[...forecast].reverse().map(p=>({timestamp_ms:p.timestamp_ms,value:p.high_value}));
+        const area='M'+lower.map(p=>xAt(p.timestamp_ms).toFixed(2)+','+yAt(p.value).toFixed(2)).join(' L')+' L'+upper.map(p=>xAt(p.timestamp_ms).toFixed(2)+','+yAt(p.value).toFixed(2)).join(' L')+' Z';
+        const key=item.series_id||item.itemid||item.label;
+        return <g key={key+'-forecast-'+index}>
+          <line x1={xAt(last.timestamp_ms)} x2={xAt(last.timestamp_ms)} y1={top} y2={top+height} stroke='#7c3aed' strokeOpacity='0.35' strokeDasharray='3 5'/>
+          <path d={area} fill='#8b5cf6' fillOpacity='0.14' stroke='none'><title>Indicative forecast uncertainty envelope</title></path>
+          <path d={linePath(joined)} fill='none' stroke='#7c3aed' strokeWidth='2.8' strokeDasharray='8 5' strokeLinecap='round' strokeLinejoin='round'><title>Dashboard-only short-horizon forecast</title></path>
+          {forecast.map(p=><circle key={p.timestamp_ms} cx={xAt(p.timestamp_ms)} cy={yAt(p.value)} r='2.7' fill='#7c3aed'><title>Forecast {numberLabel(p.value)} · {timeLabel(p.timestamp_ms)} · indicative range {numberLabel(p.low_value)}–{numberLabel(p.high_value)}</title></circle>)}
+        </g>;
+      })}
       {thresholdsEnabled && thresholdSeries.map((line, index) => {
         const abovePath = line.above.length ? segmentedLinePath(line.above) : "";
         const belowPath = line.below.length ? segmentedLinePath(line.below) : "";
@@ -824,7 +844,7 @@ function V4DiagnosticPanels({ series }: { series: DcnSeries }) {
   </div>;
 }
 
-function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS, v4Bands = V4_DEFAULT_BANDS, hideRawActual = false, showExperimentalMarkers = false }: { panel: DcnPanel; search: string; v4Layers?: V4LayerVisibility; v4Bands?: V4BandVisibility; hideRawActual?: boolean; showExperimentalMarkers?: boolean }) {
+function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS, v4Bands = V4_DEFAULT_BANDS, hideRawActual = false, showExperimentalMarkers = false, enableForecast = false }: { panel: DcnPanel; search: string; v4Layers?: V4LayerVisibility; v4Bands?: V4BandVisibility; hideRawActual?: boolean; showExperimentalMarkers?: boolean; enableForecast?: boolean }) {
   const visible = panel.series.filter((item) => {
     const q = search.trim().toLowerCase();
     return !q || [item.label, item.series_id, item.itemid].some((value) => String(value || "").toLowerCase().includes(q));
@@ -860,7 +880,7 @@ function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS, v4Bands = V4_DE
             );
           })}
         </div>
-      ) : <Chart series={visible} bands={hideRawActual ? { outer: v4Layers.seasonal, inner: v4Layers.seasonal, median: false } : { outer: true, inner: true, median: true }} v4Layers={v4Layers} v4Bands={v4Bands} hideRawActual={hideRawActual} showExperimentalMarkers={showExperimentalMarkers} />}
+      ) : <Chart series={visible} bands={hideRawActual ? { outer: v4Layers.seasonal, inner: v4Layers.seasonal, median: false } : { outer: true, inner: true, median: true }} v4Layers={v4Layers} v4Bands={v4Bands} hideRawActual={hideRawActual} showExperimentalMarkers={showExperimentalMarkers} enableForecast={enableForecast} />}
       {visible.map((item) => <V4DiagnosticPanels key={(item.series_id || item.label) + "-diagnostics"} series={item} />)}
       <div className="dcn-legend">
         {visible.map((item, index) => (
