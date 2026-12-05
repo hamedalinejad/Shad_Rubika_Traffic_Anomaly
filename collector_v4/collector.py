@@ -26,13 +26,50 @@ CONFIG = Path(__file__).with_name("registry.json")
 
 def load_registry():
     cfg = json.loads(CONFIG.read_text(encoding="utf-8"))
-    seen = set()
-    for graph in cfg.get("graphs", []):
-        graph_id = graph["graph_id"]
-        if graph_id in seen or not re.fullmatch(r"[A-Za-z0-9_-]+", graph_id):
+    if not isinstance(cfg, dict):
+        raise ValueError("Formula V4 registry must be a JSON object.")
+    graphs = cfg.get("graphs")
+    if not isinstance(graphs, list) or not graphs:
+        raise ValueError("Formula V4 registry must contain at least one graph.")
+    seen_graphs, seen_series = set(), set()
+    root = ROOT.resolve()
+    for graph in graphs:
+        if not isinstance(graph, dict):
+            raise ValueError("Every Formula V4 graph entry must be an object.")
+        graph_id = str(graph.get("graph_id") or "")
+        series_id = str(graph.get("series_id") or "")
+        itemid = str(graph.get("itemid") or "")
+        if graph_id in seen_graphs or not re.fullmatch(r"[A-Za-z0-9_-]+", graph_id):
             raise ValueError(f"Duplicate or unsafe graph id: {graph_id}")
-        seen.add(graph_id)
+        if series_id in seen_series or not re.fullmatch(r"[A-Za-z0-9_-]+", series_id):
+            raise ValueError(f"Duplicate or unsafe series id: {series_id}")
+        if not re.fullmatch(r"\\d+", itemid):
+            raise ValueError(f"{graph_id}: itemid must contain digits only.")
+        if not str(graph.get("value_alias") or "").strip():
+            raise ValueError(f"{graph_id}: value_alias is required.")
+        query_file = str(graph.get("query_file") or "")
+        query_path = (root / query_file).resolve()
+        if root not in query_path.parents or not query_path.is_file():
+            raise ValueError(f"{graph_id}: query_file is missing or outside the project root.")
+        graph["itemid"] = itemid
+        seen_graphs.add(graph_id)
+        seen_series.add(series_id)
     return cfg
+
+
+def validate_registry(cfg=None):
+    """Validate every V4 source query without contacting Grafana."""
+    cfg = cfg or load_registry()
+    validated = []
+    for graph in cfg["graphs"]:
+        _body(graph, 0, 120_000, 2_000)
+        validated.append({
+            "graph_id": graph["graph_id"],
+            "series_id": graph["series_id"],
+            "itemid": graph["itemid"],
+            "query_file": graph["query_file"],
+        })
+    return validated
 
 
 def _client(cfg):
@@ -46,8 +83,18 @@ def _body(graph, start_ms, end_ms, max_points):
         raise ValueError(f"{graph['graph_id']}: expected one datasource query")
     query = queries[0]
     source_sql = str(query.get("rawSql") or "")
-    if graph["itemid"] not in source_sql or not re.search(r"history_uint", source_sql, re.I):
-        raise ValueError(f"{graph['graph_id']}: registry does not match configured SQL source")
+    datasource = query.get("datasource") if isinstance(query.get("datasource"), dict) else {}
+    table_match = re.search(r"\\bFROM\\s+([A-Za-z0-9_]+)\\.history_uint\\b", source_sql, re.I)
+    itemid_match = re.search(r"\\bitemid\\s*=\\s*['\\\"]?(\\d+)['\\\"]?", source_sql, re.I)
+    if (
+        str(datasource.get("type") or "").casefold() != "mysql"
+        or not str(datasource.get("uid") or "").strip()
+        or not table_match
+        or table_match.group(1).casefold() != "zabbix"
+        or not itemid_match
+        or itemid_match.group(1) != str(graph["itemid"])
+    ):
+        raise ValueError(f"{graph['graph_id']}: registry does not exactly match the MySQL zabbix.history_uint query source")
     alias = graph["value_alias"].replace("'", "''")
     query["rawSql"] = (
         f"SELECT clock*1000 AS time, CAST(value AS CHAR) AS '{alias}' "
@@ -593,6 +640,7 @@ def main():
 
     parser = argparse.ArgumentParser(description="Formula V4 isolated graph collector")
     parser.add_argument("--graph", action="append", help="Graph ID; repeat to select multiple")
+    parser.add_argument("--check", action="store_true", help="Validate V4 registry and Grafana query templates without network access")
     parser.add_argument("--loop", action="store_true", help="Run repeatedly at configured cadence")
     parser.add_argument(
         "--retry-exhausted",
@@ -601,6 +649,15 @@ def main():
     )
     args = parser.parse_args()
     cfg = load_registry()
+    if args.check:
+        validated = validate_registry(cfg)
+        for row in validated:
+            print(
+                f"VALID {row['graph_id']}: series={row['series_id']} "
+                f"itemid={row['itemid']} query={row['query_file']}"
+            )
+        print(f"Formula V4 registry check: {len(validated)} graph(s) validated; no Grafana request sent.")
+        return 0
     if args.retry_exhausted:
         selected = set(args.graph or [])
         graphs = [row for row in cfg["graphs"] if not selected or row["graph_id"] in selected]
