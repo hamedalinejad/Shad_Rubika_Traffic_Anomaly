@@ -43,7 +43,7 @@ def load_registry():
             raise ValueError(f"Duplicate or unsafe graph id: {graph_id}")
         if series_id in seen_series or not re.fullmatch(r"[A-Za-z0-9_-]+", series_id):
             raise ValueError(f"Duplicate or unsafe series id: {series_id}")
-        if not re.fullmatch(r"\\d+", itemid):
+        if not re.fullmatch(r"\d+", itemid):
             raise ValueError(f"{graph_id}: itemid must contain digits only.")
         if not str(graph.get("value_alias") or "").strip():
             raise ValueError(f"{graph_id}: value_alias is required.")
@@ -84,8 +84,8 @@ def _body(graph, start_ms, end_ms, max_points):
     query = queries[0]
     source_sql = str(query.get("rawSql") or "")
     datasource = query.get("datasource") if isinstance(query.get("datasource"), dict) else {}
-    table_match = re.search(r"\\bFROM\\s+([A-Za-z0-9_]+)\\.history_uint\\b", source_sql, re.I)
-    itemid_match = re.search(r"\\bitemid\\s*=\\s*['\\\"]?(\\d+)['\\\"]?", source_sql, re.I)
+    table_match = re.search(r"\bFROM\s+([A-Za-z0-9_]+)\.history_uint\b", source_sql, re.I)
+    itemid_match = re.search(r"\bitemid\s*=\s*['\"]?(\d+)['\"]?", source_sql, re.I)
     if (
         str(datasource.get("type") or "").casefold() != "mysql"
         or not str(datasource.get("uid") or "").strip()
