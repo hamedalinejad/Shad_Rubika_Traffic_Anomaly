@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from urllib.parse import parse_qs
 
 from .baseline_v4_common import decimal_offset_number, median_per_key
+from history_collector.storage import write_json_atomic
 
 ROOT = Path(__file__).resolve().parents[2]
 REGISTRY = ROOT / "collector_v4" / "registry.json"
@@ -602,23 +603,17 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     }
     out_dir = OUTPUT / graph_id / "versions" / artifact_id
     out_dir.mkdir(parents=True, exist_ok=False)
-    tmp = out_dir / "artifact.json.tmp"
-    tmp.write_text(json.dumps(artifact, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
-    tmp.replace(out_dir / "artifact.json")
+    # Use the same durable, Windows-lock-aware atomic JSON publisher as the
+    # History collector. Artifact and pointer publication must survive short
+    # antivirus/indexer locks without exposing truncated JSON.
+    write_json_atomic(out_dir / "artifact.json", artifact)
     pointer = OUTPUT / graph_id / "latest.json"
-    pointer_tmp = pointer.with_suffix(".json.tmp")
-    pointer_tmp.write_text(json.dumps({"artifact_id": artifact_id, "status": status}, indent=2), encoding="utf-8")
-    pointer_tmp.replace(pointer)
+    write_json_atomic(pointer, {"artifact_id": artifact_id, "status": status})
     # READY is a candidate until causal Live Replay produces a complete cache.
     # The previous active profile remains untouched during initial construction.
     if status == "READY_FOR_REPLAY_CALIBRATION":
         candidate_pointer = OUTPUT / graph_id / "candidate.json"
-        candidate_tmp = candidate_pointer.with_suffix(".json.tmp")
-        candidate_tmp.write_text(
-            json.dumps({"artifact_id": artifact_id, "status": status}, indent=2),
-            encoding="utf-8",
-        )
-        candidate_tmp.replace(candidate_pointer)
+        write_json_atomic(candidate_pointer, {"artifact_id": artifact_id, "status": status})
     return {
         "graph_id": graph_id, "artifact_id": artifact_id, "status": status,
         "quality": artifact["quality"], "source": artifact["source"],
@@ -647,12 +642,7 @@ def _build_job_path(job_id: str) -> Path:
 def _write_build_job(job: dict[str, Any]) -> None:
     path = _build_job_path(str(job["job_id"]))
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(
-        json.dumps(job, ensure_ascii=False, indent=2, allow_nan=False),
-        encoding="utf-8",
-    )
-    temporary.replace(path)
+    write_json_atomic(path, job)
 
 
 def _update_build_job(job_id: str, **updates) -> dict[str, Any]:
