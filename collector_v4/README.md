@@ -20,6 +20,8 @@ Validate registry IDs, query-file paths and the exact local MySQL source definit
 python -m collector_v4.collector --check
 ```
 
+The check validates unique graph/series IDs, ASCII-numeric Zabbix item IDs, query-file containment/existence, MySQL raw-table datasource metadata, and exact `zabbix.history_uint` item-ID agreement.
+
 The first run requests the configured 100-day history in five-day chunks. Before any initial network request, the collector persists an `initial_backfill` marker. If the process is interrupted or a chunk fails, the next cycle enters recovery mode: it retries only the durable failed/in-progress chunks (bounded by `max_recovery_chunks_per_cycle`) and fetches the short incremental tail. Permanently blocked chunks require an explicit operator re-queue after the source/configuration issue is corrected. It does not restart the entire 100-day scan merely because no valid timestamp has yet been stored.
 
 Chunk provenance is durable. A retry of an intentionally requested historical range remains `historical_backfill`; a late observation received during normal incremental collection is labeled `stale` when it exceeds `max_source_lag_seconds`. These states are not interchangeable. Stale and future observations remain stored for audit, but Formula V4 excludes them from model calculations.
