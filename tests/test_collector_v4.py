@@ -336,6 +336,36 @@ class FormulaV4CollectorTests(unittest.TestCase):
         self.assertEqual(statuses[3.0], "future_timestamp")
         self.assertEqual(statuses[4.0], "historical_backfill")
 
+    def test_production_v4_registry_and_query_templates_validate_offline(self):
+        validated = collector.validate_registry()
+        self.assertEqual(
+            {(row["series_id"], row["itemid"]) for row in validated},
+            {
+                ("SHAD_RUBIKA_TRAFFIC", "771910"),
+                ("SHAD_RUBIKA_SESSIONS", "771818"),
+            },
+        )
+
+    def test_registry_rejects_non_numeric_itemid_before_collection(self):
+        config = json.loads(collector.CONFIG.read_text(encoding="utf-8"))
+        config["graphs"][0]["itemid"] = "771910 OR 1=1"
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "registry.json"
+            path.write_text(json.dumps(config), encoding="utf-8")
+            with patch.object(collector, "CONFIG", path):
+                with self.assertRaisesRegex(ValueError, "digits only"):
+                    collector.load_registry()
+
+    def test_query_template_itemid_must_match_registry_exactly(self):
+        graph = {
+            **GRAPH,
+            "itemid": "771910",
+            "query_file": "config/queries/shad_sessions_query.json",
+            "value_alias": "TEST_VALUE",
+        }
+        with self.assertRaisesRegex(ValueError, "does not exactly match"):
+            collector._body(graph, 0, 120_000, 2_000)
+
     def test_arbitrary_source_timestamps_are_preserved_without_phase_filtering(self):
         points = [(1_700_000_001_123, 1.0), (1_700_000_011_127, 2.0), (1_700_000_026_141, 3.0)]
         stats = self.store.insert_points(points, "query-hash")
