@@ -393,6 +393,39 @@ class FormulaV4CollectorTests(unittest.TestCase):
         self.assertGreaterEqual(result["successful_chunks_deleted"], 1)
         self.assertEqual(self.store.pending_chunks(limit=10), [(1000, 2000)])
 
+    def test_ledger_retention_prunes_resolved_quality_chunks_and_compacts_conflict_observations(self):
+        self.store.record_chunk(
+            1000, 2000, "success", attempts=1,
+            stats={"conflicts": 2, "invalid": 1, "missing_points": 3},
+        )
+        with sqlite3.connect(self.store.hot_path) as conn:
+            conn.execute(
+                "UPDATE collection_chunks SET updated_at_utc='2000-01-01T00:00:00Z' "
+                "WHERE start_ms=1000"
+            )
+            conn.executemany(
+                "INSERT INTO conflicts(timestamp_ms,old_value,new_value,observed_at_utc) "
+                "VALUES(?,?,?,?)",
+                [
+                    (123456, 1.0, 2.0, "2000-01-01T00:00:00Z"),
+                    (123456, 1.0, 3.0, "2000-01-02T00:00:00Z"),
+                    (123456, 1.0, 4.0, "2000-01-03T00:00:00Z"),
+                ],
+            )
+
+        result = self.store.prune_ledgers(30)
+        self.assertEqual(result["successful_chunks_deleted"], 1)
+        self.assertEqual(result["conflict_observations_compacted"], 2)
+        with sqlite3.connect(self.store.hot_path) as conn:
+            remaining = conn.execute(
+                "SELECT COUNT(*) FROM conflicts WHERE timestamp_ms=123456"
+            ).fetchone()[0]
+            chunks = conn.execute(
+                "SELECT COUNT(*) FROM collection_chunks WHERE start_ms=1000"
+            ).fetchone()[0]
+        self.assertEqual(remaining, 1)
+        self.assertEqual(chunks, 0)
+
     def test_failed_chunk_is_durable_and_removed_from_recovery_after_success(self):
         self.store.record_chunk(1000, 2000, "failed", attempts=4, error="timeout")
         self.store.record_chunk(3000, 4000, "failed", attempts=4, error="gateway")
