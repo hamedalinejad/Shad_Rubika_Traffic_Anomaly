@@ -812,13 +812,31 @@ class GraphStore:
         cutoff_utc = datetime.fromtimestamp(cutoff, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         with self._connect(self.hot_path) as conn:
             runs = conn.execute("DELETE FROM collection_runs WHERE finished_at_utc < ?", (cutoff_utc,)).rowcount
+            # A successful chunk is resolved even when its audit counters contain
+            # quality warnings. Keep it for the configured retention, then prune
+            # it; unresolved/blocked recovery work is never removed.
             chunks = conn.execute(
                 """DELETE FROM collection_chunks
-                   WHERE status='success' AND conflicts=0 AND invalid_points=0 AND missing_points=0
-                     AND updated_at_utc < ?""",
+                   WHERE status='success' AND updated_at_utc < ?""",
                 (cutoff_utc,),
             ).rowcount
-        return {"runs_deleted": max(0, int(runs)), "successful_chunks_deleted": max(0, int(chunks))}
+            # Preserve one conflict marker per timestamp forever (the marker is
+            # needed to exclude an ambiguous raw value), but compact repeated
+            # observations after retention so a persistent conflict cannot grow
+            # this table without bound.
+            compacted_conflicts = conn.execute(
+                """DELETE FROM conflicts
+                   WHERE observed_at_utc < ?
+                     AND rowid NOT IN (
+                       SELECT MAX(rowid) FROM conflicts GROUP BY timestamp_ms
+                     )""",
+                (cutoff_utc,),
+            ).rowcount
+        return {
+            "runs_deleted": max(0, int(runs)),
+            "successful_chunks_deleted": max(0, int(chunks)),
+            "conflict_observations_compacted": max(0, int(compacted_conflicts)),
+        }
 
     def retry_exhausted_chunks(self) -> int:
         """Explicitly re-queue blocked chunks and failures at the automatic retry ceiling."""
