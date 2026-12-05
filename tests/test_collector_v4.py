@@ -86,7 +86,8 @@ class FormulaV4CollectorTests(unittest.TestCase):
             side_effect=lambda payload, *args, **kwargs: [(payload["range"][0], 7)],
         ):
             points, retries, requests, errors = collector._fetch_chunk(
-                FakeClient(), GRAPH, 0, 120_000, 2000, 0,
+                FakeClient(), {**GRAPH, "value_alias": "TEST_VALUE"},
+                0, 120_000, 2000, 0,
                 minimum_split_seconds=60,
             )
 
