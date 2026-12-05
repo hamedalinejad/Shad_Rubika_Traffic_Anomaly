@@ -140,8 +140,8 @@ def _fetch_chunk(
                     )
                     return (
                         left[0] + right[0],
-                        left[1] + right[1],
-                        1 + left[2] + right[2],
+                        attempt + left[1] + right[1],
+                        attempt + 1 + left[2] + right[2],
                         left[3] + right[3],
                     )
                 return [], attempt, attempt + 1, [
@@ -311,7 +311,7 @@ def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=N
                     stats.update(timing_stats)
                     stats["request_attempts"] = int(request_count)
                     if errors:
-                        permanent_only = all(not bool(item.get("retryable")) for item in errors)
+                        permanent_only = any(not bool(item.get("retryable")) for item in errors)
                         chunk_status = "blocked" if permanent_only else "failed"
                         detail = " | ".join(str(item.get("message") or "Unknown chunk error") for item in errors)
                         store.record_chunk(
@@ -342,7 +342,8 @@ def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=N
                         f"conflicts={stats['conflicts']} invalid={stats['invalid']} "
                         f"cadence_median={stats.get('median_interval_seconds')}s "
                         f"requests={request_count} retries={retries_used} "
-                        f"errors={len(errors)}"
+                        f"errors={len(errors)} "
+                        f"error_detail={(detail[:240] if errors else 'none')}"
                     )
                 except Exception as exc:
                     totals["failed_chunks"] += 1
