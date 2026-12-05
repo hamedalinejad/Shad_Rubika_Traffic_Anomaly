@@ -21,6 +21,7 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 from .baseline_v4_common import decimal_offset_number, median_per_key
+from history_collector.storage import write_json_atomic
 from .baseline_v4_experimental import CausalReferenceVariants, annotate_experimental_layers
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -1743,15 +1744,15 @@ def _publish_candidate_if_ready(graph: dict, artifact_id: str | None, diagnostic
     if str(candidate.get("artifact_id") or "") != str(artifact_id):
         return False
     active_path = root / "active.json"
-    temporary = active_path.with_suffix(".json.tmp")
-    temporary.write_text(
-        json.dumps({"artifact_id": artifact_id, "status": "READY_FOR_REPLAY_CALIBRATION"}, indent=2),
-        encoding="utf-8",
+    write_json_atomic(
+        active_path,
+        {"artifact_id": artifact_id, "status": "READY_FOR_REPLAY_CALIBRATION"},
     )
-    temporary.replace(active_path)
+    # Candidate cleanup is housekeeping only; an antivirus lock must not
+    # invalidate a successfully published Active pointer.
     try:
         candidate_path.unlink()
-    except FileNotFoundError:
+    except OSError:
         pass
     return True
 
@@ -1849,13 +1850,11 @@ def _get_model_unlocked(graph: dict):
             **source_meta,
         }
     cache_path.parent.mkdir(parents=True, exist_ok=True)
-    temp = cache_path.with_suffix(".json.tmp")
-    temp.write_text(json.dumps({
+    write_json_atomic(cache_path, {
         "fingerprint": fingerprint,
         "points": points,
         "diagnostics": diagnostics,
-    }, ensure_ascii=False, separators=(",", ":"), allow_nan=False), encoding="utf-8")
-    temp.replace(cache_path)
+    })
     if _publish_candidate_if_ready(graph, artifact_id, diagnostics):
         diagnostics["active_artifact_published"] = True
     else:
