@@ -363,7 +363,7 @@ class FormulaV4CollectorTests(unittest.TestCase):
             "query_file": "config/queries/shad_sessions_query.json",
             "value_alias": "TEST_VALUE",
         }
-        with self.assertRaisesRegex(ValueError, "does not exactly match"):
+        with self.assertRaisesRegex(ValueError, "raw MySQL table query"):
             collector._body(graph, 0, 120_000, 2_000)
 
     def test_arbitrary_source_timestamps_are_preserved_without_phase_filtering(self):
