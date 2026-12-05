@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from collector_v4 import collector
+from collector.grafana_client import GrafanaClientError
 from collector_v4.storage import GraphStore
 
 
@@ -66,6 +67,97 @@ class FormulaV4CollectorTests(unittest.TestCase):
             "expected_points": 5, "missing_points": 0, "off_grid_points": 0,
         })
         self.assertEqual(self.store.pending_chunks(limit=10), [])
+
+    def test_recursive_payload_split_persists_successful_sibling_when_other_fails(self):
+        class FakeClient:
+            def query(self, body):
+                start, end = body["range"]
+                if end - start > 60_000:
+                    raise GrafanaClientError("too large", kind="payload_too_large")
+                if start >= 60_000:
+                    raise GrafanaClientError("temporary server error", kind="http", status=503)
+                return {"range": (start, end)}
+
+        with patch.object(
+            collector, "_body",
+            side_effect=lambda graph, start, end, maximum: {"range": (start, end)},
+        ), patch.object(
+            collector, "extract_points",
+            side_effect=lambda payload, *args, **kwargs: [(payload["range"][0], 7)],
+        ):
+            points, retries, requests, errors = collector._fetch_chunk(
+                FakeClient(), GRAPH, 0, 120_000, 2000, 0,
+                minimum_split_seconds=60,
+            )
+
+        self.assertEqual(points, [(0, 7)])
+        self.assertEqual(retries, 0)
+        self.assertEqual(requests, 3)  # parent + both children
+        self.assertEqual(len(errors), 1)
+        self.assertTrue(errors[0]["retryable"])
+
+    def test_permanent_grafana_auth_error_is_not_retried(self):
+        class UnauthorizedClient:
+            calls = 0
+
+            def query(self, body):
+                self.calls += 1
+                raise GrafanaClientError("unauthorized", kind="unauthorized", status=401)
+
+        client = UnauthorizedClient()
+        with patch.object(collector, "_body", return_value={}):
+            points, retries, requests, errors = collector._fetch_chunk(
+                client, GRAPH, 0, 120_000, 2000, 4,
+            )
+
+        self.assertEqual(points, [])
+        self.assertEqual(client.calls, 1)
+        self.assertEqual(retries, 0)
+        self.assertEqual(requests, 1)
+        self.assertEqual(len(errors), 1)
+        self.assertFalse(errors[0]["retryable"])
+
+    def test_partial_fetch_is_persisted_and_blocked_until_manual_requeue(self):
+        start, end = 1_700_000_000_000, 1_700_000_120_000
+        with patch.object(
+            collector, "_fetch_chunk",
+            return_value=(
+                [(start, 12.5)], 0, 2,
+                [{"retryable": False, "message": "HTTP 401: invalid credentials"}],
+            ),
+        ):
+            summary = collector._fetch(
+                object(), GRAPH, [(start, end)],
+                {"chunk_days": 5, "initial_fetch_workers": 1, "chunk_retries": 1,
+                 "fallback_cadence_seconds": 10},
+                self.store, "query-hash",
+            )
+
+        self.assertEqual(summary["inserted"], 1)
+        self.assertEqual(summary["failed_chunks"], 1)
+        with sqlite3.connect(self.store.hot_path) as conn:
+            self.assertEqual(
+                conn.execute("SELECT value FROM raw_points WHERE timestamp_ms=?", (start,)).fetchone(),
+                (12.5,),
+            )
+            status = conn.execute(
+                "SELECT status,attempts FROM collection_chunks WHERE start_ms=? AND end_ms=?",
+                (start, end),
+            ).fetchone()
+        self.assertEqual(status, ("blocked", 2))
+        self.assertEqual(self.store.pending_chunks(limit=10), [])
+        self.assertEqual(self.store.retry_exhausted_chunks(), 1)
+        self.assertEqual(self.store.pending_chunks(limit=10), [(start, end)])
+
+    def test_batch_duplicate_count_includes_existing_timestamps(self):
+        timestamp = 1_700_000_005_000
+        self.store.insert_points([(timestamp, "12.5")], "query-hash")
+        result = self.store.insert_points(
+            [(timestamp, "12.5"), (timestamp, "12.5")], "query-hash"
+        )
+        self.assertEqual(result["already_present"], 2)
+        self.assertEqual(result["duplicates_in_batch"], 1)
+        self.assertEqual(result["conflicts"], 0)
 
     def test_quality_warnings_on_a_successful_chunk_do_not_trigger_transport_retry(self):
         self.store.record_chunk(
