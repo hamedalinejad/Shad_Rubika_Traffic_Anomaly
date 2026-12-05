@@ -89,12 +89,14 @@ def _body(graph, start_ms, end_ms, max_points):
     if (
         str(datasource.get("type") or "").casefold() != "mysql"
         or not str(datasource.get("uid") or "").strip()
+        or query.get("rawQuery") is not True
+        or str(query.get("format") or "").casefold() != "table"
         or not table_match
         or table_match.group(1).casefold() != "zabbix"
         or not itemid_match
         or itemid_match.group(1) != str(graph["itemid"])
     ):
-        raise ValueError(f"{graph['graph_id']}: registry does not exactly match the MySQL zabbix.history_uint query source")
+        raise ValueError(f"{graph['graph_id']}: query must be a raw MySQL table query matching zabbix.history_uint and the registered itemid")
     alias = graph["value_alias"].replace("'", "''")
     query["rawSql"] = (
         f"SELECT clock*1000 AS time, CAST(value AS CHAR) AS '{alias}' "
