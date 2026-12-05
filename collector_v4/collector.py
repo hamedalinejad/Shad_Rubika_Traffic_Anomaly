@@ -17,7 +17,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from collector.grafana_client import GrafanaClient
+from collector.grafana_client import GrafanaClient, GrafanaClientError
 from collector.extract import extract_points, EmptyResultError
 from collector_v4.storage import GraphStore, ROOT
 
@@ -74,12 +74,36 @@ def _is_payload_too_large(exc: BaseException) -> bool:
     )
 
 
+def _is_retryable_chunk_error(exc: BaseException) -> bool:
+    """Retry transport/transient server failures, not auth, query or schema errors."""
+    if isinstance(exc, GrafanaClientError):
+        kind = str(exc.kind or "").casefold()
+        if kind in {"network", "timeout", "json"}:
+            return True
+        if kind == "http":
+            status = int(exc.status or 0)
+            return status in {408, 425, 429} or 500 <= status <= 599
+        return False
+    return isinstance(exc, (TimeoutError, ConnectionError))
+
+
+def _chunk_error(exc: BaseException, *, retryable: bool) -> dict:
+    return {
+        "retryable": bool(retryable),
+        "message": f"{type(exc).__name__}: {exc}"[:1000],
+    }
+
+
 def _fetch_chunk(
     client, graph, start_ms, end_ms, max_points, retries,
     *, request_semaphore=None, minimum_split_seconds=60,
 ):
-    """Fetch one range, recursively splitting responses that exceed Grafana's cap."""
-    last_error = None
+    """Fetch a range; retain successful split children if a sibling fails.
+
+    Return (points, retry_count, request_count, errors). A successful split
+    parent contributes no error of its own; failed leaf ranges remain visible
+    to the caller so their successful siblings can still be persisted.
+    """
     for attempt in range(retries + 1):
         try:
             if request_semaphore is not None:
@@ -98,29 +122,47 @@ def _fetch_chunk(
                 )
             except EmptyResultError:
                 points = []
-            return points, attempt
+            return points, attempt, attempt + 1, []
         except Exception as exc:
-            last_error = exc
             if _is_payload_too_large(exc):
                 minimum_ms = max(1, int(float(minimum_split_seconds) * 1000))
                 if int(end_ms) - int(start_ms) > minimum_ms:
                     midpoint = int(start_ms) + (int(end_ms) - int(start_ms)) // 2
-                    left_points, left_attempts = _fetch_chunk(
+                    left = _fetch_chunk(
                         client, graph, start_ms, midpoint, max_points, retries,
                         request_semaphore=request_semaphore,
                         minimum_split_seconds=minimum_split_seconds,
                     )
-                    right_points, right_attempts = _fetch_chunk(
+                    right = _fetch_chunk(
                         client, graph, midpoint, end_ms, max_points, retries,
                         request_semaphore=request_semaphore,
                         minimum_split_seconds=minimum_split_seconds,
                     )
-                    return left_points + right_points, left_attempts + right_attempts
+                    return (
+                        left[0] + right[0],
+                        left[1] + right[1],
+                        1 + left[2] + right[2],
+                        left[3] + right[3],
+                    )
+                return [], attempt, attempt + 1, [
+                    _chunk_error(exc, retryable=False)
+                ]
+
+            retryable = _is_retryable_chunk_error(exc)
+            if not retryable:
+                return [], attempt, attempt + 1, [
+                    _chunk_error(exc, retryable=False)
+                ]
             if attempt < retries:
                 time.sleep(min(8.0, 0.75 * (2 ** attempt)))
-    raise RuntimeError(
-        f"chunk {start_ms}..{end_ms} failed after {retries + 1} attempts: {last_error}"
-    ) from last_error
+                continue
+            return [], attempt, attempt + 1, [
+                _chunk_error(exc, retryable=True)
+            ]
+
+    return [], retries, retries + 1, [
+        {"retryable": True, "message": "Chunk retries exhausted."}
+    ]
 
 def _chunk_ranges(start_ms: int, end_ms: int, chunk_days: int):
     chunk_ms = max(1, int(chunk_days)) * 86400000
@@ -247,7 +289,15 @@ def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=N
                 label = datetime.fromtimestamp(start / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M")
                 historical_backfill = (start, end) in historical_ranges
                 try:
-                    points, attempts = future.result()
+                    fetched = future.result()
+                    # Keep compatibility with focused callers/tests that still
+                    # provide the original two-field (points, retries) result.
+                    if len(fetched) == 2:
+                        points, retries_used = fetched
+                        request_count = retries_used + 1
+                        errors = []
+                    else:
+                        points, retries_used, request_count, errors = fetched
                     stats = store.insert_points(
                         points, query_hash,
                         historical_backfill=historical_backfill,
@@ -259,26 +309,40 @@ def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=N
                         source_lag_seconds=float(cfg.get("expected_source_lag_seconds", 600)),
                     )
                     stats.update(timing_stats)
-                    # Retrieval succeeded. Conflicts and invalid values are
-                    # quality findings; retrying the same source range cannot
-                    # repair them.
-                    store.record_chunk(
-                        start, end, "success", historical_backfill=historical_backfill,
-                        attempts=attempts + 1, stats=stats
-                    )
+                    stats["request_attempts"] = int(request_count)
+                    if errors:
+                        permanent_only = all(not bool(item.get("retryable")) for item in errors)
+                        chunk_status = "blocked" if permanent_only else "failed"
+                        detail = " | ".join(str(item.get("message") or "Unknown chunk error") for item in errors)
+                        store.record_chunk(
+                            start, end, chunk_status,
+                            historical_backfill=historical_backfill,
+                            attempts=request_count, stats=stats, error=detail,
+                        )
+                        totals["failed_chunks"] += 1
+                    else:
+                        # Retrieval succeeded. Conflicts and invalid values are
+                        # quality findings; retrying the same source range cannot
+                        # repair them.
+                        store.record_chunk(
+                            start, end, "success", historical_backfill=historical_backfill,
+                            attempts=request_count, stats=stats
+                        )
                     for key in ("received", "inserted", "already_present", "duplicates_in_batch", "conflicts", "invalid",
                                 "expected_points", "missing_points", "off_grid_points"):
                         totals[key] += stats.get(key, 0)
-                    totals["retried_chunks"] += int(attempts > 0)
-                    totals["retries_total"] += attempts
+                    totals["retried_chunks"] += int(retries_used > 0)
+                    totals["retries_total"] += retries_used
                     totals["observed_intervals"] = totals.get("observed_intervals", 0) + stats.get("observed_intervals", 0)
+                    outcome = "partial_failure" if errors and stats.get("inserted", 0) else "failed" if errors else "success"
                     print(
-                        f"{graph['graph_id']}: {label} received={stats['received']} "
+                        f"{graph['graph_id']}: {label} outcome={outcome} received={stats['received']} "
                         f"inserted={stats['inserted']} existing={stats['already_present']} "
                         f"batch_duplicates={stats['duplicates_in_batch']} "
                         f"conflicts={stats['conflicts']} invalid={stats['invalid']} "
                         f"cadence_median={stats.get('median_interval_seconds')}s "
-                        f"phase=not_assessed retries={attempts}"
+                        f"requests={request_count} retries={retries_used} "
+                        f"errors={len(errors)}"
                     )
                 except Exception as exc:
                     totals["failed_chunks"] += 1
