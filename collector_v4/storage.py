@@ -496,6 +496,9 @@ class GraphStore:
             for timestamp_ms, values in grouped.items():
                 original = existing.get(timestamp_ms)
                 distinct_values = {Decimal(raw).normalize() for _number, raw in values}
+                # Count repeated observations in this response regardless of
+                # whether the timestamp was already present in either store.
+                duplicates_in_batch += max(0, len(values) - 1)
                 if original is not None:
                     original_number, original_raw, original_quality = original
                     matching = sum(1 for _number, raw in values if _same_numeric_value(raw, original_raw))
@@ -548,7 +551,6 @@ class GraphStore:
                     quality,
                     query_hash,
                 ))
-                duplicates_in_batch += max(0, len(values) - 1)
                 if len(distinct_values) > 1:
                     conflict_count += 1
                     other_value, other_raw = next(value for value in values if not _same_numeric_value(value[1], first_raw))
@@ -632,7 +634,7 @@ class GraphStore:
         with self._connect(self.hot_path) as conn:
             rows = conn.execute(
                 """SELECT start_ms,end_ms,historical_backfill FROM collection_chunks
-                   WHERE status != 'success' AND attempts < 12
+                   WHERE status IN ('failed','in_progress','partial') AND attempts < 12
                    ORDER BY updated_at_utc ASC, start_ms ASC LIMIT ?""",
                 (limit,),
             ).fetchall()
@@ -824,7 +826,8 @@ class GraphStore:
                    SET status='failed', attempts=0,
                        last_error=substr(COALESCE(last_error,'') || ' | manually re-queued',1,1000),
                        updated_at_utc=?
-                   WHERE status!='success' AND attempts>=12""",
+                   WHERE status='blocked' OR
+                         (status IN ('failed','in_progress','partial') AND attempts>=12)""",
                 (utc_now(),),
             ).rowcount or 0))
 
