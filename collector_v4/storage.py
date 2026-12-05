@@ -819,7 +819,7 @@ class GraphStore:
         return {"runs_deleted": max(0, int(runs)), "successful_chunks_deleted": max(0, int(chunks))}
 
     def retry_exhausted_chunks(self) -> int:
-        """Explicitly re-queue failed chunks that reached the automatic retry ceiling."""
+        """Explicitly re-queue blocked chunks and failures at the automatic retry ceiling."""
         with self._connect(self.hot_path) as conn:
             return max(0, int(conn.execute(
                 """UPDATE collection_chunks
