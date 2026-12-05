@@ -444,17 +444,27 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
         recovery_records = store.pending_chunk_records(limit=recovery_limit)
         recovery_ranges = [(start, end) for start, end, _historical in recovery_records]
         ranges = list(dict.fromkeys(recovery_ranges + current_ranges))
-        query_hash = hashlib.sha256((ROOT / graph["query_file"]).read_bytes()).hexdigest()
-
         historical_ranges = {
             (start, end) for start, end, historical in recovery_records if historical
         }
         if mode == "initial":
             historical_ranges.update(current_ranges)
-        # Resolve credentials after the initial-backfill marker is durable. A
-        # configuration/authentication error must not leave the graph marked
-        # as an untracked generic error before its requested history is known.
-        client = _client(cfg)
+        # Preflight local query/configuration and credentials only after the
+        # initial-backfill bounds are durable. These failures are permanent until
+        # an operator corrects configuration, so block the affected ranges rather
+        # than rebuilding the same failed work every two-minute cycle.
+        try:
+            query_hash = hashlib.sha256((ROOT / graph["query_file"]).read_bytes()).hexdigest()
+            client = _client(cfg)
+        except Exception as exc:
+            detail = f"Preflight {type(exc).__name__}: {exc}"
+            for start, end in ranges:
+                store.record_chunk(
+                    start, end, "blocked",
+                    historical_backfill=(start, end) in historical_ranges,
+                    attempts=0, error=detail,
+                )
+            raise
         summary = _fetch(
             client, graph, ranges, cfg, store, query_hash,
             historical_ranges=historical_ranges,
