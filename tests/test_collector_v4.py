@@ -204,6 +204,16 @@ class FormulaV4CollectorTests(unittest.TestCase):
         self.assertEqual(metadata["initial_collection"]["status"], "success")
         self.assertIn("recovered_at_utc", metadata["initial_collection"])
 
+    def test_partial_run_does_not_advance_last_successful_collection_timestamp(self):
+        self.store.record_run("incremental", 1000, 2000, 1, 1, "partial")
+        metadata = json.loads(self.store.metadata_path.read_text(encoding="utf-8"))
+        self.assertIsNone(metadata["last_successful_collection_utc"])
+        self.assertIsNotNone(metadata["last_collection_attempt_utc"])
+
+        self.store.record_run("incremental", 1000, 2000, 2, 2, "success")
+        metadata = json.loads(self.store.metadata_path.read_text(encoding="utf-8"))
+        self.assertIsNotNone(metadata["last_successful_collection_utc"])
+
     def test_quality_warnings_on_a_successful_chunk_do_not_trigger_transport_retry(self):
         self.store.record_chunk(
             1000, 2000, "success", attempts=1,
