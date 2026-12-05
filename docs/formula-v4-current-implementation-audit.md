@@ -343,6 +343,7 @@ Collector اکنون Observationهای incremental تازه را با `grid_stat
 - **Preflight پایدار:** خطای خواندن Query یا ساخت Client/احراز هویت بعد از ثبت محدوده Initial Backfill، Chunkهای مربوط را `blocked` می‌کند. پس از اصلاح تنظیمات، Operator با `--retry-exhausted` آن‌ها را آگاهانه به صف برمی‌گرداند.
 - **بستن Recovery اولیه:** اگر Initial Run با وضعیت `error` متوقف شده باشد، پس از موفقیت Recovery و صفر شدن Chunkهای unresolved، وضعیت Initial نیز به Success ارتقا می‌یابد.
 - **آمار Duplicate:** تکرار Timestamp در یک پاسخ، حتی اگر آن Timestamp از قبل در Hot/Cold وجود داشته باشد، در شمارنده `duplicates_in_batch` ثبت می‌شود.
+- **معنای Last Successful:** اجرای `partial` یا `partial_history` دیگر زمان آخرین موفقیت کامل را جلو نمی‌برد؛ زمان آخرین تلاش جداگانه ثبت می‌شود و فقط `success`/`success_with_quality_warnings` مقدار `last_successful_collection_utc` را به‌روزرسانی می‌کند.
 - **شمارش درخواست‌های Split:** تعداد واقعی درخواست‌های Grafana در درخت Split ثبت می‌شود؛ با تعداد Retry اشتباه گرفته نمی‌شود.
 - **نوشتن اتمیک مقاوم به Windows Lock:** Metadata مربوط به Collector V4، Artifact و Pointerهای Builder، Build Jobها، Active Pointer و Replay Cache از Writer اتمیک مشترک و مقاوم به قفل‌های موقت Windows استفاده می‌کنند. در صورت شکست نهایی، فایل مرحله‌ای کامل حفظ می‌شود و JSON ناقص جایگزین فایل قبلی نمی‌شود.
 
