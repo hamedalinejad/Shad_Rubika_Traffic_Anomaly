@@ -674,10 +674,10 @@ def main():
                     store.initialize()
                     retried = store.retry_exhausted_chunks()
                     total += retried
-                    print(f"{graph['graph_id']}: manually re-queued {retried} exhausted chunk(s)")
+                    print(f"{graph['graph_id']}: manually re-queued {retried} blocked/exhausted chunk(s)")
             except RuntimeError as exc:
                 print(f"SKIP {graph['graph_id']}: {exc}")
-        print(f"Formula V4 recovery: {total} exhausted chunk(s) re-queued; normal collector loop can resume.")
+        print(f"Formula V4 recovery: {total} blocked/exhausted chunk(s) re-queued; normal collector loop can resume.")
         return 0
     if not args.loop:
         return 0 if run_once(args.graph) else 1
