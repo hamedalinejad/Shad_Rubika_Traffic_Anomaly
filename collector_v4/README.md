@@ -27,7 +27,9 @@ A successful Grafana response completes its chunk even if the returned records c
 - A response classified as payload-too-large (including HTTP 413) is recursively divided into smaller time ranges, down to `minimum_payload_chunk_seconds`, then retried. A truly oversized minimum range remains a durable failed chunk.
 - The loop targets `collection_interval_seconds` from cycle start, but always waits at least `minimum_cycle_pause_seconds` after an overrun. A slow cycle can no longer trigger an immediate zero-sleep restart.
 
-A transport chunk that reaches the automatic 12-attempt ceiling remains visible as unresolved but is no longer retried automatically. After correcting the Grafana/source issue, an operator can explicitly re-queue exhausted chunks:
+Transient transport failures are retried with a bounded per-cycle policy and a cumulative 12-request ceiling. Permanent authentication, configuration, HTTP client, and query/schema failures are marked **blocked** instead of being repeated every two minutes. If an oversized response still fails at the configured minimum split size, that leaf is also blocked. When a parent range is split, every successful child is persisted even if a sibling fails; only the failed range remains unresolved.
+
+Blocked and exhausted ranges remain visible in the recovery ledger and are not retried automatically. After correcting the Grafana/source/configuration issue, an operator can explicitly re-queue them:
 
 ```powershell
 python -m collector_v4.collector --retry-exhausted
