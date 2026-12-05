@@ -586,7 +586,7 @@ def main():
     parser.add_argument(
         "--retry-exhausted",
         action="store_true",
-        help="Manually re-queue failed chunks that reached the automatic 12-attempt ceiling, then exit",
+        help="Manually re-queue blocked chunks and failures that reached the automatic 12-request ceiling, then exit",
     )
     args = parser.parse_args()
     cfg = load_registry()
