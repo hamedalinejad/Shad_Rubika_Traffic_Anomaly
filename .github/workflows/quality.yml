@@ -32,6 +32,10 @@ jobs:
           PYTHONPATH: web-dashboard
         run: |
           python -c "from collector.config_loader import load_collector_config; from core.config import load_core_config; from history_collector.config import load_config; c=load_collector_config(); k=load_core_config(); h=load_config(); print('enabled_series=', sum(1 for x in c.get('series', []) if x.get('enabled') is True)); print('canonical_rules=', len(k.get('_canonical_rules', []))); print('history_panels=', len(h.panel_files))"
+      - name: Validate Formula V4 collector registry and source queries
+        env:
+          PYTHONPATH: .
+        run: python -m collector_v4.collector --check
       - name: Validate History manifest atomic replacement retry
         env:
           PYTHONPATH: .
