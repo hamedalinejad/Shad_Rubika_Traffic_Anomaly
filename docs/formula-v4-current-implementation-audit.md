@@ -330,3 +330,31 @@ Collector اکنون Observationهای incremental تازه را با `grid_stat
 - پس از این خروج زودهنگام، fallback قدیمی Shad/Rubika در ادامه همان تابع دیگر قابل اجرا نبود. بخش‌های مربوط به دریافت Legacy Shad/Rubika، درخواست V4 دوم و ادغام مجدد آن‌ها حذف شدند.
 - مسیرهای DCN، MCI-WAN و Keyhan حفظ شدند؛ درخواست Baseline آن‌ها همچنان مستقل و پس از نمایش Raw اجرا می‌شود.
 - این پاک‌سازی رفتار مسیر مستقل Shad/Rubika را تغییر نمی‌دهد و فقط شاخه مرده را از نگهداری خارج می‌کند.
+
+
+---
+
+## 13. ممیزی زنجیره Collector V4 و مرزبندی داشبورد — 2026-12-05
+
+### اصلاحات پایداری Collector V4
+
+- **بازیابی جزئی در Payload Split:** اگر Grafana پاسخ یک Chunk بزرگ را رد کند، Collector آن را بازگشتی تقسیم می‌کند. اکنون موفقیت یک شاخه مستقل از شکست شاخه دیگر ذخیره می‌شود؛ داده موفق از دست نمی‌رود و فقط بازه ناموفق در Ledger باقی می‌ماند.
+- **طبقه‌بندی Retry:** Timeout، خطای شبکه، JSON ناقص، HTTP 408/425/429 و 5xx قابل Retry هستند. خطاهای احراز هویت، تنظیمات، Query/Schema و Payload بیش‌ازحد بزرگ در حداقل اندازه Chunk، به وضعیت `blocked` می‌روند و هر دو دقیقه بی‌دلیل تکرار نمی‌شوند.
+- **Preflight پایدار:** خطای خواندن Query یا ساخت Client/احراز هویت بعد از ثبت محدوده Initial Backfill، Chunkهای مربوط را `blocked` می‌کند. پس از اصلاح تنظیمات، Operator با `--retry-exhausted` آن‌ها را آگاهانه به صف برمی‌گرداند.
+- **بستن Recovery اولیه:** اگر Initial Run با وضعیت `error` متوقف شده باشد، پس از موفقیت Recovery و صفر شدن Chunkهای unresolved، وضعیت Initial نیز به Success ارتقا می‌یابد.
+- **آمار Duplicate:** تکرار Timestamp در یک پاسخ، حتی اگر آن Timestamp از قبل در Hot/Cold وجود داشته باشد، در شمارنده `duplicates_in_batch` ثبت می‌شود.
+- **شمارش درخواست‌های Split:** تعداد واقعی درخواست‌های Grafana در درخت Split ثبت می‌شود؛ با تعداد Retry اشتباه گرفته نمی‌شود.
+- **نوشتن اتمیک مقاوم به Windows Lock:** Metadata مربوط به Collector V4، Artifact و Pointerهای Builder، Build Jobها، Active Pointer و Replay Cache از Writer اتمیک مشترک و مقاوم به قفل‌های موقت Windows استفاده می‌کنند. در صورت شکست نهایی، فایل مرحله‌ای کامل حفظ می‌شود و JSON ناقص جایگزین فایل قبلی نمی‌شود.
+
+### مرزبندی واقعی Shad/Rubika Dashboard و Formula V4
+
+- صفحه Shad/Rubika در وضعیت فعلی، Actual را از Raw Hot/Cold می‌خواند و Forecast پنج‌گامی را مستقلاً در لایه وب می‌سازد. این مسیر عمداً Baseline تاریخی، Formula V4 Replay و Core Alarm را فراخوانی نمی‌کند؛ با تصمیم قبلی درباره مستقل بودن Forecast سازگار است.
+- صفحه `Build Baseline V4` فقط Artifact اولیه را می‌سازد و وضعیت Build/Run را نمایش می‌دهد. ساخت Artifact به‌تنهایی به معنی Calibration نهایی یا فعال شدن Active Pointer نیست.
+- API مربوط به `/api/baseline-v4/live` و منطق Replay/فعال‌سازی Candidate در Backend وجود دارند؛ اما در UI فعلی Shad/Rubika فراخوانی نمی‌شوند. بنابراین نباید ادعا شود که خطوط Seasonal/Near/Middle/Reference یا Diagnostics مربوط به Replay در همین داشبورد فعلی نمایش داده می‌شوند. اتصال یک نمای جداگانه برای Replay، اگر موردنیاز باشد، باید مستقل از Forecast طراحی شود.
+- غیرفعال بودن دو Series شاد/روبیکا در `config/collector.json` عمدی است: مالک جمع‌آوری آن‌ها Collector مستقل V4 و `collector_v4/registry.json` است. فعال‌کردن هم‌زمان آن‌ها در Collector قدیمی خطر جمع‌آوری دوگانه و دو منبع داده را ایجاد می‌کند.
+- Queryهای V4 به `zabbix.history_uint` و Item IDهای 771910 (Traffic) و 771818 (Sessions) اشاره می‌کنند و با Registry تطبیق دارند. Metadata نمایشی فعلی Traffic را `bps` و Sessions را `count` می‌داند؛ تطبیق نهایی این Semantic/Unit با تنظیمات خود Item در Zabbix همچنان پذیرش محیطی می‌خواهد.
+
+### محدودیت اعتبارسنجی
+
+- CI روی Repository، تست‌های واحد/قراردادی و Build تولیدی Frontend را اجرا می‌کند؛ این‌ها جای آزمون واقعی Grafana، تأخیر منبع، Restart ویندوز، قفل فایل Antivirus و مشاهده نمودار پس از Deploy را نمی‌گیرند.
+- هیچ تغییری به `main`، Collector قدیمی، Bus عملیاتی یا Core Alarm منتقل نشده است. تغییرات این ممیزی فقط روی شاخه `baseline-v4` هستند.
