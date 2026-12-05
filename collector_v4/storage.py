@@ -10,6 +10,7 @@ from decimal import Decimal, InvalidOperation
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from history_collector.storage import write_json_atomic
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -385,9 +386,7 @@ class GraphStore:
 
     def _write_metadata(self, data: dict) -> None:
         data["updated_at_utc"] = utc_now()
-        tmp = self.metadata_path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(self.metadata_path)
+        write_json_atomic(self.metadata_path, data)
 
     def _extreme(self, func: str):
         values = []
