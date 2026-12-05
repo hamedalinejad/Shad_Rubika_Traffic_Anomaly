@@ -709,7 +709,7 @@ class GraphStore:
                 "status": status,
                 "quality": quality or {},
             }
-        elif initial.get("status") in {"partial_history", "initial_backfill"} and status in {"success", "success_with_quality_warnings"}:
+        elif initial.get("status") in {"partial_history", "initial_backfill", "partial", "error"} and status in {"success", "success_with_quality_warnings"}:
             # A successful incremental tail does not prove the original
             # historical import is complete. Promote only when the durable
             # chunk ledger contains no failed, conflicted or invalid work.
