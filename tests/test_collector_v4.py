@@ -159,6 +159,50 @@ class FormulaV4CollectorTests(unittest.TestCase):
         self.assertEqual(result["duplicates_in_batch"], 1)
         self.assertEqual(result["conflicts"], 0)
 
+    def test_v4_preflight_auth_failure_blocks_chunks_instead_of_retrying_each_cycle(self):
+        graph = {
+            **GRAPH,
+            "query_file": "collector_v4/registry.json",
+        }
+        cfg = {
+            "initial_history_days": 1,
+            "chunk_days": 1,
+            "incremental_overlap_seconds": 900,
+            "max_recovery_chunks_per_cycle": 2,
+        }
+        with patch.object(
+            collector, "_client",
+            side_effect=GrafanaClientError("missing Grafana credentials", kind="config"),
+        ):
+            completed = collector._collect_graph_with_store(cfg, graph, self.store)
+
+        self.assertFalse(completed)
+        self.assertEqual(self.store.pending_chunks(limit=10), [])
+        with sqlite3.connect(self.store.hot_path) as conn:
+            blocked = conn.execute(
+                "SELECT COUNT(*) FROM collection_chunks WHERE status='blocked'"
+            ).fetchone()[0]
+        self.assertGreater(blocked, 0)
+        self.assertEqual(self.store.retry_exhausted_chunks(), blocked)
+        self.assertGreater(len(self.store.pending_chunks(limit=10)), 0)
+
+    def test_initial_error_can_be_completed_after_successful_recovery(self):
+        self.store.mark_initial_collection_started(1000, 9000, chunk_days=2)
+        self.store.record_chunk(
+            1000, 3000, "blocked", historical_backfill=True,
+            attempts=0, error="missing Grafana credentials",
+        )
+        self.store.record_run("initial", 1000, 9000, 0, 0, "error")
+        self.store.retry_exhausted_chunks()
+        self.store.record_chunk(
+            1000, 3000, "success", historical_backfill=True, attempts=1,
+            stats={"received": 4, "inserted": 4},
+        )
+        self.store.record_run("recovery", 1000, 9000, 4, 4, "success")
+        metadata = json.loads(self.store.metadata_path.read_text(encoding="utf-8"))
+        self.assertEqual(metadata["initial_collection"]["status"], "success")
+        self.assertIn("recovered_at_utc", metadata["initial_collection"])
+
     def test_quality_warnings_on_a_successful_chunk_do_not_trigger_transport_retry(self):
         self.store.record_chunk(
             1000, 2000, "success", attempts=1,
