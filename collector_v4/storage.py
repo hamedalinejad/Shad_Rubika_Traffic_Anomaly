@@ -736,9 +736,12 @@ class GraphStore:
         if initial:
             meta["initial_collection"] = initial
         meta["last_collection_status"] = status
+        meta["last_collection_attempt_utc"] = utc_now()
         if quality is not None:
             meta["last_collection_quality"] = quality
-        if status in ("success", "success_with_quality_warnings", "partial_history", "partial"):
+        # A partial run may have inserted useful points, but it is not a
+        # successful completion of the requested collection/recovery work.
+        if status in ("success", "success_with_quality_warnings"):
             meta["last_successful_collection_utc"] = utc_now()
         # Metadata coverage is refreshed once by the collector after the batch,
         # not once here and again after each maintenance operation.
