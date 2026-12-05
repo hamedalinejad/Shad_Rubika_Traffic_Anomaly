@@ -14,7 +14,13 @@ python -m collector_v4.collector --loop
 python -m collector_v4.collector --graph shad_rubika_traffic
 ```
 
-The first run requests the configured 100-day history in five-day chunks. Before any initial network request, the collector persists an `initial_backfill` marker. If the process is interrupted or a chunk fails, the next cycle enters recovery mode: it retries only the durable failed/in-progress chunks (bounded by `max_recovery_chunks_per_cycle`) and fetches the short incremental tail. It does not restart the entire 100-day scan merely because no valid timestamp has yet been stored.
+Validate registry IDs, query-file paths and the exact local MySQL source definitions without contacting Grafana:
+
+```powershell
+python -m collector_v4.collector --check
+```
+
+The first run requests the configured 100-day history in five-day chunks. Before any initial network request, the collector persists an `initial_backfill` marker. If the process is interrupted or a chunk fails, the next cycle enters recovery mode: it retries only the durable failed/in-progress chunks (bounded by `max_recovery_chunks_per_cycle`) and fetches the short incremental tail. Permanently blocked chunks require an explicit operator re-queue after the source/configuration issue is corrected. It does not restart the entire 100-day scan merely because no valid timestamp has yet been stored.
 
 Chunk provenance is durable. A retry of an intentionally requested historical range remains `historical_backfill`; a late observation received during normal incremental collection is labeled `stale` when it exceeds `max_source_lag_seconds`. These states are not interchangeable. Stale and future observations remain stored for audit, but Formula V4 excludes them from model calculations.
 
@@ -24,7 +30,7 @@ A successful Grafana response completes its chunk even if the returned records c
 
 - `max_concurrent_grafana_requests` is a process-wide semaphore shared by every graph and every chunk worker. Nested graph/chunk pools cannot multiply the number of active Grafana requests beyond this limit.
 - Each graph's chunk responses are processed through a bounded in-flight window. Completed Future objects and large Grafana payloads are released before additional ranges are submitted.
-- A response classified as payload-too-large (including HTTP 413) is recursively divided into smaller time ranges, down to `minimum_payload_chunk_seconds`, then retried. A truly oversized minimum range remains a durable failed chunk.
+- A response classified as payload-too-large (including HTTP 413) is recursively divided into smaller time ranges, down to `minimum_payload_chunk_seconds`. A truly oversized minimum range is recorded as blocked rather than retried unchanged.
 - The loop targets `collection_interval_seconds` from cycle start, but always waits at least `minimum_cycle_pause_seconds` after an overrun. A slow cycle can no longer trigger an immediate zero-sleep restart.
 
 Transient transport failures are retried with a bounded per-cycle policy and a cumulative 12-request ceiling. Permanent authentication, configuration, HTTP client, and query/schema failures are marked **blocked** instead of being repeated every two minutes. If an oversized response still fails at the configured minimum split size, that leaf is also blocked. When a parent range is split, every successful child is persisted even if a sibling fails; only the failed range remains unresolved.
