@@ -429,7 +429,6 @@ function Chart({
         );
       })}
       {drawable.map((item, index) => {
-        const color = LINE_COLORS[index % LINE_COLORS.length];
         return item.points
           .filter((point) => point.timestamp_ms >= viewMinTime && point.timestamp_ms <= viewMaxTime)
           .map((point) => (
