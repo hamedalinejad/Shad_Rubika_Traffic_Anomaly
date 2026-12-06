@@ -140,6 +140,7 @@ type DcnSeries = {
   baseline_reason?: string | null;
   v4_points?: V4Point[];
   v4_status?: string;
+  v4_lookup_started_at_ms?: number | null;
   v4_reason?: string | null;
   v4_artifact_id?: string | null;
   v4_matched_points?: number;
@@ -1030,6 +1031,13 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
   const v4ArtifactCount = new Set(queryCards
     .filter(({ series }) => series.series_id && series.v4_artifact_id)
     .map(({ series }) => series.series_id)).size;
+  const hasPendingV4Lookup = queryCards.some(({ series }) => series.v4_status === "LOADING_SAVED_ARTIFACT");
+  const [lookupClockMs, setLookupClockMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (!hasPendingV4Lookup) return;
+    const timer = window.setInterval(() => setLookupClockMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [hasPendingV4Lookup]);
 
   return (
     <section className="query-analytics" aria-label="Individual live query analytics">
@@ -1057,6 +1065,11 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
               .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
             const latest = ordered.length ? ordered[ordered.length - 1] : null;
             const v4Points = series.v4_points || [];
+            const lookupStartedAt = Number(series.v4_lookup_started_at_ms || 0);
+            const lookupElapsedSeconds = lookupStartedAt > 0
+              ? Math.max(0, Math.floor((lookupClockMs - lookupStartedAt) / 1000))
+              : 0;
+            const lookupSecondsRemaining = Math.max(0, 8 - lookupElapsedSeconds);
             const v4BandState = v4BandVisibilityBySeries[key] || v4BandDefaults;
             const v4InnerAvailability = {
               near: v4Points.some((point) => Number.isFinite(point.near_inner_lower) && Number.isFinite(point.near_inner_upper)),
@@ -1195,6 +1208,13 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
                 <div className="query-chart-plot">
                   <Chart series={[series]} bands={bandVisibilityBySeries[key] || DEFAULT_BANDS} thresholds={thresholdValues} v4Layers={v4Layers} v4Bands={v4BandState} />
                 </div>
+                {series.v4_status === "LOADING_SAVED_ARTIFACT" && (
+                  <div className="v4-lookup-progress" role="status" aria-live="polite">
+                    <strong>Saved baseline lookup · {lookupElapsedSeconds}s elapsed</strong>
+                    <span>{lookupSecondsRemaining > 0 ? `Timeout in ${lookupSecondsRemaining}s` : "Request timeout reached"} · live telemetry is already visible</span>
+                    <small>This is a read-only lookup of the saved artifact. It does not rebuild or replay history. A timeout is reported as an error instead of waiting indefinitely.</small>
+                  </div>
+                )}
                 {series.v4_status && (
                   <div className="v4-live-diagnostics">
                     <span className={"v4-live-status v4-live-status-" + String(series.v4_status).toLowerCase()}><i /> FORMULA V4 · {series.v4_status}</span>
@@ -1323,7 +1343,8 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
             unit: String(graph.unit || "unknown"), semantic: String(graph.semantic || "unknown"),
             enabled: true, status: points.length ? "ready" : "no_data", reason: item.reason || null, points,
             v4_points: [],
-            v4_status: points.length ? "APPLYING_SAVED_ARTIFACT" : "NO_RAW_POINTS",
+            v4_status: points.length ? "LOADING_SAVED_ARTIFACT" : "NO_RAW_POINTS",
+            v4_lookup_started_at_ms: points.length ? Date.now() : null,
             v4_reason: null,
             v4_diagnostics: {},
           };
@@ -1368,8 +1389,9 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
                   v4_status: ["REPLAYING", "MODEL_REPLAYING", "RUNNING", "QUEUED"].includes(String(model?.status || "").toUpperCase())
                     ? "OBSOLETE_SERVER_REPLAY"
                     : String(model?.status || (series.points.length ? "MODEL_UNAVAILABLE" : "NO_RAW_POINTS")).toUpperCase(),
+                  v4_lookup_started_at_ms: null,
                   v4_reason: ["REPLAYING", "MODEL_REPLAYING", "RUNNING", "QUEUED"].includes(String(model?.status || "").toUpperCase())
-                    ? "This server is still using the obsolete V4 replay handler. Update and restart the dashboard service; the saved-artifact overlay does not need replay."
+                    ? "The installed server is still returning the obsolete replay status. This route must read the saved artifact directly; update dashboard_api and restart the service. No replay should run here."
                     : model?.reason || null,
                   v4_artifact_id: model?.artifact_id || null,
                   v4_matched_points: Number(model?.matched_points || 0),
@@ -1391,9 +1413,25 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
             setSourceNotice("Live telemetry is current. Saved historical baseline overlay · " + modelStatuses.join(" · ") + ". No history replay or recalibration runs during dashboard refresh.");
           }).catch((reason) => {
             if (requestId === requestSequence.current) {
+              const message = errorMessage(reason);
+              const failedStatus = /timed out|timeout|abort/i.test(message) ? "LOOKUP_TIMEOUT" : "OVERLAY_ERROR";
+              setData((previous) => previous ? ({
+                ...previous,
+                panels: previous.panels.map((panel) => ({
+                  ...panel,
+                  series: panel.series.map((series) => series.v4_status === "LOADING_SAVED_ARTIFACT"
+                    ? {
+                        ...series,
+                        v4_status: failedStatus,
+                        v4_lookup_started_at_ms: null,
+                        v4_reason: message,
+                      }
+                    : series),
+                })),
+              }) : previous);
               setSourceNotice((previous) => [
                 previous,
-                "Saved baseline overlay unavailable: " + errorMessage(reason),
+                "Saved baseline lookup failed: " + message + " · live telemetry remains available; no replay was performed.",
               ].filter(Boolean).join(" · "));
             }
           });

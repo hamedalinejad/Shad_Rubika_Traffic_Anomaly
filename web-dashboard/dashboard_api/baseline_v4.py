@@ -190,21 +190,6 @@ def _mad(values):
     return float(statistics.median(abs(x - center) for x in values))
 
 
-def _weighted_median(weighted):
-    if not weighted:
-        return None
-    ordered = sorted((float(value), float(weight)) for value, weight in weighted if weight > 0)
-    if not ordered:
-        return None
-    midpoint = sum(weight for _, weight in ordered) / 2.0
-    running = 0.0
-    for value, weight in ordered:
-        running += weight
-        if running >= midpoint:
-            return value
-    return ordered[-1][0]
-
-
 def build_one(graph_id: str, *, min_points: int = 1000):
     started = time.perf_counter()
     graph, points = _read_points(graph_id)
@@ -391,39 +376,6 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     total_slots = 720
     coverage = len(slot_profile) / total_slots
 
-    # Initialize Near/Middle from the same recent ~60-minute support at
-    # every source cadence. Collapse raw observations to two-minute bucket
-    # medians before choosing the last 30 seed samples.
-    seed_bucket_values = defaultdict(list)
-    for point in training_valid:
-        seed_bucket_values[point[0] // SLOT_MS].append(point)
-    seasonal_residuals = []
-    for bucket_id in sorted(seed_bucket_values)[-30:]:
-        bucket_points = seed_bucket_values[bucket_id]
-        ts = max(point[0] for point in bucket_points)
-        value = _median([point[1] for point in bucket_points])
-        if value is None:
-            continue
-        local_day = datetime.fromtimestamp(ts / 1000, timezone.utc).astimezone(TZ).date().isoformat()
-        prior_level = _median([level for day, level in daily_levels.items() if day < local_day])
-        if prior_level is None:
-            continue
-        slot = _slot_key(ts)
-        weighted_prior_offsets = []
-        for offset, weight in neighbor_weights.items():
-            neighbors = {(slot + offset) % 720} if offset == 0 else {(slot - offset) % 720, (slot + offset) % 720}
-            for neighbor in neighbors:
-                weighted_prior_offsets.extend(
-                    (prior_value, weight)
-                    for day, prior_value in slot_day_offsets.get(neighbor, {}).items()
-                    if day < local_day
-                )
-        prior_shape = _weighted_median(weighted_prior_offsets)
-        if prior_shape is not None:
-            seasonal_residuals.append(value - (prior_level + prior_shape))
-    residual_seed = _median(seasonal_residuals)
-    residual_seed_mad = _mad(seasonal_residuals)
-    residual_seed_sigma = 1.4826 * residual_seed_mad if residual_seed_mad is not None and residual_seed_mad > 0 else None
     conflicted_timestamps = graph.get("_conflicted_timestamps") or set()
     history_conflict_count = sum(1 for ts in conflicted_timestamps if cutoff <= int(ts) <= last_ts)
     history_raw_count = len(history) + history_conflict_count
@@ -472,35 +424,18 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     }
     weekly_slot_profile = {}
     weekly_supported = []
-    weekly_neighbor_weights = {0: 4.0, 1: 3.0, 2: 2.0, 3: 1.0}
     for weekly_slot in range(7 * 720):
         exact_days = weekly_slot_day_offsets.get(weekly_slot, {})
-        # Six training weeks are available. Four distinct weekly observations
-        # are the minimum support for a profile slot to be published.
+        # Keep each historical sample in its exact weekday / two-minute slot.
+        # Do not blend adjacent slots: doing so flattens peaks and shifts sharp
+        # transitions away from the actual source timestamps.
         if len(exact_days) < 4 or global_level is None:
             continue
-        weighted = []
-        for offset, weight in weekly_neighbor_weights.items():
-            neighbors = (
-                {weekly_slot}
-                if offset == 0
-                else {
-                    (weekly_slot - offset) % (7 * 720),
-                    (weekly_slot + offset) % (7 * 720),
-                }
-            )
-            for neighbor in neighbors:
-                weighted.extend(
-                    (value, weight)
-                    for value in weekly_slot_day_offsets.get(neighbor, {}).values()
-                )
-        center_offset = _weighted_median(weighted)
+        exact_offsets = [float(value) for value in exact_days.values()]
+        center_offset = _median(exact_offsets)
         if center_offset is None:
             continue
-        mad_value = _weighted_median(
-            (abs(value - center_offset), weight)
-            for value, weight in weighted
-        )
+        mad_value = _mad([abs(value - center_offset) for value in exact_offsets])
         if mad_value is None:
             continue
         weekly_slot_profile[str(weekly_slot)] = {
@@ -510,7 +445,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "mad_raw": float(mad_value),
             "sigma_mad_raw": float(1.4826 * mad_value),
             "sample_count": len(exact_days),
-            "neighbor_sample_count": len(weighted),
+            "neighbor_sample_count": 0,
             "support_weeks_estimate": len(exact_days),
         }
         weekly_supported.append(len(exact_days))
@@ -553,8 +488,8 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     artifact_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "_" + uuid.uuid4().hex[:8]
     artifact = {
         "schema_version": 1,
-        "formula": "formula-v4-initial",
-        "formula_version": "2.0",
+        "formula": "formula-v4-exact-weekly-slot-mad",
+        "formula_version": "3.0",
         "artifact_id": artifact_id,
         "created_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
         "graph_id": graph_id,
@@ -564,7 +499,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "storage": "collector_v4_hot_cold_sqlite",
             "query_hashes": (graph.get("_read_quality") or {}).get("query_hashes", []),
             "registry_hash": hashlib.sha256(REGISTRY.read_bytes()).hexdigest(),
-            "builder_engine_version": "formula-v4-weekly-shape-36d-recent-level-7d-static-v9",
+            "builder_engine_version": "formula-v4-weekly-exact-slot-36d-recent-level-7d-static-v10",
             "analysis_value_origin_raw": origin_raw,
             "analysis_value_space": "decimal_offset_from_history_median",
             "snapshot_hash": hashlib.sha256("".join(
@@ -625,7 +560,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
         "semantics": {"type": "unknown", "transform": "none", "reason": "No verified Gauge/Counter metadata in V4 registry."},
         "seasonal": {
             "timezone": "Asia/Tehran",
-            "method": "weekday_aware_six_week_median_mad",
+            "method": "weekday_aware_exact_slot_median_mad",
             "history_days": SEASONAL_TRAINING_DAYS,
             "validation_days": LIVE_TAIL_DAYS,
             "training_days": SEASONAL_TRAINING_DAYS,
@@ -639,10 +574,10 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "daily_level_anchor_start_day": recent_level_days[0] if recent_level_days else None,
             "daily_level_anchor_end_day": recent_level_days[-1] if recent_level_days else None,
             "daily_level_anchor_raw": float(origin_decimal + Decimal(str(global_level))) if global_level is not None else None,
-            "neighbor_slots": 3,
+            "neighbor_slots": 0,
             "weekday_weighting": True,
             "calendar_weighting": False,
-            "weekly_slot_method": "same_weekday_same_two_minute_slot_previous_six_weeks",
+            "weekly_slot_method": "same_weekday_same_two_minute_slot_exact_previous_six_weeks",
             "weekly_slot_count": len(weekly_slot_profile),
             "weekly_total_slots": weekly_total_slots,
             "weekly_slot_coverage": round(weekly_coverage, 6),
@@ -657,23 +592,6 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "min_distinct_days_per_slot": MIN_SLOT_DAYS,
             "slots": slot_profile,
         },
-        "initial_state": {
-            "near_tau_minutes": 6,
-            "near_clip_sigma": 2.5,
-            "middle_clip_sigma": 2.5,
-            "middle_tau_minutes": 24,
-            "middle_status": "experimental",
-            "near_residual_seed_raw": residual_seed,
-            "middle_residual_seed_raw": residual_seed,
-            "near_sigma_seed_raw": residual_seed_sigma,
-            "middle_sigma_seed_raw": residual_seed_sigma,
-            "reference_method": "weighted_median_window_26h_to_2h_before_target",
-            "reference_alternatives": ["8h", "EWMA_tau_3_to_6h"],
-            "global_level_median_raw": float(origin_decimal + Decimal(str(global_center))) if global_center is not None else None,
-            "daily_level_anchor_raw": float(origin_decimal + Decimal(str(global_level))) if global_level is not None else None,
-            "daily_level_anchor_days_used": len(recent_level_days),
-            "global_mad_raw": global_mad,
-        },
         "calibration": {
             "target_days": 0,
             "status": "NOT_REQUIRED_STATIC_ARTIFACT",
@@ -683,10 +601,12 @@ def build_one(graph_id: str, *, min_points: int = 1000):
         "quality": {
             "status": status,
             "reasons": readiness_reasons,
-            "slot_coverage": round(coverage, 6),
+            # Report coverage for the weekly profile actually used by the live chart.
+            "slot_coverage": round(weekly_coverage, 6),
+            "weekly_slot_coverage": round(weekly_coverage, 6),
             "valid_ratio": round(valid_ratio, 6),
-            "supported_slots": len(supported),
-            "median_slot_samples": _median(supported),
+            "supported_slots": len(weekly_supported),
+            "median_slot_samples": _median(weekly_supported),
         },
         "diagnostics": {
             "compute_seconds": round(time.perf_counter() - started, 4),

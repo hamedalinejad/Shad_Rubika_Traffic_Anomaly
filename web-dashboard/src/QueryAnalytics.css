@@ -169,3 +169,14 @@
 .v4-panel-critical-dot-near{color:#9333ea;}
 .v4-panel-critical-dot-middle{color:#d97706;}
 .v4-panel-critical-dot-reference{color:#334155;}
+
+
+.v4-lookup-progress{
+  display:flex;flex-direction:column;gap:4px;margin:7px 0 9px;padding:8px 10px;
+  border:1px solid #d9e7ef;border-radius:8px;background:#f7fbfd;color:#597286;
+  font-size:9px;line-height:1.5;font-variant-numeric:tabular-nums;
+}
+.v4-lookup-progress strong{color:#315d77;font-size:9px;font-weight:850;}
+.v4-lookup-progress span{color:#456b84;font-weight:750;}
+.v4-lookup-progress small{color:#8296a7;font-size:8px;}
+.v4-live-status-obsolete_server_replay i,.v4-live-status-overlay_error i,.v4-live-status-lookup_timeout i{background:#c25b4b;}

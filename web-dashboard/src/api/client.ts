@@ -313,7 +313,8 @@ export async function fetchLatestBaselineV4BuildJob(): Promise<any> {
 }
 
 export async function fetchBaselineV4Overlay(seriesTimestamps: Record<string, number[]>): Promise<any> {
-  return postJson("/api/baseline-v4/live", { series_timestamps: seriesTimestamps }, undefined, 30_000);
+  // A static artifact lookup is small and must never behave like a long-running replay job.
+  return postJson("/api/baseline-v4/live", { series_timestamps: seriesTimestamps }, undefined, 8_000);
 }
 
 export async function fetchForecastRegistry(): Promise<any> {
