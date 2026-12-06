@@ -954,7 +954,7 @@ def handle_get(handler, path, parsed):
              "itemid": v.get("itemid"), "semantic": v.get("semantic"),
              "unit": v.get("unit"), "transform": v.get("transform", "none")}
             for k, v in registry.items()
-        ], "formula_version": "2.0", "history_days": HISTORY_DAYS, "seasonal_training_days": SEASONAL_TRAINING_DAYS, "validation_days": CALIBRATION_VALIDATION_DAYS, "validation_maturity_margin_ms": VALIDATION_MATURITY_MARGIN_MS, "minimum_slot_support_days": MIN_SLOT_DAYS, "weekly_profile_days": 7, "weekly_profile_slots": 5040, "weekly_minimum_support_weeks": 4})
+        ], "formula_version": "3.0", "history_days": HISTORY_DAYS, "seasonal_training_days": SEASONAL_TRAINING_DAYS, "validation_days": CALIBRATION_VALIDATION_DAYS, "validation_maturity_margin_ms": VALIDATION_MATURITY_MARGIN_MS, "minimum_slot_support_days": MIN_SLOT_DAYS, "weekly_profile_days": 7, "weekly_profile_slots": 5040, "weekly_minimum_support_weeks": 4})
         return True
     if path == "/api/baseline-v4/runs":
         graph_id = (parse_qs(parsed.query).get("graph_id") or [""])[0]
