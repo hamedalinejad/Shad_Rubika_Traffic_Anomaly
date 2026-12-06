@@ -1055,7 +1055,6 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
               .sort((a, b) => a.timestamp_ms - b.timestamp_ms);
             const latest = ordered.length ? ordered[ordered.length - 1] : null;
             const v4Points = series.v4_points || [];
-            const latestV4 = v4Points.length ? v4Points[v4Points.length - 1] : null;
             const v4BandState = v4BandVisibilityBySeries[key] || v4BandDefaults;
             const v4InnerAvailability = {
               near: v4Points.some((point) => Number.isFinite(point.near_inner_lower) && Number.isFinite(point.near_inner_upper)),
