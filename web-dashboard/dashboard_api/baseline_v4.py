@@ -33,8 +33,8 @@ except ZoneInfoNotFoundError:
     TZ = timezone(timedelta(hours=3, minutes=30))
 SLOT_MS = 120_000
 DAY_MS = 86_400_000
-HISTORY_DAYS = 42
-SEASONAL_TRAINING_DAYS = 35
+HISTORY_DAYS = 43
+SEASONAL_TRAINING_DAYS = 36
 LIVE_TAIL_DAYS = 7
 # Retained as an API/schema compatibility alias; this is not a replay holdout.
 CALIBRATION_VALIDATION_DAYS = LIVE_TAIL_DAYS
@@ -260,8 +260,8 @@ def build_one(graph_id: str, *, min_points: int = 1000):
         raise BaselineV4BuildError("No valid observations remain after exact-value centering.")
 
     # Keep the latest seven days outside the profile so the live week never
-    # trains its own expected values. The previous 35 days contain six weekly
-    # occurrences of each weekday/two-minute slot.
+    # trains its own expected values. The previous 36 days contain up to six prior weekly
+    # occurrences for the recent live chart; the last seven days stay out.
     full_split_available = history_span_days >= (HISTORY_REQUIRED_MS - WINDOW_EDGE_TOLERANCE_MS) / DAY_MS
     training_end_ms = last_ts - LIVE_TAIL_DAYS * DAY_MS + WINDOW_EDGE_TOLERANCE_MS
     training_start_ms = cutoff
@@ -519,7 +519,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     ])
     readiness_reasons = []
     if history_span_days < (HISTORY_REQUIRED_MS - WINDOW_EDGE_TOLERANCE_MS) / DAY_MS:
-        readiness_reasons.append("Less than 42 days of recent source history are available for the six-week seasonal profile.")
+        readiness_reasons.append("Less than 43 days of recent source history are available for the six-week seasonal profile.")
     if training_span_days < (SEASONAL_TRAINING_DAYS * DAY_MS - 0.5 * DAY_MS) / DAY_MS:
         readiness_reasons.append("The seasonal training window does not contain six complete weekly repetitions.")
     if validation_span_days < (LIVE_TAIL_DAYS - 0.5):
