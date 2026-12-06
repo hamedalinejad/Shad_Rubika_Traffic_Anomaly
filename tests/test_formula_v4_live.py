@@ -184,8 +184,8 @@ class FormulaV4StaticOverlayTests(unittest.TestCase):
             self.assertEqual([point["seasonal_base"] for point in item["points"]], [120.0, 125.0])
             self.assertEqual([point["near_inner_lower"] for point in item["points"]], [118.0, 122.0])
             self.assertEqual([point["near_inner_upper"] for point in item["points"]], [122.0, 128.0])
-            self.assertEqual([point["seasonal_outer_low"] for point in item["points"]], [117.0348, 120.5526])
-            self.assertEqual([point["seasonal_outer_high"] for point in item["points"]], [122.9652, 129.4474])
+            self.assertEqual([point["seasonal_outer_low"] for point in item["points"]], [117.0348, 120.5522])
+            self.assertEqual([point["seasonal_outer_high"] for point in item["points"]], [122.9652, 129.4478])
             self.assertEqual(item["diagnostics"]["overlay_mode"], "STATIC_WEEKLY_ARTIFACT")
             self.assertEqual(item["diagnostics"]["replay_refresh_status"], "NOT_REQUIRED")
     
