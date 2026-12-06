@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, RefreshCw, Search, Waves } from "lucide-react";
+import { AlertCircle, RefreshCw, Search, Waves, ZoomIn, ZoomOut, Maximize2 } from "lucide-react";
 import { errorMessage, fetchBaselineCurves, fetchFormulaV3ShadowCurves, fetchDcnDashboard, fetchMciWanDashboard, fetchSourceDashboard } from "./api/client";
 import "./QueryAnalytics.css";
 
@@ -171,6 +171,8 @@ function Chart({
   bands?: BandVisibility;
   thresholds?: BaselineThresholds;
 }) {
+  const [viewWindow, setViewWindow] = useState<[number, number] | null>(null);
+  const dragState = useRef<{ pointerX: number; min: number; max: number } | null>(null);
   const thresholdsEnabled = thresholds.abovePercent !== null || thresholds.belowPercent !== null;
   const baselineVisible = bands.outer || bands.inner || bands.median || thresholdsEnabled;
   const safeSeries = series.map((item) => ({
@@ -229,6 +231,29 @@ function Chart({
   );
   const minTime = timeRange.min;
   const maxTime = timeRange.max;
+  const fullSpan = Math.max(120_000, maxTime - minTime);
+  const requestedWindow = viewWindow
+    ? [Math.max(minTime, viewWindow[0]), Math.min(maxTime, viewWindow[1])] as [number, number]
+    : [minTime, maxTime] as [number, number];
+  const viewMinTime = requestedWindow[1] > requestedWindow[0] ? requestedWindow[0] : minTime;
+  const viewMaxTime = requestedWindow[1] > requestedWindow[0] ? requestedWindow[1] : maxTime;
+  const viewSpan = Math.max(120_000, viewMaxTime - viewMinTime);
+  const zoomAt = (factor: number, anchorRatio = 0.5) => {
+    const nextSpan = Math.min(fullSpan, Math.max(120_000, viewSpan * factor));
+    const anchor = viewMinTime + viewSpan * Math.min(1, Math.max(0, anchorRatio));
+    let nextMin = anchor - nextSpan * anchorRatio;
+    let nextMax = nextMin + nextSpan;
+    if (nextMin < minTime) { nextMax += minTime - nextMin; nextMin = minTime; }
+    if (nextMax > maxTime) { nextMin -= nextMax - maxTime; nextMax = maxTime; }
+    setViewWindow(nextSpan >= fullSpan * 0.999 ? null : [nextMin, nextMax]);
+  };
+  const panBy = (delta: number) => {
+    let nextMin = viewMinTime + delta;
+    let nextMax = viewMaxTime + delta;
+    if (nextMin < minTime) { nextMax += minTime - nextMin; nextMin = minTime; }
+    if (nextMax > maxTime) { nextMin -= nextMax - maxTime; nextMax = maxTime; }
+    setViewWindow(nextMin <= minTime && nextMax >= maxTime ? null : [nextMin, nextMax]);
+  };
   const plottedValues = [
     ...drawable.flatMap((item) => [
       ...item.points.map((point) => point.value),
@@ -275,10 +300,10 @@ function Chart({
   const width = 870;
   const height = 184;
   const xAt = (timestamp: number) =>
-    left + (maxTime === minTime ? width : ((timestamp - minTime) / (maxTime - minTime)) * width);
+    left + (viewMaxTime === viewMinTime ? width : ((timestamp - viewMinTime) / (viewMaxTime - viewMinTime)) * width);
   const yAt = (value: number) => top + height - ((value - minValue) / (maxValue - minValue)) * height;
   const yTicks = Array.from({ length: 5 }, (_, index) => minValue + ((maxValue - minValue) * index) / 4);
-  const xTicks = [minTime, minTime + (maxTime - minTime) / 2, maxTime];
+  const xTicks = [viewMinTime, viewMinTime + (viewMaxTime - viewMinTime) / 2, viewMaxTime];
 
   const bandPath = (points: BaselinePoint[], lowKey: "low_value" | "inner_low_value", highKey: "high_value" | "inner_high_value") => {
     const ordered = [...points].sort((a, b) => a.timestamp_ms - b.timestamp_ms);
@@ -323,7 +348,46 @@ function Chart({
       ).join(" ");
 
   return (
-    <svg className="dcn-chart" viewBox="0 0 960 238" role="img" aria-label={itemLabelForChart(drawable)}>
+    <div className="dcn-chart-shell">
+      <div className="dcn-chart-controls" role="group" aria-label="Chart navigation" style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 6, padding: "0 4px 8px" }}>
+        <span style={{ marginRight: "auto", color: "var(--muted)", fontSize: 11 }}>Scroll to zoom · Drag to pan</span>
+        <button type="button" onClick={() => zoomAt(0.7)} title="Zoom in" aria-label="Zoom in" style={{ display: "inline-flex", alignItems: "center", gap: 5 }}><ZoomIn size={14} /> Zoom in</button>
+        <button type="button" onClick={() => zoomAt(1.4)} title="Zoom out" aria-label="Zoom out" style={{ display: "inline-flex", alignItems: "center", gap: 5 }}><ZoomOut size={14} /> Zoom out</button>
+        <button type="button" onClick={() => setViewWindow(null)} title="Reset full range" aria-label="Reset chart zoom" style={{ display: "inline-flex", alignItems: "center", gap: 5 }}><Maximize2 size={14} /> Reset</button>
+      </div>
+      <svg
+        className="dcn-chart"
+        viewBox="0 0 960 238"
+        role="img"
+        aria-label={itemLabelForChart(drawable)}
+        style={{ touchAction: "none", cursor: dragState.current ? "grabbing" : "grab" }}
+        onWheel={(event) => {
+          event.preventDefault();
+          const rect = event.currentTarget.getBoundingClientRect();
+          const ratio = rect.width > 0 ? ((event.clientX - rect.left) / rect.width * 960 - left) / width : 0.5;
+          zoomAt(event.deltaY < 0 ? 0.8 : 1.25, ratio);
+        }}
+        onPointerDown={(event) => {
+          if (event.button !== 0) return;
+          dragState.current = { pointerX: event.clientX, min: viewMinTime, max: viewMaxTime };
+          event.currentTarget.setPointerCapture(event.pointerId);
+        }}
+        onPointerMove={(event) => {
+          const drag = dragState.current;
+          if (!drag) return;
+          const rect = event.currentTarget.getBoundingClientRect();
+          if (rect.width <= 0) return;
+          const delta = -((event.clientX - drag.pointerX) / rect.width) * viewSpan;
+          let nextMin = drag.min + delta;
+          let nextMax = drag.max + delta;
+          if (nextMin < minTime) { nextMax += minTime - nextMin; nextMin = minTime; }
+          if (nextMax > maxTime) { nextMin -= nextMax - maxTime; nextMax = maxTime; }
+          setViewWindow(nextMin <= minTime && nextMax >= maxTime ? null : [nextMin, nextMax]);
+        }}
+        onPointerUp={() => { dragState.current = null; }}
+        onPointerCancel={() => { dragState.current = null; }}
+        onDoubleClick={() => setViewWindow(null)}
+      >
       {yTicks.map((value, index) => {
         const y = yAt(value);
         return (
@@ -402,7 +466,8 @@ function Chart({
           </g>
         );
       })}
-    </svg>
+      </svg>
+    </div>
   );
 }
 
