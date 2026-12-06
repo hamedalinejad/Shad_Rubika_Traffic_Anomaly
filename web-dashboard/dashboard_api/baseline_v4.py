@@ -33,12 +33,14 @@ except ZoneInfoNotFoundError:
     TZ = timezone(timedelta(hours=3, minutes=30))
 SLOT_MS = 120_000
 DAY_MS = 86_400_000
-HISTORY_DAYS = 70
-SEASONAL_TRAINING_DAYS = 42
-CALIBRATION_VALIDATION_DAYS = 28
-VALIDATION_MATURITY_MARGIN_MS = 2 * 60 * 60 * 1000 + 2 * SLOT_MS
-HISTORY_REQUIRED_MS = HISTORY_DAYS * DAY_MS + VALIDATION_MATURITY_MARGIN_MS
+HISTORY_DAYS = 42
+SEASONAL_TRAINING_DAYS = 35
+LIVE_TAIL_DAYS = 7
+# Retained as an API/schema compatibility alias; this is not a replay holdout.
+CALIBRATION_VALIDATION_DAYS = LIVE_TAIL_DAYS
+VALIDATION_MATURITY_MARGIN_MS = 0
 WINDOW_EDGE_TOLERANCE_MS = SLOT_MS
+HISTORY_REQUIRED_MS = HISTORY_DAYS * DAY_MS
 MIN_SLOT_DAYS = 8
 MIN_DAY_SLOT_COVERAGE = 360
 MIN_DAILY_LEVEL_DAYS = 28
@@ -213,7 +215,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     first_ts = int(graph.get("_store_first_timestamp_ms") or timestamps[0])
     last_ts = int(graph.get("_store_last_timestamp_ms") or timestamps[-1])
     span_days = (last_ts - first_ts) / 86_400_000
-    cutoff = last_ts - HISTORY_DAYS * DAY_MS - VALIDATION_MATURITY_MARGIN_MS
+    cutoff = last_ts - HISTORY_DAYS * DAY_MS - WINDOW_EDGE_TOLERANCE_MS
     history = [p for p in points if p[0] >= cutoff]
     history_span_days = (history[-1][0] - history[0][0]) / 86_400_000 if len(history) > 1 else 0.0
     excluded_quality = {
@@ -257,13 +259,12 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     if not valid:
         raise BaselineV4BuildError("No valid observations remain after exact-value centering.")
 
-    # Use a strict 42-day training / 28-day holdout split when enough history
-    # exists. Degraded short-history builds still produce a diagnostic seasonal
-    # profile from the available trailing 42 days, but no holdout is claimed.
+    # Keep the latest seven days outside the profile so the live week never
+    # trains its own expected values. The previous 35 days contain six weekly
+    # occurrences of each weekday/two-minute slot.
     full_split_available = history_span_days >= (HISTORY_REQUIRED_MS - WINDOW_EDGE_TOLERANCE_MS) / DAY_MS
-    validation_start_ms = last_ts - CALIBRATION_VALIDATION_DAYS * DAY_MS - VALIDATION_MATURITY_MARGIN_MS
-    training_end_ms = validation_start_ms if full_split_available else last_ts
-    training_start_ms = max(cutoff, training_end_ms - SEASONAL_TRAINING_DAYS * DAY_MS)
+    training_end_ms = last_ts - LIVE_TAIL_DAYS * DAY_MS + WINDOW_EDGE_TOLERANCE_MS
+    training_start_ms = cutoff
     training_history = [
         point for point in history
         if training_start_ms <= point[0] <= training_end_ms
@@ -518,17 +519,17 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     ])
     readiness_reasons = []
     if history_span_days < (HISTORY_REQUIRED_MS - WINDOW_EDGE_TOLERANCE_MS) / DAY_MS:
-        readiness_reasons.append("Less than 70 days plus the 2-hour calibration maturity margin are available for the 42-day training / 28-day holdout contract.")
-    if training_span_days < (SEASONAL_TRAINING_DAYS * DAY_MS - WINDOW_EDGE_TOLERANCE_MS) / DAY_MS:
-        readiness_reasons.append("Seasonal training history is shorter than 42 days.")
-    if validation_span_days < (CALIBRATION_VALIDATION_DAYS * DAY_MS + VALIDATION_MATURITY_MARGIN_MS - WINDOW_EDGE_TOLERANCE_MS) / DAY_MS:
-        readiness_reasons.append("Independent calibration holdout is shorter than 28 days.")
+        readiness_reasons.append("Less than 42 days of recent source history are available for the six-week seasonal profile.")
+    if training_span_days < (SEASONAL_TRAINING_DAYS * DAY_MS - 0.5 * DAY_MS) / DAY_MS:
+        readiness_reasons.append("The seasonal training window does not contain six complete weekly repetitions.")
+    if validation_span_days < (LIVE_TAIL_DAYS - 0.5):
+        readiness_reasons.append("The most recent seven-day live tail is incomplete; source freshness cannot be confirmed.")
     if valid_ratio < 0.80:
         readiness_reasons.append("Valid source observations are below 80% of the available raw history window.")
     if training_valid_ratio < 0.80:
         readiness_reasons.append("Seasonal training observations are below 80% valid coverage.")
     if validation_valid_ratio < 0.80:
-        readiness_reasons.append("Calibration holdout observations are below 80% valid coverage.")
+        readiness_reasons.append("The recent seven-day live tail is below 80% valid source coverage.")
     if weekly_coverage < 0.80:
         readiness_reasons.append("Weekday-aware weekly reference coverage is below 80%.")
     if len(weekly_slot_profile) == 0:
@@ -550,7 +551,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "storage": "collector_v4_hot_cold_sqlite",
             "query_hashes": (graph.get("_read_quality") or {}).get("query_hashes", []),
             "registry_hash": hashlib.sha256(REGISTRY.read_bytes()).hexdigest(),
-            "builder_engine_version": "formula-v4-weekday-aware-weekly-median-mad-v6",
+            "builder_engine_version": "formula-v4-weekly-static-42d-35d-training-7d-tail-v7",
             "analysis_value_origin_raw": origin_raw,
             "analysis_value_space": "decimal_offset_from_history_median",
             "snapshot_hash": hashlib.sha256("".join(
@@ -613,7 +614,9 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "timezone": "Asia/Tehran",
             "method": "weekday_aware_six_week_median_mad",
             "history_days": SEASONAL_TRAINING_DAYS,
-            "validation_days": CALIBRATION_VALIDATION_DAYS,
+            "validation_days": LIVE_TAIL_DAYS,
+            "training_days": SEASONAL_TRAINING_DAYS,
+            "live_tail_days": LIVE_TAIL_DAYS,
             "seasonal_training_days_used": round(training_span_days, 3),
             "daily_level_method": "median_of_daily_slot_medians",
             "daily_level_minimum_slots": MIN_DAY_SLOT_COVERAGE,
