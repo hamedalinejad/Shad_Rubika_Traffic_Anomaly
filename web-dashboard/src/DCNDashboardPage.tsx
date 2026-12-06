@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { AlertCircle, RefreshCw, Search, Waves, ZoomIn, ZoomOut, Maximize2 } from "lucide-react";
 import { errorMessage, fetchBaselineCurves, fetchFormulaV3ShadowCurves, fetchDcnDashboard, fetchMciWanDashboard, fetchSourceDashboard } from "./api/client";
 import "./QueryAnalytics.css";
@@ -171,6 +171,7 @@ function Chart({
   bands?: BandVisibility;
   thresholds?: BaselineThresholds;
 }) {
+  const chartClipId = useId();
   const [viewWindow, setViewWindow] = useState<[number, number] | null>(null);
   const dragState = useRef<{ pointerX: number; min: number; max: number } | null>(null);
   const thresholdsEnabled = thresholds.abovePercent !== null || thresholds.belowPercent !== null;
@@ -381,6 +382,7 @@ function Chart({
         onPointerCancel={() => { dragState.current = null; }}
         onDoubleClick={() => setViewWindow(null)}
       >
+      <defs><clipPath id={chartClipId}><rect x={left} y={top} width={width} height={height} /></clipPath></defs>
       {yTicks.map((value, index) => {
         const y = yAt(value);
         return (
@@ -403,7 +405,7 @@ function Chart({
         const outerPath = bands.outer ? bandPath(points, "low_value", "high_value") : "";
         const innerPath = bands.inner ? bandPath(points, "inner_low_value", "inner_high_value") : "";
         return (
-          <g key={key + "-baseline-" + index}>
+          <g key={key + "-baseline-" + index} clipPath={`url(#${chartClipId})`}>
             {outerPath && <path d={outerPath} fill="#60a5fa" fillOpacity="0.15" stroke="none"><title>{item.baseline_display_source === "formula_v3_candidate" ? "Formula v3 calibrated 80% prediction band" : points.some((point) => point.band_type === "robust_3sigma") ? "Robust weighted-MAD envelope · ±3σ (visual only)" : "Legacy Baseline range · P10–P90 (central 80%)"}</title></path>}
             {innerPath && <path d={innerPath} fill="#0d9488" fillOpacity="0.22" stroke="none"><title>{item.baseline_display_source === "formula_v3_candidate" ? "Formula v3 calibrated 50% prediction band" : "Inner Baseline range · P25–P75 (central 50%)"}</title></path>}
             {bands.median && <path d={linePath(points)} fill="none" stroke="#c026d3" strokeWidth="2.5" strokeDasharray="7 4" strokeLinecap="round" strokeLinejoin="round" opacity="0.96">
@@ -423,6 +425,7 @@ function Chart({
             stroke={LINE_COLORS[index % LINE_COLORS.length]}
             strokeWidth="2.1"
             fill="none"
+            clipPath={`url(#${chartClipId})`}
           >
             <title>{item.label}: {points.length} live points · latest {numberLabel([...points].sort((a, b) => a.timestamp_ms - b.timestamp_ms)[points.length - 1].value)}</title>
           </path>
@@ -440,6 +443,7 @@ function Chart({
               fill="transparent"
               stroke="transparent"
               pointerEvents="all"
+              clipPath={`url(#${chartClipId})`}
             >
               <title>{item.label} · {timeLabel(point.timestamp_ms)} IRAN · {numberLabel(point.value)}{point.source_lag_seconds != null ? " · source lag " + numberLabel(point.source_lag_seconds) + "s" : ""}{point.grid_status ? " · " + point.grid_status : ""}</title>
             </circle>
@@ -452,7 +456,7 @@ function Chart({
         const lastBelow = line.below[line.below.length - 1];
         const key = String(line.key || index);
         return (
-          <g key={key + "-baseline-thresholds"}>
+          <g key={key + "-baseline-thresholds"} clipPath={`url(#${chartClipId})`}>
             {abovePath && (
               <>
                 <path d={abovePath} fill="none" stroke="#f97316" strokeWidth="6" opacity="0.15" strokeLinecap="round" />
