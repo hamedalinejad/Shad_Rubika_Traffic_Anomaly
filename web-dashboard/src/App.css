@@ -987,7 +987,7 @@ body { background: radial-gradient(ellipse 70% 48% at 90% -12%,rgba(51,130,224,.
 .dcn-panel-heading h2 { margin: 0; font-size: 15px; color: var(--ink); }
 .dcn-panel-heading p { margin: 5px 0 0; color: var(--muted); font: 11px var(--font-mono); }
 .dcn-panel-count { flex: 0 0 auto; color: var(--muted); font: 11px var(--font-mono); white-space: nowrap; }
-.dcn-chart { width: 100%; height: 238px; display: block; overflow: visible; }
+.dcn-chart { width: 100%; height: auto; aspect-ratio: 960 / 294; display: block; overflow: visible; }
 .dcn-chart-grid { stroke: var(--line); stroke-width: 1; }
 .dcn-chart-axis { fill: var(--subtle); font: 10px var(--font-mono); }
 .dcn-chart-line { fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; opacity: .92; }
@@ -1008,7 +1008,7 @@ body { background: radial-gradient(ellipse 70% 48% at 90% -12%,rgba(51,130,224,.
 @media (max-width: 720px) {
   .dcn-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dcn-panel-card { padding: 12px; }
-  .dcn-chart { height: 210px; }
+  .dcn-chart { height: auto; }
 }
 
 
@@ -1435,3 +1435,9 @@ body { background: radial-gradient(ellipse 70% 48% at 90% -12%,rgba(51,130,224,.
   .dcn-chart-controls > span { flex-basis: 100%; }
   .dcn-chart-controls button { flex: 1; justify-content: center; }
 }
+
+
+/* Shad / Rubika gets a full-width analytical canvas instead of compact cards. */
+.dcn-dashboard-shad-rubika .dcn-panel-grid { grid-template-columns: minmax(0, 1fr); }
+.dcn-dashboard-shad-rubika .dcn-panel-card { padding: 18px 20px; }
+.dcn-dashboard-shad-rubika .dcn-chart { aspect-ratio: 960 / 294; }
