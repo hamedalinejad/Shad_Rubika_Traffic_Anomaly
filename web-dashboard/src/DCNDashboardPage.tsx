@@ -247,13 +247,6 @@ function Chart({
     if (nextMax > maxTime) { nextMin -= nextMax - maxTime; nextMax = maxTime; }
     setViewWindow(nextSpan >= fullSpan * 0.999 ? null : [nextMin, nextMax]);
   };
-  const panBy = (delta: number) => {
-    let nextMin = viewMinTime + delta;
-    let nextMax = viewMaxTime + delta;
-    if (nextMin < minTime) { nextMax += minTime - nextMin; nextMin = minTime; }
-    if (nextMax > maxTime) { nextMin -= nextMax - maxTime; nextMax = maxTime; }
-    setViewWindow(nextMin <= minTime && nextMax >= maxTime ? null : [nextMin, nextMax]);
-  };
   const plottedValues = [
     ...drawable.flatMap((item) => [
       ...item.points.map((point) => point.value),
@@ -360,7 +353,7 @@ function Chart({
         viewBox="0 0 960 238"
         role="img"
         aria-label={itemLabelForChart(drawable)}
-        style={{ touchAction: "none", cursor: dragState.current ? "grabbing" : "grab" }}
+        style={{ touchAction: "none", cursor: "grab", userSelect: "none" }}
         onWheel={(event) => {
           event.preventDefault();
           const rect = event.currentTarget.getBoundingClientRect();
@@ -377,7 +370,7 @@ function Chart({
           if (!drag) return;
           const rect = event.currentTarget.getBoundingClientRect();
           if (rect.width <= 0) return;
-          const delta = -((event.clientX - drag.pointerX) / rect.width) * viewSpan;
+          const delta = -((event.clientX - drag.pointerX) / rect.width) * (drag.max - drag.min);
           let nextMin = drag.min + delta;
           let nextMax = drag.max + delta;
           if (nextMin < minTime) { nextMax += minTime - nextMin; nextMin = minTime; }
