@@ -445,6 +445,72 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     # Robust initial level estimates use training only, never the holdout.
     global_center = _median(training_values)
     global_mad = _mad(training_values)
+
+    # Keep weekday identity: each two-minute slot belongs to one of 7 days,
+    # then compare it with the same weekday/clock slot in the previous 6 weeks.
+    # This avoids averaging workdays and weekends into one daily profile.
+    weekly_slot_day_values = defaultdict(lambda: defaultdict(list))
+    for ts, value, _collected, _lag, grid, _query_hash, _raw_exact in training_valid:
+        if grid in {"invalid", "conflict"}:
+            continue
+        local = datetime.fromtimestamp(ts / 1000, timezone.utc).astimezone(TZ)
+        weekly_slot = local.weekday() * 720 + local.hour * 30 + local.minute // 2
+        weekly_slot_day_values[weekly_slot][local.date().isoformat()].append(value)
+
+    weekly_slot_day_offsets = {
+        slot: {
+            day: _median(values_for_day) - global_center
+            for day, values_for_day in days.items()
+        }
+        for slot, days in weekly_slot_day_values.items()
+    }
+    weekly_slot_profile = {}
+    weekly_supported = []
+    weekly_neighbor_weights = {0: 4.0, 1: 3.0, 2: 2.0, 3: 1.0}
+    for weekly_slot in range(7 * 720):
+        exact_days = weekly_slot_day_offsets.get(weekly_slot, {})
+        # Six training weeks are available. Four distinct weekly observations
+        # are the minimum support for a profile slot to be published.
+        if len(exact_days) < 4:
+            continue
+        weighted = []
+        for offset, weight in weekly_neighbor_weights.items():
+            neighbors = (
+                {weekly_slot}
+                if offset == 0
+                else {
+                    (weekly_slot - offset) % (7 * 720),
+                    (weekly_slot + offset) % (7 * 720),
+                }
+            )
+            for neighbor in neighbors:
+                weighted.extend(
+                    (value, weight)
+                    for value in weekly_slot_day_offsets.get(neighbor, {}).values()
+                )
+        center_offset = _weighted_median(weighted)
+        if center_offset is None:
+            continue
+        mad_value = _weighted_median(
+            (abs(value - center_offset), weight)
+            for value, weight in weighted
+        )
+        if mad_value is None:
+            continue
+        weekly_slot_profile[str(weekly_slot)] = {
+            "seasonal_base_raw": float(global_center + center_offset),
+            "seasonal_shape_offset_raw": float(center_offset),
+            "global_training_center_raw": float(global_center),
+            "mad_raw": float(mad_value),
+            "sigma_mad_raw": float(1.4826 * mad_value),
+            "sample_count": len(exact_days),
+            "neighbor_sample_count": len(weighted),
+            "support_weeks_estimate": len(exact_days),
+        }
+        weekly_supported.append(len(exact_days))
+    weekly_total_slots = 7 * 720
+    weekly_coverage = len(weekly_slot_profile) / weekly_total_slots
+
     median_interval = _median([
         (valid[i][0] - valid[i - 1][0]) / 1000
         for i in range(1, len(valid))
@@ -466,7 +532,11 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     if validation_valid_ratio < 0.80:
         readiness_reasons.append("Calibration holdout observations are below 80% valid coverage.")
     if coverage < 0.80:
-        readiness_reasons.append("Seasonal slot coverage is below 80%.")
+        readiness_reasons.append("Legacy daily-slot coverage is below 80%.")
+    if weekly_coverage < 0.80:
+        readiness_reasons.append("Weekday-aware weekly reference coverage is below 80%.")
+    if len(weekly_slot_profile) == 0:
+        readiness_reasons.append("No weekly seasonal slots meet the minimum four-week sample support.")
     if len(slot_profile) == 0:
         readiness_reasons.append("No seasonal slots meet the minimum sample support.")
     if median_interval is None or median_interval <= 0:
@@ -486,7 +556,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "storage": "collector_v4_hot_cold_sqlite",
             "query_hashes": (graph.get("_read_quality") or {}).get("query_hashes", []),
             "registry_hash": hashlib.sha256(REGISTRY.read_bytes()).hexdigest(),
-            "builder_engine_version": "formula-v4-builder-decimal-centered-train42-holdout28-v5",
+            "builder_engine_version": "formula-v4-weekday-aware-weekly-median-mad-v6",
             "analysis_value_origin_raw": origin_raw,
             "analysis_value_space": "decimal_offset_from_history_median",
             "snapshot_hash": hashlib.sha256("".join(
@@ -547,7 +617,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
         "semantics": {"type": "unknown", "transform": "none", "reason": "No verified Gauge/Counter metadata in V4 registry."},
         "seasonal": {
             "timezone": "Asia/Tehran",
-            "method": "daily_level_removed_same_clock_time_slot_median",
+            "method": "weekday_aware_six_week_median_mad",
             "history_days": SEASONAL_TRAINING_DAYS,
             "validation_days": CALIBRATION_VALIDATION_DAYS,
             "seasonal_training_days_used": round(training_span_days, 3),
@@ -556,8 +626,18 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "daily_level_days_used": len(daily_levels),
             "daily_level_anchor_raw": float(origin_decimal + Decimal(str(global_level))) if global_level is not None else None,
             "neighbor_slots": 3,
-            "weekday_weighting": False,
+            "weekday_weighting": True,
             "calendar_weighting": False,
+            "weekly_slot_method": "same_weekday_same_two_minute_slot_previous_six_weeks",
+            "weekly_slot_count": len(weekly_slot_profile),
+            "weekly_total_slots": weekly_total_slots,
+            "weekly_slot_coverage": round(weekly_coverage, 6),
+            "min_distinct_weeks_per_slot": 4,
+            "weekly_slots": weekly_slot_profile,
+            "weekly_supported_weeks_median": _median(weekly_supported),
+            # Keep the prior 720-slot daily profile only for old artifact readers.
+            "legacy_daily_slot_count": len(slot_profile),
+            "legacy_daily_slot_coverage": round(coverage, 6),
             "slot_count": len(slot_profile),
             "slot_coverage": round(coverage, 6),
             "min_distinct_days_per_slot": MIN_SLOT_DAYS,
@@ -581,8 +661,8 @@ def build_one(graph_id: str, *, min_points: int = 1000):
         },
         "calibration": {
             "target_days": 28,
-            "status": "PENDING_CAUSAL_REPLAY",
-            "note": "Initial construction does not calibrate on in-sample residuals. Run causal replay before READY calibration.",
+            "status": "NOT_REQUIRED_STATIC_WEEKLY_ARTIFACT",
+            "note": "The saved weekday-aware Median/MAD profile is applied directly to live timestamps. Dashboard refreshes do not replay history or recalibrate the artifact.",
             "bias": None, "sigma_mad": None, "effective_sample_size": None,
         },
         "quality": {
