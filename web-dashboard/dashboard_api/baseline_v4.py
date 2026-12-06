@@ -477,7 +477,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
         exact_days = weekly_slot_day_offsets.get(weekly_slot, {})
         # Six training weeks are available. Four distinct weekly observations
         # are the minimum support for a profile slot to be published.
-        if len(exact_days) < 4:
+        if len(exact_days) < 4 or global_level is None:
             continue
         weighted = []
         for offset, weight in weekly_neighbor_weights.items():
