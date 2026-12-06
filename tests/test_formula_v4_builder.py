@@ -186,10 +186,10 @@ class FormulaV4BuilderTests(unittest.TestCase):
         self.assertEqual(artifact["source"]["query_hashes"], ["test"])
         self.assertEqual(len(artifact["source"]["registry_hash"]), 64)
         self.assertEqual(len(artifact["source"]["snapshot_hash"]), 64)
-        self.assertEqual(artifact["source"]["builder_engine_version"], "formula-v4-weekday-aware-weekly-median-mad-v6")
+        self.assertEqual(artifact["source"]["builder_engine_version"], "formula-v4-weekly-shape-36d-recent-level-7d-static-v9")
         self.assertTrue(any("Less than 70 days plus" in reason for reason in artifact["quality"]["reasons"]))
 
-    def test_ready_artifact_uses_42_day_training_and_independent_28_day_holdout(self):
+    def test_ready_artifact_uses_36_day_shape_and_7_day_level_anchor(self):
         start = int(datetime(2026, 1, 1, 0, 1, tzinfo=timezone.utc).timestamp() * 1000)
         rows = []
         for day in range(72):
@@ -205,19 +205,22 @@ class FormulaV4BuilderTests(unittest.TestCase):
         artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
         source = artifact["source"]
         seasonal = artifact["seasonal"]
-        self.assertEqual(result["status"], "READY_FOR_REPLAY_CALIBRATION")
-        self.assertAlmostEqual(source["seasonal_training_days_used"], 42.0, delta=0.02)
-        self.assertAlmostEqual(source["validation_days_used"], 28.08, delta=0.1)
-        self.assertGreaterEqual(source["seasonal_training_valid_points"], 42 * 720)
-        self.assertLessEqual(source["seasonal_training_valid_points"], 42 * 720 + 1)
-        self.assertGreaterEqual(source["validation_valid_points"], 28 * 720)
-        self.assertLessEqual(source["validation_valid_points"], 28 * 720 + 64)
-        self.assertEqual(seasonal["history_days"], 42)
-        self.assertEqual(seasonal["validation_days"], 28)
+        self.assertEqual(result["status"], "READY")
+        self.assertAlmostEqual(source["seasonal_training_days_used"], 36.0, delta=0.02)
+        self.assertAlmostEqual(source["validation_days_used"], 7.08, delta=0.1)
+        self.assertGreaterEqual(source["seasonal_training_valid_points"], 36 * 720)
+        self.assertLessEqual(source["seasonal_training_valid_points"], 36 * 720 + 1)
+        self.assertGreaterEqual(source["validation_valid_points"], 7 * 720)
+        self.assertLessEqual(source["validation_valid_points"], 7 * 720 + 64)
+        self.assertEqual(seasonal["history_days"], 36)
+        self.assertEqual(seasonal["validation_days"], 7)
         self.assertEqual(source["artifact_cutoff_timestamp_ms"], source["validation_window_start_ms"])
-        candidate = json.loads((self.output / self.graph_id / "candidate.json").read_text(encoding="utf-8"))
-        self.assertEqual(candidate["artifact_id"], result["artifact_id"])
-        self.assertFalse((self.output / self.graph_id / "active.json").exists())
+        self.assertGreaterEqual(seasonal["daily_level_anchor_days_used"], 4)
+        self.assertLessEqual(seasonal["daily_level_anchor_days_used"], 7)
+        active = json.loads((self.output / self.graph_id / "active.json").read_text(encoding="utf-8"))
+        self.assertEqual(active["artifact_id"], result["artifact_id"])
+        self.assertEqual(active["status"], "READY")
+        self.assertFalse((self.output / self.graph_id / "candidate.json").exists())
 
     def test_degraded_build_preserves_previous_active_pointer(self):
         graph_root = self.output / self.graph_id
