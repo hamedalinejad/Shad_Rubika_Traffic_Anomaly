@@ -84,37 +84,92 @@ def _requested_grid_bounds(source_metadata: list[dict[str, Any]], timezone_name:
 def _grid_coverage_audit(timestamps: list[int], interval_ms: int = 120_000,
                          phase_ms: int = 60_000, expected_start_ms: int | None = None,
                          expected_end_ms: int | None = None) -> dict[str, Any]:
-    """Audit merged samples against canonical slots, including requested-range edges."""
-    if not timestamps:
-        return {"expected_slots": 0, "observed_grid_slots": 0, "missing_grid_slots": 0,
-                "coverage_ratio": 0.0, "off_grid_rows": 0, "largest_gap_slots": 0,
-                "gap_count": 0, "gap_ranges": [], "requested_range_audit": bool(expected_start_ms is not None and expected_end_ms is not None)}
-    slots = sorted({int(phase_ms + round((int(ts)-phase_ms)/interval_ms) * interval_ms) for ts in timestamps})
-    off_grid = sum(1 for ts in timestamps if abs(int(ts)-(phase_ms+round((int(ts)-phase_ms)/interval_ms)*interval_ms)) > 5000)
-    data_first, data_last = slots[0], slots[-1]
-    first = expected_start_ms if expected_start_ms is not None else data_first
-    last = expected_end_ms if expected_end_ms is not None else data_last
-    expected = max(1, ((last-first)//interval_ms)+1) if last >= first else 0
-    observed_slots = [slot for slot in slots if first <= slot <= last]
-    gaps = []
-    if expected:
-        if observed_slots and observed_slots[0] > first:
-            gaps.append({"after_timestamp_ms": None, "before_timestamp_ms": observed_slots[0], "missing_slots": int((observed_slots[0]-first)//interval_ms)})
+    """Audit canonical slots; off-grid rows never inflate observed coverage."""
+    interval_ms = int(interval_ms)
+    if interval_ms <= 0:
+        raise ValueError("interval_ms must be positive")
+    phase_ms = int(phase_ms)
+    requested_range = expected_start_ms is not None and expected_end_ms is not None
+
+    observed_slot_set: set[int] = set()
+    off_grid = 0
+    for raw_timestamp in timestamps:
+        timestamp = int(raw_timestamp)
+        offset = timestamp - phase_ms
+        lower_index, remainder = divmod(offset, interval_ms)
+        nearest_index = lower_index + (1 if remainder * 2 >= interval_ms else 0)
+        nearest_slot = phase_ms + nearest_index * interval_ms
+        if abs(timestamp - nearest_slot) <= 5_000:
+            observed_slot_set.add(int(nearest_slot))
+        else:
+            off_grid += 1
+
+    candidate_slots = sorted(observed_slot_set)
+    if requested_range:
+        first = int(expected_start_ms)
+        last = int(expected_end_ms)
+    elif candidate_slots:
+        first, last = candidate_slots[0], candidate_slots[-1]
+    else:
+        return {
+            "expected_slots": 0, "observed_grid_slots": 0, "missing_grid_slots": 0,
+            "coverage_ratio": 0.0, "off_grid_rows": int(off_grid),
+            "largest_gap_slots": 0, "gap_count": 0, "gap_ranges": [],
+            "gap_ranges_truncated": False, "requested_range_audit": False,
+            "data_first_slot_ms": None, "data_last_slot_ms": None,
+            "expected_start_slot_ms": None, "expected_end_slot_ms": None,
+        }
+
+    expected = max(0, ((last - first) // interval_ms) + 1) if last >= first else 0
+    observed_slots = [slot for slot in candidate_slots if first <= slot <= last]
+    gaps: list[dict[str, Any]] = []
+    if expected and not observed_slots:
+        gaps.append({
+            "after_timestamp_ms": None,
+            "before_timestamp_ms": None,
+            "missing_slots": int(expected),
+        })
+    elif expected:
+        if observed_slots[0] > first:
+            gaps.append({
+                "after_timestamp_ms": None,
+                "before_timestamp_ms": observed_slots[0],
+                "missing_slots": int((observed_slots[0] - first) // interval_ms),
+            })
         for left, right in zip(observed_slots, observed_slots[1:]):
-            missing = max(0, (right-left)//interval_ms-1)
+            missing = max(0, (right - left) // interval_ms - 1)
             if missing:
-                gaps.append({"after_timestamp_ms": left, "before_timestamp_ms": right, "missing_slots": int(missing)})
-        if observed_slots and observed_slots[-1] < last:
-            gaps.append({"after_timestamp_ms": observed_slots[-1], "before_timestamp_ms": None, "missing_slots": int((last-observed_slots[-1])//interval_ms)})
+                gaps.append({
+                    "after_timestamp_ms": left,
+                    "before_timestamp_ms": right,
+                    "missing_slots": int(missing),
+                })
+        if observed_slots[-1] < last:
+            gaps.append({
+                "after_timestamp_ms": observed_slots[-1],
+                "before_timestamp_ms": None,
+                "missing_slots": int((last - observed_slots[-1]) // interval_ms),
+            })
+
     observed = len(observed_slots)
-    missing = max(0, expected-observed)
-    return {"expected_slots": int(expected), "observed_grid_slots": int(observed),
-            "missing_grid_slots": int(missing), "coverage_ratio": round(min(1.0, observed/expected),6) if expected else 0.0,
-            "off_grid_rows": int(off_grid), "largest_gap_slots": int(max((g["missing_slots"] for g in gaps),default=0)),
-            "gap_count": len(gaps), "gap_ranges": gaps[:100], "gap_ranges_truncated": len(gaps)>100,
-            "requested_range_audit": bool(expected_start_ms is not None and expected_end_ms is not None),
-            "data_first_slot_ms": int(data_first), "data_last_slot_ms": int(data_last),
-            "expected_start_slot_ms": int(first), "expected_end_slot_ms": int(last)}
+    missing = max(0, expected - observed)
+    return {
+        "expected_slots": int(expected),
+        "observed_grid_slots": int(observed),
+        "missing_grid_slots": int(missing),
+        "coverage_ratio": round(min(1.0, observed / expected), 6) if expected else 0.0,
+        "off_grid_rows": int(off_grid),
+        "largest_gap_slots": int(max((gap["missing_slots"] for gap in gaps), default=0)),
+        "gap_count": len(gaps),
+        "gap_ranges": gaps[:100],
+        "gap_ranges_truncated": len(gaps) > 100,
+        "requested_range_audit": bool(requested_range),
+        "data_first_slot_ms": int(candidate_slots[0]) if candidate_slots else None,
+        "data_last_slot_ms": int(candidate_slots[-1]) if candidate_slots else None,
+        "expected_start_slot_ms": int(first),
+        "expected_end_slot_ms": int(last),
+    }
+
 
 def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
     write_json_atomic(path, payload)
