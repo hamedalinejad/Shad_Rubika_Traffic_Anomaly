@@ -224,8 +224,9 @@ function FormulaPreviewChart({ rows }: { rows: Array<Record<string, any>> }) {
 export function BaselineStudioPage() {
   const [info, setInfo] = useState<BaselineInfo | null>(null);
   const [selectedHistoryCollectionId, setSelectedHistoryCollectionId] = useState("");
+  const [baselineSource, setBaselineSource] = useState<"history_collection" | "collector_v4">("collector_v4");
   const [selectedPanelFolders, setSelectedPanelFolders] = useState<string[]>([]);
-  const [windowDays, setWindowDays] = useState("84");
+  const [windowDays, setWindowDays] = useState("100");
   const [previewData, setPreviewData] = useState<any>(null);
   const [previewError, setPreviewError] = useState("");
   const [previewBusy, setPreviewBusy] = useState(false);
@@ -313,7 +314,19 @@ export function BaselineStudioPage() {
   const selectedHistoryCollection = info?.history_collections?.find(
     (item) => item.id === selectedHistoryCollectionId,
   );
-  const eligibleHistoryPanels = (selectedHistoryCollection?.panels || []).filter((panel) => (panel.source_interval_seconds ?? 120) === 120);
+  const collectorV4Panels = (info?.items || [])
+    .filter((panel) => ["SHAD_RUBIKA_TRAFFIC", "SHAD_RUBIKA_SESSIONS"].includes(panel.series_id))
+    .map((panel) => ({
+      panel_folder: panel.panel_folder,
+      series_id: panel.series_id,
+      panel_title: panel.panel_title,
+      query_file: panel.query_file,
+      source_interval_seconds: 120,
+      rows: 0,
+    }));
+  const eligibleHistoryPanels = baselineSource === "collector_v4"
+    ? collectorV4Panels
+    : (selectedHistoryCollection?.panels || []).filter((panel) => (panel.source_interval_seconds ?? 120) === 120);
   const selectedHistoryPanels = eligibleHistoryPanels.filter((panel) => selectedPanelFolders.includes(panel.panel_folder));
   const targetCount = selectedHistoryPanels.length;
 
@@ -321,9 +334,13 @@ export function BaselineStudioPage() {
     const available = new Set(eligibleHistoryPanels.map((panel) => panel.panel_folder));
     setSelectedPanelFolders((previous) => {
       const retained = previous.filter((folder) => available.has(folder));
-      return retained.length ? retained : (eligibleHistoryPanels[0] ? [eligibleHistoryPanels[0].panel_folder] : []);
+      return retained.length ? retained : (
+        baselineSource === "collector_v4"
+          ? eligibleHistoryPanels.map((panel) => panel.panel_folder)
+          : (eligibleHistoryPanels[0] ? [eligibleHistoryPanels[0].panel_folder] : [])
+      );
     });
-  }, [selectedHistoryCollectionId, info]);
+  }, [selectedHistoryCollectionId, baselineSource, info]);
 
   function applyApiToken() {
     setDashboardApiToken(tokenDraft);
@@ -340,8 +357,10 @@ export function BaselineStudioPage() {
       setError("Baseline window must be a whole number between " + minWindow + " and " + maxWindow + " days.");
       return;
     }
-    if (!selectedHistoryCollection || !selectedHistoryPanels.length) {
-      setError("Select at least one supported panel/query from the selected History collection.");
+    if ((baselineSource === "history_collection" && !selectedHistoryCollection) || !selectedHistoryPanels.length) {
+      setError(baselineSource === "collector_v4"
+        ? "Select at least one Shad/Rubika Collector V4 graph."
+        : "Select at least one supported panel/query from the selected History collection.");
       return;
     }
     setBusy(true);
@@ -350,7 +369,9 @@ export function BaselineStudioPage() {
     try {
       const result = await postBaselineBuilderStart({
         mode: "selected_history",
-        history_collection_id: selectedHistoryCollection.id,
+        source_type: baselineSource === "collector_v4" ? "collector_v4" : "history_collection",
+        ...(baselineSource === "history_collection" && selectedHistoryCollection
+          ? { history_collection_id: selectedHistoryCollection.id } : {}),
         panel_folders: selectedHistoryPanels.map((panel) => panel.panel_folder),
         window_days: window,
         min_samples_ready: 1,
@@ -363,7 +384,7 @@ export function BaselineStudioPage() {
         "Formula v3 started · " + selectedHistoryPanels.length + " panel(s) · " +
         (result.max_parallel_panels || 1) + " panel workers × " +
         (result.reference_workers || info?.settings.reference_workers || 5) + " formula workers · " +
-        selectedHistoryCollection.label,
+        (baselineSource === "collector_v4" ? "Collector V4 SQLite snapshot" : selectedHistoryCollection?.label || "History collection"),
       );
       await refresh();
     } catch (reason) {
@@ -442,7 +463,7 @@ export function BaselineStudioPage() {
           <div>
             <h2>Baseline Studio</h2>
             <p className="baseline-muted">
-              Build Formula v3 previews for one, several or all eligible panels in an immutable History download or merged collection. Unselected panels remain untouched.
+              Build independent Formula v3 artifacts from either the immutable History collection or a consistent read-only snapshot of Collector V4 Hot/Cold SQLite. Raw Collector V4 data is never modified.
             </p>
           </div>
           <RunStatus status={active ? currentStatus : (currentStatus === "idle" ? "ready" : currentStatus)} />
@@ -501,6 +522,14 @@ export function BaselineStudioPage() {
 
         <div className="baseline-config-grid">
           <label className="baseline-field">
+            Baseline data source
+            <select value={baselineSource} onChange={(event) => setBaselineSource(event.target.value as "history_collection" | "collector_v4")} disabled={active || busy}>
+              <option value="collector_v4">Collector V4 · Shad/Rubika SQLite (recommended)</option>
+              <option value="history_collection">Immutable History collection</option>
+            </select>
+            <small>Collector V4 reads Hot and Cold databases under a snapshot lock, without modifying source records.</small>
+          </label>
+          {baselineSource === "history_collection" ? <label className="baseline-field">
             History collection
             <select
               value={selectedHistoryCollectionId}
@@ -518,7 +547,12 @@ export function BaselineStudioPage() {
             <small>
               Select any completed History download or merged History. Only integrity-checked panels present in that exact collection are processed.
             </small>
-          </label>
+          </label> : (
+            <div className="baseline-field baseline-history-selection">
+              <strong>Collector V4 SQLite source</strong>
+              <small>Shad/Rubika Traffic and Sessions are read directly from their Hot + Cold SQLite stores at build time. The resulting input snapshot is immutable and recorded in each artifact manifest.</small>
+            </div>
+          )}
           <div className="baseline-field">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
               <strong>Panel / Query selection</strong>
@@ -528,21 +562,21 @@ export function BaselineStudioPage() {
               </span>
             </div>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 8, maxHeight: 280, overflowY: "auto", padding: "8px 2px" }}>
-              {(selectedHistoryCollection?.panels || []).map((panel) => {
+              {eligibleHistoryPanels.map((panel) => {
                 const supported = (panel.source_interval_seconds ?? 120) === 120;
                 const checked = selectedPanelFolders.includes(panel.panel_folder);
                 return (
                   <label key={panel.panel_folder} style={{ display: "flex", alignItems: "flex-start", gap: 8, padding: 9, border: "1px solid var(--border, #dbe2ea)", borderRadius: 8, opacity: supported ? 1 : 0.55 }}>
                     <input type="checkbox" checked={checked} disabled={active || busy || !supported}
                       onChange={(event) => setSelectedPanelFolders((previous) => event.target.checked ? [...previous, panel.panel_folder] : previous.filter((folder) => folder !== panel.panel_folder))} />
-                    <span><strong>{panel.panel_title}</strong><small style={{ display: "block" }}>{panel.series_id} · {panel.source_interval_seconds ?? 120}s · {panel.rows.toLocaleString()} rows{supported ? "" : " · unsupported cadence"}</small></span>
+                    <span><strong>{panel.panel_title}</strong><small style={{ display: "block" }}>{panel.series_id} · {panel.source_interval_seconds ?? 120}s · {baselineSource === "collector_v4" ? "SQLite snapshot" : panel.rows.toLocaleString() + " rows"}{supported ? "" : " · unsupported cadence"}</small></span>
                   </label>
                 );
               })}
             </div>
             <small>Choose one, several or all. Unsupported cadences are disabled; only checked panels are processed.</small>
           </div>
-          {selectedHistoryCollection ? (
+          {baselineSource === "history_collection" && selectedHistoryCollection ? (
             <div className="baseline-field baseline-history-selection">
               <strong>{selectedHistoryCollection.label}</strong>
               <small>
@@ -554,7 +588,7 @@ export function BaselineStudioPage() {
             </div>
           ) : (
             <div className="baseline-field baseline-history-empty">
-              No eligible History collections are available. Download or merge History from the History Collector page first.
+              {baselineSource === "collector_v4" ? "No Shad/Rubika series are available in the Collector Registry." : "No eligible History collections are available. Download or merge History from the History Collector page first."}
             </div>
           )}
           <label className="baseline-field">
@@ -577,13 +611,13 @@ export function BaselineStudioPage() {
             <strong>{targetCount} / {eligibleHistoryPanels.length} panels</strong>
             <small>
               {selectedHistoryPanels.length
-                ? selectedHistoryPanels.reduce((sum, panel) => sum + panel.rows, 0).toLocaleString() + " source rows · " + selectedHistoryPanels.length + " independent Formula v3 artifacts"
-                : "Select one or more supported panels from the History collection."}
+                ? (baselineSource === "collector_v4" ? "SQLite snapshot at build time" : selectedHistoryPanels.reduce((sum, panel) => sum + panel.rows, 0).toLocaleString() + " source rows") + " · " + selectedHistoryPanels.length + " independent Formula v3 artifacts"
+                : "Select one or more supported panels."}
             </small>
           </div>
         </div>
         <div className="baseline-actions">
-          <button type="button" className="baseline-start" onClick={() => void startBuild()} disabled={active || busy || !info || !selectedHistoryCollection || !targetCount}>
+          <button type="button" className="baseline-start" onClick={() => void startBuild()} disabled={active || busy || !info || (baselineSource === "history_collection" && !selectedHistoryCollection) || !targetCount}>
             {busy ? "Please wait…" : "Start Baseline build"}
           </button>
           <button type="button" className="baseline-stop" onClick={() => void stopBuild()} disabled={!active || busy || Boolean(current?.stop_requested)}>
@@ -601,7 +635,7 @@ export function BaselineStudioPage() {
           <div>
             <h2>{selectedRunKey ? "Selected Baseline report" : "Live Baseline progress"}</h2>
             <p className="baseline-muted">
-              Builds each selected query from the chosen immutable History collection. Original and merged History files remain unchanged; this page never queries Grafana.
+              Builds each selected panel from the selected source. Collector V4 mode reads SQLite read-only and records an immutable snapshot; no Grafana query is made.
             </p>
           </div>
           {shownManifest && <RunStatus status={shownManifest.status} />}

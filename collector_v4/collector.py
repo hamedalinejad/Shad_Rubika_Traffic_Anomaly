@@ -98,10 +98,15 @@ def _body(graph, start_ms, end_ms, max_points):
     ):
         raise ValueError(f"{graph['graph_id']}: query must be a raw MySQL table query matching zabbix.history_uint and the registered itemid")
     alias = graph["value_alias"].replace("'", "''")
+    # Zabbix history_uint.clock is integer seconds. Use ceil bounds so the
+    # SQL range exactly represents [start_ms, end_ms): no pre-range point is
+    # accidentally included and no in-range final second is dropped.
+    start_seconds = (int(start_ms) + 999) // 1000
+    end_seconds = (int(end_ms) + 999) // 1000
     query["rawSql"] = (
         f"SELECT clock*1000 AS time, CAST(value AS CHAR) AS '{alias}' "
         f"FROM zabbix.history_uint WHERE itemid='{graph['itemid']}' "
-        f"AND clock >= {start_ms // 1000} AND clock < {end_ms // 1000} ORDER BY clock ASC"
+        f"AND clock >= {start_seconds} AND clock < {end_seconds} ORDER BY clock ASC"
     )
     query["maxDataPoints"] = max(2000, int(max_points))
     query["intervalMs"] = 1000
@@ -215,9 +220,16 @@ def _fetch_chunk(
 
 def _chunk_ranges(start_ms: int, end_ms: int, chunk_days: int):
     chunk_ms = max(1, int(chunk_days)) * 86400000
+    # Anchor every chunk boundary to the expected odd-minute 120s phase.
+    # Five-day chunks are an exact multiple of 120s, so this prevents a source
+    # sample delayed by a few seconds from straddling two historical chunks.
+    phase_ms, grid_ms = 60_000, 120_000
+    requested_start = max(0, int(start_ms))
+    aligned_start = requested_start - ((requested_start - phase_ms) % grid_ms)
+    aligned_start = max(0, aligned_start)
     return [
-        (cursor, min(end_ms, cursor + chunk_ms))
-        for cursor in range(max(0, int(start_ms)), int(end_ms), chunk_ms)
+        (cursor, min(int(end_ms), cursor + chunk_ms))
+        for cursor in range(aligned_start, int(end_ms), chunk_ms)
     ]
 
 
@@ -244,12 +256,16 @@ def _max_points_for_range(cfg, graph, store, ranges):
 
 
 def _expected_grid_coverage(start_ms, end_ms, points, *, now_ms, source_lag_seconds=600):
-    """Report observed cadence without imposing a fixed timestamp phase or retry grid.
+    """Audit the expected odd-minute 120s cadence without rejecting source rows.
 
-    The legacy field names are retained for metadata compatibility. Until cadence
-    and phase are independently calibrated, missing/off-grid counts deliberately
-    remain zero and never turn a successfully fetched chunk into retry work.
+    The expected grid is 00:01, 00:03, 00:05 ... local phase in epoch-ms terms.
+    A delayed source timestamp is assigned to its nearest slot for this audit;
+    the original timestamp is retained in SQLite. Leading/trailing chunk edges
+    are not counted as missing because chunk boundaries need not align to slots.
     """
+    grid_ms = 120_000
+    phase_ms = 60_000
+    phase_tolerance_ms = 30_000
     mature_end_ms = min(int(end_ms), int(now_ms) - max(0, int(source_lag_seconds)) * 1000)
     timestamps = set()
     for item in points:
@@ -259,17 +275,51 @@ def _expected_grid_coverage(start_ms, end_ms, points, *, now_ms, source_lag_seco
             continue
         if int(start_ms) <= ts < mature_end_ms:
             timestamps.add(ts)
+
     ordered = sorted(timestamps)
     deltas = [right - left for left, right in zip(ordered, ordered[1:]) if right > left]
     cadence_ms = sorted(deltas)[len(deltas) // 2] if deltas else None
+    mapped_slots: set[int] = set()
+    offsets: list[int] = []
+    for ts in ordered:
+        remainder = (ts - phase_ms) % grid_ms
+        signed_offset = remainder if remainder <= grid_ms // 2 else remainder - grid_ms
+        mapped_slots.add(ts - signed_offset)
+        offsets.append(abs(signed_offset))
+
+    missing_slots: list[int] = []
+    if mapped_slots:
+        first_slot, last_slot = min(mapped_slots), max(mapped_slots)
+        expected_slots = range(first_slot, last_slot + grid_ms, grid_ms)
+        missing_slots = [slot for slot in expected_slots if slot not in mapped_slots]
+    missing_ranges = []
+    for slot in missing_slots:
+        if missing_ranges and slot == missing_ranges[-1][1] + grid_ms:
+            missing_ranges[-1][1] = slot
+        else:
+            missing_ranges.append([slot, slot])
+
+    off_grid = sum(1 for offset in offsets if offset > phase_tolerance_ms)
+    expected_count = len(mapped_slots) + len(missing_slots)
     return {
-        "expected_points": 0,
-        "missing_points": 0,
-        "off_grid_points": 0,
-        "missing_ranges": [],
+        "expected_points": expected_count,
+        "missing_points": len(missing_slots),
+        "off_grid_points": off_grid,
+        "missing_ranges": [
+            {"start_ms": int(start), "end_ms": int(end)}
+            for start, end in missing_ranges[:1000]
+        ],
         "observed_intervals": len(deltas),
         "median_interval_seconds": round(cadence_ms / 1000.0, 3) if cadence_ms else None,
-        "timestamp_phase_assessment": "not_assessed",
+        "timestamp_phase_assessment": (
+            "odd_minute_phase_60s" if off_grid == 0
+            else "odd_minute_phase_with_delayed_or_off_phase_samples"
+        ),
+        "timestamp_offset_max_ms": max(offsets) if offsets else None,
+        "timestamp_offset_p95_ms": (
+            float(sorted(offsets)[min(len(offsets) - 1, int(math.ceil(len(offsets) * 0.95)) - 1)])
+            if offsets else None
+        ),
     }
 
 def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=None, request_semaphore=None):
@@ -558,7 +608,12 @@ def _collect_graph_with_store(cfg, graph, store, request_semaphore=None):
             or pending_after > 0
             or unresolved_after > 0
         )
-        quality_warnings = summary["conflicts"] > 0 or summary["invalid"] > 0
+        quality_warnings = (
+            summary["conflicts"] > 0
+            or summary["invalid"] > 0
+            or summary.get("missing_points", 0) > 0
+            or summary.get("off_grid_points", 0) > 0
+        )
         completed_status = "success_with_quality_warnings" if quality_warnings else "success"
         status = (
             ("partial_history" if incomplete else completed_status)

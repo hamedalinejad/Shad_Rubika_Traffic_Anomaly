@@ -884,25 +884,36 @@ class GraphStore:
                     part = timestamps[offset:offset + 400]
                     placeholders = ",".join("?" for _ in part)
                     query = (
-                        "SELECT timestamp_ms,value,value_raw FROM raw_points "
+                        "SELECT timestamp_ms,value,value_raw,collected_at_utc,source_lag_seconds,grid_status,query_hash "
+                        "FROM raw_points "
                         f"WHERE timestamp_ms IN ({placeholders})"
                     )
                     for item in cold.execute(query, part):
-                        verified[int(item[0])] = (item[1], item[2])
+                        verified[int(item[0])] = tuple(item)
                 for row in rows:
                     stored = verified.get(int(row[0]))
-                    expected_raw = row[6] if len(row) > 6 else None
-                    actual_raw = stored[1] if stored is not None else None
-                    exact_match = (
-                        stored is not None
-                        and _same_numeric_value(
-                            actual_raw if actual_raw is not None else stored[0],
-                            expected_raw if expected_raw is not None else row[1],
+                    expected = tuple(row)
+                    exact_match = stored is not None and len(expected) >= 7 and len(stored) == 7
+                    if exact_match:
+                        # Verify every persisted field, not just the metric value.
+                        # If a pre-existing Cold row has different quality or
+                        # provenance, keep the Hot copy and fail safely.
+                        exact_match = (
+                            int(stored[0]) == int(expected[0])
+                            and _same_numeric_value(stored[1], expected[1])
+                            and str(stored[2] or "") == str(expected[6] or "")
+                            and str(stored[3] or "") == str(expected[2] or "")
+                            and (
+                                stored[4] is None and expected[3] is None
+                                or stored[4] is not None and expected[3] is not None
+                                and abs(float(stored[4]) - float(expected[3])) <= 1e-9
+                            )
+                            and str(stored[5] or "") == str(expected[4] or "")
+                            and str(stored[6] or "") == str(expected[5] or "")
                         )
-                    )
                     if not exact_match:
                         cold.rollback()
-                        raise RuntimeError("Cold-store exact-value verification failed; Hot rows retained")
+                        raise RuntimeError("Cold-store full-row verification failed; Hot rows retained")
                 cold.commit()
 
             # Delete only after the verified Cold transaction has committed.

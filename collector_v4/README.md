@@ -46,14 +46,18 @@ python -m collector_v4.collector --retry-exhausted --graph shad_rubika_traffic
 
 ## Timestamp and quality semantics
 
-Source timestamps are preserved exactly. The collector does not snap them to a canonical 120-second grid or a fixed second/phase. Chunk diagnostics report observed timestamp intervals and their median; phase is explicitly `not_assessed` until it can be inferred and validated independently. Estimated coverage in metadata is a separate approximate storage statistic, not a rule for rejecting source timestamps or automatically retrying a successful query.
+Source timestamps are preserved exactly. Shad/Rubika samples are expected on a 120-second grid with a 60-second phase (`00:01, 00:03, 00:05 ...`). Chunk diagnostics map each observation to its nearest expected slot only for coverage auditing; a few seconds of source delay are accepted, their offset is reported, and no point is rejected or rewritten because of phase. Internal missing slots and offsets above 30 seconds are quality warnings, not data-deletion or automatic transport-retry rules. Chunk boundaries are aligned to the expected phase so delayed samples do not straddle adjacent historical chunks.
 
 Grafana's `maxDataPoints` hint uses the latest observed cadence when available and a conservative fallback before the first observations; it is not a timestamp acceptance rule. Each chunk is committed independently, so a failed range does not discard successful ranges.
+
+## Baseline V4 SQLite source
+
+`collector_v4/baseline_source.py` is the shared read-only source adapter for Baseline Builder, Live Formula and the Shad/Rubika `/api/points` route. It locks the Hot/Cold pair against insert/migration, opens both databases read-only, deduplicates identical Hot/Cold overlap, detects cross-store value mismatches, and writes immutable per-graph Parquet snapshots with an audit manifest. `historical_backfill` remains eligible. Conflict, stale, future and invalid rows are excluded from model input but are never removed from SQLite. The manifest includes per-database row counts/revisions, source time range, inclusion/exclusion counts, 2-minute slot coverage, timestamp offsets and a stable data-version ID.
 
 ## Storage
 
 Each graph has Hot and Cold SQLite stores. Hot retains the rolling configured window; older points are copied and value-verified in Cold before deletion from Hot. Exact `value_raw` text is retained alongside the floating-point analytical column. Exact raw values cannot be reconstructed for legacy rows whose source text was not retained before this schema existed.
 
-A per-graph OS file lock prevents two Collector instances from writing the same graph concurrently. SQLite WAL, bounded metadata refresh, per-store counters and bounded recent-timestamp cadence estimation are retained. The timestamp primary key is already indexed by SQLite; a redundant second timestamp index is removed during store initialization. Cold migration uses bounded, value-verified batches and deletes Hot rows only after each corresponding Cold batch has committed and passed exact-value verification.
+A per-graph OS file lock prevents two Collector instances from writing the same graph concurrently. SQLite WAL, bounded metadata refresh, per-store counters and bounded recent-timestamp cadence estimation are retained. The timestamp primary key is already indexed by SQLite; a redundant second timestamp index is removed during store initialization. Cold migration uses bounded, full-row-verified batches and deletes the Hot copy only after timestamp, numeric/raw value, collection time, source lag, quality state and query provenance all match in Cold. A mismatch keeps the Hot row intact. The overall source record remains in one of the two databases.
 
 Before production rollout, run the focused offline collector tests and validate Grafana query behavior against the live datasource. No raw database, artifact, or historical data needs to be deleted for these code changes.

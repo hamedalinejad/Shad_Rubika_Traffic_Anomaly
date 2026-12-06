@@ -41,13 +41,18 @@ class FormulaV4CollectorTests(unittest.TestCase):
             now_ms=660_000,
             source_lag_seconds=0,
         )
-        self.assertEqual(result["expected_points"], 0)
-        self.assertEqual(result["missing_points"], 0)
-        self.assertEqual(result["off_grid_points"], 0)
-        self.assertEqual(result["missing_ranges"], [])
+        self.assertEqual(result["expected_points"], 5)
+        self.assertEqual(result["missing_points"], 2)
+        self.assertEqual(result["off_grid_points"], 1)
+        self.assertEqual(result["missing_ranges"], [
+            {"start_ms": 300_000, "end_ms": 420_000}
+        ])
         self.assertEqual(result["observed_intervals"], 3)
         self.assertEqual(result["median_interval_seconds"], 120.0)
-        self.assertEqual(result["timestamp_phase_assessment"], "not_assessed")
+        self.assertEqual(
+            result["timestamp_phase_assessment"],
+            "odd_minute_phase_with_delayed_or_off_phase_samples",
+        )
 
     def test_partial_chunk_is_recoverable_and_missing_ranges_are_persisted(self):
         stats = {
@@ -407,6 +412,24 @@ class FormulaV4CollectorTests(unittest.TestCase):
         self.assertEqual(stats["conflicts"], 1)
         self.assertEqual(stats["invalid"], 1)
 
+    def test_empty_multi_hour_response_is_not_treated_as_complete_history(self):
+        class EmptyClient:
+            def query(self, body):
+                return {"results": {"A": {"frames": []}}}
+
+        with patch.object(collector, "_body", return_value={}), \
+             patch.object(collector, "extract_points", side_effect=collector.EmptyResultError), \
+             patch.object(collector.time, "sleep"):
+            points, retries, requests, errors = collector._fetch_chunk(
+                EmptyClient(), GRAPH, 1_000, 7_201_000, 2_000, retries=1
+            )
+        self.assertEqual(points, [])
+        self.assertEqual(retries, 1)
+        self.assertEqual(requests, 2)
+        self.assertTrue(errors)
+        self.assertTrue(errors[0]["retryable"])
+        self.assertIn("Empty successful response", errors[0]["message"])
+
     def test_empty_successful_chunk_is_not_added_to_recovery_queue(self):
         cfg = {"chunk_days": 5, "initial_fetch_workers": 1, "chunk_retries": 0, "fallback_cadence_seconds": 10}
         with patch.object(collector, "_fetch_chunk", return_value=([], 0)):
@@ -554,11 +577,16 @@ class FormulaV4CollectorTests(unittest.TestCase):
         self.assertAlmostEqual(coverage["inferred_cadence_seconds"], 15.014, places=3)
         self.assertGreater(coverage["coverage_ratio"], 0.99)
 
-    def test_incremental_chunk_ranges_are_bounded_and_do_not_round_timestamps(self):
-        ranges = collector._chunk_ranges(1001, 1001 + 11 * 86400000, 5)
+    def test_chunk_ranges_align_to_odd_minute_phase_without_losing_requested_coverage(self):
+        requested_start = 1_700_000_000_001
+        requested_end = requested_start + 11 * 86400000
+        ranges = collector._chunk_ranges(requested_start, requested_end, 5)
         self.assertEqual(len(ranges), 3)
-        self.assertEqual(ranges[0], (1001, 1001 + 5 * 86400000))
-        self.assertEqual(ranges[-1][1], 1001 + 11 * 86400000)
+        self.assertLessEqual(ranges[0][0], requested_start)
+        self.assertEqual(ranges[-1][1], requested_end)
+        self.assertTrue(all(left[1] == right[0] for left, right in zip(ranges, ranges[1:])))
+        self.assertEqual((ranges[0][0] - 60_000) % 120_000, 0)
+        self.assertTrue(all(end > start for start, end in ranges))
 
     def test_max_data_points_uses_inferred_cadence_as_a_hint(self):
         self.store.insert_points(

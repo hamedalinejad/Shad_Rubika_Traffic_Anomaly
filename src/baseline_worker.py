@@ -470,6 +470,7 @@ def _run_manual(
     pipeline_mode: str = "manual",
     min_samples_ready: int = 3,
     creator_lock_held: bool = False,
+    collector_v4_source: bool = False,
 ) -> dict[str, Any]:
     panel_started = time.perf_counter()
     if isinstance(total_panels, bool) or not isinstance(total_panels, int) or total_panels < 1:
@@ -483,7 +484,24 @@ def _run_manual(
     source_provenance: dict[str, Any] | None = None
     published_history_version_id: str | None = None
 
-    if raw_history_date or raw_history_run_id:
+    if collector_v4_source:
+        from collector_v4.baseline_source import create_graph_snapshot
+        snapshot = create_graph_snapshot(
+            panel["series_id"],
+            manifest_path.parent / "collector_v4_snapshots",
+            project_root=ROOT,
+        )
+        historical_path = Path(snapshot["parquet_path"]).resolve()
+        source_provenance = {
+            "source_type": "collector_v4_sqlite_snapshot",
+            "data_version_id": snapshot["manifest"]["data_version_id"],
+            "snapshot_manifest": str(Path(snapshot["manifest_path"]).resolve().relative_to(ROOT)),
+            "snapshot_parquet": str(historical_path.relative_to(ROOT)),
+            "snapshot_parquet_sha256": snapshot["manifest"]["snapshot_parquet_sha256"],
+            "source_audit": snapshot["manifest"],
+            "raw_sqlite_unchanged": True,
+        }
+    elif raw_history_date or raw_history_run_id:
         if history_version_id:
             raise ValueError("Select either a prepared-history snapshot or a raw History Collector run, not both.")
         if not raw_history_date or not raw_history_run_id:
@@ -853,6 +871,7 @@ def _run_manual(
         "algorithm_version": builder.meta.get("algorithm_version"),
         "artifact_schema_version": (builder.meta.get("formula_v3") or {}).get("artifact_schema_version"),
         "created_at_utc": _utc_now(),
+        "source_provenance": source_provenance or {},
         "window_start": builder.meta.get("window_start"),
         "window_end": builder.meta.get("window_end"),
         "ready_slots": int(ready),
@@ -984,6 +1003,8 @@ def run_worker(args: argparse.Namespace) -> int:
         initial_manifest.get("history_sources")
         if isinstance(initial_manifest.get("history_sources"), dict) else {}
     )
+    source_manifest = initial_manifest.get("source") if isinstance(initial_manifest.get("source"), dict) else {}
+    collector_v4_mode = bool(getattr(args, "source_collector_v4", False)) or str(source_manifest.get("source_type") or "").casefold() == "collector_v4_sqlite"
     selected_folders = initial_manifest.get("selected_folders")
     if not isinstance(selected_folders, list):
         selected_folders = []
@@ -1079,18 +1100,22 @@ def run_worker(args: argparse.Namespace) -> int:
                         f"Baseline folder {folder!r} is not an enabled History Collector Registry entry."
                     )
                 source = history_sources.get(folder)
-                if not isinstance(source, dict):
-                    raise RuntimeError(
-                        f"No existing Raw History run was assigned to {folder}. "
-                        "Download the History from the History Collector page first."
-                    )
-                date = str(source.get("date") or "")
-                source_run_id = str(source.get("run_id") or "")
-                if (
-                    not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date)
-                    or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", source_run_id)
-                ):
-                    raise RuntimeError(f"Invalid selected History run for {folder}.")
+                if collector_v4_mode:
+                    if not isinstance(source, dict) or source.get("source_type") != "collector_v4_sqlite":
+                        raise RuntimeError(f"Collector V4 source mapping is missing for {folder}.")
+                else:
+                    if not isinstance(source, dict):
+                        raise RuntimeError(
+                            f"No existing Raw History run was assigned to {folder}. "
+                            "Download the History from the History Collector page first."
+                        )
+                    date = str(source.get("date") or "")
+                    source_run_id = str(source.get("run_id") or "")
+                    if (
+                        not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date)
+                        or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", source_run_id)
+                    ):
+                        raise RuntimeError(f"Invalid selected History run for {folder}.")
                 expected.append(registry_by_folder[folder])
 
             expected_panels_for_stop = expected
@@ -1102,7 +1127,7 @@ def run_worker(args: argparse.Namespace) -> int:
             )
             manifest["source"] = {
                 **existing_source,
-                "source_type": "selected_history_collection",
+                "source_type": "collector_v4_sqlite" if collector_v4_mode else "selected_history_collection",
                 "grafana_download_during_baseline": False,
                 "history_sources": history_sources,
             }
@@ -1146,8 +1171,9 @@ def run_worker(args: argparse.Namespace) -> int:
                         manifest_path=manifest_path,
                         progress_path=progress_path,
                         stop_file=stop_file,
-                        raw_history_date=str(source["date"]),
-                        raw_history_run_id=str(source["run_id"]),
+                        raw_history_date=None if collector_v4_mode else str(source["date"]),
+                        raw_history_run_id=None if collector_v4_mode else str(source["run_id"]),
+                        collector_v4_source=collector_v4_mode,
                         total_panels=len(expected),
                         pipeline_mode=args.mode,
                         min_samples_ready=args.min_samples_ready,
@@ -1337,6 +1363,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--min-samples-ready", type=int, default=None)
     parser.add_argument("--max-parallel-panels", type=int, default=None)
     parser.add_argument("--stop-file", default=None)
+    parser.add_argument("--source-collector-v4", action="store_true")
     return parser
 
 

@@ -2,7 +2,7 @@
   "version": "3.0",
   "description": "Formula-v3 causal walk-forward engine configuration. The columns/output compatibility contract is retained for the existing Core reader until a separately accepted Core migration.",
   "window": {
-    "default_days": 84,
+    "default_days": 100,
     "min_days": 60,
     "allow_full_history": true,
     "minimum_coverage_ratio": 0.95
@@ -99,6 +99,9 @@
       "enabled": true,
       "history_weeks": 6,
       "window_radius_slots": 3,
+      "minimum_reference_samples": 18,
+      "minimum_reference_weeks": 4,
+      "minimum_level_samples": 180,
       "sigma_floor": 0.07,
       "level_window_hours": 24,
       "level_exclusion_hours": 2,

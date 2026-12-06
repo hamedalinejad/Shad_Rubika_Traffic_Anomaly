@@ -777,22 +777,64 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
     # Formula v3 uses a six-week causal reference plus a 14-day calibration
     # warm-up; the legacy per-weekday minimum-sample rule does not apply.
 
+    source_type = str(payload.get("source_type") or "history_collection").strip().casefold()
+    collector_v4_mode = source_type == "collector_v4"
+    if source_type not in {"history_collection", "collector_v4"}:
+        raise BaselineStudioError("Unsupported Baseline source_type.")
+
     history_collection_id = str(payload.get("history_collection_id") or "").strip()
-    selected_collection = next(
-        (
-            collection for collection in info.get("history_collections") or []
-            if collection.get("id") == history_collection_id
-        ),
-        None,
-    )
-    if selected_collection is None:
-        raise BaselineStudioError(
-            "Select one available History collection. The selected download or merged History may have been removed; refresh the catalog."
+    if collector_v4_mode:
+        try:
+            v4_registry = json.loads((PROJECT_ROOT / "collector_v4" / "registry.json").read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise BaselineStudioError(f"Collector V4 Registry is unavailable: {exc}") from exc
+        v4_series = {
+            str(graph.get("series_id") or "").casefold(): graph
+            for graph in (v4_registry.get("graphs") or []) if isinstance(graph, dict)
+        }
+        v4_panels = []
+        for item in panels:
+            graph = v4_series.get(str(item.get("series_id") or "").casefold())
+            if graph:
+                v4_panels.append({
+                    "panel_folder": item["panel_folder"],
+                    "series_id": item["series_id"],
+                    "rows": None,
+                    "start": None,
+                    "end": None,
+                    "graph_id": graph["graph_id"],
+                })
+        if not v4_panels:
+            raise BaselineStudioError("No Shad/Rubika panels are mapped to Collector V4.")
+        now_local = datetime.now()
+        selected_collection = {
+            "id": "collector_v4_sqlite",
+            "date": now_local.strftime("%Y-%m-%d"),
+            "run_id": "collector_v4",
+            "kind": "collector_v4_sqlite",
+            "name": "Collector V4 SQLite (read-only snapshot)",
+            "created_at_utc": _utc_now(),
+            "panels": v4_panels,
+        }
+    else:
+        selected_collection = next(
+            (
+                collection for collection in info.get("history_collections") or []
+                if collection.get("id") == history_collection_id
+            ),
+            None,
         )
+        if selected_collection is None:
+            raise BaselineStudioError(
+                "Select one available History collection. The selected download or merged History may have been removed; refresh the catalog."
+            )
 
     raw_folders = payload.get("panel_folders")
     if raw_folders is None:
-        raw_folders = [payload.get("panel_folder")] if payload.get("panel_folder") else []
+        raw_folders = [payload.get("panel_folder")] if payload.get("panel_folder") else (
+            [item["panel_folder"] for item in selected_collection.get("panels", [])]
+            if collector_v4_mode else []
+        )
     if not isinstance(raw_folders, list) or not raw_folders:
         raise BaselineStudioError("Select one or more panels, or use Select all.")
     selected_folders: list[str] = []
@@ -813,7 +855,7 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
         item = panel_by_folder.get(folder)
         if item is None or str(item.get("series_id") or "").casefold() != str(history_panel.get("series_id") or "").casefold():
             raise BaselineStudioError(f"History collection contains an unknown or mismatched Series mapping for {folder!r}.")
-        if not item.get("history_configured"):
+        if not collector_v4_mode and not item.get("history_configured"):
             raise BaselineStudioError(f"Selected History panel {item['series_id']} is no longer enabled in the History Collector Registry.")
         if int(item.get("source_interval_seconds") or 120) != 120:
             raise BaselineStudioError(f"Formula v3 requires a 120-second cadence; {item['series_id']} is configured for {item.get('source_interval_seconds')} seconds.")
@@ -825,9 +867,17 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
     if not _RUN_DATE_RE.fullmatch(date) or not _RUN_ID_RE.fullmatch(source_run_id):
         raise BaselineStudioError("The selected History collection has an invalid date/run identifier.")
     history_sources = {
-        folder: {"date": date, "run_id": source_run_id, "history_id": history_collection_id,
-                 "rows": history_panel.get("rows"), "start": history_panel.get("start"),
-                 "end": history_panel.get("end"), "created_at_utc": selected_collection.get("created_at_utc")}
+        folder: (
+            {
+                "source_type": "collector_v4_sqlite",
+                "graph_id": history_panel.get("graph_id"),
+                "series_id": history_panel.get("series_id"),
+            }
+            if collector_v4_mode else
+            {"date": date, "run_id": source_run_id, "history_id": history_collection_id,
+             "rows": history_panel.get("rows"), "start": history_panel.get("start"),
+             "end": history_panel.get("end"), "created_at_utc": selected_collection.get("created_at_utc")}
+        )
         for folder, _item, history_panel in selected_history_panels
     }
     selected_count = len(selected_folders)
@@ -872,18 +922,27 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
             "selected_panel_folders": selected_folders,
             "history_sources": history_sources,
             "source": {
-                "source_type": "selected_history_collection",
-                "history_root": str(info["storage"]["history_root"]),
-                "history_collection": {
-                    "id": selected_collection["id"],
-                    "date": selected_collection["date"],
-                    "run_id": selected_collection["run_id"],
-                    "kind": selected_collection["kind"],
-                    "name": selected_collection["name"],
-                    "panel_count": selected_count,
-                    "selected_panel_folders": selected_folders,
-                    "total_rows": sum(int(panel.get("rows") or 0) for _folder, _item, panel in selected_history_panels),
-                },
+                "source_type": "collector_v4_sqlite" if collector_v4_mode else "selected_history_collection",
+                **({
+                    "collector_v4": {
+                        "registry": "collector_v4/registry.json",
+                        "graph_ids": [panel.get("graph_id") for _folder, _item, panel in selected_history_panels],
+                        "read_only": True,
+                        "snapshot_consistency_lock": ".snapshot.lock",
+                    }
+                } if collector_v4_mode else {
+                    "history_root": str(info["storage"]["history_root"]),
+                    "history_collection": {
+                        "id": selected_collection["id"],
+                        "date": selected_collection["date"],
+                        "run_id": selected_collection["run_id"],
+                        "kind": selected_collection["kind"],
+                        "name": selected_collection["name"],
+                        "panel_count": selected_count,
+                        "selected_panel_folders": selected_folders,
+                        "total_rows": sum(int(panel.get("rows") or 0) for _folder, _item, panel in selected_history_panels),
+                    },
+                }),
                 "history_sources": history_sources,
                 "grafana_download_during_baseline": False,
             },
@@ -950,6 +1009,8 @@ def _start_run(payload: dict[str, Any]) -> dict[str, Any]:
             "--stop-file",
             str(stop_file),
         ]
+        if collector_v4_mode:
+            command.append("--source-collector-v4")
         environment = os.environ.copy()
         environment["PYTHONUNBUFFERED"] = "1"
         # The worker writes Unicode reports (including non-ASCII symbols) to a

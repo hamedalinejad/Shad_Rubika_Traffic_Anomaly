@@ -622,6 +622,55 @@ def api_points(series_id: str, limit: int = 200) -> dict[str, Any]:
     meta = series[sid]
     if not meta.get("enabled", True):
         return {"series_id": sid, "items": [], "status": "unavailable", "reason": "series_disabled"}
+
+    # Shad/Rubika Traffic and Sessions are served from the same authoritative
+    # Collector V4 Hot/Cold SQLite stores used by Baseline and Live Formula.
+    # Do not silently fall back to the legacy Collector Bus if V4 is missing.
+    if sid in {"SHAD_RUBIKA_TRAFFIC", "SHAD_RUBIKA_SESSIONS"}:
+        try:
+            from collector_v4.baseline_source import load_v4_registry, read_graph_points
+            graph = load_v4_registry(ROOT).get(sid)
+            if graph is None:
+                raise RuntimeError(f"{sid} is missing from Collector V4 Registry.")
+            limit = max(1, min(int(limit), 5000))
+            now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+            rows, audit = read_graph_points(
+                graph,
+                project_root=ROOT,
+                lower_ms=now_ms - 14 * 86_400_000,
+                upper_ms=now_ms + 120_000,
+                now_ms=now_ms,
+            )
+            items = []
+            for row in rows[-limit:]:
+                items.append({
+                    "series_id": sid,
+                    "source_timestamp_ms": int(row["timestamp_ms"]),
+                    "baseline_slot_timestamp_ms": int(row["baseline_slot_timestamp_ms"]),
+                    "baseline_slot_offset_ms": int(row["baseline_slot_offset_ms"]),
+                    "value": float(row["value"]),
+                    "grid_status": str(row.get("source_quality") or "unknown"),
+                    "collected_at_utc": row.get("collected_at_utc"),
+                    "source_lag_seconds": row.get("source_lag_seconds"),
+                    "id": int(row["timestamp_ms"]),
+                })
+            return {
+                "series_id": sid,
+                "items": items,
+                "status": "ok" if items else "no_data",
+                "count": len(items),
+                "source": "collector_v4_hot_cold_sqlite",
+                "source_audit": audit,
+            }
+        except Exception as exc:
+            return {
+                "series_id": sid,
+                "items": [],
+                "status": "unavailable",
+                "reason": f"collector_v4_sqlite_unavailable: {type(exc).__name__}: {exc}",
+                "source": "collector_v4_hot_cold_sqlite",
+            }
+
     table = str(meta.get("bus_table") or "").strip()
     if not table or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table):
         return {"series_id": sid, "items": [], "status": "unavailable", "reason": "invalid_registry_table"}

@@ -1,10 +1,10 @@
 """Restart-safe, causal Formula v3 live Shadow evaluator.
 
 The evaluator is intentionally isolated from Core's active Baseline and from
-Collector writes. It reads a bounded history window from the configured Bus,
-recomputes the canonical Formula v3 walk-forward model, and persists only a
-small derived tail in its own SQLite cache. A cache miss or process restart is
-safe: the Bus remains the source of truth and the tail is rebuilt from it.
+Collector writes. It reads a causal history window from the read-only Collector
+V4 Hot/Cold SQLite snapshot, recomputes Formula v3, and persists only a small
+derived tail in its own SQLite cache. A cache miss or process restart is safe:
+Collector V4 remains the source of truth and the tail is rebuilt from it.
 """
 from __future__ import annotations
 
@@ -15,9 +15,12 @@ import math
 import re
 import sqlite3
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from collector_v4.baseline_source import load_v4_registry, read_graph_points
 
 import numpy as np
 import pandas as pd
@@ -264,13 +267,16 @@ def _normalise_observations(rows: list[dict[str, Any]]) -> pd.DataFrame:
     latest_by_slot: dict[int, tuple[int, int, float]] = {}
     for row in rows:
         status = str(row.get("grid_status") or "unknown").strip().casefold()
-        if status in {"interpolated", "conflict"}:
+        # historical_backfill is valid source history, not a bad-quality label.
+        # Exclude only explicit unusable quality states; delayed odd-minute
+        # timestamps remain eligible and are mapped to their nearest 120s slot.
+        if status in {"interpolated", "conflict", "stale", "future_timestamp", "invalid"}:
             continue
         try:
             timestamp = int(row["source_ts"])
         except (TypeError, ValueError, OverflowError):
             continue
-        if timestamp <= 0:
+        if timestamp <= 0 or timestamp > int(time.time() * 1000) + 120_000:
             continue
         value = _finite(row.get("raw_value"))
         if value is None or value <= -1:
@@ -569,53 +575,36 @@ def build_live_formula_v3_shadow(
     artifact is READY. No interpolation, zero-fill, or future observations
     are introduced. A separate cache survives API process restarts.
     """
-    collector_cfg = _read_json(project_root / "config" / "collector.json")
     baseline_cfg = _read_json(project_root / "config" / "baseline.json")
-    bus_cfg = collector_cfg.get("bus") or {}
-    bus_path = Path(str(bus_cfg.get("sqlite_path") or "data/bus/points.sqlite")).expanduser()
-    if not bus_path.is_absolute():
-        bus_path = project_root / bus_path
-    table_default = str(bus_cfg.get("table") or "points")
-    registry = {
-        str(item.get("series_id") or "").strip(): item
-        for item in collector_cfg.get("series") or []
-        if isinstance(item, dict) and str(item.get("series_id") or "").strip()
-    }
+    registry = load_v4_registry(project_root)
     formula_cfg = ((baseline_cfg.get("algorithm") or {}).get("formula_v3") or {})
     if not isinstance(formula_cfg, dict) or formula_cfg.get("enabled") is not True:
         return {
             sid: {"status": "live_disabled", "reason": "Formula v3 is disabled in baseline.json.", "points": []}
             for sid in requested
         }
-    if not bus_path.is_file():
-        return {
-            sid: {"status": "bus_unavailable", "reason": f"Collector Bus database not found: {bus_path}", "points": []}
-            for sid in requested
-        }
-
     cache_path = project_root / "data" / "baseline" / "formula_v3_live_cache.sqlite"
     results: dict[str, dict[str, Any]] = {}
-    with _LOCK, sqlite3.connect(bus_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=15.0) as bus:
-        bus.row_factory = sqlite3.Row
-        bus.execute("PRAGMA query_only=ON")
+    with _LOCK:
         for series_id, raw_timestamps in requested.items():
             item = registry.get(series_id)
             if not item:
                 results[series_id] = {"status": "series_unregistered", "reason": "Series is absent from Collector Registry.", "points": []}
                 continue
-            if item.get("enabled") is not True:
-                results[series_id] = {"status": "series_disabled", "reason": "Series is disabled in Collector Registry.", "points": []}
-                continue
-            table = str(item.get("bus_table") or table_default).strip()
-            if not _IDENTIFIER.fullmatch(table):
-                results[series_id] = {"status": "invalid_bus_table", "reason": "Invalid Bus table identifier in Collector Registry.", "points": []}
+            if item.get("enabled") is False:
+                results[series_id] = {"status": "series_disabled", "reason": "Series is disabled in Collector V4 Registry.", "points": []}
                 continue
             timestamps = sorted({int(value) for value in raw_timestamps if int(value) > 0})
             if not timestamps:
                 results[series_id] = {"status": "no_requested_timestamps", "reason": None, "points": []}
                 continue
-            upper_ms = max(timestamps) + _GRID_MS // 2
-            lower_ms = min(timestamps) - _HISTORY_MS
+            # Include only the canonical slot containing the latest requested
+            # source point, not the next slot; no future slot can leak in.
+            upper_ms = max(_slot(timestamp) for timestamp in timestamps) + _GRID_MS // 2
+            # Six weekly recurrences + 26h Level lookback + 14d calibration
+            # require about 71.1 days. Read a full 84-day causal context from
+            # Collector V4 SQLite; never fall back to the legacy Bus or old CSV.
+            lower_ms = min(timestamps) - 84 * 86_400_000
             frozen_points: list[dict[str, Any]] = []
             frozen_meta: dict[str, Any] = {
                 "mode": "frozen_historical_v3_test_only",
@@ -624,28 +613,45 @@ def build_live_formula_v3_shadow(
                 "not_operational_ready": True,
             }
             try:
-                bus_rows, bus_fingerprint = _bus_rows(bus, table, series_id, lower_ms, upper_ms)
-                artifact_rows, artifact_fingerprint, artifact_path = _historical_artifact_rows(
-                    project_root, series_id, min(timestamps)
+                source_rows, source_audit = read_graph_points(
+                    item, project_root=project_root, lower_ms=lower_ms, upper_ms=upper_ms
                 )
-                frozen_anchor = _latest_ready_artifact_anchor(artifact_rows)
+                bus_rows = [
+                    {
+                        "row_id": index,
+                        "source_ts": row["timestamp_ms"],
+                        "raw_value": row["value"],
+                        "grid_status": row.get("source_quality") or "unknown",
+                    }
+                    for index, row in enumerate(source_rows)
+                ]
+                bus_fingerprint = (
+                    f"collector_v4:{source_audit['data_version_id']}:"
+                    f"{source_audit['rows_sha256']}"
+                )
+                # All historical context comes from the same authoritative
+                # Hot/Cold SQLite source. Saved legacy artifacts are not mixed in.
+                artifact_rows: list[dict[str, Any]] = []
+                artifact_fingerprint = bus_fingerprint
+                artifact_path = None
+                frozen_anchor = None
                 frozen_points, frozen_meta = _build_frozen_reference_points(
                     timestamps, artifact_rows, bus_rows, formula_cfg, frozen_anchor
                 )
                 frozen_meta.update({
-                    "historical_context_rows": len(artifact_rows),
+                    "historical_context_rows": len(bus_rows),
                     "live_bus_rows": len(bus_rows),
                     "historical_context_source": artifact_fingerprint,
                     "historical_context_artifact": artifact_path,
                 })
                 # Artifact rows are inserted first; current Bus rows win when
                 # both sources contain the same canonical slot.
-                rows = artifact_rows + bus_rows
-                fingerprint = f"{bus_fingerprint}:artifact:{artifact_fingerprint}"
+                rows = bus_rows
+                fingerprint = f"{bus_fingerprint}:source:collector_v4_sqlite"
                 config_signature = hashlib.sha256(
                     json.dumps(formula_cfg, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
                 ).hexdigest()
-                fingerprint = f"{fingerprint}:{table}:model-v3-r{_CACHE_MODEL_REVISION}:{config_signature}"
+                fingerprint = f"{fingerprint}:model-v3-r{_CACHE_MODEL_REVISION}:{config_signature}"
                 cached = _read_cached(cache_path, series_id, fingerprint, timestamps)
                 if cached is not None:
                     calibration_days = float(formula_cfg.get("calibration_days", 14))
@@ -659,10 +665,11 @@ def build_live_formula_v3_shadow(
                     results[series_id] = {
                         "status": "shadow_ready" if cached_ready else "shadow_warmup",
                         "reason": None if cached_ready else "Live Formula v3 points exist, but none are READY yet.",
-                        "source": "saved_artifact_warm_started" if artifact_rows else "persistent_live_cache",
+                        "source": "collector_v4_sqlite",
                         "historical_context_source": artifact_fingerprint,
                         "historical_context_artifact": artifact_path,
-                        "historical_context_rows": len(artifact_rows),
+                        "historical_context_rows": len(bus_rows),
+                        "collector_v4_source_audit": source_audit,
                         "live_bus_rows": len(bus_rows),
                         "frozen_reference_points": frozen_points,
                         "frozen_reference_meta": frozen_meta,
@@ -671,9 +678,10 @@ def build_live_formula_v3_shadow(
                             "algorithm_version": 3,
                             "diagnostics": {
                                 "minimum_calibration_samples": minimum_calibration_samples,
-                                "historical_context_rows": len(artifact_rows),
+                                "historical_context_rows": len(bus_rows),
                                 "live_bus_rows": len(bus_rows),
-                                "history_source": "saved_formula_v3_artifact_raw_values" if artifact_rows else "collector_bus_only",
+                                "history_source": "collector_v4_hot_cold_sqlite",
+                                "collector_v4_source_audit": source_audit,
                             },
                         },
                         "matched_rows": len(cached),
@@ -684,7 +692,7 @@ def build_live_formula_v3_shadow(
                 if frame.empty:
                     results[series_id] = {
                         "status": "no_usable_observations",
-                        "reason": "No valid observations exist in the saved artifact plus live Bus context.",
+                        "reason": "No model-eligible observations exist in Collector V4 Hot/Cold SQLite for the requested causal window.",
                         "frozen_reference_points": frozen_points,
                         "frozen_reference_meta": frozen_meta,
                         "points": [],
@@ -725,7 +733,7 @@ def build_live_formula_v3_shadow(
                     points.append(point)
                 if points:
                     # Persist the most recent derived tail, not the full raw
-                    # history. The Bus remains authoritative for rebuilds.
+                    # history. Collector V4 Hot/Cold SQLite remains authoritative.
                     tail = list(by_timestamp.values())[-_CACHE_TAIL_ROWS:]
                     _write_cached(cache_path, series_id, fingerprint, tail)
                 points_ready = any(
@@ -739,20 +747,22 @@ def build_live_formula_v3_shadow(
                         else "Matched live timestamps exist, but Formula v3 has no READY samples yet."
                         if points else "No requested live timestamps have a valid canonical slot."
                     ),
-                    "source": "saved_artifact_warm_started" if artifact_rows else "collector_bus_recomputed",
+                    "source": "collector_v4_sqlite_recomputed",
                     "historical_context_source": artifact_fingerprint,
                     "historical_context_artifact": artifact_path,
-                    "historical_context_rows": len(artifact_rows),
+                    "historical_context_rows": len(bus_rows),
                     "live_bus_rows": len(bus_rows),
+                    "collector_v4_source_audit": source_audit,
                     "frozen_reference_points": frozen_points,
                     "frozen_reference_meta": frozen_meta,
                     "matched_rows": len(points),
                     "formula_v3": {
                         "diagnostics": {
                             **(metadata.get("diagnostics") or {}),
-                            "historical_context_rows": len(artifact_rows),
+                            "historical_context_rows": len(bus_rows),
                             "live_bus_rows": len(bus_rows),
-                            "history_source": "saved_formula_v3_artifact_raw_values" if artifact_rows else "collector_bus_only",
+                            "history_source": "collector_v4_hot_cold_sqlite",
+                            "collector_v4_source_audit": source_audit,
                         },
                         "algorithm": metadata.get("algorithm"),
                         "algorithm_version": metadata.get("algorithm_version"),

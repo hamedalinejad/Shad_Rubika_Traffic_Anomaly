@@ -45,6 +45,9 @@ def build_formula_v3_walk_forward(
     level_exclusion_hours = float(cfg.get("level_exclusion_hours", 2))
     calibration_days = float(cfg.get("calibration_days", 14))
     calibration_coverage = float(cfg.get("minimum_calibration_coverage_ratio", 0.95))
+    minimum_reference_samples = int(cfg.get("minimum_reference_samples", 18))
+    minimum_reference_weeks = int(cfg.get("minimum_reference_weeks", 4))
+    minimum_level_samples = int(cfg.get("minimum_level_samples", 180))
     if weeks != 6 or radius != 3:
         raise ValueError("Formula v3 requires six history weeks and a +/-3-slot reference window.")
     if not np.isfinite(sigma_floor) or sigma_floor <= 0:
@@ -57,6 +60,12 @@ def build_formula_v3_walk_forward(
         raise ValueError("Formula v3 calibration_days must be finite and positive.")
     if not 0 < calibration_coverage <= 1:
         raise ValueError("Formula v3 calibration coverage ratio must be in (0, 1].")
+    if not 1 <= minimum_reference_samples <= weeks * (2 * radius + 1):
+        raise ValueError("Formula v3 minimum_reference_samples must be between 1 and 42.")
+    if not 1 <= minimum_reference_weeks <= weeks:
+        raise ValueError("Formula v3 minimum_reference_weeks must be between 1 and 6.")
+    if minimum_level_samples < 1:
+        raise ValueError("Formula v3 minimum_level_samples must be positive.")
 
     ordered = frame.sort_values("baseline_slot_timestamp_ms").reset_index(drop=True)
     ts_raw = pd.to_numeric(ordered["baseline_slot_timestamp_ms"], errors="coerce").to_numpy(dtype=np.float64)
@@ -80,6 +89,7 @@ def build_formula_v3_walk_forward(
     base = np.full(n, np.nan, dtype=np.float64)
     sigma = np.full(n, np.nan, dtype=np.float64)
     reference_count = np.zeros(n, dtype=np.int16)
+    reference_week_count = np.zeros(n, dtype=np.int8)
 
     # Build each weekly recurrence as a vectorized block. Six independent
     # recurrence blocks are computed concurrently; each uses binary search
@@ -129,6 +139,10 @@ def build_formula_v3_walk_forward(
                 range(1, weeks + 1),
             ))
         reference_matrix = np.concatenate(weekly_blocks, axis=1)
+        week_counts = np.column_stack([
+            np.isfinite(block).any(axis=1) for block in weekly_blocks
+        ]).sum(axis=1).astype(np.int8)
+        reference_week_count[start:end] = week_counts
         chunk_has_reference = np.isfinite(reference_matrix).any(axis=1)
         if not np.any(chunk_has_reference):
             return
@@ -191,7 +205,9 @@ def build_formula_v3_walk_forward(
         level_count = level_count_future.result()
     level_compute_seconds = perf_counter() - level_started
 
-    expected = base + level
+    # The source metrics are non-negative; clamp the expected log level at
+    # log1p(0)=0 so the central line cannot become physically impossible.
+    expected = np.maximum(0.0, base + level)
     z = np.full(n, np.nan, dtype=np.float64)
     z_mask = np.isfinite(x) & np.isfinite(expected) & np.isfinite(sigma) & (sigma > 0)
     z[z_mask] = (x[z_mask] - expected[z_mask]) / sigma[z_mask]
@@ -233,17 +249,26 @@ def build_formula_v3_walk_forward(
     minimum_calibration_samples = int(np.ceil(expected_calibration_samples * calibration_coverage))
     with np.errstate(over="ignore", invalid="ignore"):
         expected_raw = np.expm1(expected)
-        lower50, upper50 = np.expm1(expected - m50 * sigma), np.expm1(expected + m50 * sigma)
-        lower80, upper80 = np.expm1(expected - m80 * sigma), np.expm1(expected + m80 * sigma)
+        lower50 = np.maximum(0.0, np.expm1(expected - m50 * sigma))
+        upper50 = np.expm1(expected + m50 * sigma)
+        lower80 = np.maximum(0.0, np.expm1(expected - m80 * sigma))
+        upper80 = np.expm1(expected + m80 * sigma)
     finite_bands = (
         np.isfinite(lower50) & np.isfinite(upper50)
         & np.isfinite(lower80) & np.isfinite(upper80)
     )
 
     status = np.full(n, "INSUFFICIENT_REFERENCE", dtype=object)
-    has_reference = np.isfinite(base) & np.isfinite(sigma)
+    has_reference = (
+        np.isfinite(base) & np.isfinite(sigma)
+        & (reference_count >= minimum_reference_samples)
+        & (reference_week_count >= minimum_reference_weeks)
+    )
     status[has_reference] = "INSUFFICIENT_LEVEL"
-    has_level = has_reference & np.isfinite(level)
+    has_level = (
+        has_reference & np.isfinite(level)
+        & (level_count >= minimum_level_samples)
+    )
     status[has_level] = "CALIBRATION_WARMUP"
     calibrated = has_level & np.isfinite(m50) & np.isfinite(m80) & (
         calibration_count >= minimum_calibration_samples
@@ -258,6 +283,7 @@ def build_formula_v3_walk_forward(
         "value_log1p": x,
         "base": base,
         "reference_count": reference_count,
+        "reference_week_count": reference_week_count,
         "sigma": sigma,
         "residual": residual,
         "clean_residual": clean_residual,
@@ -288,12 +314,20 @@ def build_formula_v3_walk_forward(
         "reference_count_min": int(reference_count[reference_count > 0].min()) if np.any(reference_count > 0) else 0,
         "reference_count_median": float(np.median(reference_count[reference_count > 0])) if np.any(reference_count > 0) else 0.0,
         "reference_count_max": int(reference_count.max()) if n else 0,
+        "reference_week_count_min": int(reference_week_count.min()) if n else 0,
+        "reference_week_count_median": float(np.median(reference_week_count)) if n else 0.0,
+        "minimum_reference_samples": minimum_reference_samples,
+        "minimum_reference_weeks": minimum_reference_weeks,
+        "minimum_level_samples": minimum_level_samples,
         "level_sample_count_median": float(np.median(level_count[level_count > 0])) if np.any(level_count > 0) else 0.0,
         "calibration_sample_count_median": float(np.median(calibration_count[calibration_count > 0])) if np.any(calibration_count > 0) else 0.0,
         "minimum_calibration_samples": minimum_calibration_samples,
         "latest_input_timestamp_ms": int(timestamps[-1]),
         "future_samples_used": 0,
         "reference_max_samples": weeks * (2 * radius + 1),
+        "minimum_reference_samples": minimum_reference_samples,
+        "minimum_reference_weeks": minimum_reference_weeks,
+        "minimum_level_samples": minimum_level_samples,
         "reference_workers": reference_workers,
         "reference_chunk_rows": reference_chunk_rows,
         "reference_compute_seconds": round(reference_compute_seconds, 6),
@@ -309,6 +343,10 @@ def build_formula_v3_walk_forward(
         "history_weeks": weeks,
         "window_radius_slots": radius,
         "reference_max_samples": weeks * (2 * radius + 1),
+        "minimum_reference_samples": minimum_reference_samples,
+        "minimum_reference_weeks": minimum_reference_weeks,
+        "minimum_level_samples": minimum_level_samples,
+        "readiness_policy_version": 2,
         "sigma_formula": "max(1.4826 * MAD(R_t), 0.07)",
         "level_window": f"[t-{level_window_hours + level_exclusion_hours:g}h, t-{level_exclusion_hours:g}h]",
         "level_mask": "abs(residual_i / sigma_i) < 3",
