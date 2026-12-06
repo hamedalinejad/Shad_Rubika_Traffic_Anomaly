@@ -584,16 +584,17 @@ class CoreWorker:
             handle.seek(0, os.SEEK_END)
             if handle.tell() == 0:
                 # msvcrt.locking operates on a byte range.
-                handle.write(b"\\0")
+                handle.write(b" ")
                 handle.flush()
 
             handle.seek(0)
-            existing = handle.read().decode("utf-8", errors="replace").strip().strip("\\0").strip()
+            existing = handle.read().decode("utf-8", errors="replace").strip()
 
             # Migration guard for lock files written by the previous O_EXCL /
-            # PID-only implementation. Never steal from an old live Core.
+            # PID-only implementation. Those files use tab-delimited metadata.
+            # Never steal ownership from an old live Core process.
             if existing and not existing.startswith(_CORE_WRITER_LOCK_MARKER):
-                parts = existing.split("\\t")
+                parts = existing.split(chr(9))
                 try:
                     legacy_pid = int(parts[0])
                 except (ValueError, IndexError):
@@ -634,8 +635,8 @@ class CoreWorker:
                 os_locked = True
             except OSError as exc:
                 handle.seek(0)
-                owner_text = handle.read().decode("utf-8", errors="replace").strip().strip("\\0").strip()
-                owner_parts = owner_text.split("\\t") if owner_text else []
+                owner_text = handle.read().decode("utf-8", errors="replace").strip()
+                owner_parts = owner_text.split(chr(9)) if owner_text else []
                 owner_pid = "unknown"
                 try:
                     if owner_parts and owner_parts[0] == _CORE_WRITER_LOCK_MARKER:
@@ -650,10 +651,12 @@ class CoreWorker:
                     "Run only one Core loop against a given alerts database."
                 ) from exc
 
-            token = (
-                f"{_CORE_WRITER_LOCK_MARKER}\\t{os.getpid()}\\t{time.time():.6f}\\t"
-                f"{uuid.uuid4().hex}\\n"
-            )
+            token = chr(9).join((
+                _CORE_WRITER_LOCK_MARKER,
+                str(os.getpid()),
+                f"{time.time():.6f}",
+                uuid.uuid4().hex,
+            )) + chr(10)
             handle.seek(0)
             handle.truncate(0)
             handle.write(token.encode("utf-8"))
