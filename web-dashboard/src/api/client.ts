@@ -312,8 +312,8 @@ export async function fetchLatestBaselineV4BuildJob(): Promise<any> {
   return fetchJson("/api/baseline-v4/build-jobs/latest");
 }
 
-export async function fetchBaselineV4Live(seriesTimestamps: Record<string, number[]>): Promise<any> {
-  return postJson("/api/baseline-v4/live", { series_timestamps: seriesTimestamps }, undefined, 120_000);
+export async function fetchBaselineV4Overlay(seriesTimestamps: Record<string, number[]>): Promise<any> {
+  return postJson("/api/baseline-v4/live", { series_timestamps: seriesTimestamps }, undefined, 30_000);
 }
 
 export async function fetchForecastRegistry(): Promise<any> {
