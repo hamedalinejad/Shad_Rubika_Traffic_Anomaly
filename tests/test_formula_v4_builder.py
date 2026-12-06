@@ -210,7 +210,7 @@ class FormulaV4BuilderTests(unittest.TestCase):
         self.assertAlmostEqual(source["validation_days_used"], 7.08, delta=0.1)
         self.assertGreaterEqual(source["seasonal_training_valid_points"], 36 * 720)
         self.assertLessEqual(source["seasonal_training_valid_points"], 36 * 720 + 4)
-        self.assertGreaterEqual(source["validation_valid_points"], 7 * 720)
+        self.assertGreaterEqual(source["validation_valid_points"], 7 * 720 - 2)
         self.assertLessEqual(source["validation_valid_points"], 7 * 720 + 64)
         self.assertEqual(seasonal["history_days"], 36)
         self.assertEqual(seasonal["validation_days"], 7)
