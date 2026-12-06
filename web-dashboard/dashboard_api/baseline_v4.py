@@ -697,7 +697,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     return {
         "graph_id": graph_id, "artifact_id": artifact_id, "status": status,
         "quality": artifact["quality"], "source": artifact["source"],
-        "seasonal": {k: v for k, v in artifact["seasonal"].items() if k != "slots"},
+        "seasonal": {k: v for k, v in artifact["seasonal"].items() if k not in {"slots", "weekly_slots"}},
         "calibration": artifact["calibration"], "diagnostics": artifact["diagnostics"],
     }
 
