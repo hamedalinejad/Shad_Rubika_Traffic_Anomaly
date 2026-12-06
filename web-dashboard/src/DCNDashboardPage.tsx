@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, RefreshCw, Search, Waves } from "lucide-react";
-import { errorMessage, fetchBaselineCurves, fetchDcnDashboard, fetchForecastLive, fetchForecastRegistry, fetchMciWanDashboard, fetchSourceDashboard } from "./api/client";
+import { errorMessage, fetchBaselineCurves, fetchBaselineV4Live, fetchDcnDashboard, fetchForecastLive, fetchForecastRegistry, fetchMciWanDashboard, fetchSourceDashboard } from "./api/client";
 import "./QueryAnalytics.css";
 
 type DcnPoint = {
@@ -108,6 +108,8 @@ type V4LayerVisibility = { actual: boolean; seasonal: boolean; near: boolean; mi
 type V4BandVisibility = { near: boolean; middle: boolean; reference: boolean; reference8: boolean; referenceEwma: boolean };
 const V4_DEFAULT_BANDS: V4BandVisibility = { near: true, middle: false, reference: false, reference8: false, referenceEwma: false };
 const V4_HIDDEN_LAYERS: V4LayerVisibility = { actual: false, seasonal: false, near: false, middle: false, reference: false, reference8: false, referenceEwma: false };
+const SHAD_RUBIKA_V4_LAYERS: V4LayerVisibility = { actual: false, seasonal: true, near: true, middle: false, reference: true, reference8: false, referenceEwma: false };
+const SHAD_RUBIKA_V4_BANDS: V4BandVisibility = { near: true, middle: false, reference: false, reference8: false, referenceEwma: false };
 const V4_LINE_CONFIG = [
   { key: "actual_raw", layer: "actual", label: "V4 Actual", color: "#2563eb", dash: "none" },
   { key: "seasonal_base", layer: "seasonal", label: "Seasonal Base", color: "#0f766e", dash: "2 5" },
@@ -852,7 +854,11 @@ function V4ForecastPreview({ points }: { points: V4Point[] }) {
 
 function V4DiagnosticPanels({ series }: { series: DcnSeries }) {
   const points = series.v4_points || [];
-  if (!points.length) return null;
+  const hasModelValues = points.some((point) =>
+    ["seasonal_base", "near_expected", "middle_expected", "reference_expected", "reference8_expected", "reference_ewma_expected"]
+      .some((key) => Number.isFinite((point as any)[key]))
+  );
+  if (!points.length || !hasModelValues) return null;
   const makeLine = (key: string, label: string, color: string): V4DiagnosticLine => ({
     key, label, color,
     points: points.filter((point) => Number.isFinite((point as any)[key]))
@@ -1339,7 +1345,8 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
     setLoading(true);
     try {
       if (String(dashboardType) === "shad-rubika") {
-        // Read the two live raw graph stores. No Baseline artifact or causal replay is requested.
+        // Read independent V4 raw stores first so model replay latency never
+        // blocks the live Shad/Rubika telemetry chart.
         const pointCount = Math.max(1, Math.min(720, Math.floor(Number(limit) || 180)));
         const info = await fetchForecastRegistry();
         const registered = Array.isArray(info.graphs) ? info.graphs : [];
@@ -1360,13 +1367,90 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
             series_id: seriesId, itemid: String(graph.itemid || ""), label: String(graph.display_name || seriesId),
             unit: String(graph.unit || "unknown"), semantic: String(graph.semantic || "unknown"),
             enabled: true, status: points.length ? "ready" : "no_data", reason: item.reason || null, points,
+            v4_points: [],
+            v4_status: points.length ? "V4_CHECKING" : "NO_RAW_POINTS",
+            v4_reason: null,
+            v4_diagnostics: {},
           };
           return { panel_id: index + 1, title: series.label, viz_type: "timeseries", series: [series] };
         });
         const readyCount = panels.filter((panel) => panel.series[0]?.points.length).length;
-        setData({ status: "ok", dashboard_title: "Shad / Rubika · Live Forecast", panel_count: panels.length, raw_query_count: panels.length, unique_series_count: panels.length, registry_series_count: panels.length, ready_series_count: readyCount, point_limit_per_series: pointCount, panels });
-        setSourceNotice("Actuals come from the live raw collector stores. The purple forecast is calculated locally for this dashboard only; no historical Baseline, replay or Core alarm path is involved.");
-        setLastUpdatedAt(Date.now()); setError(""); return;
+        const rawSnapshot: DcnPayload = {
+          status: "ok", dashboard_title: "Shad / Rubika · Formula V4",
+          panel_count: panels.length, raw_query_count: panels.length,
+          unique_series_count: panels.length, registry_series_count: panels.length,
+          ready_series_count: readyCount, point_limit_per_series: pointCount, panels,
+        };
+        // Raw telemetry is committed to the UI immediately. The causal model
+        // request runs independently and will enrich these same panels later.
+        setData(rawSnapshot);
+        setSourceNotice("Actual measurements are loaded from the independent V4 Hot/Cold stores. Formula V4 Seasonal/Near/Reference overlays are being checked separately; the dashed purple five-step projection remains a distinct dashboard-only view.");
+        setLastUpdatedAt(Date.now());
+        setError("");
+
+        const seriesTimestamps: Record<string, number[]> = {};
+        for (const panel of panels) {
+          for (const series of panel.series) {
+            const timestamps = [...new Set(series.points
+              .map((point) => Number(point.timestamp_ms))
+              .filter((timestamp) => Number.isSafeInteger(timestamp) && timestamp > 0))]
+              .sort((a, b) => a - b);
+            if (series.series_id && timestamps.length) seriesTimestamps[series.series_id] = timestamps;
+          }
+        }
+        if (Object.keys(seriesTimestamps).length) {
+          void fetchBaselineV4Live(seriesTimestamps).then((modelResult) => {
+            if (requestId !== requestSequence.current) return;
+            if (!modelResult?.ok) throw new Error(modelResult?.error || "Formula V4 live model response is unavailable.");
+            const items: Record<string, any> = modelResult.items || {};
+            const panelsWithV4: DcnPanel[] = panels.map((panel) => ({
+              ...panel,
+              series: panel.series.map((series) => {
+                const model = series.series_id ? items[series.series_id] : null;
+                return {
+                  ...series,
+                  v4_points: Array.isArray(model?.points) ? model.points : [],
+                  v4_status: String(model?.status || (series.points.length ? "MODEL_UNAVAILABLE" : "NO_RAW_POINTS")),
+                  v4_reason: model?.reason || null,
+                  v4_artifact_id: model?.artifact_id || null,
+                  v4_matched_points: Number(model?.matched_points || 0),
+                  v4_exact_timestamp_matches: Number(model?.exact_timestamp_matches || 0),
+                  v4_time_alignment: model?.time_alignment || null,
+                  v4_requested_window_start_ms: model?.requested_window_start_ms ?? null,
+                  v4_requested_window_end_ms: model?.requested_window_end_ms ?? null,
+                  v4_available_window_start_ms: model?.available_window_start_ms ?? null,
+                  v4_available_window_end_ms: model?.available_window_end_ms ?? null,
+                  v4_diagnostics: model?.diagnostics || {},
+                };
+              }),
+            }));
+            setData({ ...rawSnapshot, panels: panelsWithV4 });
+            const modelStatuses = panelsWithV4.map((panel) => {
+              const series = panel.series[0];
+              return series.label + ": " + (series.v4_status || "UNKNOWN");
+            });
+            setSourceNotice("Raw Hot/Cold telemetry is current. Formula V4 live model · " + modelStatuses.join(" · ") + ". A missing/degraded initial artifact or background replay is reported per signal below.");
+          }).catch((reason) => {
+            if (requestId === requestSequence.current) {
+              setSourceNotice((previous) => [
+                previous,
+                "Formula V4 model overlay unavailable: " + errorMessage(reason),
+              ].filter(Boolean).join(" · "));
+            }
+          });
+        } else {
+          const panelsWithoutRaw: DcnPanel[] = panels.map((panel) => ({
+            ...panel,
+            series: panel.series.map((series) => ({
+              ...series,
+              v4_status: "NO_RAW_POINTS",
+              v4_reason: "No raw observations are available to request a timestamp-aligned Formula V4 overlay.",
+            })),
+          }));
+          setData({ ...rawSnapshot, panels: panelsWithoutRaw });
+          setSourceNotice("The V4 raw stores are registered, but no raw samples are available yet. Formula V4 replay will be requested when data arrives.");
+        }
+        return;
       }
 
       let result: DcnPayload;
@@ -1523,8 +1607,8 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
         </div>
         {dashboardType === "shad-rubika" && (
           <div className="v4-live-toolbar">
-            <div><strong>LIVE SHORT-HORIZON FORECAST</strong><small>Five future points · observed cadence · automatic refresh with live telemetry</small></div>
-            <span className="dcn-source-note">Dashed purple line: forecast · shaded area: indicative uncertainty</span>
+            <div><strong>FORMULA V4 · SEASONAL + CAUSAL OVERLAY</strong><small>Seasonal reference, Near and Reference expectations; causal review bands when calibrated</small></div>
+            <span className="dcn-source-note">Dashed purple line: separate five-step projection · shaded band: indicative forecast uncertainty</span>
           </div>
         )}
         {error && <p role="alert" aria-live="polite" style={{ color: "var(--red)", fontSize: 12 }}>
@@ -1541,12 +1625,12 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
           <div className="dcn-summary-card"><span>WITH STORED DATA</span><strong>{readySignals}/{totalSignals || "—"}</strong><small>{dashboardType === "shad-rubika" ? "Series with live raw samples" : "Series with Bus samples"}</small></div>
         </div>
         <p className="dcn-source-note">
-          {dashboardType === "shad-rubika" ? "Forecast uses up to 20 recent valid samples, robust trend estimation and a damped 5-step projection. It is not connected to alarms." : "Registry: " + (data?.registry_series_count ?? "—") + " DCN records · visible panels: " + filteredPanels.length + "/" + (data?.panel_count ?? "—") + " · each repeated source signal is queried once and can appear in more than one original panel."}
+          {dashboardType === "shad-rubika" ? "Formula V4 is read from the versioned initial artifact and causal Live Replay; raw measurements remain visible during warmup or replay. The dashed five-step projection is separate and is not the V4 baseline or an operational alert." : "Registry: " + (data?.registry_series_count ?? "—") + " DCN records · visible panels: " + filteredPanels.length + "/" + (data?.panel_count ?? "—") + " · each repeated source signal is queried once and can appear in more than one original panel."}
         </p>
       </div>
       {data && data.panels.length > 0 ? (
         <div className="dcn-panel-grid">
-          {filteredPanels.map((panel) => <PanelCard key={panel.panel_id} panel={panel} search={search} v4Layers={V4_HIDDEN_LAYERS} v4Bands={V4_DEFAULT_BANDS} hideRawActual={false} showExperimentalMarkers={false} enableForecast={dashboardType === "shad-rubika"} />)}
+          {filteredPanels.map((panel) => <PanelCard key={panel.panel_id} panel={panel} search={search} v4Layers={dashboardType === "shad-rubika" ? SHAD_RUBIKA_V4_LAYERS : V4_HIDDEN_LAYERS} v4Bands={dashboardType === "shad-rubika" ? SHAD_RUBIKA_V4_BANDS : V4_DEFAULT_BANDS} hideRawActual={false} showExperimentalMarkers={false} enableForecast={dashboardType === "shad-rubika"} />)}
           {filteredPanels.length === 0 && <div className="dcn-empty-chart">No panels or signals match this filter.</div>}
         </div>
       ) : loading ? (
