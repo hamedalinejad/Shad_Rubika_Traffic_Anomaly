@@ -518,10 +518,42 @@ class FormulaV4LiveTests(unittest.TestCase):
         self.assertEqual(exact, 0)
         self.assertNotEqual(selected[0]["timestamp_ms"], requested[0])
 
-    def test_live_endpoint_returns_independent_points_when_no_timestamps_match(self):
-        payload = json.dumps({
-            "series_timestamps": {"TEST": [1_000_000, 2_000_000]}
-        }).encode("utf-8")
+    def test_live_endpoint_maps_saved_weekly_artifact_without_replay(self):
+        timestamps = [1_780_000_000_000, 1_780_000_120_000]
+        graph = {"graph_id": "test", "series_id": "TEST"}
+        raw = [
+            (timestamps[0], 123.0, "2026-12-01T10:00:00Z", 120.0, "valid", "123"),
+            (timestamps[1], 127.0, "2026-12-01T10:02:00Z", 120.0, "valid", "127"),
+        ]
+        profile = {}
+        for index, timestamp in enumerate(timestamps):
+            profile[str(live._weekly_slot_for_timestamp(timestamp))] = {
+                "seasonal_base_raw": 20.0 + index * 5.0,
+                "sigma_mad_raw": 2.0 + index,
+                "sample_count": 6,
+                "neighbor_sample_count": 42,
+            }
+        artifact = {
+            "created_at_utc": "2026-12-01T00:00:00Z",
+            "source": {
+                "analysis_value_origin_raw": "100",
+                "artifact_cutoff_timestamp_ms": timestamps[0] - 70 * 86_400_000,
+                "history_days_used": 70,
+            },
+            "seasonal": {
+                "weekly_slots": profile,
+                "weekly_slot_coverage": 1.0,
+            },
+            "quality": {"status": "READY_FOR_REPLAY_CALIBRATION"},
+        }
+        source_meta = {
+            "raw_count": 2,
+            "valid_count": 2,
+            "latest_timestamp_ms": timestamps[-1],
+            "latest_valid_timestamp_ms": timestamps[-1],
+            "timestamp_audit": {"median_interval_seconds": 120.0, "gap_count": 0},
+        }
+        payload = json.dumps({"series_timestamps": {"TEST": timestamps}}).encode("utf-8")
 
         class Handler:
             def __init__(self):
@@ -534,69 +566,79 @@ class FormulaV4LiveTests(unittest.TestCase):
                 self.status = status
                 self.response = response
 
-        graph = {"graph_id": "test", "series_id": "TEST"}
-        model_points = [
-            {"timestamp_ms": 1_010_000, "source_timestamp_ms": 1_010_000},
-            {"timestamp_ms": 2_015_000, "source_timestamp_ms": 2_015_000},
-        ]
         handler = Handler()
         with patch("dashboard_api.baseline_v4_live._registry", return_value={"TEST": graph}), patch(
-            "dashboard_api.baseline_v4_live._get_model_for_dashboard",
-            return_value=(model_points, {"status": "WARMUP"}, "artifact-1"),
+            "dashboard_api.baseline_v4_live._artifact_for", return_value=("weekly-artifact", artifact)
+        ), patch(
+            "dashboard_api.baseline_v4_live._read_recent_raw", return_value=(raw, source_meta)
+        ):
+            handled = handle_post(handler, "/api/baseline-v4/live", urlparse("/api/baseline-v4/live"))
+
+        self.assertTrue(handled)
+        self.assertEqual(handler.status, 200)
+        self.assertFalse(handler.response["replay_required"])
+        item = handler.response["items"]["TEST"]
+        self.assertEqual(item["status"], "READY")
+        self.assertEqual(item["artifact_id"], "weekly-artifact")
+        self.assertEqual(item["matched_points"], 2)
+        self.assertEqual(item["time_alignment"], "source_timestamp_weekday_slot")
+        self.assertEqual([point["timestamp_ms"] for point in item["points"]], timestamps)
+        self.assertEqual([point["seasonal_base"] for point in item["points"]], [120.0, 125.0])
+        self.assertEqual([point["near_inner_lower"] for point in item["points"]], [118.0, 122.0])
+        self.assertEqual([point["near_inner_upper"] for point in item["points"]], [122.0, 128.0])
+        self.assertEqual(item["diagnostics"]["overlay_mode"], "STATIC_WEEKLY_ARTIFACT")
+        self.assertEqual(item["diagnostics"]["replay_refresh_status"], "NOT_REQUIRED")
+
+    def test_live_endpoint_reports_missing_weekly_profile_slot_without_replay(self):
+        timestamp = 1_780_000_000_000
+        graph = {"graph_id": "test", "series_id": "TEST"}
+        raw = [(timestamp, 123.0, "2026-12-01T10:00:00Z", 120.0, "valid", "123")]
+        missing_slot = (live._weekly_slot_for_timestamp(timestamp) + 10) % (7 * 720)
+        artifact = {
+            "source": {"analysis_value_origin_raw": "100"},
+            "seasonal": {"weekly_slots": {str(missing_slot): {"seasonal_base_raw": 20.0, "sigma_mad_raw": 2.0}}},
+            "quality": {"status": "READY_FOR_REPLAY_CALIBRATION"},
+        }
+        payload = json.dumps({"series_timestamps": {"TEST": [timestamp]}}).encode("utf-8")
+
+        class Handler:
+            def __init__(self):
+                self.headers = {"Content-Length": str(len(payload))}
+                self.rfile = io.BytesIO(payload)
+                self.status = None
+                self.response = None
+
+            def send_json(self, status, response):
+                self.status = status
+                self.response = response
+
+        handler = Handler()
+        with patch("dashboard_api.baseline_v4_live._registry", return_value={"TEST": graph}), patch(
+            "dashboard_api.baseline_v4_live._artifact_for", return_value=("weekly-artifact", artifact)
+        ), patch(
+            "dashboard_api.baseline_v4_live._read_recent_raw", return_value=(raw, {
+                "latest_valid_timestamp_ms": timestamp,
+                "timestamp_audit": {"median_interval_seconds": 120.0},
+            })
         ):
             handled = handle_post(handler, "/api/baseline-v4/live", urlparse("/api/baseline-v4/live"))
 
         self.assertTrue(handled)
         self.assertEqual(handler.status, 200)
         item = handler.response["items"]["TEST"]
-        self.assertEqual(item["status"], "WARMUP")
-        self.assertEqual(item["matched_points"], 2)
-        self.assertEqual(item["exact_timestamp_matches"], 0)
-        self.assertEqual(item["time_alignment"], "independent_source_timestamps")
-        self.assertEqual([point["timestamp_ms"] for point in item["points"]], [1_010_000, 2_015_000])
+        self.assertEqual(item["status"], "NO_MATCHING_PROFILE_SLOT")
+        self.assertEqual(item["matched_points"], 0)
+        self.assertEqual(item["points"][0]["status"], "NO_PROFILE_SLOT")
 
-    def test_no_match_response_exposes_requested_and_available_ranges(self):
-        payload = json.dumps({
-            "series_timestamps": {"TEST": [10_000_000, 11_000_000]}
-        }).encode("utf-8")
-
-        class Handler:
-            def __init__(self):
-                self.headers = {"Content-Length": str(len(payload))}
-                self.rfile = io.BytesIO(payload)
-                self.status = None
-                self.response = None
-
-            def send_json(self, status, response):
-                self.status = status
-                self.response = response
-
-        graph = {"graph_id": "test", "series_id": "TEST"}
-        model_points = [
-            {"timestamp_ms": 1_000_000, "source_timestamp_ms": 1_000_000},
-            {"timestamp_ms": 2_000_000, "source_timestamp_ms": 2_000_000},
-        ]
-        handler = Handler()
-        with patch("dashboard_api.baseline_v4_live._registry", return_value={"TEST": graph}), patch(
-            "dashboard_api.baseline_v4_live._get_model_for_dashboard",
-            return_value=(model_points, {"status": "WARMUP"}, "artifact-1"),
-        ):
-            handle_post(handler, "/api/baseline-v4/live", urlparse("/api/baseline-v4/live"))
-
-        item = handler.response["items"]["TEST"]
-        self.assertEqual(item["status"], "NO_MATCHING_TIME_WINDOW")
-        self.assertEqual(item["requested_window_start_ms"], 10_000_000)
-        self.assertEqual(item["requested_window_end_ms"], 11_000_000)
-        self.assertEqual(item["available_window_start_ms"], 1_000_000)
-        self.assertEqual(item["available_window_end_ms"], 2_000_000)
-        self.assertIn("Compare source clock", item["reason"])
-
-    def test_same_clock_time_slot_ignores_weekday_identity(self):
-        first = 1_700_000_001_137  # Same instant next week must map to the same clock slot.
+    def test_weekly_profile_preserves_weekday_identity(self):
+        first = 1_700_000_001_137
+        next_day = first + 86_400_000
         next_week = first + 7 * 86_400_000
-        self.assertEqual(_slot(first), _slot(next_week))
+        self.assertEqual(_slot(first), _slot(next_day))
+        self.assertEqual(live._weekly_slot_for_timestamp(next_week), live._weekly_slot_for_timestamp(first))
+        self.assertNotEqual(live._weekly_slot_for_timestamp(next_day), live._weekly_slot_for_timestamp(first))
         local = datetime.fromtimestamp(first / 1000, timezone.utc).astimezone(TZ)
-        self.assertEqual(_slot(first), local.hour * 30 + local.minute // 2)
+        self.assertEqual(live._weekly_slot_for_timestamp(first), local.weekday() * 720 + local.hour * 30 + local.minute // 2)
 
     def test_weighted_median_and_causal_calibration_stats(self):
         self.assertEqual(_weighted_median([(10, 4), (20, 1)]), 10.0)
