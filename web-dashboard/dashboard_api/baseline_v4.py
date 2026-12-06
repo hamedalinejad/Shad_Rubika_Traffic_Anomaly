@@ -523,22 +523,16 @@ def build_one(graph_id: str, *, min_points: int = 1000):
         readiness_reasons.append("Seasonal training history is shorter than 42 days.")
     if validation_span_days < (CALIBRATION_VALIDATION_DAYS * DAY_MS + VALIDATION_MATURITY_MARGIN_MS - WINDOW_EDGE_TOLERANCE_MS) / DAY_MS:
         readiness_reasons.append("Independent calibration holdout is shorter than 28 days.")
-    if len(daily_levels) < MIN_DAILY_LEVEL_DAYS:
-        readiness_reasons.append("Fewer than 28 adequately covered local training days are available for daily-level separation.")
     if valid_ratio < 0.80:
         readiness_reasons.append("Valid source observations are below 80% of the available raw history window.")
     if training_valid_ratio < 0.80:
         readiness_reasons.append("Seasonal training observations are below 80% valid coverage.")
     if validation_valid_ratio < 0.80:
         readiness_reasons.append("Calibration holdout observations are below 80% valid coverage.")
-    if coverage < 0.80:
-        readiness_reasons.append("Legacy daily-slot coverage is below 80%.")
     if weekly_coverage < 0.80:
         readiness_reasons.append("Weekday-aware weekly reference coverage is below 80%.")
     if len(weekly_slot_profile) == 0:
         readiness_reasons.append("No weekly seasonal slots meet the minimum four-week sample support.")
-    if len(slot_profile) == 0:
-        readiness_reasons.append("No seasonal slots meet the minimum sample support.")
     if median_interval is None or median_interval <= 0:
         readiness_reasons.append("Unable to infer a positive source cadence from timestamps.")
     status = "READY_FOR_REPLAY_CALIBRATION" if not readiness_reasons else "DEGRADED"
