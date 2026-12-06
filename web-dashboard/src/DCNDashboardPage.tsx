@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, RefreshCw, Search, Waves } from "lucide-react";
-import { errorMessage, fetchBaselineCurves, fetchBaselineV4Live, fetchDcnDashboard, fetchForecastLive, fetchForecastRegistry, fetchMciWanDashboard, fetchSourceDashboard } from "./api/client";
+import { errorMessage, fetchBaselineCurves, fetchBaselineV4Overlay, fetchDcnDashboard, fetchForecastLive, fetchForecastRegistry, fetchMciWanDashboard, fetchSourceDashboard } from "./api/client";
 import "./QueryAnalytics.css";
 
 type DcnPoint = {
@@ -108,7 +108,7 @@ type V4LayerVisibility = { actual: boolean; seasonal: boolean; near: boolean; mi
 type V4BandVisibility = { near: boolean; middle: boolean; reference: boolean; reference8: boolean; referenceEwma: boolean };
 const V4_DEFAULT_BANDS: V4BandVisibility = { near: true, middle: false, reference: false, reference8: false, referenceEwma: false };
 const V4_HIDDEN_LAYERS: V4LayerVisibility = { actual: false, seasonal: false, near: false, middle: false, reference: false, reference8: false, referenceEwma: false };
-const SHAD_RUBIKA_V4_LAYERS: V4LayerVisibility = { actual: false, seasonal: true, near: true, middle: false, reference: true, reference8: false, referenceEwma: false };
+const SHAD_RUBIKA_V4_LAYERS: V4LayerVisibility = { actual: false, seasonal: true, near: false, middle: false, reference: false, reference8: false, referenceEwma: false };
 const SHAD_RUBIKA_V4_BANDS: V4BandVisibility = { near: true, middle: false, reference: false, reference8: false, referenceEwma: false };
 const V4_LINE_CONFIG = [
   { key: "actual_raw", layer: "actual", label: "V4 Actual", color: "#2563eb", dash: "none" },
@@ -636,7 +636,7 @@ function Chart({
                         ? ` · Seasonal MAD σ ${source.seasonal_sigma_mad == null ? "—" : numberLabel(source.seasonal_sigma_mad)} · Slot support ${source.seasonal_slot_count ?? "—"} · Neighbor references ${source.seasonal_neighbor_count ?? "—"}`
                         : ` · Error ${errorValue == null ? "—" : numberLabel(Number(errorValue))} · Bias ${biasValue == null ? "—" : numberLabel(Number(biasValue))} · Sigma ${sigmaValue == null ? "—" : numberLabel(Number(sigmaValue))} · Z ${zValue == null ? "—" : Number(zValue).toFixed(3)} · ESS ${essValue == null ? "—" : numberLabel(Number(essValue))} · Calibration ${calibrationStatus || "WARMUP"}`;
                     return <circle key={line.key + "-" + point.timestamp_ms} cx={xAt(point.timestamp_ms)} cy={yAt(point.value)} r="2.5" fill={line.color} fillOpacity="0.62" stroke="#fff" strokeWidth="0.6">
-                      <title>{line.label} · {line.layer === "actual" ? (source.actual_raw_exact ?? String(source.actual_raw ?? "—")) : numberLabel(point.value)} · Source {timeLabel(source.source_timestamp_ms || point.timestamp_ms)} IRAN · Received {source.receive_timestamp_utc || "—"} · Source age {source.source_lag_seconds == null ? "—" : Number(source.source_lag_seconds).toFixed(1) + "s"} · Transform {source.transform || "none"} · Seasonal source {source.seasonal_source || "CAUSAL_REPLAY"}{seasonalDetails} · Quality {source.quality || "unknown"} · Model {source.status || "WARMUP"}</title>
+                      <title>{line.label} · {line.layer === "actual" ? (source.actual_raw_exact ?? String(source.actual_raw ?? "—")) : numberLabel(point.value)} · Source {timeLabel(source.source_timestamp_ms || point.timestamp_ms)} IRAN · Received {source.receive_timestamp_utc || "—"} · Source age {source.source_lag_seconds == null ? "—" : Number(source.source_lag_seconds).toFixed(1) + "s"} · Transform {source.transform || "none"} · Seasonal source {source.seasonal_source || "SAVED_WEEKLY_ARTIFACT"}{seasonalDetails} · Quality {source.quality || "unknown"} · Model {source.status || "WARMUP"}</title>
                     </circle>;
                   })}
                 </g>
@@ -971,9 +971,9 @@ function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS, v4Bands = V4_DE
             <span>Artifact · {item.v4_artifact_id || "Not built / unavailable"}</span>
             <span>Artifact quality · {item.v4_diagnostics?.artifact_quality_status || (item.v4_status === "BASELINE_NOT_BUILT" ? "MISSING" : "CHECKING")}</span>
             <span>Model readiness · {item.v4_diagnostics?.model_readiness || item.v4_status}</span>
-            <span>Model refresh · {item.v4_diagnostics?.replay_refresh_status || (item.v4_status === "MODEL_REPLAYING" ? "RUNNING" : "—")}</span>
-            {item.v4_diagnostics?.replay_refresh_note && <span>{item.v4_diagnostics.replay_refresh_note}</span>}
-            {item.v4_diagnostics?.replay_error && <span>Replay error · {item.v4_diagnostics.replay_error}</span>}
+            <span>Overlay · {item.v4_diagnostics?.overlay_mode || "CHECKING SAVED ARTIFACT"} · no replay on refresh</span>
+            <span>Artifact cutoff · {item.v4_diagnostics?.artifact_cutoff_timestamp_ms ? timeLabel(Number(item.v4_diagnostics.artifact_cutoff_timestamp_ms)) + " IRAN" : "—"}</span>
+            <span>Profile coverage · {item.v4_diagnostics?.profile_slot_coverage == null ? "—" : fmtV4(Number(item.v4_diagnostics.profile_slot_coverage) * 100) + "%"}</span>
             <span>Data health · {item.v4_diagnostics?.data_health || "UNKNOWN"}</span>
             <span>Latest source sample · {latest ? timeLabel(Number(latest.source_timestamp_ms ?? latest.timestamp_ms)) + " IRAN" : "—"} · Lag {latest?.source_lag_seconds == null ? "—" : fmtV4(latest.source_lag_seconds) + "s"}</span>
             <span>Cadence · {fmtV4(audit.median_interval_seconds)}s · Phase conformity · {audit.phase_conformity_ratio == null ? "—" : fmtV4(Number(audit.phase_conformity_ratio) * 100) + "%" } · Gaps · {fmtV4(audit.gap_count)}</span>
@@ -1209,48 +1209,14 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
                   <div className="v4-live-diagnostics">
                     <span className={"v4-live-status v4-live-status-" + String(series.v4_status).toLowerCase()}><i /> FORMULA V4 · {series.v4_status}</span>
                     <span>Artifact · {series.v4_artifact_id || "—"}</span>
-                    <span>Model readiness · {series.v4_diagnostics?.model_readiness || series.v4_status}</span>
-                    <span>Data health · {series.v4_diagnostics?.data_health || "UNKNOWN"}</span>
-                    <span>Timestamp audit · cadence {fmtV4(series.v4_diagnostics?.timestamp_audit?.median_interval_seconds)}s · phase {fmtV4(series.v4_diagnostics?.timestamp_audit?.observed_phase_ms)} / expected {fmtV4(series.v4_diagnostics?.timestamp_audit?.expected_phase_ms)}ms · conformity {series.v4_diagnostics?.timestamp_audit?.phase_conformity_ratio == null ? "—" : fmtV4(Number(series.v4_diagnostics.timestamp_audit.phase_conformity_ratio) * 100) + "%" } · gaps {fmtV4(series.v4_diagnostics?.timestamp_audit?.gap_count)} · off-phase {fmtV4(series.v4_diagnostics?.timestamp_audit?.off_phase_count)}</span>
-                    <span>Source lag · P50 {fmtV4(series.v4_diagnostics?.timestamp_audit?.source_lag_p50_seconds)}s · P95 {fmtV4(series.v4_diagnostics?.timestamp_audit?.source_lag_p95_seconds)}s</span>
-                    <span>Replay · {fmtV4(series.v4_diagnostics?.compute_seconds)}s</span>
-                    <span>Calibration · {latestV4?.near_calibration_status || "—"}</span>
-                    <span>Calibration window · {latestV4?.near_calibration_days == null ? "—" : fmtV4(latestV4.near_calibration_days) + " / 28 days"}</span>
-                    <span>Calibration source · {series.v4_diagnostics?.initial_artifact_applied_to_live_points ? "INDEPENDENT POST-CUTOFF HOLDOUT" : "CAUSAL REPLAY"}</span>
-                    <span>Seasonal calibration eligibility · {latestV4?.seasonal_calibration_eligible ? "ELIGIBLE" : "PROVISIONAL / EXCLUDED"} · {fmtV4(latestV4?.seasonal_level_days)} completed days</span>
-                    <span>Near · σ {latestV4?.near_sigma == null ? "—" : numberLabel(latestV4.near_sigma)} · ESS {latestV4?.near_effective_sample_size == null ? "—" : numberLabel(latestV4.near_effective_sample_size)} (lags {fmtV4(latestV4?.near_calibration_ess_lags_used)}) · Z {latestV4?.near_z == null ? "—" : Number(latestV4.near_z).toFixed(3)}</span>
-                    <span>Middle · σ {latestV4?.middle_sigma == null ? "—" : numberLabel(latestV4.middle_sigma)} · ESS {latestV4?.middle_effective_sample_size == null ? "—" : numberLabel(latestV4.middle_effective_sample_size)} (lags {fmtV4(latestV4?.middle_calibration_ess_lags_used)}) · Z {latestV4?.middle_z == null ? "—" : Number(latestV4.middle_z).toFixed(3)}</span>
-                    <span>Reference 24h · σ {latestV4?.reference_sigma == null ? "—" : numberLabel(latestV4.reference_sigma)} · ESS {latestV4?.reference_effective_sample_size == null ? "—" : numberLabel(latestV4.reference_effective_sample_size)} (lags {fmtV4(latestV4?.reference_calibration_ess_lags_used)}) · Z {latestV4?.reference_z == null ? "—" : Number(latestV4.reference_z).toFixed(3)}</span>
-                    <span>Reference 8h · Expected {latestV4?.reference8_expected == null ? "WARMUP" : numberLabel(latestV4.reference8_expected)} · Z {latestV4?.reference8_z == null ? "—" : Number(latestV4.reference8_z).toFixed(3)} · ESS {latestV4?.reference8_effective_sample_size == null ? "—" : numberLabel(latestV4.reference8_effective_sample_size)} · {latestV4?.reference8_calibration_days == null ? "—" : fmtV4(latestV4.reference8_calibration_days) + "d"} · {latestV4?.reference8_calibration_status || "WARMUP"}</span>
-                    <span>Reference EWMA · Expected {latestV4?.reference_ewma_expected == null ? "WARMUP" : numberLabel(latestV4.reference_ewma_expected)} · Z {latestV4?.reference_ewma_z == null ? "—" : Number(latestV4.reference_ewma_z).toFixed(3)} · ESS {latestV4?.reference_ewma_effective_sample_size == null ? "—" : numberLabel(latestV4.reference_ewma_effective_sample_size)} · {latestV4?.reference_ewma_calibration_days == null ? "—" : fmtV4(latestV4.reference_ewma_calibration_days) + "d"} · {latestV4?.reference_ewma_calibration_status || "WARMUP"}</span>
-                    <span>Experimental detector · {latestV4?.detector_status || "PENDING"} · {Array.isArray(latestV4?.detector_reason_codes) ? latestV4.detector_reason_codes.join(" · ") || "No marker" : "No marker"}</span>
-                    <span>Forecast · {latestV4?.forecast_status || "PENDING"} · Persistence / Reversion candidates only; not validated</span>
-                    <span>Calibration coverage · N {latestV4?.near_calibration_coverage == null ? "—" : fmtV4(latestV4.near_calibration_coverage * 100) + "%"} · M {latestV4?.middle_calibration_coverage == null ? "—" : fmtV4(latestV4.middle_calibration_coverage * 100) + "%"} · R24 {latestV4?.reference_calibration_coverage == null ? "—" : fmtV4(latestV4.reference_calibration_coverage * 100) + "%"} · R8 {latestV4?.reference8_calibration_coverage == null ? "—" : fmtV4(latestV4.reference8_calibration_coverage * 100) + "%"} · EWMA {latestV4?.reference_ewma_calibration_coverage == null ? "—" : fmtV4(latestV4.reference_ewma_calibration_coverage * 100) + "%"}</span>
-                    <span>Path status · N {latestV4?.near_calibration_status || "—"} · M {latestV4?.middle_calibration_status || "—"} · R24 {latestV4?.reference_calibration_status || "—"} · R8 {latestV4?.reference8_calibration_status || "—"} · EWMA {latestV4?.reference_ewma_calibration_status || "—"}</span>
-                    {(["near", "middle", "reference", "reference8", "reference_ewma"] as const).map((path) => {
-                      const reasons = latestV4?.[path + "_calibration_reason" as keyof V4Point];
-                      if (!Array.isArray(reasons) || reasons.length === 0) return null;
-                      const bandReasons = reasons.filter((reason: string) => String(reason).startsWith("INSUFFICIENT_ESS_FOR_"));
-                      const modelReasons = reasons.filter((reason: string) => !String(reason).startsWith("INSUFFICIENT_ESS_FOR_"));
-                      return <div key={path}>
-                        {modelReasons.length > 0 && <small>{path.toUpperCase()} WARMUP · {modelReasons.join(" · ").replace(/_/g, " ")}</small>}
-                        {bandReasons.length > 0 && <small>{path === "reference8" ? "REF 8H" : path === "reference_ewma" ? "REF EWMA" : path.toUpperCase()} BAND SUPPORT · {bandReasons.join(" · ").replace(/_/g, " ")}</small>}
-                      </div>;
-                    })}
-                    <span>Latest source age · {latestV4?.source_lag_seconds == null ? "—" : numberLabel(latestV4.source_lag_seconds) + "s"}</span>
-                    <span>Sigma floor · {series.v4_diagnostics?.sigma_floor_applied ? "APPLIED" : "NOT APPLIED · awaiting metric validation"}</span>
-                    <span>V4 points · {series.v4_matched_points ?? v4Points.length} in chart window · {series.v4_exact_timestamp_matches ?? 0} exact timestamp pairs</span>
-                    <span>Alignment · {series.v4_time_alignment === "independent_source_timestamps" ? "independent collector timestamps · no snapping" : "legacy exact match"}</span>
-                    <span>V4 raw range · {series.v4_diagnostics?.raw_window_first_timestamp_ms ? timeLabel(Number(series.v4_diagnostics.raw_window_first_timestamp_ms)) + " → " + timeLabel(Number(series.v4_diagnostics.raw_window_last_timestamp_ms)) + " IRAN" : "unavailable"}</span>
-                    <span>V4 latest valid point age · {series.v4_diagnostics?.model_latest_age_seconds == null ? "—" : numberLabel(Number(series.v4_diagnostics.model_latest_age_seconds)) + "s"}</span>
-                    <span>V4 latest stored point age · {series.v4_diagnostics?.database_latest_age_seconds == null ? "—" : numberLabel(Number(series.v4_diagnostics.database_latest_age_seconds)) + "s"}</span>
-                    <span>Requested chart range · {series.v4_requested_window_start_ms ? timeLabel(Number(series.v4_requested_window_start_ms)) + " → " + timeLabel(Number(series.v4_requested_window_end_ms)) + " IRAN" : "—"}</span>
-                    <span>V4 model range · {series.v4_available_window_start_ms ? timeLabel(Number(series.v4_available_window_start_ms)) + " → " + timeLabel(Number(series.v4_available_window_end_ms)) + " IRAN" : "—"}</span>
-                    <span>Artifact profile · {series.v4_diagnostics?.initial_artifact_applied_to_live_points ? "APPLIED" : "NOT APPLIED"}</span>
-                    <span>Seasonal slots · {fmtV4(series.v4_diagnostics?.initial_artifact_slot_count)} / 720</span>
-                    <span>Artifact coverage · {series.v4_diagnostics?.initial_artifact_slot_coverage == null ? "—" : fmtV4(Number(series.v4_diagnostics.initial_artifact_slot_coverage) * 100) + "%"}</span>
+                    <span>Overlay · {series.v4_diagnostics?.overlay_mode || "CHECKING"} · direct saved-profile lookup</span>
+                    <span>Artifact cutoff · {series.v4_diagnostics?.artifact_cutoff_timestamp_ms ? timeLabel(Number(series.v4_diagnostics.artifact_cutoff_timestamp_ms)) + " IRAN" : "—"}</span>
+                    <span>Weekly profile · {fmtV4(series.v4_diagnostics?.weekly_profile_slots)} / 5,040 slots · coverage {series.v4_diagnostics?.weekly_profile_coverage == null ? "—" : fmtV4(Number(series.v4_diagnostics.weekly_profile_coverage) * 100) + "%"}</span>
+                    <span>Matched live points · {series.v4_matched_points ?? v4Points.filter((point) => point.seasonal_base != null).length} / {series.points.length}</span>
+                    <span>Band formula · Historical seasonal median ± 1.4826 × MAD</span>
+                    <span>Data health · {series.v4_diagnostics?.data_health || "UNKNOWN"} · latest age {series.v4_diagnostics?.latest_valid_point_age_seconds == null ? "—" : numberLabel(Number(series.v4_diagnostics.latest_valid_point_age_seconds)) + "s"}</span>
+                    <span>Source cadence · {fmtV4(series.v4_diagnostics?.timestamp_audit?.median_interval_seconds)}s · gaps {fmtV4(series.v4_diagnostics?.timestamp_audit?.gap_count)}</span>
                     {series.v4_reason && <small>{series.v4_reason}</small>}
-                    {series.v4_diagnostics?.note && <small>{series.v4_diagnostics.note}</small>}
                   </div>
                 )}
                 {!(series.baseline_points || []).length && (
@@ -1368,7 +1334,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
             unit: String(graph.unit || "unknown"), semantic: String(graph.semantic || "unknown"),
             enabled: true, status: points.length ? "ready" : "no_data", reason: item.reason || null, points,
             v4_points: [],
-            v4_status: points.length ? "V4_CHECKING" : "NO_RAW_POINTS",
+            v4_status: points.length ? "OVERLAY_CHECKING" : "NO_RAW_POINTS",
             v4_reason: null,
             v4_diagnostics: {},
           };
@@ -1384,7 +1350,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
         // Raw telemetry is committed to the UI immediately. The causal model
         // request runs independently and will enrich these same panels later.
         setData(rawSnapshot);
-        setSourceNotice("Actual measurements are loaded from the independent V4 Hot/Cold stores. Formula V4 Seasonal/Near/Reference overlays are being checked separately; the dashed purple five-step projection remains a distinct dashboard-only view.");
+        setSourceNotice("Live measurements are loaded. The saved weekday-aware historical baseline is being mapped onto the same source timestamps; this is a direct artifact lookup, not a model replay.");
         setLastUpdatedAt(Date.now());
         setError("");
 
@@ -1399,7 +1365,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
           }
         }
         if (Object.keys(seriesTimestamps).length) {
-          void fetchBaselineV4Live(seriesTimestamps).then((modelResult) => {
+          void fetchBaselineV4Overlay(seriesTimestamps).then((modelResult) => {
             if (requestId !== requestSequence.current) return;
             if (!modelResult?.ok) throw new Error(modelResult?.error || "Formula V4 live model response is unavailable.");
             const items: Record<string, any> = modelResult.items || {};
@@ -1429,7 +1395,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
               const series = panel.series[0];
               return series.label + ": " + (series.v4_status || "UNKNOWN");
             });
-            setSourceNotice("Raw Hot/Cold telemetry is current. Formula V4 live model · " + modelStatuses.join(" · ") + ". A missing/degraded initial artifact or background replay is reported per signal below.");
+            setSourceNotice("Live telemetry is current. Saved historical baseline overlay · " + modelStatuses.join(" · ") + ". No history replay or recalibration runs during dashboard refresh.");
           }).catch((reason) => {
             if (requestId === requestSequence.current) {
               setSourceNotice((previous) => [
@@ -1448,7 +1414,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
             })),
           }));
           setData({ ...rawSnapshot, panels: panelsWithoutRaw });
-          setSourceNotice("The V4 raw stores are registered, but no raw samples are available yet. Formula V4 replay will be requested when data arrives.");
+          setSourceNotice("The V4 raw stores are registered, but no source samples are available yet. The saved baseline will be mapped when live measurements arrive.");
         }
         return;
       }
@@ -1625,7 +1591,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
           <div className="dcn-summary-card"><span>WITH STORED DATA</span><strong>{readySignals}/{totalSignals || "—"}</strong><small>{dashboardType === "shad-rubika" ? "Series with live raw samples" : "Series with Bus samples"}</small></div>
         </div>
         <p className="dcn-source-note">
-          {dashboardType === "shad-rubika" ? "Formula V4 is read from the versioned initial artifact and causal Live Replay; raw measurements remain visible during warmup or replay. The dashed five-step projection is separate and is not the V4 baseline or an operational alert." : "Registry: " + (data?.registry_series_count ?? "—") + " DCN records · visible panels: " + filteredPanels.length + "/" + (data?.panel_count ?? "—") + " · each repeated source signal is queried once and can appear in more than one original panel."}
+          {dashboardType === "shad-rubika" ? "Formula V4 uses a saved weekday-aware six-week historical artifact. Each live point is matched to its weekday/time slot and plotted with the historical Median ± 1.4826×MAD band. Dashboard refresh does not replay history or recalibrate the baseline. The dashed five-step projection is separate and is not the baseline or an operational alert." : "Registry: " + (data?.registry_series_count ?? "—") + " DCN records · visible panels: " + filteredPanels.length + "/" + (data?.panel_count ?? "—") + " · each repeated source signal is queried once and can appear in more than one original panel."}
         </p>
       </div>
       {data && data.panels.length > 0 ? (
