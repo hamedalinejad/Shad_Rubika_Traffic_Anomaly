@@ -428,6 +428,24 @@ function Chart({
           </path>
         );
       })}
+      {drawable.map((item, index) => {
+        const color = LINE_COLORS[index % LINE_COLORS.length];
+        return item.points
+          .filter((point) => point.timestamp_ms >= viewMinTime && point.timestamp_ms <= viewMaxTime)
+          .map((point) => (
+            <circle
+              key={(item.series_id || item.itemid || item.label) + "-hover-" + point.timestamp_ms}
+              cx={xAt(point.timestamp_ms)}
+              cy={yAt(point.value)}
+              r="5"
+              fill="transparent"
+              stroke="transparent"
+              pointerEvents="all"
+            >
+              <title>{item.label} · {timeLabel(point.timestamp_ms)} IRAN · {numberLabel(point.value)}{point.source_lag_seconds != null ? " · source lag " + numberLabel(point.source_lag_seconds) + "s" : ""}{point.grid_status ? " · " + point.grid_status : ""}</title>
+            </circle>
+          ));
+      })}
       {thresholdsEnabled && thresholdSeries.map((line, index) => {
         const abovePath = line.above.length ? linePath(line.above) : "";
         const belowPath = line.below.length ? linePath(line.below) : "";
