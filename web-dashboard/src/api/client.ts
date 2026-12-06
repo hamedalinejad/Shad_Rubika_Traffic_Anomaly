@@ -268,7 +268,8 @@ export async function fetchBaselineBuilderPreview(
 
 export async function postBaselineBuilderStart(payload: {
   mode: "selected_history";
-  history_collection_id: string;
+  source_type?: "history_collection" | "collector_v4";
+  history_collection_id?: string;
   panel_folders: string[];
   window_days: number;
   min_samples_ready: number;
