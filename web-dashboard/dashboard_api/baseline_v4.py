@@ -44,6 +44,7 @@ HISTORY_REQUIRED_MS = HISTORY_DAYS * DAY_MS
 MIN_SLOT_DAYS = 8
 MIN_DAY_SLOT_COVERAGE = 360
 MIN_DAILY_LEVEL_DAYS = 28
+MIN_RECENT_LEVEL_DAYS = 4
 
 
 class BaselineV4BuildError(RuntimeError):
@@ -309,10 +310,11 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     # Semantics are deliberately unknown until verified from source metadata.
     # Therefore the initial artifact preserves raw scale and does not apply log1p.
     # Collapse each clock-time slot to one robust value per local date.
-    # Estimate and remove each day's level before learning the shared intraday
-    # shape, so persistent daily level changes are left to Near/Middle/Reference.
+    # Estimate one robust level per local day from all valid observations.
+    # The latest seven days anchor the saved live profile; the older 36 days
+    # remain reserved for learning the weekday/time-of-day seasonal shape.
     slot_day_values = defaultdict(lambda: defaultdict(list))
-    for ts, value, _collected, _lag, grid, _query_hash, _raw_exact in training_valid:
+    for ts, value, _collected, _lag, grid, _query_hash, _raw_exact in valid:
         if grid in {"invalid", "conflict"}:
             continue
         local_day = datetime.fromtimestamp(ts / 1000, timezone.utc).astimezone(TZ).date().isoformat()
@@ -331,7 +333,8 @@ def build_one(graph_id: str, *, min_points: int = 1000):
         for day, values in daily_values.items()
         if len(values) >= MIN_DAY_SLOT_COVERAGE
     }
-    global_level = _median(list(daily_levels.values()))
+    recent_level_days = sorted(daily_levels)[-LIVE_TAIL_DAYS:]
+    global_level = _median([daily_levels[day] for day in recent_level_days])
 
     slot_day_offsets = {
         slot: {
@@ -447,9 +450,10 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     global_center = _median(training_values)
     global_mad = _mad(training_values)
 
-    # Keep weekday identity: each two-minute slot belongs to one of 7 days,
-    # then compare it with the same weekday/clock slot in the previous 6 weeks.
-    # This avoids averaging workdays and weekends into one daily profile.
+    # Keep weekday identity and remove each source day's own robust level
+    # before learning the intraday shape. This prevents a temporary high/low
+    # traffic day from shifting the weekday slot profile. The latest 7-day
+    # level anchor is added back once, when the static artifact is published.
     weekly_slot_day_values = defaultdict(lambda: defaultdict(list))
     for ts, value, _collected, _lag, grid, _query_hash, _raw_exact in training_valid:
         if grid in {"invalid", "conflict"}:
@@ -460,8 +464,9 @@ def build_one(graph_id: str, *, min_points: int = 1000):
 
     weekly_slot_day_offsets = {
         slot: {
-            day: _median(values_for_day) - global_center
+            day: _median(values_for_day) - daily_levels[day]
             for day, values_for_day in days.items()
+            if day in daily_levels
         }
         for slot, days in weekly_slot_day_values.items()
     }
@@ -499,9 +504,9 @@ def build_one(graph_id: str, *, min_points: int = 1000):
         if mad_value is None:
             continue
         weekly_slot_profile[str(weekly_slot)] = {
-            "seasonal_base_raw": float(global_center + center_offset),
+            "seasonal_base_raw": float(global_level + center_offset),
             "seasonal_shape_offset_raw": float(center_offset),
-            "global_training_center_raw": float(global_center),
+            "daily_level_anchor_raw": float(global_level),
             "mad_raw": float(mad_value),
             "sigma_mad_raw": float(1.4826 * mad_value),
             "sample_count": len(exact_days),
@@ -534,6 +539,14 @@ def build_one(graph_id: str, *, min_points: int = 1000):
         readiness_reasons.append("Weekday-aware weekly reference coverage is below 80%.")
     if len(weekly_slot_profile) == 0:
         readiness_reasons.append("No weekly seasonal slots meet the minimum four-week sample support.")
+    if len(daily_levels) < MIN_DAILY_LEVEL_DAYS:
+        readiness_reasons.append(
+            f"Only {len(daily_levels)} complete daily level profiles are available; {MIN_DAILY_LEVEL_DAYS} are required."
+        )
+    if len(recent_level_days) < MIN_RECENT_LEVEL_DAYS:
+        readiness_reasons.append(
+            f"Only {len(recent_level_days)} daily levels are available in the recent seven-day anchor; at least {MIN_RECENT_LEVEL_DAYS} are required."
+        )
     if median_interval is None or median_interval <= 0:
         readiness_reasons.append("Unable to infer a positive source cadence from timestamps.")
     status = "READY" if not readiness_reasons else "DEGRADED"
@@ -551,7 +564,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "storage": "collector_v4_hot_cold_sqlite",
             "query_hashes": (graph.get("_read_quality") or {}).get("query_hashes", []),
             "registry_hash": hashlib.sha256(REGISTRY.read_bytes()).hexdigest(),
-            "builder_engine_version": "formula-v4-weekly-static-43d-36d-training-7d-tail-v8",
+            "builder_engine_version": "formula-v4-weekly-shape-36d-recent-level-7d-static-v9",
             "analysis_value_origin_raw": origin_raw,
             "analysis_value_space": "decimal_offset_from_history_median",
             "snapshot_hash": hashlib.sha256("".join(
@@ -621,6 +634,10 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "daily_level_method": "median_of_daily_slot_medians",
             "daily_level_minimum_slots": MIN_DAY_SLOT_COVERAGE,
             "daily_level_days_used": len(daily_levels),
+            "daily_level_anchor_window_days": LIVE_TAIL_DAYS,
+            "daily_level_anchor_days_used": len(recent_level_days),
+            "daily_level_anchor_start_day": recent_level_days[0] if recent_level_days else None,
+            "daily_level_anchor_end_day": recent_level_days[-1] if recent_level_days else None,
             "daily_level_anchor_raw": float(origin_decimal + Decimal(str(global_level))) if global_level is not None else None,
             "neighbor_slots": 3,
             "weekday_weighting": True,
@@ -654,6 +671,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "reference_alternatives": ["8h", "EWMA_tau_3_to_6h"],
             "global_level_median_raw": float(origin_decimal + Decimal(str(global_center))) if global_center is not None else None,
             "daily_level_anchor_raw": float(origin_decimal + Decimal(str(global_level))) if global_level is not None else None,
+            "daily_level_anchor_days_used": len(recent_level_days),
             "global_mad_raw": global_mad,
         },
         "calibration": {
@@ -675,6 +693,8 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "raw_value_min": float(origin_decimal + Decimal(str(min(values)))),
             "raw_value_max": float(origin_decimal + Decimal(str(max(values)))),
             "raw_value_median": float(origin_decimal + Decimal(str(global_center))) if global_center is not None else None,
+            "recent_daily_level_anchor_raw": float(origin_decimal + Decimal(str(global_level))) if global_level is not None else None,
+            "recent_daily_level_anchor_days": len(recent_level_days),
             "raw_value_mad": global_mad,
         },
     }
