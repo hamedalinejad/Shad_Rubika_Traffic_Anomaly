@@ -36,6 +36,10 @@ jobs:
         env:
           PYTHONPATH: .
         run: python -m collector_v4.collector --check
+      - name: Validate portable V4 entry point outside the repository working directory
+        run: |
+          cd "$RUNNER_TEMP"
+          env -u PYTHONPATH -u PYTHONHOME python "$GITHUB_WORKSPACE/run_collector_v4.py" --check
       - name: Validate History manifest atomic replacement retry
         env:
           PYTHONPATH: .
@@ -137,3 +141,26 @@ jobs:
           path: web-dashboard/dist/
           if-no-files-found: error
           retention-days: 7
+
+  windows-portable-runtime:
+    name: Windows portable runtime and Core lock
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install runtime dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+      - name: Validate Formula V4 entry point from outside the repository
+        shell: pwsh
+        run: |
+          Set-Location $env:TEMP
+          python "$env:GITHUB_WORKSPACE\\run_collector_v4.py" --check
+      - name: Validate OS-released Core writer lock
+        shell: pwsh
+        run: |
+          Set-Location $env:GITHUB_WORKSPACE
+          python -m unittest discover -s tests -p "test_core_writer_lock.py" -v
