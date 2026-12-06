@@ -1168,12 +1168,12 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
                     {(["near", "middle", "reference", "reference8", "referenceEwma"] as const).map((path) => (
                       <button key={path} type="button" className={v4BandState[path] ? "is-active" : ""}
                         aria-pressed={v4BandState[path]} disabled={!v4BandAvailability[path]}
-                        title={v4BandAvailability[path] ? path.toUpperCase() + " empirical bands · Inner " + (v4InnerAvailability[path] ? "ready" : "pending ESS") + " · Warning " + (v4WarningAvailability[path] ? "ready" : "pending ESS") + " · Critical " + (v4CriticalAvailability[path] ? "ready" : "pending ESS") : "Waiting for causal calibration, coverage and ESS"}
+                        title={v4BandAvailability[path] ? path.toUpperCase() + " empirical bands · Inner " + (v4InnerAvailability[path] ? "ready" : "pending ESS") + " · Warning " + (v4WarningAvailability[path] ? "ready" : "pending ESS") + " · Critical " + (v4CriticalAvailability[path] ? "ready" : "pending ESS") : "Waiting for a saved weekly profile slot"}
                         onClick={() => setV4BandVisibilityBySeries((state) => ({
                           ...state,
                           [key]: { ...(state[key] || V4_DEFAULT_BANDS), [path]: !(state[key] || V4_DEFAULT_BANDS)[path] },
                         }))}>
-                        <i className={"query-band-swatch v4-band-swatch-" + path} /> {path === "reference8" ? "REF 8H" : path === "referenceEwma" ? "REF EWMA" : path.toUpperCase()} {v4WarningAvailability[path] ? "BANDS" : v4InnerAvailability[path] ? "INNER" : v4CriticalAvailability[path] ? "CRITICAL" : "WARMUP"}
+                        <i className={"query-band-swatch v4-band-swatch-" + path} /> {path === "near" ? "WEEKLY MAD" : path === "reference8" ? "REF 8H" : path === "referenceEwma" ? "REF EWMA" : path.toUpperCase()} {v4WarningAvailability[path] ? "BANDS" : v4InnerAvailability[path] ? "BAND" : v4CriticalAvailability[path] ? "CRITICAL" : "UNAVAILABLE"}
                       </button>
                     ))}
                     <small className="v4-band-note">Each level has its own effective-sample gate: inner ≥30, warning ≥100, critical ≥1,000 ESS, plus 28-day history and coverage. Review bands are not operational alerts.</small>
