@@ -223,6 +223,7 @@ def read_graph_points(
             "series_id": str(graph["series_id"]),
             "timestamp_ms": ts,  # exact source timestamp; never rounded or overwritten
             "value": value,
+            "value_raw": row["value_raw"],
             "point_source": "observed",
             "source_quality": quality,
             "source_lag_seconds": row["source_lag_seconds"],
@@ -253,7 +254,7 @@ def read_graph_points(
 
     digest = hashlib.sha256()
     for row in accepted:
-        digest.update(f"{row['timestamp_ms']}|{row['value']:.17g}|{row['source_quality']}\n".encode("utf-8"))
+        digest.update(f"{row['timestamp_ms']}|{row['value']:.17g}|{row.get('value_raw')}|{row['source_quality']}\n".encode("utf-8"))
     identity = {
         "graph_id": graph["graph_id"],
         "series_id": graph["series_id"],

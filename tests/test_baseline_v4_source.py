@@ -74,6 +74,7 @@ class CollectorV4BaselineSourceTests(unittest.TestCase):
         self.assertIn(base, by_ts)
         self.assertIn(backfill_ts, by_ts)
         self.assertEqual(by_ts[base]["timestamp_ms"], base)  # exact source ms retained
+        self.assertEqual(by_ts[base]["value_raw"], "100.25")  # exact source text retained
         self.assertEqual(by_ts[base]["baseline_slot_offset_ms"], 4_000)
         self.assertEqual(by_ts[backfill_ts]["source_quality"], "historical_backfill")
         self.assertNotIn(stale_ts, by_ts)
