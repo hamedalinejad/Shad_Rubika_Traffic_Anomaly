@@ -54,6 +54,46 @@ class FormulaV4CollectorTests(unittest.TestCase):
             "odd_minute_phase_with_delayed_or_off_phase_samples",
         )
 
+    def test_expected_grid_audit_detects_leading_and_trailing_missing_slots(self):
+        result = collector._expected_grid_coverage(
+            60_000, 660_000,
+            [(180_000, 1), (300_000, 2), (420_000, 3)],
+            now_ms=660_000,
+            source_lag_seconds=0,
+        )
+        self.assertEqual(result["expected_points"], 5)
+        self.assertEqual(result["observed_grid_points"], 3)
+        self.assertEqual(result["missing_points"], 2)
+        self.assertEqual(result["missing_ranges"], [
+            {"start_ms": 60_000, "end_ms": 60_000},
+            {"start_ms": 540_000, "end_ms": 540_000},
+        ])
+        self.assertAlmostEqual(result["coverage_ratio"], 0.6)
+        self.assertTrue(result["audit_mature"])
+
+    def test_expected_grid_audit_marks_entirely_empty_mature_chunk_as_missing(self):
+        result = collector._expected_grid_coverage(
+            60_000, 660_000, [],
+            now_ms=660_000,
+            source_lag_seconds=0,
+        )
+        self.assertEqual(result["expected_points"], 5)
+        self.assertEqual(result["observed_grid_points"], 0)
+        self.assertEqual(result["missing_points"], 5)
+        self.assertEqual(result["coverage_ratio"], 0.0)
+        self.assertTrue(result["audit_mature"])
+
+    def test_expected_grid_audit_does_not_judge_not_yet_mature_tail(self):
+        result = collector._expected_grid_coverage(
+            60_000, 660_000, [],
+            now_ms=300_000,
+            source_lag_seconds=600,
+        )
+        self.assertEqual(result["expected_points"], 0)
+        self.assertEqual(result["missing_points"], 0)
+        self.assertIsNone(result["coverage_ratio"])
+        self.assertFalse(result["audit_mature"])
+
     def test_partial_chunk_is_recoverable_and_missing_ranges_are_persisted(self):
         stats = {
             "expected_points": 5,
