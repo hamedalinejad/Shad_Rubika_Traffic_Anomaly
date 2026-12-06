@@ -291,7 +291,7 @@ function Chart({
   const left = 62;
   const top = 14;
   const width = 870;
-  const height = 184;
+  const height = 240;
   const xAt = (timestamp: number) =>
     left + (viewMaxTime === viewMinTime ? width : ((timestamp - viewMinTime) / (viewMaxTime - viewMinTime)) * width);
   const yAt = (value: number) => top + height - ((value - minValue) / (maxValue - minValue)) * height;
@@ -343,14 +343,14 @@ function Chart({
   return (
     <div className="dcn-chart-shell">
       <div className="dcn-chart-controls" role="group" aria-label="Chart navigation" style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 6, padding: "0 4px 8px" }}>
-        <span style={{ marginRight: "auto", color: "var(--muted)", fontSize: 11 }}>Scroll to zoom · Drag to pan</span>
+        <span style={{ marginRight: "auto", color: "var(--muted)", fontSize: 11 }}>Scroll to zoom · Drag to pan · {timeLabel(viewMinTime)} — {timeLabel(viewMaxTime)}</span>
         <button type="button" onClick={() => zoomAt(0.7)} title="Zoom in" aria-label="Zoom in" style={{ display: "inline-flex", alignItems: "center", gap: 5 }}><ZoomIn size={14} /> Zoom in</button>
         <button type="button" onClick={() => zoomAt(1.4)} title="Zoom out" aria-label="Zoom out" style={{ display: "inline-flex", alignItems: "center", gap: 5 }}><ZoomOut size={14} /> Zoom out</button>
         <button type="button" onClick={() => setViewWindow(null)} title="Reset full range" aria-label="Reset chart zoom" style={{ display: "inline-flex", alignItems: "center", gap: 5 }}><Maximize2 size={14} /> Reset</button>
       </div>
       <svg
         className="dcn-chart"
-        viewBox="0 0 960 238"
+        viewBox="0 0 960 294"
         role="img"
         aria-label={itemLabelForChart(drawable)}
         style={{ touchAction: "none", cursor: "grab", userSelect: "none" }}
@@ -1448,7 +1448,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
   const totalSignals = data?.unique_series_count || 0;
 
   return (
-    <div className="dcn-dashboard">
+    <div className={"dcn-dashboard" + (dashboardType === "shad-rubika" ? " dcn-dashboard-shad-rubika" : "")}>
       <div className="phase-d-panel">
         <div className="dcn-panel-heading">
           <div>
