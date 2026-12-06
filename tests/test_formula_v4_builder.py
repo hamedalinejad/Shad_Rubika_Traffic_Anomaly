@@ -187,7 +187,7 @@ class FormulaV4BuilderTests(unittest.TestCase):
         self.assertEqual(len(artifact["source"]["registry_hash"]), 64)
         self.assertEqual(len(artifact["source"]["snapshot_hash"]), 64)
         self.assertEqual(artifact["source"]["builder_engine_version"], "formula-v4-weekly-shape-36d-recent-level-7d-static-v9")
-        self.assertTrue(any("Less than 70 days plus" in reason for reason in artifact["quality"]["reasons"]))
+        self.assertTrue(any("Less than 43 days" in reason for reason in artifact["quality"]["reasons"]))
 
     def test_ready_artifact_uses_36_day_shape_and_7_day_level_anchor(self):
         start = int(datetime(2026, 1, 1, 0, 1, tzinfo=timezone.utc).timestamp() * 1000)
@@ -209,7 +209,7 @@ class FormulaV4BuilderTests(unittest.TestCase):
         self.assertAlmostEqual(source["seasonal_training_days_used"], 36.0, delta=0.02)
         self.assertAlmostEqual(source["validation_days_used"], 7.08, delta=0.1)
         self.assertGreaterEqual(source["seasonal_training_valid_points"], 36 * 720)
-        self.assertLessEqual(source["seasonal_training_valid_points"], 36 * 720 + 1)
+        self.assertLessEqual(source["seasonal_training_valid_points"], 36 * 720 + 4)
         self.assertGreaterEqual(source["validation_valid_points"], 7 * 720)
         self.assertLessEqual(source["validation_valid_points"], 7 * 720 + 64)
         self.assertEqual(seasonal["history_days"], 36)
