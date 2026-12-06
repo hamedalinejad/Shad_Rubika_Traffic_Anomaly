@@ -961,28 +961,17 @@ function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS, v4Bands = V4_DE
           !best || Number(point.source_timestamp_ms ?? point.timestamp_ms) > Number(best.source_timestamp_ms ?? best.timestamp_ms) ? point : best
         , null as V4Point | null);
         const audit = item.v4_diagnostics?.timestamp_audit || {};
-        const missingRanges = Array.isArray(audit.missing_grid_ranges) ? audit.missing_grid_ranges.slice(0, 3) : [];
-        const missingModelRanges = Array.isArray(audit.missing_model_grid_ranges) ? audit.missing_model_grid_ranges.slice(0, 3) : [];
+        const matched = (item.v4_points || []).filter((point) => point.seasonal_base != null).length;
         return (
           <div className="v4-live-diagnostics" key={(item.series_id || item.label) + "-v4-diagnostics"}>
             <span className={"v4-live-status v4-live-status-" + String(item.v4_status).toLowerCase()}><i /> FORMULA V4 · {item.v4_status}</span>
-            <span>Raw source · new collector SQLite Hot / Cold</span>
-            <span>Raw points · {item.points.length.toLocaleString("en-US")} · Model points · {item.v4_diagnostics?.raw_only ? "NOT COMPUTED" : (item.v4_points || []).length.toLocaleString("en-US")}</span>
-            <span>Artifact · {item.v4_artifact_id || "Not built / unavailable"}</span>
-            <span>Artifact quality · {item.v4_diagnostics?.artifact_quality_status || (item.v4_status === "BASELINE_NOT_BUILT" ? "MISSING" : "CHECKING")}</span>
-            <span>Model readiness · {item.v4_diagnostics?.model_readiness || item.v4_status}</span>
-            <span>Overlay · {item.v4_diagnostics?.overlay_mode || "CHECKING SAVED ARTIFACT"} · no replay on refresh</span>
-            <span>Artifact cutoff · {item.v4_diagnostics?.artifact_cutoff_timestamp_ms ? timeLabel(Number(item.v4_diagnostics.artifact_cutoff_timestamp_ms)) + " IRAN" : "—"}</span>
-            <span>Profile coverage · {item.v4_diagnostics?.profile_slot_coverage == null ? "—" : fmtV4(Number(item.v4_diagnostics.profile_slot_coverage) * 100) + "%"}</span>
-            <span>Data health · {item.v4_diagnostics?.data_health || "UNKNOWN"}</span>
-            <span>Latest source sample · {latest ? timeLabel(Number(latest.source_timestamp_ms ?? latest.timestamp_ms)) + " IRAN" : "—"} · Lag {latest?.source_lag_seconds == null ? "—" : fmtV4(latest.source_lag_seconds) + "s"}</span>
-            <span>Cadence · {fmtV4(audit.median_interval_seconds)}s · Phase conformity · {audit.phase_conformity_ratio == null ? "—" : fmtV4(Number(audit.phase_conformity_ratio) * 100) + "%" } · Gaps · {fmtV4(audit.gap_count)}</span>
-            <span>Storage grid coverage · {audit.storage_grid_coverage_ratio == null ? "—" : fmtV4(Number(audit.storage_grid_coverage_ratio) * 100) + "%"} · Model-usable coverage · {audit.model_usable_coverage_ratio == null ? "—" : fmtV4(Number(audit.model_usable_coverage_ratio) * 100) + "%"}</span>
-            <span>Missing stored samples · {fmtV4(audit.missing_grid_points)} · Missing model-usable samples · {fmtV4(audit.missing_model_grid_points)}</span>
-            {missingRanges.length > 0 && <span>Missing stored ranges · {missingRanges.map((range: number[]) => timeLabel(Number(range[0])) + " – " + timeLabel(Number(range[1]))).join(" · ")}</span>}
-            {missingModelRanges.length > 0 && <span>Unusable model ranges · {missingModelRanges.map((range: number[]) => timeLabel(Number(range[0])) + " – " + timeLabel(Number(range[1]))).join(" · ")}</span>}
-            <span>Calibration · {latest?.near_calibration_status || "WARMUP"} · Near Z · {latest?.near_z == null ? "—" : Number(latest.near_z).toFixed(3)} · ESS · {latest?.near_effective_sample_size == null ? "—" : numberLabel(Number(latest.near_effective_sample_size))}</span>
-            {item.v4_reason && <span>Model note · {item.v4_reason}</span>}
+            <span>Live points · {item.points.length.toLocaleString("en-US")} · Baseline matched · {matched.toLocaleString("en-US")}</span>
+            <span>Artifact · {item.v4_artifact_id || "Not built / unavailable"} · cutoff {item.v4_diagnostics?.artifact_cutoff_timestamp_ms ? timeLabel(Number(item.v4_diagnostics.artifact_cutoff_timestamp_ms)) + " IRAN" : "—"}</span>
+            <span>Weekly profile · {fmtV4(item.v4_diagnostics?.weekly_profile_slots)} / 5,040 slots · coverage {item.v4_diagnostics?.weekly_profile_coverage == null ? "—" : fmtV4(Number(item.v4_diagnostics.weekly_profile_coverage) * 100) + "%"}</span>
+            <span>Band · historical Median ± 1.4826 × MAD · no live replay</span>
+            <span>Source health · {item.v4_diagnostics?.data_health || "UNKNOWN"} · latest lag {latest?.source_lag_seconds == null ? "—" : fmtV4(latest.source_lag_seconds) + "s"}</span>
+            <span>Cadence · {fmtV4(audit.median_interval_seconds)}s · gaps · {fmtV4(audit.gap_count)}</span>
+            {item.v4_reason && <span>{item.v4_reason}</span>}
           </div>
         );
       })}
@@ -1245,8 +1234,7 @@ function QueryAnalytics({ panels, search, pointLimit, v4Layers = V4_HIDDEN_LAYER
                   ) : (series.v4_points || []).some((point) => Number.isFinite(point.seasonal_base)) ? (
                     <>
                       <span><i className="v4-legend-seasonal" /> V4 SEASONAL CENTER</span>
-                      <span><i className="query-legend-outer-band" /> SEASONAL SPREAD · MAD OUTER APPROX.</span>
-                      <span><i className="query-legend-inner-band" /> SEASONAL SPREAD · MAD INNER APPROX.</span>
+                      <span><i className="query-legend-outer-band" /> WEEKLY BAND · ±1.4826 MAD</span>
                     </>
                   ) : null}
                   {thresholdValues.abovePercent !== null && <span><i className="query-legend-threshold-upper" /> +{percentLabel(thresholdValues.abovePercent)} ABOVE</span>}
@@ -1347,8 +1335,8 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
           unique_series_count: panels.length, registry_series_count: panels.length,
           ready_series_count: readyCount, point_limit_per_series: pointCount, panels,
         };
-        // Raw telemetry is committed to the UI immediately. The causal model
-        // request runs independently and will enrich these same panels later.
+        // Commit raw telemetry immediately; a light artifact lookup adds the saved
+        // weekly median and MAD band to these same source timestamps.
         setData(rawSnapshot);
         setSourceNotice("Live measurements are loaded. The saved weekday-aware historical baseline is being mapped onto the same source timestamps; this is a direct artifact lookup, not a model replay.");
         setLastUpdatedAt(Date.now());
@@ -1367,7 +1355,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
         if (Object.keys(seriesTimestamps).length) {
           void fetchBaselineV4Overlay(seriesTimestamps).then((modelResult) => {
             if (requestId !== requestSequence.current) return;
-            if (!modelResult?.ok) throw new Error(modelResult?.error || "Formula V4 live model response is unavailable.");
+            if (!modelResult?.ok) throw new Error(modelResult?.error || "Formula V4 saved baseline overlay is unavailable.");
             const items: Record<string, any> = modelResult.items || {};
             const panelsWithV4: DcnPanel[] = panels.map((panel) => ({
               ...panel,
@@ -1400,7 +1388,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
             if (requestId === requestSequence.current) {
               setSourceNotice((previous) => [
                 previous,
-                "Formula V4 model overlay unavailable: " + errorMessage(reason),
+                "Saved baseline overlay unavailable: " + errorMessage(reason),
               ].filter(Boolean).join(" · "));
             }
           });
@@ -1410,7 +1398,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
             series: panel.series.map((series) => ({
               ...series,
               v4_status: "NO_RAW_POINTS",
-              v4_reason: "No raw observations are available to request a timestamp-aligned Formula V4 overlay.",
+              v4_reason: "No raw observations are available for the saved Formula V4 overlay.",
             })),
           }));
           setData({ ...rawSnapshot, panels: panelsWithoutRaw });
