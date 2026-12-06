@@ -947,19 +947,25 @@ def handle_get(handler, path, parsed):
              "itemid": v.get("itemid"), "semantic": v.get("semantic"),
              "unit": v.get("unit"), "transform": v.get("transform", "none")}
             for k, v in registry.items()
-        ], "formula_version": "2.0", "history_days": HISTORY_DAYS, "seasonal_training_days": SEASONAL_TRAINING_DAYS, "validation_days": CALIBRATION_VALIDATION_DAYS, "validation_maturity_margin_ms": VALIDATION_MATURITY_MARGIN_MS, "minimum_slot_support_days": MIN_SLOT_DAYS})
+        ], "formula_version": "2.0", "history_days": HISTORY_DAYS, "seasonal_training_days": SEASONAL_TRAINING_DAYS, "validation_days": CALIBRATION_VALIDATION_DAYS, "validation_maturity_margin_ms": VALIDATION_MATURITY_MARGIN_MS, "minimum_slot_support_days": MIN_SLOT_DAYS, "weekly_profile_days": 7, "weekly_profile_slots": 5040, "weekly_minimum_support_weeks": 4})
         return True
     if path == "/api/baseline-v4/runs":
         graph_id = (parse_qs(parsed.query).get("graph_id") or [""])[0]
         folder = OUTPUT / graph_id / "versions"
         runs = []
         active_artifact_id = None
+        # The candidate pointer is the published live-overlay artifact for
+        # the static weekly profile. It does not wait for a Replay cache.
         active_path = OUTPUT / graph_id / "active.json"
-        if active_path.is_file():
-            try:
-                active_artifact_id = str(json.loads(active_path.read_text(encoding="utf-8")).get("artifact_id") or "")
-            except (OSError, ValueError):
-                active_artifact_id = None
+        candidate_path = OUTPUT / graph_id / "candidate.json"
+        for pointer_path in (active_path, candidate_path):
+            if pointer_path.is_file():
+                try:
+                    active_artifact_id = str(json.loads(pointer_path.read_text(encoding="utf-8")).get("artifact_id") or "")
+                    if active_artifact_id:
+                        break
+                except (OSError, ValueError):
+                    active_artifact_id = None
         if graph_id in _read_registry() and folder.is_dir():
             for item in sorted(folder.iterdir(), reverse=True):
                 f = item / "artifact.json"
