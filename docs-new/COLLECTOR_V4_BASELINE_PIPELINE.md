@@ -186,7 +186,7 @@ The lower limits are clamped at zero because traffic and session counts cannot b
 A timestamp becomes READY only if all of the following hold:
 
 - At least 18 reference observations.
-- Those observations cover at least four distinct previous weekly recurrence blocks.
+- Those observations cover at least four distinct previous weekly recurrence blocks (out of the six searched).
 - At least 180 clean Level observations.
 - Both calibration quantiles exist and the previous 14-day calibration has at least 95% coverage.
 - All four band values are finite.
@@ -195,7 +195,7 @@ Otherwise the point is labelled `INSUFFICIENT_REFERENCE`, `INSUFFICIENT_LEVEL`, 
 
 ## Live and dashboard behavior
 
-- Live Formula reads an 84-day causal context from V4 Hot/Cold SQLite. Six weekly recurrences + 26 hours for Level + 14 days for calibration need about 71.1 days before the first fully mature point; 84 days provides margin.
+- Live Formula reads an 84-day causal context from V4 Hot/Cold SQLite. The model searches six weekly recurrences; its readiness gate requires at least four independent weeks, plus 26 hours for Level and 14 days for calibration. The earliest READY point can therefore occur after about 43.1 days when four weeks have enough samples; a full six-week reference is available after about 71.1 days. The 84-day live context provides margin for both.
 - Live points are mapped to the same odd-minute two-minute slots. Their raw values are not moved toward Expected and are not smoothed.
 - `/api/points` serves recent raw values from the same V4 stores, with exact source timestamps and derived slot offsets.
 - The chart overlays actual Live values, Expected, inner 50% calibrated band and outer 80% calibrated band. The actual line is never fabricated from the Baseline.

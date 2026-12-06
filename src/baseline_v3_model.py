@@ -174,7 +174,17 @@ def build_formula_v3_walk_forward(
     residual = x - base
     valid_residual = np.isfinite(residual) & np.isfinite(sigma) & (sigma > 0)
     clean_residual = np.full(n, np.nan, dtype=np.float64)
-    clean_mask = valid_residual & (np.abs(residual / sigma) < 3.0)
+    # Only observations with a statistically sufficient independent reference
+    # may train the adaptive Level; early sparse-history residuals cannot teach
+    # the model that an abnormal level is normal.
+    qualified_reference = (
+        (reference_count >= minimum_reference_samples)
+        & (reference_week_count >= minimum_reference_weeks)
+    )
+    clean_mask = (
+        valid_residual & qualified_reference
+        & (np.abs(residual / sigma) < 3.0)
+    )
     clean_residual[clean_mask] = residual[clean_mask]
 
     utc_index = pd.to_datetime(timestamps, unit="ms", utc=True)
@@ -209,7 +219,10 @@ def build_formula_v3_walk_forward(
     # log1p(0)=0 so the central line cannot become physically impossible.
     expected = np.maximum(0.0, base + level)
     z = np.full(n, np.nan, dtype=np.float64)
-    z_mask = np.isfinite(x) & np.isfinite(expected) & np.isfinite(sigma) & (sigma > 0)
+    z_mask = (
+        np.isfinite(x) & np.isfinite(expected) & np.isfinite(sigma) & (sigma > 0)
+        & qualified_reference & (level_count >= minimum_level_samples)
+    )
     z[z_mask] = (x[z_mask] - expected[z_mask]) / sigma[z_mask]
     abs_z = np.abs(z)
 
