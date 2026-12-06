@@ -83,8 +83,8 @@ def _read_points_unlocked(graph_id: str):
 
     store_first_ts = min(first_values)
     store_last_ts = max(latest_values)
-    # Read the 42-day seasonal training window and a 28-day independent
-    # validation window, plus one local-day margin for boundary completion.
+    # Read the 43-day static-profile window plus one local-day boundary margin.
+    # build_one uses 36 days for training and withholds the latest 7 days.
     read_cutoff = store_last_ts - (HISTORY_DAYS + 1) * DAY_MS - VALIDATION_MATURITY_MARGIN_MS
     rows = {}
     conflicted = set()
@@ -536,7 +536,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
         readiness_reasons.append("No weekly seasonal slots meet the minimum four-week sample support.")
     if median_interval is None or median_interval <= 0:
         readiness_reasons.append("Unable to infer a positive source cadence from timestamps.")
-    status = "READY_FOR_REPLAY_CALIBRATION" if not readiness_reasons else "DEGRADED"
+    status = "READY" if not readiness_reasons else "DEGRADED"
     artifact_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "_" + uuid.uuid4().hex[:8]
     artifact = {
         "schema_version": 1,
@@ -551,7 +551,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "storage": "collector_v4_hot_cold_sqlite",
             "query_hashes": (graph.get("_read_quality") or {}).get("query_hashes", []),
             "registry_hash": hashlib.sha256(REGISTRY.read_bytes()).hexdigest(),
-            "builder_engine_version": "formula-v4-weekly-static-42d-35d-training-7d-tail-v7",
+            "builder_engine_version": "formula-v4-weekly-static-43d-36d-training-7d-tail-v8",
             "analysis_value_origin_raw": origin_raw,
             "analysis_value_space": "decimal_offset_from_history_median",
             "snapshot_hash": hashlib.sha256("".join(
@@ -657,8 +657,8 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "global_mad_raw": global_mad,
         },
         "calibration": {
-            "target_days": 28,
-            "status": "NOT_REQUIRED_STATIC_WEEKLY_ARTIFACT",
+            "target_days": 0,
+            "status": "NOT_REQUIRED_STATIC_ARTIFACT",
             "note": "The saved weekday-aware Median/MAD profile is applied directly to live timestamps. Dashboard refreshes do not replay history or recalibrate the artifact.",
             "bias": None, "sigma_mad": None, "effective_sample_size": None,
         },
@@ -686,11 +686,16 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     write_json_atomic(out_dir / "artifact.json", artifact)
     pointer = OUTPUT / graph_id / "latest.json"
     write_json_atomic(pointer, {"artifact_id": artifact_id, "status": status})
-    # READY is a candidate until causal Live Replay produces a complete cache.
-    # The previous active profile remains untouched during initial construction.
-    if status == "READY_FOR_REPLAY_CALIBRATION":
-        candidate_pointer = OUTPUT / graph_id / "candidate.json"
-        write_json_atomic(candidate_pointer, {"artifact_id": artifact_id, "status": status})
+    # A READY static artifact is immediately usable by the live chart.
+    # No replay job, cache warm-up, or rolling recalibration is required.
+    if status == "READY":
+        active_pointer = OUTPUT / graph_id / "active.json"
+        write_json_atomic(active_pointer, {"artifact_id": artifact_id, "status": status})
+        # Remove an obsolete candidate marker left by pre-static V4 builds.
+        try:
+            (OUTPUT / graph_id / "candidate.json").unlink(missing_ok=True)
+        except OSError:
+            pass
     return {
         "graph_id": graph_id, "artifact_id": artifact_id, "status": status,
         "quality": artifact["quality"], "source": artifact["source"],
