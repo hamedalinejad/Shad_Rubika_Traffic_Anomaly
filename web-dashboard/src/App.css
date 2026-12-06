@@ -1416,3 +1416,22 @@ body { background: radial-gradient(ellipse 70% 48% at 90% -12%,rgba(51,130,224,.
 .live-intelligence-insight>span:last-child{display:flex;flex-direction:column;gap:4px;font-size:10px;line-height:1.65}
 .live-intelligence-insight strong{color:#087f9e;font:800 8px var(--font-mono);letter-spacing:.12em}
 @media(max-width:760px){.live-intelligence-insight{margin-top:12px}}
+
+
+/* Interactive time-series navigation */
+.dcn-chart-shell { min-width: 0; }
+.dcn-chart-controls { flex-wrap: wrap; }
+.dcn-chart-controls button {
+  min-height: 30px; padding: 5px 9px; border: 1px solid var(--line-strong);
+  border-radius: 8px; background: var(--surface); color: var(--ink-secondary);
+  font: 600 10px var(--font-mono); cursor: pointer; transition: background .15s, border-color .15s, color .15s;
+}
+.dcn-chart-controls button:hover { background: var(--surface-soft); border-color: var(--blue); color: var(--blue); }
+.dcn-chart-controls button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+.dcn-chart-shell .dcn-chart { cursor: grab; }
+.dcn-chart-shell .dcn-chart:active { cursor: grabbing; }
+@media (max-width: 640px) {
+  .dcn-chart-controls { justify-content: flex-start !important; }
+  .dcn-chart-controls > span { flex-basis: 100%; }
+  .dcn-chart-controls button { flex: 1; justify-content: center; }
+}
