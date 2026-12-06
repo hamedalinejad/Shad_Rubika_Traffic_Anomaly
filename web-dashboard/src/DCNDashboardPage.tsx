@@ -428,7 +428,7 @@ function Chart({
           </path>
         );
       })}
-      {drawable.map((item, index) => {
+      {drawable.map((item) => {
         return item.points
           .filter((point) => point.timestamp_ms >= viewMinTime && point.timestamp_ms <= viewMaxTime)
           .map((point) => (
