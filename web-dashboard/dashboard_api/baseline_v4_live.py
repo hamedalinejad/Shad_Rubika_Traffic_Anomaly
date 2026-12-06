@@ -2226,6 +2226,147 @@ def handle_get(handler, path, parsed):
     except (FormulaV4LiveError, ValueError, TypeError, OSError) as exc:
         handler.send_json(400, {"ok": False, "error": str(exc)})
     return True
+def _weekly_slot_for_timestamp(timestamp_ms: int) -> int:
+    local = datetime.fromtimestamp(timestamp_ms / 1000, timezone.utc).astimezone(TZ)
+    return local.weekday() * 720 + local.hour * 30 + local.minute // 2
+
+
+def _static_artifact_overlay(graph: dict, requested_timestamps: list[int]):
+    """Map the saved historical profile onto live source points without replay."""
+    started = time.perf_counter()
+    artifact_id, artifact = _artifact_for(graph)
+    raw_limit = max(1, min(720, max(180, len(requested_timestamps))))
+    raw, source_meta = _read_recent_raw(graph, raw_limit)
+    if not artifact_id or artifact is None:
+        return _raw_only_points(raw), {
+            "status": "BASELINE_NOT_BUILT",
+            "model_readiness": "BASELINE_NOT_BUILT",
+            "raw_only": True,
+            "overlay_mode": "NO_ARTIFACT",
+            "reason": "No READY Formula V4 historical artifact is available. Build the baseline once, then live points will use its saved weekly profile.",
+            **source_meta,
+        }, None
+
+    artifact_source = artifact.get("source") or {}
+    seasonal = artifact.get("seasonal") or {}
+    weekly_slots = seasonal.get("weekly_slots")
+    legacy_slots = seasonal.get("slots") or {}
+    uses_weekly_profile = isinstance(weekly_slots, dict) and bool(weekly_slots)
+    profile_slots = weekly_slots if uses_weekly_profile else legacy_slots
+    try:
+        origin = Decimal(str(artifact_source.get("analysis_value_origin_raw") or "0"))
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise FormulaV4LiveError("The saved baseline contains an invalid exact-value origin.") from exc
+    if not origin.is_finite():
+        raise FormulaV4LiveError("The saved baseline exact-value origin is not finite.")
+
+    requested = set(requested_timestamps)
+    selected_raw = [row for row in raw if int(row[0]) in requested]
+    points = []
+    matched = 0
+    for row in selected_raw:
+        timestamp_ms, source_value, collected_at, source_lag, quality, raw_exact = row
+        timestamp_ms = int(timestamp_ms)
+        profile_key = (
+            _weekly_slot_for_timestamp(timestamp_ms)
+            if uses_weekly_profile
+            else _slot(timestamp_ms)
+        )
+        profile = profile_slots.get(str(profile_key))
+        actual_raw = float(Decimal(str(raw_exact)))
+        point = {
+            "timestamp_ms": timestamp_ms,
+            "source_timestamp_ms": timestamp_ms,
+            "receive_timestamp_utc": collected_at,
+            "source_lag_seconds": source_lag,
+            "actual_raw": actual_raw,
+            "actual_raw_exact": str(raw_exact),
+            "quality": str(quality or "unknown"),
+            "transform": "none",
+            "seasonal_source": "saved_weekly_artifact" if uses_weekly_profile else "saved_legacy_daily_artifact",
+            "seasonal_base": None,
+            "seasonal_sigma_mad": None,
+            "seasonal_inner_low": None,
+            "seasonal_inner_high": None,
+            "seasonal_outer_low": None,
+            "seasonal_outer_high": None,
+            "near_expected": None,
+            "near_sigma": None,
+            "near_inner_lower": None,
+            "near_inner_upper": None,
+            "status": "NO_PROFILE_SLOT",
+        }
+        if isinstance(profile, dict):
+            try:
+                base_offset = Decimal(str(profile.get("seasonal_base_raw")))
+                base_decimal = origin + base_offset
+                sigma_value = profile.get("sigma_mad_raw")
+                if sigma_value is None:
+                    mad_value = profile.get("mad_raw")
+                    sigma_value = (1.4826 * float(mad_value)) if mad_value is not None else None
+                sigma = float(sigma_value) if sigma_value is not None else None
+                baseline = float(base_decimal)
+                if math.isfinite(baseline) and (sigma is None or (math.isfinite(sigma) and sigma >= 0)):
+                    low = baseline - sigma if sigma is not None else None
+                    high = baseline + sigma if sigma is not None else None
+                    point.update({
+                        "seasonal_base": baseline,
+                        "seasonal_sigma_mad": sigma,
+                        "seasonal_inner_low": low,
+                        "seasonal_inner_high": high,
+                        "seasonal_outer_low": low,
+                        "seasonal_outer_high": high,
+                        "near_expected": baseline,
+                        "near_sigma": sigma,
+                        "near_inner_lower": low,
+                        "near_inner_upper": high,
+                        "status": "READY",
+                    })
+                    matched += 1
+            except (InvalidOperation, TypeError, ValueError, OverflowError):
+                point["status"] = "INVALID_PROFILE_SLOT"
+        points.append(point)
+
+    latest_timestamp = source_meta.get("latest_valid_timestamp_ms")
+    now_ms = int(time.time() * 1000)
+    latest_age = ((now_ms - int(latest_timestamp)) / 1000.0) if latest_timestamp else None
+    median_interval = (source_meta.get("timestamp_audit") or {}).get("median_interval_seconds")
+    fresh_limit = max(300.0, 3.0 * float(median_interval or 120.0))
+    delayed_limit = max(600.0, 6.0 * float(median_interval or 120.0))
+    if latest_age is None:
+        data_health = "UNKNOWN"
+    elif latest_age < 0:
+        data_health = "CLOCK_SKEW"
+    elif latest_age <= fresh_limit:
+        data_health = "FRESH"
+    elif latest_age <= delayed_limit:
+        data_health = "DELAYED"
+    else:
+        data_health = "STALE"
+
+    diagnostics = {
+        "status": "STATIC_ARTIFACT_OVERLAY",
+        "model_readiness": "STATIC_WEEKLY_PROFILE_READY" if uses_weekly_profile else "STATIC_LEGACY_PROFILE",
+        "raw_only": False,
+        "overlay_mode": "STATIC_WEEKLY_ARTIFACT" if uses_weekly_profile else "STATIC_LEGACY_DAILY_ARTIFACT",
+        "artifact_quality_status": (artifact.get("quality") or {}).get("status"),
+        "artifact_created_at_utc": artifact.get("created_at_utc"),
+        "artifact_cutoff_timestamp_ms": artifact_source.get("artifact_cutoff_timestamp_ms"),
+        "artifact_history_days": artifact_source.get("history_days_used"),
+        "weekly_profile_slots": len(weekly_slots or {}),
+        "weekly_profile_coverage": seasonal.get("weekly_slot_coverage"),
+        "profile_slot_coverage": seasonal.get("weekly_slot_coverage") if uses_weekly_profile else seasonal.get("slot_coverage"),
+        "matched_profile_points": matched,
+        "requested_profile_points": len(selected_raw),
+        "replay_refresh_status": "NOT_REQUIRED",
+        "replay_refresh_note": "Live points use the saved historical profile directly. No history replay or recalibration runs during dashboard refresh.",
+        "compute_seconds": round(time.perf_counter() - started, 6),
+        "data_health": data_health,
+        "latest_valid_point_age_seconds": latest_age,
+        **source_meta,
+    }
+    return points, diagnostics, artifact_id
+
 
 def handle_post(handler, path, parsed):
     if path != "/api/baseline-v4/live":
@@ -2239,7 +2380,7 @@ def handle_post(handler, path, parsed):
         if not isinstance(requested, dict) or not requested:
             raise FormulaV4LiveError("series_timestamps must be a non-empty object.")
         if len(requested) > 200:
-            raise FormulaV4LiveError("A live replay request may contain at most 200 graphs.")
+            raise FormulaV4LiveError("An overlay request may contain at most 200 graphs.")
         registry = _registry()
         response = {}
         for series_id, raw_timestamps in requested.items():
@@ -2252,71 +2393,56 @@ def handle_post(handler, path, parsed):
                 }
                 continue
             if not isinstance(raw_timestamps, list):
-                response[series_id] = {"status": "INVALID_REQUEST", "points": [], "reason": "Timestamp list is invalid."}
-                continue
-            timestamps = sorted({int(value) for value in raw_timestamps if str(value).isdigit() and int(value) > 0})
-            if len(timestamps) > 1000:
-                timestamps = timestamps[-1000:]
-            try:
-                model_points, diagnostics, artifact_id = _get_model_for_dashboard(graph)
-                if model_points is None:
-                    response[series_id] = {
-                        "status": diagnostics.get("status", "UNAVAILABLE"),
-                        "reason": diagnostics.get("reason"),
-                        "artifact_id": artifact_id,
-                        "diagnostics": diagnostics,
-                        "points": [],
-                    }
-                    continue
-                window_points, exact_matches = _select_requested_window(model_points, timestamps)
-                status = diagnostics.get("status", "WARMUP")
-                reason = (
-                    diagnostics.get("reason")
-                    if window_points and status in {"BASELINE_NOT_BUILT", "MODEL_REPLAYING", "MODEL_ERROR"}
-                    else None
-                )
-                if not window_points:
-                    reason = (
-                        "No V4 observations overlap the requested dashboard time window "
-                        "(including the 15-minute collector-alignment margin)."
-                    )
-                available_timestamps = [
-                    int(point.get("source_timestamp_ms", point.get("timestamp_ms", 0)))
-                    for point in model_points
-                    if int(point.get("source_timestamp_ms", point.get("timestamp_ms", 0))) > 0
-                ]
-                requested_start = min(timestamps) if timestamps else None
-                requested_end = max(timestamps) if timestamps else None
-                available_start = min(available_timestamps) if available_timestamps else None
-                available_end = max(available_timestamps) if available_timestamps else None
-                if not window_points and available_end is not None and requested_start is not None:
-                    reason = (
-                        "No overlap: dashboard requests "
-                        f"{requested_start}..{requested_end} ms, but V4 model contains "
-                        f"{available_start}..{available_end} ms. "
-                        "Compare source clock, collector freshness and deployed database."
-                    )
                 response[series_id] = {
-                    "status": status if window_points else "NO_MATCHING_TIME_WINDOW",
+                    "status": "INVALID_REQUEST",
+                    "points": [],
+                    "reason": "Timestamp list is invalid.",
+                }
+                continue
+            timestamps = sorted({
+                int(value)
+                for value in raw_timestamps
+                if not isinstance(value, bool)
+                and str(value).isdigit()
+                and 0 < int(value) <= 9_007_199_254_740_991
+            })
+            if len(timestamps) > 720:
+                timestamps = timestamps[-720:]
+            try:
+                points, diagnostics, artifact_id = _static_artifact_overlay(graph, timestamps)
+                matched_points = [point for point in points if point.get("status") == "READY"]
+                if not artifact_id:
+                    status = "BASELINE_NOT_BUILT"
+                    reason = diagnostics.get("reason")
+                elif not matched_points:
+                    status = "NO_MATCHING_PROFILE_SLOT"
+                    reason = "The saved artifact has no supported weekly profile slot for the requested live samples."
+                else:
+                    status = "READY"
+                    reason = None
+                response[series_id] = {
+                    "status": status,
                     "reason": reason,
                     "artifact_id": artifact_id,
-                    "matched_points": len(window_points),
-                    "exact_timestamp_matches": exact_matches,
-                    "time_alignment": "independent_source_timestamps",
-                    "requested_window_start_ms": requested_start,
-                    "requested_window_end_ms": requested_end,
-                    "available_window_start_ms": available_start,
-                    "available_window_end_ms": available_end,
+                    "matched_points": len(matched_points),
+                    "exact_timestamp_matches": len(matched_points),
+                    "time_alignment": "source_timestamp_weekday_slot",
                     "diagnostics": diagnostics,
-                    "points": window_points,
+                    "points": points,
                 }
             except Exception as exc:
                 response[series_id] = {
-                    "status": "FORMULA_ERROR",
+                    "status": "OVERLAY_ERROR",
                     "reason": f"{type(exc).__name__}: {exc}",
                     "points": [],
                 }
-        handler.send_json(200, {"ok": True, "items": response})
+        handler.send_json(200, {
+            "ok": True,
+            "mode": "static_historical_artifact_overlay",
+            "replay_required": False,
+            "items": response,
+        })
     except (FormulaV4LiveError, ValueError, TypeError, json.JSONDecodeError, OSError) as exc:
         handler.send_json(400, {"ok": False, "error": str(exc)})
     return True
+
