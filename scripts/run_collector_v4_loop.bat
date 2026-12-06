@@ -31,18 +31,17 @@ if not exist "%PROJECT_ROOT%\collector_v4\collector.py" (
   popd
   exit /b 1
 )
-set "PYTHONPATH=%PROJECT_ROOT%;%PYTHONPATH%"
 echo Validating Formula V4 registry and source query templates...
-"%PY%" -m collector_v4.collector --check
+"%PY%" "%PROJECT_ROOT%\run_collector_v4.py" --check
 if errorlevel 1 (
-  echo ERROR: Formula V4 local configuration validation failed.
-  echo Fix collector_v4\registry.json and its query files before starting the loop.
+  echo ERROR: Formula V4 startup validation failed.
+  echo Review the Python diagnostic above, then inspect collector_v4\registry.json and source query files.
   pause
   popd
   exit /b 1
 )
 :run_collector
-"%PY%" "%PROJECT_ROOT%\collector_v4\collector.py" --loop
+"%PY%" "%PROJECT_ROOT%\run_collector_v4.py" --loop
 set "RC=%ERRORLEVEL%"
 echo.
 if "%RC%"=="0" goto :collector_stopped
