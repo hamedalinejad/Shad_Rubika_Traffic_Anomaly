@@ -13,7 +13,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from threading import get_ident
+from threading import Lock, get_ident
 from typing import Any, Iterator
 
 from core.baseline_store import BaselineStore
@@ -32,6 +32,12 @@ from core.stores import CoreStateStore, EvaluationStore
 from process_utils import is_process_alive
 
 log = get_logger("core.worker")
+
+# OS-released lock: the persistent file is metadata only; ownership is the
+# byte-range lock/flock held by the process handle.
+CORE_WRITER_LOCK_PATH = Path(__file__).resolve().parents[1] / "data" / "runtime" / "core-writer.lock"
+_CORE_WRITER_LOCK_MARKER = "CORE_WRITER_OS_LOCK_V2"
+_PROCESS_CORE_WRITER_GUARD = Lock()
 
 
 
@@ -547,7 +553,7 @@ class CoreWorker:
 
     @contextmanager
     def _exclusive_cycle_lock(self) -> Iterator[None]:
-        """Enforce one active Core writer per alerts database, including nested calls."""
+        """Enforce one active Core writer per project using an OS-released lock."""
         owner_thread = get_ident()
         depth = int(getattr(self, "_cycle_lock_depth", 0) or 0)
         if depth:
@@ -560,88 +566,122 @@ class CoreWorker:
                 self._cycle_lock_depth -= 1
             return
 
-        # One project-level lock protects the shared Bus/Evaluation/State
-        # resources even when a configuration change points one of the SQLite
-        # stores at a different filename. Locking only beside alerts.sqlite
-        # allowed two Core processes to run concurrently after such a change.
-        project_root = Path(__file__).resolve().parents[1]
-        lock_path = project_root / "data" / "runtime" / "core-writer.lock"
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
-        token = f"{os.getpid()}\\t{uuid.uuid4().hex}\\t{time.time():.6f}\\n"
-        fd: int | None = None
-        for _attempt in range(2):
-            try:
-                fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-                break
-            except FileExistsError:
+        # Prevent a second CoreWorker instance in this Python process from
+        # relying on platform-specific same-process byte-range lock semantics.
+        if not _PROCESS_CORE_WRITER_GUARD.acquire(blocking=False):
+            raise RuntimeError(
+                f"Another Core process is already active (PID {os.getpid()}; "
+                "a Core writer is already active in this process)."
+            )
+
+        lock_path = Path(CORE_WRITER_LOCK_PATH)
+        handle = None
+        os_locked = False
+        cycle_state_set = False
+        try:
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            handle = lock_path.open("a+b")
+            handle.seek(0, os.SEEK_END)
+            if handle.tell() == 0:
+                # msvcrt.locking operates on a byte range.
+                handle.write(b"\\0")
+                handle.flush()
+
+            handle.seek(0)
+            existing = handle.read().decode("utf-8", errors="replace").strip().strip("\\0").strip()
+
+            # Migration guard for lock files written by the previous O_EXCL /
+            # PID-only implementation. Never steal from an old live Core.
+            if existing and not existing.startswith(_CORE_WRITER_LOCK_MARKER):
+                parts = existing.split("\\t")
                 try:
-                    existing = lock_path.read_text(encoding="utf-8")
-                except FileNotFoundError:
-                    continue
-                except OSError as exc:
-                    raise RuntimeError(
-                        f"Core writer lock cannot be inspected at {lock_path}: {exc}"
-                    ) from exc
-                try:
-                    owner_pid = int(existing.split("\\t", 1)[0])
-                except (ValueError, IndexError) as exc:
-                    # A process may have created the lock but not finished writing it.
-                    # Only recover an invalid lock after a grace period and an
-                    # unchanged-content check; never remove a live process lock.
+                    legacy_pid = int(parts[0])
+                except (ValueError, IndexError):
                     try:
                         lock_age = max(0.0, time.time() - lock_path.stat().st_mtime)
-                    except FileNotFoundError:
-                        continue
+                    except OSError:
+                        lock_age = 0.0
                     if lock_age < 15:
                         raise RuntimeError(
                             f"Core writer lock is still being initialized at {lock_path}; retry shortly."
-                        ) from exc
+                        )
+                else:
                     try:
-                        if lock_path.read_text(encoding="utf-8") == existing:
-                            lock_path.unlink()
-                    except FileNotFoundError:
-                        pass
-                    continue
-                try:
-                    lock_parts = existing.split("\\t")
-                    lock_started_at = (
-                        float(lock_parts[2])
-                        if len(lock_parts) >= 3 else lock_path.stat().st_mtime
-                    )
-                except (ValueError, OSError):
-                    try:
-                        lock_started_at = lock_path.stat().st_mtime
-                    except FileNotFoundError:
-                        continue
-                if self._pid_is_alive(owner_pid, expected_started_at=lock_started_at):
-                    raise RuntimeError(
-                        f"Another Core process is already active (PID {owner_pid}; lock {lock_path}). "
-                        "Run only one Core loop against a given alerts database."
-                    )
-                try:
-                    if lock_path.read_text(encoding="utf-8") == existing:
-                        lock_path.unlink()
-                except FileNotFoundError:
-                    pass
-        if fd is None:
-            raise RuntimeError(f"Could not acquire Core writer lock: {lock_path}")
+                        legacy_started_at = (
+                            float(parts[2]) if len(parts) >= 3 else lock_path.stat().st_mtime
+                        )
+                    except (ValueError, OSError):
+                        try:
+                            legacy_started_at = lock_path.stat().st_mtime
+                        except OSError:
+                            legacy_started_at = None
+                    if self._pid_is_alive(legacy_pid, expected_started_at=legacy_started_at):
+                        raise RuntimeError(
+                            f"Another Core process is already active (PID {legacy_pid}; "
+                            f"legacy lock {lock_path}). Run only one Core loop against a given alerts database."
+                        )
 
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(token)
-                handle.flush()
-                os.fsync(handle.fileno())
+            # Windows releases the byte-range lock when the process/handle exits.
+            # POSIX flock has the same process-lifetime behavior.
+            handle.seek(0)
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                os_locked = True
+            except OSError as exc:
+                handle.seek(0)
+                owner_text = handle.read().decode("utf-8", errors="replace").strip().strip("\\0").strip()
+                owner_parts = owner_text.split("\\t") if owner_text else []
+                owner_pid = "unknown"
+                try:
+                    if owner_parts and owner_parts[0] == _CORE_WRITER_LOCK_MARKER:
+                        owner_pid = str(int(owner_parts[1]))
+                    elif owner_parts:
+                        owner_pid = str(int(owner_parts[0]))
+                except (ValueError, IndexError):
+                    pass
+                raise RuntimeError(
+                    f"Another Core process is already active (PID {owner_pid}; "
+                    f"OS writer lock {lock_path} is held). "
+                    "Run only one Core loop against a given alerts database."
+                ) from exc
+
+            token = (
+                f"{_CORE_WRITER_LOCK_MARKER}\\t{os.getpid()}\\t{time.time():.6f}\\t"
+                f"{uuid.uuid4().hex}\\n"
+            )
+            handle.seek(0)
+            handle.truncate(0)
+            handle.write(token.encode("utf-8"))
+            handle.flush()
+            os.fsync(handle.fileno())
+
             self._cycle_lock_depth = 1
             self._cycle_lock_owner_thread = owner_thread
+            cycle_state_set = True
             yield
         finally:
-            self._cycle_lock_depth = 0
-            self._cycle_lock_owner_thread = None
-            try:
-                if lock_path.read_text(encoding="utf-8") == token:
-                    lock_path.unlink()
-            except FileNotFoundError:
-                pass
+            if cycle_state_set:
+                self._cycle_lock_depth = 0
+                self._cycle_lock_owner_thread = None
+            if os_locked and handle is not None:
+                try:
+                    handle.seek(0)
+                    if os.name == "nt":
+                        import msvcrt
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:
+                        import fcntl
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            if handle is not None:
+                handle.close()
+            _PROCESS_CORE_WRITER_GUARD.release()
 
     @contextmanager
     def exclusive_service_lock(self) -> Iterator[None]:
