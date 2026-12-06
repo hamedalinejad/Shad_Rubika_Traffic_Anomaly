@@ -256,17 +256,21 @@ def _max_points_for_range(cfg, graph, store, ranges):
 
 
 def _expected_grid_coverage(start_ms, end_ms, points, *, now_ms, source_lag_seconds=600):
-    """Audit the expected odd-minute 120s cadence without rejecting source rows.
+    """Audit every mature expected 120-second slot in the requested half-open chunk.
 
-    The expected grid is 00:01, 00:03, 00:05 ... local phase in epoch-ms terms.
-    A delayed source timestamp is assigned to its nearest slot for this audit;
-    the original timestamp is retained in SQLite. Leading/trailing chunk edges
-    are not counted as missing because chunk boundaries need not align to slots.
+    Source timestamps are mapped to the nearest odd-minute slot for auditing only.
+    Raw timestamps remain untouched in storage. Unlike the previous implementation,
+    the expected grid is derived from the chunk bounds, not the first/last observed
+    samples, so leading, trailing and completely empty gaps are visible.
     """
     grid_ms = 120_000
     phase_ms = 60_000
     phase_tolerance_ms = 30_000
     mature_end_ms = min(int(end_ms), int(now_ms) - max(0, int(source_lag_seconds)) * 1000)
+    first_expected = int(start_ms) + ((phase_ms - int(start_ms)) % grid_ms)
+    expected_slots = list(range(first_expected, mature_end_ms, grid_ms)) if mature_end_ms > first_expected else []
+    expected_set = set(expected_slots)
+
     timestamps = set()
     for item in points:
         try:
@@ -284,14 +288,12 @@ def _expected_grid_coverage(start_ms, end_ms, points, *, now_ms, source_lag_seco
     for ts in ordered:
         remainder = (ts - phase_ms) % grid_ms
         signed_offset = remainder if remainder <= grid_ms // 2 else remainder - grid_ms
-        mapped_slots.add(ts - signed_offset)
+        slot = ts - signed_offset
+        if slot in expected_set:
+            mapped_slots.add(slot)
         offsets.append(abs(signed_offset))
 
-    missing_slots: list[int] = []
-    if mapped_slots:
-        first_slot, last_slot = min(mapped_slots), max(mapped_slots)
-        expected_slots = range(first_slot, last_slot + grid_ms, grid_ms)
-        missing_slots = [slot for slot in expected_slots if slot not in mapped_slots]
+    missing_slots = [slot for slot in expected_slots if slot not in mapped_slots]
     missing_ranges = []
     for slot in missing_slots:
         if missing_ranges and slot == missing_ranges[-1][1] + grid_ms:
@@ -300,10 +302,14 @@ def _expected_grid_coverage(start_ms, end_ms, points, *, now_ms, source_lag_seco
             missing_ranges.append([slot, slot])
 
     off_grid = sum(1 for offset in offsets if offset > phase_tolerance_ms)
-    expected_count = len(mapped_slots) + len(missing_slots)
+    expected_count = len(expected_slots)
+    observed_count = len(mapped_slots)
     return {
         "expected_points": expected_count,
+        "observed_grid_points": observed_count,
         "missing_points": len(missing_slots),
+        "coverage_ratio": round(observed_count / expected_count, 6) if expected_count else None,
+        "audit_mature": bool(expected_count),
         "off_grid_points": off_grid,
         "missing_ranges": [
             {"start_ms": int(start), "end_ms": int(end)}
@@ -312,6 +318,7 @@ def _expected_grid_coverage(start_ms, end_ms, points, *, now_ms, source_lag_seco
         "observed_intervals": len(deltas),
         "median_interval_seconds": round(cadence_ms / 1000.0, 3) if cadence_ms else None,
         "timestamp_phase_assessment": (
+            "not_mature" if not expected_count else
             "odd_minute_phase_60s" if off_grid == 0
             else "odd_minute_phase_with_delayed_or_off_phase_samples"
         ),
@@ -419,10 +426,23 @@ def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=N
                             attempts=request_count, stats=stats, error=detail,
                         )
                         totals["failed_chunks"] += 1
+                    elif stats.get("audit_mature") and int(stats.get("missing_points", 0)) > 0:
+                        # A successful HTTP response is not a complete historical chunk.
+                        # Keep it in the durable recovery ledger; retrying the same
+                        # source range is safe because inserts are idempotent.
+                        missing = int(stats.get("missing_points", 0))
+                        detail = (
+                            f"Coverage incomplete: {missing}/{int(stats.get('expected_points', 0))} "
+                            "expected 120-second slots are missing."
+                        )
+                        store.record_chunk(
+                            start, end, "partial", historical_backfill=historical_backfill,
+                            attempts=request_count, stats=stats, error=detail
+                        )
+                        totals["failed_chunks"] += 1
                     else:
-                        # Retrieval succeeded. Conflicts and invalid values are
-                        # quality findings; retrying the same source range cannot
-                        # repair them.
+                        # A not-yet-mature live tail is not judged for coverage;
+                        # the next overlapping incremental fetch will audit it.
                         store.record_chunk(
                             start, end, "success", historical_backfill=historical_backfill,
                             attempts=request_count, stats=stats
@@ -433,7 +453,7 @@ def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=N
                     totals["retried_chunks"] += int(retries_used > 0)
                     totals["retries_total"] += retries_used
                     totals["observed_intervals"] = totals.get("observed_intervals", 0) + stats.get("observed_intervals", 0)
-                    outcome = "partial_failure" if errors and stats.get("inserted", 0) else "failed" if errors else "success"
+                    outcome = "partial_failure" if errors and stats.get("inserted", 0) else "failed" if errors else "incomplete_coverage" if stats.get("audit_mature") and stats.get("missing_points", 0) else "success"
                     print(
                         f"{graph['graph_id']}: {label} outcome={outcome} received={stats['received']} "
                         f"inserted={stats['inserted']} existing={stats['already_present']} "
