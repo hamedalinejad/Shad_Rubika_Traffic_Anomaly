@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import unittest
+from contextlib import contextmanager
 from decimal import Decimal
+from unittest.mock import patch
 
 from dashboard_api.graph_import import _read_csv, _timestamp
 
@@ -44,6 +46,52 @@ class FormulaV4CsvImportTests(unittest.TestCase):
         points, _rows, invalid, _duplicates, _conflicts = _read_csv(csv_text)
         self.assertEqual(invalid, 1)
         self.assertEqual(points, [(1700000000000, Decimal("1"))])
+
+    def test_import_holds_snapshot_lock_across_store_initialization_and_publish(self):
+        from dashboard_api import graph_import
+
+        events = []
+
+        class FakeStore:
+            @contextmanager
+            def single_instance_lock(self, wait_seconds=0):
+                events.append("writer-enter")
+                try:
+                    yield
+                finally:
+                    events.append("writer-exit")
+
+            @contextmanager
+            def data_snapshot_lock(self, wait_seconds=0):
+                events.append("snapshot-enter")
+                try:
+                    yield
+                finally:
+                    events.append("snapshot-exit")
+
+            def initialize(self):
+                events.append("initialize")
+
+        store = FakeStore()
+
+        def fake_import(*args, **kwargs):
+            events.append("import")
+            self.assertIs(kwargs.get("store"), store)
+            return {"status": "success"}
+
+        with patch("collector_v4.storage.GraphStore", return_value=store), patch.object(
+            graph_import, "_import_unlocked", side_effect=fake_import
+        ):
+            result = graph_import._import(
+                {"graph_id": "test"}, {"hot_days": 100}, [(1, Decimal("1"))],
+                1, 0,
+            )
+
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(events, [
+            "writer-enter", "snapshot-enter", "initialize", "import",
+            "snapshot-exit", "writer-exit",
+        ])
 
     def test_conflict_only_csv_is_retained_for_conflict_logging(self):
         csv_text = "timestamp,value\n1700000000,10\n1700000000,11\n"
