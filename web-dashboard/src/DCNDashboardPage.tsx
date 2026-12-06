@@ -109,7 +109,7 @@ type V4BandVisibility = { near: boolean; middle: boolean; reference: boolean; re
 const V4_DEFAULT_BANDS: V4BandVisibility = { near: true, middle: false, reference: false, reference8: false, referenceEwma: false };
 const V4_HIDDEN_LAYERS: V4LayerVisibility = { actual: false, seasonal: false, near: false, middle: false, reference: false, reference8: false, referenceEwma: false };
 const SHAD_RUBIKA_V4_LAYERS: V4LayerVisibility = { actual: false, seasonal: true, near: false, middle: false, reference: false, reference8: false, referenceEwma: false };
-const SHAD_RUBIKA_V4_BANDS: V4BandVisibility = { near: true, middle: false, reference: false, reference8: false, referenceEwma: false };
+const SHAD_RUBIKA_V4_BANDS: V4BandVisibility = { near: false, middle: false, reference: false, reference8: false, referenceEwma: false };
 const V4_LINE_CONFIG = [
   { key: "actual_raw", layer: "actual", label: "V4 Actual", color: "#2563eb", dash: "none" },
   { key: "seasonal_base", layer: "seasonal", label: "Seasonal Base", color: "#0f766e", dash: "2 5" },
@@ -887,7 +887,7 @@ function V4DiagnosticPanels({ series }: { series: DcnSeries }) {
   </div>;
 }
 
-function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS, v4Bands = V4_DEFAULT_BANDS, hideRawActual = false, showExperimentalMarkers = false, enableForecast = false }: { panel: DcnPanel; search: string; v4Layers?: V4LayerVisibility; v4Bands?: V4BandVisibility; hideRawActual?: boolean; showExperimentalMarkers?: boolean; enableForecast?: boolean }) {
+function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS, v4Bands = V4_DEFAULT_BANDS, hideRawActual = false, showExperimentalMarkers = false, enableForecast = false, showModelDiagnostics = false }: { panel: DcnPanel; search: string; v4Layers?: V4LayerVisibility; v4Bands?: V4BandVisibility; hideRawActual?: boolean; showExperimentalMarkers?: boolean; enableForecast?: boolean; showModelDiagnostics?: boolean }) {
   const visible = panel.series.filter((item) => {
     const q = search.trim().toLowerCase();
     return !q || [item.label, item.series_id, item.itemid].some((value) => String(value || "").toLowerCase().includes(q));
@@ -924,7 +924,7 @@ function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS, v4Bands = V4_DE
           })}
         </div>
       ) : <Chart series={visible} bands={hideRawActual ? { outer: v4Layers.seasonal, inner: v4Layers.seasonal, median: false } : { outer: true, inner: true, median: true }} v4Layers={v4Layers} v4Bands={v4Bands} hideRawActual={hideRawActual} showExperimentalMarkers={showExperimentalMarkers} enableForecast={enableForecast} />}
-      {visible.map((item) => <V4DiagnosticPanels key={(item.series_id || item.label) + "-diagnostics"} series={item} />)}
+      {showModelDiagnostics && visible.map((item) => <V4DiagnosticPanels key={(item.series_id || item.label) + "-diagnostics"} series={item} />)}
       <div className="dcn-legend">
         {visible.map((item, index) => (
           <div className="dcn-legend-item" key={(item.series_id || "unregistered") + "-" + item.itemid + "-" + index} title={item.reason || item.series_id || ""}>
@@ -966,9 +966,10 @@ function PanelCard({ panel, search, v4Layers = V4_HIDDEN_LAYERS, v4Bands = V4_DE
           <div className="v4-live-diagnostics" key={(item.series_id || item.label) + "-v4-diagnostics"}>
             <span className={"v4-live-status v4-live-status-" + String(item.v4_status).toLowerCase()}><i /> FORMULA V4 · {item.v4_status}</span>
             <span>Live points · {item.points.length.toLocaleString("en-US")} · Baseline matched · {matched.toLocaleString("en-US")}</span>
-            <span>Artifact · {item.v4_artifact_id || "Not built / unavailable"} · cutoff {item.v4_diagnostics?.artifact_cutoff_timestamp_ms ? timeLabel(Number(item.v4_diagnostics.artifact_cutoff_timestamp_ms)) + " IRAN" : "—"}</span>
+            <span>Artifact · {item.v4_artifact_id || "Not built / unavailable"}</span>
+            <span>Built · {item.v4_diagnostics?.artifact_created_at_utc ? timeLabel(Date.parse(String(item.v4_diagnostics.artifact_created_at_utc))) + " IRAN" : "—"} · training cutoff {item.v4_diagnostics?.artifact_cutoff_timestamp_ms ? timeLabel(Number(item.v4_diagnostics.artifact_cutoff_timestamp_ms)) + " IRAN" : "—"}</span>
             <span>Weekly profile · {fmtV4(item.v4_diagnostics?.weekly_profile_slots)} / 5,040 slots · coverage {item.v4_diagnostics?.weekly_profile_coverage == null ? "—" : fmtV4(Number(item.v4_diagnostics.weekly_profile_coverage) * 100) + "%"}</span>
-            <span>Band · historical Median ± 1.4826 × MAD · no live replay</span>
+            <span>Band · inner ±MAD · outer ±1.4826×MAD · direct artifact lookup {item.v4_diagnostics?.compute_seconds == null ? "" : "· " + fmtV4(Number(item.v4_diagnostics.compute_seconds) * 1000) + " ms"}</span>
             <span>Source health · {item.v4_diagnostics?.data_health || "UNKNOWN"} · latest lag {latest?.source_lag_seconds == null ? "—" : fmtV4(latest.source_lag_seconds) + "s"}</span>
             <span>Cadence · {fmtV4(audit.median_interval_seconds)}s · gaps · {fmtV4(audit.gap_count)}</span>
             {item.v4_reason && <span>{item.v4_reason}</span>}
@@ -1321,7 +1322,7 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
             unit: String(graph.unit || "unknown"), semantic: String(graph.semantic || "unknown"),
             enabled: true, status: points.length ? "ready" : "no_data", reason: item.reason || null, points,
             v4_points: [],
-            v4_status: points.length ? "OVERLAY_CHECKING" : "NO_RAW_POINTS",
+            v4_status: points.length ? "APPLYING_SAVED_ARTIFACT" : "NO_RAW_POINTS",
             v4_reason: null,
             v4_diagnostics: {},
           };
@@ -1363,8 +1364,12 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
                 return {
                   ...series,
                   v4_points: Array.isArray(model?.points) ? model.points : [],
-                  v4_status: String(model?.status || (series.points.length ? "MODEL_UNAVAILABLE" : "NO_RAW_POINTS")),
-                  v4_reason: model?.reason || null,
+                  v4_status: ["REPLAYING", "MODEL_REPLAYING", "RUNNING", "QUEUED"].includes(String(model?.status || "").toUpperCase())
+                    ? "OBSOLETE_SERVER_REPLAY"
+                    : String(model?.status || (series.points.length ? "MODEL_UNAVAILABLE" : "NO_RAW_POINTS")).toUpperCase(),
+                  v4_reason: ["REPLAYING", "MODEL_REPLAYING", "RUNNING", "QUEUED"].includes(String(model?.status || "").toUpperCase())
+                    ? "This server is still using the obsolete V4 replay handler. Update and restart the dashboard service; the saved-artifact overlay does not need replay."
+                    : model?.reason || null,
                   v4_artifact_id: model?.artifact_id || null,
                   v4_matched_points: Number(model?.matched_points || 0),
                   v4_exact_timestamp_matches: Number(model?.exact_timestamp_matches || 0),
@@ -1538,9 +1543,9 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
       <div className="phase-d-panel">
         <div className="dcn-panel-heading">
           <div>
-            <div className="eyebrow">{dashboardType === "shad-rubika" ? "SHAD / RUBIKA · LIVE TELEMETRY + FORECAST" : dashboardType === "mci-wan" ? "MCI WAN · SOURCE DASHBOARD REPLICA" : dashboardType === "dcn" ? "MCI DATA CENTER · SOURCE DASHBOARD REPLICA" : "KEYHAN USERS · SOURCE DASHBOARD REPLICA"}</div>
+            <div className="eyebrow">{dashboardType === "shad-rubika" ? "SHAD / RUBIKA · LIVE TELEMETRY + SAVED BASELINE" : dashboardType === "mci-wan" ? "MCI WAN · SOURCE DASHBOARD REPLICA" : dashboardType === "dcn" ? "MCI DATA CENTER · SOURCE DASHBOARD REPLICA" : "KEYHAN USERS · SOURCE DASHBOARD REPLICA"}</div>
             <h2 style={{ margin: "5px 0 4px" }}>{data?.dashboard_title || (dashboardType === "mci-wan" ? "MCI-WAN Dashboard" : dashboardType === "dcn" ? "DCN Dashboard" : dashboardType === "keyhan-users" ? "Keyhan Users Dashboard" : "Shad + Rubika Dashboard")}</h2>
-            <p className="dcn-source-note">{dashboardType === "shad-rubika" ? "Live measurements are read from the raw Hot/Cold graph stores. Each graph is extended into the near future by a separate dashboard-only forecast." : <>Panel layout and signal definitions are read from {dashboardType === "mci-wan" ? "Other-Data/grafana-mci-wan.json" : dashboardType === "dcn" ? "Other-Data/grafana-mci-dcn.json" : "Other-Data/grafana-keyhan-users.json"}. Bus data is refreshed every 30 seconds.</>}</p>
+            <p className="dcn-source-note">{dashboardType === "shad-rubika" ? "Live measurements are read from the raw Hot/Cold graph stores. The saved historical Baseline is mapped directly onto each live timestamp; there is no replay or live recalibration." : <>Panel layout and signal definitions are read from {dashboardType === "mci-wan" ? "Other-Data/grafana-mci-wan.json" : dashboardType === "dcn" ? "Other-Data/grafana-mci-dcn.json" : "Other-Data/grafana-keyhan-users.json"}. Bus data is refreshed every 30 seconds.</>}</p>
           </div>
           <Waves size={25} color="var(--blue)" />
         </div>
@@ -1560,8 +1565,8 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
         </div>
         {dashboardType === "shad-rubika" && (
           <div className="v4-live-toolbar">
-            <div><strong>FORMULA V4 · SEASONAL + CAUSAL OVERLAY</strong><small>Seasonal reference, Near and Reference expectations; causal review bands when calibrated</small></div>
-            <span className="dcn-source-note">Dashed purple line: separate five-step projection · shaded band: indicative forecast uncertainty</span>
+            <div><strong>SAVED HISTORICAL BASELINE · LIVE OVERLAY</strong><small>Weekday and two-minute slot lookup · fixed historical profile · no replay</small></div>
+            <span className="dcn-source-note">Center: historical slot median · inner band: ±MAD · outer band: ±1.4826×MAD</span>
           </div>
         )}
         {error && <p role="alert" aria-live="polite" style={{ color: "var(--red)", fontSize: 12 }}>
@@ -1578,12 +1583,12 @@ export function DCNDashboardPage({ dashboardType = "dcn" }: { dashboardType?: "d
           <div className="dcn-summary-card"><span>WITH STORED DATA</span><strong>{readySignals}/{totalSignals || "—"}</strong><small>{dashboardType === "shad-rubika" ? "Series with live raw samples" : "Series with Bus samples"}</small></div>
         </div>
         <p className="dcn-source-note">
-          {dashboardType === "shad-rubika" ? "Formula V4 uses a saved weekday-aware six-week historical artifact. Each live point is matched to its weekday/time slot and plotted with the historical Median ± 1.4826×MAD band. Dashboard refresh does not replay history or recalibrate the baseline. The dashed five-step projection is separate and is not the baseline or an operational alert." : "Registry: " + (data?.registry_series_count ?? "—") + " DCN records · visible panels: " + filteredPanels.length + "/" + (data?.panel_count ?? "—") + " · each repeated source signal is queried once and can appear in more than one original panel."}
+          {dashboardType === "shad-rubika" ? "A one-time historical build creates a saved weekday-aware baseline. Each live point is matched to the same weekday and two-minute slot. The center and two narrow MAD bands are read directly from that artifact; refresh only reads live data and performs a slot lookup. No replay, rolling recalibration, or short-term forecast is run." : "Registry: " + (data?.registry_series_count ?? "—") + " DCN records · visible panels: " + filteredPanels.length + "/" + (data?.panel_count ?? "—") + " · each repeated source signal is queried once and can appear in more than one original panel."}
         </p>
       </div>
       {data && data.panels.length > 0 ? (
         <div className="dcn-panel-grid">
-          {filteredPanels.map((panel) => <PanelCard key={panel.panel_id} panel={panel} search={search} v4Layers={dashboardType === "shad-rubika" ? SHAD_RUBIKA_V4_LAYERS : V4_HIDDEN_LAYERS} v4Bands={dashboardType === "shad-rubika" ? SHAD_RUBIKA_V4_BANDS : V4_DEFAULT_BANDS} hideRawActual={false} showExperimentalMarkers={false} enableForecast={dashboardType === "shad-rubika"} />)}
+          {filteredPanels.map((panel) => <PanelCard key={panel.panel_id} panel={panel} search={search} v4Layers={dashboardType === "shad-rubika" ? SHAD_RUBIKA_V4_LAYERS : V4_HIDDEN_LAYERS} v4Bands={dashboardType === "shad-rubika" ? SHAD_RUBIKA_V4_BANDS : V4_DEFAULT_BANDS} hideRawActual={false} showExperimentalMarkers={false} enableForecast={false} showModelDiagnostics={false} />)}
           {filteredPanels.length === 0 && <div className="dcn-empty-chart">No panels or signals match this filter.</div>}
         </div>
       ) : loading ? (
