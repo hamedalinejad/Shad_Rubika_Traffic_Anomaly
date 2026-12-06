@@ -186,7 +186,7 @@ class FormulaV4BuilderTests(unittest.TestCase):
         self.assertEqual(artifact["source"]["query_hashes"], ["test"])
         self.assertEqual(len(artifact["source"]["registry_hash"]), 64)
         self.assertEqual(len(artifact["source"]["snapshot_hash"]), 64)
-        self.assertEqual(artifact["source"]["builder_engine_version"], "formula-v4-weekly-shape-36d-recent-level-7d-static-v9")
+        self.assertEqual(artifact["source"]["builder_engine_version"], "formula-v4-weekly-exact-slot-36d-recent-level-7d-static-v10")
         self.assertTrue(any("Less than 43 days" in reason for reason in artifact["quality"]["reasons"]))
 
     def test_ready_artifact_uses_36_day_shape_and_7_day_level_anchor(self):

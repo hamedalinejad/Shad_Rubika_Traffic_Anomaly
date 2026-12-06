@@ -190,6 +190,21 @@ def _mad(values):
     return float(statistics.median(abs(x - center) for x in values))
 
 
+def _weighted_median(weighted):
+    if not weighted:
+        return None
+    ordered = sorted((float(value), float(weight)) for value, weight in weighted if weight > 0)
+    if not ordered:
+        return None
+    midpoint = sum(weight for _, weight in ordered) / 2.0
+    running = 0.0
+    for value, weight in ordered:
+        running += weight
+        if running >= midpoint:
+            return value
+    return ordered[-1][0]
+
+
 def build_one(graph_id: str, *, min_points: int = 1000):
     started = time.perf_counter()
     graph, points = _read_points(graph_id)
@@ -376,6 +391,39 @@ def build_one(graph_id: str, *, min_points: int = 1000):
     total_slots = 720
     coverage = len(slot_profile) / total_slots
 
+    # Initialize Near/Middle from the same recent ~60-minute support at
+    # every source cadence. Collapse raw observations to two-minute bucket
+    # medians before choosing the last 30 seed samples.
+    seed_bucket_values = defaultdict(list)
+    for point in training_valid:
+        seed_bucket_values[point[0] // SLOT_MS].append(point)
+    seasonal_residuals = []
+    for bucket_id in sorted(seed_bucket_values)[-30:]:
+        bucket_points = seed_bucket_values[bucket_id]
+        ts = max(point[0] for point in bucket_points)
+        value = _median([point[1] for point in bucket_points])
+        if value is None:
+            continue
+        local_day = datetime.fromtimestamp(ts / 1000, timezone.utc).astimezone(TZ).date().isoformat()
+        prior_level = _median([level for day, level in daily_levels.items() if day < local_day])
+        if prior_level is None:
+            continue
+        slot = _slot_key(ts)
+        weighted_prior_offsets = []
+        for offset, weight in neighbor_weights.items():
+            neighbors = {(slot + offset) % 720} if offset == 0 else {(slot - offset) % 720, (slot + offset) % 720}
+            for neighbor in neighbors:
+                weighted_prior_offsets.extend(
+                    (prior_value, weight)
+                    for day, prior_value in slot_day_offsets.get(neighbor, {}).items()
+                    if day < local_day
+                )
+        prior_shape = _weighted_median(weighted_prior_offsets)
+        if prior_shape is not None:
+            seasonal_residuals.append(value - (prior_level + prior_shape))
+    residual_seed = _median(seasonal_residuals)
+    residual_seed_mad = _mad(seasonal_residuals)
+    residual_seed_sigma = 1.4826 * residual_seed_mad if residual_seed_mad is not None and residual_seed_mad > 0 else None
     conflicted_timestamps = graph.get("_conflicted_timestamps") or set()
     history_conflict_count = sum(1 for ts in conflicted_timestamps if cutoff <= int(ts) <= last_ts)
     history_raw_count = len(history) + history_conflict_count
@@ -591,6 +639,23 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "slot_coverage": round(coverage, 6),
             "min_distinct_days_per_slot": MIN_SLOT_DAYS,
             "slots": slot_profile,
+        },
+        "initial_state": {
+            "near_tau_minutes": 6,
+            "near_clip_sigma": 2.5,
+            "middle_clip_sigma": 2.5,
+            "middle_tau_minutes": 24,
+            "middle_status": "experimental",
+            "near_residual_seed_raw": residual_seed,
+            "middle_residual_seed_raw": residual_seed,
+            "near_sigma_seed_raw": residual_seed_sigma,
+            "middle_sigma_seed_raw": residual_seed_sigma,
+            "reference_method": "weighted_median_window_26h_to_2h_before_target",
+            "reference_alternatives": ["8h", "EWMA_tau_3_to_6h"],
+            "global_level_median_raw": float(origin_decimal + Decimal(str(global_center))) if global_center is not None else None,
+            "daily_level_anchor_raw": float(origin_decimal + Decimal(str(global_level))) if global_level is not None else None,
+            "daily_level_anchor_days_used": len(recent_level_days),
+            "global_mad_raw": global_mad,
         },
         "calibration": {
             "target_days": 0,
