@@ -213,19 +213,23 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             f"Insufficient raw data: {len(points)} points; minimum is {min_points}."
         )
     timestamps = [p[0] for p in points]
-    first_ts = int(graph.get("_store_first_timestamp_ms") or timestamps[0])
-    last_ts = int(graph.get("_store_last_timestamp_ms") or timestamps[-1])
+    excluded_quality = {
+        "invalid", "conflict", "stale", "future_timestamp", "collector_error", "interpolated",
+    }
+    usable_all = [
+        p for p in points
+        if math.isfinite(p[1])
+        and Decimal(str(p[6])).is_finite()
+        and Decimal(str(p[6])) >= 0
+        and str(p[4] or "unknown").casefold() not in excluded_quality
+    ]
+    if not usable_all:
+        raise BaselineV4BuildError("No valid raw source observations were found.")
+    first_ts = int(usable_all[0][0])
+    last_ts = int(usable_all[-1][0])
     span_days = (last_ts - first_ts) / 86_400_000
     cutoff = last_ts - HISTORY_DAYS * DAY_MS - WINDOW_EDGE_TOLERANCE_MS
     history = [p for p in points if p[0] >= cutoff]
-    history_span_days = (history[-1][0] - history[0][0]) / 86_400_000 if len(history) > 1 else 0.0
-    excluded_quality = {
-        # off_grid/out_of_order/duplicate were legacy ingestion labels, not
-        # proof that the canonical source observation is invalid. V4 preserves
-        # raw timestamps and deduplicates by timestamp; these labels must not
-        # discard valid source values.
-        "invalid", "conflict", "stale", "future_timestamp", "collector_error", "interpolated",
-    }
     valid = [
         p for p in history
         if math.isfinite(p[1])
@@ -234,7 +238,8 @@ def build_one(graph_id: str, *, min_points: int = 1000):
         and str(p[4] or "unknown").casefold() not in excluded_quality
     ]
     if not valid:
-        raise BaselineV4BuildError("No valid raw source observations were found.")
+        raise BaselineV4BuildError("No valid observations remain inside the recent baseline window.")
+    history_span_days = (valid[-1][0] - valid[0][0]) / 86_400_000 if len(valid) > 1 else 0.0
 
     # Decimal-center exact integer counters before float-based statistical operations.
     # This is an affine offset only; all residual units remain unchanged.
@@ -287,12 +292,12 @@ def build_one(graph_id: str, *, min_points: int = 1000):
         and str(point[4] or "unknown").casefold() not in excluded_quality
     ]
     training_span_days = (
-        (training_history[-1][0] - training_history[0][0]) / 86_400_000
-        if len(training_history) > 1 else 0.0
+        (training_valid[-1][0] - training_valid[0][0]) / 86_400_000
+        if len(training_valid) > 1 else 0.0
     )
     validation_span_days = (
-        (validation_history[-1][0] - validation_history[0][0]) / 86_400_000
-        if len(validation_history) > 1 else 0.0
+        (validation_valid[-1][0] - validation_valid[0][0]) / 86_400_000
+        if len(validation_valid) > 1 else 0.0
     )
     training_conflict_count = sum(
         1 for ts in (graph.get("_conflicted_timestamps") or set())
@@ -483,7 +488,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
         center_offset = _median(exact_offsets)
         if center_offset is None:
             continue
-        mad_value = _mad([abs(value - center_offset) for value in exact_offsets])
+        mad_value = _median([abs(value - center_offset) for value in exact_offsets])
         if mad_value is None:
             continue
         weekly_slot_profile[str(weekly_slot)] = {
@@ -532,12 +537,17 @@ def build_one(graph_id: str, *, min_points: int = 1000):
         )
     if median_interval is None or median_interval <= 0:
         readiness_reasons.append("Unable to infer a positive source cadence from timestamps.")
+    latest_valid_age_hours = max(0.0, (datetime.now(timezone.utc).timestamp() * 1000 - last_ts) / 3_600_000)
+    if latest_valid_age_hours > 24.0:
+        readiness_reasons.append(
+            f"The latest quality-valid source observation is {latest_valid_age_hours:.1f} hours old; a stale history tail cannot publish a READY live baseline."
+        )
     status = "READY" if not readiness_reasons else "DEGRADED"
     artifact_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "_" + uuid.uuid4().hex[:8]
     artifact = {
         "schema_version": 1,
-        "formula": "formula-v4-exact-weekly-slot-mad",
-        "formula_version": "3.0",
+        "formula": "formula-v4-exact-weekly-slot-mad-corrected",
+        "formula_version": "4.0",
         "artifact_id": artifact_id,
         "created_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
         "graph_id": graph_id,
@@ -547,7 +557,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "storage": "collector_v4_hot_cold_sqlite",
             "query_hashes": (graph.get("_read_quality") or {}).get("query_hashes", []),
             "registry_hash": hashlib.sha256(REGISTRY.read_bytes()).hexdigest(),
-            "builder_engine_version": "formula-v4-weekly-exact-slot-36d-recent-level-7d-static-v10",
+            "builder_engine_version": "formula-v4-weekly-exact-slot-mad-36d-recent-level-7d-static-v11",
             "analysis_value_origin_raw": origin_raw,
             "analysis_value_space": "decimal_offset_from_history_median",
             "snapshot_hash": hashlib.sha256("".join(
@@ -608,7 +618,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
         "semantics": {"type": "unknown", "transform": "none", "reason": "No verified Gauge/Counter metadata in V4 registry."},
         "seasonal": {
             "timezone": "Asia/Tehran",
-            "method": "weekday_aware_exact_slot_median_mad",
+            "method": "weekday_aware_exact_slot_median_absolute_deviation",
             "history_days": SEASONAL_TRAINING_DAYS,
             "validation_days": LIVE_TAIL_DAYS,
             "training_days": SEASONAL_TRAINING_DAYS,
@@ -625,7 +635,7 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "neighbor_slots": 0,
             "weekday_weighting": True,
             "calendar_weighting": False,
-            "weekly_slot_method": "same_weekday_same_two_minute_slot_exact_previous_six_weeks",
+            "weekly_slot_method": "same_weekday_same_two_minute_slot_exact_previous_six_weeks_mad_corrected",
             "weekly_slot_count": len(weekly_slot_profile),
             "weekly_total_slots": weekly_total_slots,
             "weekly_slot_coverage": round(weekly_coverage, 6),
@@ -672,6 +682,8 @@ def build_one(graph_id: str, *, min_points: int = 1000):
             "valid_ratio": round(valid_ratio, 6),
             "supported_slots": len(weekly_supported),
             "median_slot_samples": _median(weekly_supported),
+            "weekly_mad_definition": "median(abs(each_exact_slot_offset - exact_slot_median))",
+            "latest_valid_source_age_hours": round(latest_valid_age_hours, 3),
         },
         "diagnostics": {
             "compute_seconds": round(time.perf_counter() - started, 4),
@@ -922,20 +934,284 @@ def _start_build_job(graph_ids: list[str], min_points: int) -> dict[str, Any]:
         "updated_at_utc": now,
         "finished_at_utc": None,
     }
-    with _BUILD_JOBS_LOCK:
-        if _ACTIVE_BUILD_JOB_ID:
-            active = _BUILD_JOBS.get(_ACTIVE_BUILD_JOB_ID) or {}
-            if active.get("status") in _ACTIVE_BUILD_STATUSES:
-                raise BaselineV4BuildError(
-                    f"Formula V4 build job {_ACTIVE_BUILD_JOB_ID} is already running."
-                )
-        _BUILD_JOBS[job_id] = job
-        _ACTIVE_BUILD_JOB_ID = job_id
-        _write_build_job(job)
+    with _HISTORY_BACKFILL_LOCK:
+        if _ACTIVE_HISTORY_BACKFILL_ID:
+            active_history = _HISTORY_BACKFILL_JOBS.get(_ACTIVE_HISTORY_BACKFILL_ID) or {}
+            if active_history.get("status") in _HISTORY_BACKFILL_ACTIVE:
+                raise BaselineV4BuildError("Complete the 100-day source history refresh before building the baseline.")
+        with _BUILD_JOBS_LOCK:
+            if _ACTIVE_BUILD_JOB_ID:
+                active = _BUILD_JOBS.get(_ACTIVE_BUILD_JOB_ID) or {}
+                if active.get("status") in _ACTIVE_BUILD_STATUSES:
+                    raise BaselineV4BuildError(
+                        f"Formula V4 build job {_ACTIVE_BUILD_JOB_ID} is already running."
+                    )
+            _BUILD_JOBS[job_id] = job
+            _ACTIVE_BUILD_JOB_ID = job_id
+            _write_build_job(job)
     return dict(job)
 
 
+
+_HISTORY_BACKFILL_LOCK = threading.RLock()
+_HISTORY_BACKFILL_JOBS: dict[str, dict[str, Any]] = {}
+_ACTIVE_HISTORY_BACKFILL_ID: str | None = None
+_HISTORY_BACKFILL_ACTIVE = frozenset({"queued", "running"})
+_HISTORY_BACKFILL_TERMINAL = frozenset({"succeeded", "completed_with_gaps", "failed", "interrupted"})
+
+
+def _history_backfill_dir() -> Path:
+    return OUTPUT / "_history_backfill_jobs"
+
+
+def _history_backfill_path(job_id: str) -> Path:
+    if not re.fullmatch(r"[0-9a-f]{32}", str(job_id or "")):
+        raise BaselineV4BuildError("Invalid 100-day history job ID.")
+    return _history_backfill_dir() / (job_id + ".json")
+
+
+def _write_history_backfill_job(job: dict[str, Any]) -> None:
+    path = _history_backfill_path(str(job["job_id"]))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_json_atomic(path, job)
+
+
+def _update_history_backfill_job(job_id: str, **updates) -> dict[str, Any]:
+    with _HISTORY_BACKFILL_LOCK:
+        current = _HISTORY_BACKFILL_JOBS.get(job_id)
+        if current is None:
+            raise BaselineV4BuildError("100-day history job disappeared.")
+        current = dict(current)
+        current.update(updates)
+        current["updated_at_utc"] = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        _HISTORY_BACKFILL_JOBS[job_id] = current
+        _write_history_backfill_job(current)
+        return dict(current)
+
+
+def _read_history_backfill_job(job_id: str) -> dict[str, Any] | None:
+    path = _history_backfill_path(job_id)
+    with _HISTORY_BACKFILL_LOCK:
+        job = _HISTORY_BACKFILL_JOBS.get(job_id)
+    if job is None:
+        if not path.is_file():
+            return None
+        try:
+            job = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(job, dict) or job.get("job_id") != job_id:
+            return None
+        with _HISTORY_BACKFILL_LOCK:
+            _HISTORY_BACKFILL_JOBS[job_id] = job
+    with _HISTORY_BACKFILL_LOCK:
+        active_here = _ACTIVE_HISTORY_BACKFILL_ID == job_id
+    if job.get("status") in _HISTORY_BACKFILL_ACTIVE and not active_here:
+        job = _update_history_backfill_job(
+            job_id,
+            status="interrupted",
+            stage="interrupted",
+            fatal_error="Dashboard process restarted before the 100-day history refresh finished. Start the action again to continue.",
+            finished_at_utc=datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        )
+    return dict(job)
+
+
+def _latest_history_backfill_job() -> dict[str, Any] | None:
+    with _HISTORY_BACKFILL_LOCK:
+        active_id = _ACTIVE_HISTORY_BACKFILL_ID
+        active_job = dict(_HISTORY_BACKFILL_JOBS[active_id]) if active_id and active_id in _HISTORY_BACKFILL_JOBS else None
+    if active_job is not None:
+        return active_job
+    folder = _history_backfill_dir()
+    if not folder.is_dir():
+        return None
+    files = sorted(folder.glob("[0-9a-f]*.json"), key=lambda item: item.stat().st_mtime_ns, reverse=True)
+    for path in files:
+        if re.fullmatch(r"[0-9a-f]{32}\.json", path.name):
+            job = _read_history_backfill_job(path.stem)
+            if job is not None:
+                return job
+    return None
+
+
+def _run_history_backfill_job(job_id: str) -> None:
+    global _ACTIVE_HISTORY_BACKFILL_ID
+    try:
+        job = dict(_HISTORY_BACKFILL_JOBS[job_id])
+        _update_history_backfill_job(job_id, status="running", stage="connecting_to_collector")
+        from collector_v4.collector import run_history_backfill
+
+        def on_progress(event: dict) -> None:
+            _update_history_backfill_job(
+                job_id,
+                stage=str(event.get("phase") or "fetching_100_day_history"),
+                current_graph_id=event.get("graph_id"),
+                current_chunk_start_ms=event.get("chunk_start_ms"),
+                current_chunk_end_ms=event.get("chunk_end_ms"),
+                completed_chunks=int(event.get("completed_chunks_total") or 0),
+                total_chunks=int(event.get("total_chunks") or 0),
+                completed_graphs=int(event.get("completed_graphs") or 0),
+            )
+
+        result = run_history_backfill(
+            list(job["graph_ids"]),
+            days=100,
+            progress_callback=on_progress,
+        )
+        final_status = str(result.get("status") or "failed")
+        _update_history_backfill_job(
+            job_id,
+            status=final_status,
+            stage="complete" if final_status == "succeeded" else final_status,
+            results=list(result.get("graphs") or []),
+            completed_graphs=int(result.get("completed_graphs") or 0),
+            total_graphs=int(result.get("total_graphs") or len(job["graph_ids"])),
+            completed_chunks=int(result.get("completed_chunks") or 0),
+            total_chunks=int(result.get("total_chunks") or 0),
+            finished_at_utc=datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        )
+    except Exception as exc:
+        try:
+            _update_history_backfill_job(
+                job_id,
+                status="failed",
+                stage="worker_error",
+                fatal_error=f"{type(exc).__name__}: {exc}",
+                finished_at_utc=datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+            )
+        except Exception:
+            pass
+    finally:
+        with _HISTORY_BACKFILL_LOCK:
+            if _ACTIVE_HISTORY_BACKFILL_ID == job_id:
+                _ACTIVE_HISTORY_BACKFILL_ID = None
+
+
+def _launch_history_backfill_worker(job_id: str) -> None:
+    global _ACTIVE_HISTORY_BACKFILL_ID
+    with _HISTORY_BACKFILL_LOCK:
+        job = _HISTORY_BACKFILL_JOBS.get(job_id)
+        if job is None or job.get("status") not in _HISTORY_BACKFILL_ACTIVE:
+            return
+        worker = threading.Thread(
+            target=_run_history_backfill_job,
+            args=(job_id,),
+            name=f"formula-v4-history-{job_id[:8]}",
+            daemon=True,
+        )
+        try:
+            worker.start()
+        except Exception as exc:
+            failed = dict(job)
+            now = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+            failed.update({
+                "status": "failed",
+                "stage": "worker_start_failed",
+                "fatal_error": f"{type(exc).__name__}: {exc}",
+                "finished_at_utc": now,
+                "updated_at_utc": now,
+            })
+            _HISTORY_BACKFILL_JOBS[job_id] = failed
+            if _ACTIVE_HISTORY_BACKFILL_ID == job_id:
+                _ACTIVE_HISTORY_BACKFILL_ID = None
+            try:
+                _write_history_backfill_job(failed)
+            except OSError:
+                pass
+
+
+def _start_history_backfill_job(graph_ids: list[str]) -> dict[str, Any]:
+    global _ACTIVE_HISTORY_BACKFILL_ID
+    job_id = uuid.uuid4().hex
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    job = {
+        "job_id": job_id,
+        "status": "queued",
+        "stage": "queued",
+        "graph_ids": list(graph_ids),
+        "requested_days": 100,
+        "total_graphs": len(graph_ids),
+        "completed_graphs": 0,
+        "completed_chunks": 0,
+        "total_chunks": 0,
+        "current_graph_id": None,
+        "results": [],
+        "started_at_utc": now,
+        "updated_at_utc": now,
+        "finished_at_utc": None,
+    }
+    with _HISTORY_BACKFILL_LOCK:
+        if _ACTIVE_HISTORY_BACKFILL_ID:
+            active = _HISTORY_BACKFILL_JOBS.get(_ACTIVE_HISTORY_BACKFILL_ID) or {}
+            if active.get("status") in _HISTORY_BACKFILL_ACTIVE:
+                raise BaselineV4BuildError(
+                    f"100-day history job {_ACTIVE_HISTORY_BACKFILL_ID} is already running."
+                )
+        with _BUILD_JOBS_LOCK:
+            if _ACTIVE_BUILD_JOB_ID:
+                active_build = _BUILD_JOBS.get(_ACTIVE_BUILD_JOB_ID) or {}
+                if active_build.get("status") in _ACTIVE_BUILD_STATUSES:
+                    raise BaselineV4BuildError("Stop the active baseline build before refreshing the 100-day source history.")
+        _HISTORY_BACKFILL_JOBS[job_id] = job
+        _ACTIVE_HISTORY_BACKFILL_ID = job_id
+        _write_history_backfill_job(job)
+    return dict(job)
+
+
+def _handle_history_backfill_post(handler) -> bool:
+    try:
+        length = int(handler.headers.get("Content-Length", "0"))
+        if length <= 0 or length > 16_384:
+            raise BaselineV4BuildError("Invalid 100-day history request size.")
+        raw = handler.rfile.read(length)
+        if len(raw) != length:
+            raise BaselineV4BuildError("Incomplete history request body.")
+        body = json.loads(raw.decode("utf-8"))
+        if not isinstance(body, dict):
+            raise BaselineV4BuildError("History request body must be an object.")
+        raw_ids = body.get("graph_ids")
+        if not isinstance(raw_ids, list) or not raw_ids:
+            raise BaselineV4BuildError("Select at least one graph for the 100-day history refresh.")
+        registry = _read_registry()
+        graph_ids = list(dict.fromkeys(str(value).strip() for value in raw_ids if str(value).strip()))
+        if not graph_ids:
+            raise BaselineV4BuildError("No valid graph was selected.")
+        unknown = [graph_id for graph_id in graph_ids if graph_id not in registry]
+        if unknown:
+            raise BaselineV4BuildError("Unknown V4 graph id(s): " + ", ".join(unknown))
+        job = _start_history_backfill_job(graph_ids)
+    except (BaselineV4BuildError, ValueError, UnicodeDecodeError, json.JSONDecodeError, OSError) as exc:
+        handler.send_json(400, {"ok": False, "error": str(exc)})
+        return True
+
+    handler.send_json(202, {
+        "ok": True,
+        "job": job,
+        "message": "The last 100 days are being fetched again; existing identical points are preserved and detected gaps are queued for targeted recovery.",
+    })
+    try:
+        writer = getattr(handler, "wfile", None)
+        flush = getattr(writer, "flush", None)
+        if callable(flush):
+            flush()
+    finally:
+        _launch_history_backfill_worker(job["job_id"])
+    return True
+
+
 def handle_get(handler, path, parsed):
+    if path == "/api/baseline-v4/history-backfill/latest":
+        handler.send_json(200, {"job": _latest_history_backfill_job()})
+        return True
+    history_prefix = "/api/baseline-v4/history-backfill/jobs/"
+    if path.startswith(history_prefix):
+        job = _read_history_backfill_job(path[len(history_prefix):])
+        if job is None:
+            handler.send_json(404, {"ok": False, "error": "100-day history job not found."})
+        else:
+            handler.send_json(200, {"job": job})
+        return True
     if path == "/api/baseline-v4/build-jobs/latest":
         handler.send_json(200, {"job": _latest_build_job()})
         return True
@@ -954,7 +1230,7 @@ def handle_get(handler, path, parsed):
              "itemid": v.get("itemid"), "semantic": v.get("semantic"),
              "unit": v.get("unit"), "transform": v.get("transform", "none")}
             for k, v in registry.items()
-        ], "formula_version": "3.0", "history_days": HISTORY_DAYS, "seasonal_training_days": SEASONAL_TRAINING_DAYS, "validation_days": CALIBRATION_VALIDATION_DAYS, "validation_maturity_margin_ms": VALIDATION_MATURITY_MARGIN_MS, "minimum_slot_support_days": MIN_SLOT_DAYS, "weekly_profile_days": 7, "weekly_profile_slots": 5040, "weekly_minimum_support_weeks": 4})
+        ], "formula_version": "4.0", "history_days": HISTORY_DAYS, "seasonal_training_days": SEASONAL_TRAINING_DAYS, "validation_days": CALIBRATION_VALIDATION_DAYS, "validation_maturity_margin_ms": VALIDATION_MATURITY_MARGIN_MS, "minimum_slot_support_days": MIN_SLOT_DAYS, "weekly_profile_days": 7, "weekly_profile_slots": 5040, "weekly_minimum_support_weeks": 4})
         return True
     if path == "/api/baseline-v4/runs":
         graph_id = (parse_qs(parsed.query).get("graph_id") or [""])[0]
@@ -988,6 +1264,8 @@ def handle_get(handler, path, parsed):
 
 
 def handle_post(handler, path, parsed):
+    if path == "/api/baseline-v4/history-backfill":
+        return _handle_history_backfill_post(handler)
     if path != "/api/baseline-v4/build":
         return False
 

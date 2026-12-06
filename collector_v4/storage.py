@@ -776,6 +776,15 @@ class GraphStore:
             recent = sorted(set(hot_recent + cold_recent))[-10001:]
             deltas = [right - left for left, right in zip(recent, recent[1:]) if right > left]
             cadence_ms = float(sorted(deltas)[len(deltas) // 2]) if deltas else None
+            phase_ms = None
+            if cadence_ms is not None and cadence_ms > 0:
+                phase_counts = {}
+                cadence_integer_ms = int(round(cadence_ms))
+                for timestamp in recent:
+                    phase = int(timestamp) % cadence_integer_ms
+                    phase_counts[phase] = phase_counts.get(phase, 0) + 1
+                if phase_counts:
+                    phase_ms = min(phase_counts, key=lambda phase: (-phase_counts[phase], phase))
 
         expected = (
             int(round((last - first) / cadence_ms)) + 1
@@ -792,6 +801,7 @@ class GraphStore:
             "cold_points": cold_points,
             "coverage_days": round((last - first) / 86400000, 3) if first is not None and last is not None else 0,
             "inferred_cadence_seconds": cadence_ms / 1000.0 if cadence_ms else None,
+            "timestamp_phase_ms": phase_ms,
             "expected_points_estimate": expected,
             "coverage_ratio": round(coverage_ratio, 6),
             "coverage_percent": round(coverage_ratio * 100, 2),

@@ -110,7 +110,7 @@ def _artifact_for(graph: dict):
             artifact_id, artifact = read_artifact(item.name)
             if artifact is not None and str((artifact.get("quality") or {}).get("status") or "").upper() in ready_states:
                 return artifact_id, artifact
-    return degraded if degraded is not None else (None, None)
+    return None, None
 
 
 def _db_paths(graph_id: str):
@@ -285,14 +285,18 @@ def _read_recent_raw(graph: dict, limit: int):
 
 
 def _read_recent_raw_unlocked(graph: dict, limit: int):
-    """Read only the newest raw rows needed by the chart, without replay or full-history scans."""
+    """Read a bounded Hot/Cold tail and reject unusable quality labels before charting."""
     requested_limit = max(1, min(720, int(limit)))
-    # Over-fetch a bounded tail so a few conflicted / duplicate edge rows do
-    # not leave the visible chart short. The timestamp index serves this query.
-    fetch_limit = min(2000, max(requested_limit + 100, requested_limit * 2))
+    fetch_limit = min(5000, max(requested_limit + 300, requested_limit * 4))
     rows_by_timestamp = {}
     conflicted = set()
+    candidate_timestamps = set()
     latest_stored = None
+    quality_counts = defaultdict(int)
+    rejected_quality_counts = defaultdict(int)
+    rejected_negative = 0
+    rejected_future = 0
+    now_ms = int(time.time() * 1000)
 
     for path in _db_paths(graph["graph_id"]):
         if not path.is_file():
@@ -312,46 +316,60 @@ def _read_recent_raw_unlocked(graph: dict, limit: int):
                     "ORDER BY timestamp_ms DESC LIMIT ?"
                 )
                 fetched = list(conn.execute(query, (fetch_limit,)))
-                candidate_timestamps = []
+                local_candidate_timestamps = []
                 for timestamp_ms, value, value_raw, collected, lag, quality in fetched:
                     timestamp_ms = int(timestamp_ms)
                     latest_stored = timestamp_ms if latest_stored is None else max(latest_stored, timestamp_ms)
-                    candidate_timestamps.append(timestamp_ms)
+                    local_candidate_timestamps.append(timestamp_ms)
+                    candidate_timestamps.add(timestamp_ms)
+                    quality_name = str(quality or "unknown").casefold()
+                    quality_counts[quality_name] += 1
+                    if quality_name in INVALID_QUALITY:
+                        rejected_quality_counts[quality_name] += 1
+                        continue
+                    if timestamp_ms > now_ms + 120_000:
+                        rejected_future += 1
+                        rejected_quality_counts["future_clock_skew"] += 1
+                        continue
                     try:
+                        raw_exact = str(value_raw if value_raw is not None else value)
+                        decimal_value = Decimal(raw_exact)
                         numeric_value = float(value)
-                    except (TypeError, ValueError, OverflowError):
-                        conflicted.add(timestamp_ms)
+                    except (InvalidOperation, TypeError, ValueError, OverflowError):
+                        rejected_quality_counts["invalid_numeric"] += 1
                         continue
-                    if not math.isfinite(numeric_value):
-                        conflicted.add(timestamp_ms)
+                    if not decimal_value.is_finite() or not math.isfinite(numeric_value):
+                        rejected_quality_counts["non_finite"] += 1
                         continue
-                    raw_exact = str(value_raw if value_raw is not None else value)
+                    if decimal_value < 0:
+                        rejected_negative += 1
+                        rejected_quality_counts["negative_value"] += 1
+                        continue
                     record = (
-                        numeric_value, collected, lag, str(quality or "unknown"), raw_exact
+                        numeric_value, collected, lag, quality_name, raw_exact
                     )
                     previous = rows_by_timestamp.get(timestamp_ms)
                     if previous is None:
                         rows_by_timestamp[timestamp_ms] = record
                     else:
                         try:
-                            values_match = Decimal(previous[4]) == Decimal(raw_exact)
+                            values_match = Decimal(previous[4]) == decimal_value
                         except (InvalidOperation, TypeError, ValueError):
                             values_match = previous[0] == numeric_value
                         if not values_match:
                             conflicted.add(timestamp_ms)
 
-                # Only inspect conflict markers for the bounded candidate tail.
-                # Chunk IN lists for compatibility with SQLite's variable limit.
-                for offset in range(0, len(candidate_timestamps), 500):
-                    batch = candidate_timestamps[offset:offset + 500]
+                # Check durable conflict markers for every candidate, including
+                # quality-excluded rows, so no ambiguous timestamp slips through.
+                for offset in range(0, len(local_candidate_timestamps), 500):
+                    batch = local_candidate_timestamps[offset:offset + 500]
                     if not batch:
                         continue
                     placeholders = ",".join("?" for _ in batch)
                     try:
                         conflicted.update(
                             int(row[0]) for row in conn.execute(
-                                f"SELECT DISTINCT timestamp_ms FROM conflicts "
-                                f"WHERE timestamp_ms IN ({placeholders})",
+                                f"SELECT DISTINCT timestamp_ms FROM conflicts WHERE timestamp_ms IN ({placeholders})",
                                 batch,
                             )
                         )
@@ -372,12 +390,18 @@ def _read_recent_raw_unlocked(graph: dict, limit: int):
     latest_valid = ordered[-1][0] if ordered else None
     audit = _audit_timestamps(raw, conflict_count=len(conflicted), conflict_timestamps=conflicted)
     metadata = {
-        "raw_count": len(rows_by_timestamp) + len(conflicted),
+        "raw_count": len(candidate_timestamps),
         "valid_count": len(raw),
+        "eligible_candidate_count": len(rows_by_timestamp),
+        "excluded_quality_counts": dict(rejected_quality_counts),
+        "excluded_quality_total": int(sum(rejected_quality_counts.values())),
+        "negative_value_count": int(rejected_negative),
+        "future_clock_skew_count": int(rejected_future),
+        "conflict_timestamp_count": int(len(conflicted)),
         "latest_timestamp_ms": latest_stored,
         "latest_valid_timestamp_ms": latest_valid,
         "timestamp_audit": audit,
-        "read_scope": "bounded_recent_tail",
+        "read_scope": "bounded_recent_tail_quality_filtered",
     }
     return raw, metadata
 
@@ -482,6 +506,26 @@ def _static_artifact_overlay(graph: dict, requested_timestamps: list[int]):
     for row in selected_raw:
         timestamp_ms, source_value, collected_at, source_lag, quality, raw_exact = row
         timestamp_ms = int(timestamp_ms)
+        quality_name = str(quality or "unknown").casefold()
+        try:
+            exact_value = Decimal(str(raw_exact))
+        except (InvalidOperation, TypeError, ValueError):
+            exact_value = Decimal("NaN")
+        if (
+            quality_name in INVALID_QUALITY
+            or not exact_value.is_finite()
+            or exact_value < 0
+            or timestamp_ms > int(time.time() * 1000) + 120_000
+        ):
+            point = {
+                "timestamp_ms": timestamp_ms,
+                "source_timestamp_ms": timestamp_ms,
+                "actual_raw": None,
+                "quality": quality_name,
+                "status": "INVALID_SOURCE_QUALITY",
+            }
+            points.append(point)
+            continue
         profile_key = (
             _weekly_slot_for_timestamp(timestamp_ms)
             if uses_weekly_profile
@@ -511,7 +555,9 @@ def _static_artifact_overlay(graph: dict, requested_timestamps: list[int]):
             "near_inner_upper": None,
             "status": "NO_PROFILE_SLOT",
         }
-        if isinstance(profile, dict):
+        minimum_support = 4 if uses_weekly_profile else 8
+        profile_support = int((profile or {}).get("sample_count") or 0) if isinstance(profile, dict) else 0
+        if isinstance(profile, dict) and profile_support >= minimum_support:
             try:
                 base_offset = Decimal(str(profile.get("seasonal_base_raw")))
                 base_decimal = origin + base_offset
@@ -525,9 +571,8 @@ def _static_artifact_overlay(graph: dict, requested_timestamps: list[int]):
                     mad = sigma / 1.4826
                 baseline = float(base_decimal)
                 valid_spread = (
-                    sigma is None or (math.isfinite(sigma) and sigma >= 0)
-                ) and (
-                    mad is None or (math.isfinite(mad) and mad >= 0)
+                    mad is not None and math.isfinite(mad) and mad >= 0
+                    and sigma is not None and math.isfinite(sigma) and sigma >= 0
                 )
                 if math.isfinite(baseline) and valid_spread:
                     outer_low = baseline - sigma if sigma is not None else None
@@ -550,6 +595,8 @@ def _static_artifact_overlay(graph: dict, requested_timestamps: list[int]):
                     matched += 1
             except (InvalidOperation, TypeError, ValueError, OverflowError):
                 point["status"] = "INVALID_PROFILE_SLOT"
+        elif isinstance(profile, dict):
+            point["status"] = "INSUFFICIENT_PROFILE_SUPPORT"
         points.append(point)
 
     latest_timestamp = source_meta.get("latest_valid_timestamp_ms")

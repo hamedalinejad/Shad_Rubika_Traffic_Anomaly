@@ -41,13 +41,13 @@ class FormulaV4CollectorTests(unittest.TestCase):
             now_ms=660_000,
             source_lag_seconds=0,
         )
-        self.assertEqual(result["expected_points"], 0)
-        self.assertEqual(result["missing_points"], 0)
-        self.assertEqual(result["off_grid_points"], 0)
-        self.assertEqual(result["missing_ranges"], [])
+        self.assertEqual(result["expected_points"], 5)
+        self.assertEqual(result["missing_points"], 2)
+        self.assertEqual(result["off_grid_points"], 1)
+        self.assertEqual(result["missing_ranges"], [[300_000, 540_000]])
         self.assertEqual(result["observed_intervals"], 3)
         self.assertEqual(result["median_interval_seconds"], 120.0)
-        self.assertEqual(result["timestamp_phase_assessment"], "not_assessed")
+        self.assertEqual(result["timestamp_phase_assessment"], "assessed")
 
     def test_partial_chunk_is_recoverable_and_missing_ranges_are_persisted(self):
         stats = {

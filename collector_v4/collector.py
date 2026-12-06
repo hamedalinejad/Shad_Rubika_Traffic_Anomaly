@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import re
+import statistics
 import sys
 import time
 import threading
@@ -243,43 +244,213 @@ def _max_points_for_range(cfg, graph, store, ranges):
     return min(hard_cap, max(2000, estimated))
 
 
-def _expected_grid_coverage(start_ms, end_ms, points, *, now_ms, source_lag_seconds=600):
-    """Report observed cadence without imposing a fixed timestamp phase or retry grid.
-
-    The legacy field names are retained for metadata compatibility. Until cadence
-    and phase are independently calibrated, missing/off-grid counts deliberately
-    remain zero and never turn a successfully fetched chunk into retry work.
-    """
-    mature_end_ms = min(int(end_ms), int(now_ms) - max(0, int(source_lag_seconds)) * 1000)
+def _expected_grid_coverage(
+    start_ms, end_ms, points, *, now_ms,
+    source_lag_seconds=600, expected_cadence_seconds=None, expected_phase_ms=None,
+):
+    """Audit expected samples on the observed cadence/phase without altering timestamps."""
+    start_ms, end_ms = int(start_ms), int(end_ms)
+    mature_end_ms = min(end_ms, int(now_ms) - max(0, int(float(source_lag_seconds) * 1000)))
     timestamps = set()
     for item in points:
         try:
             ts = int(item[0])
         except (TypeError, ValueError, IndexError, OverflowError):
             continue
-        if int(start_ms) <= ts < mature_end_ms:
+        if start_ms <= ts < mature_end_ms:
             timestamps.add(ts)
     ordered = sorted(timestamps)
-    deltas = [right - left for left, right in zip(ordered, ordered[1:]) if right > left]
-    cadence_ms = sorted(deltas)[len(deltas) // 2] if deltas else None
+    deltas = [r - l for l, r in zip(ordered, ordered[1:]) if r > l]
+    observed_cadence_ms = int(round(statistics.median(deltas))) if deltas else None
+    try:
+        configured = float(expected_cadence_seconds)
+    except (TypeError, ValueError, OverflowError):
+        configured = 0.0
+    cadence_ms = (
+        int(round(configured * 1000))
+        if math.isfinite(configured) and configured > 0
+        else observed_cadence_ms
+    )
+    if cadence_ms is None or cadence_ms <= 0 or mature_end_ms <= start_ms:
+        return {
+            "expected_points": 0, "missing_points": 0, "off_grid_points": 0,
+            "missing_ranges": [], "observed_intervals": len(deltas),
+            "median_interval_seconds": round(observed_cadence_ms / 1000.0, 3) if observed_cadence_ms else None,
+            "expected_cadence_seconds": cadence_ms / 1000.0 if cadence_ms else None,
+            "timestamp_phase_ms": None, "timestamp_phase_assessment": "insufficient_samples",
+        }
+
+    # Most common epoch remainder is the real poll phase. Resolve ties using
+    # the earliest source timestamp so short chunks remain deterministic.
+    phase_counts = {}
+    for ts in ordered:
+        phase = ts % cadence_ms
+        phase_counts[phase] = phase_counts.get(phase, 0) + 1
+    try:
+        persisted_phase = int(expected_phase_ms) % cadence_ms if expected_phase_ms is not None else None
+    except (TypeError, ValueError, OverflowError):
+        persisted_phase = None
+    first_phase = ordered[0] % cadence_ms if ordered else 0
+    phase_ms = (
+        persisted_phase
+        if persisted_phase is not None
+        else min(
+            phase_counts,
+            key=lambda phase: (-phase_counts[phase], phase != first_phase, phase),
+        ) if phase_counts else 0
+    )
+    first_expected = start_ms + ((phase_ms - start_ms) % cadence_ms)
+    expected_count = (
+        ((mature_end_ms - 1 - first_expected) // cadence_ms) + 1
+        if first_expected < mature_end_ms else 0
+    )
+    tolerance_ms = max(250, min(1500, int(cadence_ms * 0.10)))
+    observed_slots = set()
+    off_grid = 0
+    for ts in ordered:
+        slot = int(round((ts - first_expected) / cadence_ms))
+        expected_ts = first_expected + slot * cadence_ms
+        if 0 <= slot < expected_count and abs(ts - expected_ts) <= tolerance_ms:
+            observed_slots.add(slot)
+        else:
+            off_grid += 1
+
+    missing = [i for i in range(expected_count) if i not in observed_slots]
+    ranges = []
+    if missing:
+        runs = []
+        first = previous = missing[0]
+        for index in missing[1:]:
+            if index == previous + 1:
+                previous = index
+            else:
+                runs.append((first, previous))
+                first = previous = index
+        runs.append((first, previous))
+        # Coalesce nearby misses into bounded repair requests, not one row per poll.
+        merge_slots = max(1, int(math.ceil(120_000 / cadence_ms)))
+        merged = []
+        for first, last in runs:
+            if merged and first - merged[-1][1] <= merge_slots:
+                merged[-1] = (merged[-1][0], last)
+            else:
+                merged.append((first, last))
+        ranges = [
+            [int(first_expected + first * cadence_ms), int(first_expected + (last + 1) * cadence_ms)]
+            for first, last in merged
+        ]
+
     return {
-        "expected_points": 0,
-        "missing_points": 0,
-        "off_grid_points": 0,
-        "missing_ranges": [],
+        "expected_points": int(expected_count),
+        "missing_points": int(len(missing)),
+        "off_grid_points": int(off_grid),
+        "missing_ranges": ranges,
         "observed_intervals": len(deltas),
-        "median_interval_seconds": round(cadence_ms / 1000.0, 3) if cadence_ms else None,
-        "timestamp_phase_assessment": "not_assessed",
+        "median_interval_seconds": round(observed_cadence_ms / 1000.0, 3) if observed_cadence_ms else None,
+        "expected_cadence_seconds": round(cadence_ms / 1000.0, 3),
+        "timestamp_phase_ms": int(phase_ms),
+        "timestamp_phase_assessment": "assessed",
     }
 
-def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=None, request_semaphore=None):
+
+def _expected_source_grid(cfg, graph, store):
+    """Return only verified cadence/phase; let new stores infer cadence from source samples."""
+    candidate = graph.get("expected_cadence_seconds")
+    try:
+        cadence = float(candidate)
+    except (TypeError, ValueError, OverflowError):
+        cadence = 0.0
+    if math.isfinite(cadence) and cadence > 0:
+        try:
+            phase = graph.get("expected_phase_ms")
+            return cadence, int(phase) if phase is not None else None
+        except (TypeError, ValueError, OverflowError):
+            return cadence, None
+    try:
+        metadata = json.loads(store.metadata_path.read_text(encoding="utf-8"))
+        coverage = metadata.get("coverage") or {}
+        cadence = float(coverage.get("inferred_cadence_seconds"))
+        phase = coverage.get("timestamp_phase_ms")
+        if math.isfinite(cadence) and cadence > 0:
+            return cadence, int(phase) if phase is not None else None
+    except (OSError, ValueError, TypeError, OverflowError):
+        pass
+    return None, None
+
+
+def _audit_stored_history_ranges(cfg, graph, ranges, store, *, now_ms):
+    """Second-pass audit so entirely empty chunks are detectable after cadence is learned."""
+    cadence_seconds, phase_ms = _expected_source_grid(cfg, graph, store)
+    if cadence_seconds is None or cadence_seconds <= 0:
+        return {"expected_points": 0, "missing_points": 0, "gap_ranges_queued": 0}
+    invalid_states = ("future_timestamp",)
+    invalid_placeholders = ",".join("?" for _ in invalid_states)
+    totals = {"expected_points": 0, "missing_points": 0, "gap_ranges_queued": 0}
+    for start, end in ranges:
+        start, end = int(start), int(end)
+        timestamps = set()
+        for path in (store.hot_path, store.cold_path):
+            if not path.is_file():
+                continue
+            with store._connect(path) as conn:
+                query = (
+                    "SELECT timestamp_ms FROM raw_points "
+                    f"WHERE timestamp_ms>=? AND timestamp_ms<? AND grid_status NOT IN ({invalid_placeholders}) "
+                    "ORDER BY timestamp_ms"
+                )
+                timestamps.update(
+                    int(row[0]) for row in conn.execute(
+                        query, (start, end, *invalid_states)
+                    )
+                )
+        points = [(timestamp, 0) for timestamp in sorted(timestamps)]
+        audit = _expected_grid_coverage(
+            start, end, points,
+            now_ms=int(now_ms),
+            source_lag_seconds=float(cfg.get("expected_source_lag_seconds", 600)),
+            expected_cadence_seconds=cadence_seconds,
+            expected_phase_ms=phase_ms,
+        )
+        totals["expected_points"] += int(audit.get("expected_points", 0))
+        totals["missing_points"] += int(audit.get("missing_points", 0))
+        with store._connect(store.hot_path) as ledger:
+            row = ledger.execute(
+                "SELECT status,historical_backfill FROM collection_chunks WHERE start_ms=? AND end_ms=?",
+                (start, end),
+            ).fetchone()
+        if not row or str(row[0]) != "success":
+            # Never overwrite a transport/auth failure with a successful audit.
+            continue
+        store.record_chunk(
+            start, end, "success",
+            historical_backfill=bool(row[1]),
+            attempts=0,
+            stats=audit,
+        )
+        for gap_start, gap_end in audit.get("missing_ranges", []):
+            gap_start = max(start, int(gap_start))
+            gap_end = min(end, int(gap_end))
+            if gap_end <= gap_start:
+                continue
+            store.record_chunk(
+                gap_start, gap_end, "failed",
+                historical_backfill=bool(row[1]),
+                attempts=0,
+                stats={},
+                error="Full-history audit found a missing source interval; queued for targeted recovery.",
+            )
+            totals["gap_ranges_queued"] += 1
+    return totals
+
+
+def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=None, request_semaphore=None, progress_callback=None):
     ranges = list(dict.fromkeys((int(start), int(end)) for start, end in ranges if end > start))
     if not ranges:
         return {
             "received": 0, "inserted": 0, "already_present": 0,
             "duplicates_in_batch": 0, "conflicts": 0, "invalid": 0,
             "failed_chunks": 0, "retried_chunks": 0, "retries_total": 0,
-            "expected_points": 0, "missing_points": 0, "off_grid_points": 0,
+            "expected_points": 0, "missing_points": 0, "off_grid_points": 0, "gap_ranges_queued": 0,
         }
 
     chunk_days = max(1, int(cfg.get("chunk_days", 5)))
@@ -300,7 +471,10 @@ def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=N
         "expected_points": 0,
         "missing_points": 0,
         "off_grid_points": 0,
+        "gap_ranges_queued": 0,
     }
+    cadence_seconds, phase_ms = _expected_source_grid(cfg, graph, store)
+    completed_ranges = 0
 
     print(
         f"{graph['graph_id']}: fetching {len(ranges)} chunks with {workers} workers "
@@ -354,8 +528,11 @@ def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=N
                         future_tolerance_seconds=float(cfg.get("future_timestamp_tolerance_seconds", 120)),
                     )
                     timing_stats = _expected_grid_coverage(
-                        start, end, points, now_ms=int(time.time() * 1000),
+                        start, end, points,
+                        now_ms=int(time.time() * 1000),
                         source_lag_seconds=float(cfg.get("expected_source_lag_seconds", 600)),
+                        expected_cadence_seconds=cadence_seconds,
+                        expected_phase_ms=phase_ms,
                     )
                     stats.update(timing_stats)
                     stats["request_attempts"] = int(request_count)
@@ -377,13 +554,27 @@ def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=N
                             start, end, "success", historical_backfill=historical_backfill,
                             attempts=request_count, stats=stats
                         )
+                        for gap_start, gap_end in stats.get("missing_ranges", []):
+                            gap_start = max(start, int(gap_start))
+                            gap_end = min(end, int(gap_end))
+                            if gap_end <= gap_start:
+                                continue
+                            gap_stats = stats if (gap_start, gap_end) == (start, end) else {}
+                            store.record_chunk(
+                                gap_start, gap_end, "failed",
+                                historical_backfill=historical_backfill,
+                                attempts=0,
+                                stats=gap_stats,
+                                error="Timestamp cadence audit detected missing source samples; queued for targeted recovery.",
+                            )
+                            totals["gap_ranges_queued"] += 1
                     for key in ("received", "inserted", "already_present", "duplicates_in_batch", "conflicts", "invalid",
                                 "expected_points", "missing_points", "off_grid_points"):
                         totals[key] += stats.get(key, 0)
                     totals["retried_chunks"] += int(retries_used > 0)
                     totals["retries_total"] += retries_used
                     totals["observed_intervals"] = totals.get("observed_intervals", 0) + stats.get("observed_intervals", 0)
-                    outcome = "partial_failure" if errors and stats.get("inserted", 0) else "failed" if errors else "success"
+                    outcome = "partial_failure" if errors and stats.get("inserted", 0) else "failed" if errors else "gap_recovery_queued" if stats.get("missing_points", 0) else "success"
                     print(
                         f"{graph['graph_id']}: {label} outcome={outcome} received={stats['received']} "
                         f"inserted={stats['inserted']} existing={stats['already_present']} "
@@ -410,6 +601,18 @@ def _fetch(client, graph, ranges, cfg, store, query_hash, *, historical_ranges=N
                         f"ERROR {graph['graph_id']} chunk={label} range={start}..{end}: {detail}"
                     )
                 finally:
+                    completed_ranges += 1
+                    if progress_callback is not None:
+                        try:
+                            progress_callback({
+                                "graph_id": graph["graph_id"],
+                                "chunk_start_ms": int(start),
+                                "chunk_end_ms": int(end),
+                                "completed_chunks": completed_ranges,
+                                "total_chunks": len(ranges),
+                            })
+                        except Exception:
+                            pass
                     del future
             completed.clear()
             while len(pending) < workers and submit_next(pool, range_iterator, pending):
@@ -606,6 +809,240 @@ def collect_graph(cfg, graph, request_semaphore=None):
     except RuntimeError as exc:
         print(f"SKIP {graph['graph_id']}: {exc}")
         return False
+
+
+
+def _merge_collection_totals(target: dict, source: dict) -> None:
+    for key, value in source.items():
+        if isinstance(value, (int, float)) and key != "median_interval_seconds":
+            target[key] = int(target.get(key, 0)) + int(value)
+
+
+def run_history_backfill(graph_ids=None, *, days: int = 100, progress_callback=None) -> dict:
+    """Re-fetch the full last N days once and repair timestamp gaps found in those chunks."""
+    cfg = load_registry()
+    days = max(1, min(100, int(days)))
+    selected = set(str(value).strip() for value in (graph_ids or []) if str(value).strip())
+    registry_graphs = cfg["graphs"]
+    unknown = selected - {str(graph["graph_id"]) for graph in registry_graphs}
+    if unknown:
+        raise ValueError("Unknown Formula V4 graph id(s): " + ", ".join(sorted(unknown)))
+    graphs = [graph for graph in registry_graphs if not selected or graph["graph_id"] in selected]
+    if not graphs:
+        raise ValueError("No Formula V4 graphs were selected.")
+
+    now_ms = int(time.time() * 1000)
+    start_ms = max(0, now_ms - days * 86_400_000)
+    chunk_days = max(1, int(cfg.get("chunk_days", 5)))
+    recovery_passes = max(1, min(3, int(cfg.get("manual_backfill_gap_recovery_passes", 2))))
+    results = []
+    initial_total = sum(len(_chunk_ranges(start_ms, now_ms, chunk_days)) for _ in graphs)
+    progress_state = {"completed": 0, "total": initial_total}
+
+    def notify(event: dict) -> None:
+        if progress_callback is None:
+            return
+        try:
+            progress_callback({
+                **event,
+                "completed_chunks_total": progress_state["completed"] + int(event.get("completed_chunks", 0)),
+                "total_chunks": progress_state["total"],
+                "total_graphs": len(graphs),
+            })
+        except Exception:
+            pass
+
+    for graph_index, graph in enumerate(graphs, start=1):
+        graph_id = graph["graph_id"]
+        store = GraphStore(graph, hot_days=int(cfg.get("hot_days", 100)), initialize=False)
+        graph_result = {
+            "graph_id": graph_id, "status": "failed",
+            "requested_from_ms": start_ms, "requested_to_ms": now_ms, "requested_days": days,
+            "chunks_requested": 0, "chunks_recovery_attempted": 0,
+            "pending_recovery_chunks": 0, "unresolved_chunks": 0,
+            "points_received": 0, "points_inserted": 0, "points_already_present": 0,
+            "missing_grid_points": 0, "gap_ranges_queued": 0, "error": None,
+        }
+        try:
+            with store.single_instance_lock(wait_seconds=float(cfg.get("manual_backfill_lock_wait_seconds", 120))):
+                store.initialize()
+                store.mark_initial_collection_started(
+                    start_ms, now_ms, chunk_days=chunk_days
+                )
+                query_hash = hashlib.sha256((ROOT / graph["query_file"]).read_bytes()).hexdigest()
+                client = _client(cfg)
+                ranges = _chunk_ranges(start_ms, now_ms, chunk_days)
+                historical_ranges = set(ranges)
+                graph_result["chunks_requested"] = len(ranges)
+                if progress_callback is not None:
+                    try:
+                        progress_callback({
+                            "phase": "fetching_100_day_history",
+                            "graph_id": graph_id, "graph_index": graph_index,
+                            "total_graphs": len(graphs),
+                            "completed_chunks_total": progress_state["completed"],
+                            "total_chunks": progress_state["total"],
+                        })
+                    except Exception:
+                        pass
+
+                summary = _fetch(
+                    client, graph, ranges, cfg, store, query_hash,
+                    historical_ranges=historical_ranges,
+                    progress_callback=lambda event: notify({
+                        **event, "phase": "fetching_100_day_history", "graph_index": graph_index,
+                    }),
+                )
+                progress_state["completed"] += len(ranges)
+                store.refresh_metadata()
+                stored_audit = _audit_stored_history_ranges(
+                    cfg, graph, ranges, store, now_ms=now_ms
+                )
+                _merge_collection_totals(summary, stored_audit)
+
+                # Re-fetch detected holes in bounded passes. Any ranges still
+                # unresolved remain in the durable ledger for the normal loop.
+                for recovery_pass in range(1, recovery_passes + 1):
+                    with store._connect(store.hot_path) as ledger:
+                        pending_rows = ledger.execute(
+                            """SELECT start_ms,end_ms,historical_backfill FROM collection_chunks
+                               WHERE status IN ('failed','in_progress','partial') AND attempts < 12
+                                 AND end_ms > ? AND start_ms < ?
+                               ORDER BY updated_at_utc ASC,start_ms ASC LIMIT 100""",
+                            (start_ms, now_ms),
+                        ).fetchall()
+                    pending = [
+                        (int(row[0]), int(row[1]), bool(row[2]))
+                        for row in pending_rows
+                    ]
+                    if not pending:
+                        break
+                    recovery_ranges = [(start, end) for start, end, _historical in pending]
+                    if not recovery_ranges:
+                        break
+                    progress_state["total"] += len(recovery_ranges)
+                    historical_recovery = {
+                        (start, end) for start, end, historical in pending if historical
+                    }
+                    graph_result["chunks_recovery_attempted"] += len(recovery_ranges)
+                    before_pending = len(pending)
+                    recovered = _fetch(
+                        client, graph, recovery_ranges, cfg, store, query_hash,
+                        historical_ranges=historical_recovery,
+                        progress_callback=lambda event: notify({
+                            **event, "phase": f"repairing_missing_ranges_{recovery_pass}", "graph_index": graph_index,
+                        }),
+                    )
+                    progress_state["completed"] += len(recovery_ranges)
+                    _merge_collection_totals(summary, recovered)
+                    with store._connect(store.hot_path) as ledger:
+                        after_pending = int(ledger.execute(
+                            """SELECT COUNT(*) FROM collection_chunks
+                               WHERE status IN ('failed','in_progress','partial') AND attempts < 12
+                                 AND end_ms > ? AND start_ms < ?""",
+                            (start_ms, now_ms),
+                        ).fetchone()[0] or 0)
+                    if after_pending >= before_pending and recovery_pass >= recovery_passes:
+                        break
+
+                cold_moved = store.move_expired(now_ms, refresh=False)
+                coverage = store.refresh_metadata()
+                with store._connect(store.hot_path) as conn:
+                    pending_after = int(conn.execute(
+                        """SELECT COUNT(*) FROM collection_chunks
+                           WHERE status IN ('failed','in_progress','partial') AND attempts < 12
+                             AND end_ms > ? AND start_ms < ?""",
+                        (start_ms, now_ms),
+                    ).fetchone()[0] or 0)
+                    unresolved_after = int(conn.execute(
+                        """SELECT COUNT(*) FROM collection_chunks
+                           WHERE status!='success' AND end_ms > ? AND start_ms < ?""",
+                        (start_ms, now_ms),
+                    ).fetchone()[0] or 0)
+                    warning_counts = conn.execute(
+                        """SELECT COALESCE(SUM(conflicts),0),COALESCE(SUM(invalid_points),0)
+                           FROM collection_chunks
+                           WHERE historical_backfill=1 AND end_ms > ? AND start_ms < ?""",
+                        (start_ms, now_ms),
+                    ).fetchone()
+
+                # Historical holes detected on the first fetch are informational
+                # once every targeted repair range has been resolved.
+                incomplete = pending_after > 0 or unresolved_after > 0
+                quality_warnings = (
+                    summary.get("conflicts", 0) > 0
+                    or summary.get("invalid", 0) > 0
+                    or bool(warning_counts and (warning_counts[0] or warning_counts[1]))
+                )
+                status = "partial" if incomplete else "success_with_quality_warnings" if quality_warnings else "success"
+                quality = {
+                    **summary,
+                    "requested_days": days,
+                    "requested_from_ms": start_ms,
+                    "requested_to_ms": now_ms,
+                    "chunks_requested": len(ranges),
+                    "chunks_recovery_attempted": graph_result["chunks_recovery_attempted"],
+                    "pending_recovery_chunks": pending_after,
+                    "unresolved_chunks": unresolved_after,
+                    "coverage_ratio": coverage.get("coverage_ratio"),
+                    "coverage_percent": coverage.get("coverage_percent"),
+                    "inferred_cadence_seconds": coverage.get("inferred_cadence_seconds"),
+                    "cold_points_moved": cold_moved,
+                }
+                initial = json.loads(store.metadata_path.read_text(encoding="utf-8")).get("initial_collection") or {}
+                run_mode = "recovery" if initial.get("status") in {"initial_backfill", "partial_history", "partial", "error"} else "manual_backfill"
+                store.record_run(run_mode, start_ms, now_ms, summary.get("received", 0), summary.get("inserted", 0), status, quality=quality)
+                metadata = json.loads(store.metadata_path.read_text(encoding="utf-8"))
+                metadata["last_100_day_backfill"] = {
+                    "status": status, "requested_days": days,
+                    "requested_from_ms": start_ms, "requested_to_ms": now_ms,
+                    "completed_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+                    "points_received": summary.get("received", 0),
+                    "points_inserted": summary.get("inserted", 0),
+                    "points_already_present": summary.get("already_present", 0),
+                    "missing_grid_points": summary.get("missing_points", 0),
+                    "gap_ranges_queued": summary.get("gap_ranges_queued", 0),
+                    "pending_recovery_chunks": pending_after,
+                    "coverage_percent": coverage.get("coverage_percent"),
+                }
+                store._write_metadata(metadata)
+                graph_result.update({
+                    "status": status,
+                    "pending_recovery_chunks": pending_after,
+                    "unresolved_chunks": unresolved_after,
+                    "points_received": summary.get("received", 0),
+                    "points_inserted": summary.get("inserted", 0),
+                    "points_already_present": summary.get("already_present", 0),
+                    "missing_grid_points": summary.get("missing_points", 0),
+                    "gap_ranges_queued": summary.get("gap_ranges_queued", 0),
+                    "coverage_percent": coverage.get("coverage_percent"),
+                    "inferred_cadence_seconds": coverage.get("inferred_cadence_seconds"),
+                    "quality": quality,
+                })
+        except Exception as exc:
+            graph_result["error"] = f"{type(exc).__name__}: {exc}"
+            graph_result["status"] = "failed"
+        results.append(graph_result)
+        if progress_callback is not None:
+            try:
+                progress_callback({
+                    "phase": "graph_complete", "graph_id": graph_id,
+                    "graph_index": graph_index, "completed_graphs": graph_index,
+                    "total_graphs": len(graphs),
+                    "completed_chunks_total": progress_state["completed"],
+                    "total_chunks": progress_state["total"],
+                })
+            except Exception:
+                pass
+
+    failed = sum(1 for item in results if item["status"] == "failed")
+    partial = sum(1 for item in results if item["status"] == "partial")
+    final_status = "failed" if failed == len(results) else "completed_with_gaps" if failed or partial else "succeeded"
+    return {
+        "status": final_status, "requested_days": days, "graphs": results,
+        "completed_graphs": len(results) - failed, "total_graphs": len(results),
+        "completed_chunks": progress_state["completed"], "total_chunks": progress_state["total"],
+    }
 
 
 def run_once(graph_ids=None):
