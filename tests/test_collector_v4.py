@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -335,6 +338,22 @@ class FormulaV4CollectorTests(unittest.TestCase):
         self.assertEqual(statuses[2.0], "stale")
         self.assertEqual(statuses[3.0], "future_timestamp")
         self.assertEqual(statuses[4.0], "historical_backfill")
+
+    def test_portable_entrypoint_validates_from_another_working_directory(self):
+        project_root = Path(__file__).resolve().parents[1]
+        env = os.environ.copy()
+        env.pop("PYTHONPATH", None)
+        env.pop("PYTHONHOME", None)
+        completed = subprocess.run(
+            [sys.executable, str(project_root / "run_collector_v4.py"), "--check"],
+            cwd=self.temp.name,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stdout + "\n" + completed.stderr)
+        self.assertIn("2 graph(s) validated", completed.stdout)
 
     def test_production_v4_registry_and_query_templates_validate_offline(self):
         validated = collector.validate_registry()
