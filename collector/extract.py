@@ -155,7 +155,7 @@ def _to_ms(ts: Any) -> Optional[int]:
 
 
 def _to_value(val: Any) -> Optional[float]:
-    """Exact numeric sample; fractional values are never truncated or rounded."""
+    """Convert a numeric sample for calculations without truncating fractions."""
     if isinstance(val, bool):
         return None
     try:
@@ -167,11 +167,33 @@ def _to_value(val: Any) -> Optional[float]:
     return number
 
 
+def _to_value_raw(val: Any) -> Optional[str]:
+    """Return a finite numeric value as decimal text without binary-float conversion."""
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        number = Decimal(str(val).strip())
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    if not number.is_finite():
+        return None
+    return format(number, "f")
+
+
+def _same_numeric_value(left: Any, right: Any) -> bool:
+    try:
+        return Decimal(str(left)) == Decimal(str(right))
+    except (InvalidOperation, TypeError, ValueError):
+        return left == right
+
+
 def extract_points(
     payload: dict[str, Any],
     time_field_names: Sequence[str],
     value_field_names: Sequence[str],
-) -> list[tuple[int, float]]:
+    *,
+    preserve_raw_values: bool = False,
+) -> list[tuple[int, float | str]]:
     results = payload.get("results")
     if not isinstance(results, dict):
         raise FieldMappingError("Grafana ds/query response is missing the results object")
@@ -204,7 +226,7 @@ def extract_points(
         refs = ", ".join(str(ref) for ref in results) or "none"
         raise EmptyResultError(f"Grafana query returned no frames (result refs: {refs})")
 
-    points_by_timestamp: dict[int, float] = {}
+    points_by_timestamp: dict[int, float | str] = {}
     seen_field_names: list[str] = []
     frame_diagnostics: list[str] = []
     has_any_rows = False
@@ -315,14 +337,15 @@ def extract_points(
         n = min(len(time_vals), len(value_vals))
         for i in range(n):
             ts_ms = _to_ms(time_vals[i])
-            val = _to_value(value_vals[i])
+            val = _to_value_raw(value_vals[i]) if preserve_raw_values else _to_value(value_vals[i])
             if ts_ms is None or val is None:
                 continue
             # Collapse identical duplicates, but never hide conflicting values
             # at the same source instant inside one Grafana response.
             previous = points_by_timestamp.get(ts_ms)
             if previous is not None:
-                if previous != val:
+                equal = _same_numeric_value(previous, val) if preserve_raw_values else previous == val
+                if not equal:
                     raise FieldMappingError(
                         f"Grafana returned conflicting values for timestamp_ms={ts_ms}: "
                         f"{previous!r} vs {val!r}"
