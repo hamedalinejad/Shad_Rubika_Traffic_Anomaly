@@ -117,9 +117,9 @@ def _read_csv(csv_text):
     return sorted(points.items()), rows, invalid, duplicate_rows, conflict_rows
 
 
-def _import_unlocked(graph,cfg,points,rows_read,invalid_rows,duplicate_rows=0,conflict_rows=()):
+def _import_unlocked(graph,cfg,points,rows_read,invalid_rows,duplicate_rows=0,conflict_rows=(),*,store=None):
     from collector_v4.storage import GraphStore, utc_now
-    store = GraphStore(graph, hot_days=int(cfg.get("hot_days",100)))
+    store = store or GraphStore(graph, hot_days=int(cfg.get("hot_days",100)))
     cutoff = int(datetime.now(timezone.utc).timestamp() * 1000) - store.hot_days * 86400000
     hot = store.hot_path
     cold = store.cold_path
@@ -217,9 +217,15 @@ def _import_unlocked(graph,cfg,points,rows_read,invalid_rows,duplicate_rows=0,co
 def _import(graph,cfg,points,rows_read,invalid_rows,duplicate_rows=0,conflict_rows=()):
     from collector_v4.storage import GraphStore
     store = GraphStore(graph, hot_days=int(cfg.get("hot_days",100)), initialize=False)
+    # Match the Collector lock order, then protect the complete two-database
+    # import from Builder/Live readers of the Hot/Cold snapshot.
     with store.single_instance_lock(wait_seconds=120):
-        store.initialize()
-        return _import_unlocked(graph,cfg,points,rows_read,invalid_rows,duplicate_rows,conflict_rows)
+        with store.data_snapshot_lock(wait_seconds=120):
+            store.initialize()
+            return _import_unlocked(
+                graph, cfg, points, rows_read, invalid_rows,
+                duplicate_rows, conflict_rows, store=store,
+            )
 
 
 def handle_graph_import_get(handler,path,parsed):
