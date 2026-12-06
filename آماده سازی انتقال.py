@@ -31,7 +31,10 @@ CORE_FILES = (
 )
 DASHBOARD_DIRS = ("dashboard_api", "dist")
 DASHBOARD_FILES = ("copy-server.cjs", "index.html", "server.py")
-SKIP_DIRS = {"__pycache__", ".pytest_cache", ".mypy_cache"}
+SKIP_DIRS = {
+    "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+    ".git", "node_modules", ".venv", "venv", ".idea", ".vscode",
+}
 SKIP_SUFFIXES = {".pyc", ".pyo"}
 
 
@@ -67,6 +70,8 @@ def build_zip(destination: Path, base: Path, directories: tuple[str, ...], files
             add_directory(archive, base / name, f"{prefix}{name}")
         for name in files:
             path = base / name
+            if path.is_symlink() or path.suffix.lower() in SKIP_SUFFIXES:
+                raise RuntimeError(f"Refusing to package a symlink or bytecode file: {path}")
             archive.write(path, f"{prefix}{name}")
 
 
@@ -77,7 +82,7 @@ def main() -> int:
     require_paths(ROOT, CORE_DIRS + CORE_FILES)
     require_paths(DASHBOARD, DASHBOARD_FILES + ("dashboard_api",))
 
-    print("[1/3] Building the web dashboard: web-dashboard > npm run build", flush=True)
+    print("[1/3] Running web-dashboard > npm run build", flush=True)
     subprocess.run(["npm", "run", "build"], cwd=DASHBOARD, check=True)
 
     if not (DASHBOARD / "dist").is_dir():
@@ -95,7 +100,7 @@ def main() -> int:
     # Keep the web-dashboard folder itself as the archive's top-level directory.
     build_zip(dashboard_zip, DASHBOARD, DASHBOARD_DIRS, DASHBOARD_FILES, prefix="web-dashboard/")
 
-    print("\nTransfer packages created successfully:")
+    print("\nTransfer packages created successfully (only the explicitly selected paths were included):")
     print(f"  Core:      {core_zip}")
     print(f"  Dashboard: {dashboard_zip}")
     return 0
