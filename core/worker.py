@@ -580,15 +580,33 @@ class CoreWorker:
         cycle_state_set = False
         try:
             lock_path.parent.mkdir(parents=True, exist_ok=True)
-            handle = lock_path.open("a+b")
+            try:
+                handle = lock_path.open("a+b")
+            except PermissionError as exc:
+                # A Windows byte-range lock can also deny a second process
+                # access to the locked byte while opening the persistent file.
+                raise RuntimeError(
+                    f"Another Core process is already active (PID unknown; "
+                    f"OS writer lock {lock_path} is held). "
+                    "Run only one Core loop against a given alerts database."
+                ) from exc
+
             handle.seek(0, os.SEEK_END)
             if handle.tell() == 0:
                 # msvcrt.locking operates on a byte range.
                 handle.write(b" ")
                 handle.flush()
 
-            handle.seek(0)
-            existing = handle.read().decode("utf-8", errors="replace").strip()
+            try:
+                handle.seek(0)
+                existing = handle.read().decode("utf-8", errors="replace").strip()
+            except PermissionError as exc:
+                # Windows may deny reads while another process owns byte 0.
+                raise RuntimeError(
+                    f"Another Core process is already active (PID unknown; "
+                    f"OS writer lock {lock_path} is held). "
+                    "Run only one Core loop against a given alerts database."
+                ) from exc
 
             # Migration guard for lock files written by the previous O_EXCL /
             # PID-only implementation. Those files use tab-delimited metadata.
@@ -635,7 +653,10 @@ class CoreWorker:
                 os_locked = True
             except OSError as exc:
                 handle.seek(0)
-                owner_text = handle.read().decode("utf-8", errors="replace").strip()
+                try:
+                    owner_text = handle.read().decode("utf-8", errors="replace").strip()
+                except PermissionError:
+                    owner_text = ""
                 owner_parts = owner_text.split(chr(9)) if owner_text else []
                 owner_pid = "unknown"
                 try:
@@ -682,9 +703,11 @@ class CoreWorker:
                         fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
                 except OSError:
                     pass
-            if handle is not None:
-                handle.close()
-            _PROCESS_CORE_WRITER_GUARD.release()
+            try:
+                if handle is not None:
+                    handle.close()
+            finally:
+                _PROCESS_CORE_WRITER_GUARD.release()
 
     @contextmanager
     def exclusive_service_lock(self) -> Iterator[None]:
