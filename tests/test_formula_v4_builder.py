@@ -190,7 +190,7 @@ class FormulaV4BuilderTests(unittest.TestCase):
         self.assertTrue(any("Less than 43 days" in reason for reason in artifact["quality"]["reasons"]))
 
     def test_ready_artifact_uses_36_day_shape_and_7_day_level_anchor(self):
-        start = int(datetime(2026, 1, 1, 0, 1, tzinfo=timezone.utc).timestamp() * 1000)
+        start = int((datetime.now(timezone.utc) - timedelta(days=72, minutes=58)).timestamp() * 1000)
         rows = []
         for day in range(72):
             for slot in range(720):

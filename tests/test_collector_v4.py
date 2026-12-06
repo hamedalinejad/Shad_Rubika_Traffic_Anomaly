@@ -591,7 +591,7 @@ class FormulaV4CollectorTests(unittest.TestCase):
             ),
         ):
             summary = collector._fetch(
-                object(), GRAPH, [(1_700_000_000_000, 1_700_000_010_000)],
+                object(), GRAPH, [(1_700_000_001_000, 1_700_000_004_000)],
                 cfg, self.store, "query-hash",
             )
         self.assertEqual(summary["received"], 3)
