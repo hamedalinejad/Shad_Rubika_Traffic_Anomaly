@@ -42,7 +42,7 @@ class CoreWriterLockTests(unittest.TestCase):
     def test_live_legacy_pid_lock_is_never_stolen(self):
         with tempfile.TemporaryDirectory() as temp:
             lock_path = Path(temp) / "core-writer.lock"
-            lock_path.write_text(f"{os.getpid()}\\\\tlegacy-token\\\\t0\\\\n", encoding="utf-8")
+            lock_path.write_text(str(os.getpid()) + chr(9) + "legacy-token" + chr(9) + "0" + chr(10), encoding="utf-8")
             with patch("core.worker.CORE_WRITER_LOCK_PATH", lock_path):
                 with self.assertRaisesRegex(RuntimeError, "legacy lock"):
                     with _worker().exclusive_service_lock():
@@ -51,7 +51,7 @@ class CoreWriterLockTests(unittest.TestCase):
     def test_dead_legacy_pid_lock_is_recovered(self):
         with tempfile.TemporaryDirectory() as temp:
             lock_path = Path(temp) / "core-writer.lock"
-            lock_path.write_text("99999999\\\\tdead-token\\\\t1\\\\n", encoding="utf-8")
+            lock_path.write_text("99999999" + chr(9) + "dead-token" + chr(9) + "1" + chr(10), encoding="utf-8")
             with patch("core.worker.CORE_WRITER_LOCK_PATH", lock_path):
                 with _worker().exclusive_service_lock():
                     self.assertIn("CORE_WRITER_OS_LOCK_V2", lock_path.read_text(encoding="utf-8"))
