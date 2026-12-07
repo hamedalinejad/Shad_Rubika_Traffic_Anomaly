@@ -470,6 +470,22 @@ class FormulaV4CollectorTests(unittest.TestCase):
         self.assertTrue(errors[0]["retryable"])
         self.assertIn("Empty successful response", errors[0]["message"])
 
+    def test_short_empty_range_remains_a_valid_empty_window(self):
+        class EmptyClient:
+            def query(self, body):
+                return {"results": {"A": {"frames": []}}}
+
+        with patch.object(collector, "_body", return_value={}), \
+             patch.object(collector, "extract_points", side_effect=collector.EmptyResultError), \
+             patch.object(collector.time, "sleep"):
+            points, retries, requests, errors = collector._fetch_chunk(
+                EmptyClient(), GRAPH, 1_000, 120_000, 2_000, retries=1
+            )
+        self.assertEqual(points, [])
+        self.assertEqual(retries, 0)
+        self.assertEqual(requests, 1)
+        self.assertEqual(errors, [])
+
     def test_empty_successful_chunk_is_not_added_to_recovery_queue(self):
         cfg = {"chunk_days": 5, "initial_fetch_workers": 1, "chunk_retries": 0, "fallback_cadence_seconds": 10}
         with patch.object(collector, "_fetch_chunk", return_value=([], 0)):

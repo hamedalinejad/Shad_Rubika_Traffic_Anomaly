@@ -22,6 +22,8 @@ from collector.extract import extract_points, EmptyResultError
 from collector_v4.storage import GraphStore, ROOT
 
 CONFIG = Path(__file__).with_name("registry.json")
+# A one-hour-or-longer empty historical response is treated as incomplete, not complete history.
+_EMPTY_MULTI_HOUR_RETRY_THRESHOLD_MS = 60 * 60 * 1000
 
 
 def load_registry():
@@ -138,7 +140,7 @@ def _is_retryable_chunk_error(exc: BaseException) -> bool:
             status = int(exc.status or 0)
             return status in {408, 425, 429} or 500 <= status <= 599
         return False
-    return isinstance(exc, (TimeoutError, ConnectionError))
+    return isinstance(exc, (TimeoutError, ConnectionError, EmptyResultError))
 
 
 def _chunk_error(exc: BaseException, *, retryable: bool) -> dict:
@@ -174,7 +176,11 @@ def _fetch_chunk(
                     [graph["value_alias"], "value", "Value"],
                     preserve_raw_values=True,
                 )
-            except EmptyResultError:
+            except EmptyResultError as exc:
+                if int(end_ms) - int(start_ms) >= _EMPTY_MULTI_HOUR_RETRY_THRESHOLD_MS:
+                    raise EmptyResultError(
+                        "Empty successful response for a historical range of at least one hour."
+                    ) from exc
                 points = []
             return points, attempt, attempt + 1, []
         except Exception as exc:

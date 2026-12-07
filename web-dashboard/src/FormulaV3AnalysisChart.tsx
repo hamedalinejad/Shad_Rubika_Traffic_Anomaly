@@ -203,7 +203,7 @@ class PredictionBandRenderer implements IPrimitivePaneRenderer {
 class PredictionBandPaneView implements IPrimitivePaneView {
   private readonly source: PredictionBandPrimitive;
   private segments: RenderPoint[][] = [];
-  private renderer: PredictionBandRenderer | null = null;
+  private currentRenderer: PredictionBandRenderer | null = null;
   private show50 = true;
   private show80 = true;
 
@@ -217,7 +217,7 @@ class PredictionBandPaneView implements IPrimitivePaneView {
   setVisibility(show50: boolean, show80: boolean): void {
     this.show50 = show50;
     this.show80 = show80;
-    this.renderer = this.segments.length
+    this.currentRenderer = this.segments.length
       ? new PredictionBandRenderer(this.segments, show50, show80)
       : null;
   }
@@ -227,7 +227,7 @@ class PredictionBandPaneView implements IPrimitivePaneView {
     const series = this.source.series;
     if (!chart || !series) {
       this.segments = [];
-      this.renderer = null;
+      this.currentRenderer = null;
       return;
     }
     const scale = chart.timeScale();
@@ -278,7 +278,7 @@ class PredictionBandPaneView implements IPrimitivePaneView {
     }
     flush();
     this.segments = segments;
-    this.renderer = segments.length
+    this.currentRenderer = segments.length
       ? new PredictionBandRenderer(segments, this.show50, this.show80)
       : null;
   }
@@ -288,7 +288,7 @@ class PredictionBandPaneView implements IPrimitivePaneView {
   }
 
   renderer(): IPrimitivePaneRenderer | null {
-    return this.renderer;
+    return this.currentRenderer;
   }
 }
 
@@ -560,7 +560,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     });
     const z = zChart.addSeries(LineSeries, {
       color: "#7c3aed",
-      lineWidth: 1.8,
+      lineWidth: 2,
       lastValueVisible: true,
       priceLineVisible: false,
       crosshairMarkerVisible: true,
@@ -615,7 +615,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
     zChart.timeScale().subscribeVisibleLogicalRangeChange(syncZRange);
 
     let crosshairSync = false;
-    const mainCrosshair = (param: MouseEventParams<UTCTimestamp>) => {
+    const mainCrosshair = (param: MouseEventParams<Time>) => {
       if (crosshairSync) return;
       if (typeof param.time !== "number") {
         setSelectedPoint(latestPointRef.current);
@@ -627,13 +627,13 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       setSelectedPoint(point);
       if (finite(point.z)) {
         crosshairSync = true;
-        zChart.setCrosshairPosition(Math.max(-8, Math.min(8, point.z)), param.time, z);
+        zChart.setCrosshairPosition(Math.max(-8, Math.min(8, point.z)), param.time as UTCTimestamp, z);
         crosshairSync = false;
       } else {
         zChart.clearCrosshairPosition();
       }
     };
-    const zCrosshair = (param: MouseEventParams<UTCTimestamp>) => {
+    const zCrosshair = (param: MouseEventParams<Time>) => {
       if (crosshairSync) return;
       if (typeof param.time !== "number") {
         setSelectedPoint(latestPointRef.current);
@@ -645,7 +645,7 @@ export function FormulaV3AnalysisChart({ series, mode = "live" }: Props) {
       setSelectedPoint(point);
       if (finite(point.expected)) {
         crosshairSync = true;
-        main.setCrosshairPosition(point.expected, param.time, expected);
+        main.setCrosshairPosition(point.expected, param.time as UTCTimestamp, expected);
         crosshairSync = false;
       } else {
         main.clearCrosshairPosition();

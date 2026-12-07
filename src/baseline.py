@@ -50,6 +50,39 @@ def short_path(path: Path) -> str:
         return str(path)
 
 
+def _group_stats(values: np.ndarray, min_samples: int) -> dict[str, Any]:
+    """Legacy descriptive group summary retained for compatibility only.
+
+    Formula V3 builds timestamp-level causal predictions in src.baseline_v3_model
+    and does not call this helper.
+    """
+    if isinstance(min_samples, bool) or int(min_samples) < 1:
+        raise ValueError("min_samples must be a positive integer.")
+    array = np.asarray(values, dtype=np.float64).reshape(-1)
+    array = array[np.isfinite(array)]
+    count = int(array.size)
+    if count < int(min_samples):
+        return {
+            "count": count,
+            "median": None,
+            "mad": None,
+            "p10": None,
+            "p90": None,
+            "status": "INSUFFICIENT",
+        }
+    center = float(np.median(array))
+    mad = float(np.median(np.abs(array - center)))
+    p10, p90 = np.quantile(array, [0.10, 0.90], method="linear")
+    return {
+        "count": count,
+        "median": center,
+        "mad": mad,
+        "p10": float(p10),
+        "p90": float(p90),
+        "status": "READY",
+    }
+
+
 class BaselineBuilder:
     """Build the formula-v3 offline walk-forward artifact for one Series."""
 

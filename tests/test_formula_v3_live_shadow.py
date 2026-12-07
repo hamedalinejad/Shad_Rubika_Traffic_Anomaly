@@ -34,16 +34,17 @@ class FormulaV3LiveShadowTests(unittest.TestCase):
         self.assertEqual(_slot(120_000), 60_000)
         self.assertEqual(_slot(240_000), 180_000)
 
-    def test_conflicting_and_interpolated_observations_are_not_filled(self):
+    def test_interpolated_and_conflicting_rows_are_skipped_and_valid_slot_duplicates_dedupe(self):
         frame = _normalise_observations([
             {"source_ts": 60_000, "raw_value": 10, "grid_status": "unknown"},
             {"source_ts": 180_000, "raw_value": 11, "grid_status": "interpolated"},
             {"source_ts": 180_001, "raw_value": 12, "grid_status": "unknown"},
             {"source_ts": 180_002, "raw_value": 13, "grid_status": "unknown"},
             {"source_ts": 300_000, "raw_value": 14, "grid_status": "unknown"},
+            {"source_ts": 420_000, "raw_value": 15, "grid_status": "conflict"},
         ])
-        self.assertEqual(frame["baseline_slot_timestamp_ms"].tolist(), [60_000, 300_000])
-        self.assertEqual(frame["value"].tolist(), [10.0, 14.0])
+        self.assertEqual(frame["baseline_slot_timestamp_ms"].tolist(), [60_000, 180_000, 300_000])
+        self.assertEqual(frame["value"].tolist(), [10.0, 13.0, 14.0])
 
     def test_frozen_historical_reference_projects_saved_v3_parameters_onto_live_data(self):
         grid_ms = 120_000
