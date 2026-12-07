@@ -103,10 +103,10 @@ export function TelemetryLineChart({series,bands,thresholds,label}:TelemetryProp
       ordered.forEach((p,i)=>{if(i&&p.timestamp_ms-ordered[i-1].timestamp_ms>Math.max(120000,typical*2.5)){const missing=Math.floor(ordered[i-1].timestamp_ms/1000)+120;out.push({time:missing as Time});}out.push({time:Math.floor(p.timestamp_ms/1000) as Time,value:p.value});});
       return out;
     };
-    const add=(title:string,color:string,rows:Array<{timestamp_ms:number;value:number}>,width:1|2,style=LineStyle.Solid)=>{
+    const add=(title:string,color:string,rows:Array<{timestamp_ms:number;value:number}>,width:1|2,style=LineStyle.Solid,showLastValue=false)=>{
       const clean=rows.filter(p=>Number.isFinite(p.timestamp_ms)&&Number.isFinite(p.value));
       if(!clean.length)return;
-      const line=chart.addSeries(LineSeries,{title,color,lineWidth:width,lineStyle:style,priceLineVisible:false,lastValueVisible:true,crosshairMarkerVisible:true});
+      const line=chart.addSeries(LineSeries,{title,color,lineWidth:width,lineStyle:style,priceLineVisible:false,lastValueVisible:showLastValue,crosshairMarkerVisible:showLastValue});
       line.setData(gapData(clean) as any);refs.push({api:line,label:title,color});
     };
     for(const item of series){
@@ -118,12 +118,12 @@ export function TelemetryLineChart({series,bands,thresholds,label}:TelemetryProp
         add(item.label+" 50% lower","#4db6ac",item.baseline.filter(p=>typeof p.innerLow==="number").map(p=>({timestamp_ms:p.timestamp_ms,value:p.innerLow as number})),1,LineStyle.Dotted);
         add(item.label+" 50% upper","#4db6ac",item.baseline.filter(p=>typeof p.innerHigh==="number").map(p=>({timestamp_ms:p.timestamp_ms,value:p.innerHigh as number})),1,LineStyle.Dotted);
       }
-      if(bands.median)add(item.label+" median","#c026d3",item.baseline.map(p=>({timestamp_ms:p.timestamp_ms,value:p.value})),2,LineStyle.Dashed);
+      if(bands.median)add(item.label+" median","#c026d3",item.baseline.map(p=>({timestamp_ms:p.timestamp_ms,value:p.value})),2,LineStyle.Dashed,true);
       if(thresholds.abovePercent!==null)add("Upper threshold","#d97706",item.baseline.map(p=>({timestamp_ms:p.timestamp_ms,value:p.value+Math.abs(p.value)*thresholds.abovePercent!/100})),1,LineStyle.LargeDashed);
       if(thresholds.belowPercent!==null)add("Lower threshold","#dc6b6b",item.baseline.map(p=>({timestamp_ms:p.timestamp_ms,value:p.value-Math.abs(p.value)*thresholds.belowPercent!/100})),1,LineStyle.LargeDashed);
       // Observed telemetry is deliberately added last so it remains visible
       // when it overlaps the expected curve or prediction-band boundaries.
-      add(item.label,item.color,item.points,2);
+      add(item.label,item.color,item.points,2,LineStyle.Solid,true);
     }
     chart.timeScale().fitContent();
     const cross=(p:any)=>{if(!p?.time||!p.seriesData){setHover(null);return;}const rows=refs.map(ref=>{const d=p.seriesData.get(ref.api);return {label:ref.label,value:typeof d?.value==="number"?d.value:undefined,color:ref.color};});setHover({time:typeof p.time==="number"?p.time:0,rows});};
