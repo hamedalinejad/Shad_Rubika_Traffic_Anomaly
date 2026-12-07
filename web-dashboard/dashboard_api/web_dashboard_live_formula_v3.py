@@ -824,15 +824,21 @@ def build_live_formula_v3_shadow(
                     point["timestamp_ms"] = timestamp
                     point["baseline_slot_timestamp_ms"] = slot
                     points.append(point)
+                ready_count = sum(
+                    1 for point in points
+                    if str(point.get("status") or "").upper() == "READY"
+                )
+                diagnostics.update({
+                    "ready_points": ready_count,
+                    "requested_points": len(points),
+                    "ready_coverage_ratio": round(ready_count / len(points), 6) if points else 0.0,
+                })
                 if points:
                     # Persist the most recent derived tail, not the full raw
                     # history. Collector V4 Hot/Cold SQLite remains authoritative.
                     tail = list(by_timestamp.values())[-_CACHE_TAIL_ROWS:]
                     _write_cached(cache_path, series_id, fingerprint, tail, diagnostics)
-                points_ready = any(
-                    str(point.get("status") or "").upper() == "READY"
-                    for point in points
-                )
+                points_ready = ready_count > 0
                 results[series_id] = {
                     "status": "shadow_ready" if points_ready else "shadow_warmup",
                     "reason": (
