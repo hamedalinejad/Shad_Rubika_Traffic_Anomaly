@@ -4,7 +4,7 @@ Scope: branch `newbaseline-v3.1` only. This document describes the Collector V4 
 
 ## 1. Change policy
 
-Formula V3 is retained. The only mathematical correction in this revision is the Level-training admission mask. The weekly Base, MAD scale, Level window, minimum Level count, causal 14-day calibration, 50%/80% quantiles, raw-unit conversion, and READY policy remain unchanged.
+Formula V3 retains the weekly Base, MAD scale, log1p/expm1 transform, causal 14-day calibration, 50%/80% quantiles, and strict READY gates. The Level admission policy now has one safety rule: only residuals within 3 robust sigma of the weekly Base may train the causal Level prior. The last qualified Level is held when new samples are rejected, so a sustained anomaly remains measurable instead of turning Expected/Z into missing values.
 
 Old rule (problematic):
 
@@ -25,7 +25,7 @@ clean_residual_i = residual_i when accepted, otherwise missing
 Level_t = median(clean_residual_i) for i in [t-26h, t-2h]
 ```
 
-The prior Level for candidate i is calculated from observations strictly earlier than i (the existing 2-hour exclusion is retained). It uses a robust trailing median, not a future/centered window. The final production Level remains the median of accepted raw residuals over the original window. Isolated spikes remain rejectable; a persistent shift can become the new learned level once the trailing median has enough evidence.
+The prior Level for candidate i is calculated only from earlier, baseline-compatible observations (abs(residual / sigma) < 3); the existing 2-hour exclusion is retained. It uses a robust trailing median, not a future/centered window. A candidate must also be within 3 sigma of that prior Level to enter the production Level window. The last qualified Level and its readiness evidence are held when new points are rejected. Small in-band shifts remain adaptive; a sustained out-of-band shift does not retrain the model and remains visible in Z-score and the bands.
 
 This is a targeted correction, not a new forecasting model. No sigma floor reduction, band widening, calibration relaxation, synthetic filling, or forced READY was introduced.
 
@@ -61,7 +61,7 @@ Expected_t = expm1(ExpectedLog_t)
 Z_t = (x_t - ExpectedLog_t) / sigma_t
 ```
 
-At least 180 accepted Level samples are required. The Level mask itself is now centered on each candidate's prior causal Level, as described in section 1. This prevents a stable +30% shift from being rejected solely because it differs from the old Base by more than 3 sigma.
+At least 180 accepted Level samples are required to establish a qualified Level. Once established, the last qualified Level is held through out-of-band periods. This prevents a stable +30% shift from being learned as normal or from causing the Expected and Z-score series to disappear.
 
 ### Causal calibration and bands
 
@@ -135,7 +135,7 @@ Baseline Studio's Collector V4 source option resolves each Shad/Rubika series th
 
 The Live evaluator also reads Collector V4 Hot/Cold SQLite. It does not use the legacy Bus or merge saved artifact Expected/bands into the live model. It recalculates the same Formula V3 function over an 84-day causal context; 84 days exceed the model's required maximum dependency horizon (six-week references + 14-day calibration + Level lookback). The requested chart timestamps are then matched to their canonical two-minute slots, while the original display timestamps are preserved.
 
-A separate derived Live cache stores a small tail only. Its fingerprint includes the SQLite data version/content digest and Formula configuration. The cache model revision was incremented from 8 to 9 for this Level-mask change, so prior derived cache entries cannot be mistaken for results from the corrected algorithm. The cache is not a source of raw data.
+A separate derived Live cache stores a small tail only. Its fingerprint includes the SQLite data version/content digest and Formula configuration. The cache model revision is 10. A cheap Hot/Cold raw-data revision preflight now checks whether telemetry changed before any full 84-day read. When revisions and request bounds are unchanged, the derived tail is served without scanning the history or rebuilding its digest. A changed revision or cache miss still triggers a full authoritative snapshot and model recomputation. The cache is not a source of raw data.
 
 The dashboard offers Formula V3 Live, Frozen V3 test, and Core Active as distinct sources. Frozen V3 test is explicitly test-only and uses a frozen historical anchor; it is not operational READY. Core Active uses the active Core baseline policy and is not the same statistical band as Formula V3's calibrated 50%/80% bands. Do not compare their band widths as if they were the same model.
 
