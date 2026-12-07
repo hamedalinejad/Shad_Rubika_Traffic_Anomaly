@@ -292,7 +292,7 @@ def api_dcn_dashboard(limit: int = 180) -> dict[str, Any]:
             return result
         table = str(item.get("bus_table") or "").strip()
         if conn is None:
-            result.update(status="bus_unavailable", reason="Collector SQLite database is not available")
+            result.update(status="bus_unavailable", reason=bus_error or "Collector SQLite database is not available")
             series_cache[sid] = result
             return result
         if not table or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", table):
@@ -1640,8 +1640,14 @@ def api_source_dashboard(
         limit = 180
     db_path = _resolve_bus_path()
     conn: sqlite3.Connection | None = None
+    bus_error: str | None = None
     if db_path.is_file():
-        conn = _connect_readonly(db_path, timeout=15)
+        try:
+            conn = _connect_readonly(db_path, timeout=15)
+        except Exception as exc:
+            # A legacy Bus failure must not block the two authoritative V4
+            # Shad/Rubika signals. Non-V4 signals will report their own status.
+            bus_error = f"{type(exc).__name__}: {exc}"
     cache: dict[str, dict[str, Any]] = {}
 
     def load_row(itemid: str, query_alias: str, panel_title: str) -> dict[str, Any]:
