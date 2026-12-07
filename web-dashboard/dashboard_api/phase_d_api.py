@@ -1289,14 +1289,18 @@ def api_baseline_curves(payload: dict[str, Any]) -> dict[str, Any]:
     }
     panel_map: dict[str, str] = {}
     normalized_timestamps: dict[str, list[int]] = {}
+    total_requested_timestamps = 0
     for raw_sid, raw_timestamps in requested.items():
         sid = str(raw_sid or "").strip()
         if not sid or sid not in registry:
             continue
         if not isinstance(raw_timestamps, list):
             raise ValueError(f"timestamps for {sid} must be an array")
-        if len(raw_timestamps) > 1000:
-            raise ValueError(f"at most 1000 timestamps may be requested for {sid}")
+        if len(raw_timestamps) > 10000:
+            raise ValueError(f"at most 10,000 timestamps may be requested for {sid}")
+        total_requested_timestamps += len(raw_timestamps)
+        if total_requested_timestamps > 50000:
+            raise ValueError("at most 50,000 timestamps may be requested per dashboard refresh")
         values = []
         seen: set[int] = set()
         for raw_timestamp in raw_timestamps:
