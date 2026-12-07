@@ -67,7 +67,7 @@ def _safe_point(row: Any) -> dict[str, Any]:
     for key in (
         "timestamp_ms", "expected", "lower_50", "upper_50", "lower_80",
         "upper_80", "z", "base", "level", "sigma", "residual", "reference_count",
-        "level_sample_count", "calibration_sample_count", "status",
+        "level_sample_count", "calibration_sample_count", "m50", "m80", "status",
     ):
         value = row[key]
         if key == "status":
