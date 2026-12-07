@@ -99,7 +99,7 @@ raw_collector/
 - تبدیل: `x = ln(1+y)`
 - مرجع: شش هفته گذشته، پنجره ±۳ اسلات دو دقیقه‌ای؛ حداکثر ۴۲ نمونه
 - مرکز و مقیاس: `Base = median(R)` و `sigma = max(1.4826 × MAD(R), 0.07)`
-- Level: median residualهای پاک در بازه `[t-26h, t-2h]` با شرط `abs(r/sigma) < 3`
+- Level: median residualهای پذیرفته‌شده در بازه `[t-26h, t-2h]`؛ ماسک نسخه 3.1 با `abs((r_i - prior_level_i)/sigma_i) < 3` و `prior_level_i` از میانه علّی residualهای گذشته محاسبه می‌شود تا تغییر سطح پایدار نسبت به Base قدیمی برای همیشه حذف نشود.
 - Expected و Z: `Expected = Base + Level` و `z = (x-Expected)/sigma`
 - Calibration: کوانتایل‌های ۵۰٪ و ۸۰٪ از `abs(z)` در ۱۴ روز گذشته، بدون استفاده از نقطه جاری
 - Expected در محاسبات داخلی در فضای `log1p` است؛ ستون `expected` در Artifact با `expm1` به مقیاس خام بازگردانده می‌شود تا با Observed و باندهای ۵۰/۸۰٪ هم‌مقیاس باشد. ستون `expected_log1p` مقدار داخلی را برای ممیزی نگه می‌دارد.
@@ -132,6 +132,7 @@ Baseline Studio از Prepared History موجود استفاده می‌کند و
 - [قوانین و اهداف قطعی پروژه](docs-new/PROJECT_RULES.md)
 - [هدف معماری موتور نسل بعد](docs-new/ANOMALY_ENGINE_IMPLEMENTATION_TARGET.md)
 - [نقشه راه مرحله‌ای Baseline v3 و پروتکل Deploy سرور](docs-new/BASELINE_V3_STEPWISE_ROADMAP.md)
+- [مرجع فنی Formula V3.1، اصلاح Level و مسیر Collector V4 تا داشبورد](docs-new/FORMULA_V3_1_TECHNICAL_REFERENCE.md)
 
 ## پیکربندی
 
