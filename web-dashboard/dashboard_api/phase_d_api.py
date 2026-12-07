@@ -486,6 +486,31 @@ def api_mci_wan_dashboard(limit: int = 180) -> dict[str, Any]:
             result.update(status="disabled", reason="series is disabled in Collector Registry")
             series_cache[sid] = result
             return {**result, "label": label or result["label"]}
+        if is_shad_rubika and sid in {"SHAD_RUBIKA_TRAFFIC", "SHAD_RUBIKA_SESSIONS"}:
+            try:
+                from collector_v4.baseline_source import load_v4_registry, read_graph_points
+                graph = load_v4_registry(ROOT).get(sid)
+                if graph is None:
+                    raise RuntimeError(f"{sid} is missing from Collector V4 Registry.")
+                v4_rows, source_audit = read_graph_points(
+                    graph, project_root=ROOT, lower_ms=from_ms, upper_ms=to_ms, now_ms=now_ms,
+                )
+                result.update(
+                    points=[{
+                        "timestamp_ms": int(point["timestamp_ms"]),
+                        "value": float(point["value"]),
+                        "grid_status": str(point.get("source_quality") or "unknown"),
+                        "source_lag_seconds": point.get("source_lag_seconds"),
+                    } for point in v4_rows],
+                    status="ready" if v4_rows else "no_data",
+                    reason=None if v4_rows else "No eligible Collector V4 samples exist in the selected time window.",
+                    source="collector_v4_hot_cold_sqlite",
+                    source_audit=source_audit,
+                )
+            except Exception as exc:
+                result.update(status="source_unavailable", reason=f"Collector V4 read failed: {type(exc).__name__}: {exc}", source="collector_v4_hot_cold_sqlite")
+            cache[sid] = result
+            return result
         table = str(row.get("bus_table") or "").strip()
         if conn is None:
             result.update(status="bus_unavailable", reason="Collector SQLite database is not available")
@@ -1582,8 +1607,10 @@ def api_rule_config_post(payload: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "revision": new_rev, "rules": {"rules": normalized}}
 
 
-def api_source_dashboard(source: str, limit: int = 180) -> dict[str, Any]:
-    """Reconstruct Keyhan, Shad, and Rubika source dashboards from Grafana JSON + Bus."""
+def api_source_dashboard(
+    source: str, limit: int = 180, from_ms: int | None = None, to_ms: int | None = None,
+) -> dict[str, Any]:
+    """Reconstruct source dashboards; Shad/Rubika V4 series use the authoritative Hot/Cold stores."""
     definitions = {
         "keyhan-users": ("grafana-keyhan-users.json", "Keyhan Users"),
         "shad-rubika": ("grafana-rubika.json", "Shad / Rubika"),
@@ -1614,6 +1641,20 @@ def api_source_dashboard(source: str, limit: int = 180) -> dict[str, Any]:
             raise ValueError(f"Duplicate {source} Registry itemid: {itemid}")
         by_itemid[itemid] = row
 
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    is_shad_rubika = source in {"shad-rubika", "shad", "rubika"}
+    if is_shad_rubika:
+        # The Shad/Rubika page defaults to a navigable six-hour window. Its two
+        # Formula V4 series must never be read from the legacy Collector Bus.
+        try:
+            from_ms = int(from_ms) if from_ms is not None else now_ms - 6 * 60 * 60 * 1000
+            to_ms = int(to_ms) if to_ms is not None else now_ms
+        except (TypeError, ValueError, OverflowError):
+            return {"status": "error", "error": "from_ms and to_ms must be epoch milliseconds", "panels": []}
+        if from_ms <= 0 or to_ms <= from_ms or to_ms > now_ms + 120_000:
+            return {"status": "error", "error": "invalid Shad/Rubika time range", "panels": []}
+        if to_ms - from_ms > 7 * 86_400_000:
+            return {"status": "error", "error": "A single Shad/Rubika chart window cannot exceed 7 days; navigate through adjacent windows.", "panels": []}
     try:
         limit = max(1, min(int(limit), 1000))
     except (TypeError, ValueError):
@@ -1779,7 +1820,10 @@ def api_source_dashboard(source: str, limit: int = 180) -> dict[str, Any]:
             "panel_count": len(panels), "raw_query_count": raw_query_count,
             "unique_series_count": len(cache), "registry_series_count": len(registry_rows),
             "ready_series_count": sum(1 for item in cache.values() if item.get("status") == "ready"),
-            "point_limit_per_series": limit, "panels": panels,
+            "point_limit_per_series": limit,
+            "data_source": "collector_v4_hot_cold_sqlite" if is_shad_rubika else "collector_bus",
+            "time_window": ({"from_ms": from_ms, "to_ms": to_ms, "duration_ms": to_ms - from_ms} if is_shad_rubika else None),
+            "panels": panels,
         }
     finally:
         if conn is not None:
