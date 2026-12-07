@@ -39,7 +39,7 @@ export function FormulaV3LineChart({points,label}:Props) {
     if(!host.current||!zHost.current||!data.length)return;
     const opts:any={autoSize:true,layout:{background:{color:"#fff"},textColor:"#52657a",fontFamily:"Inter, Segoe UI, sans-serif",fontSize:11},grid:{vertLines:{color:"#edf2f7"},horzLines:{color:"#e8eef5"}},crosshair:{mode:0,vertLine:{color:"#64748b",width:1,style:LineStyle.Dashed,labelBackgroundColor:"#334155"},horzLine:{color:"#94a3b8",width:1,style:LineStyle.Dotted,labelBackgroundColor:"#334155"}},rightPriceScale:{borderColor:"#dce5ee",autoScale:true,scaleMargins:{top:.12,bottom:.12}},timeScale:{borderColor:"#dce5ee",timeVisible:true,secondsVisible:false,rightOffset:2,minBarSpacing:.5},handleScroll:{mouseWheel:true,pressedMouseMove:true,horzTouchDrag:true,vertTouchDrag:false},handleScale:{axisPressedMouseMove:{price:true,time:true},mouseWheel:true,pinch:true,axisDoubleClickReset:true},localization:{timeFormatter:(t:Time)=>typeof t==="number"?timeText(t):String(t)}};
     const chart=createChart(host.current,{...opts,height:330});chartRef.current=chart;
-    const add=(key:string,title:string,color:string,width:1|2,style=LineStyle.Solid)=>{const s=chart.addSeries(LineSeries,{title,color,lineWidth:width,lineStyle:style,priceLineVisible:false,lastValueVisible:true,crosshairMarkerVisible:true});s.setData(values(key as keyof FormulaV3ChartPoint) as any);lines.current[key]=s;return s;};
+    const add=(key:string,title:string,color:string,width:1|2,style=LineStyle.Solid)=>{const primary=key==="expected"||key==="actual";const s=chart.addSeries(LineSeries,{title,color,lineWidth:width,lineStyle:style,priceLineVisible:false,lastValueVisible:primary,crosshairMarkerVisible:primary});s.setData(values(key as keyof FormulaV3ChartPoint) as any);lines.current[key]=s;return s;};
     add("lower_80","80% lower","#9ac4ee",1,LineStyle.Dashed);add("upper_80","80% upper","#9ac4ee",1,LineStyle.Dashed);
     add("lower_50","50% lower","#4db6ac",1,LineStyle.Dotted);add("upper_50","50% upper","#4db6ac",1,LineStyle.Dotted);
     add("expected","Expected","#7c3aed",2);add("actual","Observed","#2563eb",2);
@@ -110,8 +110,6 @@ export function TelemetryLineChart({series,bands,thresholds,label}:TelemetryProp
       line.setData(gapData(clean) as any);refs.push({api:line,label:title,color});
     };
     for(const item of series){
-      add(item.label,item.color,item.points,2);
-      if(bands.median)add(item.label+" median","#c026d3",item.baseline.map(p=>({timestamp_ms:p.timestamp_ms,value:p.value})),2,LineStyle.Dashed);
       if(bands.outer){
         add(item.label+" 80% lower","#9ac4ee",item.baseline.filter(p=>typeof p.low==="number").map(p=>({timestamp_ms:p.timestamp_ms,value:p.low as number})),1,LineStyle.Dashed);
         add(item.label+" 80% upper","#9ac4ee",item.baseline.filter(p=>typeof p.high==="number").map(p=>({timestamp_ms:p.timestamp_ms,value:p.high as number})),1,LineStyle.Dashed);
@@ -120,8 +118,12 @@ export function TelemetryLineChart({series,bands,thresholds,label}:TelemetryProp
         add(item.label+" 50% lower","#4db6ac",item.baseline.filter(p=>typeof p.innerLow==="number").map(p=>({timestamp_ms:p.timestamp_ms,value:p.innerLow as number})),1,LineStyle.Dotted);
         add(item.label+" 50% upper","#4db6ac",item.baseline.filter(p=>typeof p.innerHigh==="number").map(p=>({timestamp_ms:p.timestamp_ms,value:p.innerHigh as number})),1,LineStyle.Dotted);
       }
+      if(bands.median)add(item.label+" median","#c026d3",item.baseline.map(p=>({timestamp_ms:p.timestamp_ms,value:p.value})),2,LineStyle.Dashed);
       if(thresholds.abovePercent!==null)add("Upper threshold","#d97706",item.baseline.map(p=>({timestamp_ms:p.timestamp_ms,value:p.value+Math.abs(p.value)*thresholds.abovePercent!/100})),1,LineStyle.LargeDashed);
       if(thresholds.belowPercent!==null)add("Lower threshold","#dc6b6b",item.baseline.map(p=>({timestamp_ms:p.timestamp_ms,value:p.value-Math.abs(p.value)*thresholds.belowPercent!/100})),1,LineStyle.LargeDashed);
+      // Observed telemetry is deliberately added last so it remains visible
+      // when it overlaps the expected curve or prediction-band boundaries.
+      add(item.label,item.color,item.points,2);
     }
     chart.timeScale().fitContent();
     const cross=(p:any)=>{if(!p?.time||!p.seriesData){setHover(null);return;}const rows=refs.map(ref=>{const d=p.seriesData.get(ref.api);return {label:ref.label,value:typeof d?.value==="number"?d.value:undefined,color:ref.color};});setHover({time:typeof p.time==="number"?p.time:0,rows});};
