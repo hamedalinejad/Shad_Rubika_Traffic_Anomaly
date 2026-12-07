@@ -787,6 +787,7 @@ export function BaselineStudioPage() {
             </tbody>
           </table>
         </div>
+        <p className="baseline-muted">Data coverage measures how many source slots were actually received. Model readiness is different: a point becomes READY only after it has enough past weekly references, at least 180 clean Level samples, and at least 95% of the preceding 14-day calibration window. The initial history warm-up is expected and is not missing telemetry.</p>
         {shownManifest?.fatal_error && <pre className="baseline-log">{shownManifest.fatal_error}{shownManifest.traceback ? "\n\n" + shownManifest.traceback : ""}</pre>}
         {shownRun?.log_tail && <pre className="baseline-log">{shownRun.log_tail}</pre>}
       </section>
