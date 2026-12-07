@@ -890,7 +890,7 @@ function FormulaV3ShadowChart({ series, mode = "live" }: { series: DcnSeries; mo
         {useHistoricalArtifact && series.formula_v3_historical_run_id && <span>Saved run: <b>{series.formula_v3_historical_run_id}</b></span>}
         {typeof buildMetrics.observed_slots === "number" && <span>Artifact READY: <b>{Number(buildMetrics.ready_slots || 0).toLocaleString("en-US")}/{Number(buildMetrics.observed_slots || 0).toLocaleString("en-US")} · {readyCoverage}</b></span>}
         {typeof buildMetrics.total_build_seconds === "number" && <span>Artifact build: <b>{buildMetrics.total_build_seconds.toFixed(1)}s</b></span>}
-        <span style={{ marginLeft: "auto", color: "var(--muted)" }}>{frozenMode ? "Saved raw artifact seasonal references + exact current Bus observations · frozen Level/calibration" : useHistoricalArtifact ? "Saved CSV · historical time range · not a live overlay" : series.formula_v3_source === "saved_artifact_live_continuation" ? "Saved artifact exact overlap + same V3 model continued on current Collector Bus timestamps" : usingSavedArtifact ? "Saved CSV candidate · joined to exact live source timestamps" : series.formula_v3_source === "saved_artifact_warm_started" ? "Saved artifact raw history + Collector Bus · live continuation" : series.formula_v3_source === "collector_bus_recomputed" || series.formula_v3_source === "persistent_live_cache" ? "Collector Bus · live recomputation" : "Formula v3 source unavailable"}</span>
+        <span style={{ marginLeft: "auto", color: "var(--muted)" }}>{frozenMode ? "Saved raw artifact seasonal references + exact current Collector V4 observations · frozen Level/calibration" : useHistoricalArtifact ? "Saved CSV · historical time range · not a live overlay" : series.formula_v3_source === "saved_artifact_live_continuation" ? "Saved artifact exact overlap + same V3 model continued on Collector V4 timestamps" : usingSavedArtifact ? "Saved CSV candidate · joined to exact live source timestamps" : series.formula_v3_source === "saved_artifact_warm_started" ? "Collector V4 Hot/Cold SQLite · live recomputation" : (series.formula_v3_source === "collector_v4_sqlite_recomputed" || series.formula_v3_source === "collector_v4_sqlite") ? "Collector V4 Hot/Cold SQLite · live recomputation" : "Formula v3 source unavailable"}</span>
       </div>
       {!useHistoricalArtifact && (
       <section className="formula-v3-validation" aria-label={"Walk-forward accuracy evidence for " + series.label}>
@@ -962,7 +962,7 @@ function FormulaV3ShadowChart({ series, mode = "live" }: { series: DcnSeries; mo
           </>
         ) : (
           <>
-            <span>History source: <b>{series.formula_v3_source === "saved_artifact_warm_started" ? "Saved artifact raw observations + new Collector Bus observations" : series.formula_v3_source || "not available"}</b>. Saved Expected values are not copied onto current timestamps.</span>
+            <span>History source: <b>{series.formula_v3_source === "saved_artifact_warm_started" ? "Collector V4 Hot/Cold SQLite observations" : series.formula_v3_source || "not available"}</b>. Saved Expected values are not copied onto current timestamps.</span>
             <span>1 · Weekly Base = median of up to 42 exact historical references (six prior weeks × seven nearby 2-minute slots).</span>
             <span>2 · Sigma = max(1.4826 × MAD of those references, 0.07). It scales the deviation in log1p space.</span>
             <span>3 · Adaptive Level = median of clean past residuals in [t−26h, t−2h]; Expected = Base + Level.</span>
@@ -1150,7 +1150,7 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
           <div><span>VALIDATED SAMPLES</span><strong>{totalValidationSamples.toLocaleString("en-US")}</strong><small>Across {validatedSeries.length} of {queryCards.length} visible signals</small></div>
         </div>
         <div className="formula-v3-executive-foot">
-          Current dashboard window · up to the latest 180 live timestamps per signal (about 6 hours at 120-second cadence).
+          Current dashboard window · every timestamp in the selected historical range is evaluated against the same Collector V4 Hot/Cold history.
           Comparator · same signal and same 2-minute slot one week earlier; only exact prior-week pairs are scored.
           Positive reduction means lower error than this reference; negative means higher error. Frozen V3 metrics use a fixed historical Level/calibration anchor and are test-only, not rolling operational acceptance. This snapshot does not prove a global minimum error.
         </div>
@@ -1257,9 +1257,9 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
                     <small className="query-threshold-help" style={{ flexBasis: "100%" }}>
                       Frozen V3 test unavailable · {series.formula_v3_frozen_meta?.reason || "No matching saved Formula v3 artifact or valid READY anchor was found."}
                       {typeof series.formula_v3_frozen_meta?.historical_context_rows === "number"
-                        ? " · Artifact rows " + Number(series.formula_v3_frozen_meta.historical_context_rows).toLocaleString("en-US")
+                        ? " · V4 history rows " + Number(series.formula_v3_frozen_meta.historical_context_rows).toLocaleString("en-US")
                         : ""}
-                      {typeof series.formula_v3_frozen_meta?.live_bus_rows === "number"
+                      {typeof series.formula_v3_frozen_meta?.collector_v4_rows === "number"
                         ? " · Current Bus rows " + Number(series.formula_v3_frozen_meta.live_bus_rows).toLocaleString("en-US")
                         : ""}
                     </small>
@@ -1325,7 +1325,7 @@ function QueryAnalytics({ panels, search }: QueryAnalyticsProps) {
                     <span className={"query-status " + (baselineSource === "formula_v3_frozen_reference" ? "query-status-waiting" : series.formula_v3_status === "shadow_ready" ? "query-status-ready" : "query-status-waiting")}>
                       {baselineSource === "formula_v3_frozen_reference"
                         ? "FROZEN TEST · NOT OPERATIONAL"
-                        : series.formula_v3_source === "collector_bus_recomputed" || series.formula_v3_source === "persistent_live_cache" || series.formula_v3_source === "saved_artifact_warm_started" || series.formula_v3_source === "saved_artifact_live_continuation"
+                        : series.formula_v3_source === "collector_v4_sqlite_recomputed" || series.formula_v3_source === "collector_v4_sqlite" || series.formula_v3_source === "saved_artifact_warm_started" || series.formula_v3_source === "saved_artifact_live_continuation"
                         ? series.formula_v3_status === "shadow_ready"
                           ? (series.formula_v3_historical_points || []).some((point) => point.status === "READY") ? "LIVE READY · SAVED BUILD AVAILABLE" : "LIVE READY"
                           : (series.formula_v3_historical_points || []).some((point) => point.status === "READY") ? "LIVE WARMUP · SAVED BUILD READY" : "LIVE WARMUP"
