@@ -10,7 +10,19 @@ type Hover = { time: number; actual?: number; expected?: number; lower50?: numbe
 const fmt = (v?: number) => v === undefined || !Number.isFinite(v) ? "—" : new Intl.NumberFormat("en-US",{maximumFractionDigits:2,notation:Math.abs(v)>=1e9?"compact":"standard"}).format(v);
 const timeText = (s:number) => new Date(s*1000).toLocaleString("en-GB",{timeZone:"Asia/Tehran",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false});
 
-function dataSpan(points: FormulaV3ChartPoint[]) {\n  if(points.length<2)return 0;\n  const times=points.map(p=>p.timestamp_ms).filter(Number.isFinite);\n  return times.length>1?Math.max(...times)-Math.min(...times):0;\n}\n\nexport function FormulaV3LineChart({points,label}:Props) {
+function dataSpan(points: FormulaV3ChartPoint[]) {
+  if (points.length < 2) return 0;
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
+  for (const point of points) {
+    if (!Number.isFinite(point.timestamp_ms)) continue;
+    min = Math.min(min, point.timestamp_ms);
+    max = Math.max(max, point.timestamp_ms);
+  }
+  return Number.isFinite(min) && Number.isFinite(max) ? max - min : 0;
+}
+
+export function FormulaV3LineChart({points,label}:Props) {
   const host=useRef<HTMLDivElement>(null), zHost=useRef<HTMLDivElement>(null);
   const chartRef=useRef<IChartApi|null>(null), zChartRef=useRef<IChartApi|null>(null);
   const lines=useRef<Record<string,ISeriesApi<"Line">>>({});
@@ -90,25 +102,25 @@ export function TelemetryLineChart({series,bands,thresholds,label}:TelemetryProp
       ordered.forEach((p,i)=>{if(i&&p.timestamp_ms-ordered[i-1].timestamp_ms>Math.max(120000,typical*2.5)){const missing=Math.floor(ordered[i-1].timestamp_ms/1000)+120;out.push({time:missing as Time});}out.push({time:Math.floor(p.timestamp_ms/1000) as Time,value:p.value});});
       return out;
     };
-    const add=(name:string,title:string,color:string,rows:Array<{timestamp_ms:number;value:number}>,width:1|2,style=LineStyle.Solid)=>{
+    const add=(title:string,color:string,rows:Array<{timestamp_ms:number;value:number}>,width:1|2,style=LineStyle.Solid)=>{
       const clean=rows.filter(p=>Number.isFinite(p.timestamp_ms)&&Number.isFinite(p.value));
       if(!clean.length)return;
       const line=chart.addSeries(LineSeries,{title,color,lineWidth:width,lineStyle:style,priceLineVisible:false,lastValueVisible:true,crosshairMarkerVisible:true});
       line.setData(gapData(clean) as any);refs.push({api:line,label:title,color});
     };
     for(const item of series){
-      add(item.key,item.label,item.color,item.points,2);
-      if(bands.median)add(item.key+":median",item.label+" median","#c026d3",item.baseline.map(p=>({timestamp_ms:p.timestamp_ms,value:p.value})),2,LineStyle.Dashed);
+      add(item.label,item.color,item.points,2);
+      if(bands.median)add(item.label+" median","#c026d3",item.baseline.map(p=>({timestamp_ms:p.timestamp_ms,value:p.value})),2,LineStyle.Dashed);
       if(bands.outer){
-        add(item.key+":outer-low",item.label+" 80% lower","#9ac4ee",item.baseline.filter(p=>typeof p.low==="number").map(p=>({timestamp_ms:p.timestamp_ms,value:p.low as number})),1,LineStyle.Dashed);
-        add(item.key+":outer-high",item.label+" 80% upper","#9ac4ee",item.baseline.filter(p=>typeof p.high==="number").map(p=>({timestamp_ms:p.timestamp_ms,value:p.high as number})),1,LineStyle.Dashed);
+        add(item.label+" 80% lower","#9ac4ee",item.baseline.filter(p=>typeof p.low==="number").map(p=>({timestamp_ms:p.timestamp_ms,value:p.low as number})),1,LineStyle.Dashed);
+        add(item.label+" 80% upper","#9ac4ee",item.baseline.filter(p=>typeof p.high==="number").map(p=>({timestamp_ms:p.timestamp_ms,value:p.high as number})),1,LineStyle.Dashed);
       }
       if(bands.inner){
-        add(item.key+":inner-low",item.label+" 50% lower","#4db6ac",item.baseline.filter(p=>typeof p.innerLow==="number").map(p=>({timestamp_ms:p.timestamp_ms,value:p.innerLow as number})),1,LineStyle.Dotted);
-        add(item.key+":inner-high",item.label+" 50% upper","#4db6ac",item.baseline.filter(p=>typeof p.innerHigh==="number").map(p=>({timestamp_ms:p.timestamp_ms,value:p.innerHigh as number})),1,LineStyle.Dotted);
+        add(item.label+" 50% lower","#4db6ac",item.baseline.filter(p=>typeof p.innerLow==="number").map(p=>({timestamp_ms:p.timestamp_ms,value:p.innerLow as number})),1,LineStyle.Dotted);
+        add(item.label+" 50% upper","#4db6ac",item.baseline.filter(p=>typeof p.innerHigh==="number").map(p=>({timestamp_ms:p.timestamp_ms,value:p.innerHigh as number})),1,LineStyle.Dotted);
       }
-      if(thresholds.abovePercent!==null)add(item.key+":threshold-up", "Upper threshold","#d97706",item.baseline.map(p=>({timestamp_ms:p.timestamp_ms,value:p.value+Math.abs(p.value)*thresholds.abovePercent!/100})),1,LineStyle.LargeDashed);
-      if(thresholds.belowPercent!==null)add(item.key+":threshold-down","Lower threshold","#dc6b6b",item.baseline.map(p=>({timestamp_ms:p.timestamp_ms,value:p.value-Math.abs(p.value)*thresholds.belowPercent!/100})),1,LineStyle.LargeDashed);
+      if(thresholds.abovePercent!==null)add("Upper threshold","#d97706",item.baseline.map(p=>({timestamp_ms:p.timestamp_ms,value:p.value+Math.abs(p.value)*thresholds.abovePercent!/100})),1,LineStyle.LargeDashed);
+      if(thresholds.belowPercent!==null)add("Lower threshold","#dc6b6b",item.baseline.map(p=>({timestamp_ms:p.timestamp_ms,value:p.value-Math.abs(p.value)*thresholds.belowPercent!/100})),1,LineStyle.LargeDashed);
     }
     chart.timeScale().fitContent();
     const cross=(p:any)=>{if(!p?.time||!p.seriesData){setHover(null);return;}const rows=refs.map(ref=>{const d=p.seriesData.get(ref.api);return {label:ref.label,value:typeof d?.value==="number"?d.value:undefined,color:ref.color};});setHover({time:typeof p.time==="number"?p.time:0,rows});};
