@@ -13,7 +13,8 @@ type TelemetryProps = {series:TelemetryLineItem[];bands:{outer:boolean;inner:boo
 export function TelemetryLineChart({series,bands,thresholds,label}:TelemetryProps) {
   const host=useRef<HTMLDivElement>(null), chartRef=useRef<IChartApi|null>(null);
   const [hover,setHover]=useState<{time:number;rows:Array<{label:string;value?:number;color:string}>}|null>(null);
-  const allTimes=useMemo(()=>series.flatMap(s=>[...s.points,...s.baseline].map(p=>p.timestamp_ms)).filter(Number.isFinite).sort((a,b)=>a-b),[series]);
+  const baselineVisible = bands.outer || bands.inner || bands.median || thresholds.abovePercent !== null || thresholds.belowPercent !== null;
+  const allTimes=useMemo(()=>series.flatMap(s=>[...s.points,...(baselineVisible?s.baseline:[])].map(p=>p.timestamp_ms)).filter(Number.isFinite).sort((a,b)=>a-b),[series,baselineVisible]);
   const span=allTimes.length>1?allTimes[allTimes.length-1]-allTimes[0]:0;
   useEffect(()=>{
     if(!host.current||!series.length||!allTimes.length)return;
@@ -22,7 +23,7 @@ export function TelemetryLineChart({series,bands,thresholds,label}:TelemetryProp
     const refs:Array<{api:ISeriesApi<"Line">;label:string;color:string}>=[];
     const gapData=(rows:Array<{timestamp_ms:number;value:number}>)=>{
       const sorted=rows.slice().sort((a,b)=>a.timestamp_ms-b.timestamp_ms);
-      const ordered=sorted.filter((p,i,a)=>i===0||Math.floor(p.timestamp_ms/1000)!==Math.floor(a[i-1].timestamp_ms/1000));
+      const ordered=sorted.reduce<Array<{timestamp_ms:number;value:number}>>((acc,p)=>{const second=Math.floor(p.timestamp_ms/1000);if(acc.length&&Math.floor(acc[acc.length-1].timestamp_ms/1000)===second)acc[acc.length-1]=p;else acc.push(p);return acc;},[]);
       const deltas=ordered.slice(1).map((p,i)=>p.timestamp_ms-ordered[i].timestamp_ms).filter(d=>d>0).sort((a,b)=>a-b);
       const typical=deltas.length?deltas[Math.floor((deltas.length-1)/2)]:120000;
       const out:Array<any>=[];
