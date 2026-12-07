@@ -1684,6 +1684,8 @@ def api_source_dashboard(
                 result.update(
                     points=[{
                         "timestamp_ms": int(point["timestamp_ms"]),
+                        "baseline_slot_timestamp_ms": int(point["baseline_slot_timestamp_ms"]),
+                        "baseline_slot_offset_ms": int(point["baseline_slot_offset_ms"]),
                         "value": float(point["value"]),
                         "grid_status": str(point.get("source_quality") or "unknown"),
                         "source_lag_seconds": point.get("source_lag_seconds"),
