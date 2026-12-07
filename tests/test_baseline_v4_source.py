@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from collector_v4.storage import GraphStore
-from collector_v4.baseline_source import read_graph_points
+from collector_v4.baseline_source import read_graph_points, read_graph_revision_token
 
 GRAPH = {
     "graph_id": "test_graph",
@@ -89,6 +89,27 @@ class CollectorV4BaselineSourceTests(unittest.TestCase):
                 "SELECT revision FROM raw_data_revision WHERE id=1"
             ).fetchone()[0]
         self.assertEqual(revision_before, revision_after)
+
+    def test_revision_token_is_stable_and_changes_with_raw_telemetry(self):
+        first = read_graph_revision_token(GRAPH, project_root=self.project_root)
+        repeated = read_graph_revision_token(GRAPH, project_root=self.project_root)
+        self.assertIsNotNone(first)
+        self.assertEqual(first, repeated)
+
+        now_ms = int(time.time() * 1000)
+        ts = (((now_ms - 600_000 - 60_000) // 120_000) * 120_000) + 60_000
+        self.store.insert_points([(ts, "123.5")], "revision-test")
+        after_insert = read_graph_revision_token(GRAPH, project_root=self.project_root)
+        self.assertNotEqual(first, after_insert)
+
+        with sqlite3.connect(self.store.hot_path) as conn:
+            conn.execute(
+                "UPDATE raw_points SET value=?, value_raw=? WHERE timestamp_ms=?",
+                (124.5, "124.5", ts),
+            )
+            conn.commit()
+        after_update = read_graph_revision_token(GRAPH, project_root=self.project_root)
+        self.assertNotEqual(after_insert, after_update)
 
     def test_hot_cold_overlap_with_different_values_is_excluded_as_conflict(self):
         now_ms = int(time.time() * 1000)
