@@ -808,9 +808,15 @@ function FormulaV3ShadowChart({ series, mode = "live" }: { series: DcnSeries; mo
   const latest = drawable.length ? drawable[drawable.length - 1] : points[points.length - 1];
   const absZ = latest.z === null ? null : Math.abs(latest.z);
   const stateLabel = latest.status || "UNKNOWN";
+  // Live points are recomputed from Collector V4. Their diagnostics must
+  // come from the same live computation, never from an older saved artifact.
+  // Saved artifact metadata is used only when the chart is explicitly showing
+  // that historical artifact instead of live READY points.
   const modelDiagnostics = frozenMode
     ? series.formula_v3_frozen_meta || {}
-    : series.formula_v3_meta?.diagnostics || {};
+    : useHistoricalArtifact
+      ? series.formula_v3_meta?.diagnostics || {}
+      : series.formula_v3_live_meta?.diagnostics || {};
   const readyCoverage = typeof buildMetrics.ready_coverage_ratio === "number"
     ? (buildMetrics.ready_coverage_ratio * 100).toFixed(1) + "%"
     : "—";
@@ -1367,6 +1373,11 @@ function QueryAnalytics({ panels, search, historical = false, chartRangeKey = "d
                   <span>{series.source === "collector_v4_hot_cold_sqlite" ? "SOURCE · COLLECTOR V4 HOT/COLD SQLITE" : series.source === "collector_bus" ? "SOURCE · COLLECTOR BUS" : series.series_id ? `SERIES · ${series.series_id}` : series.itemid ? `ITEM · ${series.itemid}` : "UNMAPPED SOURCE QUERY"}</span>
                   <span>{latest ? `${historical ? "WINDOW END" : "LATEST"} · ${timeLabel(latest.timestamp_ms)} IRAN` : series.reason || statusText(series)}</span>
                 </div>
+                {series.source_audit && (
+                  <small className="query-source-audit">
+                    V4 DATA AUDIT · {Number(series.source_audit.rows_included || 0).toLocaleString("en-US")} eligible raw rows · {Number(series.source_audit.observed_two_minute_slots || 0).toLocaleString("en-US")} unique 2-min slots / {Number(series.source_audit.expected_two_minute_slots || 0).toLocaleString("en-US")} expected · {typeof series.source_audit.slot_coverage_ratio === "number" ? (series.source_audit.slot_coverage_ratio * 100).toFixed(2) + "% slot coverage" : "coverage unavailable"} · offset P95 {typeof series.source_audit.timestamp_offset_ms?.p95 === "number" ? series.source_audit.timestamp_offset_ms.p95.toLocaleString("en-US") + " ms" : "—"}
+                  </small>
+                )}
               </article>
             );
           })}
