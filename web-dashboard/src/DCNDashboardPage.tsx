@@ -298,11 +298,35 @@ function Chart({
   const pad = span > 0 ? span * 0.08 : Math.max(Math.abs(rawMax) * 0.08, 1);
   const fullMinValue = rawMin - pad;
   const fullMaxValue = rawMax + pad;
+  // Autoscale Y against the currently visible time window, not the entire
+  // loaded history. This is critical for night-time low-volume sections:
+  // a daytime peak elsewhere must not flatten the visible telemetry and bands.
+  const visibleValues = drawable.flatMap((item) => {
+    const live = item.points.filter((point) => point.timestamp_ms >= viewMinTime && point.timestamp_ms <= viewMaxTime).map((point) => point.value);
+    const base = (baselineVisible ? item.baseline_points || [] : []).filter((point) => point.timestamp_ms >= viewMinTime && point.timestamp_ms <= viewMaxTime);
+    return [
+      ...live,
+      ...(bands.median ? base.map((point) => point.value) : []),
+      ...(bands.outer ? base.flatMap((point) => [point.low_value, point.high_value].filter((value): value is number => typeof value === "number" && Number.isFinite(value))) : []),
+      ...(bands.inner ? base.flatMap((point) => [point.inner_low_value, point.inner_high_value].filter((value): value is number => typeof value === "number" && Number.isFinite(value))) : []),
+    ];
+  });
+  const visibleThresholdValues = thresholdSeries.flatMap((line) => [
+    ...line.above.filter((point) => point.timestamp_ms >= viewMinTime && point.timestamp_ms <= viewMaxTime).map((point) => point.value),
+    ...line.below.filter((point) => point.timestamp_ms >= viewMinTime && point.timestamp_ms <= viewMaxTime).map((point) => point.value),
+  ]);
+  const visibleFinite = [...visibleValues, ...visibleThresholdValues].filter(Number.isFinite);
+  const visibleRawMin = visibleFinite.length ? Math.min(...visibleFinite) : rawMin;
+  const visibleRawMax = visibleFinite.length ? Math.max(...visibleFinite) : rawMax;
+  const visibleRawSpan = visibleRawMax - visibleRawMin;
+  const visiblePad = visibleRawSpan > 0 ? visibleRawSpan * 0.12 : Math.max(Math.abs(visibleRawMax) * 0.12, 1);
+  const autoMinValue = Math.max(0, visibleRawMin - visiblePad);
+  const autoMaxValue = visibleRawMax + visiblePad;
   const requestedValueWindow = valueWindow
     ? [Math.max(fullMinValue, valueWindow[0]), Math.min(fullMaxValue, valueWindow[1])] as [number, number]
-    : [fullMinValue, fullMaxValue] as [number, number];
-  const viewMinValue = requestedValueWindow[1] > requestedValueWindow[0] ? requestedValueWindow[0] : fullMinValue;
-  const viewMaxValue = requestedValueWindow[1] > requestedValueWindow[0] ? requestedValueWindow[1] : fullMaxValue;
+    : [autoMinValue, autoMaxValue] as [number, number];
+  const viewMinValue = requestedValueWindow[1] > requestedValueWindow[0] ? requestedValueWindow[0] : autoMinValue;
+  const viewMaxValue = requestedValueWindow[1] > requestedValueWindow[0] ? requestedValueWindow[1] : autoMaxValue;
   const zoomYAt = (factor: number) => {
     const fullValueSpan = fullMaxValue - fullMinValue;
     const currentSpan = viewMaxValue - viewMinValue;
@@ -358,11 +382,17 @@ function Chart({
     }).join(" ");
   };
 
-  const linePath = (points: Array<{ timestamp_ms: number; value: number }>) =>
-    [...points].sort((a, b) => a.timestamp_ms - b.timestamp_ms)
-      .map((point, pointIndex) =>
-        (pointIndex === 0 ? "M" : "L") + xAt(point.timestamp_ms).toFixed(2) + "," + yAt(point.value).toFixed(2)
-      ).join(" ");
+  const linePath = (points: Array<{ timestamp_ms: number; value: number }>) => {
+    const ordered = [...points].sort((a, b) => a.timestamp_ms - b.timestamp_ms);
+    const intervals = ordered.slice(1).map((point, index) => point.timestamp_ms - ordered[index].timestamp_ms)
+      .filter((interval) => Number.isFinite(interval) && interval > 0).sort((a, b) => a - b);
+    const typical = intervals.length ? intervals[Math.floor((intervals.length - 1) / 2)] : 120_000;
+    const maxGap = Math.max(120_000, typical * 2.5);
+    return ordered.map((point, index) => {
+      const startsSegment = index === 0 || point.timestamp_ms - ordered[index - 1].timestamp_ms > maxGap;
+      return (startsSegment ? "M" : "L") + xAt(point.timestamp_ms).toFixed(2) + "," + yAt(point.value).toFixed(2);
+    }).join(" ");
+  };
 
   return (
     <div className="dcn-chart-shell">
